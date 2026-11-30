@@ -13,8 +13,9 @@ from xml.etree import ElementTree as ET
 
 DOWNLOAD_PART_SIZE = 64 * 1024 * 1024
 DOWNLOAD_MAX_WORKERS = 6
-DOWNLOAD_PART_TIMEOUT = 90.0
-DOWNLOAD_PART_IDLE_TIMEOUT = 30.0
+DOWNLOAD_PART_TIMEOUT = 180.0
+DOWNLOAD_PART_IDLE_TIMEOUT = 60.0
+_RANGED_SLOTS = threading.BoundedSemaphore(DOWNLOAD_MAX_WORKERS)
 
 
 class _DownloadCancelled(Exception):
@@ -85,7 +86,9 @@ def _fetch_chunk_zero(
         succeeded = False
         retryable_error: BaseException | None = None
         try:
-            with r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
+            # Acquire a process-wide slot before entering the per-part budget so queueing never
+            # burns transfer time and concurrent callers never multiply open ranged sockets.
+            with _RANGED_SLOTS, r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
                 conn = r2._connection(url, timeout=r2._effective_timeout(part_idle_timeout))
                 conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=fresh))
                 response = conn.getresponse()
@@ -151,7 +154,9 @@ def _fetch_part(
             conn: http.client.HTTPConnection | None = None
             retryable_error: BaseException | None = None
             try:
-                with r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
+                with _RANGED_SLOTS, r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
+                    if cancel.is_set():
+                        raise _DownloadCancelled()
                     conn = r2._connection(url, timeout=r2._effective_timeout(part_idle_timeout))
                     conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=True))
                     response = conn.getresponse()

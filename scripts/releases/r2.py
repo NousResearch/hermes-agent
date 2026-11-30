@@ -415,7 +415,7 @@ def verify_remote_artifact(
 
 def download_object(
     creds: dict[str, str], base: str, bucket: str, key: str, file: Path, now: str,
-    *, expected_size: int, expected_sha256: str, part_size: int | None = None,
+    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = True,
 ) -> None:
     url = R2Scope.configured().object_url(base, bucket, key)
     parsed = urlparse(url)
@@ -425,7 +425,8 @@ def download_object(
         extra = {"Range": range_header} if range_header is not None else None
         return r2_headers("GET", parsed.netloc, parsed.path, "", EMPTY_SHA, stamp, creds, extra_headers=extra)
 
-    _download_url(url, file, headers, expected_size=expected_size, expected_sha256=expected_sha256, part_size=part_size)
+    _download_url(url, file, headers, expected_size=expected_size, expected_sha256=expected_sha256,
+                  part_size=part_size, ranged=ranged)
 
 
 def public_artifact_url(base: str, key: str) -> str:
@@ -464,18 +465,20 @@ class _TransferMismatch(ValueError):
 
 
 def download_public_object(
-    base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str, part_size: int | None = None,
+    base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str,
+    part_size: int | None = None, ranged: bool = True,
 ) -> None:
     def headers(_attempt: int, range_header: str | None = None, *, fresh_timestamp: bool = False) -> dict[str, str]:
         return {"Range": range_header} if range_header is not None else {}
 
     _download_url(public_artifact_url(base, key), file, headers,
-                  expected_size=expected_size, expected_sha256=expected_sha256, part_size=part_size)
+                  expected_size=expected_size, expected_sha256=expected_sha256,
+                  part_size=part_size, ranged=ranged)
 
 
 def _download_url(
     url: str, file: Path, request_headers: Callable[..., dict[str, str]],
-    *, expected_size: int, expected_sha256: str, part_size: int | None = None,
+    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = True,
 ) -> None:
     """Publish a download locally only after its exact receipt matches."""
     from . import r2_multipart
@@ -487,7 +490,7 @@ def _download_url(
         raise ValueError("Download part_size must be positive")
     file = Path(file)
     file.parent.mkdir(parents=True, exist_ok=True)
-    if expected_size > effective_part_size:
+    if ranged and expected_size > effective_part_size:
         if r2_multipart.download_file(
             url, file, request_headers,
             expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,

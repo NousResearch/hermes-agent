@@ -124,11 +124,13 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     entries.sort(key=lambda item: (not item[0].startswith("archive-v0/"), item[0]))
 
     archive_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, staging = tempfile.mkstemp(prefix=".uv-cache-", suffix=".hpkg.tmp", dir=archive_path.parent)
-    os.close(fd)
-    staging_path = Path(staging)
+    # A fixed name, so the next pack replaces what a killed one left: desktop packaging ships
+    # the payload directory whole. The caller's preparation lock keeps two packs apart. The
+    # leftover is unlinked, never opened, so a link left there can't be written through.
+    staging_path = archive_path.with_name(f".{archive_path.name}.tmp")
+    staging_path.unlink(missing_ok=True)
     try:
-        with zipfile.ZipFile(staging_path, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+        with zipfile.ZipFile(staging_path, "x", compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
             for rel, candidate in entries:
                 info = zipfile.ZipInfo(filename=rel, date_time=_DETERMINISTIC_ZIP_TIME)
                 info.compress_type = zipfile.ZIP_STORED

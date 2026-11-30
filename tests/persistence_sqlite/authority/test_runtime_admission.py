@@ -98,7 +98,7 @@ _SURROGATE_TEXT = 'truncated byte \udcc3; explicit pair \ud83c\udfae'
 _NORMALIZED_TEXT = 'truncated byte \udcc3; explicit pair 🎮'
 
 
-def test_surrogate_admission_payload_is_lossless_through_rehome(store):
+def test_a_lone_surrogate_in_an_admission_payload_survives_rehome_and_compaction(store):
     holder = _holder(store)
     store.sessions.create(NewSession(session_id='s2', source='test'))
     epoch = begin_runtime_epoch(holder, instance_id='boot')
@@ -125,7 +125,7 @@ def test_surrogate_admission_payload_is_lossless_through_rehome(store):
     raw.encode('utf-8')
     assert json.loads(raw)['text'] == _NORMALIZED_TEXT
 
-    # A stored payload that keeps its surrogate is bound again by every rewrite of the row.
+    # Compaction rewrites a stored payload that keeps its surrogate.
     from persistence.sqlite.authority._admission_owner import compact_api_payloads
     store.sessions.create(NewSession(session_id='a', source='api_server'))
     api, _ = admit_session_input(holder, epoch=epoch, principal_id='api', session_id='a', request_id='req', payload={
@@ -192,3 +192,4 @@ def test_a_stored_surrogate_payload_is_read_and_rewritten_by_every_later_step(st
     rest = {k: v for k, v in asked.pick.items() if k != 'reasoning'}
     assert store.runtime.replace_deferred_pick('s', stored=asked.stored, pick=rest) == store.runtime.deferred_pick('s').stored
     assert store.runtime.deferred_pick('s').pick['request_id'] == 'pick \udcc3'
+

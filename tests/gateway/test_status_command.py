@@ -43,7 +43,7 @@ def _make_event(text: str, *, platform: Platform = Platform.TELEGRAM) -> Message
 def _row(**fields):
     """A session record as the storage interface returns it; fields /status reads and the test omits are None."""
     columns = ("model", "billing_provider", "billing_base_url", "title", "input_tokens", "output_tokens",
-               "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
+               "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "model_config")
     return SimpleNamespace(**{**dict.fromkeys(columns), **fields})
 
 
@@ -819,3 +819,62 @@ async def test_context_all_appends_expanded_listings():
     assert "hermes-agent" in result
     # Expanded view drops the hint
     assert "Use /context all" not in result
+
+def _status_entry(session_id: str) -> SessionEntry:
+    return SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id=session_id,
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+
+
+@pytest.mark.asyncio
+async def test_status_borrows_the_provider_from_a_null_billing_provider_row():
+    """A relay turn leaves ``billing_provider`` NULL but records the runtime that served it.
+
+    With no config default to substitute (the next-turn route cannot be resolved), /status used to
+    answer with the configured provider; the session's own routing is the truthful one.
+    """
+    runner = _make_runner(_status_entry("sess-gateway-runtime"))
+    runner._resolve_session_agent_runtime = MagicMock(side_effect=RuntimeError("no resolver"))
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="deepseek-v4-flash-free",
+        billing_provider=None,
+        model_config={"gateway_runtime": {"model": "deepseek-v4-flash-free",
+                                          "provider": "custom:freellmapi",
+                                          "base_url": "http://localhost:3001/v1/"}},
+    )
+    config = {"model": {"default": "deepseek-v4-flash-free", "provider": "opencode-go"}}
+
+    with patch("gateway.run._load_gateway_config", return_value=config):
+        result = await runner._handle_message(_make_event("/status"))
+
+    assert "custom:freellmapi" in result
+    assert "opencode-go" not in result
+
+
+@pytest.mark.asyncio
+async def test_status_does_not_pair_a_runtime_provider_with_another_model():
+    """A turn-scoped fallback rewrites the model column without touching ``model_config``.
+
+    The nested route then names a different model, and its provider must not be attached to the
+    column's model — the config default keeps answering.
+    """
+    runner = _make_runner(_status_entry("sess-gateway-runtime-mismatch"))
+    runner._resolve_session_agent_runtime = MagicMock(side_effect=RuntimeError("no resolver"))
+    runner.persistence.aio.sessions.get.return_value = _row(
+        model="deepseek-v4-flash-free",
+        billing_provider=None,
+        model_config={"gateway_runtime": {"model": "some-fallback-model",
+                                          "provider": "custom:freellmapi"}},
+    )
+    config = {"model": {"default": "deepseek-v4-flash-free", "provider": "opencode-go"}}
+
+    with patch("gateway.run._load_gateway_config", return_value=config):
+        result = await runner._handle_message(_make_event("/status"))
+
+    assert "opencode-go" in result
+    assert "custom:freellmapi" not in result

@@ -374,3 +374,21 @@ def test_only_the_executing_nix_tree_is_a_nix_package(tmp_path, monkeypatch):
     assert nix_admission.is_nix_package() is False
     (checkout / "install-stamp.json").write_text(json.dumps({"distribution": "docker"}), encoding="utf-8")
     assert nix_admission.is_nix_package() is False
+
+
+def test_an_extra_gated_to_other_platforms_is_refused_rather_than_reported_present(tmp_path, monkeypatch):
+    """``matrix`` on macOS: every requirement's marker excludes this platform, unlike an empty alias."""
+    from pm import nix_admission
+
+    site = tmp_path / "site"
+    _distribution(site, "hermes-agent", "1.2.3", [
+        "Provides-Extra: gated", "Provides-Extra: alias", "Provides-Extra: mixed",
+        "Requires-Dist: other-os-dist>=1; sys_platform == 'no-such-os' and extra == 'gated'",
+        "Requires-Dist: other-os-dist>=1; sys_platform == 'no-such-os' and extra == 'mixed'",
+        "Requires-Dist: present-dist>=1; extra == 'mixed'",
+    ])
+    _distribution(site, "present-dist", "1.5")
+    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, str(site))
+    assert nix_admission.missing(["gated"]) == ["extra 'gated' (not supported on this platform)"]
+    assert nix_admission.missing(["alias"]) == []
+    assert nix_admission.missing(["mixed"]) == []

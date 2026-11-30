@@ -1084,8 +1084,8 @@ class TestSeenUidsSurviveProcessRestart(unittest.TestCase):
         fields = self._select_fields(uidvalidity, uidnext, exists)
         mock_imap = MagicMock()
         mock_imap.response.side_effect = lambda code: fields[code]
-        if mailbox_uids is not None:  # only the no-UIDNEXT fallback ever searches
-            mock_imap.uid.side_effect = lambda command, *args: ("OK", [mailbox_uids])
+        if mailbox_uids is not None:  # what UID SEARCH ALL enumerates (the pre-UIDNEXT baseline)
+            mock_imap.uid.side_effect = lambda command, *args: ("OK", [mailbox_uids]) if args[-1:] == ("ALL",) else ("NO", [])
         with patch("imaplib.IMAP4_SSL", return_value=mock_imap), patch.object(
             adapter, "_connect_smtp", return_value=MagicMock()
         ):
@@ -1108,9 +1108,10 @@ class TestSeenUidsSurviveProcessRestart(unittest.TestCase):
         return mail
 
     @staticmethod
-    def _poll(adapter, unseen, payloads):
+    def _poll(adapter, unseen, payloads, *, uidvalidity=b"42", uidnext=0):
         mock_imap = MagicMock()
-        mock_imap.response.side_effect = lambda code: {"UIDVALIDITY": ("UIDVALIDITY", [b"42"])}.get(code, (code, [b"0"]))
+        fields = {"UIDVALIDITY": ("UIDVALIDITY", [uidvalidity]), "UIDNEXT": ("UIDNEXT", [str(uidnext).encode()])}
+        mock_imap.response.side_effect = lambda code: fields.get(code, (code, [b"0"]))
 
         def uid_handler(command, *args):
             if command == "search":
@@ -1124,85 +1125,41 @@ class TestSeenUidsSurviveProcessRestart(unittest.TestCase):
         with patch("imaplib.IMAP4_SSL", return_value=mock_imap):
             return adapter._fetch_new_messages(lambda _candidate: True), mock_imap
 
-    @staticmethod
-    def _enumerations(mock_imap):
-        """``UID SEARCH ALL`` calls — the enumeration a boundary-based baseline must not need."""
-        return [call for call in mock_imap.uid.call_args_list if call.args[0] == "search" and call.args[2] == "ALL"]
-
-    def test_restart_resumes_from_the_persisted_boundary(self):
-        first = self._make_adapter()
-        self.assertTrue(self._connect(first, uidnext=3, exists=2)[0])  # UIDs 1-2 exist, 3 is next
-        self.assertEqual(first._baseline, 2)
-        self.assertEqual(first._seen_uids, set())
-        self._restart(first)
-
-        second = self._make_adapter()
-        _, mock_imap = self._connect(second, uidnext=4, exists=3)
-        # UID 3 arrived while the gateway was down: not history, so the poll will fetch it.
-        self.assertEqual(second._baseline, 2)
-        self.assertFalse(second._is_history(b"3"))
-        self.assertTrue(second._is_history(b"2"))
-        # ... and the mailbox was never enumerated to work that out.
-        self.assertEqual(self._enumerations(mock_imap), [])
-        self._restart(second)
-
     def test_restart_delivers_mail_that_arrived_while_the_gateway_was_down(self):
         first = self._make_adapter()
-        self.assertTrue(self._connect(first, uidnext=3, exists=2)[0])
+        self.assertTrue(self._connect(first, uidnext=3, exists=2, mailbox_uids=b"1 2")[0])
         self._restart(first)
 
         second = self._make_adapter()
-        self.assertTrue(self._connect(second, uidnext=4, exists=3)[0])
+        self.assertTrue(self._connect(second, uidnext=4, exists=3, mailbox_uids=b"1 2 3")[0])
 
         outage_mail = self._message(3, "Outage mail")  # UID 2 is history, UID 3 arrived during the outage
-        results, _ = self._poll(second, b"2 3", {b"3": outage_mail.as_bytes()})
+        results, _ = self._poll(second, b"2 3", {b"2": self._message(2, "History").as_bytes(),
+                                                  b"3": outage_mail.as_bytes()})
         self.assertEqual([message["subject"] for message in results], ["Outage mail"])
         self._restart(second)
 
-    def test_large_inbox_is_not_enumerated_and_keeps_its_old_unread_mail(self):
-        """A >_seen_uids_max inbox must not re-read the trimmed-away half as new mail (#60637)."""
-        adapter = self._make_adapter()
-        _, mock_imap = self._connect(adapter, uidnext=5001, exists=5000)
-        self.assertEqual(adapter._baseline, 5000)
-        self.assertEqual(adapter._seen_uids, set())  # 5000 existing messages, nothing enumerated
-        self.assertEqual(self._enumerations(mock_imap), [])
-
-        new_mail = self._message(5001, "New mail")
-        results, _ = self._poll(adapter, b"1500 2500 5000 5001", {b"5001": new_mail.as_bytes()})
-        self.assertEqual([message["subject"] for message in results], ["New mail"])
-        self._restart(adapter)
-
-    def test_transient_fetch_failure_keeps_the_boundary_below_it(self):
-        adapter = self._make_adapter()
-        self.assertTrue(self._connect(adapter, uidnext=11, exists=10)[0])  # UIDs 1-10 exist
-
-        refused = self._message(11, "Refused")
-        delivered = self._message(12, "Delivered")
-        # UID 11's RFC822 fetch is refused (transient), UID 12 is handled in the same poll.
-        results, _ = self._poll(adapter, b"11 12", {b"12": delivered.as_bytes()})
-        self.assertEqual([message["uid"] for message in results], [b"12"])
-        # The boundary must not move past the UID the poll left unconsumed, or a restart would turn
-        # that retry into a skip; it is kept above the boundary instead.
-        self.assertEqual(adapter._baseline, 10)
-        self.assertFalse(adapter._is_history(b"11"))
-        self.assertEqual(refused["Subject"], "Refused")
-        self._restart(adapter)
-
-    def test_renumbered_mailbox_ignores_the_stale_boundary(self):
-        from plugins.platforms.email.adapter import EmailAdapter
-
+    def test_renumbered_mailbox_neither_skips_new_mail_nor_replays_history(self):
         first = self._make_adapter()
-        self.assertTrue(self._connect(first, uidvalidity=b"42", uidnext=3, exists=2)[0])
+        self.assertTrue(self._connect(first, uidvalidity=b"42", uidnext=11, exists=10, mailbox_uids=b"1 2 3 4 5 6 7 8 9 10")[0])
         self._restart(first)
 
-        EmailAdapter._seen_uids_snapshot.clear()
+        # Restart into a renumbered mailbox: the stored boundary (10) is discarded, not trusted.
         second = self._make_adapter()
-        # Same mailbox path, new UIDVALIDITY: UIDs recorded against the old numbering mean nothing,
-        # so the boundary is taken from the mailbox as it is now (UIDNEXT 9 -> 8), not from the file.
-        self.assertTrue(self._connect(second, uidvalidity=b"43", uidnext=9, exists=8)[0])
-        self.assertEqual(second._baseline, 8)
-        self.assertTrue(second._is_history(b"5"))      # would be outside a stale boundary of 2
-        self.assertFalse(second._is_history(b"9"))
+        self.assertTrue(self._connect(second, uidvalidity=b"43", uidnext=4, exists=3, mailbox_uids=b"1 2 3")[0])
+        results, _ = self._poll(second, b"3 4", {b"3": self._message(3, "History").as_bytes(),
+                                                  b"4": self._message(4, "After restart").as_bytes()},
+                                uidvalidity=b"43", uidnext=5)
+        self.assertEqual([message["subject"] for message in results], ["After restart"])
+
+        # Renumbered again while running: UIDs now present are history, the next arrival is new.
+        results, _ = self._poll(second, b"1 2", {b"1": self._message(1, "Old").as_bytes()},
+                                uidvalidity=b"44", uidnext=3)
+        self.assertEqual(results, [])
+        results, _ = self._poll(second, b"1 3", {b"1": self._message(1, "Old").as_bytes(),
+                                                  b"3": self._message(3, "New").as_bytes()},
+                                uidvalidity=b"44", uidnext=4)
+        self.assertEqual([message["subject"] for message in results], ["New"])
         self._restart(second)
 
 

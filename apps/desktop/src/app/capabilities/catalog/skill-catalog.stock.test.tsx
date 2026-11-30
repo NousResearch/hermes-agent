@@ -31,10 +31,12 @@ it.each(['never-used', 'signed-out', 'flag-off', 'previously-disabled'])('frozen
   const skills: SkillInfo[] = state === 'previously-disabled'
     ? [{ name: 'Local remainder', description: 'Disabled provider local bytes', category: 'work', enabled: true, provenance: 'agent' }]
     : []
+
   const view = render(<QueryClientProvider client={queryClient}><SkillCatalog
     profile={profile} renderInstalledAction={() => <button>Local action</button>}
     renderInstalledDetail={() => <p>Local details</p>} skills={skills}
   /></QueryClientProvider>)
+
   await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
   // React useId values depend only on the suite's mount counter, not page semantics.
   const html = view.container.innerHTML.replace(/_r_[^"\s]*/g, 'REACT_ID')

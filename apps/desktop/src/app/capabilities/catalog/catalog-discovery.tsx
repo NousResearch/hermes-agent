@@ -54,8 +54,10 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, onSource, so
   const providerShelves = kind === 'skills' ? Object.entries(sources ?? {}).map(([source, label]) => ({
     source, label, items: entries.filter(entry => entry.provider && entry.source === source)
   })).filter(({ items }) => items.length) : []
+
   // Provider rows have their own source shelves, before the public category budget.
   const publicEntries = providerShelves.length ? entries.filter(entry => !entry.provider) : entries
+
   const featured = narrowed ? [] : featuredPicks(publicEntries, entry => ({
     featured: entry.featured,
     official: kind === 'plugins' ? pluginTier(entry) === 'official' : isOfficialSkillSource(entry.source),

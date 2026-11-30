@@ -239,6 +239,16 @@ def _corrupt_deflate() -> bytearray:
     return raw
 
 
+def _corrupt_lzma(name: str) -> bytearray:
+    """MakeAppx only stores or deflates; an LZMA part with a corrupt stream raises LZMAError if decoded."""
+    noise = b"".join(hashlib.sha256(i.to_bytes(2, "little")).digest() for i in range(200))  # incompressible
+    raw = _package({name: noise}, zipfile.ZIP_LZMA)
+    body = 30 + len(name)
+    for i in range(body + 20, body + 60):
+        raw[i] ^= 0xFF
+    return raw
+
+
 def _non_utf8_member_name() -> bytearray:
     raw = _package({"AppxManifest.xml": _MANIFEST, "zzzz": b"x"})
     entry = raw.rfind(b"PK\x01\x02")
@@ -255,6 +265,7 @@ def _non_utf8_member_name() -> bytearray:
     pytest.param(lambda: _package({"AppxManifest.xml": b'<?xml version="1.0" encoding="x-nope"?><Package/>'}), id="unknown-xml-encoding"),
     pytest.param(lambda: _package({"AppxManifest.xml": b'<?xml version="1.0" encoding="shift_jis"?><Package/>'}), id="multibyte-xml-encoding"),
     pytest.param(lambda: _package({"AppxManifest.xml": b"<Package"}), id="malformed-xml"),
+    pytest.param(lambda: _corrupt_lzma("AppxManifest.xml"), id="lzma-part"),
 ])
 def test_a_malformed_nested_package_is_a_false_verdict_not_an_exception(tmp_path: Path, package):
     """Inspection is advisory: a package it cannot read omits the record instead of aborting assembly."""
@@ -266,6 +277,16 @@ def test_a_malformed_nested_package_is_a_false_verdict_not_an_exception(tmp_path
                        '<Bundle><Identity Name="N" Publisher="P" Version="1.0.0.0"/>'
                        '<Packages><Package Type="application" Architecture="x64" FileName="a.msix"/></Packages></Bundle>')
         outer.writestr("a.msix", bytes(package()))
+    assert bundle_carries_sideload_autoupdate(
+        bundle, expected_feed_uri="f", expected_bundle_uri="b", expected_identity="N",
+        expected_publisher="P", expected_version="1.0.0.0", expected_arch="x64") is False
+
+
+def test_a_bundle_part_in_a_codec_makeappx_never_uses_is_a_false_verdict(tmp_path: Path):
+    from scripts.bundles.release_artifacts import bundle_carries_sideload_autoupdate
+
+    bundle = tmp_path / "lzma-bundle.msixbundle"
+    bundle.write_bytes(bytes(_corrupt_lzma("AppxMetadata/AppxBundleManifest.xml")))
     assert bundle_carries_sideload_autoupdate(
         bundle, expected_feed_uri="f", expected_bundle_uri="b", expected_identity="N",
         expected_publisher="P", expected_version="1.0.0.0", expected_arch="x64") is False

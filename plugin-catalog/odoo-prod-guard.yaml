@@ -1,6 +1,6 @@
 name: odoo-prod-guard
 repo: https://github.com/tylerjharden/hermes-hackathon-ipp
-sha: 3e2feea4b1216a6b2343b18a6de710ae5b126c46
+sha: 20df2886b860a3fb5487e87d4125d80561d1ea0d
 subdir: plugins/odoo-prod-guard
 description: Odoo JSON-2 tools with a Hermes approval gate on non-routine production writes.
 maintainer: tylerjharden
@@ -9,8 +9,8 @@ category: tools
 requires_hermes: ">=0.22.0"
 version: "1.0.0"
 screenshots:
-  - https://raw.githubusercontent.com/tylerjharden/hermes-hackathon-ipp/3e2feea4b1216a6b2343b18a6de710ae5b126c46/plugins/odoo-prod-guard/desktop/screenshots/desktop-after.png
-  - https://raw.githubusercontent.com/tylerjharden/hermes-hackathon-ipp/3e2feea4b1216a6b2343b18a6de710ae5b126c46/plugins/odoo-prod-guard/desktop/screenshots/mobile-after.png
+  - https://raw.githubusercontent.com/tylerjharden/hermes-hackathon-ipp/20df2886b860a3fb5487e87d4125d80561d1ea0d/plugins/odoo-prod-guard/desktop/screenshots/desktop-after.png
+  - https://raw.githubusercontent.com/tylerjharden/hermes-hackathon-ipp/20df2886b860a3fb5487e87d4125d80561d1ea0d/plugins/odoo-prod-guard/desktop/screenshots/mobile-after.png
 capabilities:
   provides_tools:
     - odoo_call

@@ -32,6 +32,11 @@ _OAUTH_CAPABLE_PROVIDERS = {"anthropic", "nous", "openai-codex", "xai-oauth", "q
 # ...and default to it when ``--type`` is omitted. OpenRouter stays API-key-first: the documented
 # ``hermes auth add openrouter --api-key sk-or-...`` must keep working with no ``--type``.
 _OAUTH_DEFAULT_PROVIDERS = _OAUTH_CAPABLE_PROVIDERS - {"openrouter"}
+# What option 1 ("API key") of the interactive type prompt accepts. Anthropic's API-key path also
+# takes a Claude setup-token, which users otherwise mistake for an OAuth login (#161544).
+_API_KEY_CHOICE_HINTS = {
+    "anthropic": "paste a Console API key, or the sk-ant-oat... token from claude setup-token",
+}
 # Providers whose sibling CLI login Hermes may borrow (``auth.adopt_external_logins``).
 EXTERNAL_LOGIN_PROVIDERS = {"anthropic", "openai-codex"}
 
@@ -844,7 +849,8 @@ def _interactive_add() -> None:
     auth_type = "api_key"
     if provider in _OAUTH_CAPABLE_PROVIDERS:
         print(f"\n{provider} supports both API keys and OAuth login.")
-        print("  1. API key (paste a key from the provider dashboard)")
+        api_key_hint = _API_KEY_CHOICE_HINTS.get(provider, "paste a key from the provider dashboard")
+        print(f"  1. API key ({api_key_hint})")
         print("  2. OAuth login (authenticate via browser)")
         type_choice = _ask("Type [1/2]: ")
         if type_choice is None:

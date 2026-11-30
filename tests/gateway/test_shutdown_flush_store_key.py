@@ -10,6 +10,7 @@ Both tests drive the real shutdown entry points (``adapter.cancel_background_tas
 ``runner.stop()``) and the real boot pass (``recover_gateway_pending``) against a real store.
 """
 
+import sqlite3
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -102,3 +103,35 @@ async def test_runner_shutdown_flush_replays_queue_head_and_fifo_tail(home):
 
     assert _next_boot(home, STORE_KEY) == (2, ["head", "tail"])
     assert not list(home.glob("pending_messages/*.json"))
+
+
+@pytest.mark.asyncio
+async def test_failed_slot_key_lookup_keeps_the_spool_instead_of_falling_back(home, monkeypatch):
+    """A transient error on the authoritative slot-key lookup is not a miss: no other session gets the row."""
+    _runner, adapter, _store = _wire(home, ADAPTER_KEY)
+    adapter._pending_messages[ADAPTER_KEY] = _event("queued while busy")
+    await adapter.cancel_background_tasks()
+
+    boot = _boot_store(home, ADAPTER_KEY)
+    now = datetime.now()
+    boot._entries[STORE_KEY] = SessionEntry(
+        session_key=STORE_KEY, session_id="sid-other", created_at=now, updated_at=now,
+        origin=make_restart_source(chat_id="900", chat_type="group", thread_id="900"),
+        platform=Platform.TELEGRAM, chat_type="group",
+    )
+    db = boot._persistence_for_key(STORE_KEY)
+    seed_session(db, "sid-other", "telegram", session_key=STORE_KEY)
+    peek = boot.peek_session_id
+
+    def flaky_peek(key):
+        if key == ADAPTER_KEY:
+            raise sqlite3.OperationalError("database is locked")
+        return peek(key)
+
+    monkeypatch.setattr(boot, "peek_session_id", flaky_peek)
+    assert recover_gateway_pending(SimpleNamespace(config=boot.config, session_store=boot)) == 0
+    assert transcript_rows(db, "sid-other") == []
+    assert len(list(home.glob("pending_messages/*.json"))) == 1
+
+    monkeypatch.setattr(boot, "peek_session_id", peek)
+    assert _next_boot(home, ADAPTER_KEY) == (1, ["queued while busy"])

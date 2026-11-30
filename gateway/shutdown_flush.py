@@ -341,8 +341,10 @@ def _resolve_payload_session(session_resolver, source_key, payload: dict[str, An
 
     The recorded slot key is tried first: when the store knows it, it names the session the event
     was queued for, and re-deriving from a source that no longer carries the receiving bot's
-    identity could pick another conversation. Only a slot key the store cannot land falls back to
-    the store's key for the recorded ``source``. A failed lookup keeps the file for the next boot.
+    identity could pick another conversation. Only a confirmed miss (the resolver answers None)
+    falls back to the store's key for the recorded ``source``. A failed lookup is not a miss: it
+    stops here and keeps the file for the next boot, or a transient read error on the slot key
+    would land the message in whichever other conversation the derived key names.
     """
     keys = [session_key]
     source = payload.get("source")
@@ -360,9 +362,10 @@ def _resolve_payload_session(session_resolver, source_key, payload: dict[str, An
         # health: allow BLE001 -- a failing lookup preserves the flush file for the next boot
         except Exception as exc:
             logger.debug("Session key->id resolution failed for %s: %s", key, exc)
+            return None
+        if not resolved:
             continue
-        if resolved and resolved[1] is not None:
-            return resolved
+        return resolved if resolved[1] is not None else None
     return None
 
 

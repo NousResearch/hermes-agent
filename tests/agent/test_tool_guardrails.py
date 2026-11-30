@@ -236,7 +236,8 @@ def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_poller
 
 @pytest.mark.parametrize("tool_name, args", [
     ("terminal", {"command": "check progress"}),
-    ("browser_navigate", {"url": "https://example.com/status"}),
+    ("browser_exec", {"code": "page.scroll(); print(page.text())"}),
+    ("computer_use", {"action": "scroll", "direction": "down"}),
     ("job_poll", {"id": "j1"}),
     ("delegate_task", {"action": "list"}),
     ("cronjob", {"action": "status", "job_id": "c1"}),

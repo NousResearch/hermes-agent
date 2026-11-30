@@ -139,8 +139,8 @@ _NATIVE_SLASH_COMMAND_SPECS: tuple = (
     ("insights", "slash.insights.description",
      (("days", int, 7, "platform.discord.command.insights.arg_days", None),),
      "/insights {days}", None),
-    ("reload-mcp", "slash.reload_mcp.description", (), "/reload-mcp", None),
-    ("reload-skills", "platform.discord.command.reload_skills.description", (), "/reload-skills", None),
+    ("reload", "slash.reload.description", (("target", str, "", "platform.discord.command.reload.arg_target", (("slash.reload_mcp.description", "mcp"),
+       ("platform.discord.command.reload_skills.description", "skills"))),), "/reload {target}", None),
     ("voice", "platform.discord.command.voice.description",
      (("mode", str, "", "platform.discord.command.voice.arg_mode",
        # `join` and `channel` both hit _handle_voice_channel_join; expose both to match docs.
@@ -6202,7 +6202,7 @@ def _define_discord_view_classes() -> None:
     VaultCodeView = build_vault_code_view(discord, _HermesView)
 
     class SlashConfirmView(_HermesView):
-        """Approve Once / Always Approve / Cancel for slash-command confirmations (``/reload-mcp``,
+        """Approve Once / Always Approve / Cancel for slash-command confirmations (``/reload mcp``,
         ``GatewayRunner._request_slash_confirm``); clicks call ``tools.slash_confirm.resolve(...)``."""
 
         def __init__(self, session_key: str, confirm_id: str, allowed_user_ids: set, allowed_role_ids: Optional[set] = None):

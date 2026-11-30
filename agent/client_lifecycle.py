@@ -576,6 +576,46 @@ class ClientLifecycleMixin:
         self._sync_client_kwargs_credentials()
         return self._replace_primary_openai_client(reason=reason)
 
+    def _adopt_rotated_codex_access_token(self) -> None:
+        """Pick up a peer's token for this cached device-code route."""
+        if self.api_mode != "codex_responses" or self.provider != "openai-codex":
+            return
+        pool = self._credential_pool
+        entry_id = self._credential_pool_entry_id
+        if pool is None or entry_id is None:
+            return
+        entry = next((row for row in pool.entries() if row.id == entry_id), None)
+        if entry is None or entry.source != "device_code":
+            return
+
+        from agent.credential_pool import _codex_principal_identity
+        from hermes_cli.auth import _load_auth_store, _provider_state_in
+        from hermes_cli.auth_codex import _codex_access_token_is_expiring, _codex_runtime_result
+        from hermes_cli.route_identity import normalize_route_base_url
+
+        try:
+            state = _provider_state_in(_load_auth_store(), "openai-codex")
+        except OSError:
+            return  # The store reader already logged the error.
+        tokens = state.get("tokens") if state else None
+        new_key = tokens.get("access_token") if isinstance(tokens, dict) else None
+        old_key = self.api_key
+        if not isinstance(new_key, str) or not new_key or new_key == old_key:
+            return
+        principal = _codex_principal_identity(old_key)
+        if principal is None or principal != _codex_principal_identity(new_key):
+            return
+        if _codex_access_token_is_expiring(new_key, 0):
+            return
+        route = _codex_runtime_result(new_key, source="hermes-auth-store", last_refresh=None)
+        if normalize_route_base_url(self.base_url) != normalize_route_base_url(route["base_url"]):
+            return
+
+        old_base_url, old_kwargs = self.base_url, self._client_kwargs.copy()
+        if not self._adopt_openai_credentials(new_key, old_base_url, reason="codex_peer_rotation"):
+            self.api_key, self.base_url = old_key, old_base_url
+            self._client_kwargs.update(old_kwargs)
+
     def _try_refresh_codex_client_credentials(self, *, force: bool = True) -> bool:
         if self.api_mode != "codex_responses" or self.provider not in {"openai-codex", "xai-oauth"}:
             return False

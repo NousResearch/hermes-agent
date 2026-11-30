@@ -1321,10 +1321,12 @@ def test_ranged_download_retries_single_failed_or_truncated_part_and_chunk0_time
     original_readinto = r2._BudgetedSocketReader.readinto
 
     def readinto_then_expire(self, buffer):
+        from scripts.releases import r2_multipart
+
         count = original_readinto(self, buffer)
         received[0] += count or 0
         if received[0] >= 8192 and not client_read.is_set():
-            clock[0] += 95.0
+            clock[0] += r2_multipart.DOWNLOAD_PART_TIMEOUT + 5.0
             client_read.set()
         return count
 
@@ -1617,3 +1619,75 @@ def test_ranged_download_windows_ntfs_write_replace_and_cleanup(r2_server, tmp_p
         )
     assert target.read_bytes() == b"preserve on failure"
     assert list(target.parent.iterdir()) == [target]
+
+
+def test_download_ranged_false_and_process_semaphore_caps_concurrent_ranged_gets(
+    r2_server, tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from scripts.releases import r2_multipart
+
+    payload = os.urandom(4 * 1024 + 99)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/sem.msix"
+    r2_server.store[key] = (payload, '"sem"')
+
+    # ranged=False keeps large downloads on a single un-ranged GET.
+    single_target = tmp_path / "single.msix"
+    r2.download_object(
+        {"access_key_id": AKID, "secret_key": SECRET},
+        f"http://127.0.0.1:{r2_server.server_port}",
+        "hermes-releases",
+        key,
+        single_target,
+        NOW,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=False,
+    )
+    assert single_target.read_bytes() == payload
+    get_headers = [hdrs for m, _, hdrs in r2_server.requests if m == "GET"]
+    assert len(get_headers) == 1 and "Range" not in get_headers[0]
+
+    # Process-wide semaphore bounds concurrent ranged GETs across overlapping callers.
+    monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", threading.BoundedSemaphore(2))
+    original_get = _R2StubHandler.do_GET
+    lock = threading.Lock()
+    in_flight = [0]
+    peak = [0]
+    hit_cap = threading.Event()
+
+    def tracked_get(handler):
+        with lock:
+            in_flight[0] += 1
+            peak[0] = max(peak[0], in_flight[0])
+            if in_flight[0] == 2:
+                hit_cap.set()
+        try:
+            # Briefly hold the first two slots together until the cap is observed, then release.
+            hit_cap.wait(timeout=2.0)
+            original_get(handler)
+        finally:
+            with lock:
+                in_flight[0] -= 1
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", tracked_get)
+    targets = [tmp_path / f"concurrent-{i}.msix" for i in range(3)]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [
+            pool.submit(
+                r2.download_public_object,
+                f"http://127.0.0.1:{r2_server.server_port}/hermes-releases",
+                key,
+                t,
+                expected_size=len(payload),
+                expected_sha256=digest,
+                part_size=1024,
+            )
+            for t in targets
+        ]
+        for fut in futures:
+            fut.result()
+    assert all(t.read_bytes() == payload for t in targets)
+    assert peak[0] == 2

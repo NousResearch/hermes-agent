@@ -1,4 +1,4 @@
-"""A profile stop hard-interrupts every adopted agent through ``request_hard_interrupt``, which falls
+"""A profile stop reaches an adopted managed worker through ``request_hard_interrupt``, which falls
 back to the legacy ``interrupt(message)`` ABI. A managed worker's turn stays adopted until settlement,
 after ``execute_managed`` has already dropped it from ``_managed_workers``: the next stop poll must
 reach it without a TypeError (which aborted the profile stop mid-drain) and without a closed-pipe error."""
@@ -9,6 +9,7 @@ import pytest
 
 from gateway.run_runtime import stop_authority_turns
 from gateway.session_managed_worker import ManagedWorker
+from persistence.core.errors import AuthorityRefusal
 
 
 def _queued(worker):
@@ -42,8 +43,8 @@ def test_profile_stop_reaches_an_adopted_managed_worker_once(caplog):
 
 @pytest.mark.parametrize('arm', ['closing', 'backpressured'])
 def test_profile_stop_treats_an_unqueueable_adopted_managed_worker_as_stopped(arm, caplog):
-    """``close`` began (``managed_worker_lost``: the turn is over) or the control queue is full
-    (``control`` latched Stop first and the read loop escalates on it): neither is a failed stop."""
+    """In the settlement window ``close`` began (``managed_worker_lost``) or the control queue is
+    full (``control`` latched Stop first): neither is a failed stop."""
     worker = ManagedWorker(SimpleNamespace())
     if arm == 'closing':
         worker.closed.set()
@@ -57,6 +58,17 @@ def test_profile_stop_treats_an_unqueueable_adopted_managed_worker_as_stopped(ar
         assert _queued(worker) == []
     else:
         assert worker.stop.is_set() and worker.stopped_at is not None
+
+
+def test_user_stop_on_a_worker_whose_pipe_failed_mid_turn_is_still_refused():
+    """The control writer sets ``closed`` on a broken pipe while the turn still runs: a user's Stop
+    (``SessionAuthority.interrupt``) must keep seeing the refusal, not an accepted Stop never latched."""
+    worker = ManagedWorker(SimpleNamespace())
+    worker.closed.set()
+    with pytest.raises(AuthorityRefusal) as refused:
+        worker.interrupt()
+    assert refused.value.reason == 'managed_worker_lost'
+    assert not worker.stop.is_set()
 
 
 class _RaisingAgent:

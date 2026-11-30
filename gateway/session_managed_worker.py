@@ -298,18 +298,12 @@ class ManagedWorker:
             arrived.cancel()
 
     def interrupt(self, message=None):
-        """The legacy ``interrupt(message=None)`` ABI ``request_hard_interrupt`` falls back to: the
-        worker takes no message, only the Stop control. A worker already closed (its turn ended and
-        ``close`` began while ``adopted`` still names it until settlement) has nothing left to stop;
-        a full control queue already latched ``stop``, which the owner's read loop escalates, and a
-        worker already told to stop (the shutdown join re-polls every turn) is not told again."""
-        if self.stop.is_set():
-            return
-        try:
+        """The ``interrupt(message=None)`` ABI ``request_hard_interrupt`` falls back to. The worker
+        takes no message, only Stop; a Stop already latched is not queued again (the stop join re-polls).
+        ``control``'s refusals reach the caller: a user's Stop on a worker whose pipe failed mid-turn
+        must not read as accepted."""
+        if not self.stop.is_set():
             self.control({'type': 'stop'})
-        except AuthorityRefusal as exc:
-            if exc.reason not in ('managed_worker_lost', 'worker_control_backpressure'):
-                raise
 
     def respond(self, kind, prompt_id, value):
         self.control({'type': kind, 'prompt_id': prompt_id, 'value': value})

@@ -3,6 +3,7 @@ import asyncio
 import logging
 
 from gateway.session_authorities import all_authorities
+from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -78,18 +79,21 @@ def side_agents(authority):
 
 
 def interrupt_for_stop(authority, agent, message, tool_reason=None):
-    """Hard-interrupt one agent for a profile/runtime stop. A raise is that agent's own fault and
-    must not abort the stop of every other turn: it is logged once per agent and the stop goes on
-    (the join's deadline bounds a turn that then never ends). Returns whether it was requested."""
+    """Hard-interrupt one agent for a profile/runtime stop; one agent's raise must not abort the stop
+    of every other turn (the join's deadline bounds a turn that then never ends). A managed worker
+    left adopted after its turn closed has nothing to stop, and a full control queue already latched
+    Stop. Any other raise is logged once per agent per authority. Returns whether a Stop was requested."""
     from agent.interrupt_compat import request_hard_interrupt
     try:
         return request_hard_interrupt(agent, message, tool_reason=tool_reason)
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, AuthorityRefusal) and exc.reason in ('managed_worker_lost', 'worker_control_backpressure'):
+            return exc.reason == 'worker_control_backpressure'
         failed = getattr(authority, '_stop_interrupt_failures', None)
         if failed is None:
-            failed = authority._stop_interrupt_failures = set()
+            failed = authority._stop_interrupt_failures = {}
         if id(agent) not in failed:
-            failed.add(id(agent))
+            failed[id(agent)] = agent  # held, so a later agent can never reuse this id and go unlogged
             logger.warning('Stop interrupt of %s raised; the stop continues', type(agent).__name__, exc_info=True)
         return False
 

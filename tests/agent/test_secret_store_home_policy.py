@@ -125,3 +125,37 @@ def test_cache_stamps_of_an_unmarked_home_follow_the_store_version(store):
     after = _stamps(home)
     assert before[0] != after[0]
     assert before[1] != after[1]
+
+
+def test_a_marked_home_auth_json_is_its_file(store, monkeypatch):
+    """Main reads and writes a marked home's auth.json: so do the auth routes, without the store."""
+    import json
+    provider, root = store
+    home = _marked(root)
+    auth_file = home / "auth.json"
+    auth_file.write_text(json.dumps({"version": 1, "providers": {"openai-codex": {"token": "from-file"}}}),
+                         encoding="utf-8")
+    for name in ("current_snapshot", "boot", "auth_view", "view_version", "write_view"):
+        monkeypatch.setattr(provider, name, _down)
+    from hermes_cli import auth
+    store_ = auth._load_auth_store(auth_file)
+    assert store_["providers"]["openai-codex"] == {"token": "from-file"}
+    store_["providers"]["openai-codex"] = {"token": "saved"}
+    auth._save_auth_store(store_, target_path=auth_file)
+    assert json.loads(auth_file.read_text(encoding="utf-8"))["providers"]["openai-codex"] == {"token": "saved"}
+    assert routing.auth_view_version(auth_file) is None
+    assert routing.read_auth_json(auth_file)["providers"]["openai-codex"] == {"token": "saved"}
+    with auth._auth_store_lock(target_path=auth_file):
+        pass
+
+
+def test_an_unmarked_home_auth_json_is_the_stores(store):
+    """Control: without the marker the same auth routes read the store's records."""
+    provider, root = store
+    home = root / "profiles" / "ops"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    provider.write_view(home, auth={"openai-codex": {"token": "from-store"}})
+    from hermes_cli import auth
+    assert auth._load_auth_store(home / "auth.json")["providers"]["openai-codex"] == {"token": "from-store"}
+    assert routing.auth_view_version(home / "auth.json") is not None

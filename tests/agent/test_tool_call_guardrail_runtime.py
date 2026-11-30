@@ -505,6 +505,37 @@ def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name
         assert result["final_response"] == "done"
 
 
+def test_run_conversation_successful_replay_notice_lands_on_multimodal_result():
+    """The successful-replay notice on a multimodal (image) tool result goes into its text part
+    instead of being string-concatenated onto the envelope dict."""
+    agent = _make_agent("mcp__img__render")
+    args = {"scene": "s1"}
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(
+            content="", finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call("mcp__img__render", json.dumps(args), f"c{i}")],
+        )
+        for i in range(3)
+    ] + [_mock_response(content="done", finish_reason="stop")]
+
+    def envelope(*_a, **_kw):
+        return {
+            "_multimodal": True, "text_summary": "rendered",
+            "content": [{"type": "text", "text": "rendered"}, {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}],
+        }
+
+    with (
+        patch("model_tools.handle_function_call", side_effect=envelope) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("render it")
+
+    assert dispatch.call_count == 3
+    assert result["final_response"] == "done"
+    tool_contents = [json.dumps(m["content"]) for m in result["messages"] if m.get("role") == "tool"]
+    assert ["each one succeeded" in c for c in tool_contents] == [False, False, True]
 
 
 def test_guardrail_halt_emits_final_response_through_stream_delta_callback():

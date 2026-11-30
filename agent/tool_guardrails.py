@@ -17,6 +17,8 @@ from utils import safe_json_loads
 from tools.results import (
     shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
     tool_may_have_side_effect)
+from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
+from session_rules.turns import _is_multimodal_tool_result
 
 
 IDEMPOTENT_TOOL_NAMES = frozenset({
@@ -640,12 +642,26 @@ def toolguard_synthetic_result(decision: ToolGuardrailDecision) -> str:
     return json.dumps({"error": decision.message, "guardrail": decision.to_metadata()}, ensure_ascii=False)
 
 
-def append_toolguard_guidance(result: str, decision: ToolGuardrailDecision) -> str:
+def append_tool_result_note(result: Any, note: str) -> Any:
+    """Append ``note`` as its own paragraph to a tool result in its own shape: a string gets it
+    concatenated, a multimodal envelope on its text part (image blocks untouched), a content-part
+    list as a new text part. Any other value is returned unchanged rather than raising."""
+    if _is_multimodal_tool_result(result):
+        _append_subdir_hint_to_multimodal(result, "\n\n" + note)
+        return result
+    if isinstance(result, list):  # a bare content-part list (MCP text + image parts)
+        return [*result, {"type": "text", "text": note}]
+    if isinstance(result, str) or result is None:
+        return (result or "") + "\n\n" + note
+    return result
+
+
+def append_toolguard_guidance(result: Any, decision: ToolGuardrailDecision) -> Any:
     """Append runtime guidance to the current tool result content."""
     if decision.action not in {"warn", "halt"} or not decision.message:
         return result
     label = "Tool loop hard stop" if decision.action == "halt" else "Tool loop warning"
-    return (result or "") + f"\n\n[{label}: {decision.code}; count={decision.count}; {decision.message}]"
+    return append_tool_result_note(result, f"[{label}: {decision.code}; count={decision.count}; {decision.message}]")
 
 
 def _tool_failure_recovery_hint(tool_name: str, count: int) -> str:

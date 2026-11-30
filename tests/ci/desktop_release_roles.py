@@ -87,15 +87,27 @@ def selection_gates(jobs: dict) -> dict[str, str]:
     return gates
 
 
-def smoke_callers(jobs: dict) -> dict[str, str]:
-    """target -> the job that calls the reusable native smoke for it."""
+def _smoke_callers(jobs: dict) -> dict[str, str]:
     callers: dict[str, str] = {}
     for name, job in jobs.items():
         if job.get("uses") == SMOKE_WORKFLOW:
             target = f"{job['with']['platform']}-{job['with']['arch']}"
             assert target not in callers, f"{name} and {callers[target]} both smoke {target}"
             callers[target] = name
+    return callers
+
+
+def smoke_callers(jobs: dict) -> dict[str, str]:
+    """target -> the job that calls the reusable gating native smoke for it."""
+    callers = {target: name for target, name in _smoke_callers(jobs).items() if target not in LINUX_TARGETS}
     assert set(callers) == set(NATIVE_TARGETS), callers
+    return callers
+
+
+def linux_smoke_callers(jobs: dict) -> dict[str, str]:
+    """Linux target -> the job that calls the diagnostic AppImage smoke for it."""
+    callers = {target: name for target, name in _smoke_callers(jobs).items() if target in LINUX_TARGETS}
+    assert set(callers) == set(LINUX_TARGETS), callers
     return callers
 
 

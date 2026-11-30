@@ -108,7 +108,7 @@ export function stageAndSignBundles({
   const uniqueInputs = [...new Set(plan.flatMap(spec => spec.inputs))]
   const missing = uniqueInputs.filter(file => !fs.existsSync(file))
   if (missing.length > 0) {
-    throw new Error(`[stage-msixbundle] missing per-arch msix to bundle:\n  ${missing.join('\n  ')}`)
+    throw new Error(`[stage-msixbundle] need both per-arch msix to bundle, missing:\n  ${missing.join('\n  ')}`)
   }
 
   const outputs = []

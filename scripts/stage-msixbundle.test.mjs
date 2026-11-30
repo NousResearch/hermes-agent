@@ -120,9 +120,10 @@ test('stageAndSignBundles fails loudly if either input .msix is missing', () => 
       version: '2026.7988.2224.0',
       fileVersion: '0.23.6',
     })
+    // apps/desktop/scripts/commit-bundles.windows.test.mjs matches this text in the CLI's stderr.
     assert.throws(
       () => stageAndSignBundles({ plan, version: '2026.7988.2224.0', makeappx: 'makeappx.exe', signing: false }),
-      /missing per-arch msix/i,
+      /need both per-arch msix/,
     )
   } finally {
     fs.rmSync(releaseDir, { recursive: true, force: true })

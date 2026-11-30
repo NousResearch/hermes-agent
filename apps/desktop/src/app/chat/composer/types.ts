@@ -46,6 +46,9 @@ export interface ChatBarProps {
   /** Durable scope for the current sessionless new-chat lifecycle. */
   freshDraftKey?: string
   maxRecordingSeconds?: number
+  /** Mic button: keep the transcript in the composer (draft) or send it as a
+   *  turn the moment the recording stops (direct). */
+  dictationSubmitMode?: 'draft' | 'direct'
   state: ChatBarState
   gateway?: HermesGateway | null
   queueSessionKey?: string | null

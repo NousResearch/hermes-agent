@@ -135,6 +135,8 @@ jobs:
 
   windows:
     name: install.ps1 protocol surface
+    # Temporarily off for PR/push callers; dispatch and release callers keep it.
+    if: github.event_name != 'pull_request' && github.event_name != 'push'
     runs-on: blacksmith-2vcpu-windows-2025
     timeout-minutes: 10
     steps:

@@ -42,6 +42,8 @@ concurrency:
 jobs:
   venv-holder-e2e:
     name: venv-holder live E2E (windows-latest)
+    # Temporarily off on push (`wine2e/**` branches); callers and dispatch keep it.
+    if: github.event_name != 'push'
     runs-on: blacksmith-32vcpu-windows-2025
     timeout-minutes: 25
     steps:

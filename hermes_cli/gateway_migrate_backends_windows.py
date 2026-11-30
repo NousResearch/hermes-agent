@@ -23,7 +23,41 @@ from typing import Optional
 from xml.etree import ElementTree
 
 _TASK_NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
-_TASK_HEADER = re.compile(r"<!--\s*(\\[^>]*)(?<=\S)\s*-->")
+
+
+def _split_task_headers(text: str) -> list[str]:
+    """Split a ``schtasks /Query /XML`` dump on its ``<!-- \\Folder\\Task -->`` headers.
+
+    Returns ``[before, path, body, path, body, ...]``, the shape ``re.split`` gives for one capture group.
+    A header is ``<!--``, optional blanks, a backslash, then everything up to the first ``>``, which must close
+    the comment with ``-->``; the path is that text without its trailing blanks. This is a scanner rather than
+    a regex because the equivalent pattern backtracks quadratically on long blank or repeated-fragment input.
+    Every ``find`` resumes where the last one stopped, so the cost is linear in the text.
+    """
+    parts: list[str] = []
+    last = pos = 0
+    while True:
+        start = text.find("<!--", pos)
+        if start < 0:
+            break
+        k = start + 4
+        while k < len(text) and text[k].isspace():
+            k += 1
+        if k >= len(text) or text[k] != "\\":
+            pos = start + 1
+            continue
+        close = text.find(">", k)
+        if close < 0:
+            break  # no later header can close either
+        if text[close - 2:close] != "--":
+            pos = close + 1
+            continue
+        parts += [text[last:start], text[k:close - 2].rstrip()]
+        last = pos = close + 1
+    parts.append(text[last:])
+    return parts
+
+
 _XML_DECL = re.compile(r"<\?xml[^>]*\?>")
 _STARTUP_SUFFIXES = (".lnk", ".cmd", ".bat", ".vbs", ".ps1")
 
@@ -117,7 +151,7 @@ def tasks_running(xml_text: str, argv: list[str]) -> list[tuple[str, bool]]:
     if not want or install is None:  # a task of another install with the same arguments is not this one's
         return []
     found: list[tuple[str, bool]] = []
-    parts = _TASK_HEADER.split(xml_text or "")
+    parts = _split_task_headers(xml_text or "")
     for path, body in zip(parts[1::2], parts[2::2]):
         body = body[:body.rfind("</Task>") + len("</Task>")]  # the dump's closing </Tasks> follows the last one
         try:

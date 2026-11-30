@@ -23,6 +23,9 @@ concurrency:
 jobs:
   windows-bundle-tools:
     name: Cold Windows SDK (${{ matrix.runner }})
+    # Temporarily off for PR runs only; dispatch stays available. Config and
+    # code stay. Drop this condition to re-enable Windows runner minutes.
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.runner }}
     # Cold ARM64 package extraction alone can exceed 15 minutes on the hosted runner.
     timeout-minutes: 45

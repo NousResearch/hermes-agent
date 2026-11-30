@@ -89,6 +89,8 @@ jobs:
   install-update:
     name: Windows install.ps1 + hermes update E2E (${{ matrix.shard }})
     needs: plan
+    # Temporarily off on push (`wine2e-install/**`); callers and dispatch keep it.
+    if: github.event_name != 'push'
     # Measured over two dispatches each: the longest job (test_crash_cells.py) took 16.1-17.8 min
     # on 8 vCPU, 16.6-18.2 on 4 vCPU, and 20.4 on 2 vCPU, where its mid-git-bootstrap kill cell
     # also missed its window. One journey per runner needs no more than 4 vCPU.

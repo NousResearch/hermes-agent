@@ -21,6 +21,8 @@ _VERTEX_EXPRESS_HOST = "aiplatform.googleapis.com"
 # and Vertex express mode (#115306), so an express key reaches aiplatform only via this base config.
 VERTEX_EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1beta1/publishers/google"
 
+# v1, v1beta, v1beta1: digits, then an optional alpha/beta with its own digits. Written so no digit
+# run can be split two ways (``\d+(?:alpha|beta)?\d*`` could), which cost quadratic time on a long run.
 _API_VERSION_SEGMENT = re.compile(r"^v\d++(?:(?:alpha|beta)\d*)?$", re.IGNORECASE)
 
 

@@ -1,0 +1,21 @@
+name: PR labeler
+
+# Labels a PR from the files it touches. Uses pull_request_target so PRs from
+# forks still get a write-scoped token; no PR code is checked out or executed.
+# The PR that introduces this workflow is not labeled: pull_request_target
+# reads the config from the base branch, where the file does not exist yet.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - uses: actions/labeler@b8dd2d9be0f68b860e7dae5dae7d772984eacd6d  # v6

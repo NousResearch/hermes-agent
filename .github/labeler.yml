@@ -1,0 +1,76 @@
+# Paths -> existing labels, used by .github/workflows/labeler.yml.
+# Future PRs only: open PRs are not backfilled.
+
+# Huge upstream syncs touch most of the tree; skip them instead of spraying
+# every component label. Cap the rest so a wide PR stays readable.
+max-files-changed: 500
+changed-files-labels-limit: 4
+
+type/docs:
+- changed-files:
+  - any-glob-to-any-file:
+    - 'docs/**'
+    - 'website/**'
+    - '**/*.md'
+
+type/test:
+- changed-files:
+  - any-glob-to-any-file:
+    - 'tests/**'
+    - 'tests-js/**'
+    - 'evals/**'
+
+comp/agent:
+- changed-files:
+  - any-glob-to-any-file:
+    - 'agent/**'
+    - 'run_agent.py'
+
+comp/cli:
+- changed-files:
+  - any-glob-to-any-file:
+    - 'hermes_cli/**'
+    - 'cli.py'
+
+comp/gateway:
+- changed-files:
+  - any-glob-to-any-file: 'gateway/**'
+
+comp/tools:
+- changed-files:
+  - any-glob-to-any-file:
+    - 'tools/**'
+    - 'model_tools.py'
+    - 'toolsets.py'
+
+comp/tui:
+- changed-files:
+  - any-glob-to-any-file:
+    - 'ui-tui/**'
+    - 'tui_gateway/**'
+
+comp/acp:
+- changed-files:
+  - any-glob-to-any-file: 'acp_adapter/**'
+
+comp/cron:
+- changed-files:
+  - any-glob-to-any-file: 'cron/**'
+
+comp/plugins:
+- changed-files:
+  - any-glob-to-any-file:
+    - 'plugins/**'
+    - 'plugin-catalog/**'
+
+platform/discord:
+- changed-files:
+  - any-glob-to-any-file: 'plugins/platforms/discord/**'
+
+platform/telegram:
+- changed-files:
+  - any-glob-to-any-file: 'plugins/platforms/telegram/**'
+
+platform/slack:
+- changed-files:
+  - any-glob-to-any-file: 'plugins/platforms/slack/**'

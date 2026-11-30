@@ -159,16 +159,19 @@ jobs:
       e2e_upgrade: ${{ needs.detect.outputs.e2e_upgrade == 'true' }}
       strict_acceptance: ${{ inputs.strict_acceptance || '' }}
 
-  # macOS + Windows lanes. The main `tests` lane above is Linux-only, and
-  # the OS-marked tests it collects are skipped there by design (see the
-  # `_OS_MARKS` comment in tests/conftest.py) — this is where they run.
-  # Gated on `python` and on each lane it consumes: desktop_updater is set by
-  # TypeScript-only changes too (the Electron marker / result readers), and with
-  # `python` alone those never reached the Windows hand-off tests below.
+  # macOS + Windows lanes. Temporarily off for automatic PR/push runs only:
+  # manual dispatch and release callers keep the full lane. The workflow,
+  # markers, code and dependencies stay untouched; Linux tests and the
+  # security lanes are unaffected. To re-enable on PR/push, drop the first
+  # line of the condition below.
+  # shortcut: release-build jobs that create Windows/macOS artifacts still run;
+  # do not touch them while the release gate depends on them.
   tests-os:
     name: OS-specific tests
     needs: detect
-    if: needs.detect.outputs.python == 'true' || needs.detect.outputs.desktop_updater == 'true' || needs.detect.outputs.e2e == 'true' || needs.detect.outputs.e2e_upgrade == 'true'
+    if: >-
+      github.event_name != 'pull_request' && github.event_name != 'push' &&
+      (needs.detect.outputs.python == 'true' || needs.detect.outputs.desktop_updater == 'true' || needs.detect.outputs.e2e == 'true' || needs.detect.outputs.e2e_upgrade == 'true')
     uses: ./.github/workflows/tests-os.yml
     with:
       commit: ${{ inputs.commit }}

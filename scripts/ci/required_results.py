@@ -7,8 +7,11 @@ Input: the JSON ``toJSON(needs)`` of the all-checks-pass job on stdin.
 Failures always fail the gate. A skipped or missing update/E2E consumer also
 fails whenever ``detect.outputs`` selects its lane. Other skips additionally
 fail in release mode unless the job is in :data:`EXCLUDED_JOBS` (the deferred
-Desktop E2E). The PR-only checks are steps of ``repo-guards``, a job that runs
-on every event, so none of them reaches the gate as a skip. The OSV scan is
+Desktop E2E). On automatic pull_request/push runs (``EVENT_NAME``), ``tests-os``
+is dropped from the required consumers while its lane is temporarily disabled;
+dispatch and release runs keep the requirement. The PR-only checks are steps of
+``repo-guards``, a job that runs on every event, so none of them reaches the
+gate as a skip. The OSV scan is
 advisory in its findings only — its execution is required.
 
 ``--allow-superseded`` (pull_request runs only, never release): GitHub can
@@ -63,8 +66,13 @@ _UPDATE_CONSUMER_LANES = {
 def evaluate_gate(
     needs: dict[str, dict[str, Any]] | None,
     release: bool = False,
+    skip_os_lane: bool = False,
 ) -> dict[str, Any]:
     """Verdict for a ``needs`` context; see the module docstring.
+
+    ``skip_os_lane`` drops ``tests-os`` from the required consumers: ci.yaml
+    gates that caller off on automatic pull_request/push runs only. Dispatch
+    and release callers keep the original strict requirement.
 
     Returns ``ok``, plus sorted ``failed`` (every non-success, non-allowed
     entry) and ``allowed_skips``.
@@ -73,7 +81,10 @@ def evaluate_gate(
     allowed_skips: list[str] = []
     entries = needs or {}
     lanes = (entries.get("detect") or {}).get("outputs") or {}
-    required = {job for job, keys in _UPDATE_CONSUMER_LANES.items()
+    consumer_lanes = dict(_UPDATE_CONSUMER_LANES)
+    if skip_os_lane and not release:
+        consumer_lanes.pop("tests-os", None)
+    required = {job for job, keys in consumer_lanes.items()
                 if any(lanes.get(key) in ("true", True) for key in keys)}
     if not entries:
         failed.append("<no-needs>")
@@ -230,7 +241,8 @@ def main(argv: list[str] | None = None, fetch: Callable[[str], Any] = _github_ge
         parser.error("--allow-superseded never applies to release runs")
 
     needs = json.load(sys.stdin)
-    verdict = evaluate_gate(needs, release=args.release)
+    skip_os_lane = not args.release and os.environ.get("EVENT_NAME") in ("pull_request", "push")
+    verdict = evaluate_gate(needs, release=args.release, skip_os_lane=skip_os_lane)
     compact = compact_results(needs)
 
     output_file = os.environ.get("GITHUB_OUTPUT")

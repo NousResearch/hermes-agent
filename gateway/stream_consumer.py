@@ -893,6 +893,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             # with one message, which is only valid while the active message holds
             # the whole answer — deleting sealed heads drops delivered text.
             self._turn_split_delivery = True
+            # The heads were sent fresh from the full text, so a pending fallback is
+            # resolved; the tail then goes through the normal first send exactly once.
+            self._fallback_final_send = False
+            self._fallback_prefix = ""
         # Heads are sealed (or a later head failed): never edit a sealed message with
         # the unsplit payload — the tail is sent fresh, or the fallback path retries.
         self._message_id = None

@@ -17,7 +17,8 @@ from typing import cast
 
 import pytest
 
-from tools import process_registry, process_registry_systemd
+from gateway import systemd_scope
+from tools import process_registry
 from tools.environments import local as local_env
 
 # systemd transient scopes only exist on Linux (the code is gated on that host fact).
@@ -52,9 +53,9 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
                         lambda args, **kw: (seen.update(argv=list(args), kwargs=kw), _FakeProc())[1])
     monkeypatch.setattr(local_env, "_find_bash", lambda: "/bin/bash")
     probed: list[int] = []
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process",
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process",
                         lambda: probed.append(1) or case != "not_the_gateway")
-    monkeypatch.setattr(process_registry, "_systemd_run_user_scope_available", lambda: case != "no_scope")
+    monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: case != "no_scope")
     # "not_systemd" = an s6/Docker supervised gateway: no systemd unit, nothing to scope into.
     if case == "not_systemd":
         monkeypatch.delenv("INVOCATION_ID", raising=False)
@@ -64,7 +65,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
     # inherited from the manager must not pass for a live bus.
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1/bus")
     bus = {} if case == "bus_gone" else {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1/bus"}
-    monkeypatch.setattr(process_registry, "systemd_user_bus_env", lambda base: {**base, **bus})
+    monkeypatch.setattr(systemd_scope, "systemd_user_bus_env", lambda base: {**base, **bus})
     # Probe said yes; "no_wrapper" = systemd-run is gone from PATH by spawn time.
     real_which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: (
@@ -77,7 +78,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
     # No real snapshot bootstrap (it would wait out its timeouts against the fake Popen) and
     # never a real `systemctl --user stop` from the kill path.
     monkeypatch.setattr(local_env.LocalEnvironment, "init_session", lambda self: None)
-    monkeypatch.setattr(process_registry_systemd, "_stop_systemd_unit", lambda unit, **kw: True)
+    monkeypatch.setattr(systemd_scope, "_stop_systemd_unit", lambda unit, **kw: True)
     env = local_env.LocalEnvironment()
     caplog.set_level("WARNING", logger=local_env.logger.name)
     monkeypatch.setattr(local_env, "_foreground_scope_issued", False)
@@ -124,7 +125,7 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
         raise RuntimeError("group kill blew up")
 
     monkeypatch.setattr(local_env, "_kill_process_group_posix", boom)
-    monkeypatch.setattr(process_registry_systemd, "_stop_systemd_unit",
+    monkeypatch.setattr(systemd_scope, "_stop_systemd_unit",
                         lambda unit, **kw: stopped.append(unit) or True)
     monkeypatch.setattr(local_env.LocalEnvironment, "init_session", lambda self: None)
     env = local_env.LocalEnvironment()
@@ -159,7 +160,7 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
     from tools import terminal_tool_lifecycle
     monkeypatch.setattr(local_env, "_foreground_scope_issued", True)
     exit_stops: list = []
-    monkeypatch.setattr(process_registry_systemd, "_stop_systemd_unit",
+    monkeypatch.setattr(systemd_scope, "_stop_systemd_unit",
                         lambda unit, **kw: exit_stops.append((unit, kw)) or True)
     terminal_tool_lifecycle.cleanup_all_environments()
     assert len(exit_stops) == 1
@@ -172,11 +173,11 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
 @pytest.fixture
 def real_systemd_gateway(monkeypatch, tmp_path):
     """Inject gateway identity, but use real scope creation, execution and teardown."""
-    monkeypatch.setattr(process_registry, "_SYSTEMD_SCOPE_AVAILABLE", None)
-    monkeypatch.setattr(process_registry, "_SYSTEMD_SCOPE_PROBED_AT", 0.0)
-    if not shutil.which("systemctl") or not process_registry._systemd_run_user_scope_available():
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_AVAILABLE", None)
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_PROBED_AT", 0.0)
+    if not shutil.which("systemctl") or not systemd_scope._systemd_run_user_scope_available():
         pytest.skip("no reachable user systemd scope manager on this host")
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     monkeypatch.setenv("INVOCATION_ID", "foreground-scope-e2e")
     monkeypatch.setattr(local_env, "_foreground_scope_issued", False)
     # Login snapshots are unrelated to cgroup isolation and may source arbitrary user rc files.

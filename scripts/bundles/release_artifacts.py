@@ -406,6 +406,57 @@ def record(platform: str, arch: str, root: Path, tag: str, commit: str, out: Pat
     out.write_text(json.dumps(row, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 
+def select_windows_bundles(names: Iterable[str]) -> tuple[str, dict[str, str]]:
+    """Select the universal out-of-store ``.msixbundle`` and any per-arch pair.
+
+    Accepts either historical universal-only sets (``*-win.msixbundle``) or a
+    complete 3-bundle set (universal + ``-win-x64.msixbundle`` +
+    ``-win-arm64.msixbundle``). Rejects incomplete per-arch sets and
+    unrecognized non-Store ``.msixbundle`` filenames loudly.
+    """
+    universal: list[str] = []
+    by_arch: dict[str, list[str]] = {"x64": [], "arm64": []}
+    for name in names:
+        if not name.endswith(".msixbundle") or name.startswith("Store-"):
+            continue
+        if name.endswith("-win.msixbundle"):
+            universal.append(name)
+        elif name.endswith("-win-x64.msixbundle"):
+            by_arch["x64"].append(name)
+        elif name.endswith("-win-arm64.msixbundle"):
+            by_arch["arm64"].append(name)
+        else:
+            raise ValueError(f"Unrecognized Windows bundle filename: {name}")
+    if len(universal) != 1:
+        raise ValueError(f"Expected one universal bundle, found {universal}")
+    if not by_arch["x64"] and not by_arch["arm64"]:
+        return universal[0], {}
+    if len(by_arch["x64"]) != 1 or len(by_arch["arm64"]) != 1:
+        raise ValueError(
+            f"Incomplete per-arch Windows bundles (expected both x64 and arm64): {by_arch}"
+        )
+    return universal[0], {"x64": by_arch["x64"][0], "arm64": by_arch["arm64"][0]}
+
+
+def validate_windows_arch_bundle(bundle: Path, row: dict) -> None:
+    """Verify a single-architecture ``.msixbundle`` matches its package row and arch."""
+    with zipfile.ZipFile(bundle) as archive:
+        manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))
+    identity = manifest.find("{*}Identity")
+    if identity is None or any(identity.get(attr) != row[field] for attr, field in
+                               (("Name", "identity"), ("Publisher", "publisher"), ("Version", "version"))):
+        raise ValueError("Per-arch bundle identity does not match its package")
+    arches = sorted(
+        p.get("Architecture", "")
+        for p in manifest.findall("{*}Packages/{*}Package")
+        if p.get("Type") == "application"
+    )
+    if arches != [row["arch"]]:
+        raise ValueError(
+            f"Per-arch bundle architecture mismatch: expected [{row['arch']}], found {arches}"
+        )
+
+
 def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
     if sorted(row["arch"] for row in windows) != ["arm64", "x64"]:
         raise ValueError("Windows metadata must include both architectures")
@@ -469,7 +520,7 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
             rows.append(json.loads(file.read_text(encoding="utf-8-sig")))
     universal_name = None
     if "windows" in lanes:
-        universal_name = single(name for name in by_name if name.endswith(".msixbundle") and not name.startswith("Store-"))
+        universal_name, _ = select_windows_bundles(by_name)
     elif any(name.endswith(".msixbundle") and not name.startswith("Store-") for name in by_name):
         raise ValueError("Candidate carries a signed Windows bundle the claim did not build")
     stores = [name for name in by_name if name.endswith(".msixbundle") and name.startswith("Store-")]
@@ -558,6 +609,10 @@ def publish(manifest: dict, root: Path, public_base: str) -> None:
         paths = {item["url"]: item["path"] for item in manifest["files"]}
         (universal,) = {paths[row["artifact"]["url"]] for row in windows}
         validate_windows_bundle(root / universal, windows)
+        _, per_arch = select_windows_bundles(item["path"] for item in manifest["files"])
+        for row in windows:
+            if row["arch"] in per_arch:
+                validate_windows_arch_bundle(root / per_arch[row["arch"]], row)
     for file in (root / "apt").rglob("*"):
         rel = file.relative_to(root / "apt").as_posix()
         if file.is_file() and (rel.startswith("pool/") or "/by-hash/" in rel):
@@ -610,6 +665,22 @@ def publish_canary_appinstaller(root: Path, *, tag: str, variant: str, bundle: P
     # A failed upload or HEAD verification leaves the previous pointer intact.
     put(tag=tag, key=f"{directory}/{bundle.name}", file=bundle, key_is_full=True, immutable=True)
     put(tag=tag, key=f"{directory}/{descriptor.name}", file=descriptor, key_is_full=True)
+
+
+def write_embedded_appinstaller(out: Path, *, tag: str, archive: str, bundle: str, identity: str,
+                                publisher: str, version: str, public_base: str) -> None:
+    """The Update.appinstaller a sideload MSIX embeds for uap13:AutoUpdate: the descriptor this
+    release's promotion publishes, so the installed package binds to the feed it will update from.
+    Stable serves the receipt-bound archive copy of the bundle (promote); canary the copy
+    publish_canary_appinstaller keeps beside its feed."""
+    from scripts.releases.r2 import staging_key_for
+
+    channel = release_channel(tag)
+    base = public_base.rstrip("/")
+    feed = f"releases/win32/{channel}"
+    artifact = staging_key_for(archive, bundle) if channel == "stable" else f"{feed}/{bundle}"
+    write_appinstaller(out, identity=identity, publisher=publisher, version=version,
+                       self_uri=f"{base}/{feed}/{channel}.appinstaller", artifact_uri=f"{base}/{artifact}")
 
 
 STABLE_DARWIN_DMG_CONTENT_TYPE = "application/x-apple-diskimage"

@@ -130,7 +130,7 @@ async def _validate_image_url_async(url: str) -> bool:
     off the event loop."""
     if not (isinstance(url, str) and url.startswith(("http://", "https://")) and urlparse(url).netloc):
         return False
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     return await async_is_safe_url(url)
 
 
@@ -251,7 +251,7 @@ def _write_private_bytes(path: Path, data: bytes) -> None:
 async def _ssrf_redirect_guard(response):
     """Re-validate each redirect target (a public URL 302ing to 169.254.169.254 would otherwise
     bypass the pre-flight check). Async because httpx.AsyncClient awaits hooks."""
-    from tools.url_safety import async_is_safe_url, redirect_target_from_response
+    from utils.url_safety import async_is_safe_url, redirect_target_from_response
     redirect_url = redirect_target_from_response(response)
     if redirect_url and not await async_is_safe_url(redirect_url):
         raise ValueError(f"Blocked redirect to private/internal address: {redirect_url}")
@@ -263,7 +263,7 @@ async def _download_media(
     """SSRF-safe streaming download with exponential backoff (2s/4s/8s). ``retry_all=False`` (images)
     retries only :func:`_is_retryable_download_error` errors — a 404/403 never succeeds on retry."""
     from utils import atomic_replace
-    from tools.url_safety import create_ssrf_safe_async_client
+    from utils.url_safety import create_ssrf_safe_async_client
     destination.parent.mkdir(parents=True, exist_ok=True)
     last_error = None
     for attempt in range(max_retries):

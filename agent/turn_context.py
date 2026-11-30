@@ -1337,7 +1337,7 @@ def build_turn_context(
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session (same
     # gate as the protocol section); gate is session-stable, so cache-safe.
     try:
-        from tools.bot_mode_dm import ensure_message_agent_tool
+        from tools.message_agent_tool import ensure_message_agent_tool
 
         ensure_message_agent_tool(agent)
     except Exception:

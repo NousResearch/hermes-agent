@@ -150,9 +150,9 @@ def gateway_delegation_inline_scope(inline: bool) -> Iterator[None]:
 
 def agent_joins_delegation(agent: Any) -> bool:
     """The gateway's inline decision, frozen on *agent* at its first tool build (like ``agent_is_oneshot``) and
-    re-frozen from a restored tools[] pin (``tools.delegate_tool.adopt_session_delegation_mode``), so later rebuilds
+    re-frozen from a restored tools[] pin (``tools.delegate_task_tool.adopt_session_delegation_mode``), so later rebuilds
     outside the build scope keep the session's ``delegate_task`` bytes. Dispatch does not read this: it follows the
-    schema the session carries (``tools.delegate_tool.session_joins_delegation``)."""
+    schema the session carries (``tools.delegate_task_tool.session_joins_delegation``)."""
     cached = getattr(agent, "_delegation_inline", None)
     if not isinstance(cached, bool):
         cached = _GATEWAY_DELEGATION_INLINE.get()

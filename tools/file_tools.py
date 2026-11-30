@@ -1259,18 +1259,18 @@ READ_FILE_SCHEMA = {
     # Document formats are stated unconditionally: firecrawl-anydoc is a
     # core dependency (bundled), so its absence is a broken install, not a
     # configuration — the teaching error in read_extract handles that rare
-    # case with the PM repair hint. The ONE dynamic word: "PDF (text
-    # layer)" upgrades to "PDF (scanned or text)" when hosted OCR has a
-    # route we trust (_read_file_schema_overrides). Scanned-page coverage
-    # teaching lives in the response-time NEEDS-OCR warning
-    # (read_extract.py); the schema doesn't pre-teach it.
+    # case with the PM repair hint. "PDF (text layer)" is the same with or
+    # without hosted OCR: a scanned page is OCR'd at read time when a
+    # Firecrawl key is set, and the response-time NEEDS-OCR warning
+    # (read_extract.py) names the missing pages when it is not, so the
+    # schema has nothing to pre-teach.
     "description": "Read a text file with line numbers and pagination, or list a directory. Use this instead of cat/head/tail/ls in terminal. Output format: 'LINE_NUM|CONTENT'. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer), OpenDocument, RTF, EPUB, SQLite (.db/.sqlite: schema, row counts, first rows). Cannot read images/binary — use vision_analyze for images.",
     "parameters": {
         "type": "object",
         "properties": {
             "path": {"type": "string", "description": "File to read, or a directory to list with each entry's type and size (absolute, relative, or ~/path)"},
-            "offset": {"type": "integer", "description": "Line number to start reading from (1-indexed, default: 1); negative reads the last N lines", "default": 1},
-            "limit": {"type": "integer", "description": "Maximum number of lines to read (default: 2000, max: 2000). Reads are additionally capped at a ~100K-character budget with a next_offset continuation.", "default": DEFAULT_READ_LIMIT, "maximum": 2000}
+            "offset": {"type": "integer", "description": "Line number to start reading from (1-indexed); negative reads the last N lines", "default": 1},
+            "limit": {"type": "integer", "description": "Maximum number of lines to read. Reads are additionally capped at a ~100K-character budget with a next_offset continuation.", "default": DEFAULT_READ_LIMIT, "maximum": 2000}
         },
         "required": ["path"]
     }
@@ -1327,7 +1327,7 @@ PATCH_SCHEMA = {
             },
             "replace_all": {
                 "type": "boolean",
-                "description": "Replace all occurrences instead of requiring a unique match (default: false)",
+                "description": "Replace all occurrences instead of requiring a unique match",
                 "default": False,
             },
             # NOTE: handler still accepts `cross_profile` — see write_file's
@@ -1356,7 +1356,7 @@ _PATCH_V4A_PARAMS = {
     "mode": {
         "type": "string",
         "enum": ["replace", "patch"],
-        "description": "Edit mode. 'replace' (default): requires path + old_string + new_string. 'patch': requires patch content only.",
+        "description": "Edit mode. 'replace': requires path + old_string + new_string. 'patch': requires patch content only.",
         "default": "replace",
     },
     "patch": {
@@ -1497,28 +1497,7 @@ def _handle_search_files(args, **kw):
         order=args.get("order", "discovery"), task_id=tid)
 
 
-def _read_file_schema_overrides():
-    """One-word capability upgrade: "PDF (text layer)" → "PDF (scanned or
-    text)" when hosted OCR has a trusted route (see
-    read_extract.hosted_ocr_available). Config/env probe only — no
-    network at schema-build time. Compaction's tool refresh (#97073)
-    picks up a key added mid-session.
-    """
-    try:
-        from tools.read_extract import hosted_ocr_available
-
-        if hosted_ocr_available():
-            return {
-                "description": READ_FILE_SCHEMA["description"].replace(
-                    "PDF (text layer)", "PDF (scanned or text)"
-                )
-            }
-    except Exception:
-        pass
-    return {}
-
-
-registry.register(name="read_file", toolset="file", schema=READ_FILE_SCHEMA, handler=_handle_read_file, check_fn=_check_file_reqs, emoji="📖", max_result_size_chars=100_000, dynamic_schema_overrides=_read_file_schema_overrides)
+registry.register(name="read_file", toolset="file", schema=READ_FILE_SCHEMA, handler=_handle_read_file, check_fn=_check_file_reqs, emoji="📖", max_result_size_chars=100_000)
 registry.register(name="write_file", toolset="file", schema=WRITE_FILE_SCHEMA, handler=_handle_write_file, check_fn=_check_file_reqs, emoji="✍️", max_result_size_chars=100_000,
                   compat_args=("cross_profile",), self_checked_args=("path", "content"))
 def _patch_schema_overrides():

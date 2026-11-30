@@ -173,7 +173,7 @@ def session_inventory(authority, policy, agent, cwd):
                 from hermes_cli.banner import get_available_skills
                 info["skills"] = get_available_skills()
         with contextlib.suppress(Exception):
-            from tools.mcp_tool_discovery import get_mcp_status
+            from tools.mcp.discovery import get_mcp_status
             info["mcp_servers"] = get_mcp_status()
     with contextlib.suppress(Exception):
         from hermes_cli import __release_date__
@@ -200,6 +200,9 @@ async def snapshot_info(authority, ref):
     if info.get('tool_count') is None:
         # A lazy session: the tools its first turn loads (the banner's own count).
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())
+    from gateway.session_usage import snapshot_usage
+    if (usage := await asyncio.to_thread(snapshot_usage, authority, ref, agent)) is not None:
+        info['usage'] = usage
     return {**inventory, **info}
 
 

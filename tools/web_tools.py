@@ -203,7 +203,7 @@ def _ddgs_package_importable() -> bool:
 def _xai_available() -> bool:
     # Cheap probe only (env var OR auth.json OAuth): resolve_xai_http_credentials() may hit the network.
     try:
-        from tools.xai_http import has_xai_credentials
+        from hermes_cli.auth_xai import has_xai_credentials  # health: allow PLC0415 -- inside the try: an auth failure reads as xAI unavailable
         return has_xai_credentials()
     except Exception:
         return False
@@ -314,6 +314,10 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         "original_response_size": 0, "final_response_size": 0,
     }
 
+    if not isinstance(query, str) or not query.strip():
+        # Every backend rejects an empty query; refusing here keeps the model's malformed call from
+        # walking the whole provider fallback chain and gives it an error it can act on.
+        return tool_error("web_search needs a non-empty 'query' string.", success=False)
     try:
         from tools.interrupt import is_interrupted
         if is_interrupted():

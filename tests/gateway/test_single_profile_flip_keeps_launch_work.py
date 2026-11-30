@@ -13,6 +13,7 @@ from gateway.run import GatewayRunner
 from gateway.status import flush_runtime_status, write_runtime_status
 from hermes_cli import gateway_migrate as gm
 from hermes_cli.gateway_multiplex_mode import SINGLE_PROFILE_REASON
+from tests.fixtures.storage_seed import seed_session
 
 
 @pytest.fixture
@@ -102,9 +103,9 @@ async def test_default_turn_after_the_flip_keeps_env_injected_credentials(standa
 
 @pytest.mark.asyncio
 async def test_default_profiles_mcp_connections_survive_the_flip(standalone_host):
-    from tools import mcp_tool as core
-    from tools.mcp_tool_handlers import _make_check_fn
-    from tools.mcp_tool_scope import _server_key
+    from tools.mcp import client as core
+    from tools.mcp.handlers import _make_check_fn
+    from tools.mcp.scope import _server_key
     runner, home = standalone_host
     key = _server_key("github")                      # single-profile discovery keys by bare name
     core._servers[key] = types.SimpleNamespace(session=object(), _is_recycled_stdio=lambda: False)
@@ -212,11 +213,11 @@ async def _native_turn_across_activation(tmp_path, profile_home):
         return "ok"
 
     store = SessionStore(tmp_path / "sessions", GatewayConfig())
-    runner = types.SimpleNamespace(_session_db=store._db, session_store=store, _draining=False,
+    runner = types.SimpleNamespace(_session_db=store.persistence, session_store=store, _draining=False,
                                    config=GatewayConfig(multiplex_profiles=False),
                                    _handle_message=answer, _adapter_for_source=lambda source: None)
     authority = await initialize_session_authority(runner, profile_id=str(profile_home), instance_id="owner")
-    store._db.create_session("s", source="telegram")
+    seed_session(store.persistence, "s", "telegram")
     authority.sessions["s"] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id="c"), "s")
     connection = AuthorityConnection(authority, object(), {"user_id": "owner"})
     try:
@@ -255,10 +256,10 @@ async def test_native_named_profile_turn_never_reads_the_launch_env(tmp_path, mo
 async def test_default_profiles_mcp_server_is_still_owned_after_the_flip(standalone_host):
     """After the switch the default profile's live server reads connected, a config prune and
     /reload-mcp (both select by owner) stop it, and its tools leave the registry."""
-    from tools import mcp_tool as core
-    from tools.mcp_tool_discovery import _adopt_server, get_mcp_status
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
-    from tools.mcp_tool_registration import _register_server_tools
+    from tools.mcp import client as core
+    from tools.mcp.discovery import _adopt_server, get_mcp_status
+    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.registration import _register_server_tools
     from tools.registry import registry
     from gateway.run import _profile_runtime_scope
     from hermes_constants import hermes_home_key
@@ -280,18 +281,18 @@ async def test_default_profiles_mcp_server_is_still_owned_after_the_flip(standal
         _mkprofile(home, "daily-news-bot")
         await runner.reconcile_served_profiles(reason="control-socket")
         with _profile_runtime_scope(home):
-            from tools.mcp_tool import _mcp_registry_scope
+            from tools.mcp.client import _mcp_registry_scope
             scope = _mcp_registry_scope()
             assert get_mcp_status({"github": cfg})[0]["status"] == "connected"
             assert registry.get_entry("mcp__github__t") is not None
-            from tools import mcp_tool_loop as loop
+            from tools.mcp import loop
             loop._ensure_mcp_loop()
             try:
                 shutdown_mcp_servers(scope=scope)   # /reload-mcp's teardown for this profile
             finally:
                 loop._stop_mcp_loop()
             srv_tools = list(srv._registered_tool_names)
-            from tools.mcp_tool_registration import _deregister_mcp_tool_all_scopes
+            from tools.mcp.registration import _deregister_mcp_tool_all_scopes
             for name in srv_tools:                  # the task's own _deregister_tools on shutdown
                 _deregister_mcp_tool_all_scopes(srv, name)
         assert closed == ["github"], "the reload skipped the default profile's server"

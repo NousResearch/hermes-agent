@@ -8,7 +8,7 @@ import pytest
 
 from hermes_cli.gateway_agent import GatewayAgent
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
-from hermes_cli.gateway_connection import DISCONNECTED, GatewayConnection
+from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, GatewayConnection
 
 SID = "local-abc"
 
@@ -763,6 +763,23 @@ def test_a_transport_loss_at_submit_is_still_gateway_connection():
     assert result["failure_reason"] == "gateway_connection" and result["failure_retryable"] is False
 
 
+def test_a_submit_that_never_left_keeps_the_turn_for_the_resend():
+    """NOT_SENT: the owner never saw the prompt. The CLI keeps the turn's local state (no history row,
+    the ``/model --once`` pick) so the resend is the same turn, as a pre-submit notice does."""
+    conn = GatewayConnection(connect=connect_with(RefusingClient(GatewayClientError(NOT_SENT))))
+    conn.start(5)
+    try:
+        agent = GatewayAgent(connection=conn, session_id=SID)
+        pick = {"model": "picked-model", "provider": "openrouter"}
+        agent._turn_route, agent._turn_reasoning = dict(pick), None
+        result = agent.run_conversation("q", conversation_history=[])
+        assert result["failed"] is True and result["error"] == NOT_SENT
+        assert result["admitted"] is False and result["messages"] == []
+        assert agent._turn_route == pick  # the pick is still owed
+    finally:
+        conn.close()
+
+
 def test_model_switch_is_the_session_model_mutation_and_a_rebuilt_agent_shows_it(make_agent):
     """A session-scoped ``/model`` calls ``agent.switch_model`` (#134889 M1). The gateway commits
     the target as a generation-fenced ``session.mutate model`` (no key or endpoint leaves the CLI),
@@ -953,8 +970,8 @@ def test_another_viewer_answering_a_vault_prompt_releases_mains_panel(make_agent
 def test_a_withdrawal_for_another_request_leaves_the_panel_open(make_agent):
     agent, _client = make_agent([])
     closed = []
-    agent.modal_withdraw_callback = closed.append
-    agent._open_request = ("srq-mine", "clarify")
+    agent.modal_withdraw_callback = lambda method, owner=None: closed.append(method)
+    agent._open_request = ("srq-mine", "clarify", threading.get_ident())
     agent._on_request_withdrawn({"id": "srq-other", "method": "clarify", "reason": "resolved"})
     assert closed == []
     agent._on_request_withdrawn({"id": "srq-mine", "method": "clarify", "reason": "resolved"})

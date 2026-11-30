@@ -98,6 +98,20 @@ describe('blockingGauge / planBlocks (the one rule, agent/plan_limits.py twin)',
     expect(usageTag(dayFull, 'a/low')).toBeNull()
   })
 
+  it("subscription-billed rows: never dimmed, no Free tag", () => {
+    const subscribed: Provider = {
+      ...dayFull,
+      plan_usage: { ...dayFull.plan_usage!, subscription_model_ids: ['a/zero'] }
+    }
+
+    expect(planBlocks(subscribed, 'a/zero')).toBe(false)
+    expect(usageTag(subscribed, 'a/zero')).toBeNull()
+    expect(usageTag(subscribed, 'a/free:free')).toBe('free')
+    expect(usageTag(subscribed, 'a/large')).toBe('top_tier')
+    // An older backend without the field: unchanged.
+    expect(usageTag(dayFull, 'a/zero')).toBe('free')
+  })
+
   it('formats the reset compactly', () => {
     expect(formatResetsIn(NOW + 30_000, NOW)).toBe('soon')
     expect(formatResetsIn(NOW + 12 * 60_000, NOW)).toBe('12m')
@@ -123,25 +137,25 @@ describe('usageLimitDialog', () => {
     expect(dialog.title).toBe('Limit reached')
     expect(dialog.confirmLabel).toBe('Switch to Model Free (free)')
     expect(dialog.switchValue).toBe('example/model-free:free --provider nous --session')
-    expect(dialog.detail).toBe("You've hit your daily limit · resets 15:56\nOr add credits with /topup.")
+    expect(dialog.detail).toBe("You've hit your daily limit · resets 15:56\nOr add credits with /billing topup.")
   })
 
   it('names the Keep going setting when a balance is waiting', () => {
     const dialog = usageLimitDialog({ ...limit, credits: { action: 'use_credits' } } as never)
 
-    expect(dialog.detail.endsWith('Or turn on Keep going in /topup to use your credits.')).toBe(true)
+    expect(dialog.detail.endsWith('Or turn on Keep going in /billing topup to use your credits.')).toBe(true)
   })
 
   it('names both steps when Keep going is off and there is no balance', () => {
     const dialog = usageLimitDialog({ ...limit, credits: { action: 'add_credits_and_keep_going' } } as never)
 
-    expect(dialog.detail.endsWith('Or add credits and turn on Keep going in /topup.')).toBe(true)
+    expect(dialog.detail.endsWith('Or add credits and turn on Keep going in /billing topup.')).toBe(true)
   })
 
-  it('without a model to offer, the confirm opens /topup', () => {
+  it('without a model to offer, the confirm opens /billing topup', () => {
     const dialog = usageLimitDialog({ ...limit, suggestions: [] } as never)
 
-    expect(dialog.confirmLabel).toBe('Open /topup')
+    expect(dialog.confirmLabel).toBe('Open /billing topup')
     expect(dialog.switchValue).toBeNull()
   })
 })

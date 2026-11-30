@@ -109,6 +109,27 @@ class TestDynamicSchemaBuilder:
         assert props["duration"]["minimum"] == 1
         assert props["duration"]["maximum"] == 15
 
+    def test_a_backend_adds_its_own_usage_notes_to_the_description(self, cfg_home):
+        """``description_notes`` from ``capabilities()`` end the description as ``- <note>`` lines, in
+        order, for any backend; a backend that returns none adds nothing."""
+        from tools.video_generation_tool import _build_dynamic_video_schema
+
+        class _NotedProvider(_BothModalitiesProvider):
+            name = "noted"
+
+            def capabilities(self) -> dict[str, Any]:
+                return {**super().capabilities(), "description_notes": ["first note", "second note"]}
+
+        video_gen_registry.register_provider(_BothModalitiesProvider())
+        video_gen_registry.register_provider(_NotedProvider())
+        _write_cfg(cfg_home, {"video_gen": {"provider": "both", "model": "family-a"}})
+        plain = _build_dynamic_video_schema()["description"]
+        _write_cfg(cfg_home, {"video_gen": {"provider": "noted", "model": "family-a"}})
+        noted = _build_dynamic_video_schema()["description"]
+
+        assert noted.endswith("- first note\n- second note")
+        assert "note" not in plain.splitlines()[-1]
+
     def test_i2v_only_model_does_not_claim_text_to_video(self, cfg_home):
         """A dual-modality backend with an i2v-only active model must not
         contradict the model caveat with a 'supports both' line."""

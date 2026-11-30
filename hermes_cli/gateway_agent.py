@@ -18,8 +18,9 @@ import time
 import uuid
 from contextlib import suppress
 
+from agent.notice_clear import deliver_notice_clear
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
-from hermes_cli.gateway_connection import DISCONNECTED, CallStopped, lost_before
+from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ class GatewayAgent:
     platform = "cli"
     _supports_active_turn_redirect = True
 
-    def __init__(self, *, session_db=None, session_id=None, model=None, provider=None, base_url=None,
+    def __init__(self, *, session_db=None, persistence=None, session_id=None, model=None, provider=None, base_url=None,
                  api_mode=None, max_iterations=90, quiet_mode=True, tool_progress_mode="all",
                  reasoning_config=None, service_tier=None, clarify_callback=None, connection_callback=None,
                  connection_update_callback=None,
@@ -105,6 +106,7 @@ class GatewayAgent:
             raise GatewayClientError("Gateway session unavailable; no local fallback")
         self.connection = conn
         self._session_db = session_db
+        self.persistence = persistence
         self.session_id = session_id
         self.model = model or ""
         self.provider = provider or ""
@@ -136,7 +138,7 @@ class GatewayAgent:
         # Closes the CLI's open modal for one server-request method when the gateway withdraws it
         # (``request.cancel``: another viewer answered, the turn ended); called off the agent thread.
         self.modal_withdraw_callback = modal_withdraw_callback
-        self._open_request = None  # (request id, method) of the server request a modal is answering
+        self._open_request = None  # (request id, method, asking thread) of the server request a modal is answering
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
@@ -178,6 +180,8 @@ class GatewayAgent:
         self._epoch = None  # the connection epoch this turn was submitted on
         self._interrupt_sent_at = None
         self._rate_limit_state = None
+        # When the gateway agent's prompt cache goes cold (epoch seconds; ``session.usage``), None = unknown.
+        self.prompt_cache_warm_until = None
         self._config_context_length = None
         # Session-scope settings the gateway applies (its turn renders tools in this mode, its agent asks
         # for this effort): written once main's rebuilt agent is ready, then on every change.
@@ -210,6 +214,8 @@ class GatewayAgent:
         self.reasoning_callback = reasoning_callback
         self.service_tier = service_tier
         state = self._state()
+        # Before its first usage frame, the end this viewer already heard (a resume's saved clock).
+        self.prompt_cache_warm_until = state.cache_warm_until
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
         if state.usage:
@@ -222,7 +228,7 @@ class GatewayAgent:
 
     @tool_progress_mode.setter
     def tool_progress_mode(self, mode):
-        """``/verbose`` / ``/focus``: ``config.set verbose`` with the explicit mode (never ``cycle``, which
+        """``/verbose`` / ``/verbose focus``: ``config.set verbose`` with the explicit mode (never ``cycle``, which
         could drift from the CLI's own cycle)."""
         if mode == self._tool_progress_mode or mode not in {"off", "new", "all", "verbose"}:
             self._tool_progress_mode = mode
@@ -525,6 +531,9 @@ class GatewayAgent:
             self._api_output_history = [float(tps) * float(latency)]
         if "rate_limit" in usage:
             self._rate_limit_state = _rate_limit_state(usage.get("rate_limit"))
+        speaks, warm_until = usage_warm_until(usage)
+        if speaks:  # a complete dict or the cold frame: an absent end = unknown now
+            self.prompt_cache_warm_until = warm_until
         if usage.get("model"):
             self.model = usage["model"]
         if usage.get("provider"):
@@ -552,6 +561,7 @@ class GatewayAgent:
         self._context_tokens = self._turn_calls_base = 0
         self._turn_base_usage_anchor = self._turn_api_calls = None
         self._api_latency_history, self._api_output_history = [], []
+        self.prompt_cache_warm_until = None
 
     def reset_session_state(self, *a, **k):
         """/new, /resume and /branch, after the ``session_id`` switch: drop the previous session's
@@ -773,10 +783,7 @@ class GatewayAgent:
                 # Building the params consumes a ``/model --once`` pick (``_take_turn_route``).
                 notice = self._prepare_submit(turn)
                 if notice:
-                    # Refused before prompt.submit: nothing was admitted, so the CLI keeps the turn's
-                    # local state (no history row, the /model --once pick and notes) for the resend.
-                    return {**self._failed(history, user_message, notice, failure_reason="gateway_connection"),
-                            "messages": history, "admitted": False}
+                    return self._unadmitted(history, user_message, notice)
                 params = self._submit_params(user_message, persist_user_message, turn_author)
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
@@ -794,6 +801,8 @@ class GatewayAgent:
                 return self._failed(history, user_message, str(exc),
                                     failure_reason="session_busy" if busy else None, retryable=busy)
             except GatewayClientError as exc:
+                if str(exc) == NOT_SENT:
+                    return self._unadmitted(history, user_message, str(exc))
                 return self._failed(history, user_message, str(exc), failure_reason="gateway_connection")
             if (receipt or {}).get("voice_stopped") is True:
                 return self._voice_stopped(history)
@@ -863,7 +872,8 @@ class GatewayAgent:
             self.connection.reattach(turn.session_id, abandon=self._stop(turn))
         self.connection.start()
         self._sync_show_reasoning()
-        return self._lost_turn_notice()
+        notice = self._lost_turn_notice()
+        return f"Your message was not sent.\n{notice}" if notice else ""
 
     def _lost_turn_notice(self):
         from hermes_cli.gateway_chat_view import pending_lines
@@ -1085,7 +1095,7 @@ class GatewayAgent:
 
     def _on_notice_clear(self, payload, stream_callback, starts):
         if self.notice_clear_callback is not None:
-            self.notice_clear_callback(payload.get("key"))
+            deliver_notice_clear(self.notice_clear_callback, payload.get("key"), payload.get("scope"))
 
     def _on_reaction(self, payload, stream_callback, starts):
         if self.reaction_callback is not None:
@@ -1170,7 +1180,7 @@ class GatewayAgent:
         answers it on this (agent) thread, through the callback HermesCLI registered for the turn; the
         answer travels only in the JSON-RPC response frame."""
         method = frame["method"]
-        self._open_request = (frame["id"], method)
+        self._open_request = (frame["id"], method, threading.get_ident())
         try:
             answer = _SERVER_REQUESTS[method](self, frame.get("params") or {})
         except Exception:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
@@ -1192,7 +1202,7 @@ class GatewayAgent:
         if current is None or payload.get("id") != current[0] or self.modal_withdraw_callback is None:
             return
         try:
-            self.modal_withdraw_callback(current[1])
+            self.modal_withdraw_callback(current[1], owner=current[2])
         except Exception:  # health: allow BLE001 -- a broken teardown must not stop the connection pump
             logger.debug("modal withdraw for %s failed", current[1], exc_info=True)
 
@@ -1272,6 +1282,13 @@ class GatewayAgent:
         self._give_back_turn_route()  # nothing was admitted: a ``/model --once`` pick is still owed
         self._emit_print(t("cli.voice.stop_phrase_typed"))
         return {**_RESULT_DEFAULTS, "messages": list(history), "voice_stopped": True, "session_id": self.session_id}
+
+    def _unadmitted(self, history, user_message, error):
+        """A turn the owner never saw (a pre-submit notice, or a submit that was never sent): the CLI
+        keeps its local state (no history row, the ``/model --once`` pick and notes) for the resend."""
+        self._give_back_turn_route()
+        return {**self._failed(history, user_message, error, failure_reason="gateway_connection"),
+                "messages": history, "admitted": False}
 
     def _failed(self, history, user_message, error, *, failure_reason=None, retryable=False):
         """``failure_reason="gateway_connection"``: the CLI shows ``error`` as written instead of

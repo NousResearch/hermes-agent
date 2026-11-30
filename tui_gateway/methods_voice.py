@@ -11,6 +11,7 @@ from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
 method = _registry.method
+_profile_scoped = _registry.profile_scoped
 
 
 # ── Voice state: HERMES_VOICE / HERMES_VOICE_TTS are runtime-only env flags (never config.yaml)
@@ -142,11 +143,12 @@ def _tts_lease_async(lease: str, active: bool) -> None:
     block the toggle's reply). Best-effort."""
     def _run():
         try:
-            from tools.tts_tool_lifecycle import acquire_tts_lease, release_tts_lease
+            from speech.synthesis.lifecycle import acquire_tts_lease, release_tts_lease
             (acquire_tts_lease if active else release_tts_lease)(lease)
         except Exception as e:
             logger.debug("voice: tts lease %s active=%s failed: %s", lease, active, e)
-    threading.Thread(target=_run, name=f"tts-lease-{lease}", daemon=True).start()
+    from agent.memory_provider import spawn_context_thread
+    spawn_context_thread(_run, name=f"tts-lease-{lease}").start()
 
 
 def _running_sessions() -> list:
@@ -175,15 +177,16 @@ def _tts_stream_begin() -> Optional[queue.Queue]:
         return None
     try:
         from tools.tts_tool import check_tts_requirements
-        from tools.tts_tool_speaker import stream_tts_to_speaker
+        from speech.synthesis.speaker import stream_tts_to_speaker
         if not check_tts_requirements():
             return None
     except Exception:
         return None
     _tts_stream_stop()
+    from agent.memory_provider import spawn_context_thread
     text_queue: queue.Queue = queue.Queue()
     stop, done = threading.Event(), threading.Event()
-    threading.Thread(target=stream_tts_to_speaker, args=(text_queue, stop, done), daemon=True).start()
+    spawn_context_thread(stream_tts_to_speaker, name="voice-tts-stream", args=(text_queue, stop, done)).start()
     global _tts_stream_state
     with _tts_stream_lock:
         _tts_stream_state = {"stop": stop, "done": done}
@@ -201,13 +204,13 @@ def _tts_stream_stop(user_barge: bool = True) -> None:
         return
     if user_barge and not state["done"].is_set():
         import traceback
-        from tools.tts_streaming import mark_speech_interrupted
+        from speech.synthesis.streaming import mark_speech_interrupted
         logger.debug("TTS CUT: _tts_stream_stop(user_barge=True) — new turn or "
                      "interrupt cutting in-flight TTS\n%s", "".join(traceback.format_stack()))
         mark_speech_interrupted()
     state["stop"].set()
     with contextlib.suppress(Exception):
-        from tools.voice_mode import stop_playback
+        from speech.voice.mode import stop_playback
         stop_playback()
 
 
@@ -251,7 +254,7 @@ def _full_duplex_listener() -> None:
     """Mic live from utterance-submit to turn-complete; a trip transcribes -> ``voice.transcript``."""
     global _fd_listener_active
     try:
-        from tools.voice_mode import (full_duplex_listen, is_audio_output_active,
+        from speech.voice.mode import (full_duplex_listen, is_audio_output_active,
                                       transcribe_recording)
 
         def _should_stop() -> bool:
@@ -297,8 +300,8 @@ def _fd_trip(phase: str) -> None:
     """Listener tripped: latch the interruption, cut TTS FIRST (so a stale reply can never
     speak), and during generation also interrupt every running turn (the ``agent.interrupt()``
     seam ``session.interrupt`` uses)."""
-    from tools.tts_streaming import mark_speech_interrupted
-    from tools.voice_mode import stop_playback
+    from speech.synthesis.streaming import mark_speech_interrupted
+    from speech.voice.mode import stop_playback
     mark_speech_interrupted()
     if phase == "playback":
         logger.debug("TTS CUT: full-duplex listener tripped during playback")
@@ -327,7 +330,7 @@ def _deliver_fd_transcript(text: str) -> None:
     """Emit the captured interjection; a bare stop phrase also ends the voice chat. The stop
     check must never break delivery (stubbed voice_mode in tests, partial installs)."""
     try:
-        from tools.voice_mode_transcript import is_voice_stop_phrase
+        from speech.voice_mode_transcript import is_voice_stop_phrase
         is_stop = is_voice_stop_phrase(text)
     except Exception:
         is_stop = False
@@ -354,7 +357,8 @@ def _speak_text_with_barge(text: str) -> None:
             done.set()
             with _fd_listener_lock:
                 _fd_speak_pipelines.discard((stop, done))
-    threading.Thread(target=_speak, daemon=True).start()
+    from agent.memory_provider import spawn_context_thread
+    spawn_context_thread(_speak, name="voice-tts-speak").start()
     _arm_barge_listener_if_enabled()
 
 
@@ -407,7 +411,7 @@ def _release_wake_for_transport(transport: Transport) -> bool:
             return False
         _wake_owner_transport, _wake_owner_surface = None, ""
     try:
-        from tools.wake_word import stop_listening
+        from speech.wake_word.listener import stop_listening
         stop_listening(owner=transport)
     except Exception as e:
         logger.debug("wake stop failed: %s", e)
@@ -429,7 +433,7 @@ def _wake_resume_if_owner(owner: Transport, *, retry_seconds: float = 15.0,
     a voice turn can fail while the device is still being released (browser WebRTC tracks release
     async), so an exception retries in a background thread until it sticks, the lease changes hands,
     or ``retry_seconds`` elapses. ``False`` (lease gone / other owner) is final — never retried."""
-    from tools.wake_word import resume_listening
+    from speech.wake_word.listener import resume_listening
     try:
         return resume_listening(owner=owner)
     except Exception as e:
@@ -481,7 +485,7 @@ def _frame_fields(frame: dict) -> dict:
 def _wake_probe(cfg: dict, params: dict, surface: str) -> tuple[str, dict]:
     """``(capture_mode, requirements)``; capture stamped so the probe matches what would arm.
     Desktop (gui) prefers client capture (Mac mic → wake.feed PCM); CLI/TUI stay local."""
-    from tools.wake_word import check_wake_word_requirements, resolve_capture_mode
+    from speech.wake_word.listener import check_wake_word_requirements, resolve_capture_mode
     prefer_client = surface in ("gui", "desktop") or bool(params.get("client_capture"))
     capture_mode = resolve_capture_mode(cfg, prefer_client=prefer_client)
     return capture_mode, check_wake_word_requirements({**cfg, "capture": capture_mode})
@@ -490,7 +494,7 @@ def _wake_probe(cfg: dict, params: dict, surface: str) -> tuple[str, dict]:
 def _wake_detect_handler(transport, sid: str, phrase: str, new_session: bool):
     """On-detect callback: pause, verify ownership, emit ``wake.detected`` on the owner's transport."""
     def _on_detect() -> None:
-        from tools.wake_word import get_last_match, owns_listener, pause_listening
+        from speech.wake_word.listener import get_last_match, owns_listener, pause_listening
         if not pause_listening(owner=transport) or not owns_listener(transport):
             return
         if _transport_is_dead(transport):
@@ -504,6 +508,7 @@ def _wake_detect_handler(transport, sid: str, phrase: str, new_session: bool):
         try:
             _emit("wake.detected", sid, {
                 "phrase": matched_phrase or phrase, "profile": matched_profile or None,
+                # detached-spawn: ok — not a spawn: a wake.detected event field
                 "start_new_session": new_session})
         finally:
             reset_transport(token)
@@ -529,6 +534,12 @@ def _(rid, params: dict) -> dict:
     transport = _caller_transport()
     # Each call updates what it names: the Desktop sends ``desktop_local`` on its own, so a backend older
     # than the field refuses only that call and keeps the ``server_requests`` it already accepted.
+    # A refused ``client`` answers before anything else in the call takes effect.
+    if "client" in params and hasattr(transport, "client_identity"):
+        from gateway.session_client import client_problem, normalized_client
+        if problem := client_problem(params["client"]):
+            return _err(rid, 4001, f"client {problem}")
+        transport.client_identity = normalized_client(params["client"])
     if "server_requests" in params:
         server_requests.advertise(transport, bool(params.get("server_requests")))
     if "desktop_local" in params and hasattr(transport, "auth_identity"):
@@ -536,7 +547,19 @@ def _(rid, params: dict) -> dict:
         if transport.desktop_local:
             from tui_gateway import server
             server.begin_local_desktop_boot()
-    return _ok(rid, {"server_requests": sorted(contracts.SERVER_REQUESTS), "declines_not_shown": True})
+    return _ok(rid, {"server_requests": sorted(contracts.SERVER_REQUESTS), "declines_not_shown": True,
+                     "canonical_clarify_batch": True,
+                     "client_activity": getattr(transport, "client_presence", None) is not None})
+
+
+@method("client.activity")
+def _(rid, params: dict) -> dict:
+    """Whether the user is at the calling client, for the sessions it shows (gateway/session_presence.py).
+    A transport that keeps no presence accepts it and keeps nothing."""
+    from gateway.session_presence import report
+    if problem := report(_caller_transport(), params):
+        return _err(rid, 4001, problem)
+    return _ok(rid, {})
 
 
 @method("ping")
@@ -558,7 +581,7 @@ def _(rid, params: dict) -> dict:
     def refused(reason, **extra):
         return _ok(rid, {"started": False, "reason": reason, **extra})
     try:
-        from tools.wake_word import (
+        from speech.wake_word.listener import (
             WakeWordInUse, detector_frame_info, load_wake_word_config, owns_listener,
             start_listening, wake_phrase, wake_surface_enabled)
     except Exception as e:
@@ -614,7 +637,7 @@ def _(rid, params: dict) -> dict:
     disabled_persisted = False
     if params.get("persist"):
         try:
-            from tools.wake_word import load_wake_word_config
+            from speech.wake_word.listener import load_wake_word_config
             currently_enabled = bool(load_wake_word_config().get("enabled"))
         except Exception:
             currently_enabled = True
@@ -626,7 +649,7 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     """Release the mic (e.g. while the desktop's browser captures audio)."""
     try:
-        from tools.wake_word import pause_listening
+        from speech.wake_word.listener import pause_listening
         paused = pause_listening(owner=_caller_transport())
         logger.info("wake.pause: detector paused=%s", paused)
     except Exception as e:
@@ -646,7 +669,7 @@ def _(rid, params: dict) -> dict:
 @method("wake.status")
 def _(rid, params: dict) -> dict:
     try:
-        from tools.wake_word import (
+        from speech.wake_word.listener import (
             audio_is_silent, detector_frame_info, get_input_device_status, is_listening,
             load_wake_word_config, owns_listener, silent_audio_hint)
         cfg = load_wake_word_config()
@@ -701,7 +724,7 @@ def _(rid, params: dict) -> dict:
     if params.get("sample_rate") is not None and int(params["sample_rate"]) not in (0, 16000):
         return _err(rid, 4001, "wake.feed only accepts 16 kHz PCM")
     try:
-        from tools.wake_word import feed_audio
+        from speech.wake_word.listener import feed_audio
         ok = feed_audio(owner=_caller_transport(), pcm_int16=pcm)
     except Exception as e:
         logger.debug("wake.feed failed: %s", e)
@@ -714,7 +737,7 @@ def _voice_toggle_status(rid, params: dict) -> dict:
     # working; record_key lets the TUI bind and display the shortcut.
     payload = _voice_status_payload()
     try:
-        from tools.voice_mode import check_voice_requirements
+        from speech.voice.mode import check_voice_requirements
         reqs = check_voice_requirements()
         payload.update({k: bool(reqs.get(k)) for k in ("available", "audio_available", "stt_available")},
                        details=reqs.get("details") or "")
@@ -731,7 +754,7 @@ def _voice_toggle_mode(rid, params: dict) -> dict:
     if enabled:
         # Spoken-stop hint for the client; sourced from voice.stop_phrases, empty when disabled.
         with contextlib.suppress(Exception):
-            from tools.voice_mode_transcript import voice_stop_hint
+            from speech.voice_mode_transcript import voice_stop_hint
             stop_hint = voice_stop_hint()
         # Speech output already on → warm the engine now, not on the first reply.
         if _voice_tts_enabled():
@@ -770,6 +793,7 @@ _VOICE_TOGGLE_ACTIONS = {
 
 
 @method("voice.toggle")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """CLI parity for ``/voice``: ``status``; ``on``/``off`` flip voice *mode* (off also tears
     down the continuous loop); ``tts`` toggles speech output (requires mode on)."""
@@ -853,7 +877,7 @@ def _(rid, params: dict) -> dict:
         max_rec = _voice_cfg_number(voice_cfg.get("max_recording_seconds"), 120.0)
         # Hand the mic to STT if the wake detector holds it; a terminal capture event resumes it.
         with contextlib.suppress(Exception):
-            from tools.wake_word import pause_listening
+            from speech.wake_word.listener import pause_listening
             wake_paused = pause_listening(owner=transport)
         if wake_paused:
             with _voice_sid_lock:
@@ -882,6 +906,7 @@ def _(rid, params: dict) -> dict:
 
 
 @method("voice.tts")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     text = params.get("text", "")
     if not text:
@@ -890,7 +915,8 @@ def _(rid, params: dict) -> dict:
         import hermes_cli.voice
     except Exception as e:
         return _err(rid, 5026, "voice module not available" if isinstance(e, ImportError) else str(e))
-    threading.Thread(target=_speak_text_with_barge, args=(text,), daemon=True).start()
+    from agent.memory_provider import spawn_context_thread
+    spawn_context_thread(_speak_text_with_barge, name="voice-tts-rpc", args=(text,)).start()
     return _ok(rid, {"status": "speaking"})
 
 

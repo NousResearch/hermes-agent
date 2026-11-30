@@ -6,6 +6,7 @@ import path from 'node:path'
 import yaml from 'js-yaml'
 import { expect, test } from 'vitest'
 
+import { mountTypeFor } from '../../apps/desktop/electron/appimage-payload-shared.mjs'
 import { candidateSmokeHermesHomes, predictSmokeHermesHome, resolveSmokeLaunch, runInstalledDesktopSmoke, smokeEnvironment } from '../../tests/install/e2e-assets/desktop-smoke.ts'
 import { sourceRuntimeSettleCommand } from '../../tests/install/e2e-assets/source-runtime-settle.mjs'
 import { assertUpdateWindowBackendOrigin, assertUpdateWindowProcess } from '../../tests/install/e2e-assets/update-window-chat.mjs'
@@ -79,7 +80,7 @@ test('provider reconfiguration preserves feed, plugins, history and explicit fix
 
   try {
     const feed = { desktop_feed_base_url: 'http://127.0.0.1:8123/feed' }
-    fs.writeFileSync(path.join(home, 'config.yaml'), yaml.dump({ updates: feed, plugins: { witness: true }, model: { temperature: 0.7 } }))
+    fs.writeFileSync(path.join(home, 'config.yaml'), yaml.dump({ updates: feed, plugins: { witness: true }, model: { temperature: 0.7 }, stt: { provider: 'local' } }))
     fs.writeFileSync(path.join(home, 'state.db'), 'history witness')
     fs.writeFileSync(path.join(home, '.env'), 'OTHER_TEST_VALUE=kept\nMOCK_API_KEY=old\n')
     writeMockProviderConfig(home, 'http://127.0.0.1:9000')
@@ -96,6 +97,7 @@ test('provider reconfiguration preserves feed, plugins, history and explicit fix
       custom_providers: [{ name: 'Mock', base_url: 'http://127.0.0.1:9001/v1', key_env: 'OPENAI_API_KEY' }],
       auxiliary: { title_generation: { enabled: false } }, approvals: { mode: 'smart' }, display: { interim_assistant_messages: true },
       onboarding: { run: false },
+      stt: { provider: 'local', enabled: false },
     })
     expect(fs.readFileSync(path.join(home, '.env'), 'utf8')).toBe('OTHER_TEST_VALUE=kept\nMOCK_API_KEY=e2e-mock-key\n')
     expect(fs.readFileSync(path.join(home, 'state.db'), 'utf8')).toBe('history witness')
@@ -750,6 +752,40 @@ test.each<[Record<string, string | null> | undefined]>([
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
+test('the post-update smoke reseeds the profile the update kept, but no home outside the run', async (): Promise<void> => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-post-update-'))
+  const home = path.join(root, 'home')
+  const userData = path.join(root, 'root', 'user-data')
+  const exe = path.join(root, 'root', 'fake-desktop')
+  fs.mkdirSync(path.join(root, 'root'), { recursive: true })
+  fs.writeFileSync(exe, '#!/bin/sh\nexit 1\n')
+  fs.chmodSync(exe, 0o755)
+  fs.writeFileSync(path.join(root, 'install-stamp.json'), JSON.stringify({ payload: 'bundled', bundleEnv: {} }))
+  // What the OLD phase and the update left in the profile.
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: ares\n')
+  fs.writeFileSync(path.join(home, 'sessions', 'old.json'), '{}')
+
+  const refuseLaunch = async (): Promise<never> => { throw new Error('launch refused by test') }
+
+  const options = { exe, root: path.join(root, 'root'), origin: 'bundled' as const, home, 'user-data': userData, out: root,
+    'expect-commit': 'a'.repeat(40) }
+
+  try {
+    await expect(runInstalledDesktopSmoke({ ...options, phase: 'new' }, refuseLaunch)).rejects.toThrow('launch refused by test')
+    expect(yaml.load(fs.readFileSync(path.join(home, 'config.yaml'), 'utf8'))).toMatchObject({ model: { provider: 'custom' }, display: { skin: 'ares' } })
+    expect(fs.readFileSync(path.join(home, 'sessions', 'old.json'), 'utf8')).toBe('{}')
+
+    // A fresh-install smoke still refuses the same populated profile.
+    await expect(runInstalledDesktopSmoke({ ...options, phase: 'installed' }, refuseLaunch)).rejects.toThrow('refusing to seed an existing profile')
+
+    // A prediction that falls through to a home this run never made is someone's real profile.
+    fs.writeFileSync(path.join(root, 'install-stamp.json'),
+      JSON.stringify({ payload: 'bundled', bundleEnv: { HERMES_HOME: null, HERMES_DESKTOP_USER_DATA_DIR: null } }))
+    await expect(runInstalledDesktopSmoke({ ...options, phase: 'new' }, refuseLaunch)).rejects.toThrow("is not one of this run's homes")
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
 test('writeEnvFile without a URL keeps the journey provider endpoint', (): void => {
   // The install e2e configures the mock provider through the CLI, which writes
   // OPENAI_BASE_URL/OPENAI_API_KEY. The desktop smoke then calls writeEnvFile with
@@ -791,4 +827,51 @@ test('re-writing the same provider config is byte-identical', (): void => {
       'OPENAI_BASE_URL=http://127.0.0.1:9000/v1\n# keep me\nOTHER_TEST_VALUE=kept\n'
       + 'MOCK_API_KEY=e2e-mock-key\nOPENAI_API_KEY=e2e-mock-key\n')
   } finally { fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+test('shared mountTypeFor handles escaped mountinfo paths and relaunch reuses only the run home', async (): Promise<void> => {
+  const mountinfo = [
+    '22 1 0:21 / / rw,relatime - ext4 /dev/vda1 rw',
+    '99 22 0:55 / /tmp/.mount_Hermes\\040Test ro,nosuid - fuse.HermesBundled HermesBundled ro',
+  ].join('\n')
+
+  expect(mountTypeFor('/tmp/.mount_Hermes Test/resources', mountinfo)).toBe('fuse.HermesBundled')
+  expect(mountTypeFor('/home/user/bundles', mountinfo)).toBe('ext4')
+  expect(mountTypeFor('/tmp/.mount_Hermes', mountinfo)).toBe('ext4')
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-relaunch-'))
+  const home = path.join(root, 'home')
+  const userData = path.join(root, 'user-data')
+  const exe = path.join(root, 'Hermes.AppImage')
+  const stamp = path.join(root, 'installed-stamp.json')
+  const payloadRoot = path.join(root, 'bundles', 'key', 'agent-payload')
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: ares\n')
+  fs.writeFileSync(exe, '#!/bin/sh\nexit 1\n')
+  fs.chmodSync(exe, 0o755)
+  fs.writeFileSync(stamp, JSON.stringify({ payload: 'bundled', bundleEnv: {} }))
+
+  const refuseLaunch = async (): Promise<never> => { throw new Error('launch refused by test') }
+
+  try {
+    // Missing --stamp fails closed before launch in --appimage mode.
+    await expect(runInstalledDesktopSmoke({
+      exe, root: payloadRoot, origin: 'bundled', home, 'user-data': userData, out: root,
+      phase: 'installed', 'expect-commit': 'a'.repeat(40), appimage: true,
+    }, refuseLaunch)).rejects.toThrow('--appimage requires Linux bundled mode and --stamp')
+
+    if (process.platform === 'linux') {
+      // Relaunch requires the stable payload copy to exist already and admits the populated run home.
+      await expect(runInstalledDesktopSmoke({
+        exe, root: payloadRoot, origin: 'bundled', home, 'user-data': userData, out: root,
+        phase: 'relaunch', 'expect-commit': 'a'.repeat(40), appimage: true, stamp,
+      }, refuseLaunch)).rejects.toThrow(/ENOENT/)
+
+      fs.mkdirSync(payloadRoot, { recursive: true })
+      await expect(runInstalledDesktopSmoke({
+        exe, root: payloadRoot, origin: 'bundled', home, 'user-data': userData, out: root,
+        phase: 'relaunch', 'expect-commit': 'a'.repeat(40), appimage: true, stamp,
+      }, refuseLaunch)).rejects.toThrow('launch refused by test')
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })

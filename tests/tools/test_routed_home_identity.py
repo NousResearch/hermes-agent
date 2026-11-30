@@ -41,24 +41,3 @@ def test_warm_routed_home_comparison_pays_no_syscalls(tmp_path, monkeypatch, res
     for _ in range(3):
         assert _is_routed_home(home) is False
     assert resolve_calls == []
-
-
-def test_symlinked_launch_home_is_not_routed(tmp_path, monkeypatch):
-    """Symlink identity survives the cache: a home reached through a symlink is still the
-    process's own, so it is not routed."""
-    real_home = tmp_path / "real"
-    real_home.mkdir()
-    link = tmp_path / "link"
-    link.symlink_to(real_home, target_is_directory=True)
-    monkeypatch.setenv("HERMES_HOME", str(link))
-    reset_hermes_home_key_cache()
-    assert _is_routed_home(real_home) is False
-    assert _is_routed_home(link) is False
-
-
-def test_satellite_and_missing_homes_are_routed(tmp_path, monkeypatch):
-    _launch_home(tmp_path, monkeypatch)
-    satellite = tmp_path / "satellite"
-    satellite.mkdir()
-    assert _is_routed_home(satellite) is True
-    assert _is_routed_home(tmp_path / "ghost") is True

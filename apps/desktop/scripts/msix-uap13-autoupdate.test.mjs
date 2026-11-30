@@ -153,6 +153,19 @@ test('Store, commit, dev, light, and channel-request builds strictly exclude uap
   expect(embedded).toContain('<uap13:AppInstaller File="app\\resources\\Update.appinstaller" />')
 })
 
+test('uap13:AutoUpdate lands before the closing </Properties> at any indentation, or the manifest is refused', () => {
+  const template = fs.readFileSync(path.join(desktop, 'assets/msix-manifest.xml'), 'utf8')
+  const tabbed = template.replace(/^[ \t]*<\/Properties>/m, '\t</Properties>')
+  expect(tabbed).not.toBe(template)
+  expect(embedAutoUpdateManifest(tabbed)).toMatch(
+    /<uap13:AutoUpdate>\s*<uap13:AppInstaller File="app\\resources\\Update\.appinstaller" \/>\s*<\/uap13:AutoUpdate>\s*<\/Properties>/
+  )
+  // A closing tag that does not start its line has no place to insert: refuse rather than drop the element.
+  const inline = template.replace(/\n[ \t]*<\/Properties>/, '</Properties>')
+  expect(inline).not.toBe(template)
+  expect(() => embedAutoUpdateManifest(inline)).toThrow('</Properties>')
+})
+
 test('electron-builder win.extraResources includes Update.appinstaller only for sideload release builds', async () => {
   const { createRequire } = await import('node:module')
   const req = createRequire(import.meta.url)

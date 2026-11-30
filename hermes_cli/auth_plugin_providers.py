@@ -81,7 +81,8 @@ class HomeScopedRegistry(dict):
         if not self._sync_pending or getattr(_SYNCING, "active", False):
             return
         import providers
-        if getattr(providers, "_discovering", False):
+        discovery_active = getattr(providers, "_discovery_active", None)
+        if discovery_active is not None and discovery_active():
             return
         _SYNCING.active = True  # the sync reads the registry
         try:

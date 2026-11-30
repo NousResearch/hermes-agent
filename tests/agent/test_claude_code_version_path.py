@@ -20,7 +20,7 @@ from agent.anthropic_adapter import _CLAUDE_CODE_VERSION_FALLBACK, _detect_claud
 def _install(directory, name: str) -> str:
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / name
-    path.write_text("#!/bin/sh\n")
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
     path.chmod(0o755)
     return str(path)
 
@@ -57,3 +57,34 @@ def test_path_hit_is_probed_first(monkeypatch, tmp_path):
     _cli_versions(monkeypatch, {on_path: "2.1.400", stale: "2.1.100"})
 
     assert _detect_claude_code_version() == "2.1.400"
+
+
+def _oauth_user_agent_version(monkeypatch) -> str:
+    """The Claude Code version a fresh process sends on a real OAuth client."""
+    monkeypatch.setattr(adapter, "_claude_code_version_cache", None)
+    client = adapter.build_anthropic_client("sk-ant-oat01-" + "fake-identity-probe")
+    user_agent = client.default_headers["user-agent"]
+    assert user_agent.startswith("claude-code/") and user_agent.endswith(" (external, cli)")
+    return user_agent[len("claude-code/"):-len(" (external, cli)")]
+
+
+def test_oauth_identity_without_a_cli_is_at_or_above_the_model_gate(monkeypatch):
+    """No CLI found (GUI PATH, other HOME): the OAuth identity must still clear Opus 5.5's gate."""
+    monkeypatch.setattr(adapter, "_claude_code_candidates", list)
+    sent = tuple(int(part) for part in _oauth_user_agent_version(monkeypatch).split("."))
+    assert sent >= adapter._CLAUDE_CODE_VERSION_FLOOR
+
+
+@pytest.mark.parametrize("first", [
+    "2.1.278",          # stale release below the Opus 5.5 gate
+    "2.1.80-beta.1",    # stale prerelease: the suffix must not bypass the floor
+    "2.1.300,beta",     # not a version: would ride into the header
+    "\u0662.\u0661.\u0664\u0660\u0660",  # Arabic-Indic digits: isdigit() but not header-safe ASCII
+])
+def test_unusable_first_cli_does_not_shadow_a_current_one(monkeypatch, tmp_path, first):
+    stale = _install(tmp_path / "a", "claude")
+    current = _install(tmp_path / "b", "claude-code")
+    monkeypatch.setattr(adapter, "_claude_code_candidates", lambda: [stale, current])
+    _cli_versions(monkeypatch, {stale: first, current: "2.1.400"})
+
+    assert _oauth_user_agent_version(monkeypatch) == "2.1.400"

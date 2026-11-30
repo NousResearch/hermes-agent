@@ -12,8 +12,6 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
     model id (no alias, no qualifier) is returned untouched; explicit ``--base-url``/``--api-key``
     launches already carry their route.
     """
-    if 'model' not in params:
-        return _with_entry_default_model(params, config)  # with or without a launch key / endpoint
     model = params.get('model')
     if not isinstance(model, str) or not model.strip() or 'base_url' in params or 'api_key' in params:
         return params
@@ -40,12 +38,13 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
     return resolved
 
 
-def _with_entry_default_model(params: dict, config: dict) -> dict:
+def with_entry_default_model(params: dict, config: dict) -> dict:
     """A ``--provider <entry>`` pick without ``-m`` runs that entry's own default model, as the classic
     CLI resolves it (#86978); the profile default was sized and chosen for another endpoint. A pick
-    with no configured entry, or an entry without a default model, keeps the profile default."""
+    with no configured entry, or an entry without a default model, keeps the profile default. Not an
+    alias decode: the client's key and endpoint stay the client's (no ``model_requested`` stamp)."""
     provider = params.get('provider')
-    if not isinstance(provider, str) or not provider.strip():
+    if 'model' in params or not isinstance(provider, str) or not provider.strip():
         return params
     from hermes_cli.runtime_provider_custom import _get_named_custom_provider
     entry = _get_named_custom_provider(provider.strip(), config=config, resolve_credentials=False)

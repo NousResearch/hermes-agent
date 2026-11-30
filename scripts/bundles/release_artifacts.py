@@ -511,6 +511,11 @@ def _find_opc_zip_member(archive: zipfile.ZipFile, logical_name: str) -> str | N
     return matches[0] if len(matches) == 1 else None
 
 
+def _makeappx_codecs_only(archive: zipfile.ZipFile) -> bool:
+    """MakeAppx stores or deflates every part, so a part in any other codec is malformed, not one to decode."""
+    return all(info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for info in archive.infolist())
+
+
 def bundle_carries_sideload_autoupdate(
     bundle: Path,
     *,
@@ -526,6 +531,8 @@ def bundle_carries_sideload_autoupdate(
     *expected_bundle_uri*, identity, publisher, version, and ``<OnLaunch>`` settings."""
     try:
         with zipfile.ZipFile(bundle, "r") as outer:
+            if not _makeappx_codecs_only(outer):
+                return False
             bmanifest = ET.fromstring(outer.read("AppxMetadata/AppxBundleManifest.xml"))
             b_id = bmanifest.find("{*}Identity")
             if b_id is None or (
@@ -539,14 +546,16 @@ def bundle_carries_sideload_autoupdate(
             if not inner_name:
                 return False
             with outer.open(inner_name, "r") as raw_inner, zipfile.ZipFile(raw_inner, "r") as inner:
+                if not _makeappx_codecs_only(inner):
+                    return False
                 ai_logical = _extract_uap13_appinstaller_path(inner.read("AppxManifest.xml"))
                 ai_member = _find_opc_zip_member(inner, ai_logical) if ai_logical else None
                 if not ai_member:
                     return False
                 ai = ET.fromstring(inner.read(ai_member))
     # Unreadable bytes are a False verdict, not an aborted assembly: besides a bad archive or CRC, a
-    # member can carry a corrupt deflate stream (zlib.error), an unsupported method or encryption
-    # (RuntimeError), a non-UTF-8 name (ValueError) or an XML encoding expat lacks (LookupError, ValueError).
+    # member can carry a corrupt deflate stream (zlib.error), an encryption flag (RuntimeError), a
+    # non-UTF-8 name (ValueError) or an XML encoding expat lacks (LookupError, ValueError).
     except (OSError, LookupError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error, ET.ParseError):
         return False
 

@@ -74,7 +74,7 @@ def test_profile_policy_unrestricted_for_absent_and_null(client, kanban_home):
         if value == "absent":
             kb.create_board("alpha")
             path = kb.board_metadata_path("alpha")
-            metadata = json.loads(path.read_text(encoding="utf-8"))
+            metadata = json.loads(path.read_text(encoding="utf-8-sig"))
             metadata.pop("allowed_profiles", None)
             path.write_text(json.dumps(metadata), encoding="utf-8")
         else:
@@ -1159,10 +1159,10 @@ def test_specify_resolves_each_profiles_key_under_multiplex(kanban_home, tmp_pat
     from tui_gateway import launch_profile_policy
     from unittest.mock import MagicMock
 
-    (kanban_home / ".env").write_text("KANBAN_AUX_SCOPE_TEST_KEY=key-of-launch-a\n")
+    (kanban_home / ".env").write_text("KANBAN_AUX_SCOPE_TEST_KEY=key-of-launch-a\n", encoding="utf-8")
     profiles_root = tmp_path / "profiles"
     (profiles_root / "workerb").mkdir(parents=True)
-    (profiles_root / "workerb" / ".env").write_text("KANBAN_AUX_SCOPE_TEST_KEY=key-of-worker-b\n")
+    (profiles_root / "workerb" / ".env").write_text("KANBAN_AUX_SCOPE_TEST_KEY=key-of-worker-b\n", encoding="utf-8")
     monkeypatch.setattr(profiles, "_get_default_hermes_home", lambda: kanban_home)
     monkeypatch.setattr(profiles, "_get_profiles_root", lambda: profiles_root)
 

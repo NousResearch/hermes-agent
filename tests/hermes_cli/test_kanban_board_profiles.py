@@ -34,7 +34,7 @@ def policy_home(tmp_path, monkeypatch):
 def test_legacy_and_null_policy_are_unrestricted(policy_home, policy):
     kb.create_board("alpha")
     path = kbb.board_metadata_path("alpha")
-    metadata = json.loads(path.read_text(encoding="utf-8"))
+    metadata = json.loads(path.read_text(encoding="utf-8-sig"))
     if policy == "absent":
         metadata.pop("allowed_profiles", None)
     else:
@@ -163,4 +163,4 @@ def test_invalid_policy_fails_closed_and_metadata_edit_cannot_clear_it(policy_ho
             kb.create_task(conn, title="blocked", assignee="lead", board="alpha")
     with pytest.raises(ValueError, match="invalid"):
         kb.write_board_metadata("alpha", name="Rename only")
-    assert path.read_text(encoding="utf-8") == raw
+    assert path.read_text(encoding="utf-8-sig") == raw

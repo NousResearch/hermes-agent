@@ -111,7 +111,7 @@ def _cmd_profiles_add(args: argparse.Namespace) -> int:
     meta = kb.read_board_metadata(board)
     current = meta.get("allowed_profiles")
     if current is None:
-        # unrestricted -> restricted with added profiles? 
+        # unrestricted -> restricted with added profiles?
         # Adding to unrestricted is ambiguous; treat as starting list of added.
         current = []
     if not isinstance(current, list):

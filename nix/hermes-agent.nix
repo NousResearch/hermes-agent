@@ -88,6 +88,9 @@ let
       source = "nix";
       distribution = "nix";
       pmRuntime = toString pmRuntime;
+      # The site directories the application imports from, in import order. PM admits plugins and
+      # extras against exactly this closure (pm/nix_admission.py), whatever PYTHONPATH a process has.
+      pythonPath = [ "${hermesVenv}/${sitePackagesPath}" ] ++ extraSitePackages;
       updateMechanism = "external";
       payload = "bootstrap";
       tag = null;
@@ -248,6 +251,7 @@ let
   allExtraPythonPackages = python.pkgs.requiredPythonModules extraPythonPackages;
 
   pythonPath = lib.makeSearchPath sitePackagesPath allExtraPythonPackages;
+  extraSitePackages = map (package: "${package}/${sitePackagesPath}") allExtraPythonPackages;
 
   checkPackageCollisions = ''
     import pathlib, sys, re

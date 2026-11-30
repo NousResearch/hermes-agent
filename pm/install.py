@@ -18,6 +18,7 @@ from pm.downloader import DownloadPaused, ProgressFn
 from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
+from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
 from pm.package import InstallError, Package, Runner, StatePackage, compose_env
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
@@ -766,10 +767,8 @@ def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candi
 
     root = paths.repo_root() if project_root is None else Path(project_root).absolute()
     if project_root is None or root.resolve() == paths.repo_root().resolve():
-        from pm import nix_admission
-
-        if nix_admission.is_nix_package():
-            return not nix_admission.missing(extras or (), *_nix_members(plugins, extras))
+        if (package := nix_package()) is not None:
+            return not package.missing(extras or (), *_nix_members(plugins, extras))
     package = get_package("venv") if project_root is None else Venv(root)
     fact = Facts(runtime_facts_path(root), strict=True).get("venv")
     if fact is None:
@@ -983,14 +982,14 @@ def _nix_changed_members(change):
     return [directory for directory in change.members if Path(directory).resolve() not in before]
 
 
-def _sync_nix(extras, *, plugins: PluginInput | None, repair: bool) -> None:
+def _sync_nix(nix: NixPackage, extras, *, plugins: PluginInput | None, repair: bool) -> None:
     """sync_venv on a Nix package, under the held dependency lock (see pm.nix_admission).
 
     The environment is the package's store closure, so no generation is built and no dependency
-    state is recorded. A plugin change is published when the running environment already
-    satisfies what it brings in; a missing package refuses it by name.
+    state is recorded. A plugin change is published when that closure already satisfies what it
+    brings in; a missing package refuses it by name.
     """
-    from pm import nix_admission, receipt
+    from pm import receipt
     from pm.publication import StagedPlugin
 
     if repair:
@@ -998,10 +997,9 @@ def _sync_nix(extras, *, plugins: PluginInput | None, repair: bool) -> None:
                            "rebuild or reinstall the package")
     change = _publication(plugins)
     members, enabled = (_nix_changed_members(change), ()) if change is not None else _nix_members(plugins, extras)
-    lacking = nix_admission.missing(extras or (), members, enabled)
+    lacking = nix.missing(extras or (), members, enabled)
     if lacking:
-        raise InstallError("venv", "the Nix package's dependency environment lacks " + ", ".join(lacking),
-                           nix_admission.REMEDY)
+        raise InstallError("venv", "the Nix package's dependency environment lacks " + ", ".join(lacking), NIX_REMEDY)
     if change is None:
         receipt.record_venv_rebuild(False, "nix package")
     else:
@@ -1086,12 +1084,11 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
         if carried and (repair or plugins is not None or not set(carried) <= set(extras or ())):
             raise ValueError("carried extras belong to a feature sync of the discovered selection")
         from hermes_cli.runtime_state import recover_publication
-        from pm import nix_admission
 
-        if nix_admission.is_nix_package():
+        if (nix := nix_package()) is not None:
             with _venv_install_lock(patient=explicit or repair):
                 recover_publication(paths.repo_root())
-                _sync_nix(extras, plugins=plugins, repair=repair)
+                _sync_nix(nix, extras, plugins=plugins, repair=repair)
             outcome = "ok"
             return
         shipped, frozen = _feature_policy(extras, repair=repair)

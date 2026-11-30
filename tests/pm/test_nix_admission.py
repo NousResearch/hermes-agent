@@ -25,10 +25,13 @@ pytestmark = pytest.mark.real_machine_home
 ABSENT = "hermes-nix-absent-dist>=1"
 
 
-def _nix_package(tmp_path, monkeypatch, isolated_python) -> Path:
+def _nix_package(tmp_path, monkeypatch, isolated_python, import_path=None) -> Path:
     """The Nix layout: the executing tree carries no stamp, lockfile or project file of its own
     that PM may use; the wrapper's HERMES_INSTALL_ROOT names the directory holding the stamp,
-    which names the package's PM runtime."""
+    which names the package's PM runtime and the import path its build closed over (by default
+    this interpreter's, where ``packaging`` lives)."""
+    import sys
+
     site = subprocess.run([str(isolated_python), "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
                           capture_output=True, text=True, check=True).stdout.strip()
     runtime = tmp_path / "pm-runtime"
@@ -36,8 +39,9 @@ def _nix_package(tmp_path, monkeypatch, isolated_python) -> Path:
     (runtime / "pm-runtime.json").write_text(json.dumps({"python": str(isolated_python), "sitePackages": site}), encoding="utf-8")
     share = tmp_path / "share" / "hermes-agent"
     share.mkdir(parents=True)
+    path = [str(entry) for entry in import_path] if import_path is not None else [p for p in sys.path if p]
     (share / "install-stamp.json").write_text(json.dumps(
-        {"distribution": "nix", "baseVersion": "1.2.3", "pmRuntime": str(runtime)}), encoding="utf-8")
+        {"distribution": "nix", "baseVersion": "1.2.3", "pmRuntime": str(runtime), "pythonPath": path}), encoding="utf-8")
     monkeypatch.setenv("HERMES_INSTALL_ROOT", str(share))
     executing = Path(paths.__file__).resolve().parent.parent
     assert paths.repo_root() == executing and not (executing / "install-stamp.json").exists()
@@ -123,14 +127,10 @@ def test_an_unsatisfied_plugin_enabled_earlier_does_not_block_calls_that_leave_i
                                                                                          isolated_python):
     """Memory setup, an extra's setup and `hermes pm install` change no selection: only what they bring is judged."""
     import sys
-    from pm import nix_admission
 
-    _nix_package(tmp_path, monkeypatch, isolated_python)
     site = tmp_path / "app-site"
     _distribution(site, "hermes-agent", "1.2.3", ["Provides-Extra: web", "Requires-Dist: packaging>=20; extra == 'web'"])
-    path = os.pathsep.join([str(site), *(entry for entry in sys.path if entry)])
-    monkeypatch.setattr(nix_admission, "export_application_path",
-                        lambda environment: environment.__setitem__(nix_admission.APPLICATION_PATH_ENV, path))
+    _nix_package(tmp_path, monkeypatch, isolated_python, import_path=[site, *(entry for entry in sys.path if entry)])
     home = _home(tmp_path, {"broken": [ABSENT], "provider": ["packaging>=20"], "needy": [ABSENT]},
                  enabled=["broken", "webby"])
     _project_plugin(home, "webby", f'dependencies = []\n[project.optional-dependencies]\nweb = ["{ABSENT}"]\n')
@@ -219,18 +219,30 @@ def test_a_plugin_is_admitted_by_the_requirements_its_own_extras_bring(client, t
     assert (home / "config.yaml").read_bytes() == before
 
 
-def test_every_pm_child_receives_the_applications_import_path(monkeypatch):
-    """`hermes pm install --extra X` runs PM's CLI, not the worker: both must be able to check."""
+def test_a_plugin_is_admitted_by_what_the_package_build_added_whatever_path_the_caller_has(client, tmp_path,
+                                                                                        monkeypatch, isolated_python):
+    """extraPythonPackages reach the application through the wrapper's PYTHONPATH, which the TUI and
+    the test runner replace or clear (nix/checks.nix); the package's stamp still names them."""
     import sys
-    from pm import nix_admission
-    from pm.runtime import runtime_environment
 
-    monkeypatch.delenv(nix_admission.APPLICATION_PATH_ENV, raising=False)
-    assert runtime_environment()[nix_admission.APPLICATION_PATH_ENV].split(os.pathsep) == [p for p in sys.path if p]
-    # PM's own interpreter passes the application's path on instead of replacing it with its own.
-    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, "/application/site-packages")
-    monkeypatch.setattr("pm.runtime.is_runtime", lambda: True)
-    assert runtime_environment()[nix_admission.APPLICATION_PATH_ENV] == "/application/site-packages"
+    extra = tmp_path / "extra-site"
+    _distribution(extra, "nix-extra-dist", "2.0")
+    _nix_package(tmp_path, monkeypatch, isolated_python, import_path=[*(p for p in sys.path if p), extra])
+    assert str(extra) not in sys.path
+    home = _home(tmp_path, {"extended": ["nix-extra-dist>=2"]})
+    _select(client, home, ["extended"])
+    assert _enabled(home) == ["extended"]
+
+
+def test_a_nix_stamp_without_an_import_path_is_a_build_error(tmp_path, monkeypatch):
+    from pm import nix_admission
+
+    share = tmp_path / "share"
+    share.mkdir()
+    (share / "install-stamp.json").write_text(json.dumps({"distribution": "nix"}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(share))
+    with pytest.raises(InstallError, match="names no Python import path"):
+        nix_admission.nix_package()
 
 
 def _distribution(site: Path, name: str, version: str, lines=()):
@@ -258,17 +270,17 @@ def test_missing_reports_extras_against_the_installed_core(tmp_path, monkeypatch
     ])
     _distribution(site, "present-dist", "1.5")
     _distribution(site, "odd-dist", "1.0-nix-unstable")
-    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, str(site))
-    assert nix_admission.missing(["web"]) == []
-    assert nix_admission.missing(["voice"]) == ["absent-dist>=2 (extra 'voice')"]
-    assert nix_admission.missing(["all"]) == ["absent-dist>=2 (extra 'all')"]
-    assert nix_admission.missing(["unknown"]) == ["extra 'unknown' (not built into this package)"]
+    package = nix_admission.NixPackage((str(site),))
+    assert package.missing(["web"]) == []
+    assert package.missing(["voice"]) == ["absent-dist>=2 (extra 'voice')"]
+    assert package.missing(["all"]) == ["absent-dist>=2 (extra 'all')"]
+    assert package.missing(["unknown"]) == ["extra 'unknown' (not built into this package)"]
     plugin = tmp_path / "plugin"
     plugin.mkdir()
     (plugin / "plugin.yaml").write_text('name: plugin\npython_dependencies: ["odd-dist>=1", "present-dist>=2", '
                                         '"other-os-dist; sys_platform == \'no-such-os\'"]\n', encoding="utf-8")
     # A version no specifier can be compared with is present, not provably wrong; another OS's requirement is not asked.
-    assert nix_admission.missing((), [plugin]) == ["present-dist>=2 (found 1.5) (plugin 'plugin')"]
+    assert package.missing((), [plugin]) == ["present-dist>=2 (found 1.5) (plugin 'plugin')"]
 
 
 def test_a_requested_extra_of_a_present_distribution_needs_its_own_requirements(tmp_path, monkeypatch):
@@ -282,22 +294,22 @@ def test_a_requested_extra_of_a_present_distribution_needs_its_own_requirements(
         "Requires-Dist: nix-tls-helper>=1; extra == 'tls'",
         "Requires-Dist: nix-transport[socks]; extra == 'socks'",
     ])
-    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, str(site))
+    package = nix_admission.NixPackage((str(site),))
     plugin = tmp_path / "plugin"
     plugin.mkdir()
     (plugin / "plugin.yaml").write_text('name: plugin\npython_dependencies: ["nix-transport[socks]>=1"]\n', encoding="utf-8")
 
     # Present without the feature's requirement: refused, and only for the feature that was asked for.
-    assert nix_admission.missing((), [plugin]) == ["nix-socks-helper>=2 (plugin 'plugin')"]
+    assert package.missing((), [plugin]) == ["nix-socks-helper>=2 (plugin 'plugin')"]
     _distribution(site, "nix-socks-helper", "1.0")
-    assert nix_admission.missing((), [plugin]) == ["nix-socks-helper>=2 (found 1.0) (plugin 'plugin')"]
+    assert package.missing((), [plugin]) == ["nix-socks-helper>=2 (found 1.0) (plugin 'plugin')"]
     shutil.rmtree(site / "nix_socks_helper-1.0.dist-info")
     _distribution(site, "nix-socks-helper", "2.0")
-    assert nix_admission.missing((), [plugin]) == []
+    assert package.missing((), [plugin]) == []
 
     # The plain distribution keeps being admitted whatever its extras would need.
     (plugin / "plugin.yaml").write_text('name: plugin\npython_dependencies: ["nix-transport>=1"]\n', encoding="utf-8")
-    assert nix_admission.missing((), [plugin]) == []
+    assert package.missing((), [plugin]) == []
 
 
 def test_a_requested_extra_is_checked_for_every_plugin_declaring_it(tmp_path, monkeypatch):
@@ -307,11 +319,11 @@ def test_a_requested_extra_is_checked_for_every_plugin_declaring_it(tmp_path, mo
     site = tmp_path / "site"
     _distribution(site, "hermes-agent", "1.2.3", ["Provides-Extra: web", "Requires-Dist: present-dist>=1; extra == 'web'"])
     _distribution(site, "present-dist", "1.5")
-    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, str(site))
+    package = nix_admission.NixPackage((str(site),))
     plugin = _project_plugin(tmp_path, "webby", f'dependencies = []\n[project.optional-dependencies]\nweb = ["{ABSENT}"]\n'
                              f'[dependency-groups]\ndev = ["{ABSENT}"]\n[tool.uv]\ndefault-groups = ["dev"]\n')
-    assert nix_admission.missing((), [plugin]) == []
-    assert nix_admission.missing(["web"], [plugin]) == [f"{ABSENT} (plugin 'webby')"]
+    assert package.missing((), [plugin]) == []
+    assert package.missing(["web"], [plugin]) == [f"{ABSENT} (plugin 'webby')"]
 
 
 def test_an_enabled_member_is_judged_only_on_what_requested_extras_add(tmp_path, monkeypatch):
@@ -320,45 +332,24 @@ def test_an_enabled_member_is_judged_only_on_what_requested_extras_add(tmp_path,
     site = tmp_path / "site"
     _distribution(site, "hermes-agent", "1.2.3", ["Provides-Extra: web", "Requires-Dist: present-dist>=1; extra == 'web'"])
     _distribution(site, "present-dist", "1.5")
-    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, str(site))
+    package = nix_admission.NixPackage((str(site),))
     plugin = _project_plugin(tmp_path, "webby", f'dependencies = ["{ABSENT}"]\n'
                              '[project.optional-dependencies]\nweb = ["web-absent-dist>=1"]\n')
-    assert nix_admission.missing((), [plugin]) == [f"{ABSENT} (plugin 'webby')"]
-    assert nix_admission.missing((), enabled=[plugin]) == []
-    assert nix_admission.missing(["web"], enabled=[plugin]) == ["web-absent-dist>=1 (plugin 'webby')"]
-    monkeypatch.delenv(nix_admission.APPLICATION_PATH_ENV)
-    assert nix_admission.missing((), enabled=[plugin]) == []
-    assert nix_admission.missing(["web"], enabled=[plugin])[1:] == [
-        "plugin 'webby' (cannot be checked: the application's import path is unknown)"]
+    assert package.missing((), [plugin]) == [f"{ABSENT} (plugin 'webby')"]
+    assert package.missing((), enabled=[plugin]) == []
+    assert package.missing(["web"], enabled=[plugin]) == ["web-absent-dist>=1 (plugin 'webby')"]
 
 
 def test_a_member_that_excludes_the_running_python_is_reported(tmp_path, monkeypatch):
     from pm import nix_admission
 
-    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, str(tmp_path))
+    package = nix_admission.NixPackage((str(tmp_path),))
     plugin = tmp_path / "strict"
     plugin.mkdir()
     (plugin / "plugin.yaml").write_text("name: strict\n", encoding="utf-8")
     (plugin / "pyproject.toml").write_text(
         '[project]\nname = "strict"\nversion = "1"\nrequires-python = ">=3.99"\ndependencies = ["packaging"]\n', encoding="utf-8")
-    assert any("plugin 'strict' requires Python >=3.99" in entry for entry in nix_admission.missing((), [plugin]))
-
-
-def test_nothing_is_admitted_unchecked_when_the_applications_path_is_unknown(tmp_path, monkeypatch):
-    from pm import nix_admission
-
-    monkeypatch.delenv(nix_admission.APPLICATION_PATH_ENV, raising=False)
-    plugin = tmp_path / "needy"
-    plugin.mkdir()
-    (plugin / "plugin.yaml").write_text(f'name: needy\npython_dependencies: ["{ABSENT}"]\n', encoding="utf-8")
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    (plain / "plugin.yaml").write_text("name: plain\n", encoding="utf-8")
-    assert nix_admission.missing((), [plain]) == []
-    assert nix_admission.missing(["voice"], [plugin, plain]) == [
-        "extra 'voice' (cannot be checked: the application's import path is unknown)",
-        "plugin 'needy' (cannot be checked: the application's import path is unknown)",
-    ]
+    assert any("plugin 'strict' requires Python >=3.99" in entry for entry in package.missing((), [plugin]))
 
 
 def test_only_the_executing_nix_tree_is_a_nix_package(tmp_path, monkeypatch):
@@ -367,15 +358,16 @@ def test_only_the_executing_nix_tree_is_a_nix_package(tmp_path, monkeypatch):
 
     share = tmp_path / "share"
     share.mkdir()
-    (share / "install-stamp.json").write_text(json.dumps({"distribution": "nix"}), encoding="utf-8")
+    (share / "install-stamp.json").write_text(json.dumps({"distribution": "nix", "pythonPath": ["/site"]}),
+                                              encoding="utf-8")
     monkeypatch.setenv("HERMES_INSTALL_ROOT", str(share))
-    assert nix_admission.is_nix_package() is True
+    assert nix_admission.nix_package() == nix_admission.NixPackage(("/site",))
     checkout = tmp_path / "checkout"
     checkout.mkdir()
-    monkeypatch.setattr(paths, "repo_root", lambda: checkout)
-    assert nix_admission.is_nix_package() is False
+    monkeypatch.setattr(paths, "repo_root", lambda: checkout)  # what a PM worker does (pm/worker.py)
+    assert nix_admission.nix_package() is None
     (checkout / "install-stamp.json").write_text(json.dumps({"distribution": "docker"}), encoding="utf-8")
-    assert nix_admission.is_nix_package() is False
+    assert nix_admission.nix_package() is None
 
 
 def test_an_extra_gated_to_other_platforms_is_refused_rather_than_reported_present(tmp_path, monkeypatch):
@@ -390,7 +382,7 @@ def test_an_extra_gated_to_other_platforms_is_refused_rather_than_reported_prese
         "Requires-Dist: present-dist>=1; extra == 'mixed'",
     ])
     _distribution(site, "present-dist", "1.5")
-    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, str(site))
-    assert nix_admission.missing(["gated"]) == ["extra 'gated' (not supported on this platform)"]
-    assert nix_admission.missing(["alias"]) == []
-    assert nix_admission.missing(["mixed"]) == []
+    package = nix_admission.NixPackage((str(site),))
+    assert package.missing(["gated"]) == ["extra 'gated' (not supported on this platform)"]
+    assert package.missing(["alias"]) == []
+    assert package.missing(["mixed"]) == []

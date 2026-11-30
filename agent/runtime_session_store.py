@@ -22,8 +22,8 @@ from hermes_dir_acl import make_user_dir
 logger = logging.getLogger(__name__)
 
 # How long, from its first attempt, a journal entry may keep being resent while the owner stays
-# silent. Same value as ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client`` (the longest the
-# submitter waits on a silent owner), repeated because that module is a bootstrap entry point the agent
+# silent. Same value as ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client`` (the submitter's
+# silence threshold), repeated because that module is a bootstrap entry point the agent
 # package must not import; the two clocks start at different moments.
 RECEIPT_RECOVERY_S = 180.0
 _RECOVERY_REDIAL_PAUSE_S = 1.0
@@ -431,12 +431,13 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         return the stored result instead of writing twice. So a stalled owner is redialled and sent the
         same entry while ``RECEIPT_RECOVERY_S`` (counted from the first attempt) still has room for
         another attempt as long as the slowest unanswered one; otherwise the failure stands (and
-        sticks). That is a forecast, not a deadline: a later attempt slower than every earlier one
-        (a slow dial on top of the receive wait) still finishes past the window by the difference,
-        holding the store lock the turn-lease renewal needs for that long. Once the owner has gone
-        silent, a failed redial (a refused, reset or vanished socket, a discovery with no ready owner)
-        or a closed connection is part of the same stall and is retried after a short pause; an owner
-        refusal or any other error, a local permission or TLS failure included, is final at once.
+        sticks). That is a forecast, not a deadline: an attempt in flight is never cut short, so one
+        slower than every earlier one can finish past the window, holding the store lock the
+        turn-lease renewal needs until it does. After a receipt timeout, a redial that fails with a
+        refused, reset or missing socket, a timeout, a closed connection or a discovery that finds no
+        ready owner (discovery reports its own permission and trust failures that way too) is treated
+        as the same stall and retried after a short pause while the window allows. An owner refusal,
+        a PermissionError or TLS error raised by the redial itself, and any other error are final.
         """
         started, slowest = time.monotonic(), None  # slowest: the longest attempt the owner left unanswered
         while True:
@@ -460,8 +461,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     @staticmethod
     def _owner_unreachable(exc):
         from websockets.exceptions import ConnectionClosed
-        # Not every OSError: a PermissionError or ssl.SSLError on redial is no stall. FileNotFoundError is
-        # a control path a restart removed between discovery and the identify or ticket query.
+        # Not every OSError: a PermissionError or ssl.SSLError on redial is no stall. FileNotFoundError
+        # covers a control path a restart removed between discovery and the identify or ticket query.
         return isinstance(exc, (TimeoutError, ConnectionError, FileNotFoundError, ConnectionClosed,
                                 WorkerOwnerUnavailable))
 

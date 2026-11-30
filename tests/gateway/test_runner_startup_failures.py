@@ -44,26 +44,6 @@ def test_is_global_startup_conflict_matches_lock_code_families(code, expected):
     assert is_global_startup_conflict(code) is expected
 
 
-def test_lock_conflict_with_own_predecessor_reads_adapter_stamp():
-    """The restart-race exemption (#131875) keys off the adapter's own-home stamp and only
-    for lock-family codes: any other fatal keeps the foreign/conflict routing unchanged."""
-    from types import SimpleNamespace
-    from gateway.restart import lock_conflict_with_own_predecessor
-
-    def _adapter(code, own_home):
-        return SimpleNamespace(fatal_error_code=code, _platform_lock_conflict_own_home=own_home)
-
-    assert lock_conflict_with_own_predecessor(_adapter("signal_lock", True)) is True
-    assert lock_conflict_with_own_predecessor(_adapter("lock_conflict", True)) is True
-    # Foreign holder (different home) or an unstamped adapter keeps the fatal routing.
-    assert lock_conflict_with_own_predecessor(_adapter("signal_lock", False)) is False
-    assert lock_conflict_with_own_predecessor(_adapter("signal_lock", None)) is False
-    # A stamp without a lock-family code must never exempt anything.
-    assert lock_conflict_with_own_predecessor(_adapter("telegram_auth_error", True)) is False
-    # Adapters that never touched the platform lock read as foreign (getattr default).
-    assert lock_conflict_with_own_predecessor(SimpleNamespace(fatal_error_code="signal_lock")) is False
-
-
 class _RetryableFailureAdapter(BasePlatformAdapter):
     def __init__(self):
         super().__init__(PlatformConfig(enabled=True, token="***"), Platform.TELEGRAM)

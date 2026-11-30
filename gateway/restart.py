@@ -240,18 +240,17 @@ def is_global_startup_conflict(error_code: str | None) -> bool:
 
 
 def lock_conflict_with_own_predecessor(adapter: object) -> bool:
-    """True when an adapter's ``{scope}_lock`` fatal was raised by a holder record stamped with
-    THIS process's HERMES_HOME — a restart race with our own predecessor, not a foreign gateway.
+    """True when an adapter's current ``{scope}_lock`` fatal came from a live holder stamped with
+    THIS process's launch home: a restart racing its own predecessor, not a foreign gateway.
 
-    A supervised restart (launchd ``kickstart -k``, systemd, s6) starts the replacement while the
-    old gateway is still draining and holding the platform lock. Parking that as a non-retryable
-    startup conflict exits 78, which supervisors treat as "clean, do not relaunch" — leaving no
-    gateway at all (#131875). The predecessor is exiting by contract (drain bounded by
-    ExitTimeOut), so the adapter keeps its retry and the reconnect watcher takes the lock over
-    once the old process lands."""
-    if not is_global_startup_conflict(getattr(adapter, "fatal_error_code", None)):
-        return False
-    return bool(getattr(adapter, "_platform_lock_conflict_own_home", False))
+    A supervised restart (launchd ``kickstart -k``, systemd, s6) can start the replacement while
+    the old gateway still drains and holds the platform lock. Routing that as an ownership
+    conflict exits 78, which every generated unit treats as "do not relaunch", so no gateway runs
+    at all (#131875). The predecessor exits on its own, so the adapter keeps its retry and the
+    reconnect watcher takes the lock over once it is gone. ``_acquire_platform_lock`` stamps the
+    exact fatal code it set, so a later, different fatal never inherits an old stamp."""
+    code = getattr(adapter, "fatal_error_code", None)
+    return is_global_startup_conflict(code) and code == getattr(adapter, "_platform_lock_own_home_code", None)
 
 
 def is_gateway_supervisor_process(environ: Mapping[str, str] | None = None) -> bool:

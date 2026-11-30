@@ -19,13 +19,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from tools.registry import registry, tool_error
-from hermes_cli.auth_constants import DEFAULT_XAI_OAUTH_BASE_URL
+from tools.registry import tool_error
 from hermes_cli.auth_xai import resolve_xai_http_credentials
 from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger(__name__)
 
+# The resolver always returns a base URL; this covers a credential dict without one.
+DEFAULT_XAI_OAUTH_BASE_URL = "https://api.x.ai/v1"
 DEFAULT_X_SEARCH_MODEL = "grok-4.5"
 DEFAULT_X_SEARCH_TIMEOUT_SECONDS = 180
 DEFAULT_X_SEARCH_RETRIES = 2
@@ -335,10 +336,3 @@ def _handle_x_search(args, **kw):
         bool(args.get("enable_image_understanding", False)),
         bool(args.get("enable_video_understanding", False)),
     )
-
-
-registry.register(
-    name="x_search", toolset="x_search", schema=X_SEARCH_SCHEMA, handler=_handle_x_search,
-    check_fn=check_x_search_requirements, requires_env=["XAI_API_KEY"], emoji="🐦",
-    max_result_size_chars=100_000,
-)

@@ -494,6 +494,38 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
     )
     expect(reconnect).toHaveBeenCalledOnce()
   })
+
+  it('confirms an HTTP error that quotes ECONNREFUSED in its body instead of retiring the forward', async () => {
+    const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
+    const connectionPromise = Promise.resolve(healthy)
+    const retire = vi.fn()
+    const reconnect = vi.fn()
+
+    // The forward answered: a 503 whose body names a refused upstream is a
+    // response, not a refused local port.
+    const probe = vi.fn(async (_connection: unknown, _path: string, options: { freshSocket?: boolean }) => {
+      if (!options.freshSocket) {
+        throw Object.assign(new Error('503: {"detail":"connect ECONNREFUSED 127.0.0.1:8642"}'), { statusCode: 503 })
+      }
+
+      return { ok: true }
+    })
+
+    await expect(
+      ensureHealthyPooledRemoteBackendForDispatch({
+        confirmDelay: async () => {},
+        connectionPromise,
+        currentConnectionPromise: () => connectionPromise,
+        probe,
+        reconnect,
+        retire
+      })
+    ).resolves.toBe(healthy)
+
+    expect(probe).toHaveBeenCalledTimes(2)
+    expect(retire).not.toHaveBeenCalled()
+    expect(reconnect).not.toHaveBeenCalled()
+  })
 })
 
 describe('revalidatePooledRemoteBackends', () => {

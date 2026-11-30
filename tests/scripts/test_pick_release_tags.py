@@ -2,6 +2,11 @@
 import subprocess
 from pathlib import Path
 
+import pytest
+
+# macOS too: its /bin/bash is 3.2, which the picker has to run under.
+pytestmark = pytest.mark.platforms("posix")
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "sandbox" / "pick-release-tags.sh"
 
 

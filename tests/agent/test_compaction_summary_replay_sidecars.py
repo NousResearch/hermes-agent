@@ -120,3 +120,43 @@ def test_merged_summary_keeps_interleaved_signed_thinking_order():
     assert shape == [("thinking", f"sigA{i:02d}"), ("text", None), ("tool_use", f"call_{i:02d}a"),
                      ("thinking", f"sigB{i:02d}"), ("tool_use", f"call_{i:02d}b")]
     assert _MARKER in carrier["content"][1]["text"]
+
+
+def _rich_sidecar(wire, i):
+    """A cited Anthropic text block; a Codex commentary item followed by the final answer."""
+    if wire == "anthropic":
+        return {"anthropic_content_blocks": [
+            {"type": "thinking", "thinking": f"thought {i}", "signature": f"sig{i:02d}"},
+            {"type": "text", "text": f"Reading slice {i}", "citations": [{
+                "type": "char_location", "cited_text": "slice", "document_index": 0,
+                "start_char_index": 0, "end_char_index": 5}]},
+            {"type": "tool_use", "id": f"call_{i:02d}", "name": "read_file", "input": {"n": i}},
+        ]}
+    return {"codex_message_items": [
+        {"type": "message", "role": "assistant", "id": f"msg_c{i:02d}", "status": "completed", "phase": "commentary",
+         "content": [{"type": "output_text", "text": f"Checking slice {i}"}]},
+        {"type": "message", "role": "assistant", "id": f"msg_f{i:02d}", "status": "completed", "phase": "final_answer",
+         "content": [{"type": "output_text", "text": f"Reading slice {i}"}]},
+    ]}
+
+
+@pytest.mark.parametrize("wire", ["anthropic", "codex"])
+def test_merged_summary_keeps_the_carriers_native_blocks(wire):
+    """Carrying the summary only adds its text: a cited block, the commentary item and both
+    phases of the carrier still reach the wire unchanged."""
+    history = _history(wire, with_sidecar=False)
+    for i, row in enumerate(history):
+        if row.get("tool_calls"):
+            history[i] = {**row, **_rich_sidecar(wire, int(row["tool_calls"][0]["id"][-2:]))}
+    carrier = next(m for m in _compress(history) if _MARKER in json.dumps(m) and m.get("tool_calls"))
+    n = int(carrier["tool_calls"][0]["id"][-2:])
+    sent = json.loads(_wire_text(wire, [{"role": "user", "content": "q"}, carrier]))
+    if wire == "anthropic":
+        blocks = sent[1][1]["content"]
+        assert _rich_sidecar(wire, n)["anthropic_content_blocks"][1] in blocks
+        assert _MARKER in json.dumps(blocks)
+        return
+    replies = [item for item in sent if item.get("role") == "assistant"]
+    assert [r.get("phase") for r in replies] == ["commentary", "final_answer"]
+    assert f"Checking slice {n}" in replies[0]["content"][0]["text"]
+    assert _MARKER in replies[1]["content"][0]["text"]

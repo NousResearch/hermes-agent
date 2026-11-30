@@ -116,6 +116,76 @@ def _resync_ordered_sidecar(blocks: list[Any], text: str, spec: tuple) -> list[A
     return kept
 
 
+def _carry_into_ordered_sidecar(blocks: list[Any], prefix: str, suffix: str, spec: tuple) -> list[Any]:
+    """*blocks* with *prefix* before the first text block and *suffix* after the last. A plain text
+    block at that edge takes the text; any richer one (citations, cache markers) stays byte-identical
+    beside a new block. No text block: one block before the first tool block."""
+    is_text, make_text, is_tool = spec
+    blocks, plain_keys = list(blocks), set(make_text(""))
+    texts = [i for i, b in enumerate(blocks) if isinstance(b, dict) and is_text(b)]
+    if not texts:
+        slot = next((i for i, b in enumerate(blocks) if isinstance(b, dict) and is_tool(b)), len(blocks))
+        return blocks[:slot] + [make_text(prefix + suffix)] + blocks[slot:] if prefix + suffix else blocks
+
+    def plain(i: int) -> bool:
+        return set(blocks[i]) <= plain_keys and isinstance(blocks[i].get("text"), str)
+
+    if suffix:
+        last = texts[-1]
+        if plain(last):
+            blocks[last] = make_text(blocks[last]["text"] + suffix)
+        else:
+            blocks.insert(last + 1, make_text(suffix))
+    if prefix:
+        first = texts[0]
+        if plain(first):
+            blocks[first] = make_text(prefix + blocks[first]["text"])
+        else:
+            blocks.insert(first, make_text(prefix))
+    return blocks
+
+
+def _carry_into_codex_items(items: list[Any], prefix: str, suffix: str) -> Optional[list[Any]]:
+    """*items* with *prefix* on the first assistant message's first text part and *suffix* on the
+    last one's last; other items (commentary, phases) stay byte-identical. A changed item loses
+    its ``id``, which names the bytes the model sent. ``None`` when no item can carry text."""
+    def text_parts(item: Any) -> list[int]:
+        if not (isinstance(item, dict) and item.get("type") == "message" and item.get("role") == "assistant"):
+            return []
+        return [j for j, p in enumerate(item.get("content") or []) if isinstance(p, dict)
+                and p.get("type") in ("output_text", "text") and isinstance(p.get("text"), str)]
+
+    carriers = [i for i, item in enumerate(items) if text_parts(item)]
+    if not carriers:
+        return None
+    out = list(items)
+    for idx, text, at_start in ((carriers[0], prefix, True), (carriers[-1], suffix, False)):
+        if not text:
+            continue
+        parts = list(out[idx]["content"])
+        j = text_parts(out[idx])[0 if at_start else -1]
+        parts[j] = {**parts[j], "text": text + parts[j]["text"] if at_start else parts[j]["text"] + text}
+        out[idx] = {k: v for k, v in out[idx].items() if k != "id"} | {"content": parts}
+    return out
+
+
+def carry_summary_into_replay_sidecars(msg: dict[str, Any], *, prefix: str = "", suffix: str = "") -> None:
+    """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into
+    its replay sidecars, which the converters send instead of ``content``. Unlike
+    ``drop_stale_api_content`` (arbitrary rewrites) every native block, Codex commentary item and
+    phase the row already carried replays unchanged; only the added text is new."""
+    msg.pop("api_content", None)
+    for key, spec in _ORDERED_REPLAY_SIDECARS.items():
+        if isinstance(msg.get(key), list):
+            msg[key] = _carry_into_ordered_sidecar(msg[key], prefix, suffix, spec)
+    if isinstance(msg.get("codex_message_items"), list):
+        carried = _carry_into_codex_items(msg["codex_message_items"], prefix, suffix)
+        if carried is None:
+            msg.pop("codex_message_items")
+        else:
+            msg["codex_message_items"] = carried
+
+
 def drop_stale_api_content(msg: dict[str, Any]) -> None:
     """Invalidate the replay sidecars of a message whose content was rewritten: the converters
     send them instead of ``content``, so a stale one resends what the rewrite changed (cost is one

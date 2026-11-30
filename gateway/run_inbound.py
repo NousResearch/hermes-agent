@@ -22,7 +22,6 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
-from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import rehome_inbound_media
@@ -296,6 +295,8 @@ class GatewayInboundMixin(
         _paused_notice = _estop_paused_reply()
         if _paused_notice is None or self._hm_estop_turn_allowed(event, source):
             return None
+        if self._mute_drops(event):
+            return ""  # blocked, and a muted chat gets no pause notice either
         if getattr(event, "_heartbeat_session_id", None):
             logger.debug("Heartbeat turn dropped by global emergency stop")
             return ""
@@ -347,9 +348,9 @@ class GatewayInboundMixin(
         else:
             if cmd:
                 with suppress(Exception):
-                    from hermes_cli.commands import resolve_command as _resolve_update_cmd
+                    from hermes_cli.commands import resolve_command as _resolve_update_cmd, retired_command
                     _cmd_def = _resolve_update_cmd(cmd)
-                    _recognized_cmd = _cmd_def.name if _cmd_def else None
+                    _recognized_cmd = _cmd_def.name if _cmd_def else retired_command(cmd)  # retired: not an answer
             response_text = "" if _recognized_cmd else (event.text or "").strip()
         if response_text:
             err = self._hm_write_update_response(response_text)
@@ -660,10 +661,11 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Slash-command / photo-burst handling on the busy fast-path → ``(handled, result)``. Each
         command's mid-run behavior is declared on its CommandDef (busy_policy / busy_handler)."""
-        from hermes_cli.commands import resolve_command as _resolve_cmd_inner
+        from hermes_cli.commands import resolve_command as _resolve_cmd_inner, retired_command_notice
         _evt_cmd = event.get_command()
         _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
-
+        if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
+            return True, retired  # renamed: answered mid-run, never queued as the next turn
         if _cmd_def_inner:
             # /status and /context are intentionally pre-gate so users always see session state.
             if _cmd_def_inner.name == "status":
@@ -672,7 +674,7 @@ class GatewayInboundMixin(
                 return True, await self._handle_context_command(event)
             # Slash access control mirrors the cold-path gate so non-admins can't bypass gating
             # just because an agent is busy. /help and /whoami are the always-allowed floor.
-            _denied = self._check_slash_access(source, _cmd_def_inner.name)
+            _denied = await self._slash_access_reply(source, _cmd_def_inner.name, event.get_command_args() or "")
             if _denied is not None:
                 return True, _denied
             if _cmd_def_inner.name in ("stop", "new"):
@@ -681,9 +683,10 @@ class GatewayInboundMixin(
             # Any recognized slash command dispatches per its declared busy_policy (dispatch /
             # interrupt_then_dispatch / reject). Unrecognized commands and plain text fall through.
             return True, await self._dispatch_busy_slash_command(event, _cmd_def_inner, _quick_key, source)
-
-        # Telegram photo bursts arrive as near-simultaneous updates — never interrupt for a
-        # photo-only follow-up; adapter-level batching absorbs them.
+        _handled, _result = await self._hm_busy_plugin_command(event, source, _evt_cmd)
+        if _handled:  # a plugin command registered to run mid-turn (register_command busy_policy)
+            return True, _result
+        # Telegram photo bursts arrive near-simultaneously: never interrupt, adapter batching absorbs them.
         if event.message_type == MessageType.PHOTO:
             logger.debug("PRIORITY photo follow-up for session %s — queueing without interrupt", _quick_key)
             self._hm_merge_pending_for_source(source, _quick_key, event)
@@ -712,29 +715,36 @@ class GatewayInboundMixin(
                 authority.fence_route(_quick_key)
             return
         from gateway.session_contract import SessionActor, SessionRef
-        from hermes_state_runtime import RuntimeStoreError, list_session_admissions
+        from gateway.session_persistence import authority_persistence
+        from persistence.core.errors import AuthorityRefusal, StoreUnavailable
         ref = SessionRef(authority.profile_id, sid)
         actor = SessionActor('messaging-control', authority.profile_id,
                           frozenset({'session:submit', 'session:control'}), 'busy-command')
-        rows = await asyncio.to_thread(list_session_admissions, authority.db, session_id=sid)
+        if (store := authority_persistence(authority)) is None:
+            raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
+        rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
         # A FIFO paused on a lost (``unknown``) turn is the operator's to resume: its pause notice
         # promised the queued followers stay saved, so a /new from the chat leaves them queued.
-        paused = any(row['status'] == 'unknown' for row in rows)
+        paused = any(row.status == 'unknown' for row in rows)
         if not paused:
             # Input (and a command's turn) that arrived before this and is not committed yet never
             # commits after it; one that committed before the fence is in the second listing and
             # cancelled below. A paused FIFO keeps both, like its queued followers.
             authority.fence_route(_quick_key)
-            rows = await asyncio.to_thread(list_session_admissions, authority.db, session_id=sid)
+            if (ordered := getattr(authority, '_ordered_writes', None)) is not None:
+                # An input that passed the fence before it moved commits before the listing, which cancels it.
+                async with ordered:
+                    pass
+            rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
         for row in [] if paused else rows:
-            if row['status'] == 'queued' and row['principal_id'].startswith('messaging:'):
+            if row.status == 'queued' and row.principal_id.startswith('messaging:'):
                 # Claimed meanwhile (stale_generation): it runs as main's post-claim race does.
-                with suppress(RuntimeStoreError):
-                    await authority.cancel_queued(actor, ref, row['admission_id'])
+                with suppress(AuthorityRefusal):
+                    await authority.cancel_queued(actor, ref, row.admission_id)
         handle = authority._handle(ref)
         if handle.execution_state == 'running':
             # Settled meanwhile (stale_generation): there is no claimed turn left to stop.
-            with suppress(RuntimeStoreError):
+            with suppress(AuthorityRefusal):
                 await authority.interrupt(actor, ref, handle.execution_generation)
 
     def _hm_in_telegram_grace(self, event: MessageEvent, source: SessionSource, _quick_key: str) -> bool:
@@ -868,7 +878,9 @@ class GatewayInboundMixin(
                 cancel_preagent_setup(self, _quick_key)  # and end the setup still holding its claim
                 self._release_running_agent_state(_quick_key)
                 logger.info("HARD STOP (pending) for session %s — sentinel cleared", _quick_key)
-                return EphemeralReply(t("gateway.stop.force_stopped_pending"))
+                from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
+                processes = chat_process_ids({_quick_key})  # no yield since the release: no later turn's
+                return stopped_reply("gateway.stop.force_stopped_pending", await stop_chat_processes(processes))
             self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)  # picked up after start
             return pending_setup_busy_notice(self, _quick_key, source)
         if self._draining:
@@ -908,7 +920,7 @@ class GatewayInboundMixin(
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
         from hermes_cli.commands import (is_gateway_known_command, is_interrupt_then_dispatch,
-                                         resolve_command as _resolve_cmd)
+                                         resolve_command as _resolve_cmd, retired_command_notice)
 
         def _canon(cmd):
             # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.
@@ -917,25 +929,28 @@ class GatewayInboundMixin(
 
         command = event.get_command()
         _cmd_def, canonical = _canon(command)
+        retired = retired_command_notice(command) if command and _cmd_def is None else None  # before any quick alias
 
         # Expand alias quick commands before built-in dispatch so targets like /model openai/gpt-5.5
         # --provider openrouter reach the /model handler. Built-ins keep precedence: aliases only
         # need early handling when the typed command is not already known.
-        if command and _cmd_def is None:
-            qcmd = self._hm_quick_commands().get(command)
+        if command and _cmd_def is None and not retired:
+            qcmd = self._hm_quick_command(command)[1]
             if qcmd is not None and qcmd.get("type") == "alias":
                 new_command = self._hm_expand_alias_quick_command(event, qcmd)
                 if new_command is not None:
                     command = new_command
                     _cmd_def, canonical = _canon(command)
-
+                    retired = None if _cmd_def else retired_command_notice(command)  # retired alias target
+        if retired:
+            return True, retired, command, canonical
         if not (command and canonical and is_gateway_known_command(canonical)):
             return False, None, command, canonical
 
         # Per-platform slash access control: only active when the operator set ``allow_admin_from``
         # for the source's scope; then non-admins get ``user_allowed_commands`` plus the
         # /help, /whoami floor. Plain chat is never gated.
-        _denied = self._check_slash_access(source, canonical)
+        _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")
         if _denied is not None:
             return True, _denied, command, canonical
 
@@ -973,10 +988,6 @@ class GatewayInboundMixin(
     async def _hm_cmd_start(self, event, source, _quick_key):
         logger.info("Ignoring /start platform ping for session %s", _quick_key)
         return True, ""
-
-    async def _hm_cmd_egress(self, event, source, _quick_key):
-        from hermes_cli.proxy_cli import format_status_text
-        return True, format_status_text()
 
     async def _hm_rewrite_turn_to_prompt(self, event, source, name: str, ack: str, build) -> tuple[bool, Optional[str]]:
         """Ack, then rewrite the turn to ``build()`` and fall through to the agent (keeps role
@@ -1076,7 +1087,7 @@ class GatewayInboundMixin(
     # Idle-path built-ins with bespoke flow (confirmations, prompt rewrites, one-shot MoA), each
     # handled by ``_hm_cmd_<name>`` → ``(handled, result)``; ``(False, None)`` falls through to the agent.
     _HM_CANONICAL_COMMANDS = frozenset({
-        "new", "start", "egress", "learn", "plan", "init", "blueprint", "undo", "queue", "steer", "moa",
+        "new", "start", "learn", "plan", "init", "blueprint", "undo", "queue", "steer", "moa",
     })
 
     async def _hm_dispatch_canonical_command(
@@ -1131,16 +1142,14 @@ class GatewayInboundMixin(
         """Reply for a /command that is not built-in/plugin/skill; None when it is known."""
         from gateway.run import _check_unavailable_skill
         from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS
-        # Known commands never need an unavailable-skill hint (which can require a cold scan).
+        # Known: no unavailable-skill hint (a cold scan). Re-normalized: an alias target can leave the def stale.
         if command.replace("_", "-") in GATEWAY_KNOWN_COMMANDS:
             return None
         # Known-but-disabled or uninstalled skill → actionable guidance.
         _unavail_msg = _check_unavailable_skill(command)
         if _unavail_msg:
             return _unavail_msg
-        # Genuinely unrecognized: warn instead of forwarding to the LLM as free text (it invents
-        # tool calls). Normalize to hyphenated form first: the quick-command block may have set an
-        # alias target, so the resolved def can be stale.
+        # Genuinely unrecognized: warn instead of forwarding to the LLM as free text (it invents tool calls).
         logger.warning(
             "Unrecognized slash command /%s from %s — replying with unknown-command notice",
             command, source.platform.value if source.platform else "?",
@@ -1224,6 +1233,25 @@ class GatewayInboundMixin(
             _reply = await self._hm_slash_confirm_reply(event, _quick_key)
         return _reply
 
+    async def _hm_pre_turn_intercepts(
+        self, event: MessageEvent, source: SessionSource, _quick_key: str, is_internal: bool
+    ) -> tuple[bool, Optional[str]]:
+        """``(True, reply)`` when a person's message ends here, before every turn path (authority
+        FIFO, busy steer/interrupt, idle): a pending-reply intercept answered it, or ``/mute``
+        drops it (``reply`` None). Answers to a prompt Hermes is waiting on (clarify, confirm, a
+        bare yes/no to a blocking approval) pierce the mute, so the running turn never hangs on
+        them; commands pierce it too. Internal events skip both, so completions are never lost."""
+        if is_internal:
+            return False, None
+        _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
+        if _reply is not None:
+            return True, _reply
+        if not self._mute_drops(event):
+            return False, None
+        if self._is_session_running(_quick_key):
+            await self._route_plaintext_approval_while_busy(event, _quick_key)
+        return True, None
+
     async def _hm_dispatch_idle_commands(
         self, event: MessageEvent, source: SessionSource, _quick_key: str
     ) -> tuple[bool, Optional[str]]:
@@ -1286,7 +1314,7 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """``(True, reply)`` when the routed profile's session authority owned this message
         (preempted, plugin-consumed or admitted to its durable FIFO); ``(False, None)`` to continue
-        on the in-process path. Raises ``RuntimeStoreError('profile_mismatch')`` for a scope this
+        on the in-process path. Raises ``AuthorityRefusal('profile_mismatch')`` for a scope this
         process does not serve."""
         # The message handler entered the routed profile's scope; its authority owns this turn.
         from gateway.session_authorities import active_authority
@@ -1306,8 +1334,8 @@ class GatewayInboundMixin(
         if (authority is None and not is_internal and not event.get_command()
                 and getattr(self, 'session_authority', None) is not None):
             # Scoped to a home this process does not serve: never fall back to the launch ledger.
-            from hermes_state_runtime import RuntimeStoreError
-            raise RuntimeStoreError('profile_mismatch')
+            from persistence.core.errors import AuthorityRefusal
+            raise AuthorityRefusal('profile_mismatch')
         return False, None
 
     async def _hm_admit_to_fifo(
@@ -1367,8 +1395,8 @@ class GatewayInboundMixin(
             return _paused_notice
 
         _quick_key = self._session_key_for_source(source)
-        _reply = None if is_internal else await self._hm_pending_reply_intercepts(event, source, _quick_key)
-        if _reply is not None:
+        _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)
+        if _answered:
             return _reply
 
         _owned, _authority_reply = await self._hm_authority_admission(event, source, _quick_key, is_internal)
@@ -1423,6 +1451,8 @@ class GatewayInboundMixin(
         _run_generation = self._begin_session_run_generation(_quick_key)
 
         try:
+            from gateway.session_moa_turn import arm_admitted_moa
+            arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
             # Fail-open plugin consume inside the claimed slot (#129958); once per message.
             if not is_internal:
                 _consumed, _consumer_reply = await self._hm_post_admission_consume(event, source, _quick_key)
@@ -1925,7 +1955,7 @@ class GatewayInboundMixin(
         Description *and* local cache path are injected so the model understands the image without
         a tool call and can re-examine it with vision_analyze."""
         from tools.vision_tools import vision_analyze_tool
-        from agent.memory_context import sanitize_context
+        from session_rules.turns import sanitize_context
 
         analysis_prompt = (
             "Concisely describe this image in 2-4 sentences "

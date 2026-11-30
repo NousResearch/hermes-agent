@@ -321,7 +321,10 @@ def _install_python_environments(extras: list[str], *, sync: bool, test_environm
             # any lazy extras already recorded survive this; it only makes
             # a fresh bootstrap match what the first update would do. Before a selection is
             # recorded, sync_venv carries the main-era venv's extras too (pm.carried_extras).
-            sync_venv(extras or ["all"], explicit=True)
+            # A Nix package's variant chose its extras; [all] is a request only when the user names it.
+            from pm.nix_admission import nix_package
+
+            sync_venv(extras or ([] if nix_package() is not None else ["all"]), explicit=True)
             print(f"✓ venv{' +' + ' +'.join(extras) if extras else ''}")
         except InstallError as e:
             print(f"✗ {e}")
@@ -359,7 +362,11 @@ def cmd_install(args) -> int:
     if error:
         print(f"✗ {error}")
         return 1
-    names = args.names if args.names or extras else source_install_packages(_lockfile().names())
+    from pm.nix_admission import nix_package
+
+    # A Nix package's wrapper puts its pinned tools on PATH; only what the user names is PM's to fetch.
+    owed = [] if nix_package() is not None else source_install_packages(_lockfile().names())
+    names = args.names if args.names or extras else owed
     without = list(dict.fromkeys(getattr(args, "without", None) or ()))
     if without:
         from pm.defaults import record_declined
@@ -431,13 +438,30 @@ def cmd_env(args) -> int:
     return 0
 
 
+def _doctor_staged_tool(package, lockfile, store, target, reason) -> int:
+    from pm.build_operations import verified_tools
+    from pm.package import Package
+
+    name = package.name
+    try:
+        tools = verified_tools([name], source_store=store.root, target=target, lock=lockfile)
+        if problem := Package.verify(package, tools.entries[name].path, target):
+            raise InstallError(name, problem)
+    except InstallError as exc:
+        print(f"✗ {exc}")
+        return 1
+    print(f"- {name}: staged bytes verified; not runnable ({reason})")
+    return 0
+
+
 def cmd_doctor(args) -> int:
-    from pm.install import _identity, _installed_location
+    from pm.install import _identity, _installed_location, sealed
+    from pm.nix_admission import nix_package
     from pm.store import digest_matches
 
+    nix = nix_package() is not None
     lockfile = _lockfile()
-    facts = _facts()
-    store = _store()
+    shipped_facts = _facts() if sealed() else None
     target = current_target()
     bad = 0
     for name in lockfile.names():
@@ -446,6 +470,12 @@ def cmd_doctor(args) -> int:
         if reason is not None:
             print(f"- {name}: n/a on {target} ({reason})")
             continue
+        if shipped_facts is not None and (blocker := package.native_abi_reason(target)):
+            store = _store()
+            version = lockfile.version(name)
+            if shipped_facts.get(name) is not None or (version and store.entry(package.store_entry(version, target)).exists()):
+                bad += _doctor_staged_tool(package, lockfile, store, target, blocker)
+                continue
         facts, store = _installed_location(package, lockfile, target) or (_facts(), _store())
         fact = facts.get(name)
         soft = package.is_optional(target) or package.internal
@@ -459,6 +489,9 @@ def cmd_doctor(args) -> int:
             # treats it as not installed and forces one reinstall.
             print(f"{'?' if soft else '✗'} {name}: legacy fact: no recorded identity, run `hermes pm install`")
             bad += 0 if soft else 1
+            continue
+        if fact is None and nix and not soft:
+            print(f"- {name}: provided by the Nix package")
             continue
         if not facts.installed(name, lockfile.version(name), store.root, identity):
             state = "not installed" if fact is None else "outdated"
@@ -894,8 +927,13 @@ def cmd_status(args) -> int:
 
 def cmd_repair(args) -> int:
     from hermes_cli._early_recovery import recover_if_needed
+    from pm.nix_admission import nix_package
     from pm.paths import repo_root
 
+    if nix_package() is not None:
+        print("✗ this install's dependency environment is part of its Nix package; "
+              "rebuild or reinstall the package to repair it")
+        return 1
     if not recover_if_needed(repo_root(), explicit=True):
         return 1
     print("Restart Hermes to use the repaired dependency environment.")

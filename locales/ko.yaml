@@ -135,13 +135,13 @@ gateway:
     branched_thread_many: "⑂ 새 스레드에서 **{title}**(으)로 분기했습니다 ({count}개 메시지 복사)\n스레드: {thread}\n원본: `{parent}` — 이 채팅은 원본에 남습니다\n분기: `{new}`\n이 채팅에서 분기하려면 `/branch --here`를 사용하세요."
     thread_fallback: "여기서는 스레드를 만들 수 없어 분기가 이 채팅의 세션을 대체했습니다."
   commands:
-    usage: "사용법: `/commands [page]`"
+    usage: "사용법: `/help [page]`"
     skill_header: "⚡ **스킬 명령**:"
     default_desc: "스킬 명령"
     none: "사용 가능한 명령이 없습니다."
     header: "📚 **명령 목록** (총 {total}개, {page}/{total_pages} 페이지)"
-    nav_prev: "`/commands {page}` ← 이전"
-    nav_next: "다음 → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← 이전"
+    nav_next: "다음 → `/{command} {page}`"
     out_of_range: "_(요청한 페이지 {requested}이(가) 범위를 벗어났습니다. {page} 페이지를 표시합니다.)_"
   compress:
     not_enough: "압축할 대화가 충분하지 않습니다 (최소 4개의 메시지가 필요합니다)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes 명령**\n"
     skill_header: "\n⚡ **스킬 명령** ({count}개 활성):"
-    more_use_commands: "\n... 외 {count}개 더. 전체 목록은 `/commands`로 확인하세요."
+    more_use_commands: "\n... 외 {count}개 더. 전체 목록은 `/help 1`로 확인하세요."
   insights:
     invalid_days: "잘못된 --days 값: {value}"
     error: "인사이트 생성 중 오류: {error}"
@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... ({count}줄 더)_"
     block: "💭 **추론:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp가 취소되었습니다. MCP 도구는 변경되지 않았습니다."
-    always_followup: "ℹ️ 이후 `/reload-mcp` 호출은 확인 없이 실행됩니다. config.yaml의 `approvals.mcp_reload_confirm: true`로 다시 활성화할 수 있습니다."
-    confirm_prompt: "⚠️ **/reload-mcp 확인**\n\nMCP 서버를 재로드하면 이 세션의 도구 세트가 재구성되며 **제공자 프롬프트 캐시가 무효화됩니다** — 다음 메시지에서 전체 입력 토큰이 다시 전송됩니다. 긴 컨텍스트 또는 고도 추론 모델에서는 비용이 클 수 있습니다.\n\n선택하세요:\n• **한 번 승인** — 지금 재로드\n• **항상 승인** — 지금 재로드하고 이 프롬프트를 영구 비활성화\n• **취소** — MCP 도구를 변경하지 않음\n\n_텍스트 대체: `/approve`, `/always`, `/cancel`로 응답하세요._"
+    cancelled: "🟡 /reload mcp가 취소되었습니다. MCP 도구는 변경되지 않았습니다."
+    always_followup: "ℹ️ 이후 `/reload mcp` 호출은 확인 없이 실행됩니다. config.yaml의 `approvals.mcp_reload_confirm: true`로 다시 활성화할 수 있습니다."
+    confirm_prompt: "⚠️ **/reload mcp 확인**\n\nMCP 서버를 재로드하면 이 세션의 도구 세트가 재구성되며 **제공자 프롬프트 캐시가 무효화됩니다** — 다음 메시지에서 전체 입력 토큰이 다시 전송됩니다. 긴 컨텍스트 또는 고도 추론 모델에서는 비용이 클 수 있습니다.\n\n선택하세요:\n• **한 번 승인** — 지금 재로드\n• **항상 승인** — 지금 재로드하고 이 프롬프트를 영구 비활성화\n• **취소** — MCP 도구를 변경하지 않음\n\n_텍스트 대체: `/approve`, `/always`, `/cancel`로 응답하세요._"
     header: "🔄 **MCP 서버가 재로드되었습니다**\n"
     reconnected: "♻️ 재연결됨: {names}"
     added: "➕ 추가됨: {names}"
@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... 외 {count}개"
     untracked_label: "**추적되지 않음:**"
     truncated_note: "\n... (잘림 — 총 {lines}줄. 요약은 /diff --stat을 사용하세요)"
+  mute:
+    unmuted: "🔊 음소거를 해제했습니다 — 다시 듣고 있습니다."
+    usage: "사용법: `/mute [duration]` — 예: `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 {remaining} 동안 음소거했습니다. 그때까지 이 채팅의 메시지를 무시합니다 — 슬래시 명령은 계속 작동하며, `/mute`로 일찍 해제할 수 있습니다."
+    muted_indefinite: "🔇 음소거했습니다. `/mute`를 보낼 때까지 이 채팅의 메시지를 무시합니다 — 슬래시 명령은 계속 작동합니다."
   set_home:
     save_failed: "홈 채널 저장에 실패했습니다: {error}"
     success: "✅ 홈 채널이 **{name}**(ID: {chat_id})(으)로 설정되었습니다.\n크론 작업과 플랫폼 간 메시지가 여기로 전달됩니다."
@@ -435,6 +440,20 @@ gateway:
       provider_usage_plus_estimate: "제공자 사용량 + 새 메시지 추정치"
     source_line: "출처: {source}. 카테고리별 수치는 로컬 추정치예요."
     hint_all: "스킬별·도구 세트별 비용은 /context all로 볼 수 있어요."
+    cache_warm: "프롬프트 캐시: {until}까지 활성 ({remaining} 남음; {ttl}, {confidence})."
+    cache_expired: "프롬프트 캐시: {ago} 전에 만료됨 ({ttl}, {confidence}). 다음 메시지에서 전체 프롬프트를 다시 처리합니다."
+    cache_maybe_warm: "프롬프트 캐시: {until}까지 유효할 수 있음 (최대 {remaining} 남음; {ttl}, {confidence})."
+    cache_unknown_moved: "프롬프트 캐시: 알 수 없음 (마지막 캐시 요청 이후 경로, 세션 또는 컨텍스트가 변경됨)."
+    cache_unknown_route: "프롬프트 캐시: 알 수 없음 (이 공급자는 캐시 보존 기간을 공개하지 않음)."
+    cache_unknown_runtime: "프롬프트 캐시: 알 수 없음 (이 런타임은 자체 캐시 옵션을 사용하며 Hermes가 관찰할 수 없습니다)."
+    cache_unknown_storage: "프롬프트 캐시: 알 수 없음 (세션 저장소를 읽을 수 없습니다)."
+    cache_warming_off: "킵얼라이브: 꺼짐 (두 번 실패)."
+    cache_tier_pending: "단계: 5분 캐시가 처음 만료될 때까지 5m, 이후 1h."
+    cache_learned: "학습됨: {rule}."
+    cache_confidence:
+      proven: "입증됨"
+      declared: "요청됨"
+      assumed: "추정"
   status:
     header: "📊 **Hermes 게이트웨이 상태**"
     matrix_scope_header: "**Matrix 범위:**"
@@ -465,6 +484,7 @@ gateway:
     stopped: "⚡ 중지되었습니다. 이 세션을 계속할 수 있습니다."
     no_active: "중지할 활성 작업이 없습니다."
     force_stopped_pending: "⚡ 강제 중지했어요. 에이전트가 아직 시작 중이었어요 — 세션 잠금을 해제했어요."
+    processes_stopped: "이 채팅에서 시작한 백그라운드 프로세스 {count}개도 중지했습니다."
   title:
     db_unavailable: "세션 데이터베이스를 사용할 수 없습니다."
     warn_prefix: "⚠️ {error}"
@@ -545,6 +565,9 @@ gateway:
     label_cost_included: "비용: 포함됨"
     label_context: "컨텍스트: {used} / {total} ({pct}%)"
     label_compressions: "압축: {count}"
+    label_prompt_cache: "프롬프트 캐시: {state}"
+    cache_live: "활성, {remaining} 남음 ({until}까지)"
+    cache_cold: "만료됨 (다음 메시지에서 전체 프롬프트를 다시 처리합니다)"
     breakdown_header: "🧩 **컨텍스트 분석** _(추정치)_"
     breakdown_line: "• {label}: 약 {count} ({pct}%)"
     breakdown_cat_system_prompt: "시스템 프롬프트"
@@ -573,6 +596,7 @@ gateway:
     mode_log: "⚙️ 도구 진행 상황: **LOG** — 채팅에는 표시되지 않으며 도구 호출이 ~/.hermes/logs/tool_calls.log에 기록됩니다."
     saved_suffix: "_(**{platform}**에 저장됨 — 다음 메시지부터 적용됩니다)_"
     save_failed: "_(설정에 저장할 수 없습니다: {error})_"
+    usage: "사용법: `/verbose`는 도구 진행 표시를 순환하고, `/verbose {modes}`는 직접 설정합니다."
   voice:
     enabled_voice_only: "음성 모드가 활성화되었습니다.\n음성 메시지를 보내시면 음성으로 답변하겠습니다.\n모든 메시지에 대해 음성으로 응답받으려면 /voice tts를 사용하세요."
     disabled_text: "음성 모드가 비활성화되었습니다. 텍스트로만 응답합니다."
@@ -882,19 +906,19 @@ gateway:
     tier_admin: "등급: **관리자**\n슬래시 명령: 모두 사용 가능"
     tier_user: "등급: 사용자\n실행 가능한 슬래시 명령: {commands}"
   platform:
-    usage: "사용법: /platform <list|pause|resume> [name]\n  /platform list — 플랫폼 상태 표시\n  /platform pause <name> — 실패하는 플랫폼의 재시도 중지\n  /platform resume <name> — 일시 중지된 플랫폼을 다시 대기열에 추가"
+    usage: "사용법: /platforms <list|pause|resume> [name]\n  /platforms list — 플랫폼 상태 표시\n  /platforms pause <name> — 실패하는 플랫폼의 재시도 중지\n  /platforms resume <name> — 일시 중지된 플랫폼을 다시 대기열에 추가"
     header: "**게이트웨이 플랫폼**"
     connected: "연결됨: {platforms}"
     reason_default: "일시 중지됨"
-    reason_manual: "/platform pause로 일시 중지됨"
-    item_paused: "  · {name} — 일시 중지됨 ({reason}). `/platform resume {name}`으로 재개하세요."
+    reason_manual: "/platforms pause로 일시 중지됨"
+    item_paused: "  · {name} — 일시 중지됨 ({reason}). `/platforms resume {name}`으로 재개하세요."
     item_retrying: "  · {name} — 재시도 중 ({attempts}번째 시도)"
     none_failed: "실패/일시 중지: (없음)"
-    usage_action: "사용법: /platform {action} <name>"
+    usage_action: "사용법: /platforms {action} <name>"
     unknown: "알 수 없는 플랫폼: {name}"
     not_queued_pause: "{name}은(는) 재시도 대기열에 없어요 (연결되어 있거나 활성화되지 않은 상태예요)."
     already_paused: "{name}은(는) 이미 일시 중지되어 있어요."
-    paused: "✓ {name}을(를) 일시 중지했어요. `/platform resume {name}`으로 재개하거나 `hermes gateway restart`로 초기화하세요."
+    paused: "✓ {name}을(를) 일시 중지했어요. `/platforms resume {name}`으로 재개하거나 `hermes gateway restart`로 초기화하세요."
     not_queued_resume: "{name}은(는) 재시도 대기열에 없어요 — 재개할 것이 없어요."
     already_retrying: "{name}은(는) 이미 재시도 중이에요 — 재개할 필요가 없어요."
     resumed: "✓ {name}을(를) 재개했어요 — 다음 감시 주기에 재시도해요."
@@ -913,18 +937,6 @@ gateway:
     unknown_subcommand: "알 수 없는 /memory 하위 명령이에요. 사용 가능: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "영구 승인 모드는 게이트웨이 관리자만 변경할 수 있어요."
-  heartbeat:
-    unavailable: "하트비트를 사용할 수 없어요 (세션 없음)."
-    paused: "⏸ 하트비트 일시 중지됨: {prompt}"
-    none_set: "설정된 하트비트가 없어요."
-    no_resume: "재개할 하트비트가 없어요."
-    resumed: "▶ 하트비트 재개됨 ({interval}마다): {prompt}"
-    cleared: "✓ 하트비트를 지웠어요."
-    usage: "사용법: /heartbeat every <interval> <prompt>  (예: /heartbeat every 10m Check CI)\n기타: /heartbeat status | pause | resume | clear"
-    interval_too_small: "간격이 너무 짧아요 — 최소 {min_seconds}초예요."
-    prompt_required: "사용법: /heartbeat every <interval> <prompt> — 프롬프트는 필수예요."
-    invalid_prefix: "잘못된 하트비트"
-    set: "♥ 하트비트 설정됨 ({interval}마다): {prompt}\n이 세션이 유휴 상태이고 간격이 지나면 일반 턴으로 실행돼요. 게이트웨이가 실행되는 동안만 유지돼요 — 영구적인 예약은 `hermes cron`을 사용하세요."
   refine:
     unavailable: "다듬기를 사용할 수 없어요 (세션 없음)."
     nothing_yet: "아직 다듬을 내용이 없어요 — 먼저 메시지를 보내 주세요."
@@ -938,8 +950,8 @@ gateway:
     start_failed: "/review 시작 실패: {error}"
   subgoal:
     no_goal: "활성 목표가 없어요. /goal <text>로 설정하세요."
-    usage_remove: "사용법: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n>은(는) 정수여야 해요 (1부터 시작하는 번호)."
+    usage_remove: "사용법: /goal remove <n>"
+    remove_not_int: "/goal remove: <n>은(는) 정수여야 해요 (1부터 시작하는 번호)."
     removed: "✓ 하위 목표 {index} 제거됨: {text}"
     cleared_one: "✓ 하위 목표 {count}개를 지웠어요."
     cleared_other: "✓ 하위 목표 {count}개를 지웠어요."
@@ -956,7 +968,12 @@ gateway:
     complete: "내보내기가 완료됐어요."
     failed: "세션 내보내기 오류: {error}"
   sessions:
-    usage_search: "사용법: `/sessions search <검색어>`"
+    usage_search: "사용법: `/resume search <검색어>`"
+    listing_empty: "세션을 찾을 수 없습니다.\n`/title 내 세션`으로 이 채팅에 이름을 붙이거나, `/resume full`로 이름 없는 세션도 포함하세요."
+    listing_current: "(현재)"
+    listing_footer_pick: "재개: `{command} 1`(위의 번호), `/resume <제목>` 또는 `/resume <세션 ID>`."
+    listing_footer_ids: "재개: `/resume <제목>` 또는 `/resume <세션 ID>`."
+    listing_footer_more: "더 보기: `/resume all`, `/resume full`, `/resume search <검색어>`."
     all_requires_admin: "_참고: `all`(모든 채팅 목록)은 설정된 관리자가 필요해요. 이 채팅의 세션만 표시해요._"
     title_matching: "“{query}”와(과) 일치하는 세션"
     title_all: "세션"
@@ -964,6 +981,10 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ 설정을 불러올 수 없어요: {error}"
   topup:
+    billing_usage: "사용법: /billing [topup|upgrade]"
+    upgrade_link: "포털에서 플랜 변경: {url}"
+    billing_unreachable: "결제 서비스에 연결할 수 없어요 — 연결 상태를 확인한 뒤 다시 시도하세요."
+    team_account: "이 계정은 {org}에 속해 있어요. 팀은 하나의 잔액을 함께 써요 · /billing topup으로 충전할 수 있어요."
     header: "💳 **Nous 잔액**"
     portal_link: "포털에서 결제 관리: {url}"
     hint: "브라우저에서 충전과 결제 관리를 하면 잔액이 여기에도 곧 반영돼요."
@@ -1008,8 +1029,6 @@ platform:
       video_failed: "⚠️ 동영상 첨부 파일을 전송할 수 없었어요."
       file_failed: "⚠️ 첨부 파일({name})을 전송할 수 없었어요."
       attachment_failed: "⚠️ 첨부 파일을 전송할 수 없었어요."
-  weixin:
-    voice_as_attachment: "[음성 메시지 첨부]"
   signal:
     batch_pacing_notice: "(이미지가 더 있어요 — Signal 요청 제한으로 약 {wait} 대기 중, 배치 {batch}/{total}.)"
     wait_seconds: "{count}초"
@@ -1132,6 +1151,8 @@ platform:
         description: "사용 가능한 명령 보기"
       insights:
         arg_days: "분석할 일수 (기본값: 7)"
+      reload:
+        arg_target: "다시 불러올 대상"
       reload_skills:
         description: "~/.hermes/skills/를 다시 스캔해 새로 추가되거나 삭제된 스킬 반영"
       voice:
@@ -1394,34 +1415,6 @@ platform:
     reaction:
       unauthorized: "권한이 있는 Matrix 사용자만 이 컨트롤을 사용할 수 있어요."
       not_requester: "이 작업을 요청한 사용자만 이 컨트롤을 사용할 수 있어요."
-  feishu:
-    clarify:
-      title: "Hermes가 입력을 기다리고 있어요"
-      other: "✏️ 기타 (직접 입력)"
-      awaiting_typed: "{user}의 직접 입력을 기다리고 있어요…"
-    picker:
-      apply_error: "선택 적용 오류: {error}"
-    approval:
-      action_session: "세션"
-      action_always: "항상"
-      resolved_once: "한 번 승인됨"
-      resolved_session: "세션 동안 승인됨"
-      resolved_always: "영구 승인됨"
-      resolved_deny: "거부됨"
-      resolved_fallback: "처리됨"
-      resolved_by_user: "{icon} **{label}** — {user}"
-    update_prompt:
-      title: "☤ 업데이트에 입력이 필요해요"
-      default_hint: "\n\n기본값: `{default}`"
-      answer_yes: "✓ 예"
-      answer_no: "✗ 아니요"
-      word_yes: "예"
-      word_no: "아니요"
-      answered_title: "{icon} 업데이트 질문에 답변됨: {answer}"
-      answered_by: "**{user}**님이 답변했어요"
-    media:
-      gif_downgraded: "[GIF를 파일로 전환했어요]"
-      gif_downgraded_caption: "[GIF를 파일로 전환했어요]\n{caption}"
   google_chat:
     clarify:
       other_button: "기타 / 직접 입력"
@@ -1479,21 +1472,9 @@ platform:
       expired: "요청이 만료됐어요 — 메시지를 다시 보내 주세요."
     standalone:
       attachments_not_deliverable: "[첨부 파일 {count}개 생성됨; 크론에서는 전송할 수 없어요]"
-  wecom:
-    media:
-      kind_image: "이미지"
-      kind_video: "동영상"
-      kind_voice: "음성 메시지"
-      file_too_large: "파일 크기 {size_mb}MB가 WeCom의 20MB 한도를 넘어 보낼 수 없어요. 파일을 압축하거나 크기를 줄여 보세요."
-      voice_format_downgraded: "음성 형식 {content_type}은(는) 지원되지 않아요 (WeCom은 AMR만 허용). 대신 파일로 보냈어요."
-      size_downgraded: "{label} 크기 {size_mb}MB가 {cap} 한도를 넘어 대신 파일로 보냈어요."
   email:
     image_line: "이미지: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔생각 중"
-      done: "🥳완료"
   irc:
     quit_message: "Hermes Agent를 종료하는 중"
     standalone_quit: "전송됨"
@@ -1504,6 +1485,11 @@ platform:
     prompt_other: "✏️ 기타 (직접 입력)"
     prompt_expired: ⌛ 이 프롬프트는 더 이상 답변을 기다리지 않아요. 일반 메시지로 답변을 보내 주세요.
 slash:
+  folded:
+    goal-add: "활성 목표에 추가 기준 추가 또는 관리"
+    model-runtime: "OpenAI/Codex 모델용 codex app-server 런타임 전환"
+    status-egress: "Docker 이그레스 프록시 상태 표시"
+    help-pages: "모든 명령과 스킬 탐색 (페이지 단위)"
   rewind:
     description: "이전 프롬프트로 되감아 편집 후 다시 보내거나, 그 지점에서 분기 (Esc Esc)"
   approve:
@@ -1570,14 +1556,8 @@ slash:
     description: "대화 컨텍스트 압축 ('here [N]'을 추가하면 최근 N턴 유지; --preview는 결과 미리 보기)"
   rollback:
     description: "파일 시스템 체크포인트 목록 또는 복원 (직접 편집한 내용은 유지; --all로 덮어쓰기)"
-  snapshot:
-    description: "Hermes 설정/상태의 스냅샷 생성 또는 복원"
-  export:
-    description: "프로필(설정, 스킬, 테마)을 공유 가능한 아카이브로 내보내기"
-  import:
-    description: "공유된 프로필 아카이브를 새 프로필로 가져오기"
   stop:
-    description: "실행 중인 모든 백그라운드 프로세스 종료"
+    description: "실행 중인 턴을 중단하고 이 세션의 백그라운드 서브에이전트와 프로세스를 멈춤"
   discard:
     description: "Hermes 재시작 중 손실된 턴을 버리고 이 채팅의 대기열을 다시 실행합니다"
   pause:
@@ -1596,8 +1576,6 @@ slash:
     description: "중단 없이 다음 도구 호출 뒤에 메시지 삽입"
   goal:
     description: "달성할 때까지 Hermes가 여러 턴에 걸쳐 수행할 상시 목표 설정"
-  heartbeat:
-    description: "유휴 상태일 때 이 세션에 다시 들어오는 반복 프롬프트 설정"
   refine:
     description: "지금 이 대화를 리뷰하고 교훈을 메모리/스킬에 저장"
   review:
@@ -1608,12 +1586,8 @@ slash:
     description: "실행 없이 마크다운 구현 계획을 .hermes/plans/에 작성"
   moa:
     description: "기본 Mixture of Agents 프리셋으로 프롬프트 하나를 실행한 뒤 원래 모델 복원"
-  subgoal:
-    description: "활성 목표에 추가 기준 추가 또는 관리"
   status:
     description: "세션, 모델, 토큰, 컨텍스트 정보 표시"
-  egress:
-    description: "Docker 이그레스 프록시 상태 표시"
   context:
     description: "사용량 게이지, 카테고리별 분석, 압축 통계, 처리량을 포함한 상세 컨텍스트 창 보기"
   whoami:
@@ -1626,22 +1600,16 @@ slash:
     description: "현재 설정 표시"
   model:
     description: "모델 전환 (세션 범위; --global로 영구 적용)"
-  codex-runtime:
-    description: "OpenAI/Codex 모델용 codex app-server 런타임 전환"
   personality:
     description: "미리 정의된 성격 설정"
   statusbar:
     description: "컨텍스트/모델 상태 표시줄 전환"
-  battery:
-    description: "상태 표시줄의 색상 배터리 표시기 전환"
   timestamps:
     description: "메시지와 /history의 [HH:MM] 타임스탬프 전환"
   diff:
     description: "작업 디렉터리의 git 변경 사항 표시"
   verbose:
     description: "도구 진행 표시 순환: off -> new -> all -> verbose"
-  focus:
-    description: "포커스 보기 전환 — 내 프롬프트와 최종 응답만 표시"
   footer:
     description: "최종 답변의 게이트웨이 런타임 메타데이터 푸터 전환"
   yolo:
@@ -1654,8 +1622,6 @@ slash:
     description: "빠른 모드 — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "화면 스킨/테마 표시 또는 변경"
-  indicator:
-    description: "TUI 작업 중 표시기 스타일 선택"
   voice:
     description: "음성 모드 전환"
   wake:
@@ -1674,8 +1640,6 @@ slash:
     description: "스킬 번들 목록 (여러 스킬을 묶은 /<name> 별칭)"
   pet:
     description: "petdex 마스코트 전환 또는 입양 (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "설명을 바탕으로 새 petdex 펫 생성"
   learn:
     description: "설명한 내용(디렉터리, URL, 이 채팅, 메모)에서 재사용 가능한 스킬 학습"
   init:
@@ -1691,17 +1655,11 @@ slash:
   kanban:
     description: "다중 프로필 협업 보드 (작업, 링크, 댓글)"
   reload:
-    description: ".env 변수를 실행 중인 세션에 다시 불러오기"
-  reload-mcp:
-    description: "설정에서 MCP 서버 다시 불러오기"
-  reload-skills:
-    description: "~/.hermes/skills/를 다시 스캔해 새로 설치되거나 제거된 스킬 반영"
+    description: ".env, MCP 서버(mcp) 또는 스킬(skills) 다시 불러오기"
   browser:
     description: "CDP로 브라우저 도구를 실행 중인 Chromium 계열 브라우저에 연결"
   plugins:
     description: "설치된 플러그인과 상태 목록"
-  commands:
-    description: "모든 명령과 스킬 탐색 (페이지 단위)"
   help:
     description: "사용 가능한 명령 표시 (/help skills는 스킬 명령 목록, /help <text>는 필터)"
   palette:
@@ -1710,16 +1668,14 @@ slash:
     description: "활성 실행을 마무리한 뒤 게이트웨이를 안전하게 재시작"
   usage:
     description: "토큰 사용량과 요청 제한 표시; `reset`은 적립된 Codex 한도 초기화 사용"
-  subscription:
-    description: "Nous 요금제 확인 및 브라우저에서 변경"
   login:
     description: "Nous 계정으로 로그인 (커넥터 유지)"
-  topup:
-    description: "Nous 잔액 표시 및 포털에서 결제 관리"
+  backup:
+    description: "상태 스냅샷과 공유 가능한 프로필 아카이브 (snapshot, export, import)"
+  billing:
+    description: "Nous 잔액과 플랜; `topup`은 크레딧 추가, `upgrade`는 플랜 변경"
   platforms:
-    description: "게이트웨이/메시징 플랫폼 상태 표시"
-  platform:
-    description: "오류가 난 게이트웨이 플랫폼 일시 중지, 재개 또는 목록 표시"
+    description: "메시징 플랫폼 상태 표시; 실패 중인 플랫폼의 재연결을 일시 중지하거나 재개"
   copy:
     description: "마지막 어시스턴트 응답을 클립보드에 복사"
   paste:
@@ -1763,6 +1719,7 @@ cli:
     placeholder_busy_interrupt: "입력해 이번 턴을 전환 · Tab 은 이후로 대기열에 추가"
     placeholder_busy_queue: "입력해 이번 턴 이후 메시지를 대기열에 추가"
   billing:
+    subcommand_usage: "사용법: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "결제 정보를 불러올 수 없어요"
     not_logged_in: "Nous Portal에 로그인되어 있지 않아요."
@@ -1795,9 +1752,9 @@ cli:
     plan_free: "무료"
     renews_suffix: " · {date} 갱신"
     plan_line: "요금제: {plan}{renews}"
-    free_models_only_hint: "> 무료 · 무료 모델만 사용 가능. 유료 모델을 쓰려면 /subscription을 실행하세요."
-    low_balance_usage: "! 잔액 부족 · {amount} 남음. /topup 또는 /subscription을 실행하세요."
-    usage_cta: "요금제 변경은 /subscription · 잔액 충전은 /topup"
+    free_models_only_hint: "> 무료 · 무료 모델만 사용 가능. 유료 모델을 쓰려면 /billing upgrade를 실행하세요."
+    low_balance_usage: "! 잔액 부족 · {amount} 남음. /billing topup 또는 /billing upgrade를 실행하세요."
+    usage_cta: "요금제 변경은 /billing upgrade · 잔액 충전은 /billing topup"
     choice_cancel: "취소"
     choice_back: "뒤로"
     choice_go_back: "돌아가기"
@@ -1897,16 +1854,16 @@ cli:
     monthly_cap_reached: "🔴 월 지출 상한에 도달했어요."
     try_again_in_min: " (약 {minutes}분 후 다시 시도하세요)"
     too_many_charges: "🟡 지금 결제 요청이 너무 많아요{mins}. 결제 실패는 아니에요."
-    remote_spending_needs_approval: "🔴 원격 지출 승인이 필요해요 — /topup으로 허용한 뒤 다시 시도하세요."
+    remote_spending_needs_approval: "🔴 원격 지출 승인이 필요해요 — /billing topup으로 허용한 뒤 다시 시도하세요."
     your_topup: "충전"
     charge_stepup_explain: "이 터미널에서 결제하려면 원격 지출을 한 번 허용해야 해요. 브라우저에서 인증하면 {amount} 결제가 여기서 바로 이어져요."
     charge_stepup_noninteractive: "`hermes portal`을 실행해 원격 지출을 허용한 뒤 다시 시도하세요."
-    charge_stepup_declined: "결제하지 않았어요. 원격 지출을 허용하려면 /topup을 실행하세요."
+    charge_stepup_declined: "결제하지 않았어요. 원격 지출을 허용하려면 /billing topup을 실행하세요."
     charge_stepup_not_granted: "원격 지출을 허용할 수 없어요 — 조직 관리자나 소유자의 승인이 필요해요. 카드는 결제되지 않았어요."
-    allowed_but_org_off: "이 터미널에서는 원격 지출이 허용되었지만 조직에서는 아직 꺼져 있어요. 결제 관리자가 포털의 Hermes Agent 페이지에서 켠 뒤 /topup을 다시 실행하세요."
+    allowed_but_org_off: "이 터미널에서는 원격 지출이 허용되었지만 조직에서는 아직 꺼져 있어요. 결제 관리자가 포털의 Hermes Agent 페이지에서 켠 뒤 /billing topup을 다시 실행하세요."
     allowed_no_card: "원격 지출이 허용되었어요 — 하지만 아직 등록된 카드가 없어요."
     topup_on_portal_to_continue: "계속하려면 포털에서 충전하고 결제를 관리하세요."
-    allowed_run_topup: "원격 지출이 허용되었어요. 계속하려면 /topup을 실행하세요."
+    allowed_run_topup: "원격 지출이 허용되었어요. 계속하려면 /billing topup을 실행하세요."
     choice_resume_topup: "{amount} 충전 재개"
     desc_resume_topup: "보류된 구매 마치기"
     resume_topup_title: "충전 재개"
@@ -1944,7 +1901,7 @@ cli:
     load_failed_label: "구독 정보를 불러올 수 없어요"
     team_header: "팀 구독"
     a_team_org: "팀 조직"
-    team_connected: "이 터미널은 {org}에 연결되어 있어요. 팀은 공유 잔액으로 운영돼요 · /topup으로 충전할 수 있어요."
+    team_connected: "이 터미널은 {org}에 연결되어 있어요. 팀은 공유 잔액으로 운영돼요 · /billing topup으로 충전할 수 있어요."
     personal_note: "개인 구독은 개인 계정에 속해요."
     your_plan: "현재 요금제"
     cancels: "취소됨"
@@ -1965,7 +1922,7 @@ cli:
     low_balance: "! 잔액 부족 · {amount} 남음. 실행 중 끊기지 않도록 충전하거나 업그레이드해 주세요."
     plan_changes_need_admin: "요금제 변경은 조직 관리자/소유자만 할 수 있어요."
     manage_url_line: "구독 관리: {url}"
-    open_then_rerun: "브라우저에서 열고 나서 /subscription을 다시 실행해 주세요."
+    open_then_rerun: "브라우저에서 열고 나서 /billing upgrade를 다시 실행해 주세요."
     start_subscription: "구독 시작"
     choose_plan: "요금제 선택"
     start_opens_portal: "구독을 시작하면 카드 등록을 위해 포털이 열려요."
@@ -1974,7 +1931,7 @@ cli:
     cancelled_no_plan_started: "🟡 취소됨. 시작된 요금제가 없어요."
     opening_portal_to_start: "{plan}을(를) 시작하기 위해 포털을 여는 중…"
     open_url_to_start: "{plan}을(를) 시작하려면 이 URL을 열어 주세요: {url}"
-    finish_in_browser: "브라우저에서 마친 뒤 /subscription을 다시 실행해 주세요."
+    finish_in_browser: "브라우저에서 마친 뒤 /billing upgrade를 다시 실행해 주세요."
     manage_your_subscription: "구독 관리"
     desc_open_subscription_page: "브라우저에서 구독 페이지 열기"
     choice_copy_link: "링크 복사"
@@ -2030,14 +1987,14 @@ cli:
     pending_scheduled: "예약됨 — 오늘은 요금제가 바뀌지 않아요. 결제 기간이 끝날 때까지 유지되고, 그 후 전환돼요."
     pending_cancel_scheduled: "예약됨 — 결제 기간이 끝날 때까지 요금제가 유지되고, 그 후 취소돼요. 오늘은 아무것도 바뀌지 않아요."
     pending_resumed: "되돌렸어요 — 현재 요금제가 그대로 유지돼요."
-    rerun_to_review: "언제든 /subscription을 다시 실행해서 확인할 수 있어요."
+    rerun_to_review: "언제든 /billing upgrade를 다시 실행해서 확인할 수 있어요."
     stepup_explain: "터미널에서 요금제를 변경하려면 Remote Spending을 한 번 허용해야 해요. 브라우저에서 승인하면 변경이 바로 여기서 이어져요."
-    stepup_noninteractive: "`hermes portal`을 실행해 Remote Spending을 허용한 뒤 /subscription을 다시 실행해 주세요."
+    stepup_noninteractive: "`hermes portal`을 실행해 Remote Spending을 허용한 뒤 /billing upgrade를 다시 실행해 주세요."
     stepup_declined: "변경하지 않았어요. 준비되면 Remote Spending을 허용해 주세요."
     stepup_not_granted: "Remote Spending을 허용할 수 없었어요 — 이 조직에서는 조직 관리자나 소유자가 승인해야 해요."
     remote_spending_not_allowed_yet: "🟡 Remote Spending이 아직 허용되지 않았어요. 허용한 뒤 다시 시도해 주세요."
     upgrade_ambiguous: "🟡 업그레이드를 확인할 수 없었어요 — 카드가 결제됐을 수도, 안 됐을 수도 있어요."
-    rerun_to_check_plan: "다시 시도하기 전에 /subscription을 다시 실행해서 요금제를 확인해 주세요."
+    rerun_to_check_plan: "다시 시도하기 전에 /billing upgrade를 다시 실행해서 요금제를 확인해 주세요."
   model:
     switched: "✓ 모델 전환됨: {model}"
     acting_model: "실행 모델 (이번 실행에 과금): {model}"
@@ -2556,7 +2513,7 @@ cli:
     delivering_leftover_steer: "⏩ 남은 /steer를 다음 턴으로 전달해요: '{preview}'"
     reasoning_label: "추론"
     reasoning_more_lines: "... ({count}줄 더 있음 — /reasoning full로 표시)"
-    billing_cta_nous: "[bold]/topup[/]으로 크레딧을 충전하거나 [bold]/subscription[/]으로 요금제를 변경하세요."
+    billing_cta_nous: "[bold]/billing topup[/]으로 크레딧을 충전하거나 [bold]/billing upgrade[/]으로 요금제를 변경하세요."
     billing_cta_provider: "{provider}에서 크레딧을 충전하세요"
     your_provider: "사용 중인 제공자"
     billing_cta_switch: "또는 [bold]/model <model> --provider <provider>[/]로 제공자를 전환하세요."
@@ -2650,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "배터리가 감지되지 않아 여기에는 아무것도 표시되지 않아요"
     battery_currently: " — 현재 {reading}"
     battery_state: "배터리 표시기 {state}{detail}"
-    battery_usage: "사용법: /battery [on|off|status]"
+    battery_usage: "사용법: /statusbar battery [on|off|status]"
     battery_on: "배터리 표시기 켜짐{detail}"
     battery_off: "배터리 표시기 꺼짐"
     latency_label: "{value}초"
@@ -2668,6 +2625,8 @@ cli:
     ctx_fallback: " 기본값"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● 활성"
+    cache_cold: "○ 만료"
     stash_header_one: "📌 스태시 ({count}개 항목)"
     stash_header_other: "📌 스태시 ({count}개 항목)"
     stash_footer: "↑↓ Enter=복원  D=삭제  Esc"
@@ -2753,7 +2712,7 @@ cli:
       valid_scope: "범위:      기본은 세션 범위, 계속 유지하려면 --global"
       effort_set: "✓ 추론 강도를 '{effort}'(으)로 설정했어요 {scope}"
     indicator:
-      usage: "사용법: /indicator [{styles}]"
+      usage: "사용법: /statusbar indicator [{styles}]"
       status: "작업 중 표시기 스타일: {style}"
       unknown_style: "(._.) 알 수 없는 표시기 스타일: {arg}"
       label: "작업 중 표시기 스타일"
@@ -2773,7 +2732,7 @@ cli:
       progress_save: "┊ 저장 중…"
       progress_drawing: "┊ {state} 그리는 중…"
       describe_prompt: "(o_o) 펫을 설명해 주세요: "
-      usage: "(o_o) 사용법: /hatch <설명>  (예: /hatch a tiny cyber fox)"
+      usage: "(o_o) 사용법: /pet hatch <설명>  (예: /pet hatch a tiny cyber fox)"
       default_name: "펫"
       designing: "(o_o) '{concept}' 디자인 중… (이미지 모델 호출에 1분 정도 걸려요)"
       base_failed: "(x_x) 기본 모습을 생성하지 못했어요: {error}"
@@ -2813,9 +2772,9 @@ cli:
       chat_turn_undone: "복원된 파일 상태에 맞춰 채팅 턴을 되돌렸어요."
     snapshot:
       unknown_subcommand: "알 수 없는 하위 명령: {subcommand}"
-      usage: "사용법: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "사용법: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "아직 상태 스냅샷이 없어요."
-      create_hint: "만들기: /snapshot create [label]"
+      create_hint: "만들기: /backup snapshot create [label]"
       list_header: "상태 스냅샷 ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2824,21 +2783,21 @@ cli:
       col_label: "라벨"
       created: "스냅샷 생성됨: {snapshot_id}"
       nothing_to_snapshot: "스냅샷으로 저장할 상태 파일이 없어요."
-      usage_restore: "사용법: /snapshot restore <snapshot-id>"
+      usage_restore: "사용법: /backup snapshot restore <snapshot-id>"
       most_recent: "가장 최근: {snapshot_id}"
       invalid_number: "잘못된 스냅샷 번호예요. 1-{max} 사이로 지정하세요."
       restored: "상태를 복원했어요: {snapshot_id}"
       restart_recommended: "게이트웨이/대시보드 프로세스가 state.db 변경을 반영하려면 재시작을 권장해요."
       not_found: "스냅샷을 찾을 수 없어요: {snapshot_id}"
       restore_incomplete: "스냅샷 {snapshot_id}을(를) 완전히 복원하지 못했어요: 일부 파일이 거부되었어요 (로그 확인)"
-      usage_prune: "사용법: /snapshot prune [keep-count]"
+      usage_prune: "사용법: /backup snapshot prune [keep-count]"
       pruned: "오래된 스냅샷 {deleted}개를 정리했어요 ({keep}개 유지)."
     export:
-      usage: "사용법: /export [profile] [-o output.tar.gz]"
+      usage: "사용법: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ '{name}'을(를) {path}(으)로 내보냈어요"
-      share_hint: "공유하기: 상대방이 /import 또는 `hermes profile import <archive>`를 실행하면 돼요."
+      share_hint: "공유하기: 상대방이 /backup import 또는 `hermes profile import <archive>`를 실행하면 돼요."
     import:
-      usage: "사용법: /import <archive.tar.gz> [--name <name>]"
+      usage: "사용법: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 프로필 '{name}'을(를) {path}에 가져왔어요"
       wrapper_created: "래퍼 생성됨: {path}"
       use_it: "사용하기: hermes -p {name}"
@@ -2924,7 +2883,7 @@ cli:
       resumed_other: "↻ 세션 {session_id}{title}을(를) 재개했어요 (사용자 메시지 {count}개, 전체 {total}개)"
       resumed_empty: "↻ 세션 {session_id}{title}을(를) 재개했어요 — 메시지가 없어 새로 시작해요."
       not_found: "세션을 찾을 수 없어요: {target}"
-      not_found_hint: "사용 가능한 세션을 보려면 /sessions 또는 `hermes sessions list`를 사용하세요."
+      not_found_hint: "사용 가능한 세션을 보려면 /resume 또는 `hermes sessions list`를 사용하세요."
       compressed_redirect: "세션 {session_id}은(는) {resolved_id}(으)로 압축됐어요; 대화 기록과 함께 후속 세션을 재개해요."
     sessions:
       none_yet: "(._.) 아직 이전 세션이 없어요."
@@ -3101,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect 및 /browser disconnect는 게이트웨이 호스트의 Chromium 계열 브라우저를 관리합니다 — 로컬 게이트웨이에 연결된 경우에만 사용할 수 있습니다."
       checking: "{url}에서 Chromium 계열 브라우저 원격 디버깅을 확인하는 중..."
       status_gateway_default: "🌐 브라우저: 게이트웨이 기본 브라우저 백엔드 (실시간 CDP 연결 없음)"
-    heartbeat:
-      label: "하트비트"
-      paused: "⏸ 하트비트 일시 중지됨: {prompt}"
-      none_set: "설정된 하트비트가 없어요."
-      none_to_resume: "재개할 하트비트가 없어요."
-      resumed: "▶ 하트비트 재개됨 ({interval}마다): {prompt}"
-      cleared: "✓ 하트비트를 삭제했어요."
-      usage: "사용법: /heartbeat every <interval> <prompt>   (예: /heartbeat every 10m CI 확인해줘)"
-      usage_also: "그 외: /heartbeat status | pause | resume | clear"
-      interval_too_small: "간격이 너무 짧아요 — 최소 {min_seconds}초예요."
-      prompt_required: "사용법: /heartbeat every <interval> <prompt> — 프롬프트는 필수예요."
-      invalid_label: "잘못된 하트비트"
-      set: "♥ 하트비트 설정됨 ({interval}마다): {prompt}"
-      set_note: "세션이 유휴 상태이고 간격이 지날 때마다 일반 턴으로 실행돼요. /heartbeat pause | resume | clear로 관리할 수 있어요. 이 Hermes 프로세스가 실행되는 동안만 유지되니, 영구적인 예약은 `hermes cron`을 사용하세요."
     refine:
       nothing_yet: "아직 다듬을 내용이 없어요 — 먼저 메시지를 보내세요."
       empty: "아직 다듬을 내용이 없어요 — 대화가 비어 있어요."
@@ -3133,8 +3078,8 @@ cli:
       goal_defers_note: "참고: 활성 /goal이 이 세션을 이끌고 있어요 — 목표가 완료되거나 일시 중지되거나 보류될 때까지 루프 깨우기는 미뤄져요."
     subgoal:
       no_goal: "활성 목표가 없어요. /goal <text>로 설정하세요."
-      usage_remove: "사용법: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n>은(는) 정수여야 해요 (1부터 시작하는 번호)."
+      usage_remove: "사용법: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n>은(는) 정수여야 해요 (1부터 시작하는 번호)."
       removed: "✓ 하위 목표 {index}을(를) 제거했어요: {text}"
       cleared_one: "✓ 하위 목표 {count}개를 삭제했어요."
       cleared_other: "✓ 하위 목표 {count}개를 삭제했어요."
@@ -3157,7 +3102,7 @@ cli:
       editor_failed: "(>_<) 편집기를 열 수 없었어요: {error}"
       empty: "(._.) 프롬프트가 비어 있어요 — 아무것도 보내지 않았어요."
     focus:
-      usage: "사용법: /focus [on|off|status]"
+      usage: "사용법: /verbose focus [on|off|status]"
     toggle:
       save_failed: "{setting} 설정을 config.yaml에 저장하지 못했어요"
     footer:
@@ -3204,6 +3149,7 @@ cli:
     type_help: "전체 목록을 보려면 /help를 입력하세요."
     ambiguous: "모호한 명령이에요: {command}"
     did_you_mean_many: "이 중 하나를 입력하려던 건가요: {candidates}?"
+    messaging_only: "{command}은(는) 메시징 채팅(Telegram, Discord, Slack 등)에서 동작하며 CLI에서는 동작하지 않습니다 — 아무것도 전송되지 않았습니다."
   config:
     title: "(^_^) 설정"
     loaded: "(불러옴)"
@@ -3294,7 +3240,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP 서버 설정이 변경되었어요 — 다시 불러오기를 건너뛰었어요 (자동 다시 불러오기 비활성화됨)."
     not_applied_run: "새 설정이 아직 적용되지 않았어요. 지금 적용하려면 다음을 실행하세요:"
-    cache_note: "⚠️  참고: /reload-mcp는 도구 세트를 다시 구성하고 제공자 프롬프트 캐시를 무효화해요 (다음 메시지에서 전체 입력 토큰이 다시 전송돼요)."
+    cache_note: "⚠️  참고: /reload mcp는 도구 세트를 다시 구성하고 제공자 프롬프트 캐시를 무효화해요 (다음 메시지에서 전체 입력 토큰이 다시 전송돼요)."
     changed_reloading: "🔄 MCP 서버 설정이 변경되었어요 — 연결을 다시 불러오는 중..."
   plugin:
     command_error: "플러그인 명령 오류: {error}"
@@ -3306,7 +3252,7 @@ cli:
     timed_out: "빠른 명령이 시간 초과되었어요 (30초)"
     error: "빠른 명령 오류: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — 프롬프트 캐시 무효화 경고"
+    title: "⚠️  /reload mcp — 프롬프트 캐시 무효화 경고"
     detail: "MCP 서버를 다시 불러오면 이 세션의 도구 세트가 다시 구성되고\n제공자 프롬프트 캐시가 무효화돼요. 다음 메시지에서 전체 입력\n토큰이 다시 전송돼요 (긴 컨텍스트나 고도 추론 모델에서는\n비용이 클 수 있어요)."
     choice_once: "한 번 승인"
     choice_once_hint: "지금 다시 불러오기"
@@ -3315,7 +3261,7 @@ cli:
     choice_cancel: "취소"
     choice_cancel_hint: "MCP 도구를 변경하지 않음"
     unchanged: "MCP 도구가 변경되지 않았어요."
-    always_msg: "🔒 앞으로 /reload-mcp 호출은 확인 없이 실행돼요."
+    always_msg: "🔒 앞으로 /reload mcp 호출은 확인 없이 실행돼요."
     once_verb: "다시 불러오는 중"
     reloading: "🔄 MCP 서버를 다시 불러오는 중..."
     reconnected: "♻️  다시 연결됨: {names}"
@@ -3376,6 +3322,7 @@ cli:
     label_current_context: "현재 컨텍스트:"
     label_messages: "메시지:"
     label_compressions: "압축 횟수:"
+    label_prompt_cache: "프롬프트 캐시:"
   verbose:
     label_off: "도구 진행 표시: OFF"
     detail_off: "조용한 모드, 최종 응답만 표시해요."
@@ -3385,6 +3332,7 @@ cli:
     detail_all: "모든 도구 호출을 표시해요."
     label_verbose: "도구 진행 표시: VERBOSE"
     detail_verbose: "전체 인자, 결과, 생각 블록까지 표시해요."
+    usage: "사용법: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "사용자:"
     you_value: "cli (로컬 터미널)"
@@ -3623,7 +3571,7 @@ tips:
   t022: "/browser connect는 CDP를 통해 실행 중인 Chromium 계열 브라우저에 브라우저 도구를 연결해요."
   t023: "/plugins는 설치된 플러그인과 상태를 보여줘요."
   t024: "/cron은 예약 작업을 관리해요 — 반복 프롬프트를 설정하고 어떤 플랫폼으로든 전달할 수 있어요."
-  t025: "/reload-mcp는 재시작 없이 MCP 서버 설정을 즉시 다시 불러와요."
+  t025: "/reload mcp는 재시작 없이 MCP 서버 설정을 즉시 다시 불러와요."
   t026: "/usage는 토큰 사용량, 비용 내역, 세션 경과 시간을 보여줘요."
   t027: "/insights는 최근 30일간의 사용량 분석을 보여줘요."
   t028: "/paste는 클립보드에 이미지가 있는지 확인하고 다음 메시지에 첨부해요."
@@ -3884,7 +3832,7 @@ tips:
   t283: "~/.hermes/skills/.hub/quarantine/의 스킬 격리 구역에는 보안 리뷰를 기다리는 스킬이 보관돼요."
   t284: "/steer <prompt>는 다음 도구 호출 뒤에 메모를 끼워 넣어요 — 중단 없이 작업 도중 방향을 조정할 수 있어요."
   t285: "/goal <text>는 지속적인 Ralph 루프 목표를 설정해요 — 판정자가 완료라고 할 때까지 Hermes가 턴을 계속 이어가요."
-  t286: "/snapshot create [label]은 Hermes 설정의 전체 상태 스냅샷을 저장하고, /snapshot restore <id>로 나중에 되돌릴 수 있어요."
+  t286: "/backup snapshot create [label]은 Hermes 설정의 전체 상태 스냅샷을 저장하고, /backup snapshot restore <id>로 나중에 되돌릴 수 있어요."
   t287: "/copy [N]은 마지막 어시스턴트 응답을 클립보드에 복사하고, 숫자를 주면 뒤에서 N번째 응답을 복사해요."
   t288: "/redraw는 UI 전체를 다시 그려서 tmux 크기 조정이나 마우스 선택 잔상으로 생긴 터미널 어긋남을 고쳐요."
   t289: "/agents(별칭 /tasks)는 현재 세션의 활동 중인 에이전트와 실행 중인 백그라운드 작업을 보여줘요."
@@ -3942,8 +3890,8 @@ tips:
   t341: "/commands는 전체 슬래시 명령 + 설치된 스킬 목록을 페이지 단위로 보여줘요 — 탭 완성이 없는 플랫폼에서 유용해요."
   t342: "/toolsets는 사용 가능한 모든 도구 세트를 나열해서 -t/--toolsets에 무엇을 넘길 수 있는지 알려줘요."
   t343: "/voice tts는 음성 합성 전용 모드를 전환해요 — 에이전트는 소리로 답하지만 프롬프트는 계속 타이핑해요."
-  t344: "/reload-skills는 ~/.hermes/skills/를 다시 스캔해서 세션을 재시작하지 않고도 드롭인 스킬이 나타나게 해요."
-  t345: "/indicator kaomoji|emoji|unicode|ascii는 에이전트가 실행 중일 때 표시되는 TUI 작업 표시기 스타일을 골라요."
+  t344: "/reload skills는 ~/.hermes/skills/를 다시 스캔해서 세션을 재시작하지 않고도 드롭인 스킬이 나타나게 해요."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii는 에이전트가 실행 중일 때 표시되는 TUI 작업 표시기 스타일을 골라요."
   t346: "/debug upload는 요약(버전, 설정 키 이름, 오류 개수; 로그 텍스트 없음)을 업로드하고 공유 가능한 링크를 돌려줘요 — 채팅에서도 동작해요."
   t347: "hermes -z \"<prompt>\"는 가장 순수한 일회성 실행이에요: stdout에 최종 답변만 출력하고 다른 건 없어요 — 스크립트 파이프에 이상적이에요."
   t348: "hermes chat --pass-session-id는 세션 ID를 시스템 프롬프트에 주입해서 에이전트가 자기 세션을 참조할 수 있게 해요."
@@ -4010,7 +3958,12 @@ plan_usage:
   large_notice_limit_stops: "대형 모델: {name} 한도에 도달했습니다({resets}). 그때까지 실행되지 않습니다."
   large_notice_percent: "대형 모델: 메시지당 플랜 사용량을 더 많이 씁니다. 대형 모델 월간 한도: {percent} 사용."
 shared:
-  # /undo's line naming the files the undone turns changed (tools/checkpoint_undo_hint.py).
+  # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 취소한 턴에서 변경된 파일: {files}. /rollback 으로 체크포인트 목록을 보고 하나를 복원하세요."
     more: "외 {count}개"
+commands:
+  retired: "`/{old}`은(는) 이제 `/{new}`입니다."
+  platforms_messaging_only: "`/platforms {action}`은(는) 실행 중인 게이트웨이의 어댑터에 적용됩니다. 메시징 채팅에서 보내세요."
+  backup_usage: "사용법: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 설정/상태 스냅샷\n/backup export [profile] [-o output.tar.gz] — 프로필을 공유 가능한 아카이브로 내보내기\n/backup import <archive.tar.gz> [--name <name>] — 공유된 프로필 아카이브를 새 프로필로 가져오기"
+  reload_usage: "사용법: /reload <mcp|skills>\n/reload mcp — 설정에서 MCP 서버 다시 불러오기\n/reload skills — ~/.hermes/skills/를 다시 스캔해 새로 설치되거나 제거된 스킬 반영"

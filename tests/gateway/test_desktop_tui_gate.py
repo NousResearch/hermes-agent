@@ -270,7 +270,7 @@ class TestHoldTurnCleanup(unittest.TestCase):
         import threading
         from unittest import mock
 
-        from hermes_state_messages import HELD_ROW_DISPLAY_KIND
+        from persistence.sqlite.conversation._store.messages import HELD_ROW_DISPLAY_KIND
         from tui_gateway import prompt_turn as pt
         from tui_gateway import server as tui_server
 

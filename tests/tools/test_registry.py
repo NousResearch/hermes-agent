@@ -343,7 +343,9 @@ class TestBuiltinDiscovery:
         tools_dir = tmp_path / "tools"
         tools_dir.mkdir()
         (tools_dir / "__init__.py").write_text("", encoding="utf-8")
-        (tools_dir / "mcp_tool.py").write_text(
+        (tools_dir / "mcp").mkdir()
+        (tools_dir / "mcp" / "__init__.py").write_text("", encoding="utf-8")
+        (tools_dir / "mcp" / "client.py").write_text(
             "from tools.registry import registry\nregistry.register(name='mcp_alpha', toolset='mcp-test', schema={}, handler=lambda *_a, **_k: '{}')\n",
             encoding="utf-8",
         )
@@ -434,13 +436,13 @@ class TestThreadSafety:
             check_fn=lambda: False,
         )
 
-        entries, toolset_checks = reg._snapshot_state()
+        entries = reg._snapshot_entries()
 
         def snapshot_then_mutate():
             reg.deregister("alpha")
-            return entries, toolset_checks
+            return entries
 
-        monkeypatch.setattr(reg, "_snapshot_state", snapshot_then_mutate)
+        monkeypatch.setattr(reg, "_snapshot_entries", snapshot_then_mutate)
 
         toolsets = reg.get_available_toolsets()
         assert toolsets["gated"]["available"] is False
@@ -615,6 +617,20 @@ class TestToolsetAvailabilityAggregation:
         assert "terminal" not in available
         assert any(item["name"] == "terminal" for item in unavailable)
 
+    def test_toolset_requirements_drop_check_of_deregistered_tool(self):
+        """A toolset's requirements name only checks of tools still registered in it."""
+        reg = ToolRegistry()
+        reg.register(name="gated", toolset="mixed", schema=_make_schema("gated"),
+                     handler=_dummy_handler, check_fn=lambda: False)
+        reg.register(name="plain", toolset="mixed", schema=_make_schema("plain"),
+                     handler=_dummy_handler)
+
+        reg.deregister("gated")
+
+        requirements = reg.get_toolset_requirements()["mixed"]
+        assert requirements["tools"] == ["plain"]
+        assert requirements["check_fn"] is None
+
 
 class TestDeregisterAuthorization:
     """deregister() must apply the same plugin opt-in gate as register().
@@ -687,7 +703,7 @@ class TestDeregisterAuthorization:
     def test_core_code_deregister_always_allowed(self):
         """Non-plugin callers (core Hermes code) are never gated."""
         reg = self._reg()
-        with patch.object(ToolRegistry, "_caller_module", return_value="tools.mcp_tool"):
+        with patch.object(ToolRegistry, "_caller_module", return_value="tools.mcp.client"):
             reg.deregister("protected")
         assert reg._tools.get("protected") is None
 

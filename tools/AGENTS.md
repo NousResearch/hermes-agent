@@ -70,7 +70,7 @@ Rules for tool code:
 ## Toolsets (`toolsets.py`)
 
 Single `TOOLSETS` dict. Keys today: `browser, clarify, code_execution, cronjob, debugging,
-delegation, discord, discord_admin, feishu_doc, feishu_drive, file, image_gen,
+delegation, discord, discord_admin, file, image_gen,
 kanban, memory, messaging, moa, rl, safe, search, session_search, skills, terminal, todo,
 tts, video, vision, web` (don't assert the list in tests). Per-platform enable/disable via
 `hermes tools` (curses) or `tools.<platform>.enabled/disabled` in config.yaml. `browser_exec` is the
@@ -79,17 +79,17 @@ one core browser tool (beside `browser_cdp` / `browser_dialog` / `browser_vault`
 ## Browser runtime
 
 `browser_exec` (`browser_use_cli.py`) drives a browser over CDP through browser-harness. Where that
-CDP endpoint comes from is `browser_session.get_session_info(cache_key)`: operator `BU_CDP_*` env (in
+CDP endpoint comes from is `browser.session.get_session_info(cache_key)`: operator `BU_CDP_*` env (in
 browser_exec) > CDP override (live `/browser connect` > `BROWSER_CDP_URL` > `browser.cdp_url`) >
 hybrid `::local` sidecar > cloud provider (failure → local session marked `fallback_from_cloud`) >
 local. The local branch is not a further fallback chain: it tries the consented real profile when
 `browser.use_real_profile` is on, and otherwise (consent off, the profile can't load, or a
 no-profile engine like Lightpanda) runs a browser that does not load the real profile, on the
-configured engine — the packaged Chromium from `browser_launcher.launch_chromium` by default, or
+configured engine — the packaged Chromium from `browser.launcher.launch_chromium` by default, or
 Lightpanda only when `browser.engine: lightpanda` is set (never tried automatically). That browser
 is fresh unless a persistent profile is configured (`browser.user_data_dir`, Bot Desktop). One
 browser per cache key (`--remote-debugging-port=0` + `DevToolsActivePort`). State lives in
-`browser_session.py`; siblings late-import it inside functions. Every launched Chromium is stopped
+`browser/session.py`. Every launched Chromium is stopped
 parent-first and recorded in a private 0700 dir (a throwaway profile's in
 `<HERMES_HOME>/cache/browser/chromium-records`; a persistent profile's per OS user under the host lock dir,
 one for every home pinning it) so a later process reaps a crashed owner's browser after checking pid + start
@@ -101,9 +101,9 @@ docstrings); never grow them.
 
 Several tools front pluggable backends: terminal environments in `tools/environments/` (local,
 docker, ssh, modal, daytona; `terminal_tool_backends.py`, `tool_backend_helpers.py`),
-browser (`browser_launcher.py` + `browser_session*.py`: lifecycle, cloud, cdp, real_profile, sandbox), MCP
-client (`mcp_tool_*.py`: config, discovery, transport, registration, content, errors), TTS
-(`tts_tool_providers.py`, `tts_command_provider.py`), skills hub sources (`skills_hub_official.py`
+browser (`browser/launcher.py` + `browser/session*.py`: lifecycle, cloud, cdp, real_profile, sandbox), MCP
+client (`mcp/`: config, discovery, transport, registration, content, errors), TTS
+(`speech/synthesis/providers.py`, `speech/command_provider.py`), skills hub sources (`skills_hub_official.py`
 `OptionalSkillSource`). Adding a backend = a new sibling or provider entry in the existing table,
 never an `elif` on a backend name (root shape rules). Remote-backend file visibility problems are
 fixed at the mount, not by adding a tool.
@@ -127,9 +127,9 @@ target's own secrets overlaid. `os.environ.copy()` / `dict(os.environ)` pins the
 contextvars do not cross process boundaries, so resolve before `Popen`. A child's
 `UnscopedSecretError` is a spawn-site bug, never a reason to add environ fallthrough. New threads
 from scoped code use `agent.memory_provider.spawn_context_thread` (a bare `threading.Thread`
-drops the scope). **MCP trust is a per-profile record:** `mcp_tool_registration.py::
+drops the scope). **MCP trust is a per-profile record:** `mcp/registration.py::
 _record_scope_trust` keys trust on the home; a secondary never adopts the launch profile's trust
-for a same-named server, and `mcp_tool_handlers.py::_trust_gate_check` consults the calling
+for a same-named server, and `mcp/handlers.py::_trust_gate_check` consults the calling
 session's profile.
 
 **Background-process teardown signals the parent first.** `process_registry_termination.py::
@@ -145,10 +145,12 @@ it is never the first signal a live parent receives.
 
 ## Delegation (`tools/delegate_tool.py`)
 
-Spawns a subagent with isolated context + terminal session; the parent waits for the summary unless
-`background=true`, which returns a delegation id and re-enters the result via the async-delegation
-completion queue. Shapes: single (`goal` + optional `context`, `toolsets`) or batch (`tasks: [...]`,
-concurrency capped by `delegation.max_concurrent_children`, default 3). A background batch returns as ONE
+Spawns a subagent with isolated context + terminal session. A top-level model call returns a delegation id and
+re-enters the result via the async-delegation completion queue where the session can receive it and does not join
+inline (`delegation.gateway_mode`); elsewhere, or while the background pool is full, the parent waits for the
+summary (a model-sent `background` arg is ignored; direct Python callers default to synchronous). Shapes: single
+(`goal` + optional `context`, `toolsets`) or batch (`tasks: [...]`, concurrency capped by
+`delegation.max_concurrent_children`, default 10). A background batch returns as ONE
 completion by default; with `delegation.independent_completions` it is split into completion **units**
 (`delegate_tool_dispatch._units_of`): tasks sharing a `group` join and report together; each ungrouped
 task reports alone as it finishes. That variant's schema marks `group` required per task (`_build_dynamic_schema_overrides`)
@@ -157,7 +159,7 @@ so the model states the delivery choice in every call; the handler never enforce
 and the stall clock arms when the runner starts, so a queued unit is never judged stalled. Roles: `leaf` (default;
 no `delegate_task`, `clarify`, `memory`, `send_message`, `cronjob`; keeps `execute_code`) and
 `orchestrator` (keeps `delegate_task`; gated by `delegation.orchestrator_enabled`, bounded by
-`delegation.max_spawn_depth`, default 2). Config knobs under `delegation:`:
+`delegation.max_spawn_depth`, default 1). Config knobs under `delegation:`:
 `max_concurrent_children, independent_completions, gateway_mode, max_spawn_depth, child_timeout_seconds, orchestrator_enabled,
 subagent_auto_approve, inherit_mcp_toolsets, max_iterations, backend, backends`. **Routes:** `delegation.backend` picks a
 delegation provider (`agent/delegation_provider.py`, `ctx.register_delegation_provider`; its settings live in
@@ -171,8 +173,8 @@ processes are killed at its teardown and their notices are suppressed in the par
 (children only) flips `ProcessSession.owner_task_id` to the parent under the registry lock
 (`process_registry.transfer_ownership`) so the completion routes and reaps by the new owner; un-handed leftovers land on
 the result as `orphaned_processes`, exited-but-never-read notify processes as `unread_completions` (`_ChildRun.account_background_processes`, before `cleanup` kills them). **Child kernels:** a child's `execute_code` kernels are keyed `<parent-owner>::child::<child-session-id>`, pinned against the `max_session_kernels` LRU cap while the child runs and disposed by `cleanup` (`code_kernel.shutdown_kernels_for_delegated_child`) — never let a finished child's kernel squat the cap. **output_schema:** a miss after the one retry keeps `status: completed` with the raw text in `summary` plus `schema_valid: false` / `schema_errors` / `schema_note` — never discard a child's result. **Durability:** background
-delegation is process-local; work that must survive restart uses `cronjob` or
-`terminal(background=True, notify_on_complete=True)`. `heartbeat=N` on the same spawn emits a `heartbeat` event (type on the completion queue; delta output only, `HEARTBEAT_MIN_SECONDS` floor, one daemon timer thread for all sessions in `process_registry.py::ProcessRegistry._heartbeat_loop`) — every surface that renders `watch_match` must render `heartbeat` (`process_registry_notifications.py`, `gateway/run.py::_drain_gateway_watch_events`, `tui_gateway/session_notifications.py::_DEDUP_EXTRA_FIELDS`). **Stop fan-out:** a turn's hard interrupt reaches only
+delegation is process-local; work that must survive restart uses `cronjob`
+(`terminal(background=True, persist_on_release=True)` survives only the session ending). `heartbeat=N` on the same spawn emits a `heartbeat` event (type on the completion queue; delta output only, `HEARTBEAT_MIN_SECONDS` floor, one daemon timer thread for all sessions in `process_registry.py::ProcessRegistry._heartbeat_loop`) — every surface that renders `watch_match` must render `heartbeat` (`process_registry_notifications.py`, `gateway/run.py::_drain_gateway_watch_events`, `tui_gateway/session_notifications.py::_DEDUP_EXTRA_FIELDS`). **Stop fan-out:** a turn's hard interrupt reaches only
 `_active_children`; background units are detached at dispatch and survive it on purpose (Teknium ruling: a
 background subagent, `/review` included, is independent of the chat that spawned it). Turn stops — Ctrl+C,
 Esc, the Desktop/TUI Stop button, a message that interrupts, `session.interrupt`, ACP `cancel` — never call

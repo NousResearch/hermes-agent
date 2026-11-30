@@ -1,7 +1,8 @@
 """A2A security primitives (adapter + client tools). A2A is a *network* surface: bind safety (no
 token => 127.0.0.1 only); peer identity from credentials, never the body (A2A_PEER_TOKENS
 token->name, shared A2A_BEARER_TOKEN => ip:<addr>); inbound injection filtering; outbound
-credential redaction; JSONL audit; trusted-peer allow-list; HMAC push signing; SSRF-safe URLs."""
+credential redaction; JSONL audit; trusted-peer allow-list; HMAC push signing; SSRF-safe URLs;
+peer Agent Card signature verification (A2A_TRUSTED_SIGNERS / A2A_REQUIRE_CARD_SIGNATURE)."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from typing import Optional
 from agent.proxy_bypass import is_loopback_host
 from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
 from gateway.platforms._shared import profile_scoped as _profile_scoped
+from gateway.platforms._shared import secrets_match
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,21 @@ def _startup_env(name: str) -> str:
         from agent.secret_scope import get_secret
         return (get_secret(name) or "").strip()
     return str(_get_scoped_secret(name, "", external_fallback=True) or "").strip()
+
+
+def verify_peer_card(card: dict | None) -> tuple[bool, str]:
+    """Verify a peer's Agent Card against the configured trust anchors (A2A v1.0 §8.4).
+
+    ``(trusted, reason)`` — ``trusted`` is False when the card's endpoints and skills must not be
+    used (a forged or unverifiable card). Inert until ``A2A_TRUSTED_SIGNERS`` (an inline JWKS or a
+    path to one) is configured; ``A2A_REQUIRE_CARD_SIGNATURE`` additionally refuses any card that
+    is not signed by a trusted signer. Read from the active profile's scope at call time, the same
+    way the other A2A settings are."""
+    from plugins.platforms.a2a import card_signature
+
+    trusted = card_signature.load_trusted_signers(_startup_env("A2A_TRUSTED_SIGNERS"))
+    require = _startup_env("A2A_REQUIRE_CARD_SIGNATURE").lower() in {"1", "true", "yes"}
+    return card_signature.verify_card_signatures(card, trusted, require=require)
 
 
 def _parse_peer_tokens(raw: str) -> dict[str, str]:
@@ -107,9 +124,9 @@ class A2ASecurityContext:
             return None
         presented = parts[1].strip()
         for token, name in self.peer_tokens:
-            if hmac.compare_digest(presented, token):
+            if secrets_match(presented, token):
                 return name
-        if self.bearer_token and hmac.compare_digest(presented, self.bearer_token):
+        if secrets_match(presented, self.bearer_token):
             return f"ip:{client_ip or 'unknown'}"
         return None
 
@@ -270,10 +287,9 @@ def post_callback(url: str, body: bytes, headers: dict, *, localhost_mode: bool,
 def audit(direction: str, peer: str, task_id: str, summary: str) -> None:
     """Append an audit record (direction: inbound | outbound | push). Never raises."""
     try:
-        from hermes_constants import get_hermes_home
+        from hermes_constants import get_hermes_home, mkdir_under_hermes_home
         rec = {"ts": time.time(), "direction": direction, "peer": peer, "task_id": task_id, "summary": (summary or "")[:500]}
-        get_hermes_home().mkdir(parents=True, exist_ok=True)
-        with (get_hermes_home() / "a2a_audit.jsonl").open("a", encoding="utf-8") as fh:
+        with (mkdir_under_hermes_home(get_hermes_home()) / "a2a_audit.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:
         logger.debug("A2A: audit write failed", exc_info=True)

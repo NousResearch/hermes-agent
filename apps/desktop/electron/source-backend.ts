@@ -20,8 +20,6 @@ export interface SourceBackend {
 interface SourceOptions {
   isWindows?: boolean
   env?: NodeJS.ProcessEnv
-  /** Per-attempt probe budget (ms). Defaults to PROBE_TIMEOUT_MS. */
-  probeTimeoutMs?: number
   /**
    * What a probe that times out on every attempt means.
    *
@@ -38,6 +36,8 @@ interface SourceOptions {
    *    reported as a missing install (#79087).
    */
   onProbeTimeout?: 'reject' | 'accept'
+  /** Records an accepted timeout, so desktop.log says why an unproven runtime launched. */
+  log?: (message: string) => void
 }
 
 /** Keep the validated command. PM owns interpreter and generation selection. */
@@ -81,18 +81,23 @@ export async function resolveSourceInstallationBackend(
       env: { ...process.env, ...options.env, ...env },
       shell,
       stdio: 'ignore',
-      timeout: options.probeTimeoutMs ?? PROBE_TIMEOUT_MS,
+      timeout: PROBE_TIMEOUT_MS,
       windowsHide: true
     })
 
     return backend
   } catch (err) {
-    // A definitive failure (ENOENT, non-zero exit) proves the install is gone.
-    if (!isTimeoutError(err)) {
+    // A definitive failure (ENOENT, non-zero exit) proves the install is unusable.
+    if (!isTimeoutError(err) || options.onProbeTimeout !== 'accept') {
       return null
     }
 
-    return (options.onProbeTimeout ?? 'reject') === 'accept' ? backend : null
+    options.log?.(
+      `[bootstrap] --version probe for ${root} timed out twice (${PROBE_TIMEOUT_MS}ms each); ` +
+        'launching the existing install instead of first-run setup'
+    )
+
+    return backend
   }
 }
 

@@ -4927,7 +4927,8 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
       // fall-through is the first-run setup card, which would offer to install over a
       // working checkout just because the machine was busy (#79087). The updater keeps
       // the strict default so an unproven pair still gets --repair.
-      onProbeTimeout: 'accept'
+      onProbeTimeout: 'accept',
+      log: rememberLog
     })
   )
 
@@ -4955,7 +4956,11 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
 
     if (userInstall) {
       const userBackend: SourceBackend | null = await installedRuntimeGate.resolve(userInstall.root, () =>
-        resolveSourceInstallationBackend(userInstall.root, backendArgs, { hermesHome: HERMES_HOME })
+        resolveSourceInstallationBackend(userInstall.root, backendArgs, {
+          hermesHome: HERMES_HOME,
+          onProbeTimeout: 'accept',
+          log: rememberLog
+        })
       )
 
       if (userBackend) {

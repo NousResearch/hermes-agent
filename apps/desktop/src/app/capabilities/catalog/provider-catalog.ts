@@ -1,15 +1,37 @@
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { useEffect } from 'react'
 
 import { type ProfileScope, profileScopeKey } from '@/api/client'
 import { searchProvider } from '@/api/skill-catalog'
+import { getSkillHubUpdates } from '@/api/skills'
 import { queryClient } from '@/lib/query-client'
+import { HUB_SOURCES_KEY } from '@/store/hub-actions'
 import type { CatalogSource } from '@/types/skill-catalog'
 
 import { parseCatalog } from './catalog-data'
 
 export const PROVIDER_CATALOG_KEY = 'skill-provider-catalog'
 export const PROVIDER_PREVIEW_KEY = 'skill-provider-preview'
+
+/**
+ * The `/hub/updates` check. Upstream check fetches every hub skill's source: cache it for a
+ * while, and never let a slow or failed check hold up the page. Managed installs take their
+ * update verdict from the provider check rows of this response, so with managed installs the
+ * check waits for bootstrap to publish the ready sources and is keyed by them: a source
+ * becoming ready re-checks its installs instead of reading a stale answer as current.
+ * Profiles without managed installs keep the stock mount-time check.
+ */
+export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills: boolean; hasManagedSkills: boolean; bootstrapPending: boolean }, sources: CatalogSource[]) {
+  const checkSources = flags.hasManagedSkills ? sources.filter(source => source.state === 'ready').map(source => source.id) : []
+
+  return useQuery({
+    queryKey: [...HUB_SOURCES_KEY, 'updates', profileScopeKey(profile), checkSources],
+    queryFn: () => getSkillHubUpdates(profile),
+    enabled: flags.hasManagedSkills ? !flags.bootstrapPending && (flags.hasHubSkills || checkSources.length > 0) : flags.hasHubSkills,
+    staleTime: 15 * 60_000,
+    retry: false
+  }).data
+}
 
 /**
  * Discovery data (search pages, previews) lives only while its source is live. When a

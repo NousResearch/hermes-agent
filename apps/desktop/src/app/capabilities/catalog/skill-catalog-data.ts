@@ -1,3 +1,4 @@
+import type { SkillHubUpdatesResponse } from '@/api/skills'
 import type { OfficialSkillInfo, SkillHubSourcesResponse, SkillInfo } from '@/types/hermes'
 import type { CatalogManagedInstallation, CatalogSource } from '@/types/skill-catalog'
 
@@ -5,7 +6,47 @@ import { usageOf } from '../skills/skills-data'
 
 import { type CatalogEntry, parseCatalog } from './catalog-data'
 
-export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesResponse | undefined, officialData: { skills: OfficialSkillInfo[] } | undefined, updatesData: { updates: { name?: string }[] } | undefined, sources: CatalogSource[]) {
+export type ProviderUpdateVerdict = 'update_available' | 'current' | 'unknown'
+
+/**
+ * What the provider `check` said about one managed install. The provider `installed`
+ * row is a bounded local read and cannot know the latest published version, so only
+ * the `/hub/updates` check rows (keyed by identifier) decide the update offer.
+ * `/hub/updates` lists only `update_available` rows and names each source whose check
+ * failed in `provider_errors`, so a ready source's install missing from a successful
+ * check is current. Anything else is unknown: a pending or failed check, a source
+ * that is not ready, or a row whose state is neither current nor update_available.
+ * Unknown never hides an offer the provider made.
+ */
+export function providerUpdateVerdict(identifier: string, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[]): ProviderUpdateVerdict {
+  const source = identifier.split(':')[0]
+
+  if (!updatesData || sources.find(candidate => candidate.id === source)?.state !== 'ready') { return 'unknown' }
+  const row = updatesData.updates.find(candidate => candidate.state && candidate.identifier === identifier)
+
+  if (row) { return row.state === 'update_available' || row.state === 'current' ? row.state : 'unknown' }
+
+  return (updatesData.provider_errors ?? []).some(error => error.source === source) ? 'unknown' : 'current'
+}
+
+/** Management row and update flag of an installed provider row under one check verdict. */
+function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updatesData: SkillHubUpdatesResponse | undefined): { management: CatalogManagedInstallation; updateAvailable: boolean | undefined } {
+  const management = skill as CatalogManagedInstallation
+
+  if (verdict === 'current') { return { management: { ...management, actions: (management.actions ?? []).filter(action => action !== 'update') }, updateAvailable: false } }
+
+  if (verdict === 'update_available') {
+    // The checked latest version is what an update review must ask for.
+    const checked = updatesData?.updates.find(row => row.identifier === skill.identifier)?.latest_version
+
+    return { management: { ...management, latest_version: checked ?? management.latest_version }, updateAvailable: true }
+  }
+
+  // Unknown: only a locally known newer version flags an update; `undefined` keeps the provider's offer.
+  return { management, updateAvailable: (skill.installed_version !== skill.latest_version && !!skill.latest_version) || undefined }
+}
+
+export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesResponse | undefined, officialData: { skills: OfficialSkillInfo[] } | undefined, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[]) {
   const registeredSources = new Set(sources.map(source => source.id))
 
     const updatable = new Set((updatesData?.updates ?? []).map(row => row.name))
@@ -25,15 +66,16 @@ export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesR
         ...(skill.provider && skill.identifier && registeredSources.has(skill.identifier.split(':')[0]) ? { provider: skill.provider, identifier: skill.identifier, author: skill.provider.author, version: skill.installed_version } : {})
       }]
     ).map(entry => {
+      const provider = entry.provider ? providerInstall(skill, providerUpdateVerdict(entry.identifier, updatesData, sources), updatesData) : undefined
 
       const installed = {
         ...entry,
         id: entry.provider ? entry.identifier : `installed:${skill.name}`,
-        ...(entry.provider ? { management: skill as CatalogManagedInstallation } : {}),
+        ...(provider ? { management: provider.management } : {}),
         installIdentifier: entry.provider ? entry.identifier : null,
         locked: !!skill.locked,
         usage: usageOf(skill),
-        updateAvailable: entry.provider ? skill.installed_version !== skill.latest_version && !!skill.latest_version : skill.provenance === 'hub' && updatable.has(skill.name)
+        updateAvailable: provider ? provider.updateAvailable : skill.provenance === 'hub' && updatable.has(skill.name)
       }
 
       skillsById.set(installed.id, skill)

@@ -122,14 +122,26 @@ export function getOfficialSkills(profile?: ProfileScope): Promise<{ skills: Off
 }
 
 export interface SkillHubUpdate {
-  name: string
+  /** Stock hub rows: a hub skill whose upstream source has a newer version. */
+  name?: string
   identifier: string
-  source: string
+  source?: string
+  /** Provider check rows (`check` method, keyed by identifier): only `update_available` rows are listed. */
+  installed_version?: string | null
+  latest_version?: string | null
+  state?: 'current' | 'update_available' | 'removed' | 'pending' | 'unavailable' | 'blocked'
+  installation_revision?: string | null
 }
 
-/** Hub skills with a newer upstream version (`hermes skills check`). Slow: fetches every source. */
-export function getSkillHubUpdates(profile?: ProfileScope): Promise<{ updates: SkillHubUpdate[] }> {
-  return window.hermesDesktop.api<{ updates: SkillHubUpdate[] }>({
+export interface SkillHubUpdatesResponse {
+  updates: SkillHubUpdate[]
+  /** A provider source whose check failed; its managed installs have no verdict. */
+  provider_errors?: { source: string; code: string; message: string }[]
+}
+
+/** Hub skills with a newer upstream version (`hermes skills check`), plus provider check rows. Slow: fetches every source. */
+export function getSkillHubUpdates(profile?: ProfileScope): Promise<SkillHubUpdatesResponse> {
+  return window.hermesDesktop.api<SkillHubUpdatesResponse>({
     ...capabilityScoped(profile),
     path: '/api/skills/hub/updates',
     timeoutMs: 120_000

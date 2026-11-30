@@ -3,9 +3,9 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { capabilityScoped } from '@/api/client'
 import { Loader } from '@/components/ui/loader'
-import { getOfficialSkills, getSkillHubUpdates, type ProfileScope, profileScopeKey } from '@/hermes'
+import { getOfficialSkills, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { HUB_SOURCES_KEY, installHubSkill, notifyHubActionFailed } from '@/store/hub-actions'
+import { installHubSkill, notifyHubActionFailed } from '@/store/hub-actions'
 import { notify } from '@/store/notifications'
 import type { SkillHubSourcesResponse, SkillInfo } from '@/types/hermes'
 
@@ -15,7 +15,7 @@ import { CatalogAlert } from './catalog-alert'
 import { CatalogBrowser } from './catalog-browser'
 import type { CatalogEntry } from './catalog-data'
 import { useProviderAction } from './provider-action'
-import { useProviderCatalog } from './provider-catalog'
+import { useProviderCatalog, useProviderUpdates } from './provider-catalog'
 import { ProviderActions, ProviderDetail, ProviderNotices } from './provider-detail'
 import { ProviderReviewDialog } from './provider-review-dialog'
 import { buildSkillCatalog } from './skill-catalog-data'
@@ -90,6 +90,7 @@ function ScopedSkillCatalog({
   })
 
   const hasHubSkills = skills.some(skill => skill.provenance === 'hub')
+  const hasManagedSkills = skills.some(skill => skill.provenance === 'provider')
 
   const {
     data: hubData,
@@ -115,22 +116,15 @@ function ScopedSkillCatalog({
     retry: false
   })
 
-  // Upstream check fetches every hub skill's source: cache it for a while, and
-  // never let a slow or failed check hold up the page.
-  const { data: updatesData } = useQuery({
-    queryKey: [...HUB_SOURCES_KEY, 'updates', scope],
-    queryFn: () => getSkillHubUpdates(profile),
-    enabled: hasHubSkills,
-    staleTime: 15 * 60_000,
-    retry: false
-  })
-
   const published = lifecycle.publish(
     { data: officialData, dataUpdatedAt: officialUpdatedAt, enabled: true },
     { data: hubData, dataUpdatedAt: hubUpdatedAt, enabled: hasHubSkills }
   )
 
   const providerSources = published.sources
+  const bootstrapPending = officialPending || (hasHubSkills && hubPending)
+  const updatesData = useProviderUpdates(profile, { hasHubSkills, hasManagedSkills, bootstrapPending }, providerSources)
+
   // A source retry goes back to the bootstrap that published its descriptor.
   const refreshSources = published.origin === 'hub' ? refreshHub : refreshOfficial
   const providers = useProviderCatalog(providerSources, profile, query ?? '')
@@ -257,8 +251,6 @@ function ScopedSkillCatalog({
         const skill = catalog.skillsById.get(entry.id)
 
         if (skill?.provider) {
-          const bootstrapPending = officialPending || (hasHubSkills && hubPending)
-
           return <p role="status">{bootstrapPending ? t.skills.loading : t.catalog.provider.unavailable}</p>
         }
 

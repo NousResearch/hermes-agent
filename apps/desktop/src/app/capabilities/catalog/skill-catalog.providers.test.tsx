@@ -14,6 +14,7 @@ import preview from './provider-fixtures/preview-ready.json'
 import review from './provider-fixtures/review-acknowledge.json'
 import search from './provider-fixtures/search-first-page.json'
 import pageTwo from './provider-fixtures/search-page-two.json'
+import updatesReady from './provider-fixtures/updates-ready.json'
 import { SkillCatalog } from './skill-catalog'
 import { $catalogCardView } from './store'
 
@@ -319,9 +320,15 @@ it.each(['installed', 'removed', 'unmanaged_local', 'pending', 'unavailable'] as
 it.each(['update', 'uninstall'] as const)('uses the same exact review flow for managed %s', async action => {
   reviewResponse = { ...review, action }
   confirmResponse = { ...completed, action, outcome: action === 'update' ? 'updated' : 'uninstalled' }
-  const managed = { name: 'Example skill', description: 'Managed', category: 'uncategorized', enabled: true, provenance: 'provider', provider: { ...search.results[0].provider, managed_state: 'installed' }, identifier, target_relative_path: 'example-skill', installed_version: '1', latest_version: '2', managed_state: 'installed', installation_revision: 'r1', actions: ['update', 'uninstall'] } as SkillInfo
+  // An update offer exists only while the provider check reports one; the uninstall case checks current.
+  const original = api.getMockImplementation()!
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? Promise.resolve(action === 'update' ? updatesReady : { updates: [] }) : original(request))
+  const managed = { name: 'Example skill', description: 'Managed', category: 'uncategorized', enabled: true, provenance: 'provider', provider: { ...search.results[0].provider, managed_state: 'installed' }, identifier, target_relative_path: 'example-skill', installed_version: '1', latest_version: null, managed_state: 'installed', installation_revision: 'r1', actions: ['update', 'uninstall'] } as SkillInfo
   setup([managed])
-  fireEvent.click(within(await teamCard()).getByRole('button', { name: `Review ${action}` }))
+  const card = await teamCard()
+
+  if (action === 'update') { await within(card).findByText('Update') }
+  fireEvent.click(within(card).getByRole('button', { name: `Review ${action}` }))
   const confirm = await screen.findByRole('button', { name: `Confirm ${action}` })
   fireEvent.click(screen.getByRole('checkbox'))
   fireEvent.click(confirm)
@@ -979,4 +986,68 @@ it('closing a pending operation then reviewing another item does not use the pri
   await act(async () => resolveStatus(completed))
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.getByRole('button', { name: 'Confirm install' })).toBeTruthy()
+})
+
+// The provider `installed` row is a bounded local read: `latest_version` is null and the
+// generic `update` offer is present. Only the `/hub/updates` check rows know whether a
+// newer version exists, so they decide the update offer and the Update badge.
+function managedAtLatest(): SkillInfo {
+  return { name: 'Example skill', description: 'Managed', category: 'uncategorized', enabled: true, provenance: 'provider', provider: { ...search.results[0].provider, managed_state: 'installed', actions: ['update', 'uninstall'] }, identifier, target_relative_path: 'example-skill', installed_version: '1', latest_version: null, managed_state: 'installed', installation_revision: 'r1', actions: ['update', 'uninstall'], settlement: 'settled' } as SkillInfo
+}
+
+async function checkRequested() {
+  await waitFor(() => expect(api.mock.calls.some(([request]) => request.path === '/api/skills/hub/updates')).toBe(true))
+}
+
+it('offers no update for a managed install the provider check reports current', async () => {
+  setup([managedAtLatest()])
+  const card = await teamCard()
+  await checkRequested()
+  await waitFor(() => expect(within(card).queryByRole('button', { name: 'Review update' })).toBeNull())
+  expect(within(card).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
+  expect(within(card).queryByText('Update')).toBeNull()
+  fireEvent.click(within(card).getByRole('button', { name: 'Example skill' }))
+  const dialog = screen.getByRole('dialog')
+  await within(dialog).findByText('Installed')
+  expect(within(dialog).queryByRole('button', { name: 'Review update' })).toBeNull()
+  expect(within(dialog).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
+  // Managed installs alone request the check: no hub skill was needed to start it.
+  expect(api.mock.calls.filter(([request]) => request.path === '/api/skills/hub/updates')).toHaveLength(1)
+})
+
+it('offers the update the provider check reports and reviews its latest version', async () => {
+  const original = api.getMockImplementation()!
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? Promise.resolve(updatesReady) : original(request))
+  reviewResponse = { ...review, action: 'update' }
+  setup([managedAtLatest()])
+  const card = await teamCard()
+  await within(card).findByText('Update')
+  fireEvent.click(within(card).getByRole('button', { name: 'Review update' }))
+  await screen.findByRole('dialog', { name: 'Review update' })
+  expect(api.mock.calls.find(([request]) => request.path === '/api/skills/hub/review')?.[0].body).toEqual({ identifier, action: 'update', version: '2' })
+})
+
+it.each(['request failed', 'source check failed'])('keeps the update offer while the provider check is unknown: %s', async scenario => {
+  const original = api.getMockImplementation()!
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates'
+    ? (scenario === 'request failed' ? Promise.reject(new Error('Check offline')) : Promise.resolve({ updates: [], provider_errors: [{ source: source.id, code: 'timeout', message: 'Catalog request timed out.' }] }))
+    : original(request))
+  setup([managedAtLatest()])
+  const card = await teamCard()
+  await checkRequested()
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  expect(within(card).getByRole('button', { name: 'Review update' })).toBeTruthy()
+  expect(within(card).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
+  expect(within(card).queryByText('Update')).toBeNull()
+})
+
+it('does not request the check for managed installs until a provider source is ready', async () => {
+  api.mockImplementation(async ({ path }: { path: string }) => {
+    if (path === '/api/skills/hub/official') { return stock }
+    throw new Error(`Unexpected request ${path}`)
+  })
+  setup([managedAtLatest()])
+  await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  expect(api.mock.calls.map(([request]) => request.path)).toEqual(['/api/skills/hub/official'])
 })

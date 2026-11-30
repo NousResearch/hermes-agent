@@ -335,3 +335,39 @@ def test_a_capped_refresh_never_reaches_the_post_on_any_provider_branch(
 
     assert pool.try_refresh_matching(api_key_hint=row.runtime_api_key, credential_id=row.id, allow_post=False) is None
     assert posted == []
+
+
+def test_a_capped_codex_401_mentioning_a_usage_limit_never_lets_the_quota_probe_post(tmp_path, monkeypatch):
+    import base64
+    import json
+    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.auth_codex import _entry_is_rate_limit_exhausted
+
+    def expired_jwt():
+        claims = (json.dumps(c).encode() for c in ({"alg": "none"}, {"exp": time.time() - 60}))
+        return ".".join(base64.urlsafe_b64encode(c).rstrip(b"=").decode() for c in claims) + ".sig"
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    codex_url, posts = "https://chatgpt.com/backend-api/codex", []
+
+    def token_endpoint(access_token, refresh_token, **_):
+        posts.append(refresh_token)
+        return {"access_token": expired_jwt(), "refresh_token": f"rt-{len(posts)}", "last_refresh": None}
+
+    monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", token_endpoint)
+    monkeypatch.setattr("hermes_cli.auth_codex.refresh_codex_oauth_pure", token_endpoint)
+    monkeypatch.setattr("hermes_cli.auth._probe_codex_quota_restored", lambda *a, **k: False)
+    row = replace(_row("cx-1"), provider="openai-codex", source="manual:device_code", access_token=expired_jwt(),
+                  base_url=codex_url)
+    pool = CredentialPool("openai-codex", [row])
+    child = _DelegatedChild(pool, "cx-1")
+    child.provider, child.base_url = "openai-codex", codex_url
+    error = {"message": "Token could not be verified (usage limit check)"}
+
+    for _ in range(3):
+        recover_with_credential_pool(child, status_code=401, has_retried_429=False, error_context=error)
+    pool.select()
+
+    assert posts == ["cx-1-rt-0", "rt-1"], "the capped row's grant was POSTed past the refresh cap"
+    (saved,) = read_credential_pool("openai-codex")
+    assert saved["last_status"] == STATUS_EXHAUSTED and not _entry_is_rate_limit_exhausted(saved)

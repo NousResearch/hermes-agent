@@ -37,46 +37,60 @@ the baked roots must have a pyc. Unparseable fixtures (deliberately
 invalid test data) are counted and skipped, not failed.
 """
 
+import json
 import subprocess
-import zipfile
 from pathlib import Path
 
 MARKER = ".hermes-baked-pycache"
-_PEP552_UNCHECKED_HASH_FLAGS = 1
+
+# Run by the staged interpreter: the magic number, the marshal format and the grammar
+# an archived module must satisfy are those of the interpreter that will import it.
+_HPKG_AUDIT = """\
+import importlib.util, json, marshal, sys, types, zipfile
+checked, missing, unparseable = 0, [], 0
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    names = set(zf.namelist())
+    for info in zf.infolist():
+        py = info.filename
+        if info.is_dir() or not py.endswith('.py'):
+            continue
+        if py + 'c' in names:
+            raw = zf.read(py + 'c')
+            try:
+                code = marshal.loads(raw[16:])
+            except (EOFError, ValueError, TypeError):
+                code = None
+            if (raw[:4] == importlib.util.MAGIC_NUMBER and int.from_bytes(raw[4:8], 'little') == 1
+                    and isinstance(code, types.CodeType)):
+                checked += 1
+                continue
+        else:
+            try:
+                compile(zf.read(info), py, 'exec')
+            except SyntaxError:
+                unparseable += 1
+                continue
+        missing.append(py)
+print(json.dumps([checked, missing, unparseable]))
+"""
 
 
-def verify_hpkg_archive_bytecode(
-    archive_path: Path, *, expected_magic: bytes | None = None
-) -> tuple[int, list[str], int]:
-    """Verify every parseable ``.py`` member inside a ``.hpkg`` archive has a valid adjacent
-    unchecked-hash ``.pyc`` member (the legacy layout ``zipimporter`` loads directly).
+def verify_hpkg_archive_bytecode(archive_path: Path, python: Path) -> tuple[int, list[str], int]:
+    """Judge every ``.py`` member of a ``.hpkg`` archive by its adjacent ``.pyc`` (the legacy
+    layout ``zipimporter`` loads directly), under *python*, the staged interpreter that will
+    import it: the pyc must carry that interpreter's magic number, the unchecked-hash flag and
+    a code object it can unmarshal.
 
     Returns ``(checked_py_count, missing_or_invalid_member_names, unparseable_count)``.
     """
-    missing: list[str] = []
-    unparseable = 0
-    checked = 0
-    with zipfile.ZipFile(archive_path, "r") as zf:
-        names = set(zf.namelist())
-        for info in zf.infolist():
-            if info.is_dir() or not info.filename.endswith(".py"):
-                continue
-            pyc_name = info.filename[:-3] + ".pyc"
-            if pyc_name in names:
-                header = zf.read(pyc_name)[:16]
-                flags = int.from_bytes(header[4:8], "little") if len(header) >= 8 else -1
-                magic_ok = expected_magic is None or header[:4] == expected_magic
-                if len(header) >= 16 and magic_ok and flags == _PEP552_UNCHECKED_HASH_FLAGS:
-                    checked += 1
-                    continue
-                missing.append(info.filename)
-                continue
-            try:
-                compile(zf.read(info), f"{archive_path.name}:{info.filename}", "exec")
-            except SyntaxError:
-                unparseable += 1
-            else:
-                missing.append(info.filename)
+    proc = subprocess.run(
+        [str(python), "-I", "-c", _HPKG_AUDIT, str(archive_path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, timeout=10 * 60, stdin=subprocess.DEVNULL,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"bytecode audit of {archive_path.name} failed under {python}: {proc.stderr}")
+    checked, missing, unparseable = json.loads(proc.stdout)
     return checked, missing, unparseable
 
 
@@ -113,7 +127,7 @@ def _import_roots(root: Path, python: Path) -> list[Path]:
     return roots
 
 
-def _uncovered(root: Path) -> tuple[list[Path], int]:
+def _uncovered(root: Path, python: Path) -> tuple[list[Path], int]:
     """Parseable .py files without a pyc (loose files and ``*.hpkg`` archives), plus unparseable skips."""
     from importlib.util import cache_from_source
     missing: list[Path] = []
@@ -134,7 +148,7 @@ def _uncovered(root: Path) -> tuple[list[Path], int]:
     for archive in sorted(root.glob("*.hpkg")):
         if not archive.is_file():
             continue
-        _checked, archive_missing, archive_unparseable = verify_hpkg_archive_bytecode(archive)
+        _checked, archive_missing, archive_unparseable = verify_hpkg_archive_bytecode(archive, python)
         unparseable += archive_unparseable
         missing.extend(Path(f"{archive}:{member}") for member in archive_missing)
     return missing, unparseable
@@ -158,7 +172,7 @@ def bake_bytecode(root: Path, python: Path) -> dict:
             [str(python), "-I", "-m", "compileall", "-q", "-f",
              "--invalidation-mode", "unchecked-hash", str(source_root)],
             check=True, timeout=30 * 60, stdin=subprocess.DEVNULL)
-        missing, _unparseable = _uncovered(source_root)
+        missing, _unparseable = _uncovered(source_root, python)
         if missing:
             sample = ", ".join(str(m.relative_to(root)) for m in missing[:5])
             raise ValueError(f"{len(missing)} payload modules have no bytecode pyc "

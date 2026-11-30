@@ -146,9 +146,9 @@ def _update_hpkg_pth(site_packages: Path, archive_name: str) -> Path:
 
 
 def _verify_staged_import(python: Path, site_packages: Path, package_name: str, archive_name: str, dist_name: str) -> None:
-    """Verify under the staged interpreter that zipimport, metadata, inspect, and every .pyc work."""
+    """Verify under the staged interpreter that zipimport, metadata and inspect work."""
     probe = (
-        "import importlib.metadata, importlib.util, inspect, marshal, os, site, sys, zipfile\n"
+        "import importlib.metadata, inspect, site, sys\n"
         "site_dir, pkg_name, archive_name, dist_name = sys.argv[1:5]\n"
         "site.addsitedir(site_dir)\n"
         "mod = __import__(pkg_name)\n"
@@ -157,14 +157,6 @@ def _verify_staged_import(python: Path, site_packages: Path, package_name: str, 
         "ver = importlib.metadata.version(dist_name)\n"
         "assert ver, f'empty version for {dist_name}'\n"
         "inspect.getsource(mod)\n"
-        "magic = importlib.util.MAGIC_NUMBER\n"
-        "with zipfile.ZipFile(os.path.join(site_dir, archive_name), 'r') as zf:\n"
-        "    for info in zf.infolist():\n"
-        "        if info.filename.endswith('.pyc'):\n"
-        "            raw = zf.read(info)\n"
-        "            assert raw[:4] == magic, f'magic mismatch in {info.filename}'\n"
-        "            assert int.from_bytes(raw[4:8], 'little') == 1, f'not unchecked-hash: {info.filename}'\n"
-        "            marshal.loads(raw[16:])\n"
     )
     proc = subprocess.run(
         [str(python), "-S", "-c", probe, str(site_packages), package_name, archive_name, dist_name],
@@ -233,7 +225,7 @@ def pack_site_package_hpkg(site_packages: Path, package_name: str, python: Path)
         ]
         _write_deterministic_hpkg(archive_path, members)
 
-    checked, missing, _unparseable = verify_hpkg_archive_bytecode(archive_path)
+    checked, missing, _unparseable = verify_hpkg_archive_bytecode(archive_path, python)
     if missing:
         archive_path.unlink(missing_ok=True)
         raise ValueError(f"{archive_name} has uncovered bytecode members: {missing[:5]}")

@@ -339,9 +339,9 @@ def _accepts_var_kwargs(callback: Any) -> bool:
 
 def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
     """Manifest v2 checks: versions, deps, pip declarations, config schema."""
-    import importlib.metadata
     import re as _re
     from hermes_cli.plugins import SUPPORTED_MANIFEST_VERSION
+    from hermes_cli.plugins_loader import missing_python_dependencies
     mv = getattr(manifest, "manifest_version", 1)
     if mv > SUPPORTED_MANIFEST_VERSION:
         report.warning(
@@ -364,27 +364,14 @@ def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
                 "advisory; a missing dependency logs a warning at load")
 
     pydeps = getattr(manifest, "python_dependencies", []) or []
-    missing: list[str] = []
-    unpinned: list[str] = []
     for req in pydeps:
-        dist = _re.split(r"[<>=!~\[;\s]", req, maxsplit=1)[0].strip()
         if not _re.search(r"<|==|~=", req):
-            unpinned.append(req)
-        if not dist:
-            continue
-        try:
-            importlib.metadata.version(dist)
-        except importlib.metadata.PackageNotFoundError:
-            missing.append(req)
-        except Exception:
-            continue
-    for req in unpinned:
-        report.warning(
-            f"python_dependencies entry {req!r} has no upper bound — "
-            "pin an upper bound (e.g. 'pkg>=1.0,<2') per the dependency policy")
-    if missing:
-        report.warning(
-            "declared python_dependencies not installed: " + ", ".join(missing)
+            report.warning(
+                f"python_dependencies entry {req!r} has no upper bound — "
+                "pin an upper bound (e.g. 'pkg>=1.0,<2') per the dependency policy")
+    if missing := missing_python_dependencies(manifest):
+        report.error(
+            "Unsatisfied Python requirements in this runtime: " + ", ".join(missing)
             + " — install and enable the plugin with hermes plugins. "
             "For an enabled plugin, run hermes pm repair, then restart Hermes.")
 

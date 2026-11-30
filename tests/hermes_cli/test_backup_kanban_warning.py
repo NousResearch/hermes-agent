@@ -56,6 +56,31 @@ def test_import_reports_older_kanban_board(tmp_path, monkeypatch, capsys, board_
         assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == imported[0]
 
 
+def test_a_writer_refilling_the_board_after_the_restore_does_not_hide_the_rollback(
+        tmp_path, monkeypatch, capsys):
+    """The warning compares the archive's board with the pre-import one, not with whatever a
+    live dispatcher wrote to the destination after the restore landed."""
+    from hermes_cli import backup_restore
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+
+    restore = backup_restore._safe_restore_db
+
+    def restore_then_dispatcher_writes(src, dst):
+        ok = restore(src, dst)
+        with kbc.connect_closing(dst) as conn:
+            for i in range(2):
+                kb.create_task(conn, title=f"Concurrent {i}", workspace_kind="scratch")
+        return ok
+
+    monkeypatch.setattr(backup_restore, "_safe_restore_db", restore_then_dispatcher_writes)
+    _import_board(tmp_path, monkeypatch, "kanban.db", (2, 4))
+
+    out = capsys.readouterr().out
+    assert "kanban.db: 3 task(s) / 4 event(s) -> 2 / 4" in out, out
+    assert not list((tmp_path / ".hermes").glob(".kanban.db.*")), "a staged copy or its sidecar was left behind"
+
+
 @pytest.mark.parametrize("imported", [(3, 4), (4, 5), (3, 5)])
 def test_import_equal_or_newer_kanban_board_has_no_warning(tmp_path, monkeypatch, capsys, imported):
     _import_board(tmp_path, monkeypatch, "kanban.db", imported)

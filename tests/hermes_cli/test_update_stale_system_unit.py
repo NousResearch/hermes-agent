@@ -53,7 +53,7 @@ def test_stale_exec_start_is_left_running_and_reported(tmp_path, monkeypatch, ca
         tmp_path, monkeypatch, lambda line: LEGACY_EXEC if line.startswith("ExecStart=") else line)
 
     assert (out.restarted_services, out.failed_or_stale_units, mutating, drained) == ([], [svc], [], [])
-    assert "sudo hermes gateway restart --system" in capsys.readouterr().out
+    assert f"sudo env HERMES_HOME={tmp_path / 'hermes-home'} hermes gateway restart --system" in capsys.readouterr().out
     # Fleet verification then sees the untouched gateway on the old SHA: it must not drain it either.
     stale_row = {"profile": "default", "pid": MAIN_PID, "state": "stale", "code_sha": "a" * 40}
     assert signal_stale_fleet_survivors([stale_row], out, 1.0) == []

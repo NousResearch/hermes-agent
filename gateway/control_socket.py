@@ -38,9 +38,11 @@ _MAX_UNIX_PATH = 100  # sun_path limit is 104 on macOS/BSD, 108 on Linux; margin
 _MAX_REQUEST_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 512 * 1024
 _DEFAULT_CLIENT_TIMEOUT = 2.0
-# What a filesystem that cannot host an AF_UNIX node answers: a Docker Desktop (virtiofs) bind mount
+# What a filesystem that cannot host a private AF_UNIX node answers: a Docker Desktop (virtiofs) bind mount
 # refuses the socket, and an inode a previous container left there can be neither stat'ed nor
-# removed from inside (#123761). Not EADDRINUSE: a live sibling must keep failing loudly.
+# removed from inside (#123761). ``_bind_posix`` also raises EOPNOTSUPP itself when the bound socket
+# stays group/other-accessible or a stale socket refuses unlink (EINVAL) (#142743).
+# Not EADDRINUSE: a live sibling must keep failing loudly.
 _SOCKET_UNSUPPORTED_ERRNOS = frozenset({errno.EOPNOTSUPP, errno.ENOTSUP})
 
 
@@ -122,7 +124,8 @@ def resolve_server_socket_path(home: Path) -> tuple[Path, Optional[Path]]:
 
 
 def resolve_client_socket_path(home: Path) -> Optional[Path]:
-    """Where a client should connect for ``home``, or None when nothing exists."""
+    """Where a client should connect for ``home``, or None when no usable socket exists (absent, or an
+    unprivate direct socket with no valid private pointer)."""
     direct = Path(home) / _SOCKET_FILENAME
     with contextlib.suppress(OSError):  # an un-stat-able stale inode (#123761) is absent, not an error
         if direct.exists():
@@ -270,15 +273,11 @@ class GatewayControlServer:
                            self._home, exc.strerror or exc)
             pointer_file = Path(self._home) / _POINTER_FILENAME
             bind_path = await self._bind_posix(_fallback_socket_path(self._home), pointer_file)
-        self._bind_path = bind_path
-        info = bind_path.lstat()
-        self._file_identities[bind_path] = (info.st_dev, info.st_ino)
         if pointer_file is not None:
             _publish_pointer(pointer_file, bind_path)
             self._pointer_file = pointer_file
-        for path in filter(None, (self._bind_path, self._pointer_file)):
-            info = path.lstat()
-            self._file_identities[path] = (info.st_dev, info.st_ino)
+            info = pointer_file.lstat()
+            self._file_identities[pointer_file] = (info.st_dev, info.st_ino)
         logger.info("Gateway control socket listening at %s", bind_path)
         return True
 
@@ -324,11 +323,11 @@ class GatewayControlServer:
         node = bind_path.lstat()
         if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid():  # windows-footgun: ok -- POSIX listener
             raise PermissionError("control socket must be a socket owned by the gateway user")
+        # cleanup_files() removes only this inode, so a node swapped in later is never deleted.
+        self._bind_path = bind_path
+        self._file_identities[bind_path] = (node.st_dev, node.st_ino)
         if node.st_mode & 0o077:
-            # chmod can fail or silently do nothing on a shared mount. Keep the identity
-            # so fallback closes this listener and removes only the inode we just bound.
-            self._bind_path = bind_path
-            self._file_identities[bind_path] = (node.st_dev, node.st_ino)
+            # chmod can fail or silently do nothing on a shared mount.
             raise OSError(errno.EOPNOTSUPP, "filesystem cannot keep control socket private", str(bind_path))
         return bind_path
 

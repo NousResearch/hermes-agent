@@ -60,10 +60,10 @@ def _checkpoint_homes(entry: dict) -> list[Path]:
 
 def _kill_scope(unit: str) -> None:
     """SIGKILL every process in a worker scope: what a timed-out ``systemctl stop`` left (a detached
-    child ignoring SIGTERM). Same user bus and client as ``process_registry._stop_systemd_unit``."""
+    child ignoring SIGTERM). Same user bus and client as ``systemd_scope._stop_systemd_unit``."""
     import subprocess
     from hermes_platform.resolver import locate_command
-    from tools.process_registry import systemd_user_bus_env
+    from gateway.systemd_scope import systemd_user_bus_env
     if not (found := locate_command("systemctl").command):
         return
     with suppress(OSError, subprocess.TimeoutExpired):
@@ -75,7 +75,8 @@ def _sweep_one(record: dict) -> tuple[bool, str | None]:
     """Stop one checkpointed process (its tree, then its scope): ``(stopped, leftover)``. *stopped*:
     it was ours and is gone; *leftover*: its scope that is still not stopped after SIGKILL.
     A PID whose start time does not match the recorded one was recycled and is never signalled."""
-    from tools.process_registry import ProcessRegistry, _stop_systemd_unit
+    from gateway.systemd_scope import _stop_systemd_unit
+    from tools.process_registry import ProcessRegistry
     pid, born = record.get("pid"), record.get("host_start_time")
     ours = isinstance(pid, int) and born is not None and ProcessRegistry._host_pid_is_ours(pid, born)
     if ours:

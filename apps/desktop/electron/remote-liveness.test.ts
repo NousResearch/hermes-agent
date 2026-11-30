@@ -527,38 +527,81 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
     expect(reconnect).not.toHaveBeenCalled()
   })
 
-  it('keeps the descriptor when the confirmation only ran out its budget-shortened deadline', async () => {
-    const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
-    const connectionPromise = Promise.resolve(healthy)
-    const retire = vi.fn()
-    const reconnect = vi.fn()
-    let clock = 0
+  it.each([
+    // [the full-window confirmation outside the budget answers, retires]
+    [true, 0],
+    [false, 1]
+  ])(
+    'keeps the descriptor through a budget-cut confirmation timeout; a full-window confirmation decides (answers: %s)',
+    async (fullWindowAnswers, retires) => {
+      const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
+      const connectionPromise = Promise.resolve(healthy)
+      const retire = vi.fn()
+      const reconnect = vi.fn()
+      const log = vi.fn()
+      let clock = 0
+      let calls = 0
 
-    // Both probes run out their deadline; the confirmation's was cut by the budget.
-    const probe = vi.fn(async (_connection: unknown, _path: string, options: { timeoutMs: number }) => {
-      clock += options.timeoutMs
+      let releaseFullWindow = () => {}
+      const fullWindow = new Promise<void>(resolve => (releaseFullWindow = resolve))
 
-      throw new Error(`Timed out connecting to Hermes backend after ${options.timeoutMs}ms`)
-    })
+      // The pooled probe and the budget-cut confirmation run out their deadlines;
+      // the third (full-window) probe is held until the dispatch has returned.
+      const probe = vi.fn(
+        async (_connection: unknown, _path: string, options: { freshSocket?: boolean; timeoutMs: number }) => {
+          calls += 1
 
-    await expect(
-      ensureHealthyPooledRemoteBackendForDispatch({
-        confirmDelay: async () => {
-          clock += 1_500
-        },
-        connectionPromise,
-        currentConnectionPromise: () => connectionPromise,
-        now: () => clock,
-        probe,
-        reconnect,
-        retire
+          if (calls === 3) {
+            await fullWindow
+          }
+
+          clock += options.timeoutMs
+
+          if (
+            fullWindowAnswers &&
+            options.freshSocket &&
+            options.timeoutMs === POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS
+          ) {
+            return { ok: true }
+          }
+
+          throw new Error(`Timed out connecting to Hermes backend after ${options.timeoutMs}ms`)
+        }
+      )
+
+      await expect(
+        ensureHealthyPooledRemoteBackendForDispatch({
+          confirmDelay: async () => {
+            clock += 1_500
+          },
+          connectionPromise,
+          currentConnectionPromise: () => connectionPromise,
+          log,
+          now: () => clock,
+          probe,
+          reconnect,
+          retire
+        })
+      ).rejects.toThrow(/keeping descriptor/)
+
+      await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(3))
+      expect(retire).not.toHaveBeenCalled()
+      releaseFullWindow()
+      await vi.waitFor(() =>
+        fullWindowAnswers
+          ? expect(log).toHaveBeenCalledWith(expect.stringContaining('full-window confirmation answered'))
+          : expect(retire).toHaveBeenCalledWith(
+              expect.objectContaining({ message: expect.stringContaining('full-window confirmation') })
+            )
+      )
+      expect(retire).toHaveBeenCalledTimes(retires)
+      expect(probe).toHaveBeenLastCalledWith(healthy, '/api/health', {
+        timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
+        freshSocket: true
       })
-    ).rejects.toThrow(/keeping descriptor/)
-
-    expect(probe).toHaveBeenCalledTimes(2)
-    expect(retire).not.toHaveBeenCalled()
-    expect(reconnect).not.toHaveBeenCalled()
-  })
+      expect(reconnect).not.toHaveBeenCalled()
+    }
+  )
 })
 
 describe('revalidatePooledRemoteBackends', () => {

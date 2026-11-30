@@ -322,6 +322,21 @@ def _qwen_subscription_shared_unchanged(
         return False
 
 
+def qwen_subscription_refresh_cooldown_seconds() -> float | None:
+    """Remaining seconds of the recorded CLI-parity refresh cooldown, or None when none is
+    active. A pure read of the shared file: no HTTP and no refresh write, so the recovery path
+    can wait out a 429 cooldown without redeeming the rotating grant."""
+    data = _read_shared_subscription_file()
+    if not isinstance(data, dict):
+        return None
+    try:
+        cooldown_ms = int((data.get("retryAfter") or {}).get("refresh", 0))
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        return None
+    wait_seconds = (cooldown_ms - time.time() * 1000) / 1000
+    return wait_seconds if wait_seconds > 0 else None
+
+
 def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: float = 30.0) -> dict[str, Any]:
     """Refresh in place with the CLI's protocol, preserving revision/models/metadata."""
     from hermes_cli.auth import _save_qwen_subscription_credentials

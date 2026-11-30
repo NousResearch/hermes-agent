@@ -1,0 +1,20 @@
+name: blueline
+title: Blueline
+repo: https://github.com/miffyblueboo/Blueline
+sha: d43dd2d01df42609af9da5af73953456d69bcaad
+description: "Comic-paper themes, model controls, and an animated companion for Hermes Desktop. Optional quota panel reads Hermes usage, local Magpie quota data, and official provider balance APIs."
+maintainer: miffyblueboo
+tier: community
+category: desktop
+requires_hermes: ">=0.23.5"
+version: "1.0.0-beta.1"
+docs_url: https://github.com/miffyblueboo/Blueline/blob/d43dd2d01df42609af9da5af73953456d69bcaad/README.en.md
+image: https://raw.githubusercontent.com/miffyblueboo/Blueline/d43dd2d01df42609af9da5af73953456d69bcaad/docs/media/blueline-cover.jpg
+screenshots:
+  - https://raw.githubusercontent.com/miffyblueboo/Blueline/d43dd2d01df42609af9da5af73953456d69bcaad/docs/media/paper-chat.jpg
+  - https://raw.githubusercontent.com/miffyblueboo/Blueline/d43dd2d01df42609af9da5af73953456d69bcaad/docs/media/context.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

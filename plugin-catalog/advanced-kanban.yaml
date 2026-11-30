@@ -1,14 +1,14 @@
 name: advanced-kanban
 title: Advanced Kanban
 repo: "https://github.com/catduckgnaf/advanced-kanban"
-sha: "4fdcc89d7bba921db0afdcab100a92f488214fb1"
+sha: "59d07a49ed308338eedcc5106d0c628e803cc50c"
 description: "Kanban waits become dependencies, so no card ever parks or needs waking. A worker that has to wait on CI for a commit or PR head, an Actions run, a new PR review, a PR merging, or a time calls kanban_wait_then: it creates an unassigned WAIT gate card (the dispatcher never runs it) and a follow-up card for the next step that depends on the current card and the gate, with the same assignee, workspace, skills and model. The worker completes its card normally. After dispatcher ticks the plugin closes each gate when its condition is met or its deadline passes, writing the outcome (failing checks, review text, merge state, timeout) as the gate's result; stock dependency promotion then starts the follow-up, whose worker sees the outcome under Parent task results. Archive a gate to stop waiting. One tool, one hook. Disclosure — runs the gh CLI read-only (pr view, run view, api check-runs and commit status) under the gateway user's existing gh login, from a short-lived background thread after dispatcher ticks, at most every 2 minutes per open gate; imports the private core modules hermes_cli.kanban_db and hermes_cli.kanban_db_connect (create_task, get_task, complete_task, connect; validate warns about it); writes only the Kanban cards it creates; no other network calls, no credentials, no telemetry."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/advanced-kanban#readme
-version: "1.0.1"
+version: "1.0.2"
 readme: true
 platforms: [linux, macos]
 capabilities:

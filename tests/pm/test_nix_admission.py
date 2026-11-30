@@ -12,7 +12,7 @@ import pytest
 
 from pm import paths
 from pm.package import InstallError
-from pm.plugin_inputs import Selection, StagedUpdate
+from pm.plugin_inputs import Candidates, Members, Selection, StagedUpdate
 
 from tests.pm._fixtures import (
     client as client,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
@@ -117,6 +117,40 @@ def test_an_unsatisfied_plugin_enabled_earlier_does_not_block_other_changes(clie
     assert _enabled(home) == ["plain"]
     with pytest.raises(InstallError, match="plugin 'broken'"):
         _select(client, home, ["broken", "plain"])
+
+
+def test_an_unsatisfied_plugin_enabled_earlier_does_not_block_calls_that_leave_it_enabled(client, tmp_path, monkeypatch,
+                                                                                         isolated_python):
+    """Memory setup, an extra's setup and `hermes pm install` change no selection: only what they bring is judged."""
+    import sys
+    from pm import nix_admission
+
+    _nix_package(tmp_path, monkeypatch, isolated_python)
+    site = tmp_path / "app-site"
+    _distribution(site, "hermes-agent", "1.2.3", ["Provides-Extra: web", "Requires-Dist: packaging>=20; extra == 'web'"])
+    path = os.pathsep.join([str(site), *(entry for entry in sys.path if entry)])
+    monkeypatch.setattr(nix_admission, "export_application_path",
+                        lambda environment: environment.__setitem__(nix_admission.APPLICATION_PATH_ENV, path))
+    home = _home(tmp_path, {"broken": [ABSENT], "provider": ["packaging>=20"], "needy": [ABSENT]},
+                 enabled=["broken", "webby"])
+    _project_plugin(home, "webby", f'dependencies = []\n[project.optional-dependencies]\nweb = ["{ABSENT}"]\n')
+    provider, needy, broken, webby = (home / "plugins" / name for name in ("provider", "needy", "broken", "webby"))
+    assert client.venv_is_current(plugins=Candidates([provider])) is True
+    client.sync_venv(explicit=True, plugins=Candidates([provider]))
+    client.sync_venv([], explicit=True)
+    # A plugin the call names is judged whole, enabled or not.
+    assert client.venv_is_current(plugins=Candidates([broken])) is False
+    assert client.venv_is_current(plugins=Candidates([needy])) is False
+    with pytest.raises(InstallError, match="plugin 'needy'"):
+        client.sync_venv(explicit=True, plugins=Candidates([needy]))
+    # What a requested extra adds to an enabled member is the call's doing.
+    assert client.venv_is_current(extras=["web"], plugins=Candidates([provider])) is False
+    with pytest.raises(InstallError, match="plugin 'webby'"):
+        client.sync_venv(["web"], explicit=True)
+    client.sync_venv(["web"], explicit=True, plugins=Members([]))  # exactly these members: none
+    with pytest.raises(InstallError) as caught:
+        client.sync_venv(["web"], explicit=True, plugins=Candidates([webby]))
+    assert caught.value.cause.count("(plugin 'webby')") == 1
 
 
 @pytest.mark.parametrize("active,requirements,published", [
@@ -276,6 +310,24 @@ def test_a_requested_extra_is_checked_for_every_plugin_declaring_it(tmp_path, mo
                              f'[dependency-groups]\ndev = ["{ABSENT}"]\n[tool.uv]\ndefault-groups = ["dev"]\n')
     assert nix_admission.missing((), [plugin]) == []
     assert nix_admission.missing(["web"], [plugin]) == [f"{ABSENT} (plugin 'webby')"]
+
+
+def test_an_enabled_member_is_judged_only_on_what_requested_extras_add(tmp_path, monkeypatch):
+    from pm import nix_admission
+
+    site = tmp_path / "site"
+    _distribution(site, "hermes-agent", "1.2.3", ["Provides-Extra: web", "Requires-Dist: present-dist>=1; extra == 'web'"])
+    _distribution(site, "present-dist", "1.5")
+    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, str(site))
+    plugin = _project_plugin(tmp_path, "webby", f'dependencies = ["{ABSENT}"]\n'
+                             '[project.optional-dependencies]\nweb = ["web-absent-dist>=1"]\n')
+    assert nix_admission.missing((), [plugin]) == [f"{ABSENT} (plugin 'webby')"]
+    assert nix_admission.missing((), enabled=[plugin]) == []
+    assert nix_admission.missing(["web"], enabled=[plugin]) == ["web-absent-dist>=1 (plugin 'webby')"]
+    monkeypatch.delenv(nix_admission.APPLICATION_PATH_ENV)
+    assert nix_admission.missing((), enabled=[plugin]) == []
+    assert nix_admission.missing(["web"], enabled=[plugin])[1:] == [
+        "plugin 'webby' (cannot be checked: the application's import path is unknown)"]
 
 
 def test_a_member_that_excludes_the_running_python_is_reported(tmp_path, monkeypatch):

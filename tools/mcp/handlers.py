@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from hermes_platform import declaration
 from tools.registry import invalidate_check_fn_cache, tool_error
 from tools.ansi_strip import strip_unicode_tags, strip_unicode_tags_deep
-from tools.thread_context import capture_thread_callbacks
+from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp import loop as _loop
 from tools.mcp.content import (
@@ -903,7 +903,6 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             parallel = _server_key(server_name) in _core._parallel_safe_servers
         image_paths: list[str] = []  # the LAST attempt's cached images (a recoverer may retry _call)
         # Read on the agent's thread: the coroutine below runs on the MCP loop, outside this context.
-        from agent.tool_progress_relay import current_tool_progress
         report = current_tool_progress()
 
         async def _on_progress(progress, total, message):

@@ -324,7 +324,7 @@ async def test_a_delegated_child_reads_no_client_or_viewers_of_its_parent_s_turn
     from gateway.session_context import clear_session_vars
     from gateway.session_surface import surface_turn_scope
     from hermes_cli.plugin_session import session_viewers, turn_client
-    from tools.delegate_tool_child_run import _ChildRun
+    from agent.subagents.child_run import _ChildRun
     _authority, client = await _served_session(tmp_path, monkeypatch)
     seen = []
 

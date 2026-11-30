@@ -26,12 +26,13 @@ Make it a **Tool** when it requires end-to-end integration with API keys, custom
 
 ## Overview
 
-Adding a tool touches **2 files**:
+Adding a tool touches **3 files**:
 
 1. **`tools/your_tool.py`** — handler, schema, check function, `registry.register()` call
-2. **`toolsets.py`** — add tool name to `_HERMES_CORE_TOOLS` (or a specific toolset)
+2. **`tools/registry.py`** — add the module name to `_TOOL_MODULES`, the list of tool modules imported at startup
+3. **`toolsets.py`** — add tool name to `_HERMES_CORE_TOOLS` (or a specific toolset)
 
-Any `tools/*.py` file with a top-level `registry.register()` call is auto-discovered at startup — no manual import list required.
+`just check` fails when a file under `tools/` calls `registry.register()` at its top level and is not in `_TOOL_MODULES`.
 
 ## Step 1: Create the Built-in Tool File
 
@@ -137,9 +138,18 @@ _HERMES_CORE_TOOLS = [
 },
 ```
 
-## ~~Step 3: Add Discovery Import~~ (No longer needed)
+## Step 3: List the Module
 
-Tool modules with a top-level `registry.register()` call are auto-discovered by `discover_builtin_tools()` in `tools/registry.py`. No manual import list to maintain — just create your file in `tools/` and it's picked up at startup.
+Add the module name to `_TOOL_MODULES` in `tools/registry.py`:
+
+```python
+_TOOL_MODULES: tuple[str, ...] = (
+    ...
+    "tools.your_tool",
+)
+```
+
+`discover_builtin_tools()` imports exactly the modules in this list at startup, in this order. `scripts/check_tool_discovery.py` (part of `just check`) fails when a module that registers a tool is missing from it. A tool that is a package registers from `tools/<pkg>/tool.py` and is listed as `tools.<pkg>.tool`.
 
 ## Async Handlers
 
@@ -157,7 +167,7 @@ registry.register(
     schema=WEATHER_SCHEMA,
     handler=lambda args, **kw: weather_tool_async(args.get("location", "")),
     check_fn=check_weather_requirements,
-    is_async=True,  # registry calls _run_async() automatically
+    is_async=True,  # registry calls run_async() automatically
 )
 ```
 

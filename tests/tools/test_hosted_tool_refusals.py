@@ -1,6 +1,6 @@
 """Hosted scopes keep host-only paths outside tool dispatch closed.
 
-Tool calls meet the deny-by-default allowlist (``tools/hosted_tool_policy.py``, covered by
+Tool calls meet the deny-by-default allowlist (``tools/context.py``, covered by
 ``test_hosted_deny_by_default.py`` and the conformance check ``host_tools_refused``). This file drives
 the paths that run without a tool call (checkpoints, inline skill shell, ``@`` references, the
 workspace probe, cron scripts, MCP stdio spawns, media delivery, transcription, ``/review``
@@ -20,7 +20,7 @@ import pytest
 
 from agent.runtime_scope import bind_state
 from hermes_scope import Principal, Scope
-from tools.hosted_tool_policy import HostedToolRefused
+from tools.context import HostedToolRefused
 
 A = Scope("acme", "agent-a", Principal("u1"), owner=Principal("u1"), can_administer=True)
 
@@ -135,7 +135,7 @@ def test_transcription_reads_no_host_audio(tmp_path, no_spawn):
 
 
 def test_delegation_spawns_no_child_agent():
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     class Parent:
         def __getattr__(self, name):

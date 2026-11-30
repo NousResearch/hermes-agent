@@ -31,7 +31,7 @@ def _fork_site(site):
     batch_runner binds AIAgent at import, so its patch lands on its own global."""
     if site == "delegate":
         import run_agent
-        from tools import delegate_tool
+        from agent.subagents import spawn as delegate_tool
 
         parent = SimpleNamespace(
             model="m", provider="openrouter", api_key="k", base_url="https://openrouter.ai/api/v1",

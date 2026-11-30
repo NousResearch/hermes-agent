@@ -51,10 +51,15 @@ tests/fixtures/prompt_surface/** text eol=lf
 /tools/browser_supervisor.py linguist-generated=true
 /tools/browser_supervisor_capture.py linguist-generated=true
 /tools/checkpoint_manager.py linguist-generated=true
+/tools/hosted_tool_policy.py linguist-generated=true
 /tools/mcp_elicitation_form.py linguist-generated=true
 /tools/mcp_oauth.py linguist-generated=true
 /tools/mcp_tool_discovery.py linguist-generated=true
 /tools/plugin_guard.py linguist-generated=true
+/tools/process_registry_awaiting.py linguist-generated=true
+/tools/thread_context.py linguist-generated=true
+/tools/tool_output_limits.py linguist-generated=true
+/tools/tool_result_storage.py linguist-generated=true
 /tools/tts_streaming.py linguist-generated=true
 /tools/url_safety.py linguist-generated=true
 # END shims

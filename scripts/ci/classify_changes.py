@@ -321,6 +321,7 @@ _UPDATE_PIPELINE = (
     "gateway/shutdown_forensics.py",
     "gateway/restart.py",
     "gateway/host_topology.py",  # update --force: the served homes of a host multiplexer
+    "gateway/systemd_scope.py",  # update --force: stops the scopes of a killed gateway's children
     "tools/process_registry.py",  # update --force: sweeps a killed gateway's background processes
     "scripts/desktop-update/",  # the hand-off scripts run `hermes update`
 )

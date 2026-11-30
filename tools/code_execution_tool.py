@@ -24,7 +24,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from tools.thread_context import propagate_context_to_thread
+from tools.context import propagate_context_to_thread
 from tools.registry import registry, tool_error
 
 from hermes_time import get_timezone_name
@@ -32,7 +32,7 @@ from tools.code_execution_env import _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
     _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
 )
-from tools.tool_output_truncate import head_tail_split, truncation_notice
+from tools.results import head_tail_split, truncation_notice
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +91,7 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         import hashlib
         from hermes_constants import get_hermes_dir
         from tools.spill_safety import ensure_spill_dir, write_text_exclusive
-        from tools.tool_result_storage import _persist_hosted
+        from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
             stdout_text = (stdout_text[:MAX_SPILLED_STDOUT_BYTES]
                            + f"\n\n[... spill capped at {MAX_SPILLED_STDOUT_BYTES:,} bytes ...]")
@@ -506,7 +506,7 @@ def _env_temp_dir(env: Any) -> str:
 
 def _format_interrupted_output(stdout_text: str) -> str:
     """Append an interruption marker without guessing who caused it."""
-    from tools.interrupt import get_interrupt_reason
+    from tools.context import get_interrupt_reason
     reason = get_interrupt_reason()
     marker = f"[execution interrupted — {reason}]" if reason else "[execution interrupted]"
     return f"{stdout_text}\n{marker}" if stdout_text else marker
@@ -623,7 +623,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
                       generate_hermes_tools_module(list(sandbox_tools), transport="file"), check=True)
         _remote_write(env, f"{sandbox_dir}/script.py", code, check=True)
         # Wrapped so the thread inherits the turn's approval context + callbacks
-        # (tools.thread_context) — else sandbox RPC tool calls lose approval routing.
+        # (tools.context) — else sandbox RPC tool calls lose approval routing.
         # See #30882.
         rpc_thread = threading.Thread(
             target=propagate_context_to_thread(_rpc_poll_loop), daemon=True,
@@ -753,7 +753,7 @@ def execute_code(
     # The identity probe ends in a kernel process query that has wedged on macOS
     # (#111922); share the cell's own deadline and fail CLOSED when it renders no verdict.
     from agent.deadline import run_bounded_sync
-    from tools.process_registry import _is_supervised_gateway_process
+    from gateway.systemd_scope import _is_supervised_gateway_process
     from tools.terminal_tool import _PRE_EXEC_GUARD_MIN_TIMEOUT_S
     _probe_timeout = max(_load_config().get("timeout", DEFAULT_TIMEOUT), _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
     _probe = run_bounded_sync(
@@ -783,7 +783,7 @@ def execute_code(
     # Clear a stale interrupt bit that landed during the blocking approval-wait so it can't
     # kill the just-approved run on the first poll. A genuine post-clear interrupt re-sets it.
     if _guard.get("user_approved"):
-        from tools.interrupt import clear_current_thread_interrupt
+        from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
     from hermes_cli.observability.shared_metrics_loop import record_execution_backend
     from tools.environments.sandbox_scope import hosted_scope
@@ -792,7 +792,7 @@ def execute_code(
         return record_execution_backend("code", "remote", _execute_remote(
             code, task_id, enabled_tools, reset=bool(reset), session_id=session_id, turn_id=turn_id,
             conversation_id=conversation_id))
-    from tools.interrupt import is_interrupted as _is_interrupted
+    from tools.context import is_interrupted as _is_interrupted
     # Session kernels are always on locally (one interpreter per conversation); the guards above
     # already ran for this cell, and the kernel path shares env builder, RPC server and redaction.
     from tools.code_kernel import execute_in_session_kernel

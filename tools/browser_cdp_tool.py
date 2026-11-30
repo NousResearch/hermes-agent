@@ -483,7 +483,7 @@ BROWSER_CDP_SCHEMA: dict[str, Any] = {
                 "Browserbase where fresh per-call CDP connections can't keep up with signed URL rotation. For "
                 "same-origin iframes, use parent contentWindow/contentDocument from Runtime.evaluate at the "
                 "top-level page instead.")},
-            "timeout": {"type": "number", "default": 30, "description": "Timeout in seconds (default 30).", "maximum": 300},
+            "timeout": {"type": "number", "default": 30, "description": "Timeout in seconds.", "maximum": 300},
         },
         "required": ["method"],
     },

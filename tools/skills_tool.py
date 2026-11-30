@@ -294,7 +294,7 @@ def _host_skills(fn):
 
     @functools.wraps(fn)
     def gated(*args, **kwargs):
-        from tools.hosted_tool_policy import host_feature_refusal
+        from tools.context import host_feature_refusal
         if refusal := host_feature_refusal("skills", fn.__name__):
             return _fail(refusal)
         return fn(*args, **kwargs)

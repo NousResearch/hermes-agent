@@ -584,11 +584,16 @@ def _run_delivery(argv: list[str], dm_file: str, *, stdin_file: bool,
         _unlink_dm_file(dm_file)
 
 
+def runner_script() -> str:
+    """Path of this file, which every DM child (delivery, fan-out, reply waiter) is started with."""
+    return str(Path(__file__).resolve())
+
+
 def _delivery_command(argv: list[str], dm_file: str, *, stdin_file: bool,
                       profile_home: Path | None = None, author: Optional[dict] = None) -> str:
     """Build an argv-safe command for the cleanup-owning background runner:
     ``--run-delivery [--author <json>] <mode> <dm_file> [--profile-home <path>] <argv...>``."""
-    runner_argv = [sys.executable, str(Path(__file__).resolve()), "--run-delivery",
+    runner_argv = [sys.executable, runner_script(), "--run-delivery",
                    "stdin" if stdin_file else "query-file", dm_file]
     if profile_home is not None:
         runner_argv.extend(["--profile-home", str(Path(profile_home).resolve())])
@@ -763,7 +768,7 @@ def _persist_reply_when_done(proc_id: str, agent: Any) -> bool:
         return False
 
     def _run() -> None:
-        from tools.process_registry_notifications import (
+        from agent.completion_notices.rendering import (
             format_process_notification, process_completion_display_text,
         )
 

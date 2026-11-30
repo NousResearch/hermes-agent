@@ -161,12 +161,12 @@ def _install_fake_tools_package():
         "managed_tool_gateway.py",
     )
 
+    # The real module, with the interrupt flag replaced: the registry and the tools import more from it.
     interrupt_event = threading.Event()
-    sys.modules["tools.interrupt"] = types.SimpleNamespace(
-        set_interrupt=lambda value=True: interrupt_event.set() if value else interrupt_event.clear(),
-        is_interrupted=lambda: interrupt_event.is_set(),
-        _interrupt_event=interrupt_event,
-    )
+    from tools import context
+    context.set_interrupt = lambda value=True: interrupt_event.set() if value else interrupt_event.clear()
+    context.is_interrupted = lambda: interrupt_event.is_set()
+    context._interrupt_event = interrupt_event
     sys.modules["tools.approval"] = types.SimpleNamespace(
         detect_dangerous_command=lambda *args, **kwargs: None,
         check_dangerous_command=lambda *args, **kwargs: {"approved": True},

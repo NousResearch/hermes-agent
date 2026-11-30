@@ -11,7 +11,7 @@
 # restart. Profile directories under $HERMES_HOME/profiles/ live on
 # the persistent VOLUME. This script walks the persistent profiles,
 # recreates the s6 service slots, and auto-starts only those whose
-# last recorded state was `running` — see hermes_cli/container_boot.py.
+# recorded run intent is `running` — see hermes_cli/container_boot.py.
 #
 # Per-profile gateway slots are registered at runtime by the hermes
 # user (profile create/delete hooks, `hermes gateway start`), so they

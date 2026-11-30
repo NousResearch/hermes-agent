@@ -99,7 +99,7 @@ class TestStatelessChannelForcesSyncDelegation:
     def test_background_delegation_runs_inline_when_channel_is_stateless(
         self, monkeypatch
     ):
-        import tools.delegate_tool as dt
+        import agent.subagents.spawn as dt
         from gateway.session_context import declare_stateless_channel
 
         class _Parent:
@@ -126,9 +126,9 @@ class TestStatelessChannelForcesSyncDelegation:
         }
         monkeypatch.setattr(dt, "_build_child_agent", lambda **kw: fake_child)
         monkeypatch.setattr(dt, "_run_single_child", _child)
-        monkeypatch.setattr("tools.delegate_tool_routes._resolve_delegation_credentials", lambda *a, **k: creds)
+        monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: creds)
         monkeypatch.setattr(
-            "tools.async_delegation.dispatch_async_delegation_batch", _fake_dispatch
+            "agent.subagents.background.dispatch_async_delegation_batch", _fake_dispatch
         )
 
         reset_session_vars()

@@ -11,7 +11,7 @@ import threading
 
 from agent.interrupt_compat import request_hard_interrupt
 from agent.interrupt_control import interrupt_issuer, interrupt_skip_wording
-from tools.interrupt import set_interrupt
+from tools.context import set_interrupt
 
 
 def _bare_agent():

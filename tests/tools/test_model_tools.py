@@ -607,3 +607,23 @@ def test_tool_defs_cache_key_sees_config_replacement_with_pinned_mtime(tmp_path)
         shutil.copy2(other, cfg)
         os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns))
         assert _tool_defs_cache_key(None, None, False) != before
+
+
+class TestNamesARunningReleaseImports:
+    """A process that started on a release up to v0.23.5 keeps its loaded modules after `hermes update`
+    and reads this file from the new tree. Its code imports these names from it inside functions."""
+
+    def test_the_registry_of_a_release_can_bridge_an_async_handler(self):
+        from model_tools import _run_async  # tools/registry.py:1096 at v0.23.5
+
+        async def handler():
+            return "ran"
+
+        assert _run_async(handler()) == "ran"
+
+    def test_an_inline_executor_of_a_release_can_build_the_call_ids(self):
+        from model_tools import _CallIds  # agent/inline_tool_executors.py:83 at v0.23.5
+
+        ids = _CallIds(task_id="t", session_id="", tool_call_id="c", turn_id="", api_request_id="", conversation_id="v")
+        assert ids.hook_kwargs() == {"task_id": "t", "session_id": "", "tool_call_id": "c", "turn_id": "",
+                                     "api_request_id": "", "conversation_id": "v"}

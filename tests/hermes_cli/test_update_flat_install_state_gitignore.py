@@ -145,6 +145,18 @@ def test_flat_install_runtime_state_is_ignored(flat_install_repo):
     assert status.stdout == "", status.stdout
 
 
+def test_a_new_file_beside_tracked_source_in_sandboxes_is_not_ignored(flat_install_repo):
+    """``sandboxes/`` holds runtime workspaces in subfolders; a source file placed directly in
+    it must stay visible to ``git status`` and ``git add`` while the workspaces stay ignored."""
+    (flat_install_repo / "sandboxes" / "docker.py").write_text("BACKEND = 'docker'\n")
+    _run_git(flat_install_repo, "add", "sandboxes/docker.py")
+    (flat_install_repo / "sandboxes" / "new_module.py").write_text("NEW = True\n")
+
+    status = _run_git(flat_install_repo, "status", "--porcelain", "--untracked-files=all")
+
+    assert status.stdout.splitlines() == ["A  sandboxes/docker.py", "?? sandboxes/new_module.py"]
+
+
 def test_untracked_autostash_cannot_sweep_runtime_state(flat_install_repo):
     """The exact ``git stash push --include-untracked`` the updater runs must leave
     every runtime state file in the working tree (issue repro, step 6)."""

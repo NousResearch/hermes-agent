@@ -166,8 +166,12 @@ def _secret_values(home: Path) -> list[str]:
     """Values of ``HERMES_DASHBOARD_*`` in this process and this home's ``.env`` (longest first)."""
     values = {v for k, v in os.environ.items() if k.startswith(_SECRET_PREFIX)}
     from dotenv import dotenv_values
+    from hermes_secret_routing import routed_profile_env
     try:
-        values |= {v for k, v in dotenv_values(home / ".env").items() if k.startswith(_SECRET_PREFIX) and v}
+        # A store that keeps the profile's secrets off disk holds them in its view, not the file.
+        routed = routed_profile_env(home / ".env")
+        env = dotenv_values(home / ".env") if routed is None else routed
+        values |= {v for k, v in env.items() if k.startswith(_SECRET_PREFIX) and v}
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         _log.debug("backend migration: .env not readable for scrubbing: %s", type(exc).__name__)
     return sorted((v for v in values if v and len(v) >= 4), key=len, reverse=True)

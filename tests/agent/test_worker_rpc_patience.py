@@ -42,11 +42,11 @@ def test_worker_rpc_deadline_outlasts_owner_transcript_patience(tmp_path):
 
     assert len(link.timeouts) == 1
     deadline = link.timeouts[0]
+    # The invariant, against the storage layer's own constant: never settle an RPC while the
+    # owner is still inside its own write budget.
+    assert deadline > StoreHolder._TRANSCRIPT_WRITE_PATIENCE_S
     # The full derivation, not a floor: removing the margin must fail this test.
     assert deadline == transcript_write_patience_s() + runtime_session_store._RPC_REPLY_MARGIN_S
-    # The invariant, restated against the storage layer's own constant: never settle an
-    # RPC while the owner is still inside its own write budget.
-    assert deadline > StoreHolder._TRANSCRIPT_WRITE_PATIENCE_S
     # Drift link: the door reports the holder's patience itself, nothing is hardcoded.
     assert transcript_write_patience_s() == StoreHolder._TRANSCRIPT_WRITE_PATIENCE_S
     # ...and it is still a bounded wait, not an infinite hang.

@@ -171,3 +171,17 @@ def test_no_raw_copy_under_a_live_connection_in_this_process(tmp_path, capsys):
     assert (home / "state.db").read_bytes() == damaged
     assert not list(home.glob("state.db.replaced-*"))
     assert "state.db was not restored" in capsys.readouterr().out
+
+
+def test_empty_main_beside_a_stale_wal_is_restored(tmp_path):
+    """A zero-byte main file beside a WAL too short to hold a frame opens as an empty database;
+    SQLite sees no page there, so the guard must still restore this update's snapshot."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "state.db").touch()
+    (home / "state.db-wal").write_bytes(b"stale")
+    _make_db(home / "state-snapshots" / _SNAPSHOT_ID / "state.db", 5)
+
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
+
+    assert _row_count(home / "state.db") == 5

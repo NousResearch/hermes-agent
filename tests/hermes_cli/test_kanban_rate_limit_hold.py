@@ -396,3 +396,170 @@ def test_a_stale_clock_only_boundary_does_not_become_tomorrow(kanban_home, monke
         # The named clock was six hours after that run's end, i.e. an hour ago. Read from the
         # current clock instead it would resolve to tomorrow and park the card for a day.
         assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_expired_provider_reset_overrides_long_quota_streak(kanban_home, monkeypatch):
+    """An authoritative reset boundary that passed wins over a larger guessed backoff."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_MAX_COOLDOWN_SECONDS", "2400")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="reset shorter than backoff", assignee="a")
+        _seed_history(conn, tid, ["rate_limited"] * 3, ended_at=int(time.time()) - 20)
+        run_id = _seed_rate_limited_run(
+            conn, tid, claimer=f"{host}:w", pid=71010,
+            last_output=_delta_clock_message(minutes_ahead=2),
+        )
+        resets_at = _run_metadata(conn, run_id)["quota_resets_at"]
+
+        # At a four-run streak the fallback would be 40 minutes. The provider's 2-minute
+        # reset has passed, so the normal dispatcher should be eligible now.
+        monkeypatch.setattr(kb.time, "time", lambda: resets_at + 1)
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_current_worker_result_blocks_stale_worker_log_fallback(kanban_home, monkeypatch):
+    """A managed result without a reset must not inherit a prior CLI attempt's log text."""
+    from hermes_cli import kanban_respawn_guard as guard
+
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="managed no-hint result", assignee="a")
+        _seed_rate_limited_run(
+            conn, tid, claimer=f"{host}:w", pid=71011,
+            last_output="Provider said: HTTP 429: too many requests",
+        )
+        log_reads = []
+
+        def stale_log(task_id, board=None):
+            log_reads.append((task_id, board))
+            return _reset_message(hours_ahead=6)
+
+        monkeypatch.setattr(kbd, "_worker_final_output", stale_log)
+        assert guard._rate_limit_reset_hint(conn, tid, board="other-board") is None
+        assert log_reads == []
+
+
+def test_reset_log_fallback_uses_the_dispatching_board(kanban_home, monkeypatch):
+    """A legacy CLI log is read from the board whose dispatcher is checking the task."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="non-default board", assignee="a")
+        run_id = _seed_rate_limited_run(
+            conn, tid, claimer=f"{host}:w", pid=71012, last_output="",
+        )
+        with kb.write_txn(conn):
+            conn.execute(
+                "DELETE FROM task_events WHERE task_id=? AND run_id=? AND kind='worker_result'",
+                (tid, run_id),
+            )
+            conn.execute("UPDATE task_runs SET metadata=NULL WHERE id=?", (run_id,))
+        conn.commit()
+        import os
+        started_at = kb._to_epoch(
+            conn.execute("SELECT started_at FROM task_runs WHERE id=?", (run_id,)).fetchone()["started_at"],
+        )
+        log_path = kanban_home / "current-run.log"
+        log_path.touch()
+        os.utime(log_path, (started_at + 1, started_at + 1))
+        log_path_boards = []
+
+        def current_path(task_id, board=None):
+            log_path_boards.append((task_id, board))
+            return log_path
+
+        monkeypatch.setattr(kb, "worker_log_path", current_path)
+        log_reads = []
+
+        def current_log(task_id, board=None):
+            log_reads.append((task_id, board))
+            return _reset_message(hours_ahead=6)
+
+        monkeypatch.setattr(kbd, "_worker_final_output", current_log)
+        assert kbd.check_respawn_guard(conn, tid, board="other-board") == "rate_limit_cooldown"
+        assert log_path_boards == [(tid, "other-board")]
+        assert log_reads == [(tid, "other-board")]
+
+
+def test_reset_hint_and_streak_share_the_latest_run_order(kanban_home, monkeypatch):
+    """A higher run id with an older end time cannot donate a reset to the latest run."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="ordered run evidence", assignee="a")
+        latest_run_id = _seed_rate_limited_run(
+            conn, tid, claimer=f"{host}:w0", pid=71013,
+            last_output="Provider said: HTTP 429: no reset supplied",
+        )
+        older_id = _seed_rate_limited_run(
+            conn, tid, claimer=f"{host}:w1", pid=71014,
+            last_output=_reset_message(hours_ahead=6),
+        )
+        assert older_id > latest_run_id
+        latest_ended = int(time.time()) - 10
+        with kb.write_txn(conn):
+            conn.execute("UPDATE task_runs SET ended_at=?, metadata=NULL WHERE id=?",
+                         (latest_ended, latest_run_id))
+            conn.execute("UPDATE task_runs SET ended_at=?, metadata=NULL WHERE id=?",
+                         (latest_ended - 3600, older_id))
+        conn.commit()
+        monkeypatch.setattr(kb.time, "time", lambda: latest_ended + 601)
+        monkeypatch.setattr(kbd, "_worker_final_output", lambda _tid, board=None: "")
+
+        # With no reset on the latest run, the two-run fallback (600s) has elapsed.
+        # Reading by id DESC would incorrectly import the older run's future reset.
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_worker_log_fallback_rejects_output_from_a_prior_attempt(kanban_home, monkeypatch):
+    """A log older than the failed run cannot provide its reset boundary."""
+    from hermes_cli import kanban_respawn_guard as guard
+    import os
+
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="stale CLI output", assignee="a")
+        run_id = _seed_rate_limited_run(
+            conn, tid, claimer=f"{host}:w", pid=71015, last_output="",
+        )
+        with kb.write_txn(conn):
+            conn.execute(
+                "DELETE FROM task_events WHERE task_id=? AND run_id=? AND kind='worker_result'",
+                (tid, run_id),
+            )
+            conn.execute("UPDATE task_runs SET metadata=NULL WHERE id=?", (run_id,))
+        conn.commit()
+        started_at = kb._to_epoch(
+            conn.execute("SELECT started_at FROM task_runs WHERE id=?", (run_id,)).fetchone()["started_at"],
+        )
+        log_path = kanban_home / "previous-attempt.log"
+        log_path.write_text(_reset_message(hours_ahead=6), encoding="utf-8")
+        os.utime(log_path, (started_at - 60, started_at - 60))
+        monkeypatch.setattr(kb, "worker_log_path", lambda _tid, board=None: log_path)
+        log_reads = []
+
+        def stale_log(task_id, board=None):
+            log_reads.append((task_id, board))
+            return log_path.read_text(encoding="utf-8")
+
+        monkeypatch.setattr(kbd, "_worker_final_output", stale_log)
+        assert guard._rate_limit_reset_hint(conn, tid, board="other-board") is None
+        assert log_reads == []

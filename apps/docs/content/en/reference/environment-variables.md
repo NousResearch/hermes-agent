@@ -762,6 +762,7 @@ The Microsoft Teams platform adapter (Bot Framework / Azure AD), distinct from t
 | Variable | Description |
 |----------|-------------|
 | `RAFT_PROFILE` | Raft agent profile slug — auto-enables the adapter when set. |
+| `RAFT_EXPECTED_AGENT_ID` | Expected Raft external agent ID verified by `raft agent bridge` (resolved per profile under gateway multiplexing). |
 
 ### Advanced Messaging Tuning
 

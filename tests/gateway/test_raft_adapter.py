@@ -286,7 +286,17 @@ class TestMultiplexProfileScope:
     ):
         """Multiplex ON but no scope (the DEFAULT profile constructs
         unscoped): env is its own bridge output and still wins."""
+        import plugins.platforms.raft.adapter as raft_mod
         from agent.secret_scope import set_multiplex_active
+
+        monkeypatch.setenv("RAFT_EXPECTED_AGENT_ID", "default-agent-id")
+        monkeypatch.setenv("RAFT_HOME", "/tmp/default-raft-home")
+        monkeypatch.setattr(raft_mod.shutil, "which", lambda name: "/usr/bin/raft")
+        captured = []
+        monkeypatch.setattr(
+            raft_mod, "spawn_owned",
+            lambda cmd, **kwargs: captured.append((cmd, kwargs["env"])) or SimpleNamespace(pid=1),
+        )
 
         set_multiplex_active(True)
         try:
@@ -294,5 +304,185 @@ class TestMultiplexProfileScope:
             ctx = _FakeCtx()
             register(ctx)
             assert "--profile default-profile-slug" in ctx.platform_kwargs["platform_hint"]
+            _make_adapter()._spawn_bridge(9999)
+            assert captured[-1][1]["RAFT_PROFILE"] == "default-profile-slug"
+            assert captured[-1][1]["RAFT_EXPECTED_AGENT_ID"] == "default-agent-id"
+            assert captured[-1][1]["RAFT_HOME"] == "/tmp/default-raft-home"
+        finally:
+            set_multiplex_active(False)
+
+    def test_secondary_profile_bridge_env_isolates_expected_agent_id_and_raft_vars(
+        self, multiplex_scope, default_profile_env, monkeypatch, caplog
+    ):
+        """Secondary multiplex profile gets its own RAFT_EXPECTED_AGENT_ID (and
+        scoped Raft/Slock dirs), and never inherits the launch profile's values
+        from os.environ (#161540)."""
+        import logging
+        import plugins.platforms.raft.adapter as raft_mod
+
+        monkeypatch.setenv("RAFT_EXPECTED_AGENT_ID", "default-agent-id")
+        monkeypatch.setenv("RAFT_HOME", "/tmp/default-raft-home")
+        monkeypatch.setenv("RAFT_PROFILE_DIR", "/tmp/default-raft-profiles")
+        monkeypatch.setenv("RAFT_AGENT_BRIDGE_STATE_DIR", "/tmp/default-raft-state")
+        monkeypatch.setenv("SLOCK_PROFILE", "default-slock-profile")
+        monkeypatch.setenv("SLOCK_HOME", "/tmp/default-slock-home")
+        monkeypatch.setenv("SLOCK_PROFILE_DIR", "/tmp/default-slock-profiles")
+        monkeypatch.setattr(raft_mod.shutil, "which", lambda name: "/usr/bin/raft")
+
+        envs = []
+        monkeypatch.setattr(
+            raft_mod, "spawn_owned",
+            lambda cmd, **kwargs: envs.append(kwargs["env"]) or SimpleNamespace(pid=1),
+        )
+
+        # Secondary declares its own RAFT_EXPECTED_AGENT_ID and state dir:
+        # both arrive, and none of the launch profile's RAFT_*/SLOCK_* leak.
+        multiplex_scope({
+            "RAFT_PROFILE": "secondary-profile-slug",
+            "RAFT_EXPECTED_AGENT_ID": "secondary-agent-id",
+            "RAFT_AGENT_BRIDGE_STATE_DIR": "/tmp/secondary-raft-state",
+        })
+        with caplog.at_level(logging.WARNING, logger="plugins.platforms.raft.adapter"):
+            _make_adapter()._spawn_bridge(9999)
+        child_env = envs[-1]
+        assert child_env["RAFT_PROFILE"] == "secondary-profile-slug"
+        assert child_env["RAFT_EXPECTED_AGENT_ID"] == "secondary-agent-id"
+        assert child_env["RAFT_AGENT_BRIDGE_STATE_DIR"] == "/tmp/secondary-raft-state"
+        assert child_env["RAFT_CHANNEL_TOKEN"] == "bridge-secret"
+        for leaked in ("RAFT_HOME", "RAFT_PROFILE_DIR", "SLOCK_PROFILE", "SLOCK_HOME", "SLOCK_PROFILE_DIR"):
+            assert leaked not in child_env
+        assert "RAFT_EXPECTED_AGENT_ID" not in caplog.text
+
+        # Secondary omits RAFT_EXPECTED_AGENT_ID: launch profile's ID is stripped
+        # (never inherited), bridge still spawns, and a clear warning is logged.
+        caplog.clear()
+        multiplex_scope({"RAFT_PROFILE": "secondary-profile-slug"})
+        with caplog.at_level(logging.WARNING, logger="plugins.platforms.raft.adapter"):
+            _make_adapter()._spawn_bridge(9999)
+        child_env = envs[-1]
+        assert child_env["RAFT_PROFILE"] == "secondary-profile-slug"
+        assert "RAFT_EXPECTED_AGENT_ID" not in child_env
+        assert "SLOCK_PROFILE" not in child_env
+        assert "RAFT_EXPECTED_AGENT_ID" in caplog.text
+
+    @pytest.mark.platforms("posix")
+    def test_real_bridge_subprocess_sees_only_secondary_profile_env(
+        self, tmp_path, monkeypatch
+    ):
+        """E2E with two real profile .env files, build_profile_secret_scope, and
+        a real child executable spawned through spawn_owned (#161540)."""
+        import shlex
+        import sys
+        import plugins.platforms.raft.adapter as raft_mod
+        from agent.secret_scope import (
+            build_profile_secret_scope,
+            reset_secret_scope,
+            set_multiplex_active,
+            set_secret_scope,
+        )
+
+        default_home = tmp_path / "default"
+        secondary_home = tmp_path / "profiles" / "code-review"
+        default_home.mkdir(parents=True)
+        secondary_home.mkdir(parents=True)
+        (default_home / ".env").write_text(
+            "RAFT_PROFILE=agent-a\nRAFT_EXPECTED_AGENT_ID=id-a\n", encoding="utf-8"
+        )
+        (secondary_home / ".env").write_text(
+            "RAFT_PROFILE=agent-b\nRAFT_EXPECTED_AGENT_ID=id-b\n", encoding="utf-8"
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(default_home))
+        monkeypatch.setenv("RAFT_PROFILE", "agent-a")
+        monkeypatch.setenv("RAFT_EXPECTED_AGENT_ID", "id-a")
+        monkeypatch.setenv("SLOCK_PROFILE", "agent-a")
+
+        out = tmp_path / "seen.json"
+        probe = tmp_path / "fake-raft"
+        probe_body = (
+            "import json, os; "
+            "keys = ['RAFT_PROFILE', 'RAFT_EXPECTED_AGENT_ID', 'RAFT_CHANNEL_TOKEN', 'SLOCK_PROFILE']; "
+            f"open({str(out)!r}, 'w', encoding='utf-8').write(json.dumps({{k: os.environ.get(k) for k in keys}}))"
+        )
+        probe.write_text(
+            f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(probe_body)}\n",
+            encoding="utf-8",
+        )
+        probe.chmod(0o755)
+        monkeypatch.setattr(raft_mod.shutil, "which", lambda name: str(probe))
+
+        scope = build_profile_secret_scope(secondary_home)
+        set_multiplex_active(True)
+        token = set_secret_scope(scope)
+        adapter = _make_adapter()
+        try:
+            adapter._spawn_bridge(9999)
+            assert adapter._bridge_process is not None
+            adapter._bridge_process.wait(timeout=30)
+        finally:
+            adapter._stop_bridge()
+            reset_secret_scope(token)
+            set_multiplex_active(False)
+
+        seen = json.loads(out.read_text(encoding="utf-8"))
+        assert seen == {
+            "RAFT_PROFILE": "agent-b",
+            "RAFT_EXPECTED_AGENT_ID": "id-b",
+            "RAFT_CHANNEL_TOKEN": "bridge-secret",
+            "SLOCK_PROFILE": None,
+        }
+
+    def test_launch_profile_scoped_keeps_process_only_raft_and_slock_env(
+        self, tmp_path, monkeypatch
+    ):
+        """Primary hot-reconcile runs inside launch_profile_scope_if_multiplexed(),
+        where _profile_scoped() is True for the launch profile itself. Process-only
+        Raft/Slock settings (like SLOCK_BRIDGE_WAKE_STREAM_IDLE_TIMEOUT_MS) must
+        survive while the launch profile's own .env values still apply."""
+        import plugins.platforms.raft.adapter as raft_mod
+        from agent.secret_scope import set_multiplex_active
+        from tui_gateway.launch_profile_policy import launch_profile_scope_if_multiplexed
+
+        launch_home = tmp_path / "default"
+        launch_home.mkdir()
+        (launch_home / ".env").write_text(
+            "RAFT_PROFILE=default-profile-slug\nRAFT_EXPECTED_AGENT_ID=default-agent-id\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_HOME", str(launch_home))
+        monkeypatch.setenv("RAFT_PROFILE", "default-profile-slug")
+        monkeypatch.setenv("RAFT_EXPECTED_AGENT_ID", "old-own-id")
+        monkeypatch.setenv("RAFT_PROFILE_DIR", "/tmp/raft-dir-with-space ")
+        monkeypatch.setenv("SLOCK_BRIDGE_WAKE_STREAM_IDLE_TIMEOUT_MS", "45000")
+        monkeypatch.setattr(raft_mod.shutil, "which", lambda name: "/usr/bin/raft")
+
+        envs = []
+        monkeypatch.setattr(
+            raft_mod, "spawn_owned",
+            lambda cmd, **kwargs: envs.append(kwargs["env"]) or SimpleNamespace(pid=1),
+        )
+
+        set_multiplex_active(True)
+        try:
+            with launch_profile_scope_if_multiplexed():
+                _make_adapter()._spawn_bridge(9999)
+            child_env = envs[-1]
+            assert child_env["RAFT_PROFILE"] == "default-profile-slug"
+            assert child_env["RAFT_EXPECTED_AGENT_ID"] == "default-agent-id"
+            assert child_env["RAFT_PROFILE_DIR"] == "/tmp/raft-dir-with-space "
+            assert child_env["SLOCK_BRIDGE_WAKE_STREAM_IDLE_TIMEOUT_MS"] == "45000"
+
+            # An explicit empty value in the launch .env overrides the older process env value
+            # and must clear the key rather than leaving the stale boot-time ID in child env.
+            (launch_home / ".env").write_text(
+                'RAFT_PROFILE=default-profile-slug\nRAFT_EXPECTED_AGENT_ID=""\n',
+                encoding="utf-8",
+            )
+            with launch_profile_scope_if_multiplexed():
+                _make_adapter()._spawn_bridge(9999)
+            cleared_env = envs[-1]
+            assert "RAFT_EXPECTED_AGENT_ID" not in cleared_env
+            assert cleared_env["RAFT_PROFILE_DIR"] == "/tmp/raft-dir-with-space "
+            assert cleared_env["SLOCK_BRIDGE_WAKE_STREAM_IDLE_TIMEOUT_MS"] == "45000"
         finally:
             set_multiplex_active(False)

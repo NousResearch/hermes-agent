@@ -12,7 +12,6 @@ from datetime import datetime, timezone, UTC
 import functools
 import json
 import logging
-import os
 import re
 import secrets
 import shutil
@@ -41,7 +40,7 @@ if str(_checkout_root) not in sys.path:
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult, merge_pending_message_event
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.platforms._shared import coerce_port, profile_scoped as _profile_scoped, secrets_match
+from gateway.platforms._shared import coerce_port, get_scoped_secret, profile_scoped as _profile_scoped, secrets_match
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 
 logger = logging.getLogger(__name__)
@@ -76,16 +75,39 @@ _RAFT_TURN_IDS: set[str] = set()
 _RAFT_PROMPT_TURN_IDS: set[str] = set()
 
 
+_RAFT_BRIDGE_INHERITED_PREFIXES = ("RAFT_", "SLOCK_")
+_RAFT_SCOPED_ID_ENV = ("RAFT_EXPECTED_AGENT_ID",)
+_RAFT_SCOPED_PATH_ENV = (
+    "RAFT_HOME",
+    "RAFT_PROFILE_DIR",
+    "RAFT_AGENT_BRIDGE_STATE_DIR",
+    "SLOCK_HOME",
+    "SLOCK_PROFILE_DIR",
+)
+
+
+def _resolve_raft_env(name: str, *, strip: bool = True) -> str:
+    """Scope-aware Raft env read: a secondary multiplex profile configures Raft only via its own ``.env``
+    (secret scope) — ``os.environ`` holds the launch profile's value."""
+    raw = get_scoped_secret(name, "")
+    text = str(raw) if raw is not None else ""
+    return text.strip() if strip else text
+
+
 def _resolve_raft_profile() -> str:
-    """Scope-aware ``RAFT_PROFILE``: a secondary multiplex profile configures Raft only via its own ``.env``
-    (secret scope) — ``os.environ`` would return the DEFAULT profile's value. Unscoped ``get_secret()`` raises."""
-    if _profile_scoped():
-        try:
-            from agent.secret_scope import get_secret
-            return (get_secret("RAFT_PROFILE") or "").strip()
-        except Exception:
-            return ""
-    return os.environ.get("RAFT_PROFILE", "").strip()
+    return _resolve_raft_env("RAFT_PROFILE")
+
+
+def _is_own_launch_profile_scope() -> bool:
+    """True when the active scope explicitly names this process's own launch home
+    (e.g. ``launch_profile_scope_if_multiplexed`` or primary hot-reconcile).
+    An unstamped scope with no home override or any foreign home returns False."""
+    from agent.secret_scope import current_secret_scope_home
+    from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
+
+    own = hermes_home_key(get_routing_process_hermes_home())
+    homes = [h for h in (get_hermes_home_override(), current_secret_scope_home()) if h]
+    return bool(homes) and all(hermes_home_key(h) == own for h in homes)
 
 
 def check_raft_requirements() -> bool:
@@ -381,7 +403,35 @@ class RaftAdapter(BasePlatformAdapter):
                           "--wake-channel-endpoint", endpoint]
         from terminal_backends.local import hermes_subprocess_env
         # The raft CLI needs its own profile and channel token, never Hermes' credentials.
-        env = {**hermes_subprocess_env(), "RAFT_PROFILE": profile, "RAFT_CHANNEL_TOKEN": self._bridge_token}
+        env = hermes_subprocess_env()
+        secondary_scoped = _profile_scoped() and not _is_own_launch_profile_scope()
+        inherited_expected_id = False
+        if secondary_scoped:
+            # Under multiplexing, os.environ carries the launch profile's Raft/Slock settings
+            # (RAFT_EXPECTED_AGENT_ID, state/profile dirs, SLOCK_PROFILE). Strip them before
+            # re-applying only values declared in this profile's own scope (#161540).
+            stripped = [k for k in env if k.upper().startswith(_RAFT_BRIDGE_INHERITED_PREFIXES)]
+            inherited_expected_id = any(
+                k.upper() == "RAFT_EXPECTED_AGENT_ID" and str(env[k]).strip() for k in stripped
+            )
+            for key in stripped:
+                del env[key]
+        for name, strip_val in (
+            *((n, True) for n in _RAFT_SCOPED_ID_ENV),
+            *((n, False) for n in _RAFT_SCOPED_PATH_ENV),
+        ):
+            for existing in [k for k in env if k.upper() == name]:
+                del env[existing]
+            if value := _resolve_raft_env(name, strip=strip_val):
+                env[name] = value
+        if secondary_scoped and "RAFT_EXPECTED_AGENT_ID" not in env and inherited_expected_id:
+            logger.warning(
+                "[raft] RAFT_EXPECTED_AGENT_ID not set for profile %r; "
+                "not inheriting launch profile's value",
+                profile,
+            )
+        env["RAFT_PROFILE"] = profile
+        env["RAFT_CHANNEL_TOKEN"] = self._bridge_token
         env["HOME"] = env["HERMES_REAL_HOME"]  # the raft CLI's own login lives under the user's HOME
         try:
             # Owned: the bridge dies with this gateway however it dies (a SIGKILLed or OOM-killed

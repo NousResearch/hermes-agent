@@ -131,14 +131,14 @@ class GatewayNotificationOwnershipMixin:
         Generic parent pointers also describe compression and branches; only
         ``_delegate_from`` authorizes walking out of an execution transcript.
         """
-        saved_route: list = []  # the stale worker row the route names, once the walk climbs past it
-        verdict, owner, row = await self._walk_completion_owner(session_id, current_session_id, saved_route)
-        # Admission checks the route as saved, before the turn heals it: a deliverable completion names that row.
-        return (verdict, *saved_route[0]) if saved_route and verdict == "deliver" else (verdict, owner, row)
-
-    async def _walk_completion_owner(self, session_id: str, current_session_id: str, saved_route: list):
-        """The provenance walk behind ``_lookup_completion_owner``: one ``seen`` set and one hop budget."""
         from gateway.run import _USER_BOUNDARY_END_REASONS
+        # The stale worker row the route names, once the walk climbs past it. Admission checks the route as
+        # saved, before the turn heals it, so a deliverable completion names that row instead of the owner.
+        saved_route: Optional[tuple[str, Any]] = None
+
+        def deliver(owner_id, owner_row):
+            return ("deliver", *saved_route) if saved_route else ("deliver", owner_id, owner_row)
+
         store = cast(Any, self).persistence
         if store is None:
             return "retry", session_id, None
@@ -161,14 +161,14 @@ class GatewayNotificationOwnershipMixin:
             config = row.model_config
             if session_id == current_session_id:
                 if not is_delegate_child_row({"model_config": config, "created_source": row.created_source}):
-                    return "deliver", session_id, row
+                    return deliver(session_id, row)
                 # A route still naming a subagent row no chat owns is a stale capture: the turn's route
                 # self-heal moves off it and walks its marker to the parent, so a markerless row is dropped
                 # and a marked one is deliverable only while that parent is, within the same hop budget.
                 parent = _delegate_parent(config)
                 if not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
                     return "terminal", session_id, row
-                saved_route.append((session_id, row))
+                saved_route = (session_id, row)
                 current_session_id, session_id = "", parent
                 continue
             # A hop compressed into the current route is its conversation (a resumed delegate run), as
@@ -176,13 +176,14 @@ class GatewayNotificationOwnershipMixin:
             if current_session_id and row.end_reason == "compression":
                 try:
                     if await store.aio.lineage.tip(session_id) == current_session_id:
-                        return "deliver", session_id, row
+                        return deliver(session_id, row)
                 except Exception:
                     logger.debug("Completion compression lookup failed for %s", session_id, exc_info=True)
                     return "retry", session_id, None
             if "_delegate_from" not in config:
-                verdict = "terminal" if _is_execution_transcript(row.source, row.created_source, config) else "deliver"
-                return verdict, session_id, row
+                if _is_execution_transcript(row.source, row.created_source, config):
+                    return "terminal", session_id, row
+                return deliver(session_id, row)
             parent = _delegate_parent(config)
             if not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
                 return "terminal", session_id, None

@@ -1,4 +1,8 @@
-type ClerkTokenGetter = () => Promise<string | null>
+export interface ClerkTokenOptions {
+  template?: string
+}
+
+type ClerkTokenGetter = (options?: ClerkTokenOptions) => Promise<string | null>
 
 /** What a backend needs to mint fresh Clerk session JWTs on its own, from Clerk's
  *  Frontend API (`POST {frontendApi}/v1/client/sessions/{sessionId}/tokens`), for
@@ -20,12 +24,12 @@ export function setClerkTokenGetter(getter: ClerkTokenGetter | null): void {
   tokenGetter = getter
 }
 
-export async function getClerkSessionToken(): Promise<string | null> {
+export async function getClerkSessionToken(options?: ClerkTokenOptions): Promise<string | null> {
   if (!tokenGetter) {
     throw new Error('Clerk session is not ready')
   }
 
-  return tokenGetter()
+  return tokenGetter(options)
 }
 
 export function setClerkCredentialsGetter(getter: ClerkCredentialsGetter | null): void {

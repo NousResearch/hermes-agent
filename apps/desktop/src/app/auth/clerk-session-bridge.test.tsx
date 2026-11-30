@@ -137,6 +137,18 @@ describe('ClerkSessionBridge', () => {
     expect($clerkSession.get().organizations).toHaveLength(1)
   })
 
+  it('mints plugin tokens from the requested Clerk JWT template', async () => {
+    render(<ClerkSessionBridge />)
+
+    await waitFor(() => expect($clerkSession.get().status).toBe('signed-in'))
+
+    await expect(clerkSessionHost.getToken({ template: 'convex' })).resolves.toBe('token-1')
+    expect(mocks.getToken).toHaveBeenLastCalledWith({ template: 'convex' })
+
+    await clerkSessionHost.getToken()
+    expect(mocks.getToken).toHaveBeenLastCalledWith()
+  })
+
   it('switches organization, refreshes the token, and syncs it to the backend', async () => {
     render(<ClerkSessionBridge />)
 

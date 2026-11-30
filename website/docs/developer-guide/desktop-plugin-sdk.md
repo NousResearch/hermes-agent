@@ -356,6 +356,7 @@ are fixed verbs, not a Clerk passthrough.
 ```ts
 host.clerk.snapshot // ReadableAtom<ClerkSessionSnapshot>
 host.clerk.getToken() // fresh short-lived Clerk session JWT (rejects while Clerk is not ready)
+host.clerk.getToken({ template: 'convex' }) // the same, minted from a Clerk JWT template
 host.clerk.getSessionCredentials() // { sessionId, clientToken, frontendApi, organizationId } | null (Electron only)
 host.clerk.setActiveOrganization(orgId | null) // null = personal account
 host.clerk.createOrganization({ name, slug? })
@@ -379,6 +380,12 @@ token `@clerk/electron` keeps encrypted at rest: send it only to your own plugin
 backend, store it owner-readable only, and never log it. It is `null` outside
 Electron (the browser-hosted Webapp authenticates with cookies) and when signed
 out. The knowledge-base plugin is the reference user.
+
+`getToken({ template })` returns a JWT minted from one of the Clerk instance's
+JWT templates instead of the default session token. Unitalk's Convex backend
+only accepts tokens from the `convex` template, so a plugin that reads Convex
+queries on the user's behalf (the chat-import plugin) asks for that one. An
+older Desktop build ignores the argument and returns the session token.
 
 ### Status bar and title bar
 

@@ -34,7 +34,7 @@ from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
 from ._schema_data_migrations import (
     DATA_MIGRATION_V16_DELEGATE_TAGGING, DATA_MIGRATION_V18_GATEWAY_METADATA, DATA_MIGRATION_V20_USAGE_SEED,
-    DATA_MIGRATION_V25_PROMPT_DEDUPE, run_best_effort_backfill,
+    DATA_MIGRATION_V25_PROMPT_DEDUPE, DATA_MIGRATION_V33_SUBAGENT_RETAG, run_best_effort_backfill,
 )
 from ._schema_ddl import (
     DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
@@ -1192,6 +1192,21 @@ def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> No
         cursor.execute(_STATE_META_UPSERT_SQL, ("fts_storage_version", str(FTS_STORAGE_VERSION)))
 
 
+# v33 re-tag. source='subagent' alone: the reservation path always wrote it, and v16 already covered
+# the rest. Compression continuations of subagent rows are skipped: a misrouted child resumed as the
+# chat wrote its continuation as source='subagent' without the marker, and it must stay a
+# continuation. json_valid: one malformed model_config would make json_set raise and drop the UPDATE.
+_V33_SUBAGENT_RETAG_SQL = (
+    "UPDATE sessions SET model_config = json_set("
+    "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "
+    "WHERE source = 'subagent' AND parent_session_id IS NOT NULL "
+    "AND json_valid(COALESCE(model_config, '{}')) "
+    f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
+    "AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id "
+    "AND p.source = 'subagent' AND p.end_reason = 'compression')"
+)
+
+
 def _tag_delegate_rows_v16(cursor: sqlite3.Cursor) -> None:
     """v16 backfill: tag delegate subagent rows (and orphaned tool-only children) with ``_delegate_from``."""
     cursor.execute(
@@ -1250,24 +1265,11 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     # v25: de-duplicate system prompt snapshots (old column stays a read fallback).
     run_best_effort_backfill(cursor, DATA_MIGRATION_V25_PROMPT_DEDUPE, current_version, 25,
                              lambda: _dedupe_legacy_system_prompts(holder, cursor))
-    if current_version < 33:
-        # v33: re-tag delegate subagent rows whose reservation-time row lost ``_delegate_from`` to the
-        # keep-existing upsert (an early first-turn model_config patch froze it). Untagged, the parent's
-        # resume tip walk followed the child as a continuation and opened the subagent transcript.
-        # source='subagent' alone: the reservation path always wrote it, and v16 already covered the rest.
-        # Skip compression continuations of subagent rows: a misrouted child resumed as the chat wrote
-        # its continuation as source='subagent' without the marker, and it must stay a continuation.
-        # json_valid: one malformed model_config would make json_set raise and drop the whole UPDATE.
-        with contextlib.suppress(sqlite3.OperationalError):
-            cursor.execute(
-                "UPDATE sessions SET model_config = json_set("
-                "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "
-                "WHERE source = 'subagent' AND parent_session_id IS NOT NULL "
-                "AND json_valid(COALESCE(model_config, '{}')) "
-                f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
-                "AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id "
-                "AND p.source = 'subagent' AND p.end_reason = 'compression')"
-            )
+    # v33: re-tag delegate subagent rows whose reservation-time row lost ``_delegate_from`` to the
+    # keep-existing upsert (an early first-turn model_config patch froze it). Untagged, the parent's
+    # resume tip walk followed the child as a continuation and opened the subagent transcript.
+    run_best_effort_backfill(cursor, DATA_MIGRATION_V33_SUBAGENT_RETAG, current_version, 33,
+                             lambda: cursor.execute(_V33_SUBAGENT_RETAG_SQL))
     _advance_message_uid_backfill(holder, cursor)
     fts_migrations_complete = True
     if current_version < 30 and fts5_available:

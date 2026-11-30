@@ -6,10 +6,12 @@ write lock at that instant made a backfill fail busy; the failure was swallowed 
 still advanced, so the ``current_version < N`` gate never ran it again.
 """
 
+import json
 import sqlite3
 
 from persistence.sqlite import _schema
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite.conversation._store.sessions import create_session
 
 
 def _store_at_version(tmp_path, version):
@@ -39,3 +41,50 @@ def test_a_contended_backfill_runs_again_on_the_next_open(tmp_path, monkeypatch)
     assert calls == ["v18", "v18"], "the next open never retried the contended backfill"
     StoreHolder(db_path=path).close()
     assert calls == ["v18", "v18"], "a completed backfill ran again"
+
+
+def test_a_real_sibling_write_lock_never_drops_the_subagent_retag(tmp_path, monkeypatch):
+    """A sibling holds the write lock while an upgrade open runs the v33 re-tag; it lets go
+    before the version stamp (on base) or at the open's lock-patience retry (with the fix).
+    Either way the untagged subagent row must end up tagged."""
+    path = tmp_path / "state.db"
+    holder = StoreHolder(db_path=path)
+    create_session(holder, "parent", source="cli")
+    create_session(holder, "child", source="subagent")
+    holder._execute_write(lambda conn: conn.execute(
+        "UPDATE sessions SET parent_session_id = 'parent', model_config = '{}' WHERE id = 'child'"))
+    holder._execute_write(lambda conn: conn.execute("UPDATE schema_version SET version = 32"))
+    holder.close()
+
+    sibling = sqlite3.connect(str(path), isolation_level=None)
+    sibling.execute("BEGIN IMMEDIATE")
+
+    def release():
+        if sibling.in_transaction:
+            sibling.execute("COMMIT")
+
+    real_uid_backfill = _schema._advance_message_uid_backfill
+    real_close_quietly = StoreHolder._close_connection_quietly
+
+    def uid_backfill_after_release(holder, cursor):
+        release()
+        return real_uid_backfill(holder, cursor)
+
+    def close_quietly_after_release(conn):
+        release()
+        return real_close_quietly(conn)
+
+    monkeypatch.setattr(_schema, "_advance_message_uid_backfill", uid_backfill_after_release)
+    monkeypatch.setattr(StoreHolder, "_close_connection_quietly", staticmethod(close_quietly_after_release))
+    try:
+        StoreHolder(db_path=path).close()
+    finally:
+        release()
+        sibling.close()
+
+    raw = sqlite3.connect(str(path))
+    try:
+        model_config = raw.execute("SELECT model_config FROM sessions WHERE id = 'child'").fetchone()[0]
+    finally:
+        raw.close()
+    assert json.loads(model_config).get("_delegate_from") == "parent"

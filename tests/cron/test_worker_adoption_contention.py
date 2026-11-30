@@ -54,7 +54,7 @@ def test_worker_retries_real_busy_before_ack_and_runs_once(tmp_path, monkeypatch
     assert busy_errors == [sqlite3.SQLITE_BUSY]
     assert result is True, "worker abandoned occurrence on recoverable SQLite contention"
     run.assert_called_once()
-    assert json.loads(ack.read_text(encoding="utf-8"))["execution_id"] == record["id"]
+    assert json.loads(ack.read_text(encoding="utf-8-sig"))["execution_id"] == record["id"]
     assert executions.get_execution(record["id"])["status"] == "running"
     assert real_adopt(record["id"]) is None
 

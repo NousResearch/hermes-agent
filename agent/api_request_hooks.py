@@ -165,7 +165,7 @@ class ApiRequestHooksMixin:
         api_start_time: float, api_kwargs: Optional[dict[str, Any]], error_type: str,
         error_message: str, status_code: Optional[int] = None, retry_count: Optional[int] = None,
         max_retries: Optional[int] = None, retryable: Optional[bool] = None,
-        reason: Optional[str] = None,
+        reason: Optional[str] = None, reset_at: Optional[float] = None,
     ) -> None:
         # Lazy module import (not from-import) so tests can replace lifecycle dispatch at this call site.
         with suppress(Exception):
@@ -193,6 +193,7 @@ class ApiRequestHooksMixin:
                 max_retries=max_retries,
                 retryable=retryable,
                 reason=reason,
+                reset_at=reset_at,
                 error={"type": error_type, "message": error_message},
                 request=self._api_request_payload_for_hook(api_kwargs),
             )

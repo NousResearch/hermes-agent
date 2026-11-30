@@ -19,6 +19,7 @@ from agent.api_error_summary import is_provider_stream_parse_error
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
 from agent.route_verdicts import route_visit
 from agent.turn_overflow import recover_from_overflow
+from agent.credential_pool_timestamps import reset_epoch_from_context
 from agent.turn_recovery import (
     _NONRETRYABLE_LABELS, abort_turn_on_interrupt, compute_error_backoff, free_tier_cooldown_ends_turn,
     interruptible_backoff_sleep, log_api_error_attempt,
@@ -144,7 +145,7 @@ def handle_api_error(
         api_call_count=api_call_count, api_start_time=api_start_time, api_kwargs=api_kwargs,
         error_type=type(api_error).__name__, error_message=str(api_error), status_code=status_code,
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
-        reason=classified.reason.value,
+        reason=classified.reason.value, reset_at=reset_epoch_from_context(error_context),
     )
 
     _recovered, recovered_with_pool = recover_after_classification(

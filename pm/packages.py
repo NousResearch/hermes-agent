@@ -574,9 +574,142 @@ def _plan_sdist_seed(payload_cache: Path) -> tuple[list[str], list[Path]] | None
     return sorted(buckets), entries
 
 
-def _uv_cache_seed(scope: UvCacheScope = "full") -> tuple[Path, str, Path]:
-    """The marker, the seed token still to merge ("" once merged), and the payload cache."""
-    from pm.paths import repo_root, store_root
+UV_CACHE_ARCHIVE_NAME = "uv-cache.hpkg"
+
+
+def _payload_uv_cache() -> tuple[Path | None, bool]:
+    """Return ``(payload_cache_path, is_archive)`` for a sealed payload, or ``(None, False)``."""
+    from pm.paths import store_root
+
+    payload_root = store_root().parent
+    archive = long_root(payload_root / UV_CACHE_ARCHIVE_NAME)
+    if archive.is_file():
+        return archive, True
+    directory = long_root(payload_root / "uv-cache")
+    if directory.is_dir():
+        return directory, False
+    return None, False
+
+
+def _safe_archive_member_parts(filename: str) -> tuple[str, ...]:
+    """Validate and split one ``uv-cache.hpkg`` member path; reject escapes and drive prefixes."""
+    normalized = filename.replace("\\", "/")
+    if not normalized or normalized.startswith("/"):
+        raise OSError(f"unsafe uv-cache archive member: {filename!r}")
+    parts = tuple(part for part in normalized.split("/") if part)
+    if not parts or any(part in (".", "..") or ":" in part for part in parts):
+        raise OSError(f"unsafe uv-cache archive member: {filename!r}")
+    return parts
+
+
+def _extract_seed_member(archive, info, dst: Path) -> Path:
+    """Atomically extract one member from ``uv-cache.hpkg`` unless already complete on disk."""
+    try:
+        if os.stat(dst).st_size == info.file_size:
+            return dst
+    except FileNotFoundError:
+        pass
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, staging = tempfile.mkstemp(prefix=".seed-", dir=dst.parent)
+    os.close(fd)
+    try:
+        with archive.open(info, "r") as src, open(staging, "wb") as out:
+            shutil.copyfileobj(src, out, length=1024 * 1024)
+        os.replace(staging, dst)
+    finally:
+        Path(staging).unlink(missing_ok=True)
+    return dst
+
+
+def _parse_archive_pointer_bytes(archive, info, name: str, present_buckets: set[str]) -> str | None:
+    """Validate an ``archive-v0/<bucket>`` pointer member inside ``uv-cache.hpkg``."""
+    if Path(name).suffix.lower() in _SDIST_NON_POINTER_SUFFIXES:
+        return None
+    if info.file_size <= 0 or info.file_size > 256:
+        return None
+    try:
+        text = archive.read(info).decode("utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("archive-v0/"):
+        return None
+    bucket = text[len("archive-v0/"):]
+    if not bucket or "/" in bucket or "\\" in bucket or bucket in (".", ".."):
+        raise _UnresolvedPointerError(info.filename)
+    if bucket not in present_buckets:
+        raise _UnresolvedPointerError(info.filename)
+    return bucket
+
+
+def _plan_sdist_archive_seed(archive, members: list[tuple[tuple[str, ...], object]]) -> tuple[list[tuple[tuple[str, ...], object]], list[tuple[tuple[str, ...], object]]] | None:
+    """Plan selective ``scope="sdists"`` extraction directly from ``uv-cache.hpkg``."""
+    present_buckets = {parts[1] for parts, _ in members if len(parts) >= 3 and parts[0] == "archive-v0"}
+    sdist_dirs: dict[tuple[str, ...], list[tuple[tuple[str, ...], object]]] = {}
+    for parts, info in members:
+        if len(parts) >= 3 and parts[0].startswith("sdists-v") and parts[1] != "editable":
+            sdist_dirs.setdefault(parts[:-1], []).append((parts, info))
+
+    referenced_buckets: set[str] = set()
+    saw_non_editable_files = False
+    saw_whl_revision = False
+    for dir_parts in sorted(sdist_dirs):
+        entries = sdist_dirs[dir_parts]
+        saw_non_editable_files = True
+        whl_count = sum(1 for parts, _ in entries if parts[-1].endswith(".whl"))
+        rev_buckets: set[str] = set()
+        for parts, info in entries:
+            try:
+                bucket = _parse_archive_pointer_bytes(archive, info, parts[-1], present_buckets)
+            except _UnresolvedPointerError:
+                return None
+            if bucket is not None:
+                rev_buckets.add(bucket)
+        if whl_count:
+            saw_whl_revision = True
+            if len(rev_buckets) != whl_count:
+                return None
+        referenced_buckets.update(rev_buckets)
+    if saw_non_editable_files and not saw_whl_revision:
+        return None
+
+    bucket_members: list[tuple[tuple[str, ...], object]] = []
+    other_members: list[tuple[tuple[str, ...], object]] = []
+    for parts, info in members:
+        top = parts[0]
+        if len(parts) == 1 and top in _SEED_MARKERS:
+            continue
+        if top == "archive-v0" and len(parts) >= 3 and parts[1] in referenced_buckets:
+            bucket_members.append((parts, info))
+        elif (
+            (top.startswith("sdists-v") and (len(parts) < 2 or parts[1] != "editable"))
+            or top.startswith(("git-v", "interpreter-v"))
+            or len(parts) == 1
+        ):
+            other_members.append((parts, info))
+    return bucket_members, other_members
+
+
+def _validated_archive_members(archive) -> list[tuple[tuple[str, ...], object]]:
+    members: list[tuple[tuple[str, ...], object]] = []
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        parts = _safe_archive_member_parts(info.filename)
+        if len(parts) == 1 and parts[0] in _SEED_MARKERS:
+            continue
+        members.append((parts, info))
+    members.sort(key=lambda item: (item[0][0] != "archive-v0", item[0]))
+    return members
+
+
+def _extract_archive_members(archive, members: list[tuple[tuple[str, ...], object]], seeded: Path) -> None:
+    for parts, info in members:
+        _extract_seed_member(archive, info, seeded.joinpath(*parts))
+
+
+def _uv_cache_seed(scope: UvCacheScope = "full") -> tuple[Path, str, Path | None, bool]:
+    """The marker, the seed token still to merge ("" once merged), payload path, and archive flag."""
+    from pm.paths import repo_root
 
     machine_cache = uv_cache_path()
     full_marker = machine_cache / _SEED_MARKER_FULL
@@ -588,43 +721,59 @@ def _uv_cache_seed(scope: UvCacheScope = "full") -> tuple[Path, str, Path]:
     # The marker also records whether a payload cache was present. An image without one still
     # writes the marker for its lock, and a later image with the same lock must still merge its
     # seed. Do not drop the suffix: the lock alone cannot tell those two images apart.
-    payload_cache = long_root(store_root().parent / "uv-cache")
-    has_payload = payload_cache.is_dir()
+    payload_cache, is_archive = _payload_uv_cache()
+    has_payload = payload_cache is not None
     full_seed = lock_digest
     if has_payload:
-        # The suffix names the seed's copy semantics, not just "a payload exists": it moved to
-        # ``payload2`` when the seed stopped following links, so an existing volume re-runs the
-        # merge once and the directory-shaped entries the old copy left are healed in place.
-        full_seed += "+payload2"
+        # The suffix names the seed's format/copy semantics: ``payload2`` for loose directories
+        # (recreating symlinks), ``hpkg1`` for Windows ZIP_STORED ``uv-cache.hpkg`` archives.
+        full_seed += "+hpkg1" if is_archive else "+payload2"
     full_current = _read_seed_marker(full_marker) == full_seed
     if scope == "full":
-        return full_marker, ("" if full_current else full_seed), payload_cache
+        return full_marker, ("" if full_current else full_seed), payload_cache, is_archive
     if full_current or not has_payload:
-        return full_marker, "", payload_cache
+        return full_marker, "", payload_cache, is_archive
     sdist_marker = machine_cache / _SEED_MARKER_SDISTS
-    sdist_seed = lock_digest + "+sdists1"
+    sdist_seed = lock_digest + ("+sdists-hpkg1" if is_archive else "+sdists1")
     sdist_current = _read_seed_marker(sdist_marker) == sdist_seed
-    return sdist_marker, ("" if sdist_current else sdist_seed), payload_cache
+    return sdist_marker, ("" if sdist_current else sdist_seed), payload_cache, is_archive
 
 
 def uv_cache_full_seed_pending() -> bool:
     """True when a shipped payload cache has not yet completed a full merge for the current lock."""
-    _, pending, payload_cache = _uv_cache_seed("full")
-    return bool(pending and payload_cache.is_dir())
+    _, pending, payload_cache, _ = _uv_cache_seed("full")
+    return bool(pending and payload_cache is not None)
 
 
 def uv_cache_seed_bytes() -> int:
     """Disk the next ``uv_cache_dir()`` merge would take, read without writing; 0 once merged.
 
-    Counts what ``_copy_seed_file`` would copy (a destination of the same size is done), each
-    file rounded up to a 4 KiB block: uv's unpacked archives are mostly small files.
+    Counts what ``_copy_seed_file`` or ``_extract_seed_member`` would write (a destination of the
+    same size is done), each file rounded up to a 4 KiB block: uv's unpacked archives are mostly
+    small files.
     """
-    _, pending, payload_cache = _uv_cache_seed("full")
-    if not pending or not payload_cache.is_dir():
+    _, pending, payload_cache, is_archive = _uv_cache_seed("full")
+    if not pending or payload_cache is None:
         return 0
     seeded = long_root(uv_cache_path())
-    root = Path(os.path.realpath(payload_cache))
     total = 0
+    if is_archive:
+        import zipfile
+
+        try:
+            with zipfile.ZipFile(payload_cache, "r") as archive:
+                for parts, info in _validated_archive_members(archive):
+                    size = info.file_size
+                    try:
+                        if os.stat(seeded.joinpath(*parts)).st_size == size:
+                            continue
+                    except OSError:
+                        pass
+                    total += -(-size // 4096) * 4096
+        except (OSError, zipfile.BadZipFile):
+            return 0
+        return total
+    root = Path(os.path.realpath(payload_cache))
     # As in _seed_entry: a link within the cache is recreated, not copied, but a link out of it
     # (a file the bundle ships once, in its venv) is copied, so its target's bytes count. A
     # linked directory is never followed.
@@ -672,52 +821,86 @@ def _merge_sdist_payload_cache(payload_cache: Path, seeded: Path, root: Path,
         _seed_entry(payload_cache / rel, target, root)
 
 
+def _seed_payload_cache_archive(payload_cache: Path, seeded: Path, scope: UvCacheScope,
+                                marker: Path, seed: str) -> tuple[Path, str]:
+    """Merge a Windows ``uv-cache.hpkg`` archive; return the marker/token to record."""
+    import zipfile
+
+    with zipfile.ZipFile(payload_cache, "r") as archive:
+        members = _validated_archive_members(archive)
+        if scope == "sdists":
+            plan = _plan_sdist_archive_seed(archive, members)
+            if plan is None:
+                LOG.warning("uv cache sdist layout unrecognized; falling back to full payload seed")
+                marker, seed, _, _ = _uv_cache_seed("full")
+                if seed:
+                    _extract_archive_members(archive, members, seeded)
+                return marker, seed
+            bucket_members, other_members = plan
+            _extract_archive_members(archive, bucket_members, seeded)
+            _extract_archive_members(archive, other_members, seeded)
+            return marker, seed
+        _extract_archive_members(archive, members, seeded)
+        return marker, seed
+
+
+def _seed_payload_cache_dir(payload_cache: Path, seeded: Path, scope: UvCacheScope,
+                            marker: Path, seed: str) -> tuple[Path, str]:
+    """Merge a loose ``uv-cache/`` directory; return the marker/token to record."""
+    root = Path(os.path.realpath(payload_cache))
+    if scope == "sdists":
+        plan = _plan_sdist_seed(payload_cache)
+        if plan is None:
+            LOG.warning("uv cache sdist layout unrecognized; falling back to full payload seed")
+            marker, seed, _, _ = _uv_cache_seed("full")
+            if seed:
+                _merge_full_payload_cache(payload_cache, seeded, root)
+            return marker, seed
+        _merge_sdist_payload_cache(payload_cache, seeded, root, *plan)
+        return marker, seed
+    _merge_full_payload_cache(payload_cache, seeded, root)
+    return marker, seed
+
+
 def uv_cache_dir(*, scope: UvCacheScope = "full") -> Path:
     """The hermes-owned uv cache: machine-scoped and shared (keyed by
     content — two profiles reuse one cache), anchored to the DEFAULT
     hermes root like partials_root(). A bundle ships a seeded copy at
-    the payload root (uv-cache/); the first call under each uv.lock
-    merges it into the writable machine cache (the read-only payload
-    can't serve uv's working cache). ``scope="sdists"`` merges only
-    source-built sdist entries and their referenced archive buckets
-    (falling back to a full merge if the layout is unrecognized) so
-    online Windows syncs avoid copying ~35k unpacked wheel files under
-    real-time AV while keeping prebuilt native sdists available. uv's
-    default cache location is per-user/platform-opinionated and never
-    used by pm."""
+    the payload root (uv-cache/ on POSIX, uv-cache.hpkg on Windows); the
+    first call under each uv.lock merges it into the writable machine
+    cache (the read-only payload can't serve uv's working cache).
+    ``scope="sdists"`` merges only source-built sdist entries and their
+    referenced archive buckets (falling back to a full merge if the
+    layout is unrecognized) so online Windows syncs avoid copying ~35k
+    unpacked wheel files under real-time AV while keeping prebuilt
+    native sdists available. uv's default cache location is
+    per-user/platform-opinionated and never used by pm."""
+    import zipfile
+
     machine_cache = uv_cache_path()
-    marker, seed, payload_cache = _uv_cache_seed(scope)
-    if seed:
-        # Seed from a shipped bundle cache when present (payload root =
-        # store_root().parent on a sealed install). Record completion ONLY after a clean copy: a
-        # partial seed that marked itself done would never be retried, and every later offline
-        # sync that needs the missing entries fails closed.
-        try:
-            # uv's cache trees run deep; both roots get the long spelling so
-            # the copy is not cut at MAX_PATH. The returned path stays ordinary.
-            if payload_cache.is_dir():
-                seeded = long_root(machine_cache)
-                seeded.mkdir(parents=True, exist_ok=True)
-                root = Path(os.path.realpath(payload_cache))
-                if scope == "sdists":
-                    plan = _plan_sdist_seed(payload_cache)
-                    if plan is None:
-                        LOG.warning("uv cache sdist layout unrecognized; falling back to full payload seed")
-                        marker, seed, _ = _uv_cache_seed("full")
-                        if seed:
-                            _merge_full_payload_cache(payload_cache, seeded, root)
-                    else:
-                        _merge_sdist_payload_cache(payload_cache, seeded, root, *plan)
-                else:
-                    _merge_full_payload_cache(payload_cache, seeded, root)
-        except OSError as exc:
-            LOG.warning("uv cache seed incomplete, retrying on the next install: %s", exc)
-        else:
-            if seed:
-                try:
-                    _write_seed_marker(marker, seed)
-                except OSError:
-                    pass
+    marker, seed, payload_cache, is_archive = _uv_cache_seed(scope)
+    if not seed:
+        return machine_cache
+    # Seed from a shipped bundle cache when present (payload root =
+    # store_root().parent on a sealed install). Record completion ONLY after a clean copy: a
+    # partial seed that marked itself done would never be retried, and every later offline
+    # sync that needs the missing entries fails closed.
+    try:
+        # uv's cache trees run deep; both roots get the long spelling so
+        # the copy is not cut at MAX_PATH. The returned path stays ordinary.
+        if payload_cache is not None:
+            seeded = long_root(machine_cache)
+            seeded.mkdir(parents=True, exist_ok=True)
+            seeder = _seed_payload_cache_archive if is_archive else _seed_payload_cache_dir
+            marker, seed = seeder(payload_cache, seeded, scope, marker, seed)
+    except (OSError, zipfile.BadZipFile) as exc:
+        LOG.warning("uv cache seed incomplete, retrying on the next install: %s", exc)
+    else:
+        if seed:
+            try:
+                _write_seed_marker(marker, seed)
+            except OSError:
+                pass
     return machine_cache
 
 

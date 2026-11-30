@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import inspect
 import logging
 import os
 import uuid
@@ -1235,3 +1236,28 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             await asyncio.gather(*self._permissions.values(), return_exceptions=True)
             self._permissions.clear()
         await self._teardown()
+
+
+def _refuse_unimplemented_requests(cls: type) -> type:
+    """The SDK routes every ``acp.Agent`` request, and an inherited protocol stub answers an empty
+    success (``session/delete``, ``logout``, ``session/archive`` ... reported done when nothing
+    happened). Each request route ``cls`` doesn't implement answers method-not-found instead."""
+    implementers = [base for base in cls.__mro__ if base not in (acp.Agent, object) and not issubclass(acp.Agent, base)]
+
+    def refusal(method: str):
+        async def refuse(self, *args, **kwargs):
+            raise acp.RequestError.method_not_found(method)
+        return refuse
+
+    for attr, member in inspect.getmembers(acp.Agent):
+        route = getattr(member, "__route__", None)
+        if getattr(route, "kind", None) == "request" and not any(attr in vars(base) for base in implementers):
+            setattr(cls, attr, refusal(route.method))
+    if not any("ext_method" in vars(base) for base in implementers):
+        async def ext_method(self, method, params):
+            raise acp.RequestError.method_not_found(f"_{method}")
+        cls.ext_method = ext_method
+    return cls
+
+
+_refuse_unimplemented_requests(GatewayACPAgent)

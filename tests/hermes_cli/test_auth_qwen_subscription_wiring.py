@@ -2,6 +2,7 @@
 
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -411,4 +412,61 @@ def test_credential_sources_removal_step_qwen_subscription():
     assert step.match_fn is not None
     assert step.match_fn("qwen-cli-subscription") is True
     assert step.match_fn("manual:qwen-cli-subscription") is True
-    assert step.match_fn("device_code") is False
+    # A device-flow-added credential (manual:device_code) must route here too, so removal
+    # suppresses the canonical seed source (Codex parity) instead of falling through to the
+    # auth-store step that suppresses nothing.
+    assert step.match_fn("device_code") is True
+    assert step.match_fn("manual:device_code") is True
+
+
+def test_qwen_subscription_removal_suppresses_canonical_seed_source(tmp_path, monkeypatch):
+    # Removing a manual:device_code entry must suppress qwen-cli-subscription so the next
+    # load does not re-seed from the still-present CLI file (the Codex precedent).
+    from agent import credential_sources as cs
+    import hermes_cli.auth as auth_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    suppressed = []
+    monkeypatch.setattr(auth_mod, "suppress_credential_source",
+                        lambda provider, source: suppressed.append((provider, source)))
+    step = next(s for s in cs._REGISTRY if s.provider == "qwen-subscription")
+    removed = SimpleNamespace(source="manual:device_code")
+    result = step.remove_fn("qwen-subscription", removed)
+    assert ("qwen-subscription", "qwen-cli-subscription") in suppressed
+    assert any("qwen-cli-subscription" in h for h in result.hints)
+
+
+def test_login_force_new_runs_device_flow_and_unsuppresses(monkeypatch):
+    # Explicit re-login runs the device flow and clears the suppression marker left by removal.
+    import hermes_cli.auth_device_flow as flow_mod
+    from hermes_cli.auth_qwen_subscription import _login_qwen_subscription
+
+    calls = []
+    monkeypatch.setattr(auth_mod, "unsuppress_credential_source",
+                        lambda p, s: calls.append(("unsuppress", p, s)))
+    monkeypatch.setattr(auth_mod, "_update_config_for_provider", lambda p, b: "/cfg")
+    monkeypatch.setattr(auth_mod, "_print_login_success", lambda *a, **k: None)
+    monkeypatch.setattr(auth_mod, "_is_remote_session", lambda: True)
+    monkeypatch.setattr("hermes_cli.auth_qwen_subscription._qwen_subscription_device_code_login",
+                        lambda **k: {"base_url": "https://api.qwen.ai/compatible-mode/v1"})
+    _login_qwen_subscription(SimpleNamespace(timeout=30.0, no_browser=True), None, force_new_login=True)
+    assert ("unsuppress", "qwen-subscription", "qwen-cli-subscription") in calls
+
+
+def test_login_reuses_existing_credentials_without_device_flow(monkeypatch):
+    # A valid existing CLI login offered and accepted is reused: no device flow, no unsuppress.
+    import hermes_cli.auth_device_flow as flow_mod
+    from hermes_cli.auth_qwen_subscription import _login_qwen_subscription
+
+    future_ms = int(time.time() * 1000) + 3_600_000
+    monkeypatch.setattr(auth_mod, "resolve_qwen_subscription_runtime_credentials",
+                        lambda: {"expires_at_ms": future_ms, "auth_file": "/f",
+                                 "base_url": "https://api.qwen.ai/compatible-mode/v1"})
+    monkeypatch.setattr(flow_mod, "_prompt_yes_no", lambda *a, **k: True)
+    monkeypatch.setattr(auth_mod, "_update_config_for_provider", lambda p, b: "/cfg")
+    monkeypatch.setattr(auth_mod, "_print_login_success", lambda *a, **k: None)
+    device_called = []
+    monkeypatch.setattr("hermes_cli.auth_qwen_subscription._qwen_subscription_device_code_login",
+                        lambda **k: device_called.append(1) or {})
+    _login_qwen_subscription(SimpleNamespace(timeout=30.0, no_browser=True), None, force_new_login=False)
+    assert device_called == []

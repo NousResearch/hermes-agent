@@ -123,8 +123,8 @@ def _render_auth_providers(ctx):
     _status._section("Auth Providers")
     from hermes_cli import auth
     try:
-        # Read-only display: the refresh-free snapshot, so `hermes status` never performs an OAuth
-        # refresh or burns a single-use refresh token.
+        # Read-only display: the Qwen Plus block is fetched refresh-free below; the no-arg
+        # getters are called as-is (the legacy Qwen getter refresh-validates, pre-existing).
         nous_status = auth.get_nous_auth_status_local()
         statuses = {getter: getattr(auth, getter)() for getter in _STATUS_NOARG_GETTERS}
     except Exception:

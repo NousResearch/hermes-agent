@@ -481,7 +481,10 @@ class MCPServerTransportMixin:
                     **_present(mounts=_mcp_proxy_mounts(_httpx, url, ssl_verify, client_cert, self.name))) as client:
                 resp = await client.head(url, headers=probe_headers)  # cheapest; GET on 405/501
                 if resp.status_code in (405, 501):
-                    resp = await client.get(url, headers=probe_headers)
+                    # Headers only: a Streamable HTTP server may answer GET with an SSE stream that
+                    # stays open, and reading its body would wait out the whole `timeout`.
+                    async with client.stream("GET", url, headers=probe_headers) as resp:
+                        pass
                 # Non-MCP content type on HEAD/GET: try a JSON-RPC POST so POST-only servers pass.
                 if _non_mcp_2xx(resp):
                     post_resp = await client.post(

@@ -141,6 +141,13 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 "session_id": session_entry.session_id,
                 "message": prepared.message_text[:500],
             }
+            # A viewer takeover (dashboard/desktop prompt.submit into a messaging-bound session)
+            # reaches this pipeline synthesized onto the session's platform route, so
+            # platform/chat_id are identical to the client's own message. The admission drain
+            # sets ``viewer_turn`` for exactly those rows (session_operator.is_viewer_input);
+            # expose the verdict so hooks can tell the two apart without reading the store.
+            from gateway.session_ingress import viewer_turn
+            hook_ctx["submitted_by_viewer"] = viewer_turn.get() is not None
             await runner.hooks.emit("agent:start", hook_ctx)
             from gateway.run_heartbeat_acceptance import heartbeat_owner_is_current
             if not heartbeat_owner_is_current(runner, event, session_key):

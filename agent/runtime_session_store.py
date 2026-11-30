@@ -432,7 +432,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         same entry until ``RECEIPT_RECOVERY_S`` has passed since the first send; only then does the
         failure stand (and stick). Once the owner has gone silent, a failed redial (its handshake
         stalls too) or a closed connection is part of the same stall and is retried inside the same
-        window; an owner refusal or any other error is final at once.
+        window; an owner refusal or any other error is final at once. No attempt starts once the
+        window has passed (pauses included); one already in flight still finishes its own wait.
         """
         started, silent = time.monotonic(), False
         while True:
@@ -444,13 +445,14 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                 elif not (silent and self._owner_unreachable(exc)):
                     raise
                 remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
+                if remaining > 0 and not isinstance(exc, WorkerReceiptTimeout):
+                    # A receipt timeout already spent its wait; a refused dial returns at once.
+                    time.sleep(min(_RECOVERY_REDIAL_PAUSE_S, remaining))
+                    remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
                 if remaining <= 0:
                     raise
                 logger.warning('worker.persist seq %s: %s; resending on a new connection (%.0fs left)',
                                entry['sequence'], exc, remaining)
-                if not isinstance(exc, WorkerReceiptTimeout):
-                    # A receipt timeout already spent its wait; a refused dial returns at once.
-                    time.sleep(min(_RECOVERY_REDIAL_PAUSE_S, remaining))
 
     @staticmethod
     def _owner_unreachable(exc):

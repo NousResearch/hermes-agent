@@ -3758,6 +3758,7 @@ export const frOverrides = {
       rename: 'Renommer',
       archive: 'Archiver',
       unarchive: 'Restaurer',
+      selectChats: 'Sélectionner des discussions',
       newWindow: 'Nouvelle fenêtre',
       openInTerminal: 'Ouvrir dans le terminal',
       hideTabBar: "Masquer la barre d'onglets",
@@ -3796,6 +3797,14 @@ export const frOverrides = {
       thisWeek: 'Plus tôt cette semaine',
       lastWeek: 'La semaine dernière',
       thisMonth: 'Plus tôt ce mois'
+    },
+    selection: {
+      count: n => `${n} sélectionnée(s)`,
+      archive: 'Archiver',
+      delete: 'Supprimer',
+      cancel: 'Annuler',
+      deleteTitle: n => `Supprimer ${n} discussions ?`,
+      deleteDesc: n => `Cette action supprimera définitivement ${n} discussions. Elle est irréversible.`
     },
     statusDivider: {
       working: 'En cours',
@@ -5521,6 +5530,10 @@ export const frOverrides = {
     archiveFailed: "Échec de l'archivage",
     restored: 'Restauré',
     unarchiveFailed: 'Échec de la restauration',
+    archivedMany: count => `${count} discussions archivées`,
+    archiveFailedMany: count => `Impossible d’archiver ${count} discussions`,
+    deletedMany: count => `${count} discussions supprimées`,
+    deleteFailedMany: count => `Impossible de supprimer ${count} discussions`,
     cwdChangeFailed: 'Échec du changement de répertoire de travail',
     cwdStagedTitle: "Répertoire de travail en attente d'application",
     cwdStagedMessage: 'Redémarrez le backend desktop pour appliquer les modifications de cwd à cette session active.',

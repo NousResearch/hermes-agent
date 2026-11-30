@@ -3751,6 +3751,7 @@ export const deOverrides = {
       rename: 'Umbenennen…',
       archive: 'Archivieren',
       unarchive: 'Archivierung aufheben',
+      selectChats: 'Chats auswählen',
       newWindow: 'Neues Fenster',
       openInTerminal: 'Im Terminal öffnen',
       hideTabBar: 'Tab-Leiste ausblenden',
@@ -3789,6 +3790,14 @@ export const deOverrides = {
       thisWeek: 'Diese Woche früher',
       lastWeek: 'Letzte Woche',
       thisMonth: 'Diesen Monat früher'
+    },
+    selection: {
+      count: n => `${n} ausgewählt`,
+      archive: 'Archivieren',
+      delete: 'Löschen',
+      cancel: 'Abbrechen',
+      deleteTitle: n => `${n} Chats löschen?`,
+      deleteDesc: n => `Dadurch werden ${n} Chats dauerhaft gelöscht. Dies kann nicht rückgängig gemacht werden.`
     },
     statusDivider: {
       working: 'In Arbeit',
@@ -5512,6 +5521,10 @@ export const deOverrides = {
     archiveFailed: 'Archivieren fehlgeschlagen',
     restored: 'Wiederhergestellt',
     unarchiveFailed: 'Archivierung aufheben fehlgeschlagen',
+    archivedMany: count => `${count} Chats archiviert`,
+    archiveFailedMany: count => `${count} Chats konnten nicht archiviert werden`,
+    deletedMany: count => `${count} Chats gelöscht`,
+    deleteFailedMany: count => `${count} Chats konnten nicht gelöscht werden`,
     cwdChangeFailed: 'Arbeitsverzeichnis-Änderung fehlgeschlagen',
     cwdStagedTitle: 'Arbeitsverzeichnis bereitgestellt',
     cwdStagedMessage: 'Starten Sie das Desktop-Backend neu, um cwd-Änderungen auf diese aktive Session anzuwenden.',

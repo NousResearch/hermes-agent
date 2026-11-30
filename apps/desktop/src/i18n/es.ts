@@ -3740,6 +3740,7 @@ export const esOverrides = {
       rename: 'Renombrar',
       archive: 'Archivar',
       unarchive: 'Desarchivar',
+      selectChats: 'Seleccionar chats',
       newWindow: 'Nueva ventana',
       openInTerminal: 'Abrir en el terminal',
       hideTabBar: 'Ocultar barra de pestañas',
@@ -3778,6 +3779,14 @@ export const esOverrides = {
       thisWeek: 'Esta semana',
       lastWeek: 'La semana pasada',
       thisMonth: 'Este mes'
+    },
+    selection: {
+      count: n => `${n} seleccionados`,
+      archive: 'Archivar',
+      delete: 'Eliminar',
+      cancel: 'Cancelar',
+      deleteTitle: n => `¿Eliminar ${n} chats?`,
+      deleteDesc: n => `Esto eliminará permanentemente ${n} chats. No se puede deshacer.`
     },
     statusDivider: {
       working: 'En progreso',
@@ -5495,6 +5504,10 @@ export const esOverrides = {
     archiveFailed: 'No se pudo archivar',
     restored: 'Restaurado',
     unarchiveFailed: 'No se pudo desarchivar',
+    archivedMany: count => `${count} chats archivados`,
+    archiveFailedMany: count => `No se pudieron archivar ${count} chats`,
+    deletedMany: count => `${count} chats eliminados`,
+    deleteFailedMany: count => `No se pudieron eliminar ${count} chats`,
     cwdChangeFailed: 'No se pudo cambiar el directorio de trabajo',
     cwdStagedTitle: 'Directorio de trabajo preparado',
     cwdStagedMessage: 'Reinicia el backend de escritorio para aplicar cambios de cwd a esta sesión activa.',

@@ -66,7 +66,7 @@
    (78.25, -121.76). The ghost carries it at full strength; a canvas veil sets its .098. */
 :root.dark[data-shell='portal'][data-artwork-dark='vanilla'] {
   --portal-surface-canvas: var(--portal-artwork-ground-vanilla);
-  --artwork-image: url('../../assets/portal-wing-ghost.svg');
+  --artwork-image: url('../../assets/artwork-wing-ghost.avif');
   --artwork-over: linear-gradient(color-mix(in srgb, var(--portal-surface-canvas) 90.2%, transparent));
   --artwork-x: 78.25;
   --artwork-y: -121.76;
@@ -89,11 +89,11 @@
   --portal-surface-canvas: var(--portal-artwork-ground-vanilla);
 }
 
-/* Wing (Group 2 16292:14353): the RGB wing (portal-wing.svg: blue .8 and its color-dodge fringes),
+/* Wing (Group 2 16292:14353): pre-rasterized RGB wing (blue .8 and its color-dodge fringes),
    its 1209-unit square drawn 1548.18px at (-169.09, -307.08). */
 :root.dark[data-shell='portal'][data-artwork-dark='wing'] {
   --portal-surface-canvas: var(--portal-artwork-ground-wing);
-  --artwork-image: url('../../assets/portal-wing.svg');
+  --artwork-image: url('../../assets/artwork-wing.avif');
   --artwork-x: -169.09;
   --artwork-y: -307.08;
   --artwork-w: 1548.18;
@@ -205,7 +205,7 @@
    near-black; a canvas veil sets its .049. */
 :root[data-shell='portal']:not(.dark)[data-artwork-light='vanilla'] {
   --portal-surface-canvas: var(--portal-artwork-ground-light);
-  --artwork-image: url('../../assets/portal-wing-ghost.svg');
+  --artwork-image: url('../../assets/artwork-wing-ghost.avif');
   --artwork-image-blend: difference;
   --artwork-over: linear-gradient(color-mix(in srgb, var(--portal-surface-canvas) 95.1%, transparent));
   --artwork-x: 78.25;
@@ -248,50 +248,49 @@
 
 /* ── Thumbnails ("Make it yours" 18695:18095) ─────────────────────────────────────────────── */
 
-/* Each artwork's card in the first-time splash's picker (app/discovery/make-it-yours.tsx): the same
-   file the canvas paints, covering the card. Light draws its two the way its canvas does: the ghost
-   and the photo differenced from the light ground, the photo lightened with the brand blue. */
+/* Each artwork's card in the first-time splash's picker (app/discovery/make-it-yours.tsx):
+   2x-retina thumbnails (400px short side) covering the 135x200 card so opening the picker decodes
+   ~7 MB instead of ~68 MB of full-canvas bitmaps. Light draws its two the way its canvas does. */
 :root[data-shell='portal'] .discovery-artwork[data-artwork='cathedral'] {
-  --discovery-artwork-image: url('../../assets/artwork-cathedral.avif');
+  --discovery-artwork-image: url('../../assets/artwork-cathedral-thumb.avif');
 }
 
 :root[data-shell='portal'] .discovery-artwork[data-artwork='forest'] {
-  --discovery-artwork-image: url('../../assets/artwork-forest.avif');
+  --discovery-artwork-image: url('../../assets/artwork-forest-thumb.avif');
 }
 
 :root[data-shell='portal'] .discovery-artwork[data-artwork='sword'] {
-  --discovery-artwork-image: url('../../assets/artwork-sword.avif');
+  --discovery-artwork-image: url('../../assets/artwork-sword-thumb.avif');
 }
 
 :root[data-shell='portal'] .discovery-artwork[data-artwork='throne'] {
-  --discovery-artwork-image: url('../../assets/artwork-throne.avif');
+  --discovery-artwork-image: url('../../assets/artwork-throne-thumb.avif');
 }
 
 :root[data-shell='portal'] .discovery-artwork[data-artwork='lattice'] {
-  --discovery-artwork-image: url('../../assets/artwork-lattice.avif');
+  --discovery-artwork-image: url('../../assets/artwork-lattice-thumb.avif');
 }
 
 :root[data-shell='portal'] .discovery-artwork[data-artwork='wing'] {
-  --discovery-artwork-image: url('../../assets/portal-wing.svg');
+  --discovery-artwork-image: url('../../assets/artwork-wing-thumb.avif');
 }
 
 :root[data-shell='portal'] .discovery-artwork[data-artwork='angel'] {
-  --discovery-artwork-image: url('../../assets/artwork-angel.avif');
+  --discovery-artwork-image: url('../../assets/artwork-angel-thumb.avif');
 }
 
 :root[data-shell='portal'] .discovery-artwork[data-artwork='ascend'] {
-  --discovery-artwork-image: url('../../assets/artwork-ascend.avif');
+  --discovery-artwork-image: url('../../assets/artwork-ascend-thumb.avif');
 }
 
 :root[data-shell='portal'] .discovery-artwork[data-artwork='karborn'] {
-  --discovery-artwork-image: url('../../assets/artwork-karborn.avif');
+  --discovery-artwork-image: url('../../assets/artwork-karborn-thumb.avif');
   --discovery-artwork-blend: screen;
 }
 
 :root[data-shell='portal'] .discovery-artwork[data-artwork='vanilla'] {
-  --discovery-artwork-image: url('../../assets/portal-wing-ghost.svg');
+  --discovery-artwork-image: url('../../assets/artwork-wing-ghost-thumb.avif');
 }
-
 :root[data-shell='portal']:not(.dark) .discovery-artwork[data-artwork='vanilla'] {
   background-color: var(--portal-artwork-ground-light);
   --discovery-artwork-blend: difference;

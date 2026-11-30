@@ -12,6 +12,10 @@
   inset: 0;
   display: flex;
   container: discovery-splash / inline-size;
+  /* Paint the fixed window artwork on the non-scrolling wrapper so .discovery-splash can composite-scroll. */
+  background: var(--artwork-stage-noise), linear-gradient(var(--portal-surface-stage-veil)), var(--artwork-paint);
+  background-color: var(--portal-surface-canvas);
+  background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
 /* The held reply's way in is the one brand gesture on it, so it wears the accent. */
@@ -32,9 +36,6 @@
   min-height: 0;
   overflow-y: auto;
   color: var(--portal-text-primary);
-  background: var(--artwork-stage-noise), linear-gradient(var(--portal-surface-stage-veil)), var(--artwork-paint);
-  background-color: var(--portal-surface-canvas);
-  background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
 /* The 640 column (the landing's, tokens/space.css), 85px under the stage's top (State content 18695:17157), 24 between

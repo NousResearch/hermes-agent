@@ -20,7 +20,13 @@ import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { cn } from '@/lib/utils'
 
 import { $layoutEditMode } from '../../edit-mode'
-import { hiddenPaneProps, PaneGroupContext, PaneLifecycleContext, PaneVisibleContext } from '../../pane-visibility'
+import {
+  hiddenPaneProps,
+  PaneGroupContext,
+  PaneLifecycleContext,
+  PaneVisibleContext,
+  usePaneVisible
+} from '../../pane-visibility'
 import { $collapsedTreeSides, $treePaneEpochs, paneRootSide } from '../store'
 import { $routeCollapsedPanes } from '../store-route-collapse'
 
@@ -112,6 +118,7 @@ interface KeepAlivePaneHostProps {
 
 const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epoch }: KeepAlivePaneHostProps) {
   const ref = useRef<HTMLDivElement>(null)
+  const visible = usePaneVisible() && placement.visible
 
   // Retain native guest coordinates while its placement is absent/minimized.
   // CSS follows the slot during resize; recording dimensions never re-renders
@@ -173,7 +180,7 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
     >
       <PaneGroupContext value={placement.groupId}>
         <PaneLifecycleContext value={placement.visible ? 'visible' : 'hot-hidden'}>
-          <PaneVisibleContext value={placement.visible}>
+          <PaneVisibleContext value={visible}>
             <ContribBoundary id={pane.id} key={epoch}>
               {pane.render && <ContribRender render={pane.render} />}
             </ContribBoundary>

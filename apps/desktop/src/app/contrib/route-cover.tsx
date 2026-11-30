@@ -10,6 +10,7 @@
 import { memo, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import { type Location, Routes, useLocation } from 'react-router'
 
+import { PaneVisibleContext, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -70,6 +71,7 @@ interface CoveredRegionProps {
  *  inert and hidden from assistive tech. */
 function CoveredRegion({ children, className, covered, slot }: CoveredRegionProps) {
   const ref = useFocusReturn(covered)
+  const visible = usePaneVisible() && !covered
 
   useRootAttribute('data-route-covered', covered)
 
@@ -82,7 +84,7 @@ function CoveredRegion({ children, className, covered, slot }: CoveredRegionProp
       inert={covered || undefined}
       ref={ref}
     >
-      {children}
+      <PaneVisibleContext.Provider value={visible}>{children}</PaneVisibleContext.Provider>
     </div>
   )
 }

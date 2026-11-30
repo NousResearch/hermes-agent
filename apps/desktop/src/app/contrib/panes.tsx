@@ -19,6 +19,7 @@ import { ReviewPane } from '@/app/right-sidebar/review'
 import type { GroupSetter } from '@/app/shell/group-setter'
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
 import type { TitlebarTool } from '@/app/shell/titlebar-controls'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { DecodeText } from '@/components/ui/decode-text'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -38,10 +39,11 @@ import { $focusedWorkspaceCwd } from '@/store/session-states'
 const LOGS_BOTTOM_THRESHOLD = 48
 
 export function LogsPane() {
+  const visible = usePaneVisible()
   const { data, error } = useQuery({
     queryKey: ['contrib-logs-tail'],
     queryFn: () => getLogs({ lines: 300 }),
-    refetchInterval: 5000
+    refetchInterval: visible ? 5000 : false
   })
 
   const preRef = useRef<HTMLPreElement>(null)

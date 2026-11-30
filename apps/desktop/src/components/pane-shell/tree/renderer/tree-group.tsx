@@ -51,7 +51,13 @@ import { usePortalShell } from '@/store/shell-variant'
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
 import { useWindowControlsOverlap } from '../../geometry'
 import { emptyPaneLifecycleState, reconcilePaneLifecycle } from '../../pane-lifecycle'
-import { hiddenPaneProps, PaneGroupContext, PaneLifecycleContext, PaneVisibleContext } from '../../pane-visibility'
+import {
+  hiddenPaneProps,
+  PaneGroupContext,
+  PaneLifecycleContext,
+  PaneVisibleContext,
+  usePaneVisible
+} from '../../pane-visibility'
 import {
   $workspaceMode,
   $workspaceOwnerKey,
@@ -468,6 +474,7 @@ export function TreeGroup({
 }) {
   const { t } = useI18n()
   const portal = usePortalShell()
+  const parentVisible = usePaneVisible()
   const ref = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
   // The scrolling tab list inside the header (the strip also holds the
@@ -1074,7 +1081,7 @@ export function TreeGroup({
                       <PaneLifecycleContext.Provider
                         value={node.minimized ? 'hot-hidden' : (paneLifecycle[paneId]?.lifecycle ?? 'visible')}
                       >
-                        <PaneVisibleContext.Provider value={isActive}>
+                        <PaneVisibleContext.Provider value={parentVisible && isActive}>
                           <ContribBoundary id={pane.id} key={paneEpochs[paneId] ?? 0}>
                             <ContribRender render={pane.render} />
                           </ContribBoundary>

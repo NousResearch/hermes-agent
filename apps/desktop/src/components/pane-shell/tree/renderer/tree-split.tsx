@@ -473,13 +473,13 @@ export function TreeSplit({
         return
       }
 
+      e.preventDefault()
+
       const model = sashModel(aIndex, bIndex)
 
       if (!model) {
         return
       }
-
-      e.preventDefault()
 
       const { foldFor, foldPlan, foldSides, planFor, sashTracks, settlePlan } = model
       const handle = e.currentTarget
@@ -673,6 +673,7 @@ export function TreeSplit({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       axis,
+      collapsedSides,
       editMode,
       revealsHidden,
       horizontal,
@@ -682,7 +683,9 @@ export function TreeSplit({
       hiddenPanes,
       narrow,
       overrides,
-      panes
+      panes,
+      portal,
+      routeCollapsed
     ]
   )
 
@@ -809,6 +812,7 @@ export function TreeSplit({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       axis,
+      collapsedSides,
       editMode,
       revealsHidden,
       horizontal,
@@ -818,7 +822,9 @@ export function TreeSplit({
       hiddenPanes,
       narrow,
       overrides,
-      panes
+      panes,
+      portal,
+      routeCollapsed
     ]
   )
 
@@ -1080,8 +1086,7 @@ function Sash({
       ref={ref}
       {...splitter}
       className={cn(
-        'group absolute z-20 [-webkit-app-region:no-drag]',
-        // Grab band lives entirely in the trailing pane. A 1px overlap into
+        'group absolute z-20 touch-none [-webkit-app-region:no-drag]',
         // the leading pane (the previous asymmetric band) still stole the
         // Windows overlay-scrollbar hit target on the chat — only ~3px of
         // thumb remained clickable (#99867). The sash stays 8px wide, all

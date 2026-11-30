@@ -155,23 +155,44 @@ function useAgentScroll({ agents, allSessions, revealSession }: SimplifiedAgentL
       return
     }
 
-    const save = () => {
-      if (restored.current) {
-        $sidebarAgentScroll.set(scroller.scrollTop)
+    let timer: number | undefined
+    let pending: number | null = null
+
+    const flush = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer)
+        timer = undefined
       }
+      if (pending !== null && restored.current) {
+        $sidebarAgentScroll.set(pending)
+        pending = null
+      }
+    }
+
+    const save = () => {
+      if (!restored.current) {
+        return
+      }
+      pending = scroller.scrollTop
+      if (timer !== undefined) {
+        window.clearTimeout(timer)
+      }
+      timer = window.setTimeout(flush, 200)
     }
 
     const takeControl = () => {
       restored.current = true
     }
-
     scroller.addEventListener('scroll', save, { passive: true })
     scroller.addEventListener('wheel', takeControl, { passive: true })
     scroller.addEventListener('touchstart', takeControl, { passive: true })
     scroller.addEventListener('keydown', takeControl)
 
     return () => {
-      save()
+      if (restored.current && pending === null && scroller.scrollTop !== $sidebarAgentScroll.get()) {
+        pending = scroller.scrollTop
+      }
+      flush()
       scroller.removeEventListener('scroll', save)
       scroller.removeEventListener('wheel', takeControl)
       scroller.removeEventListener('touchstart', takeControl)

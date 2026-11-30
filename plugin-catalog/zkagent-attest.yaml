@@ -1,7 +1,7 @@
 name: zkagent-attest
 repo: https://github.com/MCPVOT/hermes-zkagent
 sha: e67adfeba736b4baf91ffa41d271db42907305b4
-description: "Prove what your agent did without revealing what it did: every tool call is recorded, the session is proved inside a signed cap, and one action can be disclosed on request. Replay protection spans both verification modes, so a receipt and the session that contains it cannot both be accepted."
+description: "Prove what your agent did without revealing what it did: every tool call is recorded, the session is proved inside a signed cap, and one action can be disclosed on request. Replay protection spans both verification modes, so a receipt and the session that contains it cannot both be accepted. Disclosure — on first use, if no zkagent binary is found, the plugin downloads a fixed prebuilt zkagent release from github.com/MCPVOT/zkagent (checksum-pinned) into its own data folder and runs it to build and verify proofs; turn this off with the plugin's autoinstall setting and install zkagent yourself."
 maintainer: MCPVOT
 tier: community
 category: tools

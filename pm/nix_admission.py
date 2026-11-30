@@ -45,14 +45,11 @@ class NixPackage:
         added = [(Path(directory).name, _added_by(read_python_declaration(Path(directory)), extras))
                  for directory in enabled]
         installed = _installed(list(self.import_path))
-        report: list[str] = []
+        report = _unavailable(extras, installed)
         for extra in extras:
             wanted = _extra_requirements(extra, installed, set())
-            if wanted is None:
-                report.append(f"extra '{extra}' (not built into this package)")
+            if wanted is None or _gated_off(extra, installed):
                 continue
-            if _gated_off(extra, installed):
-                report.append(f"extra '{extra}' (not supported on this platform)")
             report.extend(f"{spec} (extra '{extra}')" for spec in _unmet(wanted, installed))
         for name, declaration in declarations:
             if reason := declaration.python_error(platform.python_version()):
@@ -62,6 +59,22 @@ class NixPackage:
         for name, wanted in added:
             report.extend(f"{spec} (plugin '{name}')" for spec in _unmet(wanted, installed))
         return report
+
+
+    def unavailable(self, extras: Iterable[str]) -> list[str]:
+        """The requested extras no rebuild of this package can add: unknown to this Hermes, or
+        gated to other platforms (``matrix`` on macOS)."""
+        return _unavailable(list(extras), _installed(list(self.import_path)))
+
+
+def _unavailable(extras: list[str], installed: dict) -> list[str]:
+    report = []
+    for extra in extras:
+        if _extra_requirements(extra, installed, set()) is None:
+            report.append(f"extra '{extra}' (no such extra in this Hermes)")
+        elif _gated_off(extra, installed):
+            report.append(f"extra '{extra}' (not supported on this platform)")
+    return report
 
 
 def nix_package() -> NixPackage | None:

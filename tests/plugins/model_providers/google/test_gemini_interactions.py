@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from copy import deepcopy
 
 import httpx
 import pytest
@@ -89,6 +90,45 @@ def test_request_is_stateless_typed_steps_with_signatures_replayed_as_thought_st
     # Thinking raises a small cap to the model ceiling, as on generateContent.
     assert generation["max_output_tokens"] == 65535
     assert "response_format" not in request  # forced tool calls win over JSON output
+
+
+def test_required_alternatives_declare_properties_on_the_interactions_wire(gemini):
+    _, wire = gemini
+    operand = {
+        "type": "object",
+        "properties": {"id": {"type": "integer", "minimum": 1}, "text": {"type": "string"}},
+        "anyOf": [{"required": ["id"]}, {"allOf": [{"required": ["text"]}]}],
+    }
+    parameters = {"type": "object", "properties": {"operands": {"type": "array", "items": operand}}}
+    original = deepcopy(parameters)
+    request = wire.build_interactions_request(
+        model="gemini-4-neon", messages=[],
+        tools=[{"type": "function", "function": {"name": "retrieve", "parameters": parameters}}],
+        response_format={"type": "json_schema", "json_schema": {"schema": parameters}},
+    )
+    sent = request["tools"][0]["parameters"]["properties"]["operands"]["items"]
+    first, second = sent["anyOf"]
+    assert first["required"] == ["id"] and first["properties"]["id"]["type"] == "integer"
+    nested = second["allOf"][0]
+    assert nested["required"] == ["text"] and nested["properties"]["text"]["type"] == "string"
+    assert sent["properties"] == operand["properties"]
+    assert parameters == original == request["response_format"]["schema"]
+
+
+def test_required_properties_do_not_cross_instance_boundaries(gemini):
+    _, wire = gemini
+    data = {"anyOf": [{"required": ["name"]}]}
+    parameters = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "child": {"type": "object", **data}},
+        "examples": [data],
+        "oneOf": [{"required": ["name"], "properties": {"name": {"const": "mine"}}}],
+    }
+    request = wire.build_interactions_request(
+        model="gemini-4-neon", messages=[],
+        tools=[{"type": "function", "function": {"name": "select", "parameters": parameters}}],
+    )
+    assert request["tools"][0]["parameters"] == parameters
 
 
 def test_tool_results_schema_text_images_and_foreign_turns(gemini):

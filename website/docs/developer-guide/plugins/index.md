@@ -1552,7 +1552,8 @@ def request_headers(api_key):
 
 `hermes_cli.auth_xai.resolve_xai_http_credentials()` returns `{"provider", "api_key", "base_url"}` for
 a direct xAI HTTP call: the signed-in xAI OAuth account first, then `XAI_API_KEY`, read through the
-profile's secret scope, with the base URL pinned to `*.x.ai`. Pass `prefer_api_key=True` for an
+profile's secret scope. `base_url` honours `HERMES_XAI_BASE_URL` / `XAI_BASE_URL` when set; send the
+bearer only to that URL. Pass `prefer_api_key=True` for an
 endpoint billed by API key, and `force_refresh=True, api_key_hint=<rejected bearer>` after a 401 so
 the account that issued the bearer is refreshed. It can lock the auth store and refresh a token over
 the network, so `is_available()` uses `has_xai_credentials()` instead: a check of the key and the

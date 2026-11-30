@@ -89,6 +89,7 @@ const { cache, hostMock, live } = vi.hoisted(() => {
 
 vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
+  const { isNewSessionSlashCommand } = await import('@/lib/desktop-slash-commands')
 
   const stub: unknown = new Proxy(function stubbed() {}, {
     apply: () => stub,
@@ -119,6 +120,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     atom,
     COMPOSER_AREAS: { atCompletions: 'composer.atCompletions', middleware: 'composer.middleware' },
     host: hostMock,
+    isNewSessionSlashCommand,
     PALETTE_AREA: 'palette',
     queryClient
   }
@@ -219,10 +221,15 @@ describe('Bot Chat reset guard', () => {
     ])
     saveSelectedRosterBot(selected)
 
+    const { desktopActionSlashCommands } = await import('@/lib/desktop-slash-commands')
+    const newCommands = desktopActionSlashCommands('new')
+
+    expect(newCommands).toEqual(expect.arrayContaining(['/new', '/reset', '/clear']))
+
     for (const stored of ['bot-root', 'bot-tip']) {
       live.stored = stored
 
-      for (const text of ['/new', '/reset']) {
+      for (const text of [...newCommands, '  /CLEAR  ', '/clear now']) {
         hostMock.notify.mockClear()
         expect(await handler({ text })).toEqual({ text: '/compact' })
         expect(hostMock.notify).toHaveBeenCalledOnce()
@@ -232,12 +239,21 @@ describe('Bot Chat reset guard', () => {
     for (const stored of ['scratch-chat', 'other-chat', null]) {
       live.stored = stored
 
-      for (const text of ['/new', '/reset']) {
+      for (const text of newCommands) {
         hostMock.notify.mockClear()
         const draft = { text }
         expect(await handler(draft)).toBe(draft)
         expect(hostMock.notify).not.toHaveBeenCalled()
       }
+    }
+
+    live.stored = 'bot-root'
+
+    for (const text of ['clear', 'new', '/clear-cache', '/etc/clear']) {
+      hostMock.notify.mockClear()
+      const draft = { text }
+      expect(await handler(draft)).toBe(draft)
+      expect(hostMock.notify).not.toHaveBeenCalled()
     }
   })
 })

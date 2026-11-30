@@ -1,4 +1,4 @@
-import { hyphenatedSlashName, lookupSlashName } from '@hermes/shared/slash'
+import { hyphenatedSlashName, looksLikeSlashCommand, lookupSlashName } from '@hermes/shared/slash'
 
 import { translateNow } from '@/i18n/runtime'
 import { peekCachedSlashCompletion } from '@/lib/slash-completion-cache'
@@ -758,19 +758,48 @@ export function filterDesktopSubcommandCompletions<T extends { text?: string }>(
 /** Actions that fork their own run instead of speaking into the current turn. */
 const SIDE_TASK_ACTIONS: ReadonlySet<DesktopActionId> = new Set(['background', 'btw'])
 
+function isDesktopActionSlashCommand(
+  text: string,
+  actions: DesktopActionId | ReadonlySet<DesktopActionId>
+): boolean {
+  const trimmed = text.trim()
+
+  if (!looksLikeSlashCommand(trimmed)) {
+    return false
+  }
+
+  const surface = resolveDesktopCommand(trimmed)?.surface
+
+  if (surface?.kind !== 'action') {
+    return false
+  }
+
+  return typeof actions === 'string' ? surface.action === actions : actions.has(surface.action)
+}
+
+/** Every slash command name (canonical + declared aliases) that resolves to *action*. */
+export function desktopActionSlashCommands(action: DesktopActionId): readonly string[] {
+  return ALL_SPECS.flatMap(spec =>
+    spec.surface.kind === 'action' && spec.surface.action === action ? [spec.name, ...(spec.aliases ?? [])] : []
+  )
+}
+
+/**
+ * True when *text* invokes the desktop's `new` action (`/new` and every alias
+ * such as `/reset` and `/clear`). Derived from the same resolver the
+ * dispatcher uses so a future alias cannot slip past Bot Mode's guard.
+ */
+export function isNewSessionSlashCommand(text: string): boolean {
+  return isDesktopActionSlashCommand(text, 'new')
+}
+
 /**
  * True for a slash command that runs beside the live turn (`/btw`, `/bg`,
  * `/background`): it answers from a snapshot or a separate session, so it must
  * not resolve a clarify/connection card parked on the current turn.
  */
 export function isSideTaskSlashCommand(text: string): boolean {
-  if (!text.trim().startsWith('/')) {
-    return false
-  }
-
-  const surface = resolveDesktopCommand(text)?.surface
-
-  return surface?.kind === 'action' && SIDE_TASK_ACTIONS.has(surface.action)
+  return isDesktopActionSlashCommand(text, SIDE_TASK_ACTIONS)
 }
 
 function isKnownHermesSlashCommand(command: string): boolean {

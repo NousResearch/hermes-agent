@@ -336,9 +336,11 @@ class ToolCallGuardrailController:
         self._progress_since_failure: dict[ToolCallSignature, bool] = {}
         self._no_progress: dict[ToolCallSignature, tuple[str, int]] = {}
         # Successful-replay streak (#137170): CONSECUTIVE identical (tool, args) calls that each
-        # succeeded, whatever they returned. A state-changing tool re-run returns a fresh id each
-        # time ({"ok": true, "comment_id": N}), so the result-identical streak below never forms.
+        # succeeded with the same result apart from its identifiers. A state-changing tool re-run
+        # returns a fresh id each time ({"ok": true, "comment_id": N}), so the byte-identical streak
+        # below never forms; a poll whose progress moves changes beyond its ids and never counts.
         self._successful_streak_sig: ToolCallSignature | None = None
+        self._successful_streak_result = ""
         self._successful_streak_count = 0
         self._halt_decision: ToolGuardrailDecision | None = None
         # Identical-call streak: CONSECUTIVE identical (tool, args, result) calls; any different call or
@@ -463,13 +465,14 @@ class ToolCallGuardrailController:
         if tool_name in PROGRESS_RESET_TOOL_NAMES or file_mutation_result_landed(tool_name, result):
             self._progress_since_failure.update(dict.fromkeys(self._exact_failure_counts, True))
             self._same_tool_failure_counts.clear()
-        if not self._tracks_successful_replay(tool_name, args):
+        replay_hash = _replay_result_hash(result) if self._tracks_successful_replay(tool_name, args) else None
+        if replay_hash is None:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
-        elif signature == self._successful_streak_sig:
+        elif (signature, replay_hash) == (self._successful_streak_sig, self._successful_streak_result):
             self._successful_streak_count += 1
         else:
-            self._successful_streak_sig = signature
+            self._successful_streak_sig, self._successful_streak_result = signature, replay_hash
             self._successful_streak_count = 1
         if not self._is_idempotent(tool_name):
             self._no_progress.pop(signature, None)
@@ -711,6 +714,34 @@ def _without_execute_code_metadata(parsed: Any) -> Any:
     if isinstance(kernel, dict):
         cleaned["kernel"] = {k: v for k, v in kernel.items() if k != "execution_count"}
     return cleaned
+
+
+# Keys whose values a repeated state-changing call legitimately refreshes (the new resource's id,
+# link or timestamp); everything else in its result must match for the call to count as a replay.
+_IDENTIFIER_KEYS = frozenset({"id", "ids", "uuid", "guid", "url", "uri", "href", "link", "etag", "timestamp", "created", "updated"})
+_IDENTIFIER_KEY_SUFFIXES = ("_id", "_ids", "_url", "_uri", "_at", "_ts", "Id", "Ids", "Url", "At")
+
+
+def _is_identifier_key(key: Any) -> bool:
+    return isinstance(key, str) and (key.lower() in _IDENTIFIER_KEYS or key.endswith(_IDENTIFIER_KEY_SUFFIXES))
+
+
+def _without_identifiers(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _without_identifiers(v) for k, v in value.items() if not _is_identifier_key(k)}
+    if isinstance(value, list):
+        return [_without_identifiers(v) for v in value]
+    return value
+
+
+def _replay_result_hash(result: Any) -> str:
+    """Fingerprint of a successful result for the successful-replay streak: identifier fields
+    (``comment_id``, ``url``, ``created_at``) are dropped, so a re-posted comment still matches
+    while a poll whose progress or state changed does not."""
+    parsed = result if isinstance(result, (dict, list)) else safe_json_loads(result or "")
+    if parsed is None:
+        return _sha256(str(result or ""))
+    return _sha256(_canonical_json(_without_identifiers(parsed)))
 
 
 def _result_hash(result: str | None, tool_name: str = "") -> str:

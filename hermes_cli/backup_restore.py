@@ -573,7 +573,7 @@ def _count_kanban_rows(path: Path) -> Optional[tuple[int, int]]:
     if not path.is_file():
         return None
     try:
-        conn = sqlite3.connect(read_only_db_uri(path), uri=True)  # health: allow HX015 -- read-only row count of a kanban board, never state.db
+        conn = sqlite3.connect(read_only_db_uri(path), uri=True)  # health: allow HX015 -- read-only row count of an import target, closed before the restore writes
     except sqlite3.Error:
         return None
     try:

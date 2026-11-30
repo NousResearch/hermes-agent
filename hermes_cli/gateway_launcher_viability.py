@@ -1,0 +1,74 @@
+"""Whether a gateway service definition's launcher can start, checked before the definition is written.
+
+A store-Python install runs its service through ``<root>/.hermes/bin/hermes``, which boots PM's bare
+interpreter and then ``pm.environments.activate_dependencies``. With no dependency environment
+committed for that root, the launcher exits 1 ("no dependency environment is committed for this
+install") and the supervisor's restart policy turns that into an endless restart loop while the
+gateway never runs (#146481, #125375). The install key is the root's own path, so a hand-bootstrapped
+checkout, a PM generation's staged workspace or a package-manager tree can all land here with nothing
+committed. Every writer's last gate (``gateway_service_owner.refuse_service_write``) asks before it
+publishes a launcher, and keeps the installed definition instead of writing one that cannot boot.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+
+def service_launcher_scope(*, system: bool = False, run_as_user: str | None = None):
+    """``(code root, HERMES_HOME, owner)`` the service's launcher is published for.
+
+    A system unit serves the target user: paths under the caller's home are remapped to that user's,
+    and *owner* is their ``(uid, username)``; a user service keeps this process's root and home.
+    """
+    from hermes_cli import gateway as gw
+
+    root, home, owner = gw.PROJECT_ROOT, gw.get_hermes_home(), None
+    if system:
+        username, _group, home_dir, uid = gw._system_service_identity(run_as_user)
+        root = Path(gw._remap_path_for_user(str(root), home_dir))
+        home = Path(gw._hermes_home_for_target_user(home_dir))
+        owner = (uid, username)
+    return root, home, owner
+
+
+def launcher_activation_failure(root: Path) -> str | None:
+    """Why a service launcher published for *root* would exit before Hermes runs, else ``None``.
+
+    Mirrors ``installation_command`` (which command the definition runs) and
+    ``activate_dependencies`` (what that command needs), under the service's HERMES_HOME.
+    Read-only: no process is started.
+    """
+    from hermes_cli._launchers import publishes_service_launcher
+    from pm.environments import committed_venv, named_install_state_dir
+
+    # A named state folder hides this install's selection from this process; an externally owned
+    # interpreter (Nix, developer venv) or a macOS app's own launcher keeps its own packages.
+    if named_install_state_dir() is not None or not publishes_service_launcher(root):
+        return None
+    try:
+        if committed_venv(root) is not None:
+            return None
+    except RuntimeError as exc:  # an unreadable or foreign record fails the launcher the same way
+        return str(exc)
+    return "no dependency environment is committed for this install"
+
+
+def refuse_unbootable_launcher_write(kind: str, *, system: bool = False, run_as_user: str | None = None) -> bool:
+    """Refuse (with guidance) to write a service definition whose launcher cannot start."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    root, home, _owner = service_launcher_scope(system=system, run_as_user=run_as_user)
+    # health: allow HX016 -- the read-only PM lookup binds only the home, exactly as _prepare_service_launcher does
+    token = set_hermes_home_override(home)
+    try:
+        reason = launcher_activation_failure(root)
+    finally:
+        reset_hermes_home_override(token)
+    if reason is None:
+        return False
+    print(f"✗ Not writing the gateway {kind}: its launcher {root / '.hermes' / 'bin' / 'hermes'} "
+          f"would exit at start ({reason}).")
+    print("  The installed service definition, if any, is left unchanged.")
+    print("  Run `hermes pm repair` for this install, or rerun this command with the install's own "
+          "`hermes` (the one your service already runs), then retry.")
+    return True

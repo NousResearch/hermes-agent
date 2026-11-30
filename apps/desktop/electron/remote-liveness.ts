@@ -144,6 +144,14 @@ function isConnectionRefused(error: unknown): boolean {
   return code === 'ECONNREFUSED' || cause?.code === 'ECONNREFUSED'
 }
 
+/**
+ * The dispatch gate could not decide: the confirmation ran into a deadline the
+ * gate's budget cut short of a full liveness window. That is the budget, not
+ * the backend, so the descriptor (and every turn streaming over its forward)
+ * is kept; only this dispatch fails, and the caller's next attempt probes again.
+ */
+export class InconclusiveDispatchProbeError extends Error {}
+
 async function probeDescriptorHealth<TConnection extends RemoteConnectionDescriptor>(
   probe: EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>['probe'],
   connection: TConnection,
@@ -174,6 +182,8 @@ const sleepBeforeConfirm = () => new Promise<void>(resolve => setTimeout(resolve
  * or a busy backend reads as "socket hang up" / a timeout while the forward is
  * healthy (#131765). A miss gets ONE confirmation probe on a fresh socket
  * after a short pause; only a second failure (or a refused forward) retires.
+ * A confirmation that only ran out a budget-shortened deadline is
+ * inconclusive: the dispatch fails, the descriptor stays.
  * Dispatch still never receives a descriptor that did not answer.
  *
  * Identity checks prevent a late probe from tearing down a replacement
@@ -213,20 +223,29 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
         return reconnect()
       }
 
+      const remainingMs = POOLED_REMOTE_DISPATCH_BUDGET_MS - (now() - startedAt)
+
+      const timeoutMs = Math.min(
+        POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
+        Math.max(POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS, remainingMs)
+      )
+
+      const confirmStartedAt = now()
+
       try {
-        const remainingMs = POOLED_REMOTE_DISPATCH_BUDGET_MS - (now() - startedAt)
-
-        const timeoutMs = Math.min(
-          POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
-          Math.max(POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS, remainingMs)
-        )
-
         await probeDescriptorHealth(probe, connection, { timeoutMs, freshSocket: true })
       } catch (confirmError) {
-        throw new Error(
-          `${describeProbeFailure(firstError)}; confirmation on a fresh socket: ${describeProbeFailure(confirmError)}`,
-          { cause: confirmError }
-        )
+        const detail = `${describeProbeFailure(firstError)}; confirmation on a fresh socket: ${describeProbeFailure(confirmError)}`
+        const budgetCut = timeoutMs < POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS
+
+        if (budgetCut && !isConnectionRefused(confirmError) && now() - confirmStartedAt >= timeoutMs) {
+          throw new InconclusiveDispatchProbeError(
+            `${detail}; the dispatch budget cut the confirmation to ${timeoutMs}ms, keeping descriptor.`,
+            { cause: confirmError }
+          )
+        }
+
+        throw new Error(detail, { cause: confirmError })
       }
 
       log?.(
@@ -234,6 +253,12 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
       )
     }
   } catch (error) {
+    if (error instanceof InconclusiveDispatchProbeError) {
+      log?.(`Pooled remote dispatch probe inconclusive (${error.message})`)
+
+      throw error
+    }
+
     if (currentConnectionPromise() === connectionPromise) {
       await retire(error)
     }

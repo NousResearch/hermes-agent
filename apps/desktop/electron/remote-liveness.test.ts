@@ -526,6 +526,39 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
     expect(retire).not.toHaveBeenCalled()
     expect(reconnect).not.toHaveBeenCalled()
   })
+
+  it('keeps the descriptor when the confirmation only ran out its budget-shortened deadline', async () => {
+    const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
+    const connectionPromise = Promise.resolve(healthy)
+    const retire = vi.fn()
+    const reconnect = vi.fn()
+    let clock = 0
+
+    // Both probes run out their deadline; the confirmation's was cut by the budget.
+    const probe = vi.fn(async (_connection: unknown, _path: string, options: { timeoutMs: number }) => {
+      clock += options.timeoutMs
+
+      throw new Error(`Timed out connecting to Hermes backend after ${options.timeoutMs}ms`)
+    })
+
+    await expect(
+      ensureHealthyPooledRemoteBackendForDispatch({
+        confirmDelay: async () => {
+          clock += 1_500
+        },
+        connectionPromise,
+        currentConnectionPromise: () => connectionPromise,
+        now: () => clock,
+        probe,
+        reconnect,
+        retire
+      })
+    ).rejects.toThrow(/keeping descriptor/)
+
+    expect(probe).toHaveBeenCalledTimes(2)
+    expect(retire).not.toHaveBeenCalled()
+    expect(reconnect).not.toHaveBeenCalled()
+  })
 })
 
 describe('revalidatePooledRemoteBackends', () => {

@@ -7,9 +7,12 @@ import { type TranscriptWindowValue, useTranscriptWindow } from '@/components/as
 import type * as HermesApi from '@/hermes'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { RENDER_WEIGHT_CHARS } from '@/lib/render-weight'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import type * as SessionStates from '@/store/session-states'
 import { $transcriptTailBySessionId, recordTranscriptTail } from '@/store/transcript-tail'
 
+import { type ComposerScope, useComposerScope } from './composer/scope'
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from './session-view'
 import { _resetTranscriptBackfillForTests } from './transcript-backfill'
 import { useTranscriptRetention } from './use-transcript-retention'
@@ -85,6 +88,52 @@ beforeEach(() => {
   $transcriptTailBySessionId.set({})
   _resetTranscriptBackfillForTests()
   vi.mocked(getOlderSessionMessages).mockReset()
+})
+
+it.each([false, true])('resolves a remote transcript owner without guessing across hosts (ambiguous=%s)', ambiguous => {
+  const previousConnection = $connection.get()
+  const previousProfile = $activeGatewayProfile.get()
+  $connection.set({ connectionId: 'local', mode: 'local', profile: 'local-work' } as never)
+  $activeGatewayProfile.set('local-work')
+  setSessionOwnerHint('stored', { connectionId: 'vps', mode: 'remote', profile: 'remote-bot' })
+
+  if (ambiguous) {
+    setSessionOwnerHint('stored', { connectionId: 'other-vps', mode: 'remote', profile: 'remote-bot' })
+  }
+
+  const { view } = sessionView([row(0)])
+  let scope: ComposerScope | undefined
+
+  function ObserveOwner() {
+    scope = useComposerScope()
+
+    return null
+  }
+
+  const mounted = render(
+    <SessionViewProvider value={view}>
+      <ChatRuntimeBoundary
+        busy={false}
+        onCancel={() => {}}
+        onEdit={async () => {}}
+        onReload={async () => {}}
+        onThreadMessagesChange={() => {}}
+        suppressMessages={false}
+      >
+        <ObserveOwner />
+      </ChatRuntimeBoundary>
+    </SessionViewProvider>
+  )
+
+  try {
+    expect(scope?.connectionId).toBe(ambiguous ? undefined : 'vps')
+    expect(scope?.profile).toBe(ambiguous ? undefined : 'remote-bot')
+  } finally {
+    mounted.unmount()
+    $connection.set(previousConnection)
+    $activeGatewayProfile.set(previousProfile)
+    _resetSessionOwnerHintsForTests()
+  }
 })
 
 describe('useTranscriptRetention — the store releases paged-through history', () => {

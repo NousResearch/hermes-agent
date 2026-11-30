@@ -10,6 +10,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from collections.abc import Mapping
 from typing import Any, Optional
@@ -46,14 +47,36 @@ def profile_description(name: str) -> str:
         return ""
 
 
-def board_allowed_profiles_raw(board: Optional[str] = None) -> Any:
-    try:
-        from hermes_cli import kanban_db as _kb
+_INVALID_POLICY = object()
 
-        slug = board if board else _kb.get_current_board()
-        return read_board_metadata(slug).get("allowed_profiles")
-    except Exception:
+
+def _read_board_policy(board: Optional[str] = None) -> Any:
+    """Read the authorization field strictly; missing legacy policy is unrestricted."""
+    from hermes_cli import kanban_db as _kb
+
+    slug = board if board else _kb.get_current_board()
+    path = board_metadata_path(slug)
+    if not path.exists():
+        return None if slug == _kb.DEFAULT_BOARD else _INVALID_POLICY
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return _INVALID_POLICY
+    if not isinstance(raw, dict):
+        return _INVALID_POLICY
+    value = raw.get("allowed_profiles")
+    if value is None:
         return None
+    if not isinstance(value, list):
+        return _INVALID_POLICY
+    for item in value:
+        if not isinstance(item, str) or not item.strip() or _normalize_name(item) is None:
+            return _INVALID_POLICY
+    return value
+
+
+def board_allowed_profiles_raw(board: Optional[str] = None) -> Any:
+    return _read_board_policy(board)
 
 
 def global_dispatch_profiles() -> Optional[frozenset]:
@@ -72,10 +95,12 @@ def global_dispatch_profiles() -> Optional[frozenset]:
 
 def board_profile_policy_state(board: Optional[str] = None) -> str:
     raw = board_allowed_profiles_raw(board)
+    if raw is _INVALID_POLICY:
+        return "invalid"
     if raw is None:
         return "unrestricted"
     if not isinstance(raw, list):
-        return "restricted"
+        return "invalid"
     if raw == []:
         return "empty"
     return "restricted"
@@ -105,10 +130,12 @@ def unavailable_board_profiles(board: Optional[str] = None) -> list[str]:
 def effective_board_profiles(board: Optional[str] = None) -> list[str]:
     raw = board_allowed_profiles_raw(board)
     installed = _installed_profile_names()
+    if raw is _INVALID_POLICY:
+        return []
     if raw is None:
         board_set = None
     elif not isinstance(raw, list):
-        board_set = set()
+        return []
     elif raw == []:
         board_set = set()
     else:
@@ -135,6 +162,8 @@ def profile_eligible_for_board(profile: Any, board: Optional[str] = None) -> boo
     except Exception:
         return False
     raw = board_allowed_profiles_raw(board)
+    if raw is _INVALID_POLICY:
+        return False
     if raw is None:
         # Unrestricted board: no board-level restriction.
         return True
@@ -153,6 +182,51 @@ def profile_eligible_for_board(profile: Any, board: Optional[str] = None) -> boo
         if canon not in _installed_profile_names() and canon != "default":
             return False
     return True
+
+
+def profile_eligible_for_execution(profile: Any, board: Optional[str] = None) -> bool:
+    """Board eligibility intersected with this home's global dispatch policy."""
+    canon = _normalize_name(profile)
+    if canon is None or not profile_eligible_for_board(canon, board):
+        return False
+    global_allow = global_dispatch_profiles()
+    return global_allow is None or canon in global_allow
+
+
+def board_for_connection(conn) -> Optional[str]:
+    """Resolve the board that owns the connection's main database."""
+    from hermes_cli import kanban_db as _kb
+    from hermes_cli.kanban_db_connect import _main_db_file
+
+    db_file = _main_db_file(conn)
+    if not db_file:
+        return _kb.get_current_board()
+    try:
+        path = Path(db_file).resolve(strict=False)
+        if path == (_kb.kanban_home() / "kanban.db").resolve(strict=False):
+            return _kb.DEFAULT_BOARD
+        boards = _kb.boards_root().resolve(strict=False)
+        if path.name == "kanban.db" and path.parent.parent == boards:
+            return _kb._normalize_board_slug(path.parent.name) or _kb.get_current_board()
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return _kb.get_current_board()
+
+
+def task_assignee_eligible(
+    conn: sqlite3.Connection, task_id: str, board: Optional[str] = None,
+) -> bool:
+    """Authorize the task's current assignee inside the caller's claim transaction."""
+    row = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        return False
+    if row["assignee"] is None:
+        return True
+    assignee = _normalize_name(row["assignee"])
+    if assignee is None:
+        return False
+    owner_board = board or board_for_connection(conn) or _kb.get_current_board()
+    return profile_eligible_for_execution(assignee, owner_board)
 
 
 def validate_board_profile_names(names: list[str]) -> list[str]:
@@ -242,6 +316,11 @@ def write_board_metadata(
     """Create/update board.json; unmentioned fields preserved."""
     _kb._assert_not_delegated_child_mutation()
     slug = _kb._slug_or_default(board)
+    path = board_metadata_path(slug)
+    if path.exists() and _read_board_policy(slug) is _INVALID_POLICY and allowed_profiles is _UNSET:
+        raise ValueError(
+            f"cannot update board {slug!r}: {path} is invalid; repair board.json or recreate the board"
+        )
     meta = read_board_metadata(slug)
     meta.pop("db_path", None)
     if name is not None:
@@ -258,6 +337,10 @@ def write_board_metadata(
         if allowed_profiles is None:
             meta["allowed_profiles"] = None
         else:
+            if not isinstance(allowed_profiles, (list, tuple)) or any(
+                not isinstance(item, str) or not item.strip() for item in allowed_profiles
+            ):
+                raise ValueError("allowed_profiles must be a list of profile names or null")
             meta["allowed_profiles"] = list(allowed_profiles)
     if not meta.get("created_at"):
         meta["created_at"] = int(time.time())

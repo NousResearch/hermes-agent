@@ -37,6 +37,9 @@ def test_reassign_inside_claim_window_does_not_spawn_unvetted_profile(
     kanban_home, all_assignees_spawnable, monkeypatch, lane,
 ):
     spawned_as: list[str] = []
+    (kanban_home / "config.yaml").write_text(
+        "kanban:\n  dispatch_profiles: [worker-a, worker-b]\n", encoding="utf-8",
+    )
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="card", assignee="worker-a")
         if lane == "review":
@@ -49,6 +52,9 @@ def test_reassign_inside_claim_window_does_not_spawn_unvetted_profile(
             reason = real_guard(c, task_id, **kw)
             with kbc.connect() as other:
                 kb.assign_task(other, task_id, "worker-b")
+            (kanban_home / "config.yaml").write_text(
+                "kanban:\n  dispatch_profiles: [worker-a]\n", encoding="utf-8",
+            )
             return reason
 
         monkeypatch.setattr(kbd, "check_respawn_guard", guard_then_reassign)
@@ -73,6 +79,9 @@ def test_reassign_before_default_fill_does_not_log_phantom_assignment(
 ):
     """A stale unassigned snapshot must not overwrite a real reassignment in the audit log."""
     spawned_as: list[str] = []
+    (kanban_home / "config.yaml").write_text(
+        "kanban:\n  dispatch_profiles: [worker-a, worker-b]\n", encoding="utf-8",
+    )
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="unassigned", assignee=None)
         real_apply = kbda.apply_default_assignee
@@ -81,6 +90,9 @@ def test_reassign_before_default_fill_does_not_log_phantom_assignment(
             # The operator assigns the card after the tick read it as unassigned.
             with kbc.connect() as other:
                 kb.assign_task(other, task_id, "worker-b")
+            (kanban_home / "config.yaml").write_text(
+                "kanban:\n  dispatch_profiles: [worker-a]\n", encoding="utf-8",
+            )
             return real_apply(c, task_id, assignee, dry_run=dry_run)
 
         monkeypatch.setattr(kbda, "apply_default_assignee", assign_before_default)

@@ -1153,8 +1153,8 @@ def create_task(
     if assignee is not None:
         try:
             from hermes_cli import kanban_db_boards as _kbb
-            _board = board if board else get_current_board()
-            if not _kbb.profile_eligible_for_board(assignee, _board):
+            _board = board or _kbb.board_for_connection(conn) or get_current_board()
+            if not _kbb.profile_eligible_for_execution(assignee, _board):
                 raise ValueError(
                     f"profile {assignee!r} is not eligible for board {_board!r}"
                 )
@@ -1427,8 +1427,8 @@ def assign_task(conn: sqlite3.Connection, task_id: str, profile: Optional[str]) 
     if profile is not None:
         try:
             from hermes_cli import kanban_db_boards as _kbb
-            _board = get_current_board()
-            if not _kbb.profile_eligible_for_board(profile, _board):
+            _board = _kbb.board_for_connection(conn) or get_current_board()
+            if not _kbb.profile_eligible_for_execution(profile, _board):
                 raise ValueError(f"profile {profile!r} is not eligible for board {_board!r}")
         except ValueError:
             raise
@@ -2155,18 +2155,12 @@ def claim_task(
     already claimed (or is not ``ready``, or no longer ``expect_assignee``'s).
     """
     now = int(time.time())
-    # Board-level profile policy: an ineligible assignee's task must not be claimed.
-    try:
-        _task = get_task(conn, task_id)
-        if _task is not None and getattr(_task, "assignee", None) is not None:
-            from hermes_cli import kanban_db_boards as _kbb
-            if not _kbb.profile_eligible_for_board(_task.assignee, get_current_board()):
-                return None
-    except Exception:
-        pass
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
+        from hermes_cli import kanban_db_boards as _kbb
+        if not _kbb.task_assignee_eligible(conn, task_id):
+            return None
         # Single enforcement point: never ready -> running with an undone
         # parent, whichever writer set 'ready'. Demote to 'todo';
         # recompute_ready re-promotes when the parents finish.
@@ -2197,18 +2191,12 @@ def claim_review_task(
     (one may have reopened meanwhile) and a NEW run tracks the reviewer
     separately from the implementer."""
     now = int(time.time())
-    # Board-level profile policy: an ineligible assignee's task must not be claimed.
-    try:
-        _task = get_task(conn, task_id)
-        if _task is not None and getattr(_task, "assignee", None) is not None:
-            from hermes_cli import kanban_db_boards as _kbb
-            if not _kbb.profile_eligible_for_board(_task.assignee, get_current_board()):
-                return None
-    except Exception:
-        pass
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
+        from hermes_cli import kanban_db_boards as _kbb
+        if not _kbb.task_assignee_eligible(conn, task_id):
+            return None
         if not _parents_satisfied(conn, task_id):
             demoted = conn.execute(
                 "UPDATE tasks SET status = 'todo' "

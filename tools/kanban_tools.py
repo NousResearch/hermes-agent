@@ -754,17 +754,19 @@ def _handle_allowed_profiles(args: dict, **kw) -> str:
             raise _Reject(f"board {board_slug!r} does not exist")
         from hermes_cli import kanban_db_boards as kbb
         state = kbb.board_profile_policy_state(board_slug)
+        if state == "invalid":
+            raise _Reject(
+                f"board {board_slug!r} profile policy is invalid; all profiles are denied. "
+                "Repair board.json or recreate the board."
+            )
         configured = kbb._configured_profile_names(board_slug)
         effective = kbb.effective_board_profiles(board_slug)
         unavailable = kbb.unavailable_board_profiles(board_slug)
         meta = kb.read_board_metadata(board_slug)
-        if state == "unrestricted":
-            allowed_list = []
-        else:
-            allowed_list = [
-                {"name": n, "description": kbb.profile_description(n)}
-                for n in effective
-            ]
+        allowed_list = [
+            {"name": n, "description": kbb.profile_description(n)}
+            for n in effective
+        ]
         payload = {
             "board": board_slug,
             "name": meta.get("name"),

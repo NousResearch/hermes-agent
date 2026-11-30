@@ -2009,6 +2009,10 @@ def dispatch_once(
     ``skipped_locked=True`` and writes nothing; the lock is keyed on the
     resolved DB path so unrelated boards tick in parallel.
     """
+    if board is None:
+        from hermes_cli import kanban_db_boards as _kbb
+        board = _kbb.board_for_connection(conn) or _kb.get_current_board()
+
     def _locked_tick() -> DispatchResult:
         return _dispatch_once_locked(
             conn,
@@ -2110,7 +2114,8 @@ def _dispatch_lane_task(
                         _kb._append_event(conn, task_id, "skipped_nonspawnable", {"assignee": assignee})
             return False
     except Exception:
-        pass
+        result.skipped_nonspawnable.append(task_id)
+        return False
     # Per-profile cap: one profile's local model / API quota / browser pool
     # must not be overwhelmed by a fan-out even with global headroom.
     if per_profile_cap is not None:

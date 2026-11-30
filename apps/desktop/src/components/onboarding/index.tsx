@@ -12,6 +12,7 @@ import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronLeft, KeyRound, Loader2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
+import { formatProviderPickerReason } from '@/lib/runtime-readiness'
 import { cn } from '@/lib/utils'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
 import { $freeTierStatus, FREE_TIER_MODEL, freeTierSetupFailure } from '@/store/free-tier'
@@ -409,6 +410,12 @@ export function DesktopOnboardingOverlay({
   const freeTierIntro = onboarding.freeTierReady && !onboarding.manual && flow.status === 'idle'
   const ready = freeTierIntro || onboarding.manual || (enabled && onboarding.configured === false)
   const showPicker = !freeTierIntro && (flow.status === 'idle' || flow.status === 'success')
+  const xaiSignInInPicker =
+    ready &&
+    showPicker &&
+    onboarding.mode === 'oauth' &&
+    !onboarding.localEndpoint &&
+    onboarding.providers?.some(provider => provider.id === 'xai-oauth' && provider.flow === 'device_code')
   // The final "you're in" screen drops the card chrome and floats centered on
   // the surface — same bare, cinematic treatment as the connecting overlay.
   const bare = ready && (freeTierIntro || (!showPicker && flow.status === 'confirming_model'))
@@ -453,7 +460,7 @@ export function DesktopOnboardingOverlay({
           </Button>
         ) : null}
         <div className="grid gap-3 p-5">
-          {reason ? <ReasonNotice reason={reason} /> : null}
+          {reason ? <ReasonNotice reason={xaiSignInInPicker ? formatProviderPickerReason(reason) : reason} /> : null}
           {ready && showPicker && !freeTierIntro && !onboarding.manual ? <FreeTierSetupNotice ctx={ctx} /> : null}
           {ready ? (
             freeTierIntro ? (

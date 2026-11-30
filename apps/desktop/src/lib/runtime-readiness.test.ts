@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { fetchRuntimeReadinessSignals, interpretRuntimeReadiness, runtimeReadinessDisplay } from './runtime-readiness'
+import {
+  fetchRuntimeReadinessSignals,
+  formatProviderPickerReason,
+  interpretRuntimeReadiness,
+  runtimeReadinessDisplay
+} from './runtime-readiness'
 
 describe('interpretRuntimeReadiness', () => {
   it('prefers runtime_check when both signals exist', () => {
@@ -89,6 +94,30 @@ describe('interpretRuntimeReadiness', () => {
     expect(result.ready).toBe(false)
     expect(result.source).toBe('fallback')
     expect(result.reason).toBe('setup.runtime_check timeout')
+  })
+})
+
+describe('formatProviderPickerReason', () => {
+  it('shows both ways to reconnect xAI if the access token is missing', () => {
+    const result = interpretRuntimeReadiness({
+      setup: { provider_configured: true },
+      setupError: null,
+      runtime: {
+        error: 'xAI OAuth state is missing access_token. Re-authenticate with `hermes model`.',
+        ok: false
+      },
+      runtimeError: null
+    })
+
+    expect(result.reason && formatProviderPickerReason(result.reason)).toBe(
+      "xAI OAuth state is missing access_token. Run 'hermes model' in your terminal or open Other providers if needed and scroll down to xAI Grok to reauthenticate in your browser. Hermes detected configured credentials, but could not utilize the selected model."
+    )
+  })
+
+  it('keeps the original guidance for other providers', () => {
+    const reason = 'No access token found for Nous Portal login.'
+
+    expect(formatProviderPickerReason(reason)).toBe(reason)
   })
 })
 

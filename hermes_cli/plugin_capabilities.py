@@ -94,6 +94,43 @@ def parse_declared_capabilities(raw: Any, plugin_name: str = "?") -> list[str]:
     return out
 
 
+def capability_disclosure(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The full declaration for review, including ids this host cannot grant.
+
+    Runtime parsing still drops unknown ids. Review keeps them visible, and hashes them too so
+    a newer declaration never inherits approval from a smaller one.
+    """
+    raw = manifest.get("capabilities")
+    declared = sorted({c.strip() for c in raw if isinstance(c, str) and c.strip()}) \
+        if isinstance(raw, (list, tuple)) else []
+    supported = [c for c in declared if c in VALID_CAPABILITY_IDS]
+    return {"declared": declared, "supported": supported,
+            "unsupported": [c for c in declared if c not in VALID_CAPABILITY_IDS],
+            "hash": capability_set_hash(declared),
+            "descriptions": {c: CAPABILITY_REGISTRY[c].description for c in supported}}
+
+
+def validate_install_consent(manifest: Mapping[str, Any], sha: str, consent: Mapping[str, Any]) -> None:
+    """Reject stale review or an approval outside the exact supported declaration before publication."""
+    disclosure = capability_disclosure(manifest)
+    approved = consent.get("approved")
+    if (consent.get("sha") != sha or consent.get("hash") != disclosure["hash"]
+            or not isinstance(approved, list)
+            or any(not isinstance(c, str) or c not in disclosure["supported"] for c in approved)):
+        from hermes_cli.plugins_cmd import PluginSourceMoved
+        raise PluginSourceMoved("The source or capability review changed. Re-open the install dialog to review it again.")
+
+
+def install_capability_status(plugin_id: str, manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The install result's declared/granted/pending split, absent for capability-less plugins."""
+    disclosure = capability_disclosure(manifest)
+    if not disclosure["declared"]:
+        return {}
+    granted = granted_capabilities(plugin_id)
+    return {"capabilities": {**disclosure, "granted": sorted(granted & set(disclosure["supported"])),
+                             "pending": sorted(set(disclosure["supported"]) - granted)}}
+
+
 def _known(capabilities: Iterable[str]) -> list[str]:
     """Deduplicated (order-preserving) subset of *capabilities* with a registry entry."""
     return [c for c in dict.fromkeys(capabilities) if c in VALID_CAPABILITY_IDS]

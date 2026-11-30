@@ -724,10 +724,11 @@ def display_hermes_home(home: Path | None = None) -> str:
 
 def profile_cli_selector() -> str:
     """``-p <name> `` (trailing space) pinning copy-pasteable ``hermes ...`` guidance to the
-    active NAMED profile, else ``""``: a bare ``hermes`` follows the sticky ``active_profile``
-    file, which can name a different database than the one that failed (#105887). The same holds
-    for the default home while another profile is sticky, so that case gets ``-p default ``. A
-    custom home outside the profile tree has no selector (only HERMES_HOME names it)."""
+    active profile: a bare ``hermes`` follows the sticky ``active_profile`` file, which can name a
+    different database than the one that failed (#105887). A named profile gets ``-p <name> ``;
+    the root home (``default``, including a custom HERMES_HOME root) gets ``-p default `` only
+    while another profile is sticky, else ``""``. A home outside any root's profile tree gets
+    ``""`` (only HERMES_HOME names it)."""
     name = profile_name_for_home(get_hermes_home())
     if name != "default":
         return f"-p {name} " if name else ""

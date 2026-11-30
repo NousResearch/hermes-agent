@@ -389,8 +389,9 @@ def test_init_fallback_rung_keeps_its_explicit_key_and_own_timeout(tmp_path, mon
     (lambda: "sk-minted-" + "4" * 24, False, "per-request token"),
 ])
 def test_bind_init_fallback_runtime_keeps_only_a_pool_that_holds_the_key(caplog, key, kept, remedy):
-    """A pool that supplied the rung's key keeps rotating; one that did not (an explicit key, a
-    per-request token callable) is left unbound so restore cannot swap the credential."""
+    """A pool holding the rung's key as one of its entries stays bound and rotates; otherwise (an
+    explicit key outside it, a per-request token callable) it is left unbound so restore cannot
+    swap the credential."""
     from types import SimpleNamespace
     from agent.agent_init_fallback import bind_init_fallback_runtime
     from agent.credential_pool import CredentialPool, PooledCredential

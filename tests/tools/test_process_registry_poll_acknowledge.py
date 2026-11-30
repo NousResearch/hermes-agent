@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from tools import process_manage_tool
 import tools.process_registry as pr_module
 from tests.waiting import wait_until
 from tools.process_registry import ProcessRegistry
@@ -16,6 +17,7 @@ def registry(monkeypatch):
     monkeypatch.setattr("hermes_cli.process_identity._update_supervised_pgids", lambda verb, pgids: None)
     reg = ProcessRegistry()
     monkeypatch.setattr(pr_module, "process_registry", reg)
+    monkeypatch.setattr(process_manage_tool, "process_registry", reg)
     return reg
 
 
@@ -55,6 +57,6 @@ def _exited_process(registry, tmp_path):
 def test_acknowledged_poll_suppresses_the_stale_completion_turn(registry, tmp_path, acknowledge, turns_expected):
     session = _exited_process(registry, tmp_path)
     args = {"action": "poll", "session_id": session.id, **({"acknowledge": True} if acknowledge else {})}
-    seen = json.loads(pr_module._handle_process(args))
+    seen = json.loads(process_manage_tool._handle_process(args))
     assert seen["status"] == "exited" and "DONE" in seen["output_preview"]
     assert len(_watcher_turns(session.id)) == turns_expected

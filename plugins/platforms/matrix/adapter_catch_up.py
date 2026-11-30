@@ -124,6 +124,7 @@ class MatrixCatchUp:
         self._exempt: set[str] = set()
         self._skips = _NO_GRACE_SKIPS
         self._backlog_open = False  # E2EE only: decrypted backlog may still be dropped
+        self.active = False  # armed per connect by prepare_store: window set AND this adapter receives
 
     def start_connect(self) -> None:
         """A connect starts with no exemptions and a zero drop count (disconnect() already reported)."""
@@ -163,9 +164,14 @@ class MatrixCatchUp:
                            "before); %s", phase, skipped, oldest, newest, remedy)
         self._skips = _NO_GRACE_SKIPS
 
-    def prepare_store(self, client, store_dir, user_id) -> None:
-        if self.window:
+    def prepare_store(self, client, store_dir, user_id, *, inbound: bool) -> None:
+        """A send-only adapter (cron delivery, ``hermes send``: no message handler) never reads, advances or
+        removes the checkpoint, so a stopped gateway's offline backlog stays queued for the gateway."""
+        self.active = bool(self.window and inbound)
+        if self.active:
             client.sync_store = persistent_sync_store(store_dir, user_id)
+            return
+        if not inbound:
             return
         path = store_dir / "sync_token.json"
         try:
@@ -176,12 +182,16 @@ class MatrixCatchUp:
                            "messages): %s", path, exc)
 
     async def initial_sync(self, client, *, store_dir, user_id, startup_ts, joined_rooms: set):
-        """Resume from the saved cursor when there is one, selecting the replayable events; else a tokenless sync."""
-        since = load_since(store_dir, user_id)
+        """Resume from the saved cursor when catch-up is armed and one exists, selecting the replayable events;
+        else a tokenless sync."""
+        since = load_since(store_dir, user_id) if self.active else None
         data = await self._since_sync(client, since[0]) if since else None
-        joined_rooms.clear()
         if data is None:
-            return await client.sync(timeout=10000, full_state=True)
+            data = await client.sync(timeout=10000, full_state=True)
+            if isinstance(data, dict):
+                joined_rooms.clear()
+            return data
+        joined_rooms.clear()
         try:  # Incremental sync omits quiet rooms, even with full_state=True.
             joined_rooms.update(await client.get_joined_rooms())
         except Exception as exc:  # the replay below must not depend on this room list

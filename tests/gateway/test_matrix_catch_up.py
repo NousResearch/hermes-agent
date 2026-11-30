@@ -39,7 +39,7 @@ def harness(tmp_path, monkeypatch):
     from mautrix.client import Client
     clients = []
 
-    def make(window=0, responses=None, home=None, check_checkpoint=True, joined_rooms_error=None):
+    def make(window=0, responses=None, home=None, check_checkpoint=True, joined_rooms_error=None, inbound=True):
         adapter = matrix.MatrixAdapter(PlatformConfig(enabled=True, token="fixture",
             extra={"homeserver": "https://matrix.example.org", "user_id": USER,
                    "e2ee_mode": "off", "catch_up_window_seconds": window}))
@@ -48,6 +48,8 @@ def harness(tmp_path, monkeypatch):
         adapter._refresh_dm_cache = AsyncMock()
         adapter._sync_loop = AsyncMock()
         adapter._handle_text_message = AsyncMock()
+        if inbound:  # the gateway wires its handler before connect(); cron/`hermes send` adapters have none
+            adapter.set_message_handler(AsyncMock())
         original_init = Client.__init__
 
         class TestClient(Client):
@@ -116,3 +118,22 @@ async def test_catch_up_window_answers_offline_messages_once(harness):
     await connect(second, home)
     clients[-1].sync.assert_awaited_once_with(since="s1", timeout=10000, full_state=True)
     assert delivered(second) == []
+
+
+@pytest.mark.asyncio
+async def test_send_only_connect_leaves_the_offline_backlog_to_the_gateway(harness):
+    """A send-only adapter (cron delivery or `hermes send` while the gateway is stopped) neither syncs from nor
+    advances the gateway's saved cursor, so the gateway's next start still answers the offline message."""
+    make, clients = harness
+    sender, store, home = make(3600, [batch([event(0)])], check_checkpoint=False, inbound=False)
+    seed(store)
+    checkpoint = (store / "sync_token.json").read_text(encoding="utf-8-sig")
+    await connect(sender, home)
+    clients[-1].sync.assert_awaited_once_with(timeout=10000, full_state=True)
+    assert (store / "sync_token.json").read_text(encoding="utf-8-sig") == checkpoint
+
+    gateway, _, home = make(3600, [batch([event(0)], token="s2")])
+    await connect(gateway, home)
+    clients[-1].sync.assert_awaited_once_with(since="s0", timeout=10000, full_state=True)
+    assert delivered(gateway) == ["$event0"]
+

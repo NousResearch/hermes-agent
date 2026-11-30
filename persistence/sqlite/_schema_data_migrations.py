@@ -70,6 +70,14 @@ def settle_data_migration(cursor: sqlite3.Cursor, key: str, deferred: Optional[B
     cursor.execute(_MARKER_UPSERT_SQL, (key, status))
 
 
+def _attempt(backfill: Callable[[], object], swallow: tuple[type[BaseException], ...]) -> Optional[BaseException]:
+    try:
+        result = backfill()
+    except swallow as exc:
+        return exc
+    return result if isinstance(result, BaseException) else None
+
+
 def run_best_effort_backfill(
     cursor: sqlite3.Cursor, key: str, current_version: int, version: int,
     backfill: Callable[[], object], *,
@@ -77,14 +85,17 @@ def run_best_effort_backfill(
 ) -> None:
     """Run *backfill* when it is owed and record its outcome. *backfill* may return the error that
     paused it part-way (a resumable loop) instead of raising; any other return value means it
-    completed. A raised *swallow* error is recorded the same way; anything else propagates."""
+    completed. A raised *swallow* error is recorded the same way; anything else propagates.
+
+    A contended attempt is retried once right after its ``skipped`` marker lands: that write just
+    waited out the sibling's lock, so the data usually lands in this open rather than the next."""
     if not data_migration_owed(cursor, key, current_version, version):
         return
-    try:
-        result = backfill()
-    except swallow as exc:
-        result = exc
-    settle_data_migration(cursor, key, result if isinstance(result, BaseException) else None)
+    for _ in range(2):
+        deferred = _attempt(backfill, swallow)
+        settle_data_migration(cursor, key, deferred)
+        if deferred is None or not is_sqlite_lock_error(deferred):
+            return
 
 
 __all__ = [

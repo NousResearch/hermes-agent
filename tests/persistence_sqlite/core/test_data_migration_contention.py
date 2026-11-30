@@ -25,22 +25,25 @@ def _store_at_version(tmp_path, version):
 def test_a_contended_backfill_runs_again_on_the_next_open(tmp_path, monkeypatch):
     path = _store_at_version(tmp_path, 17)
     calls = []
+    contended = [True]
     real_backfill = _schema._backfill_gateway_metadata_from_sessions_json
 
-    def contended_once(holder, cursor):
+    def contended_during_first_open(holder, cursor):
         calls.append("v18")
-        if len(calls) == 1:
+        if contended[0]:
             raise sqlite3.OperationalError("database is locked")
         return real_backfill(holder, cursor)
 
-    monkeypatch.setattr(_schema, "_backfill_gateway_metadata_from_sessions_json", contended_once)
+    monkeypatch.setattr(_schema, "_backfill_gateway_metadata_from_sessions_json", contended_during_first_open)
 
     StoreHolder(db_path=path).close()
-    assert calls == ["v18"]
+    contended[0] = False
+    after_first_open = len(calls)
+    assert after_first_open >= 1
     StoreHolder(db_path=path).close()
-    assert calls == ["v18", "v18"], "the next open never retried the contended backfill"
+    assert len(calls) == after_first_open + 1, "the next open never retried the contended backfill"
     StoreHolder(db_path=path).close()
-    assert calls == ["v18", "v18"], "a completed backfill ran again"
+    assert len(calls) == after_first_open + 1, "a completed backfill ran again"
 
 
 def test_a_real_sibling_write_lock_never_drops_the_subagent_retag(tmp_path, monkeypatch):

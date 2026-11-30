@@ -384,3 +384,28 @@ def test_websocket_close_still_tears_down_when_a_sibling_close_fails(monkeypatch
     assert unbound == ["primary"]
     assert "primary" not in authority.events
     assert connection._siblings == {}
+
+
+def test_websocket_close_with_nothing_to_detach_never_suspends(monkeypatch):
+    """An empty connection tears down in one step, as before the owner scope moved off the loop:
+    with no await, a cancel delivered to the socket's teardown cannot land inside close()."""
+    from types import SimpleNamespace
+
+    from gateway import session_local_migration
+    from gateway.session_controls import AuthorityConnection
+
+    unbound: list[str] = []
+    monkeypatch.setattr(session_local_migration, "unbind_native_transport",
+                        lambda _authority, actor: unbound.append(actor.transport_id))
+    authority = SimpleNamespace(sessions={}, events={"empty": object()})
+    connection = object.__new__(AuthorityConnection)
+    connection.authority = authority
+    connection.actor = SimpleNamespace(transport_id="empty")
+    connection._siblings = {}
+    connection.subscriptions = {}
+    connection.handed_back = set()
+
+    with pytest.raises(StopIteration):
+        connection.close().send(None)
+    assert unbound == ["empty"]
+    assert "empty" not in authority.events

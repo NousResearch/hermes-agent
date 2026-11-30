@@ -57,6 +57,7 @@ from tests.e2e.core.upgrade._helpers import (
     wait_for,
 )
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+from tests.process_scan import children_matching, matching
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "linux", reason="fork()-based import isolation and bwrap sandbox are Linux-only"),
@@ -72,11 +73,11 @@ TRACEBACK = "Traceback (most recent call last)"
 # requirement whose environment marker excludes this platform) — the table is re-validated
 # against pyproject.toml, so it cannot be used to hide a missing core dependency.
 _OPTIONAL_IMPORTS = {
-    "acp": "agent-client-protocol", "aiohttp": "aiohttp", "aiohttp_socks": "aiohttp-socks",
-    "aiosqlite": "aiosqlite", "alibabacloud_dingtalk": "alibabacloud-dingtalk", "anthropic": "anthropic",
+    "acp": "agent-client-protocol", "aiohttp_socks": "aiohttp-socks",
+    "aiosqlite": "aiosqlite", "anthropic": "anthropic",
     "asyncpg": "asyncpg", "azure": "azure-identity", "boto3": "boto3", "botocore": "boto3",
-    "brotlicffi": "brotlicffi", "daytona": "daytona", "defusedxml": "defusedxml",
-    "dingtalk_stream": "dingtalk-stream", "discord": "discord.py", "edge_tts": "edge-tts",
+    "brotlicffi": "brotlicffi", "daytona": "daytona",
+    "discord": "discord.py", "edge_tts": "edge-tts",
     "elevenlabs": "elevenlabs", "exa_py": "exa-py", "fal_client": "fal-client",
     "faster_whisper": "faster-whisper", "firecrawl": "firecrawl-py", "google": "google-auth",
     "google_auth_oauthlib": "google-auth-oauthlib", "googleapiclient": "google-api-python-client",
@@ -84,7 +85,7 @@ _OPTIONAL_IMPORTS = {
     "mcp": "mcp", "microsoft_teams": "microsoft-teams-apps", "mistralai": "mistralai",
     "modal": "modal", "numpy": "numpy", "pyopen_wakeword": "pyopen-wakeword",
     "opentelemetry": "opentelemetry-sdk", "parallel": "parallel-web", "pvporcupine": "pvporcupine",
-    "pyasn1": "pyasn1", "qrcode": "qrcode", "sentencepiece": "sentencepiece", "sherpa_onnx": "sherpa-onnx",
+    "pyasn1": "pyasn1", "sentencepiece": "sentencepiece", "sherpa_onnx": "sherpa-onnx",
     "slack_bolt": "slack-bolt", "slack_sdk": "slack-sdk", "sounddevice": "sounddevice",
     "telegram": "python-telegram-bot", "uvloop": "uvloop",
     "vercel": "vercel", "youtube_transcript_api": "youtube-transcript-api",
@@ -790,9 +791,9 @@ def test_serve_announces_ready_and_stops_cleanly_on_sigterm(tmp_path):
 
             # With bwrap the reaper is a child; without it (CI) it is proc itself.
             root = psutil.Process(proc.pid)
-            reaper_proc = next(p for p in [root, *root.children(recursive=True)]
-                               if p.cmdline()[1:2] == [str(reaper)])
-            serve = next(p for p in reaper_proc.children() if p.cmdline()[1:3] == ["-m", "hermes_cli.main"])
+            reaper_proc = next(iter(matching([root, *root.children(recursive=True)],
+                                             lambda p: p.cmdline()[1:2] == [str(reaper)])))
+            serve = next(iter(children_matching(reaper_proc, lambda p: p.cmdline()[1:3] == ["-m", "hermes_cli.main"])))
             descendants = [p.pid for p in serve.children(recursive=True)]
             serve.send_signal(signal.SIGTERM)
             wait_for(lambda: report_path.exists() and report_path.stat().st_size > 0, timeout=120,

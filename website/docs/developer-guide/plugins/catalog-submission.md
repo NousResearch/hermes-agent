@@ -62,9 +62,9 @@ for word, and a test fails the build if the two drift apart.
    declines. Rule 3 and rule 9 problems are declines rather than bug-fix
    requests: the plugin has to change its design before it can be listed.
 
-Your plugin's page at `/docs/plugins/<name>` is built from the same file. The
-README at the pinned commit renders there by default, and `screenshots:` fills
-the gallery. There is no separate listing to maintain.
+Your plugin's [Marketplace](https://hermes-agent.nousresearch.com/marketplace) page at `/marketplace/<name>` is built from
+the same file. The README at the pinned commit renders there by default, and
+`screenshots:` fills the gallery. There is no separate listing to maintain.
 
 ## Admission rules
 
@@ -189,7 +189,10 @@ the gallery. There is no separate listing to maintain.
    `requires_hermes` is its only floor: set one when the package needs a recent
    Hermes (a server declaration key an older release ignores). `version` matches the
    pinned code, and Python dependencies resolve under Hermes's core constraints
-   (`hermes plugins validate --install-deps` is what CI runs).
+   (`hermes plugins validate --install-deps` is what CI runs, on the PR's own Hermes;
+   for an entry whose `requires_hermes` excludes that Hermes, such as a cap below it,
+   only the capability probe that imports the plugin may fail there, and every other
+   check still has to pass).
 15. **No skins or forks of bundled plugins.** A change to a bundled plugin is a
    PR against `hermes-agent`, not a competing listing, and vendor-lookalike skins
    are not listed under Nous branding.

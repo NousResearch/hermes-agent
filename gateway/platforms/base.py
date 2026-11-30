@@ -180,9 +180,8 @@ def _reply_anchor_for_event(event) -> str | None:
         if getattr(source, "chat_type", None) != "dm":
             return None
         return getattr(event, "message_id", None) or getattr(event, "reply_to_message_id", None)
-    if platform == "feishu" and thread_id and getattr(event, "reply_to_message_id", None):
-        return getattr(event, "reply_to_message_id", None)
-    return getattr(event, "message_id", None)
+    anchored = thread_id and getattr(event, "reply_to_message_id", None) and _registered_trait(platform, "thread_reply_anchor", False)
+    return getattr(event, "reply_to_message_id" if anchored else "message_id", None)
 
 
 _MEDIA_KIND_KEYS = frozenset({"audio", "video", "file", "image"})
@@ -220,8 +219,8 @@ def build_auto_tts_output_path(platform) -> str:
     (``_repair_ogg_container``) then guarantees real Ogg/Opus bytes for every provider, including MP3-only
     backends like Edge TTS. Everything else keeps the MP3 default. See #36685, #57049.
     """
-    from tools.tts_tool import OPUS_VOICE_PLATFORMS
-    ext = "ogg" if _platform_name(platform) in OPUS_VOICE_PLATFORMS else "mp3"
+    from tools.tts_tool import wants_opus_voice
+    ext = "ogg" if wants_opus_voice(_platform_name(platform)) else "mp3"
     audio_path = os.path.join(
         tempfile.gettempdir(), "hermes_voice", f"tts_reply_{uuid.uuid4().hex[:12]}.{ext}")
     os.makedirs(os.path.dirname(audio_path), exist_ok=True)
@@ -436,6 +435,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Any, Callable, Awaitable
 if (_checkout_root := str(Path(__file__).resolve().parents[2])) not in sys.path:
     sys.path.append(_checkout_root)  # append, never prepend: never shadow same-named installed packages
 from gateway.config import Platform, PlatformConfig
+from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key, typing_refresh_wanted
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
 from gateway.platforms.base_delivery_ledger import (
@@ -484,7 +484,7 @@ def unauthorized_action_notice(platform: Any) -> str:
 async def ssrf_redirect_guard(response):
     """Re-validate each redirect target (a public URL 302-ing to http://169.254.169.254/ would
     bypass the pre-flight is_safe_url()). Async because httpx awaits response event hooks."""
-    from tools.url_safety import is_safe_url, redirect_target_from_response
+    from utils.url_safety import is_safe_url, redirect_target_from_response
     redirect_url = redirect_target_from_response(response)
     if redirect_url and not is_safe_url(redirect_url):
         raise ValueError(f"Blocked redirect to private/internal address: {safe_url_for_log(redirect_url)}")
@@ -647,7 +647,7 @@ async def _cache_media_from_url(url: str, ext: str, retries: int, *, media_type:
                                 cache_fn, log_label: str) -> str:
     """Shared downloader behind ``cache_*_from_url``: SSRF-checked (pre-flight + per-redirect;
     raises ValueError), size-capped, linear-backoff retries on timeouts / 429 / 5xx."""
-    from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
+    from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
     import httpx
     if not is_safe_url(url):
         raise ValueError(f"Blocked unsafe URL (SSRF protection): {safe_url_for_log(url)}")
@@ -688,8 +688,8 @@ get_audio_cache_dir, cleanup_audio_cache = _cache_dir_accessors(
 
 def cache_audio_from_bytes(data: bytes, ext: str = ".ogg") -> str:
     """Save raw audio bytes to the cache (container-sniffed ext); return the path."""
-    # tools.audio_container is the ONE owner of container detection (outbound TTS repair + here).
-    from tools.audio_container import sniff_audio_ext
+    # speech.audio_container is the ONE owner of container detection (outbound TTS repair + here).
+    from speech.audio_container import sniff_audio_ext
     validate_inbound_media_size(len(data), media_type="audio")
     return _write_cache_file(get_audio_cache_dir(), "audio", sniff_audio_ext(data, ext), data)
 
@@ -1033,7 +1033,7 @@ def validate_media_delivery_path(path: str, session_key: str = "") -> Optional[s
     (``HERMES_MEDIA_DELIVERY_STRICT=1``, public bots where prompt injection must not exfiltrate
     host secrets): MUST be under a Hermes cache, an operator root (``HERMES_MEDIA_ALLOW_DIRS``),
     or freshly produced within the recency window. Symlinks are resolved before any check."""
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if not host_feature_enabled("media_delivery") or not (candidate := _normalize_media_tag_path(path)):
         return None
     try:
@@ -1577,11 +1577,10 @@ class SendResult:
     raw_response: Any = None
     retryable: bool = False  # transient connection error — base retries automatically
     retry_after: Optional[float] = None  # server-requested delay (Telegram FloodWait) beats our backoff
-    # Extra ids (send order) when a payload was split; ``message_id`` is then the LAST id so
-    # later edits target the newest chunk.
+    # Extra ids (send order) of a split payload; ``message_id`` is then the LAST id (edits target the newest chunk).
     continuation_message_ids: tuple = ()
-    # SEND_ERROR_KINDS member (failures only) via :func:`classify_send_error`, so consumers
-    # branch without substring-matching ``error``.
+    link_fallback: bool = False  # a media URL went out as text in place of a refused upload: not delivered media
+    # SEND_ERROR_KINDS member (failures only) via :func:`classify_send_error`: branch on it, not on ``error`` text.
     error_kind: Optional[str] = None
 
 
@@ -1916,7 +1915,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     @property
     def enforces_own_access_policy(self) -> bool:
         """Whether this adapter enforces its own config-driven access policy at intake
-        (``dm_policy``/``group_policy``/``allow_from``: WeCom, Weixin, QQBot, WhatsApp…). The
+        (``dm_policy``/``group_policy``/``allow_from``: WeCom, WhatsApp, plugin adapters such as Weixin and QQ Bot…). The
         gateway env allowlist runs *after* the adapter; without one it trusts this flag ONLY when
         the effective policy is a real ``"allowlist"`` — never ``"open"`` (the default), which would
         be a network-exposed fail-open (SECURITY.md §2.6). Open access still requires
@@ -2030,18 +2029,18 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return False
 
     def _mark_connected(self, *, listener_base: Optional[str] = None) -> None:
-        """``listener_base`` (``http://host:port``) is stamped by port-binders after a REAL bind: under the
-        multiplexer it is the shared listener a served profile's ``/p/<profile>/`` mirror hangs off, and
-        what the dashboard/Desktop report as that profile's api_server/webhook URL."""
+        """``listener_base`` (``http://host:port``; ``bind_listener`` records it as ``_bound_listener_base``) is
+        stamped after a REAL bind, None otherwise so an earlier run's stamp stops showing: under the multiplexer it
+        is the shared listener a served profile's ``/p/<profile>/`` mirror hangs off, and the dashboard's port."""
         self._running = True
         self._fatal_error_code = self._fatal_error_message = None
         self._fatal_error_retryable = True
         if self.send_path_degraded:
             self._mark_degraded()
         else:
-            extra = {"listener_base": listener_base} if listener_base else {}
             self._write_runtime_status_safe(
-                "connected", platform_state="connected", error_code=None, error_message=None, **extra)
+                "connected", platform_state="connected", error_code=None, error_message=None,
+                listener_base=listener_base or getattr(self, "_bound_listener_base", None))
 
     def _mark_degraded(self) -> None:
         """Publish ``retrying`` for a running adapter whose delivery path is unproven."""
@@ -2473,11 +2472,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Hand a flushed batch to the pipeline (adapters with per-chat guards override)."""
         await self.handle_message(event)
 
-    async def _flush_text_batch_now(self, key: str) -> None:
-        """Dispatch the pending batch for ``key`` immediately (no quiet period)."""
+    def _flush_text_batch_now(self, key: str) -> Awaitable[None]:
+        """Take the pending batch for ``key`` NOW (no quiet period); await or schedule its dispatch."""
         event = self._pop_text_batch(key)
-        if event is not None:
-            await self._dispatch_text_batch(event)
+        return self._dispatch_text_batch(event) if event is not None else asyncio.sleep(0)
 
     async def _flush_text_batch(self, key: str) -> None:
         """Wait for the quiet period, then dispatch the batch for ``key``.
@@ -2605,7 +2603,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Send ``content`` (may be markdown) to a chat; returns SendResult with message id."""
 
-    # Surfaces needing an explicit finalize edit (DingTalk AI Cards): the consumer never skips it.
+    # Surfaces needing an explicit finalize edit (e.g. a plugin adapter's AI Cards): the consumer never skips it.
     REQUIRES_EDIT_FINALIZE: bool = False
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
@@ -2617,8 +2615,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def edit_message(
         self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
         """Edit a sent message (optional: success=False makes callers send anew). ``finalize`` marks
-        the last edit of a streamed response; surfaces with a distinct "in progress" state (DingTalk
-        AI Cards) close the message on it and set ``REQUIRES_EDIT_FINALIZE`` so it's routed even
+        the last edit of a streamed response; surfaces with a distinct "in progress" state (plugin
+        adapters such as DingTalk's AI Cards) close the message on it and set ``REQUIRES_EDIT_FINALIZE`` so it's routed even
         when content is unchanged."""
         return SendResult(success=False, error="Not supported")
 
@@ -2784,7 +2782,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def send_slash_confirm(
         self, chat_id: str, title: str, message: str, session_key: str, confirm_id: str,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        """Three-option slash-command confirmation (e.g. ``/reload-mcp``). Button adapters render
+        """Three-option slash-command confirmation (e.g. ``/reload mcp``). Button adapters render
         Approve Once / Always Approve / Cancel and MUST resolve via
         ``GatewayRunner._resolve_slash_confirm(confirm_id, "once"|"always"|"cancel")``. Default (not
         supported) falls through to the gateway text fallback
@@ -2856,11 +2854,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def send_multiple_images(
         self, chat_id: str, images: list[tuple[str, str]],
         metadata: Optional[dict[str, Any]] = None, human_delay: float = 0.0) -> SendResult:
-        """Send ``(url, alt)`` images (``http(s)://`` or ``file://``) one by one (GIFs via
-        ``send_animation``, local files via ``send_image_file``); override to bundle natively
-        (Signal). Returns success when at least one image was delivered — the outcome
-        the turn-level delivery tracker records; every override must return the same
-        aggregate, or a media-only turn on that platform reports FAILURE (#106153)."""
+        """Send ``(url, alt)`` images (``http(s)://`` or ``file://``) one by one (GIFs via ``send_animation``,
+        local files via ``send_image_file``); override to bundle natively (Signal). Returns success when at
+        least one image was delivered (a ``link_fallback`` text is not one, #160210) — the outcome the turn-level
+        delivery tracker records; every override must return it, or a media-only turn reports FAILURE (#106153)."""
         delivered = False
         for image_url, alt_text in images:
             if human_delay > 0:
@@ -2880,7 +2877,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 if not img_result.success:
                     logger.error("[%s] Failed to send image: %s", self.name, img_result.error)
                 else:
-                    delivered = True
+                    delivered = delivered or not img_result.link_fallback
             except Exception as img_err:
                 logger.error("[%s] Error sending image: %s", self.name, img_err, exc_info=True)
         if not images:
@@ -2892,9 +2889,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def send_image(
         self, chat_id: str, image_url: str, caption: Optional[str] = None,
         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        """Send an image natively; default falls back to sending the URL as text."""
-        text = f"{caption}\n{image_url}" if caption else image_url
-        return await self.send(chat_id=chat_id, content=text, reply_to=reply_to, metadata=metadata)
+        """The URL as text: a no-native platform's image; a ``link_fallback`` from a native override's super()."""
+        result = await self.send(chat_id=chat_id, content=f"{caption}\n{image_url}" if caption else image_url,
+                                 reply_to=reply_to, metadata=metadata)
+        result.link_fallback = type(self).send_image is not BasePlatformAdapter.send_image
+        return result
 
     async def send_animation(
         self, chat_id: str, animation_url: str, caption: Optional[str] = None,
@@ -3003,7 +3002,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         headings/bullets flattened, units expanded). Chunking and delivery limits are the TTS tool's
         job."""
         try:
-            from tools.tts_text_normalize import prepare_spoken_text
+            from speech.synthesis.text_normalize import prepare_spoken_text
             return prepare_spoken_text(text, max_chars=None)
         except Exception:
             # Keep auto-TTS best-effort if the normalizer ever fails.
@@ -3518,7 +3517,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         error_str = result.error or ""
         # A rate-limited / flood-capped send is transient: back off (honoring the server's retry_after) rather
         # than fall through to the plain-text fallback, which re-enters the ban and can truncate content. The
-        # platform-neutral classifier also matches a rate limit with no retry_after (Weixin's bare RuntimeError).
+        # platform-neutral classifier also matches a rate limit with no retry_after (a plugin adapter's bare RuntimeError).
         is_rate_limited = self._is_rate_limited_error(error_str)
         is_network = (
             result.retryable

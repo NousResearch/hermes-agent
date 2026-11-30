@@ -23,7 +23,7 @@ from agent.redact_secret_sources import publish_secret_source_values
 from agent.tool_dispatch_helpers import make_tool_result_message
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from run_agent import AIAgent
-from tools.budget_config import BudgetConfig
+from tools.results import BudgetConfig
 
 NOTE = "[System note: plugin blender was installed and is live in this chat now.]"
 OLD_NOTE = "[System note: plugin blender (an older install) is live.]"

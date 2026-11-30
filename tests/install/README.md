@@ -125,7 +125,8 @@ previous-version upgrade baselines.
 
 This covers signed downloadable commit builds, canaries with upload enabled,
 and stable candidates. No-upload tag builds have no cross-job download handoff.
-Linux bundle jobs remain disabled, but Linux source-install desktop checks run.
+Linux AppImage candidates run diagnostic native install/chat smoke (`linux-bundle-smoke.sh`)
+on x64 and arm64 without gating release promotion, alongside Linux source-install desktop checks.
 Unsigned Store submissions are not sideloaded or re-signed for this smoke;
 their Store acceptance remains separate. Passing helper tests does not establish
 native installation or chat acceptance: those require the corresponding runner.
@@ -153,7 +154,7 @@ A leg can install a release from months back. The driver must not assume that th
 The desktop app has two launch paths, so the matrix has two app-update methods. Both click "Update now" in the running app. They differ in how the app starts:
 
 - `open-app-update`: the app starts from the installed app entry point. On Windows, both the desktop installer and `installer-script+desktop` create shortcuts, so both support this route. On Linux and macOS, the script's opt-in desktop stage builds inside the checkout without registering an OS entry point. The macOS route therefore requires a desktop-installer install; Linux has no open-app-update leg.
-- `hermes-desktop-app-update`: the app starts with the `hermes desktop` command. Every install method provides this command, on each OS that ships the desktop app. On linux this is the only app surface: no desktop installer and no packaged desktop artifact exist for linux. The driver captures the product's own launch call (argv, cwd, environment) with `e2e-assets/launch-capture/sitecustomize.py` and re-executes it under Playwright, which owns the app and clicks the update flow. Pre-PM console scripts load the capture hook via `PYTHONPATH`; PM launchers use `-I`, so `launch-capture/pm-launch.py` obtains the installed launcher's own isolated runtime command and loads the driver hook before its bootstrap.
+- `hermes-desktop-app-update`: the app starts with the `hermes desktop` command. Every install method provides this command, on each OS that ships the desktop app. On linux source-install legs this is the only app surface tested in `install-e2e.yml` (Linux AppImages run diagnostic native install/chat smoke via `desktop-bundle-smoke.yml`, and have no `packaged-app -> open-app-update` arm in `install-e2e.yml` yet). The driver captures the product's own launch call (argv, cwd, environment) with `e2e-assets/launch-capture/sitecustomize.py` and re-executes it under Playwright, which owns the app and clicks the update flow. Pre-PM console scripts load the capture hook via `PYTHONPATH`; PM launchers use `-I`, so `launch-capture/pm-launch.py` obtains the installed launcher's own isolated runtime command and loads the driver hook before its bootstrap.
 
 ## Skips
 
@@ -166,9 +167,10 @@ The result chart on the run summary shows each leg as passed, failed, or skipped
 
 ## Triggers and cost
 
-The matrix runs on release builds only. It never runs on pull requests, pushes to main, or a schedule: one leg installs real toolchains and takes more than 10 minutes. The triggers are:
+The matrix never runs on pull requests or pushes to main: one leg installs real toolchains and takes more than 10 minutes. The triggers are:
 
-- A reusable workflow call from the stable release gate (`route=all`).
+- A reusable workflow call from Stable Release (`route=all`, for both stable claims and daily canary runs; `stable-release.yml`'s `track-canary-red` job keeps one `install-e2e-red` issue in step with the latest `Canary release` run).
+- An on-demand manual dispatch of `.github/workflows/canary-e2e.yml` for a single commit SHA without cutting a canary tag.
 - Manual dispatch. You can select the route and the tag count:
 
 ```

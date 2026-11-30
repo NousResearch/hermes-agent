@@ -1,6 +1,6 @@
 """The gateway's ``delegation.auto_resume`` scheduler: one watcher per gateway process, a tick per served profile.
 
-The policy (what is due, supersession, the attempt cap) lives in ``tools/delegate_tool_auto_resume.py``; this module
+The policy (what is due, supersession, the attempt cap) lives in ``agent/subagents/auto_resume.py``; this module
 binds each profile's scope (``_profile_runtime_scope``, never ``os.environ``) and performs the continue the way a
 parent turn would: a stand-in parent agent built on the parent conversation's own next-turn route with its session id,
 the parent conversation's routing bound in a fresh context, then ``delegate_task(action='continue')``'s own entry point. The
@@ -24,7 +24,7 @@ TICK_SECONDS = 15
 def _session_route(unit: dict[str, Any]) -> dict[str, str]:
     """``set_session_vars`` kwargs that route a completion back to the parent conversation (its ledger row)."""
     from gateway.run import _parse_session_key
-    task = json.loads(unit.get("task_json") or "{}")
+    task = unit.get("task") or {}
     key = str(unit.get("origin_session") or "")
     parsed = _parse_session_key(key) or {}
     # An api_server parent is addressed by its raw session id (what ``_current_origin_session_id`` reads back).
@@ -78,8 +78,8 @@ def _continue_as_parent(runner: Any, db: Any, record: dict[str, Any], unit: dict
     from gateway.session_authorities import active_authority
     from gateway.session_local_recovery import restore_completion_route
     from gateway.session_policy import policy_for_source, policy_scope
-    from tools.delegate_tool_auto_resume import STAND_IN_FAILED
-    from tools.delegate_tool_continue import continue_subagent
+    from agent.subagents.auto_resume import STAND_IN_FAILED
+    from agent.subagents.continuation import continue_subagent
     try:
         # As a completion's delivery does: boot leaves an automatically ended local parent unrestored, and without
         # its frozen policy the stand-in would run on the launch route.
@@ -104,17 +104,13 @@ def _start_continue(runner: Any, record: dict[str, Any], unit: dict[str, Any], m
     """Continue one claimed child; None once it is dispatched, else the refusal text. Runs on a worker thread in the
     profile's scope, inside a fresh context so the parent's routing binding never leaks into another task."""
     from gateway.session_context import reset_session_vars, set_session_vars
-    from hermes_constants import get_hermes_home
-    from hermes_state_registry import acquire, release_or_close
+    from persistence_assembly import open_persistence, profile_scope
     reset_session_vars()
     route = _session_route(unit)
     # An api_server parent has no push channel: its result is persisted for its next request, as at dispatch.
     set_session_vars(**route, async_delivery=not unit.get("origin_session_id"), cron_session="")
-    db = acquire(get_hermes_home() / "state.db")  # the bound profile's store, never the launch profile's
-    try:
+    with open_persistence(profile_scope()) as db:  # the bound profile's store, never the launch profile's
         out = _continue_as_parent(runner, db, record, unit, route, message)
-    finally:
-        release_or_close(db)
     if out.get("status") == "dispatched":
         return None
     return str(out.get("error") or out.get("note") or "the continue returned no dispatch")
@@ -131,18 +127,19 @@ def _profile_homes(runner: Any) -> list[tuple[str, Path]]:
 def _capacity() -> int:
     """The bound profile's ``delegation.max_concurrent_children`` minus the units THIS profile has running."""
     from hermes_constants import get_hermes_home
-    from tools.async_delegation import active_count
-    from tools.delegate_tool_config import _get_max_concurrent_children
+    from agent.subagents.background import active_count
+    from agent.subagents.config import _get_max_concurrent_children
     return _get_max_concurrent_children() - active_count(home=get_hermes_home())
 
 
 def tick_profiles(runner: Any) -> list[str]:
     """One scheduler pass over every served profile, each under its own scope (blocking: run off the loop)."""
     from gateway.run import _profile_runtime_scope
-    from tools.delegate_tool_auto_resume import tick
+    from persistence_assembly import profile_scope, store_exists
+    from agent.subagents.auto_resume import tick
     resumed: list[str] = []
     for name, home in _profile_homes(runner):
-        if not (home / "state.db").is_file():
+        if not store_exists(profile_scope(home=home)):
             continue
         try:
             with _profile_runtime_scope(home, None):

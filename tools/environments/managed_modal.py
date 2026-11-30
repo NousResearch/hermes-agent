@@ -16,7 +16,7 @@ import uuid
 from typing import Any, Dict, Optional
 
 from tools.environments.base import BaseEnvironment, touch_activity_if_due
-from tools.interrupt import is_interrupted
+from tools.context import is_interrupted
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from tools.terminal_tool_sudo_askpass import fill_timeout_token
 
@@ -79,12 +79,13 @@ class ManagedModalEnvironment(BaseEnvironment):
         self._sandbox_id = self._create_sandbox()
 
     def execute(self, command: str, cwd: str = "", *, timeout: int | None = None, stdin_data: str | None = None,
-                rewrite_compound_background: bool = True, bounded_capture: bool = False) -> dict:
+                rewrite_compound_background: bool = True, bounded_capture: bool = False,
+                allow_cwd_fallback: bool = False) -> dict:
         # Signature parity with BaseEnvironment.execute only: the gateway runs commands
         # explicitly (no shell background rewriting) and returns the remote result in one
         # payload, so streaming-time bounding does not apply (the terminal tool's final
-        # truncation still caps it).
-        del rewrite_compound_background, bounded_capture
+        # truncation still caps it), and the gateway resolves the cwd itself.
+        del rewrite_compound_background, bounded_capture, allow_cwd_fallback
         exec_command, sudo_stdin = self._prepare_command(command)
         if sudo_stdin is not None:
             # Password lines lead the request's stdin, merged as in BaseEnvironment.execute.

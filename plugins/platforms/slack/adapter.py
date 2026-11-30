@@ -6330,7 +6330,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _get_thread_watermark(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "") -> str:
         """Return the last Slack thread ts this session consumed (persisted). Read in a worker: the
-        store's lock is held across its state.db writes, which must not stall the event loop."""
+        store's lock can be held across a structural state.db save, which must not stall the loop."""
         try:
             return str(await asyncio.to_thread(
                 self._thread_watermark_io, "get_session_metadata", channel_id, thread_ts, user_id,
@@ -6341,9 +6341,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _set_thread_watermark(
         self, channel_id: str, thread_ts: str, user_id: str, watermark_ts: str, team_id: str = ""
     ) -> None:
-        """Persist the latest thread ts seen (session metadata, survives restarts). A full
-        routing-index save (state.db + the fsynced sessions.json mirror): in a worker, never on
-        the event loop."""
+        """Persist the latest thread ts seen (session metadata, survives restarts). A state.db row
+        write (a full rewrite only as fallback) that can wait on a busy database writer: in a
+        worker, never on the event loop."""
         if not watermark_ts:
             return
         try:

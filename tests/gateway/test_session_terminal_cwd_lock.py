@@ -32,20 +32,32 @@ def cwd_turn(tmp_path, monkeypatch):
         store.close_all_db_handles()
 
 
-# The turn worker's two metadata writes: its terminal cwd and a room's silence decision.
-_TURN_WRITES = {
-    "terminal_cwd": lambda store, entry: persist_turn_cwd(
-        SimpleNamespace(session_store=store), entry.session_key, entry.created_at
-    ),
-    "room_silence_decision": lambda store, entry: store.set_session_metadata(
-        entry.session_key, "room_silence_decision", {"silent": True}
-    ),
-}
+def _restarted_metadata(store, entry, key):
+    store.close_all_db_handles()
+    restarted = SessionStore(store.sessions_dir, store.config)
+    try:
+        return restarted.get_session_metadata(entry.session_key, key)
+    finally:
+        restarted.close_all_db_handles()
+
+
+def _terminal_cwd(store, entry, cwd):
+    persist_turn_cwd(SimpleNamespace(session_store=store), entry.session_key, entry.created_at)
+    return "terminal_cwd", str(cwd)
+
+
+def _room_silence_decision(store, entry, cwd):
+    store.set_session_metadata(entry.session_key, "room_silence_decision", {"silent": True})
+    return "room_silence_decision", {"silent": True}
+
+
+# Each write returns the (metadata key, value) a restarted store must read back.
+_TURN_WRITES = {"terminal_cwd": _terminal_cwd, "room_silence_decision": _room_silence_decision}
 
 
 @pytest.mark.parametrize("write", sorted(_TURN_WRITES))
 def test_store_lock_is_available_during_turn_metadata_write(cwd_turn, monkeypatch, write):
-    store, entry, _ = cwd_turn
+    store, entry, cwd = cwd_turn
     routing = store.persistence.routing
     entered = threading.Event()
     release = threading.Event()
@@ -66,9 +78,15 @@ def test_store_lock_is_available_during_turn_metadata_write(cwd_turn, monkeypatc
     monkeypatch.setattr(
         routing, "replace_routing_entries", hold_write(routing.replace_routing_entries)
     )
-    worker = threading.Thread(
-        target=_TURN_WRITES[write], args=(store, entry), daemon=True
-    )
+    outcome = {}
+
+    def run():
+        try:
+            outcome["expected"] = _TURN_WRITES[write](store, entry, cwd)
+        except BaseException as exc:  # surfaced by the assertion below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
     worker.start()
     try:
         assert entered.wait(timeout=5), "metadata save did not reach the routing write"
@@ -80,20 +98,13 @@ def test_store_lock_is_available_during_turn_metadata_write(cwd_turn, monkeypatc
         release.set()
         worker.join(timeout=5)
         assert not worker.is_alive(), "metadata save did not finish"
+    assert "error" not in outcome, outcome.get("error")
+    key, value = outcome["expected"]
+    assert _restarted_metadata(store, entry, key) == value
 
 
 def test_turn_cwd_survives_store_restart(cwd_turn):
     store, entry, cwd = cwd_turn
-    persist_turn_cwd(
-        SimpleNamespace(session_store=store), entry.session_key, entry.created_at
-    )
-    store.close_all_db_handles()
+    key, value = _terminal_cwd(store, entry, cwd)
+    assert _restarted_metadata(store, entry, key) == value
     assert not (store.sessions_dir / "sessions.json").exists()
-
-    restarted = SessionStore(store.sessions_dir, store.config)
-    try:
-        assert restarted.get_session_metadata(entry.session_key, "terminal_cwd") == str(
-            cwd
-        )
-    finally:
-        restarted.close_all_db_handles()

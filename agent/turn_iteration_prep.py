@@ -1,5 +1,5 @@
 """Outer-iteration bookkeeping for the conversation turn loop, in call order:
-``begin_iteration`` (pending redirect, interrupt / review-budget / iteration-budget exits),
+``begin_iteration`` (pending redirect, interrupt / review-budget / kanban-message-cap / iteration-budget exits),
 ``prepare_iteration`` (``agent:step`` callback, skill-nudge counter, pre-API ``/steer`` drain as a
 standalone user row after the newest tool result, run-budget wrap-up notice, tool_call
 argument sanitization, interrupt-placeholder ghost-row neutralisation, role-alternation repair),
@@ -340,13 +340,16 @@ def announce_api_call(
 @dataclass
 class IterationStart:
     """``action``: ``"fallthrough"`` (run the iteration) or ``"break"`` (turn ends: interrupt,
-    review input budget or iteration budget exhausted — ``_turn_exit_reason`` set)."""
+    review input budget, iteration budget or a spend gate, with ``_turn_exit_reason`` set).
+    ``final_response`` / ``failed`` carry a gate's own verdict into the turn result."""
 
     action: str
     original_user_message: Any
     api_call_count: Any
     interrupted: Any
     _turn_exit_reason: Any
+    final_response: Any = None
+    failed: bool = False
 
 
 def begin_iteration(
@@ -354,8 +357,10 @@ def begin_iteration(
     api_call_count: Any, interrupted: Any, _turn_exit_reason: Any,
 ) -> IterationStart:
     """Iteration entry in the original order: apply a pending redirect, reset the checkpoint
-    dedup, then the interrupt / review-budget / iteration-budget exits. ``api_call_count`` is
-    incremented here (the grace call consumes its flag instead of the budget)."""
+    dedup, then the interrupt / review-budget / kanban-message-cap / spend-gate / iteration-budget
+    exits. ``api_call_count`` is incremented here (the grace call consumes its flag instead of the
+    budget)."""
+    from agent import spend_pause
     from agent.conversation_loop import (
         _apply_active_turn_redirect, _review_input_budget_exhausted
     )
@@ -398,6 +403,40 @@ def begin_iteration(
                 f"the review tool loop before the next provider call.", diagnostic=True,
             )
         return _verdict("break")
+
+    # A dispatched kanban worker is capped by conversation messages as well as by
+    # iterations: one iteration budget can still grow the transcript to hundreds of rows.
+    # Halt before this iteration's provider call; the worker's owner writes the handoff
+    # and parks the card blocked needs_input (agent/kanban_message_cap.py).
+    from agent.kanban_message_cap import KANBAN_MESSAGE_CAP_EXIT_REASON, reached_message_cap
+
+    _kanban_cap = reached_message_cap(messages)
+    if _kanban_cap is not None:
+        _turn_exit_reason = KANBAN_MESSAGE_CAP_EXIT_REASON
+        agent._kanban_message_cap_hit = True
+        agent._kanban_message_cap = _kanban_cap
+        agent._kanban_message_cap_count = len(messages or ())
+        if not agent.quiet_mode:
+            agent._safe_print(
+                f"\n⏹️  Kanban worker message cap reached "
+                f"({len(messages or ())}/{_kanban_cap}). Halting before the next model call.",
+                diagnostic=True,
+            )
+        return _verdict("break")
+
+    # Spend gates: a local/oneshot session halts hard at its ceiling; an interactive one asks
+    # the operator before the next billable call. Checked before the call count moves so a
+    # denied call is never counted as issued.
+    spend = spend_pause.authorize_spend(agent)
+    if not spend.allowed:
+        _turn_exit_reason = spend.turn_exit_reason
+        if not agent.quiet_mode:
+            agent._safe_print(f"\n⏸️  {spend.message}", diagnostic=True)
+        return IterationStart(
+            action="break", original_user_message=original_user_message,
+            api_call_count=api_call_count, interrupted=interrupted,
+            _turn_exit_reason=_turn_exit_reason, final_response=spend.message, failed=spend.failed,
+        )
 
     api_call_count += 1
     agent._api_call_count = api_call_count

@@ -280,6 +280,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             git_metadata_generation=row.get("cwd_generation", 0),
             title=row["title"],
             title_source=row["title_source"],
+            caller=row.get("caller"),
             last_activity_at=row["last_activity_at"],
             last_activity_description=row["last_activity_description"],
             last_activity_provenance=row["last_activity_provenance"],

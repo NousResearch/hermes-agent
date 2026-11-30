@@ -25,6 +25,7 @@ _CTX_MAX_COMMENTS       = 30      # most recent N comments shown in full
 _CTX_MAX_FIELD_BYTES    = 4 * 1024   # per summary/error/metadata/result
 _CTX_MAX_BODY_BYTES     = 8 * 1024   # per task.body (opening post)
 _CTX_MAX_COMMENT_BYTES  = 2 * 1024   # per comment
+_CTX_MAX_STATE_BYTES    = 4 * 1024   # workspace .kanban-state.md handoff block
 
 
 def _relative_age(ts: Optional[int], now: Optional[int] = None) -> str:
@@ -152,6 +153,40 @@ def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str
         if meta_line:
             lines.append(meta_line)
         lines.append("")
+
+
+def _ctx_state_block(lines: list[str], conn: sqlite3.Connection, task: Task, now: int) -> None:
+    """The previous attempt's on-disk handoff: ``<workspace>/.kanban-state.md``.
+
+    The worker writes it before its terminal call, so a retry reads what the
+    last attempt already learned instead of re-deriving it. No file = no
+    section (never an empty heading). Staleness compares the file mtime with
+    the newest *closed* prior run's ``started_at``: the active run starts after
+    every file it could read, so including it would mark every block stale.
+    """
+    if not task.workspace_path:
+        return
+    path = os.path.join(task.workspace_path, ".kanban-state.md")
+    try:
+        st = os.stat(path)
+        with open(path, encoding="utf-8-sig", errors="replace") as fh:
+            content = fh.read().strip()
+    except OSError:
+        return
+    if not content:
+        return
+    prior_started = [
+        r.started_at for r in _kb.list_runs(conn, task.id) if r.ended_at is not None
+    ]
+    stale = bool(prior_started) and int(st.st_mtime) < max(prior_started)
+    lines.append("## State block from the last attempt")
+    if stale:
+        lines.append("stale: written before the last attempt started")
+        lines.append("")
+    lines.append(f"_written {_ctx_stamp(int(st.st_mtime), now)}_")
+    lines.append("")
+    lines.append(_ctx_cap(content, _CTX_MAX_STATE_BYTES))
+    lines.append("")
 
 
 def _ctx_parent_results(lines: list[str], conn: sqlite3.Connection, task_id: str, now: int) -> None:

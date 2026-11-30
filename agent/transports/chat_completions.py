@@ -6,6 +6,7 @@ provider-specific work lives in build_kwargs (max_tokens, reasoning, extra_body)
 
 import hashlib
 import json
+import logging
 import re
 import string
 from typing import Any
@@ -22,6 +23,8 @@ from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
 from agent.prompt_builder import DEVELOPER_ROLE_MODELS
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
+
+logger = logging.getLogger(__name__)
 
 # xAI reserves ``tool_search`` for its server-side tool (HTTP 400 on client
 # declarations); aliased on the wire, mapped back in normalize_response.
@@ -342,6 +345,20 @@ def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile:
     return api_kwargs
 
 
+def _config_declares_prompt_cache_key(provider: Any, base_url: Any) -> bool:
+    """Whether the route's config lists its endpoint as documenting ``prompt_cache_key``.
+
+    Read per request from ``prompt_caching.prompt_cache_key_routes`` (``agent.prompt_caching``);
+    fail-open, so an unreadable config never blocks a send.
+    """
+    try:
+        from agent.prompt_caching import prompt_cache_key_route
+        return prompt_cache_key_route(str(provider or ""), str(base_url or ""))
+    except Exception as exc:  # health: allow BLE001 -- a config read must never block a request build
+        logger.debug("prompt_cache_key route lookup failed: %s", exc)
+        return False
+
+
 def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, *, supports_prompt_cache_key: bool) -> dict[str, Any]:
     """Tail shared by both build paths: content-addressed prompt_cache_key, then return."""
     _add_prompt_cache_key(
@@ -579,7 +596,11 @@ class ChatCompletionsTransport(ProviderTransport):
             api_kwargs.update(params["request_overrides"])
         return _finish_kwargs(
             api_kwargs, sanitized, params,
-            supports_prompt_cache_key=bool(params.get("supports_prompt_cache_key")) or _is_openai_api_base_url(base_url),
+            # A profile declares the field; an unregistered route (a custom provider such as Venice)
+            # declares it in config, since most compatible endpoints 400 on an unknown top-level field.
+            supports_prompt_cache_key=(bool(params.get("supports_prompt_cache_key"))
+                                       or _is_openai_api_base_url(base_url)
+                                       or _config_declares_prompt_cache_key(params.get("provider_name"), base_url)),
         )
 
     def _build_kwargs_from_profile(self, profile, model, sanitized, tools, params):

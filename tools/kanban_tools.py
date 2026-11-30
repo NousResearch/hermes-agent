@@ -1174,7 +1174,9 @@ def _handle_create(args: dict, **kw) -> str:
         landed = _fields(kb.get_task(conn, new_tid), _CREATED_FIELDS)
         wait = [e for e in kb.list_events(conn, new_tid) if e.kind == "dependency_wait"]
         gate = {"gated": True, "gated_by": wait[-1].payload["parent"]} if wait else {"gated": False}
+        from hermes_cli import kanban_prereqs as _kbp
         return _ok(task_id=new_tid, **landed, **gate,
+                   preflight_failures=[f.as_dict() for f in _kbp.latest_failures(conn, new_tid)],
                    subscribed=_maybe_auto_subscribe(conn, new_tid))
 
 

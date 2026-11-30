@@ -72,6 +72,12 @@ DEFAULT_CONFIG = {
         # elapsed; implicit provider stale timeouts capped to remaining budget. CLI equivalent:
         # `hermes chat --run-budget N`.
         "run_budget_seconds": None,
+        # Local/oneshot (unattended) session spend ceiling in USD: a hard halt before the next
+        # main-model call. 0 or null disables.
+        "session_spend_ceiling_usd": 5.0,
+        # Interactive session spend checkpoint in USD: the operator approves each further band.
+        # 0 or null disables.
+        "interactive_spend_ceiling_usd": 20.0,
         # Gateway inactivity timeout (seconds). Only fires when the agent is completely idle — not
         # while calling tools or receiving API responses. 0 = unlimited.
         "gateway_timeout": 1800,
@@ -685,8 +691,8 @@ DEFAULT_CONFIG = {
     # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
     # (auto = 1h for human-paced sessions — cli/tui/desktop/messaging — and 5m for subagent, cron,
     # oneshot, webhook, kanban, api_server, tool, batch, curator); falsy ("off", null, ...) disables caching.
-    # route_ttl_ceilings {<provider>: "5m"|"1h"} overrides a profile's prompt_cache_max_ttl.
-    "prompt_caching": {"cache_ttl": "auto", "route_ttl_ceilings": {}},
+    # route_ttl_ceilings {<provider>: "5m"|"1h"} overrides prompt_cache_max_ttl (under 30m it clamps the automatic cache too); prompt_cache_key_routes {<provider>: true} marks endpoints that document prompt_cache_key.
+    "prompt_caching": {"cache_ttl": "auto", "route_ttl_ceilings": {}, "prompt_cache_key_routes": {}},
     # OpenRouter settings. response_cache: X-OpenRouter-Cache header — identical requests return
     # cached responses at zero billing; independent of Anthropic prompt caching. response_cache_ttl:
     # seconds (1-86400), only used when response_cache is on. min_coding_score (0.0-1.0):
@@ -1854,24 +1860,18 @@ DEFAULT_CONFIG = {
         # Assignee when the orchestrator can't match one to an installed profile; "" = default
         # profile. A task never ends up with assignee=None.
         "default_assignee": "",
-        # Global cap: positive int = the HOST never has more than N tasks 'running' across all
-        # boards and both dispatch lanes. None = ~MemTotal / 512 MiB clamped to [2, 8]; where
-        # MemTotal is unreadable (macOS/Windows) None means no cap.
-        # Global concurrency cap (#33488): when set to a positive int, the HOST never has more than N tasks
-        # in 'running' at once — counted across every active board and across both the ready and review
-        # dispatch lanes (workers are OS processes sharing one machine's memory, so the cap bounds the
-        # machine, not each board; OOF-30). Unset (None) means "derive from system memory" (OOF-30/OOF-77):
-        # the dispatcher caps concurrency at roughly MemTotal / 512 MiB, clamped to [2, 8] — e.g. 2 workers
-        # on a 1 GiB VM. On hosts where total memory can't be read (macOS/Windows), unset falls back to no
-        # cap. Set an explicit value to override the derived default in either direction.
+        # Global HOST concurrency cap: positive int = at most N tasks running across all boards and
+        # both lanes. None = derive from MemTotal (roughly /512 MiB, clamped [2, 8]; no cap on
+        # hosts where total memory is unreadable). Set explicitly to override either way.
         "max_in_progress": None,
-        # Per-profile cap: positive int = no single profile runs more than N workers even if the
-        # global caps allow; blocked tasks defer to the next tick. None = no per-profile cap. Useful
-        # when fan-out would saturate one profile's model/API quota/browser pool.
-        # Unset (None) means "no per-profile cap" — backward-compatible with existing installs. Useful for
-        # fan-out workflows that would otherwise saturate one profile's local model / API quota / browser
-        # pool while leaving other profiles idle. See #21582.
+        # Per-profile concurrency cap: positive int = no single profile runs more than N workers;
+        # blocked tasks defer to the next tick. None = no per-profile cap.
         "max_in_progress_per_profile": None,
+        # Cumulative per-card spend cap (USD); 0, a negative number or null disables it.
+        "max_card_spend_usd": 5.0,
+        # Hard ceiling on messages in one dispatched worker conversation; at it the run halts and
+        # the card is parked blocked/needs_input with a handoff note. 0/null disables; env overrides.
+        "max_worker_messages": 150,
         # Per-home claim allowlist for boards shared across Hermes homes (#110995): profile names
         # this home's dispatcher may claim (list or comma-separated string). None = any existing
         # profile is claimable. Set = fail-closed (an empty list claims nothing). Every home has a

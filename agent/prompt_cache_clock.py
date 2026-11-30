@@ -16,10 +16,12 @@ per-vendor lifetime table):
   ``prompt_cache_max_ttl``); a read restarts the tier, so ``deadline = read + tier``.
 - OpenAI spec: every request with no marker on a cached route (OpenAI of any generation, DeepSeek,
   Qwen's implicit cache, GLM, Gemini, xAI, any OpenAI-compatible endpoint) is one automatic prefix
-  cache treated as 30 minutes, renewed by a read: ``deadline = max(existing, read + 30m)``. A proven
-  12h write (Responses ``ttl_12h_tokens``) is fixed at ``write + 12h``: a read only extends the
-  30-minute floor. On non-OpenAI vendors the 30 minutes is an assumption; the warmer stops for the
-  session at its first missed keep-alive.
+  cache treated as 30 minutes, renewed by a read: ``deadline = max(existing, read + 30m)``, or at the
+  route's shorter ceiling when ``prompt_caching.route_ttl_ceilings`` declares one (Venice keeps an
+  automatic entry about 5-10 minutes idle). A proven 12h write (Responses ``ttl_12h_tokens``) is
+  fixed at ``write + 12h``: a read only extends the 30-minute floor. On non-OpenAI vendors without a
+  ceiling the 30 minutes is an assumption; the warmer stops for the session at its first missed
+  keep-alive.
 
 Two ends per window, because a documented minimum is not an expiry:
 
@@ -211,10 +213,15 @@ def _rule_anthropic_spec(ctx: _Ctx) -> _Verdict:
 
 def _rule_openai_spec(ctx: _Ctx) -> _Verdict:
     """One automatic prefix cache, 30 minutes renewed by a read (OpenAI's documented GPT-5.6 minimum,
-    https://developers.openai.com/api/docs/guides/prompt-caching , applied to every OpenAI-spec route).
-    An assumption on non-OpenAI vendors: the first keep-alive that misses stops warming for the session."""
+    https://developers.openai.com/api/docs/guides/prompt-caching , applied to every OpenAI-spec route),
+    clamped by the route's ceiling when one is declared or configured: a route that keeps an automatic
+    entry for less (Venice documents 5-10 minutes idle) is believed at its ceiling, so the warmer and
+    the cold-return prune run on the lifetime the route really has. An assumption on non-OpenAI
+    vendors without a ceiling: the first keep-alive that misses stops warming for the session."""
     if proven := _written_tiers(ctx.write_tiers):
         return _Verdict(proven, PROVEN, "openai_write_tier")
+    if ctx.ceiling is not None and TTL_SECONDS[ctx.ceiling] < TTL_SECONDS[_OPENAI_READ_FLOOR]:
+        return _Verdict((ctx.ceiling,), DECLARED, f"route_ceiling_{ctx.ceiling}")
     return _Verdict((_OPENAI_READ_FLOOR,), DECLARED, "openai_spec_30m")
 
 
@@ -229,7 +236,10 @@ def _refresh_restart(deadline: float, tier: str, at: float) -> float:
 
 
 def _refresh_openai(deadline: float, tier: str, at: float) -> float:
-    return max(deadline, at + TTL_SECONDS[_OPENAI_READ_FLOOR])
+    # A read renews the automatic READ FLOOR — 30 minutes, or the route's shorter ceiling — and never
+    # restarts a longer proven write tier: a 12h entry keeps its deadline at write time (OpenAI spec).
+    floor = min(TTL_SECONDS[tier], TTL_SECONDS[_OPENAI_READ_FLOOR])
+    return max(deadline, at + floor)
 
 
 # How a read moves a covered tier's deadline; route classes absent here never hold coverage.

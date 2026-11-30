@@ -24,7 +24,7 @@ _ROW_KEYS = [
     "title_source", "last_activity_at", "last_activity_description", "last_activity_provenance", "api_call_count", "handoff_state",
     "handoff_platform", "handoff_error", "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name", "transport_profile",
-    "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at", "tool_names", "transcript_revision",
+    "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at", "tool_names", "caller", "transcript_revision",
     "prompt_cache_clock",
 ]
 _MESSAGE_KEYS = [

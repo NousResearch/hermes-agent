@@ -182,6 +182,23 @@ async def _resume_latest(client, args):
                                  "or list sessions with `hermes sessions list`.") from None
 
 
+async def _resume_named(client, args, name):
+    """Resume by exact id, then by title (latest lineage continuation), as the classic CLI did."""
+    try:
+        return await _resume(client, args, session_id=name)
+    except GatewayClientError as exc:
+        if str(exc) != "not_found":
+            raise
+    try:
+        return await _resume(client, args, title=name)
+    except GatewayClientError as exc:
+        if str(exc) != "not_found":
+            raise
+        raise GatewayClientError(
+            f"No session found matching '{name}'. Use 'hermes sessions list' to see available "
+            "sessions, or pass -c <name> --create-if-missing to start a new session with that title.")
+
+
 async def run_gateway_chat(args, emitter=None):
     from hermes_cli.gateway_chat_view import GatewayChatView
     query = getattr(args, "query", None) or getattr(args, "q", None)
@@ -201,21 +218,7 @@ async def run_gateway_chat(args, emitter=None):
             snapshot = await _resume_latest(client, args)
             check_resume_policy(args, snapshot)
         elif getattr(args, "resume", None) or (title and not create_if_missing):
-            name = getattr(args, "resume", None) or title
-            try:
-                # Exact id first, then title (latest lineage continuation), as the classic CLI did.
-                snapshot = await _resume(client, args, session_id=name)
-            except GatewayClientError as exc:
-                if str(exc) != "not_found":
-                    raise
-                try:
-                    snapshot = await _resume(client, args, title=name)
-                except GatewayClientError as exc:
-                    if str(exc) != "not_found":
-                        raise
-                    raise GatewayClientError(
-                        f"No session found matching '{name}'. Use 'hermes sessions list' to see available "
-                        "sessions, or pass -c <name> --create-if-missing to start a new session with that title.")
+            snapshot = await _resume_named(client, args, getattr(args, "resume", None) or title)
             check_resume_policy(args, snapshot)
         else:
             contract = description.get("session_create", {})
@@ -231,6 +234,11 @@ async def run_gateway_chat(args, emitter=None):
             policy.pop("source", None)
             if create_if_missing:
                 policy["title"] = title
+            elif oneshot and source == "oneshot" and "caller" in parameters:
+                # Every oneshot row records the script, cron run or terminal that invoked it, so
+                # an unnamed run cannot hide its own leak in cost accounting.
+                from agent.oneshot_caller import resolve_oneshot_caller
+                policy["caller"] = resolve_oneshot_caller(getattr(args, "caller", None))
             policy.update(env_launch_flags())
             policy.update(client_env_policy(parameters))
             cwd = await asyncio.to_thread(_caller_cwd, args)

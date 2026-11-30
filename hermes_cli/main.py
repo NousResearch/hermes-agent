@@ -1486,6 +1486,9 @@ _CHAT_PASSTHROUGH = (
 def cmd_chat(args):
     """Run interactive chat CLI."""
     from hermes_cli.stream_json import stream_json_requested
+    # The -q/-Q session row is created in-process; an explicit --caller wins over the env fallback.
+    if getattr(args, "caller", None):
+        os.environ["HERMES_ONESHOT_CALLER"] = str(args.caller)  # health: allow HX002 -- crosses the CLI-process boundary, documented on --caller
     # stream-json and the --safe-mode / --ignore-user-config bypass keep the transport client; the
     # classic CLI (interactive, -q/-Q) is main's HermesCLI with a gateway-backed agent (gateway_agent.py).
     if stream_json_requested(args) or _bypass_chat_launch(args):
@@ -1885,13 +1888,9 @@ def _detect_venv_python_processes(*, exclude_pids: set[int] | None = None) -> li
     return []
 
 
-# Retired hooks must bypass update_cmd: its current dispatcher captures PM helpers
-# before swapping code, but a historical caller may first resolve these afterward.
-# Frozen updater surface (PEP 562 ``__getattr__`` below): the frozen
-# ``hermes_cli/update_cmd*.py`` files resolve these names via ``_m().<name>``
-# on hermes_cli.main; importing update_cmd eagerly would cost every ``hermes``
-# invocation ~50-100ms, so they resolve on first read. Nothing else may be
-# added here — internal import paths are not a stable API.
+# Retired hooks must bypass update_cmd: its dispatcher captures PM helpers before swapping code.
+# The names below resolve lazily through PEP 562 ``__getattr__`` because an eager update_cmd import
+# costs every invocation ~50-100ms. Nothing else may be added: internal paths are not a stable API.
 _FROZEN_UPDATER_SURFACE: dict[str, tuple[str, ...]] = {
     "hermes_cli.update_cmd": (
         "_assess_parked_branch_switch",
@@ -2397,17 +2396,10 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
         # missing provider if it matters.
         print(f"⚠ Plugin discovery failed: {exc}", file=sys.stderr)
 
-    # Desktop chat uses the in-process /api/ws gateway (tui_gateway.server
-    # ._make_agent), which only snapshots the tool registry and never starts
-    # MCP discovery — so configured MCP servers would never connect. Spawn
-    # discovery in the background here so a slow/dead server can't block
-    # startup. Desktop-spawned headless backends start it AFTER the socket
-    # binds instead (start_server's ready path): the thread's first act is the
-    # ~350ms `mcp` SDK import, which holds the GIL against the web_server
-    # import and delays the READY sentinel; _make_agent's bounded
-    # wait_for_mcp_discovery covers a server still connecting at first turn.
-    # A standalone (non-Desktop) dashboard may sit idle and unvisited for days
-    # (#58733): it arms discovery instead and the first /api/ws client fires it.
+    # Desktop chat uses the in-process /api/ws gateway, which snapshots the tool registry and
+    # never starts MCP discovery; spawn it in the background so a slow server cannot block
+    # startup. Desktop backends start it after the socket binds instead, and a standalone
+    # dashboard arms it for its first /api/ws client (#58733).
     desktop = _is_desktop_owned_backend()
     if headless_backend and desktop:
         return True

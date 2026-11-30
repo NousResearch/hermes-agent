@@ -3,12 +3,20 @@ import asyncio
 import contextlib
 from contextlib import closing
 from dataclasses import asdict, replace
+import logging
+import math
 import threading
 import json
 from pathlib import Path
 import sqlite3
+from typing import Optional
 
 from persistence.core.errors import AuthorityRefusal
+
+logger = logging.getLogger(__name__)
+
+#: The state file ``build_worker_context`` renders as "State block from the last attempt".
+_KANBAN_STATE_FILE = ".kanban-state.md"
 
 
 def build_kanban_policy(connection, params, config):
@@ -302,7 +310,7 @@ def _run_worker_turns(agent, frame, history):
         code = turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc))
         raise
     finally:
-        _record_worker_result(context, code, last_output)
+        _record_worker_result(context, code, last_output, _session_spend_usd(agent))
 
 
 def record_start_failure(frame, exc):
@@ -315,7 +323,26 @@ def record_start_failure(frame, exc):
     _record_worker_result(context, turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc)), '')
 
 
-def _record_worker_result(context, code, last_output):
+def _session_spend_usd(agent):
+    """The run's estimated model spend in USD; None when the value is unusable.
+
+    A session with ``None``/no estimate never made a paid call, so it reads 0.0.
+    A non-finite, negative or unparseable value is unknown, never zero: the
+    kanban spend cap reports it as an unreported run instead of undercounting.
+    """
+    value = getattr(agent, "session_estimated_cost_usd", 0.0)
+    if value is None:
+        return 0.0
+    if isinstance(value, bool):
+        return None
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        return None
+    return amount if math.isfinite(amount) and amount >= 0 else None
+
+
+def _record_worker_result(context, code, last_output, spent_usd: Optional[float] = 0.0):
     _TURNS_DONE.set()
     import os
     from hermes_cli.kanban_db_connect import connect_closing
@@ -323,10 +350,82 @@ def _record_worker_result(context, code, last_output):
     with connect_closing(Path(context['db'])) as conn, kb.write_txn(conn):
         if _bound_worker_matches(conn, context):
             # Closing a run clears its claim/PID and replaces metadata; keep the
-            # result in the immutable attempt event stream instead.
+            # result in the immutable attempt event stream instead. ``spent_usd``
+            # feeds the dispatcher's cumulative per-card spend cap.
             kb._append_event(conn, context['task_id'], 'worker_result',
                 {'pid': os.getpid(), 'claim_lock': context['claim_lock'], 'exit_code': code,
-                 'last_output': last_output}, run_id=context['run_id'])
+                 'last_output': last_output, 'spent_usd': spent_usd}, run_id=context['run_id'])
+
+
+def _append_state_block(workspace, note: str) -> bool:
+    """Append the handoff block to ``<workspace>/.kanban-state.md`` when writable.
+
+    ``build_worker_context`` renders this file into the next attempt's prompt, so the
+    capped run's last step survives the pause even when a human never reads the comment.
+    A read-only or missing workspace is not an error: the forced stop still stands.
+    """
+    import os
+    if not workspace:
+        return False
+    path = Path(workspace) / _KANBAN_STATE_FILE
+    try:
+        prefix = ""
+        if path.exists() and path.stat().st_size:
+            with path.open("rb") as fh:
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    prefix = "\n"
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(f"{prefix}{note}\n")
+        return True
+    except OSError:
+        logger.warning("kanban message-cap state block not written (%s)", path, exc_info=True)
+        return False
+
+
+def _park_card_on_message_cap(agent, context, result) -> bool:
+    """Park a worker that halted on its message ceiling.
+
+    Writes the handoff note to the card comment and the workspace state block, then
+    transitions the card to ``blocked`` with ``block_kind='needs_input'``. The transition
+    is compare-and-swapped on ``expected_run_id``: a card the worker already handed off
+    (``kanban_complete`` / ``kanban_request_review`` / ``kanban_block``) has moved past
+    this run, so its terminal transition is preserved and nothing is written for it.
+    """
+    from agent.kanban_message_cap import build_cap_note, configured_max_worker_messages
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_connect import connect_closing
+
+    messages = result.get("messages") if isinstance(result, dict) else None
+    count = getattr(agent, "_kanban_message_cap_count", None) or len(messages or ())
+    cap = getattr(agent, "_kanban_message_cap", None) or configured_max_worker_messages()
+    note = build_cap_note(count=count, cap=cap, messages=messages or ())
+    reason = (
+        f"kanban worker message cap reached ({count}/{cap} messages); "
+        "paused for needs_input"
+    )
+    try:
+        with connect_closing(Path(context["db"])) as conn:
+            blocked = kb.block_task(
+                conn, context["task_id"], reason=reason, kind="needs_input",
+                expected_run_id=context["run_id"],
+            )
+            if blocked:
+                kb.add_comment(conn, context["task_id"], "kanban:message-cap", note)
+    except Exception:
+        logger.warning(
+            "kanban message-cap parking failed for %s (run %s)",
+            context.get("task_id"), context.get("run_id"), exc_info=True,
+        )
+        return False
+    if not blocked:
+        logger.info(
+            "kanban message-cap halt on %s: card already moved past run %s; "
+            "terminal transition preserved", context.get("task_id"), context.get("run_id"),
+        )
+        return False
+    _append_state_block(context.get("workspace"), note)
+    return True
 
 
 def record_worker_loss(policy, reason, *, pid=None, bound=False):
@@ -416,6 +515,14 @@ def _run_task_turns(agent, frame, history, context):
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
     result = agent.run_conversation(prompt, conversation_history=history, turn_author=KANBAN_TURN_AUTHOR)
 
+    # The worker conversation hit its hard message ceiling: halt here instead of retrying or
+    # continuing a goal loop, record the handoff, and park the card blocked/needs_input. A
+    # card already handed off by a terminal tool is left exactly as the worker left it.
+    from agent.kanban_message_cap import halted_on_message_cap
+    if halted_on_message_cap(result, agent):
+        _park_card_on_message_cap(agent, context, result)
+        return result
+
     def recover(nudge):
         nonlocal result
         prior = result.get('messages') if isinstance(result, dict) else None
@@ -444,6 +551,12 @@ def _run_task_turns(agent, frame, history, context):
         nonlocal result
         result = agent.run_conversation(prompt, conversation_history=_stored_conversation(agent),
                                         turn_author=KANBAN_TURN_AUTHOR)
+        if halted_on_message_cap(result, agent):
+            # The capped turn issued no provider call; park the card and tell the goal loop the
+            # worker failed so it stops instead of judging and nudging another turn.
+            _park_card_on_message_cap(agent, context, result)
+            return {"response": result.get("final_response", ""), "failed": True,
+                    "failure_reason": "kanban_worker_message_cap"}
         return result.get('final_response', '')
     run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
         task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,

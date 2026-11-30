@@ -21,6 +21,7 @@ from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_db_notify as kbn
+from hermes_cli import kanban_prereqs as kp
 from hermes_cli import kanban_swarm as ks
 from hermes_cli import kanban_workflow
 from hermes_cli.kanban_output import (
@@ -211,6 +212,7 @@ _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
     "request-review", "request-changes", "reopen-review",
+    "approve", "revoke-approval",
     "gc",
 })
 
@@ -379,10 +381,14 @@ def _cmd_create(args: argparse.Namespace) -> int:
                              if is_dispatcher_owned_worker_context() else None),
         )
         task = kb.get_task(conn, task_id)
+        failures = kp.latest_failures(conn, task_id) if task is not None else []
     if getattr(args, "json", False):
         _print_json(_task_to_dict(task))
     else:
         print(f"Created {task_id}  ({task.status}, assignee={task.assignee or '-'})")
+        if failures:
+            print()
+            print(kp.preflight_error_text(task_id, failures))
         # Warn only for ready+assigned tasks that would sit without a dispatcher (triage/todo idle
         # by design, unassigned can't dispatch); skipped under --json so stdout stays parseable.
         if task.status == "ready" and task.assignee:
@@ -1028,8 +1034,12 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
     suffix = f": {reason}" if reason else ""
     with kbc.connect_closing() as conn:
         op = _commented(conn, reason, author, "UNBLOCK", lambda tid: kb.unblock_task(conn, tid))
-        return _bulk_apply(ids, op, lambda tid: f"Unblocked {tid}{suffix}",
-                           lambda tid: f"cannot unblock {tid} (not blocked/scheduled?)")
+
+        def fail(tid: str) -> str:
+            # A failed unblock usually means a prerequisite still fails: name it.
+            return kp.prerequisite_refusal(conn, tid) or f"cannot unblock {tid} (not blocked/scheduled?)"
+
+        return _bulk_apply(ids, op, lambda tid: f"Unblocked {tid}{suffix}", fail)
 
 
 def _cmd_request_review(args: argparse.Namespace) -> int:
@@ -1117,6 +1127,45 @@ def _cmd_promote(args: argparse.Namespace) -> int:
         else:
             print(f"cannot promote {r['task_id']}: {r['error']}", file=sys.stderr)
     return 0 if not failed else 1
+
+
+def _cmd_approve(args: argparse.Namespace) -> int:
+    """Record a per-card operator grant for an ``approval:`` prerequisite."""
+    if os.environ.get("HERMES_KANBAN_TASK"):
+        return _err("kanban approve is operator-only; a worker cannot grant its own approval")
+    author = getattr(args, "author", None) or _profile_author()
+    with kbc.connect_closing() as conn:
+        kp.grant_approval(conn, args.task_id, args.name, actor=author,
+                          note=getattr(args, "note", None))
+    print(f"Approved {args.name!r} for {args.task_id} (by {author})")
+    print(f"The card's preflight re-runs on `hermes kanban unblock {args.task_id}`.")
+    return 0
+
+
+def _cmd_revoke_approval(args: argparse.Namespace) -> int:
+    if os.environ.get("HERMES_KANBAN_TASK"):
+        return _err("kanban revoke-approval is operator-only; a worker cannot revoke a grant")
+    with kbc.connect_closing() as conn:
+        removed = kp.revoke_approval(conn, args.task_id, args.name)
+    if not removed:
+        return _err(f"kanban revoke-approval: no approval {args.name!r} recorded for {args.task_id}")
+    print(f"Revoked {args.name!r} for {args.task_id}")
+    return 0
+
+
+def _cmd_approvals(args: argparse.Namespace) -> int:
+    with kbc.connect_closing() as conn:
+        rows = kp.list_approvals(conn, getattr(args, "task", None))
+    if getattr(args, "json", False):
+        _print_json(rows)
+        return 0
+    if not rows:
+        print("(no recorded approvals)")
+        return 0
+    for row in rows:
+        note = f": {row['note']}" if row.get("note") else ""
+        print(f"{row['task_id']}  {row['name']}  by {row['granted_by']}{note}")
+    return 0
 
 
 def _cmd_archive(args: argparse.Namespace) -> int:
@@ -1351,6 +1400,7 @@ _HANDLERS = {
     "schedule": _cmd_schedule, "unblock": _cmd_unblock,
     "request-review": _cmd_request_review, "request-changes": _cmd_request_changes,
     "reopen-review": _cmd_reopen_review, "promote": _cmd_promote,
+    "approve": _cmd_approve, "revoke-approval": _cmd_revoke_approval, "approvals": _cmd_approvals,
     "archive": _cmd_archive, "tail": _cmd_tail, "dispatch": _cmd_dispatch,
     "daemon": _cmd_daemon, "watch": _cmd_watch, "stats": _cmd_stats,
     "log": _cmd_log, "runs": _cmd_runs, "heartbeat": _cmd_heartbeat,

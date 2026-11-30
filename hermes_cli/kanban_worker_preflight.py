@@ -1,8 +1,22 @@
 """A claimed card's model, resolved once for the dispatcher's pre-spawn refusal and the owner's launch
-policy, and the refusal itself. Imports no gateway runner: the dispatcher reads config only."""
+policy, the refusal itself, and the spawn call adapter. Imports no gateway runner: the dispatcher
+reads config only."""
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def call_spawn_fn(spawn_fn, task, workspace, board):
+    """Back-compat: older spawn_fn signatures (and test stubs) accept only
+    ``(task, workspace)``; pass ``board`` only when the callable supports it."""
+    import inspect
+    try:
+        sig = inspect.signature(spawn_fn)
+        if "board" in sig.parameters:
+            return spawn_fn(task, workspace, board=board)
+        return spawn_fn(task, workspace)
+    except (TypeError, ValueError):
+        return spawn_fn(task, workspace)
 
 
 def task_model(task, config) -> tuple[str, bool]:

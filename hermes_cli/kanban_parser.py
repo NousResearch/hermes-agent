@@ -354,6 +354,20 @@ _SPECS = [
         _arg("--dry-run", action="store_true", help="Validate the promotion without mutating state"),
         _arg("--json", dest="json", action="store_true", help="Emit machine-readable JSON result"),
     ], help="Manually move one or more todo/blocked tasks to ready (recovery path)"),
+    _cmd("approve", [
+        _TASK_ID,
+        _arg("name", help="Approval name the card's `approval:` prerequisite declares"),
+        _arg("--note", help="Why the protected action is approved (stored in the ledger)"),
+        _arg("--author", help="Who grants it (default: $HERMES_PROFILE or 'user')"),
+    ], help="Record an operator approval required by a card's prerequisites"),
+    _cmd("revoke-approval", [
+        _TASK_ID,
+        _arg("name", help="Recorded approval name to drop"),
+    ], help="Revoke an operator approval for one card"),
+    _cmd("approvals", [
+        _arg("--task", help="Only list approvals recorded for this task id"),
+        _json_flag(help="Emit JSON instead of the default table"),
+    ], help="List recorded card approvals"),
     _cmd("archive", [
         _arg("task_ids", nargs="*", help="Task ids to archive (default mode)"),
         _arg("--rm", dest="purge_ids", nargs="+",

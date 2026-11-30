@@ -29,6 +29,7 @@ SESSION_RECORD_DEFAULTS: dict[str, Any] = {
     "system_prompt_hash": None,
     "parent_session_id": None,
     "lineage_kind": SessionLineageKind.NONE,
+    "caller": None,
     "reset_from": None,
     "branched_from": None,
     "started_at": 0.0,

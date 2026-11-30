@@ -291,7 +291,8 @@ def route_ttl_ceiling(provider: str, base_url: str = "") -> str | None:
     Data, not code: config ``prompt_caching.route_ttl_ceilings: {<provider>: 5m|1h}`` wins, else the
     provider profile's ``prompt_cache_max_ttl``. A route that silently keeps less than it is asked
     for gets a ``5m`` ceiling so it is never asked for (or billed) the dearer tier; a gateway that
-    keeps 1h declares ``1h`` so the prompt-cache clock trusts the tier it sends.
+    keeps 1h declares ``1h`` so the prompt-cache clock trusts the tier it sends. A ceiling under 30
+    minutes also clamps the automatic (markerless) cache the clock otherwise treats as 30 minutes.
     """
     from hermes_cli.config import load_config_readonly
     from providers import get_provider_profile
@@ -309,6 +310,24 @@ def route_ttl_ceiling(provider: str, base_url: str = "") -> str | None:
         if ceiling in _CEILING_TIERS:
             return ceiling
     return None
+
+
+def prompt_cache_key_route(provider: str, base_url: str = "") -> bool:
+    """Whether the route's endpoint documents ``prompt_cache_key`` (a cache-routing hint).
+
+    Data, not code: config ``prompt_caching.prompt_cache_key_routes: {<provider>: true}``. Opt-in by
+    name because many OpenAI-compatible endpoints reject an unknown top-level field with a 400 rather
+    than ignoring it (``providers/base.py::supports_prompt_cache_key``). Route names resolve like
+    :func:`route_ttl_ceiling`: the configured provider name, then the provider whose host serves
+    ``base_url``.
+    """
+    from hermes_cli.config import load_config_readonly
+
+    section = load_config_readonly().get("prompt_caching")
+    routes = section.get("prompt_cache_key_routes") if isinstance(section, dict) else None
+    if not isinstance(routes, dict):
+        return False
+    return any(routes.get(name) is True for name in _route_names(provider, base_url))
 
 
 def _apply_system_cache_markers(

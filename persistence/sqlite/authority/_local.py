@@ -73,13 +73,15 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
         # and is not that writer. gui's in-process agent is desktop; a managed worker
         # creates with the policy label gui.
         created = created_source or None
+        caller = _row_caller(policy)
         from ..conversation._store.sessions import _own_profile_name
         conn.execute('''INSERT INTO sessions(id,source,created_source,user_id,session_key,chat_id,chat_type,
-            model,cwd,profile_name,origin_json,started_at) VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?)
+            model,cwd,profile_name,origin_json,started_at,caller)
+            VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?,?)
             ON CONFLICT(id) DO NOTHING''',
             (sid, policy['source'], created, receipt['principal_id'], route,
              entry['origin']['chat_id'], policy['model'], _row_cwd(policy), _own_profile_name(holder),
-             _json(entry['origin']), started))
+             _json(entry['origin']), started, caller))
         conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                      (route, _json(entry), started))
         conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, encoded))
@@ -97,6 +99,34 @@ def _row_cwd(policy):
         request = {}
     value = request.get('row_cwd') if isinstance(request, dict) else None
     return policy['cwd'] if not isinstance(value, str) else (value or None)
+
+
+def _row_caller(policy):
+    """The sessions-row ``caller`` a creation records: the caller tag of a oneshot run, else None.
+
+    A oneshot row is never auto-titled and its source is the same label for every run, so this
+    column is the only name it can carry. The create request's ``caller`` wins; else the client's
+    self-declared label names it; else ``client:unknown``, because a new oneshot row is never
+    unnamed. Any other source records no caller: its title and provenance belong to the user.
+    """
+    if policy.get('source') != 'oneshot':
+        return None
+    try:
+        request = json.loads(policy.get('request_json') or '{}')
+    except (TypeError, ValueError):
+        request = {}
+    if not isinstance(request, dict):
+        request = {}
+    caller = request.get('caller')
+    if isinstance(caller, str):
+        cleaned = ' '.join(caller.split())
+        if cleaned:
+            return cleaned[:120]
+    client = request.get('client')
+    name = client.get('name') if isinstance(client, dict) else None
+    if isinstance(name, str) and name.strip():
+        return f"client:{' '.join(name.split())}"[:120]
+    return "client:unknown"
 
 
 def release_handed_off_receipts(holder, *, epoch, lanes):

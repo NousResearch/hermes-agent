@@ -72,6 +72,11 @@ def _scrub_local_state(conn: sqlite3.Connection) -> None:
     gateway chat ids subscribed to task events). Caller owns the transaction.
     Run on export and again on import (an archive is untrusted input)."""
     conn.execute("DELETE FROM kanban_notify_subs")
+    # Approvals are a human grant for one board on this machine, like the chat
+    # subscriptions: never exported, never imported.
+    from hermes_cli import kanban_prereqs as kp
+
+    kp.scrub_approvals(conn)
     conn.execute(
         """
         UPDATE tasks

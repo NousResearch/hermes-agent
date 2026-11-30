@@ -36,6 +36,7 @@ from typing import List, Dict, Any, Optional, Callable
 from datetime import datetime
 from pathlib import Path
 
+from agent.oneshot_caller import session_row_caller
 from agent.session_source import CLI_FAMILY_SOURCES, session_source_for
 from hermes_constants import get_hermes_home
 from hermes_cli._startup_fast import project_root_str
@@ -349,6 +350,7 @@ class AIAgent(
                 display_name=getattr(self, "_chat_name", None) or getattr(self, "_user_name", None),
                 parent_session_id=self._parent_session_id,
                 cwd=_launch_cwd_for_session(source), profile_name=profile_for_session,
+                caller=session_row_caller(source),
             )
             origin_json = _gateway_origin_json(self)
             from agent.agent_init_session import agent_interface

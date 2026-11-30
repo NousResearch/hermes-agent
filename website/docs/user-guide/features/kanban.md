@@ -94,6 +94,80 @@ guard, not OS isolation against arbitrary direct database writes. GitHub Enterpr
 is not covered. Related publication/lifecycle work: #91230, #84254, #52311; local
 verification and publication alone are not remote acceptance.
 
+## Dispatch contracts
+
+Before a ready card is claimed, the dispatcher checks two things and parks the
+card `blocked` (kind `capability`) with one comment naming every failure when
+either is unmet. No worker is spawned, no run row is opened, and no
+`consecutive_failures` budget is spent. Fix the card or the repo, then
+`hermes kanban unblock <id>`; the check re-runs on the next tick.
+
+**Live data needs a rollback line.** A card that edits live data declares it in
+its body, either as plain lines or in a fenced `kanban-prerequisites` block:
+
+```text
+Live data: the prod Postgres orders table
+Rollback: pg_restore -d orders /backups/orders-2026-11-26.dump
+```
+
+`Live data:` (or `Touches live data:`) marks the card live-data; `none`, `no`
+or `false` says it is not. A live-data card must carry `Rollback:` (also
+`Rollback path|command|plan|steps:`) with a real value. An empty value,
+`none`, `todo`, `TBD` or a `<placeholder>` is refused: if there is no rollback,
+the card does not run. A rollback line on a card that does not declare live
+data is ignored.
+
+**A target repo needs its contract file.** For a `dir:` or `worktree:` card the
+dispatcher resolves the git toplevel of that path (for a worktree with no path,
+the board's `default_workdir`) and requires a readable, non-empty `AGENTS.md`
+there; the refusal names the exact path. `scratch` cards, and paths outside any
+git repository, are skipped: there is no repo contract to check. When
+`AGENTS.md` is absent, `.hermes.md` / `HERMES.md` is accepted as the repo
+contract, matching Hermes's own context-file priority; when `AGENTS.md` is
+present it must be readable and non-empty. Detection is declarative: a card
+that never declares live data is not checked for a rollback line.
+
+A dry run reports the same refusals in `contract_blocked` without writing
+anything.
+
+## Prerequisites and approvals
+
+A card can declare what must exist before it may queue, in a fenced block in its
+own body:
+
+````text
+```kanban-prerequisites
+secret: ~/keys/prod-service-account.json
+approval: prod-sql-apply
+policy: completion_contract == local-only
+hardware: /Volumes/Backup
+```
+````
+
+Four kinds are understood, one per line, bullet lists accepted, blank lines and
+`#` comments ignored:
+
+| Kind | Passes when |
+|------|-------------|
+| `secret: <path>` | the path is absolute (or starts with `~`), is a regular file, and is readable |
+| `approval: <name>` | `hermes kanban approve <id> <name>` recorded that name for THIS card |
+| `policy: <field> <op> <value>` | the card's own field satisfies the comparison (`==`, `!=`, `<=`, `>=`, `<`, `>` over `workspace_kind`, `completion_contract`, `tenant`, `assignee`, `project_id`, `branch_name`, `priority`, `max_runtime_seconds`, `goal_max_turns`) |
+| `hardware: <path>` | the device or mount path exists |
+
+The gate runs on every transition into `ready` (create, manual promote, unblock,
+parent-completion promotion, review reopen) and again at claim time, so a secret
+deleted after promotion still never reaches a worker. A miss parks the card
+`blocked` with `block_kind` `capability`, a `preflight` comment naming every
+missing item and its remedy, no run row, and no retry budget spent. Unknown
+kinds, unparseable lines and unknown policy fields fail closed: a typo must not
+silently disarm the gate.
+
+Approvals are per card and machine-local. `hermes kanban approve <id> <name>
+[--note "..."]` records one, `revoke-approval` drops it, and `approvals [--task
+<id>] [--json]` lists them. A board export/import never carries approvals, and
+a worker cannot grant its own (`approve`/`revoke-approval` refuse inside a
+worker). A revoked approval is caught on the next unblock or claim.
+
 ## Kanban vs. `delegate_task`
 
 They look similar; they are not the same primitive.
@@ -960,6 +1034,9 @@ hermes kanban reassign <id>... <profile>               # bulk re-assign tasks to
 hermes kanban edit <id> [--title ...] [--body ...]     # edit task title / body / priority in place
         [--priority N]
 hermes kanban promote <id>...                          # move todo/blocked tasks to ready (recovery)
+hermes kanban approve <id> <name> [--note "..."]       # record an approval a card's prerequisite needs
+hermes kanban revoke-approval <id> <name>              # drop a recorded approval
+hermes kanban approvals [--task <id>] [--json]         # list recorded approvals
 hermes kanban schedule <id> --at <ISO8601>             # set/clear a task's scheduled_at start time
 hermes kanban diagnostics [--json]                     # board health snapshot (alias: diag)
 hermes kanban link <parent_id> <child_id>
@@ -1012,6 +1089,8 @@ All commands are also available as a slash command in the interactive CLI and in
 |------------|---------|--------------|
 | `kanban.max_in_progress` | unset (unlimited) | Caps the number of simultaneously running tasks. When the board already has N running, the dispatcher skips spawning more — useful for slow workers (local LLMs, resource-constrained hosts) so they finish what they have before more pile up and time out. Invalid or below-1 values log a warning and behave as unlimited. |
 | `kanban.max_in_progress_per_profile` | unset (unlimited) | Per-profile variant of `max_in_progress` — caps how many tasks any single assignee profile may run concurrently. Useful when one profile is slow or rate-limited but others should keep flowing. Applies alongside the board-wide `max_in_progress`; both must allow a spawn for it to proceed. |
+| `kanban.max_card_spend_usd` | `5.0` | Cumulative per-card spend cap. Before the dispatcher starts another run for a card it sums the estimated `spent_usd` each earlier run reported on its `worker_result` event; at or above the cap the card is held in its lane (ready or review) with no worker and one deduped `spend_capped` event naming spend and cap. `0`, a negative number or `null` disables the cap. A run that ended without a reported cost is counted as unknown, never as zero. See [Per-card spend cap](#per-card-spend-cap). |
+| `kanban.max_worker_messages` | `150` | Hard ceiling on messages in one dispatched kanban worker conversation. When the transcript reaches it, the turn loop halts before the next provider call, a handoff note (message count, last tool step, why it paused) is written to the card comments and `<workspace>/.kanban-state.md`, and the card is parked `blocked` with `block_kind: needs_input`; recovery and goal continuation do not restart it. A card the worker already handed off (`kanban_complete`, `kanban_request_review`, `kanban_block`) keeps that terminal transition. `0`, a negative number or `null` disables the cap. `HERMES_KANBAN_MAX_MESSAGES` overrides it for fixtures and tests. |
 | `kanban.dispatch_profiles` | unset (any existing profile) | Per-home claim allowlist for boards shared across Hermes homes. When the key is present, this home's dispatcher only claims cards whose assignee is listed — fail-closed: an empty list, `null` or a bare `dispatch_profiles:` claims nothing, and a config read that fails logs a warning and claims nothing; other assignees land in `skipped_nonspawnable`. Only omitting the key means "any existing profile". `hermes kanban diagnostics` prints the resolved value for this home (`any`, the listed names, or `none (fail-closed: …)`). See [Shared boards across homes](#shared-boards-across-homes). |
 | `kanban.auto_promote_children` | `true` | After `decompose_triage_task()` produces children with no parent-blocker dependencies, they're automatically promoted to `ready` so the dispatcher can pick them up. Set to `false` to require manual review — children stay in `todo` until you promote them. |
 | `kanban.default_workdir` | unset | Board-level default working directory applied to new tasks when neither `--workspace` nor the task itself overrides it. Per-task `workspace:` still wins. |
@@ -1022,6 +1101,25 @@ kanban:
   auto_promote_children: false
   default_workdir: ~/work/active-project
 ```
+
+### Per-card spend cap
+
+Every kanban run records its estimated model spend (`spent_usd`) on the
+`worker_result` event the gateway owner writes when the run ends. Before the
+dispatcher starts another run for a card it sums that card's reported spend:
+at or above `kanban.max_card_spend_usd` (default `$5.00`) the card is held, not
+blocked. It stays in `ready` or `review`, no worker spawns, and one deduped
+`spend_capped` event names the recorded spend, the cap, and how many runs
+reported no cost. `hermes kanban dispatch` prints `Held (spend cap): <id>:
+<reason>` and reports `spend_capped` in `--json`; `describe_suppression` counts
+it as `card_spend_cap=N`.
+
+An operator can raise one card's ceiling without changing config: comment
+`spend-override: 25` as the whole first line of a card comment (the newest
+directive wins, machine-authored comments never count, and the author is
+recorded in the event). Repeat runs that ended without a readable cost are
+counted as unknown, not as zero, so a legacy run never freezes a card. Set the
+key to `0`, a negative number or `null` to disable the cap entirely.
 
 ### Scheduled task starts (`scheduled_at`)
 

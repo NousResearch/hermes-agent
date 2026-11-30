@@ -188,6 +188,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     hidden INTEGER NOT NULL DEFAULT 0,
     last_read_at REAL,
     tool_names TEXT,
+    -- The caller tag stamped at row creation (a oneshot run's invoking script, cron job or
+    -- terminal). A dedicated column, not the title: titles are unique and caller tags repeat.
+    caller TEXT,
     transcript_revision INTEGER NOT NULL DEFAULT 0,
     prompt_cache_clock TEXT,
     FOREIGN KEY (parent_session_id) REFERENCES sessions(id),

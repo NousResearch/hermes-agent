@@ -377,7 +377,7 @@ def _insert_session_row(
     chat_id: str | None = None, chat_type: str | None = None, thread_id: str | None = None,
     parent_session_id: str | None = None, cwd: str | None = None, profile_name: Optional[str] = None,
     git_repo_root: str | None = None, origin_json: str | None = None, display_name: str | None = None,
-    transport_profile: Optional[str] = None,
+    transport_profile: Optional[str] = None, caller: str | None = None,
 ) -> None:
     """Upsert a session row, never overwriting what an earlier writer set (the gateway creates a
     bare row before create_session carries the real model/prompt) — the one exception is the
@@ -414,7 +414,7 @@ def _insert_session_row(
                   chat_id=chat_id, chat_type=chat_type, thread_id=thread_id,
                   parent_session_id=parent_session_id, cwd=cwd, profile_name=profile_name,
                   git_repo_root=git_repo_root, origin_json=origin_json, display_name=display_name,
-                  transport_profile=transport_profile)
+                  transport_profile=transport_profile, caller=caller)
     holder._execute_write(lambda conn: insert_session_row_in_transaction(holder, conn, **params),
                         patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 

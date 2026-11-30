@@ -217,6 +217,10 @@ SCHEMA_HISTORY: dict[str, _TableHistory] = {
         ('32 2026-10-18T10:11Z 1fc1999769', (('+', 'transcript_revision', 'tool_names'),)),
         # Last prompt-cache event (agent/prompt_cache_clock.py), JSON; written with the token batch.
         ('33 2026-11-15T12:00Z feat/prompt-cache-clock', (('+', 'prompt_cache_clock', 'transcript_revision'),)),
+        # Caller tag stamped at row creation (agent/oneshot_caller.py): a oneshot run's invoking
+        # script, cron job or terminal. Live stores append it at the END, so the declared position
+        # only matters for a fresh create; the replay must still reach the declared order.
+        ('34 2026-11-28T11:15Z feat/oneshot-caller', (('+', 'caller', 'tool_names'),)),
         ),
     ),
     "messages": _TableHistory(

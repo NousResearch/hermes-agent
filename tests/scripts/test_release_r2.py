@@ -1310,21 +1310,37 @@ def test_ranged_download_retries_single_failed_or_truncated_part_and_chunk0_time
     chunk0_calls = [0]
     clock = [1000.0]
     monkeypatch.setattr(r2.time, "monotonic", lambda: clock[0])
+    # Attempt 1 must time out with body bytes still to read. The client's first socket read
+    # returns at most the headers and the half body sent so far; the clock jumps past attempt 1's
+    # 90s part budget as that read returns, and only then is the rest sent, so the next read
+    # observes the expired deadline. (Jumping the clock in the handler raced: one read could
+    # take the headers and the whole body, and attempt 1 succeeded about 1 run in 5.)
+    client_read = threading.Event()
+    original_readinto = r2._BudgetedSocketReader.readinto
+
+    def readinto_then_expire(self, buffer):
+        count = original_readinto(self, buffer)
+        if not client_read.is_set():
+            clock[0] += 95.0
+            client_read.set()
+        return count
+
+    monkeypatch.setattr(r2._BudgetedSocketReader, "readinto", readinto_then_expire)
 
     def chunk0_timeout_once(handler):
         rng = handler.headers.get("Range", "")
         if rng == "bytes=0-16383":
             chunk0_calls[0] += 1
             if chunk0_calls[0] == 1:
-                # Advance past attempt 1's 90s part budget before sending >8 KiB so the second
-                # BufferedReader.readinto() call observes the expired per-attempt deadline.
-                clock[0] += 95.0
                 handler.send_response(206)
                 handler.send_header("Content-Range", f"bytes 0-16383/{len(big_payload)}")
                 handler.send_header("Content-Length", "16384")
                 handler.end_headers()
                 try:
-                    handler.wfile.write(big_payload[:16384])
+                    handler.wfile.write(big_payload[:8192])
+                    handler.wfile.flush()
+                    assert client_read.wait(10)
+                    handler.wfile.write(big_payload[8192:16384])
                     handler.wfile.flush()
                 except OSError:
                     pass

@@ -108,14 +108,18 @@ async def mark_read(connection, ref, params):
 
 
 def _continuable(store, session_id):
-    """``(stored policy, generation)`` of a finished inbox run still on its cron policy, else None."""
-    record = store.sessions.get(session_id)
+    """``(owner, stored policy, generation)`` of a finished inbox run still on its cron policy, else None.
+    Compression splits the run: the policy receipt stays on the lineage root (the admission identity),
+    while the marker and the finished state are the live tip's, so a reply through either id reads both."""
+    lineage = store.lineage.lineage(session_id)
+    owner = lineage[0] if lineage else session_id
+    record = store.sessions.get(store.lineage.tip(owner) or owner)
     if record is None or record.ended_at is None or not isinstance((record.model_config or {}).get(INBOX_MARKER), dict):
         return None
-    stored = store.bindings.receipt(session_id).policy
+    stored = store.bindings.receipt(owner).policy
     if stored.get('source') != 'cron':
         return None
-    return stored, record.runtime_generation
+    return owner, stored, store.sessions.get(owner).runtime_generation
 
 
 def _interactive_policy(authority, session_id, stored, surface, desktop_local):
@@ -142,7 +146,7 @@ def _clear_prompt_snapshot(store, session_id):
     target = store.bindings.receipt(session_id).current_target
     store.sessions.update_system_prompt(target, None)
     store.sessions.update_tool_pin(target, None)
-    store.sessions.patch_model_config(session_id, {CONTINUED: True})
+    store.sessions.patch_model_config_at_tip(session_id, {CONTINUED: True})  # beside the marker
 
 
 async def continue_if_inbox(connection, ref):
@@ -155,17 +159,17 @@ async def continue_if_inbox(connection, ref):
     surface = continuing_surface(connection.actor, connection.transport)
     if surface not in CONTINUE_SOURCES:
         return  # the run keeps its read-only refusal on a surface that may not continue it
-    stored, generation = found
+    owner, stored, generation = found
     from gateway.session_authorities import owner_scope
     from gateway.session_policy_refresh import _publish
     from gateway.session_runtime_workers import tracked_write
     with owner_scope(authority):
-        policy = await asyncio.to_thread(_interactive_policy, authority, ref.session_id, stored, surface,
+        policy = await asyncio.to_thread(_interactive_policy, authority, owner, stored, surface,
                                          getattr(connection.transport, 'desktop_local', False))
-    await asyncio.to_thread(_clear_prompt_snapshot, store, ref.session_id)
+    await asyncio.to_thread(_clear_prompt_snapshot, store, owner)
     try:
         await tracked_write(authority, partial(store.runtime.commit_refreshed_policy, authority.epoch,
-                                               session_id=ref.session_id, old=stored, new=asdict(policy),
+                                               session_id=owner, old=stored, new=asdict(policy),
                                                generation=generation),
                             then=lambda _generation: _publish(authority, ref))
     except AuthorityRefusal as refusal:

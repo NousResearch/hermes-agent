@@ -7,9 +7,7 @@ endpoint's credential → ``OPENAI_API_KEY``."""
 
 from __future__ import annotations
 
-import io
 import logging
-import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.secret_scope import get_secret, get_secret_str
@@ -17,8 +15,8 @@ from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio,
 from plugins.image_gen._common import (
     GPT_IMAGE_2_API_MODEL as API_MODEL, GPT_IMAGE_2_DEFAULT as DEFAULT_MODEL, GPT_IMAGE_2_TIERS,
     StaticImageGenProvider, collect_source_images, error_factory, import_openai, load_image_gen_config,
-    materialize_image, openai_importable, prompt_required_error, record_token_usage, resolve_static_model,
-    size_for)
+    materialize_image, named_image_file, openai_importable, prompt_required_error, record_token_usage,
+    resolve_static_model, size_for)
 
 logger = logging.getLogger(__name__)
 
@@ -92,42 +90,6 @@ def _build_client(openai: Any, base_url: str, api_key: str) -> Any:
     return openai.OpenAI(**kwargs)
 
 
-def _load_image_bytes(ref: str) -> tuple[bytes, str]:
-    """Load ``(data, filename)`` from a URL, data URI or local path; raises on IO/network error."""
-    ref = ref.strip()
-    lower = ref.lower()
-    if lower.startswith(("http://", "https://")):
-        from tools.url_safety import create_ssrf_safe_client, is_safe_url
-
-        if not is_safe_url(ref):
-            raise ValueError(f"Image reference URL failed the SSRF safety check: {ref}")
-        with create_ssrf_safe_client(timeout=60, follow_redirects=True) as client:
-            resp = client.get(ref)
-        resp.raise_for_status()
-        name = ref.split("?", 1)[0].rsplit("/", 1)[-1] or "image.png"
-        return resp.content, name
-    if lower.startswith("data:"):
-        import base64
-
-        header, _, b64 = ref.partition(",")
-        ext = (header.split("image/", 1)[1].split(";", 1)[0] if "image/" in header else "") or "png"
-        return base64.b64decode(b64), f"image.{ext}"
-    from agent.file_safety import raise_if_read_blocked  # credential-read guard before local bytes
-
-    raise_if_read_blocked(ref)
-    with open(ref, "rb") as fh:
-        data = fh.read()
-    return data, os.path.basename(ref) or "image.png"
-
-
-def _named_bytes_io(ref: str) -> io.BytesIO:
-    """``images.edit()`` expects named file-like objects for correct multipart."""
-    data, fname = _load_image_bytes(ref)
-    bio = io.BytesIO(data)
-    bio.name = fname
-    return bio
-
-
 class OpenAIImageGenProvider(StaticImageGenProvider):
     """OpenAI ``images.generate`` / ``images.edit`` backend with selectable API models."""
 
@@ -183,7 +145,7 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
             request["quality"] = meta["quality"]
         if is_edit:
             try:
-                files = [_named_bytes_io(ref) for ref in sources]
+                files = [named_image_file(ref) for ref in sources]
             except Exception as exc:
                 return fail(f"Could not load source image for editing: {exc}", "io_error")
             request["image"] = files if len(files) > 1 else files[0]

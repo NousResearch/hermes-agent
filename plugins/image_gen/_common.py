@@ -111,6 +111,44 @@ def collect_source_images(
     return sources[:limit] if limit is not None else sources
 
 
+def load_image_bytes(ref: str) -> tuple[bytes, str]:
+    """Load ``(data, filename)`` from a URL, data URI or local path; raises on IO/network error."""
+    ref = ref.strip()
+    lower = ref.lower()
+    if lower.startswith(("http://", "https://")):
+        from tools.url_safety import create_ssrf_safe_client, is_safe_url
+
+        if not is_safe_url(ref):
+            raise ValueError(f"Image reference URL failed the SSRF safety check: {ref}")
+        with create_ssrf_safe_client(timeout=60, follow_redirects=True) as client:
+            resp = client.get(ref)
+        resp.raise_for_status()
+        name = ref.split("?", 1)[0].rsplit("/", 1)[-1] or "image.png"
+        return resp.content, name
+    if lower.startswith("data:"):
+        import base64
+
+        header, _, b64 = ref.partition(",")
+        ext = (header.split("image/", 1)[1].split(";", 1)[0] if "image/" in header else "") or "png"
+        return base64.b64decode(b64), f"image.{ext}"
+    from agent.file_safety import raise_if_read_blocked  # credential-read guard before local bytes
+
+    raise_if_read_blocked(ref)
+    with open(ref, "rb") as fh:
+        data = fh.read()
+    return data, os.path.basename(ref) or "image.png"
+
+
+def named_image_file(ref: str) -> "io.BytesIO":
+    """A source image as the named file-like object ``images.edit()`` needs for correct multipart."""
+    import io
+
+    data, fname = load_image_bytes(ref)
+    bio = io.BytesIO(data)
+    bio.name = fname
+    return bio
+
+
 def catalog_rows(
     models: dict[str, dict[str, Any]],
     fields: Iterable[str] = ("display", "speed", "strengths", "price"), *,

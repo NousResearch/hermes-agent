@@ -995,6 +995,8 @@ def _sync_nix(nix: NixPackage, extras, *, plugins: PluginInput | None, repair: b
     if repair:
         raise InstallError("venv", "this install's dependency environment is part of its Nix package",
                            "rebuild or reinstall the package")
+    if unavailable := nix.unavailable(extras or ()):
+        raise InstallError("venv", "this Nix package cannot provide " + ", ".join(unavailable), "nothing was changed")
     change = _publication(plugins)
     members, enabled = (_nix_changed_members(change), ()) if change is not None else _nix_members(plugins, extras)
     lacking = nix.missing(extras or (), members, enabled)

@@ -46,8 +46,8 @@ import type { Session } from 'electron'
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
 import { HERMES_API_EXPECTED_404 } from './api-expected-404'
 import {
+  type BackendFetchOptions,
   destroyKeepaliveAgents,
-  freshJsonAgentFor,
   htmlResponseError,
   httpStatusError,
   jsonAgentFor,
@@ -5184,11 +5184,7 @@ function fetchJson(url, token, options: any = {}) {
 
         const parsed = new URL(url)
         const client = parsed.protocol === 'https:' ? https : http
-        // freshSocket bypasses the keep-alive pool: a health probe that must
-        // tell "stale pooled socket" (wedge leftover) from "backend gone" needs
-        // a socket that cannot have come from the pool. Bulk traffic keeps the
-        // shared pooled agent above.
-        const agent = options.freshSocket ? freshJsonAgentFor(parsed.protocol) : jsonAgentFor(parsed.protocol)
+        const agent = jsonAgentFor(parsed.protocol, options.freshSocket)
         const timeoutMs = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -10267,7 +10263,7 @@ async function ensureRegistryBackend(
   // One remote `hermes serve` per SSH host: a named profile rides the default backend when it can.
   const shared = existing ? null : await resolveSharedSshProfileBackend(source, profile, {
     ensureDefault: (): Promise<any> => ensureRegistryBackend(id, 'default', managedUpdateCorrelation, { passive }),
-    listProfiles: descriptor => getJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 })
+    listProfiles: descriptor => fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 })
   })
 
   if (shared) {
@@ -10287,6 +10283,7 @@ async function ensureRegistryBackend(
       ensureHealthyPooledRemoteBackendForDispatch({
         connectionPromise,
         currentConnectionPromise: () => backendPool.get(key)?.connectionPromise || null,
+        log: rememberLog,
         probe: (connection, requestPath, options) => fetchJsonForBackend(connection, requestPath, options),
         reconnect: () => ensureRegistryBackend(id, profile, '', { passive }),
         retire: async (error: any) => {
@@ -11347,8 +11344,8 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
         assertCurrentAttempt: () => backendConnectionState.assertCurrentAttempt(connectionAttempt),
         advanceBootProgress,
         waitForRemote: waitForRemoteHermes,
-        readProfiles: descriptor => getJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
-        readStatus: descriptor => getJsonForBackend(descriptor, '/api/status', { timeoutMs: 8_000 }),
+        readProfiles: descriptor => fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
+        readStatus: descriptor => fetchJsonForBackend(descriptor, '/api/status', { timeoutMs: 8_000 }),
         connectionProfile: desktopProfilePreferences.connectionProfile,
         // The machine-local preference stays: only this remote does not serve it.
         onProfileRestored: profile => {
@@ -13621,7 +13618,7 @@ ipcMain.handle('hermes:connection:revalidate', async () => {
         connectionPromise,
         currentConnectionPromise: () => backendConnectionState.getPromise(),
         log: rememberLog,
-        probe: (connection, path, options) => fetchJsonForBackend(connection, path, options),
+        probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
         resetConnection: () => resetHermesConnectionState({ soft: true }),
         tracker: remoteLiveness
       }),
@@ -13651,7 +13648,7 @@ function revalidatePool() {
   return revalidatePooledRemoteBackends({
     entries: backendPool.entries(),
     log: rememberLog,
-    probe: (connection, path, options) => fetchJsonForBackend(connection, path, options),
+    probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
     stopBackend: stopPoolBackend,
     tracker: pooledRemoteLiveness
   })
@@ -13686,7 +13683,7 @@ function revalidateSuspectPoolAfterResume() {
     revalidateSuspectPooledRemoteBackends({
       entries: backendPool.entries(),
       log: rememberLog,
-      probe: (connection, path, options) => fetchJsonForBackend(connection, path, options),
+      probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
       rebuild: poolKey => redialPoolBackendAfterResume(poolKey),
       retire: async poolKey => {
         await stopPoolBackend(poolKey)
@@ -14273,7 +14270,7 @@ const SSH_INVENTORY_RETRY_MS = 60_000
 // Stable backend identity per registered connection: the `install_id` its /api/status reports,
 // TTL-cached in `connectionInstallIds` (see registry-backend-identity.ts).
 const probeConnectionInstallId = (connectionId: string, descriptor: any) =>
-  probeCachedConnectionInstallId(connectionId, () => getJsonForBackend(descriptor, '/api/status', { timeoutMs: 8_000 }))
+  probeCachedConnectionInstallId(connectionId, () => fetchJsonForBackend(descriptor, '/api/status', { timeoutMs: 8_000 }))
 
 async function probeSshProfileInventory(connection) {
   if (
@@ -14420,7 +14417,7 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
             )
 
             const { body, installId } = await fetchRosterSourceData(
-              () => getJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
+              () => fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: 8_000 }),
               () => probeConnectionInstallId(connection.id, descriptor)
             )
 
@@ -14671,17 +14668,13 @@ async function postJsonForBackend(descriptor, path, body, opts: any = {}) {
 }
 
 // GET twin of postJsonForBackend.
-async function getJsonForBackend(descriptor, path, opts: any = {}) {
-  return fetchJsonForBackend(descriptor, path, opts)
-}
-
 // Any-method REST call against a resolved backend descriptor, the one sink for renderer-routed paths (so the
 // join refuses any path that would move the credentials off the backend origin). OAuth backends prefer a native
 // bearer (cookieless RFC 8252) and fall back to the cookie partition; token/local use the session-token header.
 async function fetchJsonForBackend(
   descriptor,
   path,
-  opts: { method?: string; body?: unknown; upload?: unknown; timeoutMs?: number; profileScoped?: boolean; freshSocket?: boolean } = {}
+  opts: BackendFetchOptions = {}
 ) {
   const url = joinBackendApiUrl(descriptor.baseUrl, path)
 
@@ -14708,13 +14701,8 @@ async function fetchJsonForBackend(
   }
 
   if (descriptor.authMode === 'oauth') {
-    const options = {
-      method: opts.method,
-      body: opts.body,
-      timeoutMs: opts.timeoutMs,
-      freshSocket: opts.freshSocket,
-      headers: descriptor.headers
-    }
+    const { method, body, timeoutMs, freshSocket } = opts
+    const options = { method, body, timeoutMs, freshSocket, headers: descriptor.headers }
 
     // The bearer leg is fetchJson, which carries multipart; the cookie leg rides electron.net with
     // JSON headers only, so an upload there fails loudly rather than corrupting the file.
@@ -15418,7 +15406,7 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   const registrySources = registrySourcesOverride || (await pooledRegistrySessionSources())
 
   if (registrySources.length) {
-    const getRegistryJson = (descriptor, path) => getJsonForBackend(descriptor, path, { timeoutMs: 10_000 })
+    const getRegistryJson = (descriptor, path) => fetchJsonForBackend(descriptor, path, { timeoutMs: 10_000 })
     // RT-42: count each backend (install_id) once; remote-override profiles are another backend.
     const identity = { primaryBackendId: await primaryBackendInstallId(), unknownPrimaryProfiles: remoteProfiles }
     total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity)
@@ -15479,7 +15467,7 @@ const primaryBackendInstallId = createPrimaryInstallIdResolver({
   // The backend the aggregate was read from (the app-global remote in mixed mode), so its rows
   // are not counted again when that server is also a registry source.
   resolve: () => globalRemoteSessions.aggregateBackend(),
-  status: descriptor => getJsonForBackend(descriptor, '/api/status', { timeoutMs: 2_000 }),
+  status: descriptor => fetchJsonForBackend(descriptor, '/api/status', { timeoutMs: 2_000 }),
   ttlMs: INSTALL_ID_TTL_MS,
   negativeTtlMs: INSTALL_ID_NEGATIVE_TTL_MS
 })

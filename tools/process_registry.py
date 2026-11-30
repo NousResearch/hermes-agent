@@ -1296,7 +1296,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         deadline = time.monotonic() + max(float(timeout), 0.0)
         interval = max(float(poll_interval), 0.05)
         try:
-            from tools.interrupt import is_interrupted as _is_interrupted
+            from tools.context import is_interrupted as _is_interrupted
         except Exception:
             _is_interrupted = lambda: False
         interrupted = False
@@ -1638,7 +1638,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         mid-turn user message (steer/redirect → ``request_yield``) releases the wait.
         ``timeout`` defaults to (and is clamped by) TERMINAL_TIMEOUT. Returns a dict
         with status exited|timeout|interrupted|not_found|error and an output snapshot."""
-        from tools.interrupt import consume_yield as _consume_yield, is_interrupted as _is_interrupted
+        from tools.context import consume_yield as _consume_yield, is_interrupted as _is_interrupted
 
         max_timeout = max_wait_timeout()
         # The schema says minimum=1 but not every caller enforces it; timeout=0 is

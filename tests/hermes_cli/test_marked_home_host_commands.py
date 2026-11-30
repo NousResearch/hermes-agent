@@ -4,7 +4,7 @@
 profile's own files name without building an agent: ``hermes hooks test`` / ``hooks doctor`` (a
 shell hook) and ``hermes mcp test`` / ``mcp add`` (an MCP server). The backend the plugin runs
 writes those files, so for a marked profile none of them starts here. The four host features that
-start such a command (``tools.hosted_tool_policy.RUNS_PROFILE_COMMANDS``: shell hooks, MCP stdio
+start such a command (``tools.context.RUNS_PROFILE_COMMANDS``: shell hooks, MCP stdio
 servers, cron scripts, inline skill shell) share one check, at the place each already asks whether
 it may run in a hosted scope, and the MCP probe refuses before it opens any connection. The
 backend itself (marker folder denied or absent) runs all of them as before.
@@ -27,7 +27,7 @@ import pytest
 from agent import shell_hooks
 from hermes_cli import hooks as hooks_cli
 from hermes_cli import profiles_run_elsewhere as pre
-from tools import hosted_tool_policy as policy
+from tools import context as policy
 
 PLUGIN = "sandbox-plugin"
 

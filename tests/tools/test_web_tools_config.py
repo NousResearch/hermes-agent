@@ -578,7 +578,7 @@ class TestWebSearchSchema:
 
         with patch("tools.web_tools._get_search_backend", return_value="parallel"), \
              patch("agent.web_search_registry.get_provider", return_value=fake_provider), \
-             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("tools.context.is_interrupted", return_value=False), \
              patch.object(tools.web_tools._debug, "log_call"), \
              patch.object(tools.web_tools._debug, "save"):
             result = json.loads(tools.web_tools.web_search_tool("docs", limit=500))
@@ -606,7 +606,7 @@ class TestWebSearchErrorHandling:
 
         with patch("tools.web_tools._get_search_backend", return_value="firecrawl"), \
              patch("agent.web_search_registry.get_provider", return_value=fake_provider), \
-             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("tools.context.is_interrupted", return_value=False), \
              patch.object(tools.web_tools._debug, "log_call") as mock_log_call, \
              patch.object(tools.web_tools._debug, "save"):
             result = json.loads(tools.web_tools.web_search_tool("test query", limit=3))

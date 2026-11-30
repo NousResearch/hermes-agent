@@ -478,7 +478,7 @@ event("tool.output_risk", ToolOutputRiskPayload, doc="Tool output was classified
 
 
 class ToolProgressPayload(Payload):
-    """``agent.tool_progress_relay.tool_progress_payload`` — an MCP server's
+    """``tools.context.tool_progress_payload`` — an MCP server's
     ``notifications/progress`` for a running call, throttled to one per 500 ms per call."""
 
     tool_id: str

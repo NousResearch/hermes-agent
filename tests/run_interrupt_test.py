@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 from agent.iteration_budget import IterationBudget
 from run_agent import AIAgent
 from tools.delegate_tool import _run_single_child
-from tools.interrupt import set_interrupt, is_interrupted
+from tools.context import set_interrupt, is_interrupted
 
 def main() -> int:
     set_interrupt(False)

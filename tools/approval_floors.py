@@ -60,7 +60,7 @@ def _save_blocked_payload(command: str) -> str | None:
     reads, so the hint points the model at smaller commands or at the user instead. Nothing runs
     here. Returns the path, or None on any failure. Never in a hosted scope: the command is the
     tenant's, and a host path would mean nothing inside its sandbox."""
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if not host_feature_enabled("tool_host_artifacts"):
         return None
     try:

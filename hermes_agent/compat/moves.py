@@ -22,6 +22,11 @@ MOVES: dict[str, str] = {
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
     "tools.tts_streaming": "speech.synthesis.streaming",
     "tools.url_safety": "utils.url_safety",
+    # tools/context.py holds three old modules; tools.interrupt comes first because path guards judge a
+    # file by its first key. Pinned catalog plugins import the first and the last; releases reach the last two.
+    "tools.interrupt": "tools.context",
+    "tools.hosted_tool_policy": "tools.context",
+    "tools.thread_context": "tools.context",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
     "tools.browser_session_cdp": "browser.session_cdp",
     "tools.browser_session_lifecycle": "browser.session_lifecycle",

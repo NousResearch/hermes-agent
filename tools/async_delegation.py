@@ -26,7 +26,7 @@ from persistence.authority.coordination import (
     DELEGATION_REPLAY_MAX_AGE_SECONDS, OwnerStamp,
 )
 from tools.daemon_pool import DaemonThreadPoolExecutor
-from tools.thread_context import propagate_context_to_thread
+from tools.context import propagate_context_to_thread
 from tools.async_delegation_worker import worker_ledger, require_ledger_owner
 from tools.delegate_tool_progress import SUBAGENT_FAILURE_STATUSES
 from tools.delegation_redaction import redact_child_result, redact_completion_event

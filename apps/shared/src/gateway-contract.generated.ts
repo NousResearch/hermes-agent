@@ -6234,7 +6234,7 @@ export interface ToolOutputRiskPayload {
   findings: string[]
   redacted: boolean
 }
-/** ``agent.tool_progress_relay.tool_progress_payload`` — an MCP server's ``notifications/progress`` for a running call, throttled to one per 500 ms per call. */
+/** ``tools.context.tool_progress_payload`` — an MCP server's ``notifications/progress`` for a running call, throttled to one per 500 ms per call. */
 export interface ToolProgressPayload {
   tool_id: string
   name: string

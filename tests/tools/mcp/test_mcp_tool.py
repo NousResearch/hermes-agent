@@ -879,7 +879,7 @@ class TestRunOnMCPLoopInterrupts:
 
     def test_interrupt_cancels_waiting_mcp_call(self):
         import tools.mcp.client as mcp_mod
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         loop = asyncio.new_event_loop()
         thread = threading.Thread(target=loop.run_forever, daemon=True)

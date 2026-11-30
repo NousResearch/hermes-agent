@@ -216,7 +216,7 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "")
     except Exception:
         capture_limit = 50_000
     spill_path = None
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if not host_feature_enabled("tool_host_artifacts"):  # a hosted agent's output is never teed here
         return _BoundedOutputCollector(capture_limit, control_marker=control_marker)
     try:

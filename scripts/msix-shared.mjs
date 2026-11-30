@@ -257,7 +257,7 @@ export const EMBEDDED_APPINSTALLER_PATH = 'app\\resources\\Update.appinstaller'
  * release packages embed AutoUpdate.
  *
  * @param {{ tag?: string, store?: boolean, light?: boolean, channelRequest?: unknown, publicUrl?: string | null, variant?: string }} params
- * @returns {{ channel: 'stable' | 'canary', selfUri: string, bundleUriFor: (name: string, version: string) => string } | null}
+ * @returns {{ channel: 'stable' | 'canary', publicBase: string } | null}
  */
 export function sideloadAutoUpdateFeed({ tag, store, light, channelRequest, publicUrl, variant }) {
   if (store || light || channelRequest || variant !== 'bundled') return null
@@ -270,11 +270,15 @@ export function sideloadAutoUpdateFeed({ tag, store, light, channelRequest, publ
 
   const base = String(publicUrl || '').trim().replace(/\/+$/, '')
   if (!/^https:\/\/[^/\s]+/i.test(base)) return null
-  return {
-    channel,
-    selfUri: `${base}/releases/win32/${channel}/${channel}.appinstaller`,
-    bundleUriFor: (name, version) => `${base}/releases/win32/${channel}/${name}-${version}-win.msixbundle`
-  }
+  return { channel, publicBase: base }
+}
+
+/** The universal bundle stage-msixbundle.mjs builds and the release archive keys.
+ * @param {string} name
+ * @param {string} version
+ */
+export function msixBundleName(name, version) {
+  return `${name}-${version}-win.msixbundle`
 }
 
 /** @param {string} value */
@@ -309,24 +313,27 @@ export function embedAutoUpdateManifest(xml, appInstallerPath = EMBEDDED_APPINST
 }
 
 /**
- * Render the embedded Update.appinstaller XML matching scripts/bundles/release_artifacts.py.
+ * Write the Update.appinstaller a sideload MSIX embeds through the one App Installer writer
+ * (scripts.bundles.release_artifacts.write_embedded_appinstaller), which also owns the feed
+ * and bundle URLs promotion publishes. The bundled toolchain supplies Python, as for
+ * channelBuildRequest.
  *
- * @param {{ identity: string, publisher: string, version: string, selfUri: string, bundleUri: string }} params
+ * @param {string} out
+ * @param {{ tag: string, archive: string, bundle: string, identity: string, publisher: string, version: string, publicBase: string }} facts
+ * @param {NodeJS.ProcessEnv} [env]
  */
-export function renderEmbeddedAppInstaller({ identity, publisher, version, selfUri, bundleUri }) {
-  if (!identity || !publisher || !version || !selfUri || !bundleUri) {
-    throw new Error('Embedded Update.appinstaller requires identity, publisher, version, selfUri, and bundleUri')
-  }
-  return [
-    '<?xml version="1.0" encoding="utf-8"?>',
-    `<AppInstaller xmlns="http://schemas.microsoft.com/appx/appinstaller/2017/2" Uri="${xmlAttrEscape(selfUri)}" Version="${xmlAttrEscape(version)}">`,
-    `  <MainBundle Name="${xmlAttrEscape(identity)}" Publisher="${xmlAttrEscape(publisher)}" Version="${xmlAttrEscape(version)}" Uri="${xmlAttrEscape(bundleUri)}" />`,
-    '  <UpdateSettings>',
-    '    <OnLaunch HoursBetweenUpdateChecks="12" />',
-    '  </UpdateSettings>',
-    '</AppInstaller>',
-    ''
-  ].join('\n')
+export function writeEmbeddedAppInstaller(out, { tag, archive, bundle, identity, publisher, version, publicBase }, env = process.env) {
+  const writer = [
+    'import json, sys',
+    'from pathlib import Path',
+    'sys.path.insert(0, sys.argv[1])',
+    'from scripts.bundles.release_artifacts import write_embedded_appinstaller',
+    'write_embedded_appinstaller(Path(sys.argv[2]), **json.loads(sys.stdin.read()))'
+  ].join('; ')
+  const facts = { tag, archive, bundle, identity, publisher, version, public_base: publicBase }
+  execFileSync(env.HERMES_PYTHON || 'python', ['-I', '-S', '-c', writer, path.resolve(import.meta.dirname, '..'), out], {
+    env, input: JSON.stringify(facts), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000
+  })
 }
 
 /** MsixTarget derives its quad from app semver even when shortVersion is set.

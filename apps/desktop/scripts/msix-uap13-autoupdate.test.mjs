@@ -9,7 +9,6 @@ import {
   appIdentity,
   embedAutoUpdateManifest,
   OUT_OF_STORE_PUBLISHER,
-  renderEmbeddedAppInstaller,
   sideloadAutoUpdateFeed
 } from '../../../scripts/msix-shared.mjs'
 import { stageReleaseManifest, stageStoreManifest } from './before-build.mjs'
@@ -64,12 +63,28 @@ function makeFixture({ store = false, light = false, canary = false, tag = 'v0.2
   return { root, app }
 }
 
+/** @param {string} xml @param {string} tag */
+function attributes(xml, tag) {
+  const element = xml.match(new RegExp(`<${tag}\\b[^>]*>`))
+  if (!element) throw new Error(`no <${tag}> in ${xml}`)
+  return Object.fromEntries([...element[0].matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [key, value]))
+}
+
+const assets = 'https://hermes-assets.nousresearch.com'
+
+// Stable promotion points its feed at the receipt-bound archive copy of the bundle; canary
+// publication keeps its copy beside the feed (scripts/bundles/release_artifacts.py).
 test.each([
-  ['v0.27.1', false, 'stable', 'NousResearch.HermesBundled'],
-  ['canary.20260907T001800Z-v0.27.1', true, 'canary', 'NousResearch.HermesBundledCanary']
+  ['v0.27.1', 'rc.2-v0.27.1', false, 'NousResearch.HermesBundled',
+    'releases/win32/stable/stable.appinstaller', version => `releases/tag/rc.2-v0.27.1/HermesBundled-${version}-win.msixbundle`],
+  // No archive ref: the bundle stages under the payload tag, as the workflow's handoff stage does.
+  ['v0.27.1', '', false, 'NousResearch.HermesBundled',
+    'releases/win32/stable/stable.appinstaller', version => `releases/tag/v0.27.1/HermesBundled-${version}-win.msixbundle`],
+  ['canary.20260907T001800Z-v0.27.1', '', true, 'NousResearch.HermesBundledCanary',
+    'releases/win32/canary/canary.appinstaller', version => `releases/win32/canary/HermesBundled-${version}-win.msixbundle`]
 ])(
-  'sideload release manifest %s embeds uap13:AutoUpdate and stages Update.appinstaller',
-  (tag, canary, channel, expectedIdentity) => {
+  'sideload release manifest %s (archive "%s") embeds uap13:AutoUpdate and the descriptor its promotion publishes',
+  (tag, archive, canary, expectedIdentity, feed, bundle) => {
     const { app } = makeFixture({ canary, tag })
     if (canary) {
       fs.mkdirSync(path.join(app, 'build'), { recursive: true })
@@ -79,7 +94,8 @@ test.each([
       ...process.env,
       HERMES_DESKTOP_VARIANT: 'bundled',
       HERMES_PAYLOAD_TAG: tag,
-      CLOUDFLARE_R2_PUBLIC_URL: 'https://hermes-assets.nousresearch.com/'
+      HERMES_ARCHIVE_TAG: archive,
+      CLOUDFLARE_R2_PUBLIC_URL: `${assets}/`
     }
     const stagedPath = stageReleaseManifest(app, tag, env)
     const manifest = fs.readFileSync(stagedPath, 'utf8')
@@ -91,17 +107,19 @@ test.each([
       /<Properties>[\s\S]*<uap13:AutoUpdate>\s*<uap13:AppInstaller File="app\\resources\\Update\.appinstaller" \/>\s*<\/uap13:AutoUpdate>[\s\S]*<\/Properties>/
     )
 
-    const aiPath = path.join(app, 'build', 'Update.appinstaller')
-    expect(fs.existsSync(aiPath)).toBe(true)
-    const aiXml = fs.readFileSync(aiPath, 'utf8')
-    expect(aiXml).toContain(`Uri="https://hermes-assets.nousresearch.com/releases/win32/${channel}/${channel}.appinstaller"`)
-    expect(aiXml).toContain(`Name="${expectedIdentity}"`)
-    expect(aiXml).toContain(`Publisher="${OUT_OF_STORE_PUBLISHER}"`)
-    expect(aiXml).toContain(`Version="${version}"`)
-    expect(aiXml).toContain(
-      `Uri="https://hermes-assets.nousresearch.com/releases/win32/${channel}/HermesBundled-${version}-win.msixbundle"`
-    )
-    expect(aiXml).toContain('<OnLaunch HoursBetweenUpdateChecks="12" />')
+    const aiXml = fs.readFileSync(path.join(app, 'build', 'Update.appinstaller'), 'utf8')
+    expect(attributes(aiXml, 'AppInstaller')).toEqual({
+      xmlns: 'http://schemas.microsoft.com/appx/appinstaller/2017/2',
+      Uri: `${assets}/${feed}`,
+      Version: version
+    })
+    expect(attributes(aiXml, 'MainBundle')).toEqual({
+      Name: expectedIdentity,
+      Publisher: OUT_OF_STORE_PUBLISHER,
+      Version: version,
+      Uri: `${assets}/${bundle(version)}`
+    })
+    expect(attributes(aiXml, 'OnLaunch')).toEqual({ HoursBetweenUpdateChecks: '12' })
   }
 )
 
@@ -130,17 +148,9 @@ test('Store, commit, dev, light, and channel-request builds strictly exclude uap
   const baseTemplate = fs.readFileSync(path.join(desktop, 'assets/msix-manifest.xml'), 'utf8')
   expect(baseTemplate).not.toContain('uap13')
 
-  // Helper sanity checks.
+  // Helper sanity check.
   const embedded = embedAutoUpdateManifest(baseTemplate)
   expect(embedded).toContain('<uap13:AppInstaller File="app\\resources\\Update.appinstaller" />')
-  const ai = renderEmbeddedAppInstaller({
-    identity: 'NousResearch.HermesBundled',
-    publisher: OUT_OF_STORE_PUBLISHER,
-    version: '2026.5761.123.0',
-    selfUri: `${base}/releases/win32/stable/stable.appinstaller`,
-    bundleUri: `${base}/releases/win32/stable/HermesBundled-2026.5761.123.0-win.msixbundle`
-  })
-  expect(ai).toContain('xmlns="http://schemas.microsoft.com/appx/appinstaller/2017/2"')
 })
 
 test('electron-builder win.extraResources includes Update.appinstaller only for sideload release builds', async () => {

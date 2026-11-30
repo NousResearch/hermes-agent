@@ -145,10 +145,15 @@ class RateLimited(Exception):
     errcode = "M_LIMIT_EXCEEDED"
 
 
+class BadGateway(Exception):
+    """mautrix's shape for a proxy 502 during a homeserver blip."""
+    http_status = 502
+
+
 @pytest.mark.asyncio
 async def test_rate_limited_catch_up_keeps_the_cursor(harness, monkeypatch):
     """429s on the catch-up sync back off and retry the same cursor; a throttle outlasting the backoff fails the
-    connect with the checkpoint untouched, and the reconnect still answers the offline message."""
+    connect with the checkpoint untouched, and the reconnect rides out mixed 429/502s to answer the offline message."""
     waits = []
 
     async def record_sleep(delay):
@@ -170,7 +175,8 @@ async def test_rate_limited_catch_up_keeps_the_cursor(harness, monkeypatch):
     assert [call.kwargs.get("since") for call in clients[-1].sync.await_args_list] == ["s0"] * 4
     assert (store / "sync_token.json").read_text(encoding="utf-8-sig") == checkpoint
 
-    retried, _, home = make(3600, [RateLimited(), batch([event(0)])])
+    retried, _, home = make(3600, [RateLimited(), BadGateway(), BadGateway(), batch([event(0)])])
     await connect(retried, home)
-    assert [call.kwargs.get("since") for call in clients[-1].sync.await_args_list] == ["s0", "s0"]
+    assert waits == [2, 4, 8, 2, 4, 8]
+    assert [call.kwargs.get("since") for call in clients[-1].sync.await_args_list] == ["s0"] * 4
     assert delivered(retried) == ["$event0"]

@@ -1915,13 +1915,26 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 )
         elif _transformed and _sc is not None:
             # Transformed after streaming: edit the streamed message instead of sending a duplicate.
-            if _sc.message_id:
+            if _sc.message_id and _sc.message_id != "__no_edit__":
                 await edit_streamed_message(
                     _sc, source, response, response["final_response"], sk=_sk,
                     ok=("Edited streamed message %s for session %s to include plugin-transformed content.", _sc.message_id, _sk),
                     fail_result="Transformed-final edit failed for session %s (%s); sending transformed response via normal final send.",
                     fail_exc="Failed to edit streamed message for session %s: %s",
                 )
+            elif _streamed or _content_delivered:
+                # Non-editable platform ("__no_edit__" sentinel) and the consumer already delivered
+                # the transformed final: treating the sentinel as a real message id attempted an
+                # edit, failed, and the normal-final-send fallback duplicated the reply.
+                logger.info(
+                    "Suppressing transformed-final send for session %s: transformed content already "
+                    "delivered by the stream consumer and the platform cannot edit "
+                    "(streamed=%s content_delivered=%s message_id=%r).",
+                    _sk, _streamed, _content_delivered, _sc.message_id,
+                )
+                response["already_sent"] = True
+            # else: nothing durably delivered and nothing editable — fall through so the
+            # normal final send remains the single delivery of the transformed content.
         elif not _transformed and owns_reconcilable_preview(_sc, getattr(source, "chat_id", ""), _final):
             # Unconfirmed final, one real preview on screen (a flood-frozen bubble, a cancelled
             # consumer): finish it in place; a plain final send would post the answer twice.

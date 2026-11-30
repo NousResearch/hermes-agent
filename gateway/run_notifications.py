@@ -20,7 +20,7 @@ from typing import Any, Dict, Optional, cast
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
-from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
+from gateway.platforms.base import BasePlatformAdapter, SendResult, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
 from gateway.run_profile_home import completion_event_scope_or_refuse
@@ -284,10 +284,23 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
             image_paths = [p for p, v in media_files if _is_photo(p, v)]
             non_image_media = [(p, v) for p, v in media_files if not _is_photo(p, v)]
+            # Ledger-before-send for the post-stream (streamed final) attachment lane.
+            # This lane calls the adapter's media methods directly, so it never passed the bracket the
+            # non-streaming path has (base.py _deliver_media_attachments / _send_image_batch): a
+            # transport death here left only a warning and the platform never learned a file
+            # was owed, so neither the reconnect sweep nor the boot sweep could re-send it.
             # Local images and URL images go out in one batch so a platform that bundles native
             # multi-attachment sends (Signal) still gets a single call. ``[[as_document]]`` only
-            # applies to local files: a URL has no file to hand to send_document.
+            # applies to local files: a URL has no file to hand to send_document. The ledger stays
+            # local-file-only: a URL image has no local file for the sweep to re-send.
+            _ledgered = isinstance(adapter, BasePlatformAdapter)
+            _image_ids = []
             if image_paths or url_images:
+                if _ledgered:
+                    for _p in image_paths:
+                        _oid = await adapter._record_media_obligation(event, adapter, _p, "image")
+                        if _oid is not None:
+                            _image_ids.append(_oid)
                 try:
                     images = [(f"file://{_quote(p)}", "") for p in image_paths]
                     images, _ = caption_with_footer(adapter, [*images, *url_images], footer_line)
@@ -295,19 +308,30 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     captioned = caption_landed(result, images)  # only once the send confirmed it
                 except Exception as e:
                     logger.warning("[%s] Post-stream image batch delivery failed: %s", adapter.name, e)
+                    result = SendResult(success=False, error=str(e))
+                if _image_ids:
+                    await adapter._finalize_media_batch(_image_ids, result, event, adapter)
             for media_path, is_voice in non_image_media:
+                _oid = None
+                if _ledgered:
+                    _kind = adapter._media_obligation_kind(
+                        media_path, is_voice=is_voice, media_tag=True)
+                    _oid = await adapter._record_media_obligation(event, adapter, media_path, _kind)
                 try:
                     ext = Path(media_path).suffix.lower()
                     if should_send_media_as_audio(event.source.platform, ext, is_voice=is_voice):
-                        await adapter.send_voice(
+                        result = await adapter.send_voice(
                             chat_id=chat_id, audio_path=media_path, metadata=_thread_meta, is_voice=is_voice,
                         )
                     elif ext in _VIDEO_EXTS:
-                        await adapter.send_video(chat_id=chat_id, video_path=media_path, metadata=_thread_meta)
+                        result = await adapter.send_video(chat_id=chat_id, video_path=media_path, metadata=_thread_meta)
                     else:
-                        await adapter.send_document(chat_id=chat_id, file_path=media_path, metadata=_thread_meta)
+                        result = await adapter.send_document(chat_id=chat_id, file_path=media_path, metadata=_thread_meta)
                 except Exception as e:
                     logger.warning("[%s] Post-stream media delivery failed: %s", adapter.name, e)
+                    result = SendResult(success=False, error=str(e))
+                if _oid is not None:
+                    await adapter._finalize_media_obligation(_oid, result, event, adapter)
         return captioned
 
 
@@ -398,6 +422,56 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         )
         return True
 
+    @staticmethod
+    def _completion_ledger_session_key(evt: dict) -> str:
+        """Session key for a completion/delegation obligation (the routing key stamped at dispatch)."""
+        return str(evt.get("session_key") or "").strip()
+
+    @staticmethod
+    def _completion_ledger_message_ref(evt: dict) -> str:
+        """Stable producer id for a completion obligation row (distinct per batch sibling)."""
+        evt_type = str(evt.get("type") or "")
+        if evt_type == "async_delegation":
+            deleg_id = str(evt.get("delegation_id") or "")
+            if not deleg_id:
+                return ""
+            if evt.get("task_failure_notice"):
+                task_idx = ((evt.get("results") or [{}])[0] or {}).get("task_index", "")
+                return f"{deleg_id}:task_failure:{task_idx}"
+            return deleg_id
+        if evt_type == "completion":
+            session_id = str(evt.get("session_id") or "")
+            started_at = evt.get("started_at")
+            if session_id and started_at is not None:
+                return f"{session_id}:{started_at}"
+            return session_id
+        return str(evt.get("message_id") or "")
+
+    async def _send_outbound_text_ledgered(
+        self, adapter, source: Optional[SessionSource], session_key: str, text_content: str,
+        metadata: Optional[Dict[str, Any]], *, message_ref: str,
+        reply_to: Optional[str] = None, event_text_probe: str = "",
+        chat_id: Optional[str] = None,
+    ):
+        """Record/finalize a delivery obligation around an outbound notification send.
+
+        Mirrors ``BasePlatformAdapter.send_final_ledgered`` for paths that call ``adapter.send``
+        directly (queued-lane finals, process watcher receipts, async-delegation summaries).
+        Best-effort: ledger failures never block the send. ``source`` may be ``None`` for
+        watchers without a resolvable session-store origin; ``chat_id`` then keeps the plain
+        send working (pre-ledger behavior) instead of crashing on ``None.chat_id``."""
+        text_content = str(text_content or "")
+        target_chat_id = getattr(source, "chat_id", None) or chat_id
+        if source is not None and session_key and isinstance(adapter, BasePlatformAdapter):
+            # send_final_ledgered skips slash-command/ephemeral ledgering internally
+            # (base.py _record_delivery_obligation) while keeping the retry send intact.
+            result, _ = await adapter.send_final_ledgered(
+                MessageEvent(text=event_text_probe or "", source=source,
+                             ledger_message_id=message_ref or None),
+                session_key, text_content, _mark_notify_metadata(metadata), reply_to=reply_to)
+            return result
+        return await adapter.send(target_chat_id, text_content, metadata=metadata)
+
     async def _send_queued_final_text(
         self, adapter, source: SessionSource, text_content: str, metadata: Optional[dict[str, Any]],
         event_message_id: Optional[str], session_key: Optional[str],
@@ -411,12 +485,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         (Telegram forum topics, Slack reaction handoffs) and so cannot identify the turn; with no
         inbound id the ledger falls back to the event's own (empty) message id. Adapters without
         the base contract and sends without a session key keep the plain send."""
-        if session_key and isinstance(adapter, BasePlatformAdapter):
-            result, _ = await adapter.send_final_ledgered(
-                MessageEvent(text="", source=source, ledger_message_id=inbound_message_id),
-                session_key, text_content, _mark_notify_metadata(metadata), reply_to=event_message_id)
-        else:
-            result = await adapter.send(source.chat_id, text_content, metadata=metadata)
+        result = await self._send_outbound_text_ledgered(
+            adapter, source, str(session_key or ""), text_content, metadata,
+            message_ref=str(inbound_message_id or ""), reply_to=event_message_id)
         if not getattr(result, "success", False):
             logger.warning(
                 "Queued-lane final send to %s failed: %s", getattr(source, "chat_id", "?"),
@@ -1748,9 +1819,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if adapter and chat_id:
             with _log_suppressed(logging.ERROR, "Watcher delivery error: %s"):
                 send_meta = {"thread_id": thread_id} if thread_id else None
-                await adapter.send(
-                    chat_id, message_text, metadata=_non_conversational_metadata(send_meta, platform=platform_name),
-                )
+                session_key = str(watcher.get("session_key") or "").strip()
+                message_ref = str(watcher.get("message_id") or watcher.get("delegation_id") or "")
+                await self._send_outbound_text_ledgered(
+                    adapter, source, session_key, message_text,
+                    _non_conversational_metadata(send_meta, platform=platform_name),
+                    message_ref=message_ref, chat_id=chat_id)
 
     @staticmethod
     def _build_process_completion_event(watcher: dict, session, session_id: str) -> dict:

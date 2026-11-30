@@ -53,6 +53,11 @@ class GatewayBackgroundMixin:
         try:
             user_config = _load_gateway_config()
             model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, user_config=user_config)
+            # /bg defaults to the operator's designated delegation route (delegation.model),
+            # not the interactive session's model — a fire-and-forget prompt should not silently
+            # inherit an expensive interactive tier. Falls back to the session route.
+            from tools.delegate_tool_config import bg_route_from_delegation
+            model, runtime_kwargs = bg_route_from_delegation(model, runtime_kwargs)
             if not runtime_kwargs.get("api_key"):
                 await adapter.send(source.chat_id, t("gateway.background.no_credentials"), metadata=_thread_metadata)
                 return
@@ -89,6 +94,9 @@ class GatewayBackgroundMixin:
                     max_iterations=max_iterations,
                     quiet_mode=True,
                     verbose_logging=False,
+                    # One-off /bg runs skip the post-turn memory/skill review fork; cron sets the
+                    # same flag for the same reason (the transcript is delivered as one report).
+                    skip_background_review=True,
                     enabled_toolsets=enabled_toolsets,
                     disabled_toolsets=disabled_toolsets,
                     reasoning_config=reasoning_config,
@@ -114,10 +122,25 @@ class GatewayBackgroundMixin:
                 agent.daybreak_surface = self._daybreak_surface(source) is True
                 agent.daybreak = self._load_daybreak(source) is True
                 try:
-                    return agent.run_conversation(user_message=enriched_prompt, task_id=task_id)
+                    # The bg path returns run_conversation()'s raw result, which — unlike the
+                    # main-session projection in run_turn_runner.py — may omit last_prompt_tokens /
+                    # context_length. Copy them from this agent's compressor so the completion
+                    # footer can show context utilization (agent-provided values win).
+                    _bg_run_result = agent.run_conversation(user_message=enriched_prompt, task_id=task_id)
+                    if isinstance(_bg_run_result, dict):
+                        _bg_comp = getattr(agent, "context_compressor", None)
+                        if _bg_comp is not None:
+                            _bg_run_result.setdefault(
+                                "last_prompt_tokens", getattr(_bg_comp, "last_prompt_tokens", 0) or 0)
+                            _bg_run_result.setdefault(
+                                "context_length", getattr(_bg_comp, "context_length", 0) or 0)
+                    return _bg_run_result
                 finally:
                     self._cleanup_agent_resources(agent)
 
+            # Measure elapsed time so the runtime footer below can include latency for this path.
+            import time as _time
+            _bg_started_monotonic = _time.monotonic()
             result = await self._run_in_executor_with_context(run_sync)
 
             response = result.get("final_response", "") if result else ""
@@ -136,12 +159,24 @@ class GatewayBackgroundMixin:
                 from gateway.platforms.docker_media_paths import hand_back_unreadable_media
                 await hand_back_unreadable_media([p for p, _ in media_files])
                 images, text_content = adapter.extract_images(response)
+            # Ledger-bracket /bg final text like a main-session final send so a failed transport
+            # leaves a delivery_obligations row the reconnect sweep can redeliver.
+            _bg_session_key = self._session_key_for_source(source)
+            _bg_message_ref = str(event_message_id or task_id or "")
+            # Append the same runtime footer (model · context % · latency) normal replies carry.
+            _footer_line = self._hmwa_runtime_footer_line(
+                result, source, _time.monotonic() - _bg_started_monotonic)
+            if _footer_line and text_content:
+                text_content = f"{text_content}\n\n{_footer_line}"
             if text_content:
-                await adapter.send(chat_id=source.chat_id, content=header + text_content, metadata=_thread_metadata)
+                await self._send_outbound_text_ledgered(
+                    adapter, source, _bg_session_key, header + text_content, _thread_metadata,
+                    message_ref=_bg_message_ref, chat_id=source.chat_id)
             elif not images and not media_files:
-                await adapter.send(
-                    chat_id=source.chat_id, content=header + t("gateway.background.no_response"), metadata=_thread_metadata,
-                )
+                await self._send_outbound_text_ledgered(
+                    adapter, source, _bg_session_key,
+                    header + t("gateway.background.no_response"), _thread_metadata,
+                    message_ref=_bg_message_ref, chat_id=source.chat_id)
             for image_url, alt_text in (images or []):
                 with suppress(Exception):
                     await adapter.send_image(
@@ -151,21 +186,47 @@ class GatewayBackgroundMixin:
             # streaming + kanban paths do.
             from gateway.platforms.base import should_send_media_as_audio as _should_send_media_as_audio
             from gateway.run_notifications import _IMAGE_EXTS, _VIDEO_EXTS
+            # Ledger every attachment before send (same bracket as run_notifications media delivery).
+            # On ledger failure the bare send still runs so the file is not dropped.
+            from gateway.platforms.base import SendResult as _SendResult
+            from gateway.run import MessageEvent as _MessageEvent
+            _bg_media_event = _MessageEvent(text="", source=source,
+                                           ledger_message_id=_bg_message_ref or None)
+            _bg_media_ledgered = isinstance(adapter, BasePlatformAdapter)
             for media_path, _is_voice in (media_files or []):
                 _ext = os.path.splitext(media_path)[1].lower()
-                with suppress(Exception):
-                    if _should_send_media_as_audio(source.platform, _ext, _is_voice):
-                        await adapter.send_voice(
-                            chat_id=source.chat_id, audio_path=media_path, metadata=_thread_metadata,
-                            is_voice=_is_voice,
-                        )
+                if _should_send_media_as_audio(source.platform, _ext, _is_voice):
+                    _kind, _sender, _key = "voice", adapter.send_voice, "audio_path"
+                elif _ext in _VIDEO_EXTS:
+                    _kind, _sender, _key = "video", adapter.send_video, "video_path"
+                elif _ext in _IMAGE_EXTS:
+                    _kind, _sender, _key = "image", adapter.send_image_file, "image_path"
+                else:
+                    _kind, _sender, _key = "document", adapter.send_document, "file_path"
+                _oid = None
+                if _bg_media_ledgered:
+                    with suppress(Exception):
+                        _oid = await adapter._record_media_obligation(
+                            _bg_media_event, adapter, media_path, _kind)
+                logger.info("[%s] Delivering /bg attachment (kind=%s file=%s)",
+                            getattr(adapter, "name", "?"), _kind, media_path)
+                try:
+                    if _kind == "voice":
+                        _res = await _sender(chat_id=source.chat_id, audio_path=media_path,
+                                             metadata=_thread_metadata, is_voice=_is_voice)
                     else:
-                        sender, key = (
-                            (adapter.send_video, "video_path") if _ext in _VIDEO_EXTS
-                            else (adapter.send_image_file, "image_path") if _ext in _IMAGE_EXTS
-                            else (adapter.send_document, "file_path")
-                        )
-                        await sender(chat_id=source.chat_id, metadata=_thread_metadata, **{key: media_path})
+                        _res = await _sender(chat_id=source.chat_id, metadata=_thread_metadata,
+                                             **{_key: media_path})
+                except Exception as _media_err:
+                    _res = _SendResult(success=False, error=str(_media_err))
+                if _oid is not None:
+                    with suppress(Exception):
+                        await adapter._finalize_media_obligation(
+                            _oid, _res, _bg_media_event, adapter)
+                if not getattr(_res, "success", False):
+                    logger.warning("[%s] /bg attachment failed (file=%s): %s",
+                                   getattr(adapter, "name", "?"), media_path,
+                                   getattr(_res, "error", ""))
 
         except Exception:
             logger.exception("Background task %s failed", task_id)

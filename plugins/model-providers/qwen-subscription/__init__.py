@@ -1,5 +1,7 @@
 """Qwen Plus subscription provider profile (current Qwen CLI login, #156945)."""
+import os
 import threading
+from contextlib import contextmanager
 
 from hermes_cli.auth_constants import QWEN_SUBSCRIPTION_BASE_URL
 from providers import register_provider
@@ -9,6 +11,40 @@ from providers.base import ProviderProfile
 # concurrent 401s in one process serialize, so the second adopts the first's re-minted token
 # instead of redeeming the rotating grant again and revoking the token its siblings hold.
 _REFRESH_LOCK = threading.Lock()
+
+
+@contextmanager
+def _subscription_file_lock():
+    """Inter-process lock beside the shared credentials file, mirroring the CLI's
+    proper-lockfile ``getAccessToken``. Held in addition to ``_REFRESH_LOCK`` so separate
+    Hermes processes sharing the rotating grant serialize their redemptions instead of
+    double-redeeming and revoking each other's tokens. Acquired inside ``_REFRESH_LOCK``
+    (a consistent lock order) and released on every path. POSIX uses ``fcntl.flock``;
+    Windows uses ``msvcrt.locking`` so the footguns lane stays clean.
+    """
+    from hermes_cli.auth import _qwen_subscription_auth_path
+    lock_path = _qwen_subscription_auth_path().with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+b") as handle:
+        if os.name == "nt":  # pragma: no cover - Windows CI
+            import msvcrt
+            if handle.seek(0, os.SEEK_END) == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":  # pragma: no cover - Windows CI
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
 
 # Verified against the live subscription endpoint (/compatible-mode/v1/models).
 _SUBSCRIPTION_MODELS = ("qwen4-max", "qwen3.8-max", "qwen3.8-flash")
@@ -72,7 +108,7 @@ class QwenSubscriptionProfile(ProviderProfile):
         from hermes_cli.auth_constants import AuthError
         from hermes_cli.auth_qwen_subscription import resolve_qwen_subscription_runtime_credentials
         rejected = str(rejected_token or "")
-        with _REFRESH_LOCK:
+        with _REFRESH_LOCK, _subscription_file_lock():
             try:
                 # Re-read the shared file; the resolver refreshes only when the token is near
                 # expiry (the CLI's 30s skew), so a fresh file token is returned untouched.

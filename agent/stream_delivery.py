@@ -365,6 +365,9 @@ class StreamDeliveryMixin:
         See #65991.
         """
         self._ensure_stream_writer_state()
+        # A new attempt replaces the old one's response: text the old attempt's hold kept back dies with it.
+        if (hold := _handoff_hold(self)) is not None:
+            hold.reset()
         with self._stream_writer_lock:
             self._stream_writer_token = token = self._stream_writer_token + 1
         self._stream_writer_tls.token = token

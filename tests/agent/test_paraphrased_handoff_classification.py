@@ -134,6 +134,34 @@ def test_streamed_handoff_echo_never_reaches_the_display(first_reply, shown_firs
         assert len(srv.main_requests()) == 2
 
 
+def test_a_retried_stream_attempt_never_releases_the_dead_attempts_held_text():
+    """Each physical stream attempt claims the delta sink; a retry after an attempt died with a
+    handoff-like head held must stream its real answer alone, never joined to the dead buffer."""
+    from unittest.mock import patch
+
+    from agent.stream_delivery import settle_handoff_hold
+    from run_agent import AIAgent
+
+    with (
+        patch("model_tools.get_tool_definitions", return_value=[]),
+        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True)
+    shown: list = []
+    agent.stream_delta_callback = shown.append
+    agent._reset_stream_delivery_tracking()
+    agent._claim_stream_writer()
+    agent._fire_stream_delta(PARAPHRASED_HANDOFF[:60])  # the attempt dies here
+    agent._claim_stream_writer()  # the retry
+    for piece in ("The parser ", "bug is fixed."):
+        agent._fire_stream_delta(piece)
+    settle_handoff_hold(agent, deliver=True)
+
+    assert "".join(shown) == "The parser bug is fixed."
+
+
 def test_adopted_paraphrased_echo_is_not_double_wrapped():
     wrapped = ContextCompressor._with_summary_prefix(PARAPHRASED_HANDOFF)
     assert wrapped.startswith(SUMMARY_PREFIX)

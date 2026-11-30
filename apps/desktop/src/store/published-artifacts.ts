@@ -1,5 +1,7 @@
 import { type Codec, persistentAtom } from '@/lib/persisted'
 
+import { isHostedArtifactId } from '../../electron/hosted-artifact-frame'
+
 /** What a local artifact was last published as: the hosted artifact, its version, and the local
  *  version (content hash) that was uploaded, so the panel can tell "published" from "changed since". */
 export interface PublishedArtifact {
@@ -12,7 +14,6 @@ export interface PublishedArtifact {
 
 const STORAGE_KEY = 'hermes.desktop.publishedArtifacts'
 const MAX_ENTRIES = 200
-const HOSTED_ID_RE = /^[0-9a-hjkmnp-tv-z]{26}$/
 
 function isPublished(value: unknown): value is PublishedArtifact {
   if (!value || typeof value !== 'object') {
@@ -22,8 +23,7 @@ function isPublished(value: unknown): value is PublishedArtifact {
   const v = value as Record<string, unknown>
 
   return (
-    typeof v.hostedId === 'string' &&
-    HOSTED_ID_RE.test(v.hostedId) &&
+    isHostedArtifactId(v.hostedId) &&
     Number.isInteger(v.version) &&
     (v.version as number) >= 1 &&
     typeof v.viewerUrl === 'string' &&
@@ -54,19 +54,28 @@ const codec: Codec<Record<string, PublishedArtifact>> = {
  *  a new version of the same hosted artifact after the app restarts. */
 export const $publishedArtifacts = persistentAtom<Record<string, PublishedArtifact>>(STORAGE_KEY, {}, codec)
 
-export function recordPublishedArtifact(localId: string, published: PublishedArtifact): void {
-  const next = { ...$publishedArtifacts.get(), [localId]: published }
-  const ids = Object.keys(next)
+/** *entries* with *key* set to *published*, keeping the newest {@link MAX_ENTRIES}. */
+function withNewest(
+  entries: Record<string, PublishedArtifact>,
+  key: string,
+  published: PublishedArtifact
+): Record<string, PublishedArtifact> {
+  const next = { ...entries, [key]: published }
+  const keys = Object.keys(next)
 
-  // Keep the newest entries: an old local artifact that drops out publishes as a new one.
-  if (ids.length > MAX_ENTRIES) {
-    ids
+  if (keys.length > MAX_ENTRIES) {
+    keys
       .sort((a, b) => next[a]!.publishedAt - next[b]!.publishedAt)
-      .slice(0, ids.length - MAX_ENTRIES)
-      .forEach(id => delete next[id])
+      .slice(0, keys.length - MAX_ENTRIES)
+      .forEach(old => delete next[old])
   }
 
-  $publishedArtifacts.set(next)
+  return next
+}
+
+// Keep the newest entries: an old local artifact that drops out publishes as a new one.
+export function recordPublishedArtifact(localId: string, published: PublishedArtifact): void {
+  $publishedArtifacts.set(withNewest($publishedArtifacts.get(), localId, published))
 }
 
 const CONTENT_STORAGE_KEY = 'hermes.desktop.hostedArtifactContent'
@@ -76,17 +85,7 @@ const CONTENT_STORAGE_KEY = 'hermes.desktop.hostedArtifactContent'
 export const $hostedByContent = persistentAtom<Record<string, PublishedArtifact>>(CONTENT_STORAGE_KEY, {}, codec)
 
 export function recordHostedContent(published: PublishedArtifact): void {
-  const next = { ...$hostedByContent.get(), [published.hash]: published }
-  const hashes = Object.keys(next)
-
-  if (hashes.length > MAX_ENTRIES) {
-    hashes
-      .sort((a, b) => next[a]!.publishedAt - next[b]!.publishedAt)
-      .slice(0, hashes.length - MAX_ENTRIES)
-      .forEach(hash => delete next[hash])
-  }
-
-  $hostedByContent.set(next)
+  $hostedByContent.set(withNewest($hostedByContent.get(), published.hash, published))
 }
 
 /**

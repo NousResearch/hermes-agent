@@ -601,16 +601,18 @@ function hostedArtifactNamed(
   return { id: result.id, title, viewerUrl: result.viewerUrl }
 }
 
-// A fenced block in a reply: its info string and body.
-const FENCE_RE = /^```([^\n`]*)\n([\s\S]*?)\n?```/gm
+// A fenced block in a reply, as the chat's markdown reads it: three or more backticks, its info string,
+// and its body up to a closing fence on a line of its own that is at least as long (so ``` inside a
+// page, or a page in a ````html block, never cuts it short).
+const FENCE_RE = /^(`{3,})([^\n`]*)\n([\s\S]*?)\n\1`*[ \t]*$/gm
 
 /** The pages (```html documents the chat shows as artifact cards) an assistant reply holds. */
 function pagesInReply(text: string): { content: string; detection: ArtifactDetection }[] {
   const pages: { content: string; detection: ArtifactDetection }[] = []
 
   for (const match of text.matchAll(FENCE_RE)) {
-    const language = (match[1] ?? '').trim().split(/\s+/)[0] ?? ''
-    const content = (match[2] ?? '').trim()
+    const language = (match[2] ?? '').trim().split(/\s+/)[0] ?? ''
+    const content = (match[3] ?? '').trim()
     const detection = content ? detectArtifact(language, content) : null
 
     if (detection?.kind === 'html') {

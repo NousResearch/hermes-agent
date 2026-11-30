@@ -211,3 +211,59 @@ class TestOrgShare:
         with pytest.raises(HTTPException) as err:
             _share({"artifact_id": "../x", "org": True}, _Handler())
         assert err.value.status_code == 400
+
+
+class TestConnectAfterSignIn:
+    def _run(self, decision):
+        discover, forget = MagicMock(), MagicMock()
+        with patch.object(routes, "_decision", return_value=decision), \
+             patch("tools.hosted_artifacts.forget_decision", forget), \
+             patch("tools.mcp_tool_discovery._get_connected_server_for_call", return_value=None), \
+             patch("tools.mcp_tool_discovery.discover_mcp_tools", discover):
+            attached = routes.connect_after_sign_in("work")
+        return attached, discover, forget
+
+    def test_reads_the_account_afresh_and_connects_only_the_hosted_server(self):
+        attached, discover, forget = self._run(ATTACHED)
+        assert attached
+        forget.assert_called_once_with()
+        discover.assert_called_once_with(allowed_mcp_names=[ha.SERVER_NAME])
+
+    @pytest.mark.parametrize("reason", [ha.Reason.not_enabled, ha.Reason.account_unreadable])
+    def test_connects_nothing_for_an_account_without_access(self, reason):
+        attached, discover, _ = self._run(ha.AttachDecision(reason))
+        assert not attached
+        discover.assert_not_called()
+
+
+class TestNousSignInConnectsArtifacts:
+    @pytest.mark.parametrize(("kinds", "connects"), [
+        (["completed"], True), (["cancelled"], False), (["timed_out"], False),
+    ])
+    def test_only_a_completed_sign_in_connects_the_hosted_server(self, kinds, connects):
+        from hermes_cli import web_server_oauth as oauth
+
+        sess = {"status": "pending", "profile": "work",
+                "_sign_in": iter([SimpleNamespace(kind=k, email="", model="", model_changed=False, handoff=(),
+                                                  handoff_status=None, detail="", copy="", reason=k)
+                                  for k in kinds])}
+        attach = MagicMock()
+        with patch.object(oauth, "_attach_hosted_artifacts", attach), \
+             patch.dict(oauth._oauth_sessions, {"sid": sess}):
+            oauth._nous_sign_in_poller("sid")
+        assert attach.call_args_list == ([(("work",),)] if connects else [])
+
+    def test_a_slow_artifacts_service_never_holds_up_the_sign_in(self):
+        import threading
+
+        from hermes_cli import web_server_oauth as oauth
+
+        import time
+
+        release = threading.Event()
+        started = time.monotonic()
+        with patch.object(oauth, "_HOSTED_ARTIFACTS_ATTACH_WAIT_S", 0.05), \
+             patch.object(routes, "connect_after_sign_in", lambda profile: release.wait(5)):
+            oauth._attach_hosted_artifacts("work")
+        release.set()
+        assert time.monotonic() - started < 2

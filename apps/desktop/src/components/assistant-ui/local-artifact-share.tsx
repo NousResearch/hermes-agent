@@ -110,7 +110,8 @@ export function LocalArtifactShare({
     }
   }
 
-  // Not saved yet: the Share panel's Save or Copy link saves this version first.
+  // Not saved yet, or changed since: the Share panel's Save or Copy link saves this version first, so
+  // what is shared is the page on screen.
   const saveFirst = async () => {
     const saved = await publishArtifactVersion(record, version, published)
 
@@ -150,7 +151,7 @@ export function LocalArtifactShare({
       <ShareArtifactDialog
         onOpenChange={setOpen}
         open={open}
-        saveFirst={published ? undefined : saveFirst}
+        saveFirst={published && !changed ? undefined : saveFirst}
         target={
           published ? { artifactId: published.hostedId, title: record.title, viewerUrl: published.viewerUrl } : null
         }

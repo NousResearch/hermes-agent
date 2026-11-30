@@ -843,6 +843,21 @@ describe('collectArtifactsForSession pages', () => {
     ])
   })
 
+  it('reads a whole page whose body holds backticks, and one in a longer fence', () => {
+    const withSample = page('Markdown Guide', 'Write ```js code``` like this').replace(
+      '</body>',
+      '<pre>\n```\nconst x = 1\n```\n</pre>\n</body>'
+    )
+
+    const artifacts = collectArtifactsForSession(makeSession({ id: 's1' }), [
+      reply(`Here:\n\n\`\`\`\`html\n${withSample}\n\`\`\`\`\n\nPrivate to you.`, 1),
+      reply(fenced(page('Plain', 'one ``` two')), 2)
+    ])
+
+    const contents = artifacts.flatMap(artifact => artifact.page?.versions.map(version => version.content) ?? [])
+    expect(contents).toEqual([withSample, page('Plain', 'one ``` two')])
+  })
+
   it('keeps version order across transcript pages', async () => {
     const pages = [
       [reply(fenced(page('Report', 'one')), 1)],

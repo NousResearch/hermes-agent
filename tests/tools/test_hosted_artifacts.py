@@ -624,3 +624,40 @@ def test_the_call_sends_its_provenance_as_request_meta(meta, sent):
     server = SimpleNamespace(session=_Session())
     assert asyncio.run(_call_tool_racing_stdio_death(server, ha.SERVER_NAME, "artifact_create", {}, None, meta)) == "ok"
     assert calls == [sent]
+
+
+def test_an_unreadable_account_is_asked_again_soon_not_after_five_minutes():
+    # One Portal hiccup right after signing in must not keep the server away from every chat started in
+    # the next five minutes.
+    config, clock, calls = ha.ArtifactsConfig(base_url=BASE), [0.0], []
+
+    def portal_down():
+        calls.append(1)
+        raise OSError("portal unreachable")
+
+    def ask(reader):
+        return ha.cached_decision(config, now=lambda: clock[0], account_reader=reader)
+
+    assert ask(portal_down).reason is ha.Reason.account_unreadable
+    assert ask(portal_down).reason is ha.Reason.account_unreadable and len(calls) == 1
+    clock[0] += ha.UNREADABLE_TTL_SECONDS
+    assert ask(_account).attach
+
+
+def test_forget_decision_drops_only_this_profiles_answer(tmp_path, monkeypatch):
+    config = ha.ArtifactsConfig(base_url=BASE)
+    homes = {"a": tmp_path / "a", "b": tmp_path / "b"}
+
+    def ask(home, reader):
+        monkeypatch.setenv("HERMES_HOME", str(homes[home]))
+        return ha.cached_decision(config, account_reader=reader)
+
+    def unread():
+        raise AssertionError("account read")
+
+    assert not ask("a", lambda: _account(artifacts_access=False)).attach
+    assert ask("b", _account).attach
+    monkeypatch.setenv("HERMES_HOME", str(homes["a"]))
+    ha.forget_decision()
+    assert ask("a", _account).attach  # read again: this account has access now
+    assert ask("b", unread).attach  # the other profile's answer is still remembered

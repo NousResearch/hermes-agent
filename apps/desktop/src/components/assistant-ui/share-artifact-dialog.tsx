@@ -78,30 +78,46 @@ function openInBrowser(url: string): void {
   }
 }
 
-interface ShareChoice {
-  /** Where it is hosted; null while the page is not saved yet (`saveFirst` saves it). */
-  target: ShareArtifactTarget | null
-  saveFirst?: () => Promise<ShareArtifactTarget>
-  /** Who can see it now, when read (null for a page not saved yet). */
+/**
+ * Whether Save changes the org switch. Only a switch the user set (or the agent's suggestion they kept)
+ * is ever sent: an untouched one is left alone, so a sharing read that failed or hasn't arrived yet can
+ * never turn org access off. A page saved just now is private, so there only turning it on counts.
+ */
+function orgSwitchChanges(
+  org: boolean | null,
+  target: ShareArtifactTarget | null,
   sharing: HostedArtifactSharingCounts | null
+): boolean {
+  if (org === null) {
+    return false
+  }
+
+  return target ? sharing === null || org !== sharing.org : org
+}
+
+interface ShareChoice {
+  /** Where it is hosted; null while the page is not saved yet. */
+  target: ShareArtifactTarget | null
+  /** Saves the page first (one not saved yet, or one changed since it was saved) and answers where. */
+  saveFirst?: () => Promise<ShareArtifactTarget>
+  /** The org switch as shown, and whether Save sends it (`orgSwitchChanges`). */
   org: boolean
+  orgChanged: boolean
   emails: string[]
 }
 
 /**
- * Apply the panel's choice: save the page first when it is not hosted yet, apply the org switch here,
- * and open the Portal's share page with any typed people filled in. Answers an error, or null.
+ * Apply the panel's choice: save the page first when `saveFirst` is given (so what is shared is what the
+ * user sees), apply the org switch here, and open the Portal's share page with any typed people filled in.
+ * Answers an error, or null.
  */
 async function applyShare(copy: HostedArtifactCopy, choice: ShareChoice): Promise<string | null> {
-  const { target, saveFirst, sharing, org, emails } = choice
-  const where = target ?? (saveFirst ? await saveFirst() : null)
+  const { target, saveFirst, org, orgChanged, emails } = choice
+  const where = saveFirst ? await saveFirst() : target
 
   if (!where) {
     return copy.shareSaveFailed
   }
-
-  // A page saved just now is private: only an org switch turned on changes anything.
-  const orgChanged = target ? sharing === null || org !== sharing.org : org
 
   if (orgChanged) {
     const result = await shareHostedArtifactWithOrg(where.artifactId, org)
@@ -127,7 +143,8 @@ async function applyShare(copy: HostedArtifactCopy, choice: ShareChoice): Promis
  * applied here, as the user's own click. People typed into the field are invited on the Portal: Save
  * opens its share page with them filled in, and the user clicks Invite there (inviting someone is the
  * one change that can send the artifact outside the organisation, so it needs the user's browser
- * session, which an agent never holds). A page not saved yet (`target` null) is saved first, on Save.
+ * session, which an agent never holds). With `saveFirst` (a page not saved yet, `target` null, or one
+ * changed since it was saved) Save and Copy link save the page first.
  */
 export function ShareArtifactDialog({
   onOpenChange,
@@ -173,7 +190,7 @@ export function ShareArtifactDialog({
     setError(null)
 
     try {
-      const where = target ?? (saveFirst ? await saveFirst() : null)
+      const where = saveFirst ? await saveFirst() : target
 
       if (!where) {
         setError(copy.shareSaveFailed)
@@ -200,8 +217,10 @@ export function ShareArtifactDialog({
       return
     }
 
-    // Nothing chosen for a page not saved yet: nothing to save it for.
-    if (!target && !orgOn && typed.emails.length === 0) {
+    const orgChanged = orgSwitchChanges(org, target, sharing)
+
+    // Nothing chosen: nothing to save (a page not saved yet, or changed since, is not uploaded for it).
+    if (!orgChanged && typed.emails.length === 0) {
       onOpenChange(false)
 
       return
@@ -211,7 +230,7 @@ export function ShareArtifactDialog({
     setError(null)
 
     try {
-      const failed = await applyShare(copy, { emails: typed.emails, org: orgOn, saveFirst, sharing, target })
+      const failed = await applyShare(copy, { emails: typed.emails, org: orgOn, orgChanged, saveFirst, target })
 
       if (failed) {
         setError(failed)

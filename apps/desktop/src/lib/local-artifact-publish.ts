@@ -1,3 +1,4 @@
+import { connectionScoped, profileScoped } from '@/api/client'
 import { getHostedArtifactsStatus, publishHostedArtifact } from '@/api/hosted-artifacts'
 import type { ArtifactRecord, ArtifactVersion } from '@/store/artifacts'
 import { type PublishedArtifact, recordPublishedArtifact } from '@/store/published-artifacts'
@@ -26,28 +27,41 @@ export function composeArtifactHtml(content: string): string {
   ].join('\n')
 }
 
-// The hosted artifacts answer is per account and changes rarely (sign-in, plan): ask once per few
-// minutes, not per card. A failed read hides Share; the backend refuses a publish anyway.
+// The hosted artifacts answer is per profile's account and changes rarely: ask once per few minutes,
+// not per card. A "no" is kept only briefly, so signing in (or getting access) shows Share on the next
+// page rather than minutes later. A failed read hides Share; the backend refuses a publish anyway.
 const HOSTED_STATUS_TTL_MS = 5 * 60_000
-let hostedStatus: { at: number; available: Promise<boolean> } | null = null
+const HOSTED_STATUS_NO_TTL_MS = 30_000
+const hostedStatus = new Map<string, { at: number; available: Promise<boolean>; ttl: number }>()
 
 /** Whether this desktop's account may save pages (signed in to the Nous Portal with artifacts access). */
 export function hostedArtifactsAvailable(): Promise<boolean> {
-  if (!hostedStatus || Date.now() - hostedStatus.at > HOSTED_STATUS_TTL_MS) {
-    hostedStatus = {
-      at: Date.now(),
-      available: getHostedArtifactsStatus()
-        .then(status => status.available === true)
-        .catch(() => false)
-    }
+  // The scope the status request goes to (the ambient connection and profile).
+  const key = `${connectionScoped().connectionId ?? ''}::${profileScoped().profile ?? 'default'}`
+  const cached = hostedStatus.get(key)
+
+  if (cached && Date.now() - cached.at <= cached.ttl) {
+    return cached.available
   }
 
-  return hostedStatus.available
+  const entry = { at: Date.now(), available: Promise.resolve(false), ttl: HOSTED_STATUS_TTL_MS }
+
+  entry.available = getHostedArtifactsStatus()
+    .then(status => status.available === true)
+    .catch(() => false)
+    .then(ok => {
+      entry.ttl = ok ? HOSTED_STATUS_TTL_MS : HOSTED_STATUS_NO_TTL_MS
+
+      return ok
+    })
+  hostedStatus.set(key, entry)
+
+  return entry.available
 }
 
-/** Test seam: forget the cached hosted artifacts answer. */
+/** Test seam: forget the cached hosted artifacts answers. */
 export function resetHostedArtifactsStatus(): void {
-  hostedStatus = null
+  hostedStatus.clear()
 }
 
 /** Upload this version: a new hosted artifact, or a new version of the one it is published as. */

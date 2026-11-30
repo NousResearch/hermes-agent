@@ -84,6 +84,21 @@ def _connect() -> None:
         discover_mcp_tools(allowed_mcp_names=[hosted_artifacts.SERVER_NAME])
 
 
+def connect_after_sign_in(profile: Optional[str]) -> bool:
+    """Right after a Nous sign-in: read the account afresh and, when it has artifacts access, connect the
+    hosted server now. A chat only gets the artifact tools if they are there when it starts, and the
+    gateway's own check would connect them up to a minute later, after the first chat began. True when
+    the server is attached."""
+    from tools.hosted_artifacts import forget_decision
+
+    with _config_profile_scope(profile):
+        forget_decision()
+        if not _decision().attach:
+            return False
+        _connect()
+        return True
+
+
 def _publish(body: HostedArtifactPublish) -> dict[str, Any]:
     _connect()
     files = [{"path": "index.html", "content": body.html, "encoding": "utf8"}]

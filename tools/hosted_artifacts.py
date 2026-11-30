@@ -49,6 +49,8 @@ CONTRACT_TOOLS = ("artifact_create", "artifact_update", "artifact_get", "artifac
 # One account read per profile per window: the MCP config is loaded by discovery, reconcile and
 # status reads alike, and none of them may turn into a Portal round trip each.
 DECISION_TTL_SECONDS = 300.0
+# A failed read is retried sooner: one Portal hiccup must not keep the server away for five minutes.
+UNREADABLE_TTL_SECONDS = 30.0
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _FALSE_STRINGS = frozenset({"false", "0", "no", "off"})
@@ -186,6 +188,17 @@ def reset_decisions() -> None:
         _session_latch.clear()
 
 
+def forget_decision() -> None:
+    """Forget this profile home's remembered attach decisions, so the next one reads the account (a new
+    sign-in may be another account, or one that has artifacts access now)."""
+    from hermes_constants import get_hermes_home
+
+    prefix = f"{get_hermes_home()}|"
+    with _decisions_lock:
+        for key in [key for key in _decisions if key.startswith(prefix)]:
+            del _decisions[key]
+
+
 def _on_event_loop() -> bool:
     import asyncio
 
@@ -202,14 +215,17 @@ def cached_decision(config: ArtifactsConfig, *, now: Callable[[], float] = time.
     event loop (the MCP loop's parked self-probe, a transport rebuild) any remembered answer is reused: the
     blocking account read would stall every server on that loop. Signed out is never remembered: it is
     known from the local sign-in state with no Portal read, and the first session after signing in must
-    read the account rather than inherit it."""
+    read the account rather than inherit it. An unreadable account is remembered only briefly
+    (:data:`UNREADABLE_TTL_SECONDS`)."""
     from hermes_constants import get_hermes_home
 
     key = f"{get_hermes_home()}|{config.enabled}|{config.base_url}"
     with _decisions_lock:
         hit = _decisions.get(key)
-    if hit is not None and (now() - hit[0] < DECISION_TTL_SECONDS or _on_event_loop()):
-        return hit[1]
+    if hit is not None:
+        ttl = UNREADABLE_TTL_SECONDS if hit[1].reason is Reason.account_unreadable else DECISION_TTL_SECONDS
+        if now() - hit[0] < ttl or _on_event_loop():
+            return hit[1]
     decision = decide(config, **kwargs)
     if decision.reason is Reason.account_unreadable and hit is not None and hit[1].attach:
         decision = hit[1]  # a failed read is no revocation (the gateway checks every call): keep the server

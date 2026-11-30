@@ -300,7 +300,7 @@ HOSTED_ARTIFACTS_GUIDANCE = (
     "access away (making it private again) is applied directly."
 )
 HOSTED_ARTIFACTS_SURFACE_HINTS = {
-    "desktop": "This app renders artifacts inline when you create, update or show one.",
+    "desktop": "This app shows a card with its link for each artifact you create, update or show.",
     "cli": "This terminal cannot render artifacts; it prints each artifact's viewer link after the call.",
     "tui": "This terminal cannot render artifacts; it shows each artifact's viewer link after the call.",
 }

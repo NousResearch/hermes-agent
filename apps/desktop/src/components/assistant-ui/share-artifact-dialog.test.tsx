@@ -124,6 +124,27 @@ describe('ShareArtifactDialog', () => {
     expect(shareCalls(api)).toEqual([])
   })
 
+  it('never sends a switch the user left alone, even when who can see it could not be read', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+
+    const api = vi.fn(async (request: ApiRequest) =>
+      request.path.startsWith('/api/hosted-artifacts/sharing') ? { ok: false } : { ...PRIVATE, org: false }
+    )
+
+    window.hermesDesktop = { api, openExternal } as never
+    const onOpenChange = open()
+    await waitFor(() => expect(api).toHaveBeenCalled())
+
+    fireEvent.change(screen.getByPlaceholderText('Add emails, separated by commas'), {
+      target: { value: 'dana@example.com' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save and invite on the Portal' }))
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(openExternal).toHaveBeenCalledTimes(1)
+    expect(shareCalls(api)).toEqual([])
+  })
+
   it('a refused change stays open with the reason', async () => {
     desktop({ error: 'Hosted artifacts are not available for this account.', ok: false })
     const onOpenChange = open({ org: true })
@@ -177,6 +198,38 @@ describe('ShareArtifactDialog for a page not saved yet', () => {
     await waitFor(() => expect(openExternal).toHaveBeenCalledWith(`${VIEWER}?share=1&invite=a%40example.com`))
     expect(saveFirst).toHaveBeenCalledTimes(1)
     // A page saved just now is private: no org change to send.
+    expect(shareCalls(api)).toEqual([])
+  })
+})
+
+describe('ShareArtifactDialog for a page changed since it was saved', () => {
+  it('saves the page on screen before sharing it, and only when something was chosen', async () => {
+    const { api, openExternal } = desktop()
+    const saveFirst = vi.fn().mockResolvedValue({ artifactId: ID, title: 'Q3 plan', viewerUrl: VIEWER })
+    const onOpenChange = vi.fn()
+    render(
+      <I18nProvider>
+        <ShareArtifactDialog
+          onOpenChange={onOpenChange}
+          open
+          saveFirst={saveFirst}
+          target={{ artifactId: ID, title: 'Q3 plan', viewerUrl: VIEWER }}
+        />
+      </I18nProvider>
+    )
+    await screen.findByText('Only you can see it')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(saveFirst).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByPlaceholderText('Add emails, separated by commas'), {
+      target: { value: 'a@example.com' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save and invite on the Portal' }))
+
+    await waitFor(() => expect(openExternal).toHaveBeenCalledWith(`${VIEWER}?share=1&invite=a%40example.com`))
+    expect(saveFirst).toHaveBeenCalledTimes(1)
     expect(shareCalls(api)).toEqual([])
   })
 })

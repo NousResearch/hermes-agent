@@ -298,7 +298,18 @@ export function SidebarSessionsSection({
         onArchive: () => onArchiveSession(session.id, session),
         onBranch: onBranchSession ? () => onBranchSession(session.id, session.profile, session) : undefined,
         onDelete: () => onDeleteSession(session.id, session),
-        onPin: () => onTogglePin(sessionPinId(session)),
+        // Pinning an ARCHIVED row must restore it first (a pin is an explicit
+        // keep): an archived row is absent from every loaded slice, so the pin
+        // write could neither reach the backend (session-pin-sync holds PATCHes
+        // until the row loads) nor render in Pinned. The archive verb
+        // dispatches by state (#98813), so handing it the row restores instead
+        // of re-archiving; the pin then lands on a live row.
+        onPin: () => {
+          if (session.archived) {
+            onArchiveSession(session.id, session)
+          }
+          onTogglePin(sessionPinId(session))
+        },
         onToggleUnread: () => onToggleUnread(session.id),
         onResume: () => onResumeSession(session.id, session),
         reorderable: draggable && !branchStem,

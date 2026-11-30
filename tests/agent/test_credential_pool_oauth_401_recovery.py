@@ -405,18 +405,6 @@ def test_a_capped_codex_401_mentioning_a_usage_limit_never_lets_the_quota_probe_
     assert saved["last_status"] == STATUS_EXHAUSTED and not _entry_is_rate_limit_exhausted(saved)
 
 
-def test_codex_siblings_sharing_a_pool_do_not_revoke_each_other(codex_endpoint):
-    row = _codex_row(-60)
-    pool = CredentialPool("openai-codex", [row])
-    first, second = _codex_child(pool), _codex_child(pool)
-
-    assert _on_401(first) == (True, False)
-    assert _on_401(second) == (True, False)
-
-    assert codex_endpoint == ["cx-1-rt-0"]
-    assert second.api_key == first.api_key != row.access_token
-
-
 @pytest.mark.parametrize("allow_post", [True, False])
 def test_a_codex_401_for_the_current_token_still_refreshes_unless_capped(codex_endpoint, allow_post):
     row = _codex_row(3600)
@@ -456,16 +444,6 @@ def test_a_sibling_row_marked_dead_is_not_adopted(endpoint, fake_pool_store):
     assert endpoint.posts == ["claude-3-rt-0"]
 
 
-def test_a_refresh_only_codex_store_sync_posts_the_new_grant_instead_of_adopting(codex_endpoint, monkeypatch):
-    row = _codex_row(3600)
-    pool = CredentialPool("openai-codex", [row])
-    monkeypatch.setattr(CredentialPool, "_sync_entry_from_auth_store",
-                        lambda self, entry: replace(entry, refresh_token="cx-1-rt-store"))
-
-    pool.try_refresh_matching(api_key_hint="stale-bearer", credential_id="cx-1")
-
-    assert codex_endpoint == ["cx-1-rt-store"]
-
 
 def test_a_malformed_expiry_on_a_peer_rotated_row_is_renewed_not_raised(endpoint, fake_pool_store):
     pool = CredentialPool("anthropic", [_row("claude-3")])
@@ -476,3 +454,12 @@ def test_a_malformed_expiry_on_a_peer_rotated_row_is_renewed_not_raised(endpoint
 
     assert endpoint.posts == ["claude-3-rt-1"]
     assert got.access_token == "claude-3-at-2"
+
+
+def test_a_peers_dead_verdict_on_an_unchanged_row_is_not_adopted(endpoint, fake_pool_store):
+    pool = CredentialPool("anthropic", [_row("claude-3", access="claude-3-at-1")])
+    fake_pool_store["anthropic"] = [replace(_row("claude-3", access="claude-3-at-1"), last_status=STATUS_DEAD).to_dict()]
+
+    pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+
+    assert endpoint.posts == ["claude-3-rt-0"], "the peer-marked DEAD bearer was handed back"

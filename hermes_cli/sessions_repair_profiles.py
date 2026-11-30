@@ -107,6 +107,9 @@ class _EmptyStore:
     def list_gateway_routing_rows(self):
         return []
 
+    def stale_legacy_receipt_ids(self, profile):
+        return []
+
     def key_profiles_for_chat(self, platform, chat_id):
         return set()
 
@@ -202,6 +205,7 @@ class RepairPlan:
                     f"{store.profile} store", reason=held[row["id"]]))
                 continue
             self._plan_foreign_row(store, row, moving)
+        self._plan_stale_receipts(db, store)
         for row in crossed["mislabelled"]:
             if row["id"] in moving:
                 continue  # the move stamps the right label
@@ -248,6 +252,19 @@ class RepairPlan:
         self._add(Finding(
             "wrong_store", store.profile, sid, detail, action=f"move to the {key_profile} store",
             _fix=self._move_batch(store, self.by_profile[key_profile]).fix_for(sid)))
+
+    def _plan_stale_receipts(self, db, store: Store) -> None:
+        """Receipts an older ``--legacy-main rekey`` left on ``agent:main:`` while their row moved
+        on: the row already says whose chat it is, so aligning the receipt is not a choice. Resume
+        reads past them, but every write (reset, compression) rereads the stored receipt."""
+        if store.profile == "default" or self.standalone_profiles.get(store.profile, False):
+            return
+        for sid in db.stale_legacy_receipt_ids(store.profile):
+            self._add(Finding(
+                "stale_receipt", store.profile, sid,
+                f"session row is on agent:{store.profile}: but its receipt still routes agent:main:",
+                action=f"rekey the receipt to agent:{store.profile}:",
+                _fix=lambda s, st=store, i=sid: {"rekeyed": s.db(st).rekey_legacy_main_sessions([i], st.profile)}))
 
     def _plan_legacy_main_row(self, store: Store, row: dict[str, Any], moving: set[str]) -> None:
         if self.standalone_profiles.get(store.profile, False):
@@ -329,8 +346,7 @@ class RepairPlan:
         if candidates[0].startswith("agent:main:"):
             candidates.append(_session_key_namespace(store.profile) + candidates[0][len("agent:main"):])
         source = session.db(store)
-        current = next((r for r in source.list_gateway_routing_rows()
-                        if r["scope"] == row["scope"] and r["session_key"] in candidates), None)
+        current = source.gateway_routing_row(row["scope"], candidates)
         if current is None:
             return {}
         adopted = session.db(routing_store).insert_gateway_routing_rows_if_absent(

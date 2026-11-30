@@ -309,6 +309,31 @@ def test_legacy_main_rekey_aligns_sessions_receipts_and_routing_atomically(homes
     assert not any(f["kind"] == "legacy_main" for f in _report()["findings"])
 
 
+def test_rerun_repair_aligns_receipts_an_older_rekey_left_behind(homes):
+    """An older build's ``--legacy-main rekey`` rewrote only ``sessions.session_key``: the row is on
+    ``agent:acme:`` while its receipt still routes ``agent:main:``. Resume reads past that, but a
+    reset or compression rereads the stored receipt, so rerunning the command must align it."""
+    sid, legacy_key, new_key = "old-repaired", "agent:main:local:dm:old-repaired", "agent:acme:local:dm:old-repaired"
+    acme = _store(homes["acme"])
+    try:
+        _session(acme, sid, new_key, profile="acme", source="local", origin_json=_local_origin(sid, "acme"))
+        acme.state_meta.set(policy_key(sid), _receipt(sid, legacy_key, sid))
+    finally:
+        acme.close()
+    assert [f["subject"] for f in _report()["findings"] if f["kind"] == "stale_receipt"] == [sid]
+
+    assert _run(apply=True, legacy_main="rekey") == 0
+
+    acme = _store(homes["acme"])
+    try:
+        receipt = json.loads(acme.state_meta.get(policy_key(sid)))
+        assert (receipt["route"], receipt["entry"]["session_key"]) == (new_key, new_key)
+        assert receipt["entry"]["origin"]["profile"] == "acme"
+    finally:
+        acme.close()
+    assert not any(f["kind"] == "stale_receipt" for f in _report()["findings"])
+
+
 def test_legacy_main_rekey_rewrites_api_binding_receipt(homes):
     """API resume must see the same route in the row, binding receipt and routing index."""
     sid, legacy_key = "legacy-api", "agent:main:api_server:dm:legacy-api"

@@ -242,6 +242,9 @@ def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_poller
     ("delegate_task", {"action": "list"}),
     ("cronjob", {"action": "status", "job_id": "c1"}),
     ("read_file", {"path": "growing.log"}),
+    ("read_terminal", {}),
+    ("read_window_below", {}),
+    ("kanban_show", {"task_id": "t1"}),
     ("tool_search", {"query": "status"}),
 ])
 def test_successful_replay_streak_spares_observation_and_resets_on_any_break(tool_name, args):

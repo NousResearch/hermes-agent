@@ -234,7 +234,9 @@ def _record_completion_attempt(root: Path, *, failed: bool, inputs: str | None =
     marker alone cannot distinguish "never tried" from "tried and failed N
     times". The attempts record can: success clears both, failure bumps it.
     *inputs* (a failed dependency sync's input digest) restarts the count when
-    the failures before it were for other inputs.
+    the failures before it were for other inputs. A tail attempt (no *inputs*)
+    is charged against the tree it runs on, so failed syncs of other inputs --
+    which ``completion_retry_state`` already ignores -- never carry into it.
     """
     record = _completion_attempts_path(root)
     if not failed:
@@ -244,7 +246,7 @@ def _record_completion_attempt(root: Path, *, failed: bool, inputs: str | None =
         attempts, recorded = _read_completion_attempts(record)
     except (OSError, ValueError):
         attempts, recorded = 0, None
-    if inputs is not None and recorded is not None and recorded != inputs:
+    if recorded is not None and recorded != (inputs or _sync_inputs_digest(root)):
         attempts = 0
     try:
         record.write_text(f"{attempts + 1}\n" + (f"{inputs}\n" if inputs else ""), encoding="utf-8")

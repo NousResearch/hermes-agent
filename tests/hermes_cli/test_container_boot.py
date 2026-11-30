@@ -422,12 +422,16 @@ def test_a_foreground_gateway_cmd_records_no_run_intent_for_the_root_slot(tmp_pa
     assert "desired_state" not in _state(hermes_home)
 
 
-def test_a_failed_record_names_the_profiles_own_start_command(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("profile", ["default", "solo"])
+def test_a_failed_record_names_the_slots_own_start_command(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, profile: str) -> None:
     hermes_home = tmp_path / "data"
     hermes_home.mkdir()
-    solo = _make_profile(hermes_home, "solo", state="running")
-    (solo / "config.yaml").write_text("gateway:\n  standalone: true\n")
+    if profile == "default":
+        _seed_default_root(hermes_home, state="running")
+    else:
+        solo = _make_profile(hermes_home, profile, state="running")
+        (solo / "config.yaml").write_text("gateway:\n  standalone: true\n")
 
     def refuse(*_args, **_kwargs):
         raise PermissionError("read-only volume")
@@ -435,4 +439,4 @@ def test_a_failed_record_names_the_profiles_own_start_command(
     monkeypatch.setattr("hermes_cli.container_boot.atomic_json_write", refuse)
     reconcile_profile_gateways(hermes_home=hermes_home, scandir=tmp_path / "svc", container_argv=())
 
-    assert "`hermes -p solo gateway start`" in caplog.text
+    assert f"`hermes -p {profile} gateway start`" in caplog.text

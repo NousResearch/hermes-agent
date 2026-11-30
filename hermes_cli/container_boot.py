@@ -322,7 +322,7 @@ def _legacy_run_state(gateway_state: str | None) -> str | None:
 
 
 _RUN_INTENT_NOT_RECORDED = ("could not record the run intent in %s (%s); a restart mid-boot may leave the gateway "
-                            "down. Fix the file's ownership or JSON, or run `hermes%s gateway start` to record it.")
+                            "down. Fix the file's ownership or JSON, or run `hermes -p %s gateway start` to record it.")
 
 
 def _persist_legacy_run_intent(profile_dir: Path, profile: str) -> None:
@@ -332,13 +332,13 @@ def _persist_legacy_run_intent(profile_dir: Path, profile: str) -> None:
     restart mid-boot otherwise leaves a file whose only intent reads as a failed boot, and the slot
     stays down on later boots (#159527). A non-null ``desired_state`` already wins, and a later
     operator stop rewrites it."""
-    state_file, flag = profile_dir / "gateway_state.json", "" if profile == "default" else f" -p {profile}"
+    state_file = profile_dir / "gateway_state.json"
     try:
         data = json.loads(state_file.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return
     except (OSError, json.JSONDecodeError) as exc:
-        log.warning(_RUN_INTENT_NOT_RECORDED, state_file, exc, flag)
+        log.warning(_RUN_INTENT_NOT_RECORDED, state_file, exc, profile)
         return
     if (not isinstance(data, dict) or data.get("desired_state") is not None
             or _legacy_run_state(data.get("gateway_state")) not in _AUTOSTART_STATES):
@@ -346,7 +346,7 @@ def _persist_legacy_run_intent(profile_dir: Path, profile: str) -> None:
     try:
         atomic_json_write(state_file, {**data, "desired_state": "running"}, indent=None, separators=(",", ":"))
     except OSError as exc:
-        log.warning(_RUN_INTENT_NOT_RECORDED, state_file, exc, flag)
+        log.warning(_RUN_INTENT_NOT_RECORDED, state_file, exc, profile)
 
 
 def _cleanup_stale_runtime_files(profile_dir: Path) -> None:

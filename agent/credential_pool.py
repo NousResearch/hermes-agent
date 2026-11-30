@@ -1872,7 +1872,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if self.provider != "openai-codex" or entry.last_status != STATUS_EXHAUSTED:
             return False
         if not auth_mod._is_codex_rate_limit_shaped(
-            entry.last_error_code, entry.last_error_reason, entry.last_error_message,
+            entry.last_error_code, entry.last_error_reason, entry.last_error_message, entry.failure_reason,
         ):
             return False
         token = entry.access_token or ""

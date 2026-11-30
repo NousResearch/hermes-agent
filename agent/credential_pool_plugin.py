@@ -121,15 +121,18 @@ def main_login_entry(provider: str, main_runtime: Optional[Mapping[str, Any]], p
     return next((entry for entry in available if entry.runtime_api_key == login), None)
 
 
-def plugin_row_is_expiring(entry: PooledCredential) -> bool:
+def plugin_row_is_expiring(entry: PooledCredential, *, unreadable: bool = False) -> bool:
     """An expiry-stamped OAuth row (a plugin's, or Anthropic's) is due within the skew of ``expires_at_ms``.
+
+    An unreadable stamp returns ``unreadable``: selection passes False so a refresh that does not rewrite the
+    stamp is not repeated every time; a caller deciding whether a failed refresh left a usable bearer passes True.
 
     The token endpoint's ``expires_in`` is the only clock: many providers issue opaque bearers (Google's
     ``ya29.*``) with no JWT ``exp`` to decode, so without this a long session sends the dead bearer.
     """
     try:
         return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _EXPIRY_SKEW_MS
-    except (TypeError, ValueError, OverflowError):  # like no stamp: a refresh need not rewrite it, so never loop on it
+    except (TypeError, ValueError, OverflowError):
         if (entry.provider, entry.id) not in _UNREADABLE_EXPIRY_WARNED:
             _UNREADABLE_EXPIRY_WARNED.add((entry.provider, entry.id))
             logger.warning(
@@ -137,7 +140,7 @@ def plugin_row_is_expiring(entry: PooledCredential) -> bool:
                 "of expiry. Re-run 'hermes auth add %s' to repair it.", entry.provider, entry.label or entry.id[:8],
                 entry.provider,
             )
-        return False
+        return unreadable
 
 
 def apply_plugin_refresh_result(entry: PooledCredential, result: Any) -> PooledCredential:

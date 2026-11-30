@@ -1718,7 +1718,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                         return done.result
                     except Exception as retry_exc:
                         logger.debug("Retry refresh also failed: %s", retry_exc)
-                elif not self._entry_needs_refresh(synced):
+                elif not plugin_row_is_expiring(synced, unreadable=True):  # claude_code rows are always OAuth
                     logger.debug("Credentials file has valid token, using without refresh")
                     return synced
             else:

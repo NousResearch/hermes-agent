@@ -234,6 +234,37 @@ def resume_route(
 
 
 @runtime_checkable
+class WebhookHandoffRouting(Protocol):
+    """Optional routing capability for atomic handoff in a shared session and routing store."""
+
+    def reserve_webhook_thread(
+        self, *, epoch: int, admission_id: str, generation: int, session_id: str,
+        routing_scope: str, origin_key: str, home_id: str,
+    ) -> bool:
+        """Reserve the only external creation attempt while the exact webhook route can move."""
+        ...
+
+    def advance_webhook_handoff(
+        self, *, epoch: int, admission_id: str, state: str, thread_id: str | None = None,
+    ) -> bool:
+        """Record a confirmed creation or advance the one-shot initial publication."""
+        ...
+
+    def move_settled_webhook_route(
+        self, *, epoch: int, admission_id: str, generation: int, session_id: str,
+        routing_scope: str, origin_key: str, destination_key: str, destination_json: str,
+    ) -> bool:
+        """Move a completed webhook's exact open session and routing entry in one store write.
+
+        The store requires the signed opt-in and matching confirmed reservation.
+        The caller authorizes the live Discord destination and must serialize the gateway's routing cache and mirror with this write. The session and
+        index must share this store. An occupied destination, changed origin, obsolete
+        admission, or replay returns False without moving either route.
+        """
+        ...
+
+
+@runtime_checkable
 class RoutingRepository(Protocol):
     """Gateway routing index, routing peers and Telegram DM topic state of the bound store."""
 

@@ -9,6 +9,7 @@ import functools
 import logging
 import json
 import threading
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from utils import atomic_json_write
@@ -111,6 +112,18 @@ def _apply_to_held_row(data: dict, mutate) -> Optional[dict]:
     if not mutate(entry):
         return None
     return _with_platform({**data, **entry.to_dict()}, data["origin"]["platform"])
+
+
+@dataclass
+class _WebhookRouteProjection:
+    origin_key: str
+    session_id: str
+    destination_json: str
+    # Until the cache publishes the move, every captured snapshot needs this projection.
+    revision: int | None = None
+
+    def follows(self, generation: int) -> bool:
+        return self.revision is None or generation < self.revision
 
 
 class SessionPersistenceMixin:
@@ -460,12 +473,18 @@ class SessionPersistenceMixin:
                 self._promote_held_routes_locked()
                 return
             retired_ids = getattr(self, "_retired_during_load", None) or set()
+            moved_routes = getattr(self, "_moved_during_load", None) or set()
+            binding = getattr(self, "_binding_webhook_routes", ())
             held = self._lazy("_unparsed_routes", dict)
             for key, entry in loaded_entries.items():
-                if entry.session_id not in retired_ids:
+                if (entry.session_id not in retired_ids
+                        and (key, entry.session_id) not in moved_routes
+                        and key not in binding):
                     self._entries.setdefault(key, entry)
             for key, data in loaded_held.items():
-                if data.get("session_id") not in retired_ids and key not in self._entries:
+                sid = data.get("session_id")
+                if (sid not in retired_ids and (key, sid) not in moved_routes
+                        and key not in binding and key not in self._entries):
                     held.setdefault(key, data)
             reopens_to_run = [
                 (k, owner) for k, owner in deferred_reopens
@@ -477,6 +496,7 @@ class SessionPersistenceMixin:
             handed_back = {k: (loaded_entries[k], {f: getattr(loaded_entries[k], f) for f in _HAND_BACK_FIELDS})
                            for k, _ in reopens_to_run}
             retired_ids.clear()  # this pass has filtered its rows; later reads see the deletes
+            moved_routes.clear()
             self._loaded = True
             self._routing_db_loaded = db_load_succeeded
             self._routing_fallback_baseline = pre_prune_baseline
@@ -543,6 +563,9 @@ class SessionPersistenceMixin:
                 retired = getattr(self, "_retired_during_load", None)
                 if retired:
                     retired.clear()
+                moved = getattr(self, "_moved_during_load", None)
+                if moved:
+                    moved.clear()
 
     def _reconcile_durable_rows_unlocked(self, store) -> None:
         """Read *store*'s routing rows and merge them over the fallback baseline. Caller holds
@@ -611,20 +634,25 @@ class SessionPersistenceMixin:
         if getattr(self, "_routing_db_loaded", False) or baseline is None:
             return False
         retired_ids = getattr(self, "_retired_during_load", None) or set()
+        moved_routes = getattr(self, "_moved_during_load", None) or set()
+        binding = getattr(self, "_binding_webhook_routes", ())
         current = self._routing_data_locked()
         held = self._lazy("_unparsed_routes", dict)
         for key, durable_entry, entry_json in parsed:
+            if key in binding:
+                continue
             if durable_entry is None:
-                if retired_ids:
+                if retired_ids or moved_routes:
                     with contextlib.suppress(ValueError):
                         raw = json.loads(entry_json)
-                        if isinstance(raw, dict) and raw.get("session_id") in retired_ids:
+                        sid = raw.get("session_id") if isinstance(raw, dict) else None
+                        if sid in retired_ids or (key, sid) in moved_routes:
                             continue
                 if key not in self._entries and (
                         key not in baseline or (key in held and held[key] == baseline[key])):
                     self._keep_unparsed_route(key, entry_json, held=held)
                 continue
-            if durable_entry.session_id in retired_ids:
+            if durable_entry.session_id in retired_ids or (key, durable_entry.session_id) in moved_routes:
                 continue
             if key not in baseline:
                 self._entries.setdefault(key, durable_entry)
@@ -635,6 +663,8 @@ class SessionPersistenceMixin:
                 held.pop(key, None)
         if retired_ids:
             retired_ids.clear()
+        if moved_routes:
+            moved_routes.clear()
         self._routing_db_loaded = True
         self._routing_fallback_baseline = None
         # Snapshots numbered up to here were taken before these rows were merged in.
@@ -644,6 +674,8 @@ class SessionPersistenceMixin:
     def _entry_locked(self, session_key: str) -> Optional[SessionEntry]:
         """Load the index and return the entry for *session_key*. Lock held."""
         self._ensure_loaded_locked()
+        if session_key in getattr(self, "_binding_webhook_routes", ()):
+            return None
         return self._entries.get(session_key)
 
     def _routing_scope(self) -> str:
@@ -987,6 +1019,75 @@ class SessionPersistenceMixin:
         """Serializable snapshot of ``_entries``. Lock held."""
         return {key: entry.to_dict() for key, entry in self._entries.items()}
 
+    def move_webhook_route(self, persistence, claim, source, destination_key, transport_profile):
+        """Reserve both lanes against get-or-create without waiting under a memory lock."""
+        keys = (claim["origin_key"], destination_key)
+        inflight_lock = self._lazy("_inflight_lock", threading.Lock)
+        flights = self._lazy("_inflight_sessions", dict)
+        with inflight_lock:
+            if any(key in flights for key in keys):
+                return False
+            flights.update(dict.fromkeys(keys))
+        try:
+            return self._bind_webhook_routes(persistence, claim, source, destination_key, transport_profile)
+        finally:
+            with inflight_lock:
+                for key in keys:
+                    del flights[key]
+
+    def _bind_webhook_routes(self, persistence, claim, source, destination_key, transport_profile):
+        origin_key, session_id = claim["origin_key"], claim["session_id"]
+        with self._lock:
+            entry = self._entries.get(origin_key)
+            if (entry is None or entry.session_id != session_id or entry.active_turn_token
+                    or destination_key in self._entries
+                    or destination_key in getattr(self, "_unparsed_routes", ())):
+                return False
+            moved = replace(entry, session_key=destination_key, origin=source, chat_type=source.chat_type,
+                            platform=source.platform, transport_profile=transport_profile,
+                            display_name=source.chat_name, prompt_pin=None)
+            projection = _WebhookRouteProjection(origin_key, session_id, json.dumps(moved.to_dict()))
+            binding = self._lazy("_binding_webhook_routes", set)
+            binding.update((origin_key, destination_key))
+        try:
+            with self._lazy("_save_lock", threading.Lock):
+                if not persistence.routing.move_settled_webhook_route(
+                    **claim, destination_key=destination_key, destination_json=projection.destination_json,
+                ):
+                    return False
+                self._lazy("_webhook_route_projections", dict)[destination_key] = projection
+                self._lazy("_fast_persisted_entries", dict).pop(origin_key, None)
+            with self._lock:
+                if not self._loaded or getattr(self, "_reconcile_in_progress", False):
+                    self._lazy("_moved_during_load", set).add((origin_key, session_id))
+                self._drop_routes_locked((origin_key,))
+                projection.revision = self._publish_route_locked(moved, projection.destination_json)
+            return True
+        finally:
+            with self._lock:
+                binding.difference_update((origin_key, destination_key))
+
+    def _superseded_by_webhook_projection(self, session_key: str, entry_json: str, revision: int) -> bool:
+        """True when a committed webhook route move supersedes writing *session_key* at *revision*.
+        Caller holds ``_save_lock``."""
+        projections = getattr(self, "_webhook_route_projections", None)
+        if not projections:
+            return False
+        session_id = None
+        for dest_key, move in projections.items():
+            if not move.follows(revision):
+                continue
+            if dest_key == session_key:
+                return True
+            if move.origin_key == session_key:
+                if session_id is None:
+                    with contextlib.suppress(ValueError, TypeError):
+                        raw = json.loads(entry_json)
+                        session_id = raw.get("session_id") if isinstance(raw, dict) else None
+                if session_id == move.session_id:
+                    return True
+        return False
+
     def _save(self) -> None:
         """Persist the routing index while the caller holds ``_lock``."""
         self._persist_routing_data(*self._snapshot_routing_locked())
@@ -1042,13 +1143,20 @@ class SessionPersistenceMixin:
         with self._lazy("_save_lock", threading.Lock):
             if generation <= getattr(self, "_persisted_routing_generation", 0):
                 return True  # a newer save landed: its outcome owns the retry flag
+            projections = getattr(self, "_webhook_route_projections", {})
+            for key, move in projections.items():
+                if move.follows(generation):
+                    if data.get(move.origin_key, {}).get("session_id") == move.session_id:
+                        del data[move.origin_key]
+                    data[key] = json.loads(move.destination_json)
             # Fold in fast upserts and externally committed routes numbered above this snapshot:
             # they were serialized after us and a delayed full rewrite must not regress them.
             fast_persisted = getattr(self, "_fast_persisted_entries", None)
             newer: dict[str, tuple[int, str]] = {}
             for source in (fast_persisted or {}, getattr(self, "_key_persistence_fences", None) or {}):
                 for key, (revision, entry_json) in list(source.items()):
-                    if revision > generation and revision > newer.get(key, (0, ""))[0]:
+                    if (revision > generation and revision > newer.get(key, (0, ""))[0]
+                            and not self._superseded_by_webhook_projection(key, entry_json, revision)):
                         newer[key] = (revision, entry_json)
             for key, (_, entry_json) in newer.items():
                 data[key] = json.loads(entry_json)
@@ -1075,7 +1183,8 @@ class SessionPersistenceMixin:
                 # A route published while the replace or the mirror write ran is newer than both:
                 # write it back over them, as ``_save_entry`` does after its UPSERT.
                 late = {key: fence for key, fence in list((getattr(self, "_key_persistence_fences", None) or {}).items())
-                        if fence[0] > max(applied.get(key, generation), mirrored.get(key, generation))}
+                        if fence[0] > max(applied.get(key, generation), mirrored.get(key, generation))
+                        and not self._superseded_by_webhook_projection(key, fence[1], fence[0])}
                 if not late and (mirror_written or not write_mirror):
                     break
                 for key, (revision, entry_json) in late.items():
@@ -1100,6 +1209,8 @@ class SessionPersistenceMixin:
             if db_due:
                 self._mark_routing_db_sync(failed=db_failed)
             self._persisted_routing_generation = generation
+            for key in [key for key, move in projections.items() if not move.follows(generation)]:
+                del projections[key]
             # This rewrite supersedes fast records at or below its generation; newer ones stay for
             # the next delayed full writer.
             if fast_persisted:
@@ -1171,7 +1282,7 @@ class SessionPersistenceMixin:
         else:
             with guard:
                 entry = self._entries.get(session_key)
-                if entry is None:
+                if entry is None or session_key in getattr(self, "_binding_webhook_routes", ()):
                     return False
                 serialized = dict(entry_data) if entry_data is not None else entry.to_dict()
                 # The O(n) full snapshot is deferred to the fallback branch.
@@ -1179,12 +1290,15 @@ class SessionPersistenceMixin:
         store = self._routing_persistence
         if store is not None:
             with guard:
-                if (getattr(self, "_key_revisions", None) or {}).get(session_key) != revision:
+                if (session_key in getattr(self, "_binding_webhook_routes", ())
+                        or (getattr(self, "_key_revisions", None) or {}).get(session_key) != revision):
                     return False  # superseded (a newer write or published route) or dropped
             fences = self._lazy("_key_persistence_fences", dict)
             try:
                 with self._lazy("_save_lock", threading.Lock):
                     if getattr(self, "_persisted_routing_generation", 0) >= revision:
+                        return False
+                    if self._superseded_by_webhook_projection(session_key, entry_json, revision):
                         return False
                     fast_persisted = self._lazy("_fast_persisted_entries", dict)
                     persisted = fast_persisted.get(session_key)
@@ -1216,6 +1330,8 @@ class SessionPersistenceMixin:
         if entry_data is not None:
             # Full-snapshot fallback carrying the candidate transition (fenced by per-key revision).
             with guard:
+                if session_key in getattr(self, "_binding_webhook_routes", ()):
+                    return False
                 key_revs = getattr(self, "_key_revisions", None) or {}
                 if key_revs.get(session_key, revision) != revision:
                     return False
@@ -1281,6 +1397,8 @@ class SessionPersistenceMixin:
             self._ensure_loaded()
             while True:
                 with self._lock:
+                    if session_key in getattr(self, "_binding_webhook_routes", ()):
+                        return False
                     entry = self._entries.get(session_key)
                     if entry is None:
                         return False
@@ -1293,6 +1411,8 @@ class SessionPersistenceMixin:
                     revision = self._bump_key_revision_locked(session_key)
                 saved = self._save_entry(session_key, entry_data=candidate, revision=revision)
                 with self._lock:
+                    if session_key in getattr(self, "_binding_webhook_routes", ()):
+                        return False
                     current = self._entries.get(session_key)
                     if current is not observed:
                         return False

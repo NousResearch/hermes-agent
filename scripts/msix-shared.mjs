@@ -281,11 +281,6 @@ export function msixBundleName(name, version) {
   return `${name}-${version}-win.msixbundle`
 }
 
-/** @param {string} value */
-function xmlAttrEscape(value) {
-  return String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-}
-
 /**
  * Inject uap13:AutoUpdate into a sideload MSIX manifest template (inside <Properties>)
  * and declare uap13 in <Package> + IgnorableNamespaces. The closing </Properties> line
@@ -310,9 +305,8 @@ export function embedAutoUpdateManifest(xml) {
     if (!tokens.includes('uap13')) tokens.push('uap13')
     return `IgnorableNamespaces="${tokens.join(' ')}"`
   })
-  const file = xmlAttrEscape(EMBEDDED_APPINSTALLER_PATH)
   return out.replace(closing, (_, indent) =>
-    `${indent}  <uap13:AutoUpdate>\n${indent}    <uap13:AppInstaller File="${file}" />\n${indent}  </uap13:AutoUpdate>\n${indent}</Properties>`)
+    `${indent}  <uap13:AutoUpdate>\n${indent}    <uap13:AppInstaller File="${EMBEDDED_APPINSTALLER_PATH}" />\n${indent}  </uap13:AutoUpdate>\n${indent}</Properties>`)
 }
 
 /**

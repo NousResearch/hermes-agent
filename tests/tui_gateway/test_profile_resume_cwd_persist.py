@@ -87,3 +87,18 @@ def resume_path(monkeypatch):
 def test_every_resume_path_repairs_the_saved_workspace(resume_path, flags):
     run, home = resume_path
     assert run(flags) == str(home)
+
+
+@pytest.mark.parametrize("flags", [
+    pytest.param({"eager_build": True}, id="eager"),
+    pytest.param({}, id="cold"),
+    pytest.param({"defer_history": True}, id="deferred"),
+])
+def test_every_resume_path_keeps_plugin_cards_that_still_wait(resume_path, flags, monkeypatch):
+    """Deferred and eager resumes hand their store on before they return, so its profile is read beforehand."""
+    run, home = resume_path
+    monkeypatch.setattr("tui_gateway.plugin_cards.recover_stored_cards", lambda store, key: True)
+    known = set(server._sessions)
+    run(flags)
+    (sid,) = set(server._sessions) - known
+    assert server._sessions[sid]["_pending_plugin_cards"] == (sid, home)

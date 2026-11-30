@@ -552,15 +552,18 @@ def resume_lineage(backend: InMemoryBackend, scope: ProfileScope, session_id: st
     return list(reversed(backend.sessions._resume_lineage_ids(table, session_id)))
 
 
-def compression_ancestors(backend: InMemoryBackend, scope: ProfileScope, session_id: str) -> list[str]:
-    """The session plus its parents followed only across parents ended by compression (the store's delivery match), cycle-safe."""
+def compression_ancestors(backend: InMemoryBackend, scope: ProfileScope, session_id: str, *, stop_at_fork: bool = False) -> list[str]:
+    """The session plus its parents followed only across parents ended by compression (the store's delivery match), cycle-safe. ``stop_at_fork`` also ends the walk at a child that is no continuation of its parent (a marker naming it, or a tool row), as plugin cards do."""
     sessions: dict[str, dict[str, Any]] = backend.scope_store(scope).get("sessions", {})
     chain = [session_id]
     current = session_id
     while True:
-        parent_id = (sessions.get(current) or {}).get("parent_session_id")
+        child = sessions.get(current) or {}
+        parent_id = child.get("parent_session_id")
         parent = sessions.get(parent_id) if parent_id else None
-        if parent is None or parent.get("end_reason") != "compression" or parent_id in chain:
+        fork = child.get("source") == "tool" or parent_id in [
+            (child.get("model_config") or {}).get(marker) for marker in ("_branched_from", "_delegate_from", "_reset_from")]
+        if parent is None or parent.get("end_reason") != "compression" or parent_id in chain or (stop_at_fork and fork):
             return chain
         chain.append(parent_id)
         current = parent_id

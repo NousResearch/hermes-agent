@@ -23,7 +23,7 @@ from persistence.conversation.messages import (
     TranscriptView,
     Watermark,
 )
-from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession
+from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind
 from session_rules.turns import STEER_DISPLAY_KIND, STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from tests.contracts.conftest import require_capability
 from tests.contracts.conversation.test_messages import rewind_from, totals
@@ -444,3 +444,41 @@ def test_spillover_reference_rows_have_no_row_cap(backend, scope_a):
     store_a.messages.append_batch(S, [msg(f"spillover/{i}.txt") for i in range(20002)])
     # CONTRACT: every referencing row, in no defined order (a capped read left the sweep unable to remove anything).
     assert set(store_a.messages.spillover_reference_rows()) == {(f"spillover/{i}.txt", None) for i in range(20002)}
+
+
+def test_pending_plugin_cards_commit_in_order_and_replay_across_compression(backend, scope_a):
+    dialogue(backend, scope_a)
+    store = backend.open(scope_a)
+    repo = store.messages
+    one = {'plugin_id': 'plugin', 'card_id': 'one'}
+    two = {'plugin_id': 'plugin', 'card_id': 'two'}
+    assert repo.record_plugin_card(S, 'line', 'One', one, wait_for=('earlier',)) == 'pending'
+    assert repo.record_plugin_card(S, 'line', 'Two', two, wait_for=()) == 'pending'
+    assert repo.record_plugin_card(S, 'line', 'One', one, existing_only=True) == 'duplicate'
+    assert repo.record_plugin_card(S, 'line', 'changed', one) == 'conflict'
+    assert repo.drain_plugin_cards(S, frozenset({'earlier'})) == ((), True)
+    store.sessions.create(NewSession(CHILD, 'cli', parent_session_id=S))
+    store.sessions.end(S, 'compression')
+    assert repo.drain_plugin_cards(CHILD) == (({**one, 'text': 'One'}, {**two, 'text': 'Two'}), False)
+    assert repo.drain_plugin_cards(CHILD) == ((), False)
+    assert repo.record_plugin_card(CHILD, 'line', 'One', one) == 'duplicate'
+
+
+@pytest.mark.parametrize('kind', [SessionLineageKind.BRANCH, SessionLineageKind.RESET, SessionLineageKind.DELEGATE])
+def test_a_fork_never_takes_its_origins_pending_plugin_cards(backend, scope_a, kind):
+    dialogue(backend, scope_a)
+    store = backend.open(scope_a)
+    repo = store.messages
+    card = {'plugin_id': 'plugin', 'card_id': 'one'}
+    assert repo.record_plugin_card(S, 'line', 'One', card, wait_for=()) == 'pending'
+    store.sessions.end(S, 'compression')
+    fork, tip = SessionId('verbs-fork'), SessionId('verbs-fork-tip')
+    store.sessions.create(NewSession(fork, 'cli', parent_session_id=S, lineage_kind=kind))
+    store.sessions.create(NewSession(CHILD, 'cli', parent_session_id=S))
+    assert not repo.has_pending_plugin_cards(fork) and repo.drain_plugin_cards(fork) == ((), False)
+    assert repo.record_plugin_card(fork, 'line', 'Fork text', card, wait_for=()) == 'pending'
+    assert repo.has_pending_plugin_cards(CHILD)
+    assert repo.drain_plugin_cards(CHILD) == (({**card, 'text': 'One'},), False)
+    store.sessions.end(fork, 'compression')
+    store.sessions.create(NewSession(tip, 'cli', parent_session_id=fork))
+    assert repo.drain_plugin_cards(tip) == (({**card, 'text': 'Fork text'},), False)

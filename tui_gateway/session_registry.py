@@ -572,6 +572,23 @@ def _schedule_agent_build(sid: str, delay: float = 0.05) -> None:
     timer.start()
 
 
+def _resume_stored_session(ctx):
+    """Restore durable state once before a cold resume reads its transcript."""
+    from persistence.conversation.sessions import session_yolo_enabled
+    from approval.yolo import restore_session_yolo
+    from tui_gateway.plugin_cards import recover_stored_cards
+    restore_session_yolo(ctx.target, session_yolo_enabled((ctx.found or {}).get("model_config")))
+    if recover_stored_cards(ctx.persistence, ctx.target):
+        ctx.pending_cards_home = ctx.persistence.scope.profile_dir  # deferred and eager resumes hand the store on
+    if ctx.lazy:
+        return _resume_lazy(ctx)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    if ctx.eager_build:
+        return _resume_eager(ctx)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    if ctx.defer_history:
+        return _resume_deferred(ctx)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    return _resume_cold(ctx)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
 def _load_resume_transcript(persistence, stored_id: str, *, model_history_only: bool = False) -> tuple[list, list, list]:
     """(raw_history, display_history, ancestor_prefix) for a cold resume. The full lineage is materialized
     only while it fits sessions.max_resume_messages (the transcript is REST-paginated), else the tip alone.

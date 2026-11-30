@@ -191,7 +191,7 @@ def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[
             and not existing.get("_queued_display_metadata")
             and isinstance(existing.get("text"), str)
             and not existing.get("image_paths") and not existing.get("turn_author")
-            and not session.get("queued_prompts")):
+            and not session.get("queued_prompts") and not existing.get("_plugin_cards_behind")):
         prev = existing["text"]
         existing["text"] = f"{prev}\n\n{text}" if prev and text else (prev or text)
         return existing
@@ -446,7 +446,8 @@ def _ac_claim_batch(session: dict) -> list[dict]:
     author or window (HUD or app), or carrying a quote target: one drained turn answers the whole backlog, but a turn runs as
     exactly one sender (``turn_author`` drives bot-chain hops and attribution) and one reply envelope
     (the batch's display metadata would otherwise land on an unrelated prompt), so either change ends
-    the batch and the rest stays queued for the next pop. Caller holds turn admission."""
+    the batch and the rest stays queued for the next pop. So does a plugin card accepted between two
+    prompts. Caller holds turn admission."""
     entries = [e for e in ([session.get("queued_prompt")] + list(session.get("queued_prompts") or [])) if e]
     if entries and _has_reply_target(entries[0].get("_queued_display_metadata")):
         batch = entries[:1]
@@ -456,8 +457,31 @@ def _ac_claim_batch(session: dict) -> list[dict]:
                     if e.get("turn_author") != author or e.get("_hud_turn") != hud
                     or _has_reply_target(e.get("_queued_display_metadata"))), len(entries))
         batch = entries[:cut]
+    # Neighbours with different cards behind them had a card accepted between them: it lands at this turn's end.
+    batch = batch[:next((i for i in range(1, len(batch)) if batch[i].get("_plugin_cards_behind")
+                         != batch[i - 1].get("_plugin_cards_behind")), len(batch))]
     _ac_set_queue(session, entries[len(batch):])
     return batch
+
+
+def _ac_pin_transports(session: dict, batch: list[dict]) -> None:
+    """Pin each queuer's transport so the drained turn reaches every client that sent part of it — but ATTACHED,
+    not rebound: a mid-turn prompt from a second client used to silence the first for the whole drained turn. A
+    peer that disconnected while its prompt sat in the queue is skipped: the prompt still runs, only the dead pin
+    is dropped."""
+    for envelope in batch:
+        queued_transport = envelope.get("transport")
+        if queued_transport is not None and not _transport_is_dead(queued_transport):
+            _attach_session_transport(session, queued_transport)
+
+
+def _ac_restore_batch(session: dict, batch: list[dict]) -> None:
+    """Undo a claim that will not dispatch: ``batch`` goes back ahead of whatever advanced into the slot, so a
+    legitimate follow-up isn't dropped (#84417). Caller holds ``history_lock``."""
+    session.pop("_claimed_prompts", None)
+    advanced = session.get("queued_prompt")
+    _ac_set_queue(session, [*batch, *([advanced] if advanced else []), *(session.get("queued_prompts") or [])])
+    session["running"] = False
 
 
 def _resolved_resume_text(session: dict, text: Any, token: str | None, *, media: bool = False) -> Any:
@@ -614,26 +638,25 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
             return False
         queue_generation = int(session.get("_queued_prompt_generation", 0))
         batch = _ac_claim_batch(session)
-        session["running"] = True
+        session["running"], session["_claimed_prompts"] = True, batch
         session["_notif_turn_claim"] = claim = object()  # the exception release below frees only this claim
-        # Each queuer's transport is pinned so the drained turn reaches every client that sent part of it — but
-        # ATTACHED, not rebound: a mid-turn prompt from a second client used to silence the first for the
-        # whole drained turn. A peer that disconnected while its prompt sat in the queue is skipped: the
-        # prompt still runs, only the dead pin is dropped.
-        for envelope in batch:
-            queued_transport = envelope.get("transport")
-            if queued_transport is not None and not _transport_is_dead(queued_transport):
-                _attach_session_transport(session, queued_transport)
-    use_compute_host = _session_uses_compute_host(session)
+        try:
+            _ac_pin_transports(session, batch)
+        except BaseException:
+            _ac_restore_batch(session, batch)
+            raise
+    try:
+        use_compute_host = _session_uses_compute_host(session)
+    except BaseException:  # ConfigBackendUnavailable is a SystemExit
+        with session["history_lock"]:
+            _ac_restore_batch(session, batch)
+        raise
     with session["history_lock"]:
         if int(session.get("_queued_prompt_generation", 0)) != queue_generation:
-            # Generation bump cancelled the claim (Stop, compress re-anchor, …): don't dispatch, but restore the
-            # claimed batch ahead of whatever advanced into the slot so a legitimate follow-up isn't dropped.
-            # See #84417.
-            advanced = session.get("queued_prompt")
-            _ac_set_queue(session, [*batch, *([advanced] if advanced else []), *(session.get("queued_prompts") or [])])
-            session["running"] = False
+            # Generation bump cancelled the claim (Stop, compress re-anchor, …): don't dispatch.
+            _ac_restore_batch(session, batch)
             return True
+        session.pop("_claimed_prompts", None)
     batch, texts = _ac_resolve_batch(session, batch)
     if not batch:
         _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals

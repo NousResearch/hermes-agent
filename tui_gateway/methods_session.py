@@ -513,6 +513,7 @@ class _Resume:
 
     inline_images = True  # class default so a ``__new__``-built ctx (tests) projects the full form
     persistence = None  # the storage handle beside ``db``, released by the handler unless handed on
+    pending_cards_home = None  # set when stored plugin cards still wait: the live record drains them later
 
     def __init__(self, rid, params: dict, target: str) -> None:
         self.rid, self.params, self.target = rid, params, target
@@ -555,6 +556,8 @@ class _Resume:
     def claim(self, sid: str, record: dict) -> dict | None:
         """Register ``record`` live under the resume lock, or reuse a concurrent winner's session; then repair a
         named profile's ROW like the eager build's ``_init_session`` (#87584) — listings and later resumes read it."""
+        if self.pending_cards_home is not None:
+            record["_pending_plugin_cards"] = (sid, self.pending_cards_home)
         if (live := _claim_or_reuse_live(sid, self.target, record, None)) is None and self.profile_home and not self.lazy:
             _hydrate_session_cwd(sid, self.target, self.db, self.profile_home)
         return None if live is None else _resume_reuse_live(self, *live)
@@ -911,6 +914,8 @@ def _resume_eager(ctx: _Resume) -> dict:
                     _transfer_db_to_agent(agent, ctx.db)
                 ctx.owns_db, ctx.persistence = False, None
             if (session := _sessions.get(sid)) is not None:
+                if ctx.pending_cards_home is not None:
+                    session["_pending_plugin_cards"] = (sid, ctx.pending_cards_home)
                 if stored_runtime_overrides.get("model_override") is not None:
                     session["model_override"] = stored_runtime_overrides["model_override"]
                 model_config = _parse_model_config(ctx.found.get("model_config"), quiet=True)
@@ -959,13 +964,7 @@ def _(rid, params: dict) -> dict:
             live = _find_live_session_by_key(ctx.target, ctx.profile_home)
         if live is not None:
             return _resume_reuse_live(ctx, *live)
-        from persistence.conversation.sessions import session_yolo_enabled
-        from approval.yolo import restore_session_yolo  # a fresh backend starts with an empty set
-        restore_session_yolo(ctx.target, session_yolo_enabled((ctx.found or {}).get("model_config")))
-        if ctx.lazy:
-            return _resume_lazy(ctx)
-        return _resume_eager(ctx) if ctx.eager_build else (
-            _resume_deferred(ctx) if ctx.defer_history else _resume_cold(ctx))
+        return _resume_stored_session(ctx)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     finally:
         # A dedicated profile store this resume still owns is released here; its handle beside it with it.
         if ctx.owns_db and ctx.db is not None:

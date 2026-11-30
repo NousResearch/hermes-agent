@@ -817,6 +817,31 @@ def test_config_default_alias_provider_is_not_a_launch_pick(store):
     assert "model" not in created and "provider" not in created, created
 
 
+def test_url_bearing_default_alias_sends_its_model_with_its_endpoint(store, monkeypatch):
+    """No flags, `model.default` a URL-bearing alias: the alias's endpoint and key ride session.create, so its
+    model and provider go with them (the owner never decodes a model beside an explicit endpoint)."""
+    import json
+    import cli
+    from hermes_cli import model_switch
+    from hermes_cli.cli_init_mixin import CLIInitMixin
+    from hermes_constants import get_hermes_home
+
+    cfg = {"model": {"provider": "custom", "default": "localqwen", "base_url": "http://profile.invalid/v1",
+                     "aliases": {"localqwen": {"model": "qwen3.5:4b", "provider": "custom",
+                                               "base_url": "http://alias.invalid/v1", "api_key": "sk-alias"}}}}
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")  # JSON is YAML
+    monkeypatch.setattr(cli, "CLI_CONFIG", cfg)
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    db, client = store
+    host = types.SimpleNamespace(session_id="local-old", _resumed=False, enabled_toolsets=["file"],
+                                 _session_db=GatewaySessionStore(db.connection))
+    CLIInitMixin._init_model_and_provider(host, None, None, None, None)
+    CLIInitMixin._ensure_gateway_session(host)
+    created = [p for m, p in client.calls if m == "session.create"][-1]
+    assert (created.get("model"), created.get("base_url"), created.get("api_key")) == (
+        "qwen3.5:4b", "http://alias.invalid/v1", "sk-alias"), created
+
+
 def test_provider_only_resume_keeps_the_frozen_route(store):
     """`-r <id> --provider <the session's entry>` without `-m` resumes on the session's frozen model: the
     provider-only pick (and the model it resolves to) is for a NEW session, never a refused `-m` change."""

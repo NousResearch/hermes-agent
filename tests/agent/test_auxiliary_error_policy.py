@@ -942,3 +942,51 @@ def test_a_walk_where_every_entry_fails_tries_each_lane_once(is_async):
     outcome, sent, marked = _refreshed_candidate_walk(is_async, 503)
     assert outcome == 503 and marked == [True, False]
     assert [request for request in sent if request[0] != "sk-primary"] == _REFRESHED_WALK
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("limit,expected_models", [
+    ("Rate limit exceeded, retry in 20s", ["primary", "busy", "ready"]),
+    ("Weekly usage limit reached", ["primary", "busy"]),
+], ids=["temporary-throttle", "account-quota"])
+def test_custom_router_fallback_models_share_only_account_quarantine(is_async, limit, expected_models):
+    from agent import auxiliary_client as aux
+
+    provider, url = "custom:router", "https://router.example/v1"
+    chain = [{"provider": provider, "model": model, "base_url": url} for model in ("busy", "ready")]
+    sent = []
+
+    def handle(request):
+        model = json.loads(request.content)["model"]
+        sent.append(model)
+        if model == "primary":
+            return httpx.Response(404, json={"error": {"message": "model not found"}}, request=request)
+        if model == "busy":
+            return httpx.Response(429, json={"error": {"message": limit}}, request=request)
+        return httpx.Response(200, json={"id": "ok", "object": "chat.completion", "created": 0, "model": model,
+                              "choices": [{"index": 0, "message": {"role": "assistant", "content": "ready"},
+                                           "finish_reason": "stop"}]}, request=request)
+
+    def resolve(_provider, model, **_kwargs):
+        return _wire(handle, key="sk-router", url=url), model
+
+    with patch.multiple(
+        aux, _resolve_task_provider_model=lambda *_a: (provider, "primary", url, None, None),
+        _get_cached_client=lambda *_a, **_k: (_wire(handle, key="sk-router", url=url, is_async=is_async), "primary"),
+        _get_auxiliary_task_config=lambda *_a, **_k: {"fallback_chain": chain}, resolve_provider_client=resolve,
+        _aux_unhealthy_until={}, _aux_unhealthy_reason={}, _aux_unhealthy_logged_at={},
+        _try_payment_fallback=lambda *_a, **_k: (None, None, ""), _recoverable_pool_provider=lambda *_a, **_k: None,
+        _openai_http_client_kwargs=lambda *_a, **_k: {"http_client": httpx.AsyncClient(transport=httpx.MockTransport(handle))},
+    ):
+        def call():
+            kwargs = {"task": "title_generation", "messages": _MESSAGES}
+            return asyncio.run(async_call_llm(**kwargs)) if is_async else call_llm(**kwargs)
+
+        if "ready" in expected_models:
+            assert call().choices[0].message.content == "ready"
+        else:
+            with pytest.raises(openai.NotFoundError):
+                call()
+        assert sent == expected_models
+        assert aux._is_provider_unhealthy(provider, url, "busy")
+        assert aux._is_provider_unhealthy(provider, url, "ready") == ("ready" not in expected_models)

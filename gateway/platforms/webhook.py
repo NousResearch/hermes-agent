@@ -1001,6 +1001,9 @@ class WebhookAdapter(BasePlatformAdapter):
         if not _REPO_RE.fullmatch(repo):
             logger.error("[webhook] invalid repo format: %r", repo)
             return SendResult(success=False, error="Invalid repo format")
+        comment_marker = extra.get("comment_marker", "")
+        if comment_marker and comment_marker not in content:
+            content = f"{content.rstrip()}\n\n{comment_marker}"
         try:
             # Off-loop: `gh` does network I/O up to its 30s timeout; inline it froze every adapter and
             # timer on the gateway event loop.

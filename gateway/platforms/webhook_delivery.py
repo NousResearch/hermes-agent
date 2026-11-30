@@ -39,9 +39,13 @@ def validate_destination(delivery):
         raise AuthorityRefusal('invalid_params')
     # Configuration extras may contain credentials or whole rendered payloads.
     # Persist only fields the selected sender actually consumes.
-    fields = {'log': (), 'github_comment': ('repo', 'pr_number')}.get(
+    fields = {'log': (), 'github_comment': ('repo', 'pr_number', 'comment_marker')}.get(
         target, ('chat_id', 'message_thread_id', 'thread_id'))
     result = {'deliver': target, 'deliver_extra': deepcopy({key: extra[key] for key in fields if key in extra})}
+    if 'comment_marker' in result['deliver_extra']:
+        marker = result['deliver_extra']['comment_marker']
+        if not isinstance(marker, str) or not marker.strip() or len(marker) > 200:
+            raise AuthorityRefusal('invalid_params')
     # Omit the unbound defaults to preserve pre-profile receipt fingerprints.
     if delivery.get('profile'):
         result['profile'] = delivery['profile']

@@ -36,6 +36,32 @@ def fake_gh(tmp_path, monkeypatch):
 
 class TestGithubCommentDeliveryOffLoop:
     @pytest.mark.asyncio
+    async def test_route_marker_is_appended_to_every_comment(self, tmp_path, monkeypatch):
+        """Configured route markers identify every bot reply to the inbound webhook filter."""
+        captured = tmp_path / "args.json"
+        gh = tmp_path / "gh"
+        gh.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, pathlib, sys\n"
+            f"pathlib.Path({str(captured)!r}).write_text(json.dumps(sys.argv))\n",
+            encoding="utf-8",
+        )
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+        adapter = WebhookAdapter.__new__(WebhookAdapter)
+
+        result = await adapter._deliver_github_comment(
+            "answer",
+            {"deliver_extra": {"repo": "owner/repo", "pr_number": "1",
+                               "comment_marker": "<!-- hermes-webhook-reply -->"}},
+        )
+
+        import json
+        argv = json.loads(captured.read_text(encoding="utf-8"))
+        assert result.success is True
+        assert argv[argv.index("--body") + 1] == "answer\n\n<!-- hermes-webhook-reply -->"
+
+    @pytest.mark.asyncio
     async def test_loop_stays_live_during_gh_subprocess(self, fake_gh):
         """Concurrent coroutines keep ticking while ``gh`` runs (~1s)."""
         adapter = WebhookAdapter.__new__(WebhookAdapter)

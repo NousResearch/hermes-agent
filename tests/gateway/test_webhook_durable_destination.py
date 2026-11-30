@@ -108,11 +108,22 @@ async def test_missing_destination_never_counts_as_log_delivery():
 
 def test_destination_retains_only_fields_consumed_by_sender():
     from gateway.platforms.webhook_delivery import validate_destination
-    for target, fields in [('log', {}), ('github_comment', {'repo': 'owned/repo', 'pr_number': '7'}),
+    for target, fields in [('log', {}), ('github_comment', {'repo': 'owned/repo', 'pr_number': '7',
+                                                              'comment_marker': '<!-- loop guard -->'}),
                            ('telegram', {'chat_id': '7', 'thread_id': '8', 'message_thread_id': '9'})]:
         original = {'deliver': target, 'deliver_extra': {**fields, 'token': 'private-secret', 'unused': 'private-payload'}}
         assert validate_destination(original) == {'deliver': target, 'deliver_extra': fields}
         assert original['deliver_extra']['token'] == 'private-secret'
+
+
+def test_github_comment_marker_must_be_short_nonempty_text():
+    from gateway.platforms.webhook_delivery import validate_destination
+    from persistence.core.errors import AuthorityRefusal
+
+    for marker in ('', '   ', 'x' * 201, None, 42):
+        with pytest.raises(AuthorityRefusal):
+            validate_destination({'deliver': 'github_comment', 'deliver_extra': {
+                'repo': 'owned/repo', 'pr_number': '7', 'comment_marker': marker}})
 
 
 @pytest.mark.asyncio

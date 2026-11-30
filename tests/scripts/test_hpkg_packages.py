@@ -202,3 +202,19 @@ def test_pack_fails_on_a_directory_it_cannot_list(tmp_path: Path, monkeypatch, u
     assert (site / "lark_oapi" / "api" / "im" / "client.py").is_file()
     assert (site / "lark_oapi-1.7.5.dist-info" / "METADATA").is_file()
     assert not (site / "lark_oapi.hpkg").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_archive_audit_reports_the_staged_interpreters_verdict(tmp_path: Path):
+    """The audit's verdict is the staged interpreter's, never the builder's: a staged
+    interpreter that reports a member uncovered wins over a pyc the builder could load."""
+    from scripts.bundles import bytecode
+
+    archive = tmp_path / "demo.hpkg"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("demo/__init__.py", "X = 1\n")
+        zf.writestr("demo/__init__.pyc", _UNCHECKED_HEADER + _CODE)
+    staged = tmp_path / "python3"
+    staged.write_text("#!/bin/sh\necho '[0, [\"demo/__init__.py\"], 0]'\n", encoding="utf-8")
+    staged.chmod(0o755)
+    assert bytecode.verify_hpkg_archive_bytecode(archive, staged) == (0, ["demo/__init__.py"], 0)

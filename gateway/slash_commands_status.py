@@ -692,6 +692,13 @@ class GatewayStatusCommandsMixin:
         session_key = self._session_key_for_source(source)
         raw_args = event.get_command_args().strip()
         args = [a.lower() for a in raw_args.split()] if raw_args else []
+        if args and args[0] == "cache":
+            from gateway.messaging_cache_indicator import configure
+            try:
+                return await configure(self, event, args)
+            except Exception:
+                logger.debug("Cache indicator command failed", exc_info=True)
+                return t("gateway.cache_indicator.unavailable")
         wants_reset = bool(args) and args[0] == "reset"
         if args and not wants_reset:
             return t("gateway.usage.unknown_subcommand", args=raw_args)

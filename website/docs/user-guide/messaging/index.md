@@ -294,6 +294,41 @@ Sessions persist across messages until they reset. The agent remembers your conv
 
 A `/model` switch in a gateway chat applies to that session and now **survives gateway restarts**: the model/provider choice is persisted to the session store and rehydrated on first use after a restart (credentials are re-resolved at load time and never written to disk). `/model reset` clears the override and keeps the conversation, `/new` (or `/reset`) clears it with a fresh conversation, and `/model <name> --global` writes it through to `config.yaml` instead. `/model <name> --once` applies for a single turn only.
 
+### Prompt-cache indicator (opt-in)
+
+The messaging indicator is **off by default** and needs no `config.yaml` change. Start a
+conversation, then configure that session from its chat:
+
+```text
+/usage cache notify    # notify only when estimated state changes
+/usage cache pinned    # one editable Telegram message; other platforms use notify
+/usage cache off       # stop watching this session
+```
+
+In groups, only an explicitly configured slash-command admin may change this setting.
+Private-chat commands use the existing gateway admission/authorization policy. Settings and
+message IDs live in session metadata, isolated by profile, receiving bot, chat and topic.
+They survive gateway restart, but `/new` or a session reset starts with the indicator off.
+This setting does not change cache warming, make model calls, or modify model context.
+
+The indicator uses the same cache-clock estimate as CLI/TUI/Desktop: **estimated live**,
+**estimated cold / rewritten**, or **unknown**. Unknown is not cold. Model/route switches and
+compression invalidate the clock according to the existing cache lifecycle. Expiry and last
+update are displayed as UTC dates, not a ticking countdown. A live estimate is **not a guarantee
+of a provider cache hit or savings**. Expiry can change after a keep-alive or model response.
+
+Updates are checked every ten seconds; edits are coalesced to at most one every thirty seconds.
+There are at most 128 active indicator watchers per gateway. Transient edit failures use bounded
+backoff (two retries); pinning/editing unsupported, deleted-message or permission failures fall
+back to transition notifications. An already-created message is never automatically replaced
+or re-pinned, including after a manual unpin or restart. Turning the feature off leaves the last
+message untouched; its last-update date identifies it as a historical snapshot.
+
+To avoid duplicate indicator messages, sends are claimed durably **before** delivery. An
+ambiguous timeout or crash may therefore lose an update, rather than resend it. An initial
+uncertain pin creation falls back to notify and does not create another pin in that session.
+Normal agent replies do not use this conservative indicator-only policy.
+
 ### Delivery Reliability
 
 Final agent responses are recorded in a durable **delivery ledger**

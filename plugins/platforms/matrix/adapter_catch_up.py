@@ -2,6 +2,7 @@
 import json
 import logging
 import time
+from asyncio import sleep
 from os import replace
 
 logger = logging.getLogger("plugins.platforms.matrix.adapter")
@@ -105,90 +106,104 @@ def select_catch_up_ids(sync_data, startup_ts, window, cap=20, *, saved_at, user
 
 
 _NO_GRACE_SKIPS = (0, 0.0, float("inf"))  # (count, oldest age, newest age) of startup-grace drops
+_SINCE_SYNC_ATTEMPTS = 2  # a transient failure gets one retry before the saved cursor is given up
 
 
-class MatrixCatchUpMixin:
-    def _log_grace_skips(self, phase: str) -> None:
+def _cursor_rejected(exc: BaseException) -> bool:
+    """A 4xx answer (unknown/expired ``since``) or a malformed response: the cursor is unusable."""
+    status = getattr(exc, "http_status", None)
+    return isinstance(exc, ValueError) or (isinstance(status, int) and 400 <= status < 500)
+
+
+class MatrixCatchUp:
+    """Startup replay state for one adapter: the opt-in window, the event ids exempt from the startup
+    grace filter, and the per-connect count of grace drops reported to the operator."""
+
+    def __init__(self, window: int) -> None:
+        self.window = window
+        self._exempt: set[str] = set()
+        self._skips = _NO_GRACE_SKIPS
+        self._backlog_open = False  # E2EE only: decrypted backlog may still be dropped
+
+    def start_connect(self) -> None:
+        """A connect starts with no exemptions and a zero drop count (disconnect() already reported)."""
+        self._exempt.clear()
+        self._skips = _NO_GRACE_SKIPS
+
+    def take_exemption(self, event_id: str) -> bool:
+        """True once for an event the catch-up sync selected for replay."""
+        exempt = event_id in self._exempt
+        self._exempt.discard(event_id)
+        return exempt
+
+    def count_skip(self, age: float) -> None:
+        skipped, oldest, newest = self._skips
+        self._skips = (skipped + 1, max(oldest, age), min(newest, age))
+
+    def report_initial_sync(self, encrypted: bool) -> None:
+        self._log_skips("initial sync")
+        self._backlog_open = encrypted
+
+    def flush_backlog(self) -> None:
+        """Report E2EE backlog drops still pending since the initial-sync summary (at most once per connect)."""
+        if self._backlog_open:
+            self._backlog_open = False
+            self._log_skips("decrypted backlog")
+
+    def _log_skips(self, phase: str) -> None:
         """One WARNING for the startup-grace drops counted since the last summary, then reset the count."""
-        skipped, oldest, newest = self._grace_skips
+        skipped, oldest, newest = self._skips
         if skipped:
             # Name the knob: the operator who reads this is the one who can turn recovery on.
-            remedy = (f"those outside catch_up_window_seconds ({self._catch_up_window}s), before the saved "
-                      "sync checkpoint, or over the replay cap were not delivered" if self._catch_up_window else
+            remedy = (f"those outside catch_up_window_seconds ({self.window}s), before the saved "
+                      "sync checkpoint, or over the replay cap were not delivered" if self.window else
                       "any sent while the gateway was offline were not delivered; set "
                       "platforms.matrix.extra.catch_up_window_seconds to answer them after a restart")
             logger.warning("Matrix: %s skipped %d message(s) older than startup (oldest %ds, newest %ds "
                            "before); %s", phase, skipped, oldest, newest, remedy)
-        self._grace_skips = _NO_GRACE_SKIPS
+        self._skips = _NO_GRACE_SKIPS
 
-    def _flush_grace_backlog(self) -> None:
-        """Report E2EE backlog drops still pending since the initial-sync summary (at most once per connect)."""
-        if self._grace_backlog_open:
-            self._grace_backlog_open = False
-            self._log_grace_skips("decrypted backlog")
+    def prepare_store(self, client, store_dir, user_id) -> None:
+        if self.window:
+            client.sync_store = persistent_sync_store(store_dir, user_id)
+            return
+        path = store_dir / "sync_token.json"
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError as exc:
+            logger.warning("Matrix: could not remove disabled catch-up checkpoint %s (re-enabling catch-up may repeat "
+                           "messages): %s", path, exc)
 
-    def _prepare_catch_up_store(self, client):
-        if self._catch_up_window:
-            client.sync_store = persistent_sync_store(self._store_dir, self._user_id)
-        else:
-            path = self._store_dir / "sync_token.json"
+    async def initial_sync(self, client, *, store_dir, user_id, startup_ts, joined_rooms: set):
+        """Resume from the saved cursor when there is one, selecting the replayable events; else a tokenless sync."""
+        since = load_since(store_dir, user_id)
+        data = await self._since_sync(client, since[0]) if since else None
+        joined_rooms.clear()
+        if data is None:
+            return await client.sync(timeout=10000, full_state=True)
+        try:  # Incremental sync omits quiet rooms, even with full_state=True.
+            joined_rooms.update(await client.get_joined_rooms())
+        except Exception as exc:  # the replay below must not depend on this room list
+            logger.warning("Matrix: could not list joined rooms after the catch-up sync (quiet rooms are added when "
+                           "they next sync): %s", exc, exc_info=True)
+        self._exempt = select_catch_up_ids(data, startup_ts, self.window, saved_at=since[1], user_id=user_id)
+        return data
+
+    async def _since_sync(self, client, token):
+        for attempt in range(1, _SINCE_SYNC_ATTEMPTS + 1):
             try:
-                if path.exists():
-                    path.unlink()
-            except OSError as exc:
-                logger.warning("Matrix: could not remove disabled catch-up checkpoint %s (re-enabling catch-up may repeat "
-                               "messages): %s", path, exc)
-
-    async def _catch_up_initial_sync(self, client):
-        since = load_since(self._store_dir, self._user_id)
-        if since:
-            try:
-                token, saved_at = since
                 data = await client.sync(since=token, timeout=10000, full_state=True)
                 if not isinstance(data, dict):
                     raise ValueError("unexpected sync response type")
-                # Incremental sync omits quiet rooms, even with full_state=True.
-                self._joined_rooms.clear()
-                self._joined_rooms.update(await client.get_joined_rooms())
-            except Exception:
-                logger.warning("Matrix: catch-up sync failed; falling back to initial sync", exc_info=True)
-            else:
-                self._catch_up_ids = select_catch_up_ids(
-                    data, self._startup_ts, self._catch_up_window, saved_at=saved_at, user_id=self._user_id)
                 return data
-        self._joined_rooms.clear()
-        return await client.sync(timeout=10000, full_state=True)
-
-    def _reset_clock_skew_detector(self) -> None:
-        """State for _note_late_grace_drop: consecutive-drop count, their skew, and the once-only warning."""
-        # Clock-skew detection: count grace-check drops that happen well after startup (i.e. not
-        # initial-sync backfill). If the host's system clock is set ahead of real time, the startup grace
-        # check `event_ts < startup_ts - 5` silently drops every live message. See #12614 — the symptom is
-        # "bot joins rooms but never replies". Drops only count when their skew matches the first sampled
-        # drop (within 60s), so varied-age backfill from freshly-invited rooms doesn't trip the heuristic.
-        self._late_grace_drops: int = 0
-        self._late_grace_skew: float = 0.0
-        self._clock_skew_warned: bool = False
-
-    def _note_late_grace_drop(self, event_ts: float) -> None:
-        """Clock-skew heuristic for grace-check drops well after startup. A host clock set ahead of
-        real time makes every live event look "older than startup" and the bot silently never
-        replies. Warn once when drops keep happening >30s after startup with a *consistent* skew —
-        unlike backfill from a freshly invited room, whose event ages vary widely and reset the counter."""
-        if self._clock_skew_warned or time.time() - self._startup_ts <= 30:
-            return
-        skew = self._startup_ts - event_ts
-        if not (5 < skew < 86400):  # ignore malformed/absurd timestamps
-            return
-        if self._late_grace_drops and abs(skew - self._late_grace_skew) < 60:
-            self._late_grace_drops += 1
-        else:
-            self._late_grace_skew = skew
-            self._late_grace_drops = 1
-        if self._late_grace_drops >= 3:
-            logger.warning(
-                "Matrix: dropped %d consecutive live events as 'too old' more than 30s after startup "
-                "(skew ≈ %.0fs). The host system clock is likely set ahead of real time, which causes "
-                "the startup grace filter to silently discard every incoming message. Run "
-                "`timedatectl set-ntp true` (or sync NTP) and restart the bot.", self._late_grace_drops, skew)
-            self._clock_skew_warned = True
+            except Exception as exc:
+                if _cursor_rejected(exc):
+                    logger.warning("Matrix: saved catch-up cursor rejected; falling back to initial sync", exc_info=True)
+                    return None
+                if attempt == _SINCE_SYNC_ATTEMPTS:
+                    logger.warning("Matrix: catch-up sync failed %d times; falling back to initial sync, so messages "
+                                   "sent while the gateway was offline are not replayed", attempt, exc_info=True)
+                    return None
+                logger.info("Matrix: catch-up sync failed (%s); retrying", exc)
+                await sleep(2)

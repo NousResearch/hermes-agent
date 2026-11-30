@@ -41,7 +41,7 @@ def harness(tmp_path, monkeypatch):
     from mautrix.client import Client
     clients = []
 
-    def make(window=0, responses=None, home=None, check_checkpoint=True):
+    def make(window=0, responses=None, home=None, check_checkpoint=True, joined_rooms_error=None):
         adapter = matrix.MatrixAdapter(PlatformConfig(enabled=True, token="fixture",
             extra={"homeserver": "https://matrix.example.org", "user_id": USER,
                    "e2ee_mode": "off", "catch_up_window_seconds": window}))
@@ -56,7 +56,7 @@ def harness(tmp_path, monkeypatch):
             def __init__(self, **kwargs):
                 original_init(self, **kwargs)
                 self.sync = AsyncMock(side_effect=list(responses or [batch([])]))
-                self.get_joined_rooms = AsyncMock(return_value=[ROOM, QUIET])
+                self.get_joined_rooms = AsyncMock(return_value=[ROOM, QUIET], side_effect=joined_rooms_error)
                 clients.append(self)
 
             def handle_sync(self, data):
@@ -147,7 +147,9 @@ async def test_per_room_cap_preserves_dm(harness, caplog):
 @pytest.mark.asyncio
 async def test_rejected_cursor_falls_back_without_catch_up(harness, caplog):
     make, clients = harness
-    adapter, store, home = make(3600, [RuntimeError("M_UNKNOWN_POS"), batch([event(0)])])
+    rejected = RuntimeError("M_UNKNOWN_POS")
+    rejected.http_status = 400  # mautrix MatrixRequestError shape
+    adapter, store, home = make(3600, [rejected, batch([event(0)])])
     seed(store)
     with caplog.at_level(logging.WARNING):
         await connect(adapter, home)
@@ -470,3 +472,20 @@ async def test_e2ee_catch_up_keeps_backlog_window_open_for_late_drops(harness, m
     summaries = [r.getMessage() for r in caplog.records if "skipped" in r.getMessage()]
     assert summaries == [summaries[0]] and summaries[0].startswith("Matrix: decrypted backlog skipped 1 ")
     assert "catch_up_window_seconds (3600s)" in summaries[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["joined_rooms", "transient_sync"])
+async def test_transient_failure_keeps_the_catch_up(harness, monkeypatch, failure):
+    """Only a rejected cursor abandons the replay: a failed room listing or one timed-out since-sync
+    must still answer the offline message (and the retry reuses the saved cursor)."""
+    make, clients = harness
+    from plugins.platforms.matrix import adapter_catch_up
+    monkeypatch.setattr(adapter_catch_up, "sleep", AsyncMock())
+    responses = [batch([event(0)])] if failure == "joined_rooms" else [TimeoutError(), batch([event(0)])]
+    adapter, store, home = make(3600, responses,
+                                joined_rooms_error=ConnectionError("blip") if failure == "joined_rooms" else None)
+    seed(store)
+    await connect(adapter, home)
+    assert delivered(adapter) == {"$event0"}
+    assert [call.kwargs.get("since") for call in clients[-1].sync.await_args_list] == ["s0"] * len(responses)

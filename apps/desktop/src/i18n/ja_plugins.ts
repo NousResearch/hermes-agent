@@ -56,6 +56,10 @@ export const jaPluginSettings = {
 
 /** Japanese copy for the Capabilities ▸ Plugins tab: the page blurb and a plugin's folder access. */
 export const jaPluginsTab = {
+  capabilitiesTitle: 'ホストの権限',
+  capabilitiesHint:
+    '許可する権限を選択してください。未選択の権限は無効のままです。プラグインは通常の Python として動作し、サンドボックスではありません。',
+  capabilityUnavailable: 'この Hermes では利用できません',
   pageBlurb:
     'プラグインはこのアプリ、エージェント、または両方を拡張できます。それぞれに独立したスイッチがあります。',
   restartRequired: '再起動が必要',
@@ -67,7 +71,8 @@ export const jaPluginsTab = {
       : `${count} 個のプラグインを反映するには Hermes の再起動が必要です：${names}。`,
   folderAccess: {
     title: 'フォルダーへのアクセス',
-    hint: (name: string) => `${name} はこれらのフォルダー内のファイルを読み取り、変更できます。取り消しはすぐに反映されます。`,
+    hint: (name: string) =>
+      `${name} はこれらのフォルダー内のファイルを読み取り、変更できます。取り消しはすぐに反映されます。`,
     revoke: '取り消す',
     revokeLabel: (path: string) => `${path} へのアクセスを取り消す`,
     revoked: (name: string, path: string) => `${name} は ${path} を使用できなくなりました。`,

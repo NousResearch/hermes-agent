@@ -5,8 +5,8 @@ Each body of ``plane_patch_cases.cases()`` carries gateway-gateway's own verdict
 the file records the commit). ``validate_patch``'s first violation is the plane's error code, and it
 takes what the plane takes, except where it is deliberately stricter (:data:`STRICTER`): there the
 plane accepts the bytes but stores something else (null for a number beyond a double, U+FFFD for
-bytes that are not UTF-8 or a lone surrogate), or would take a body nested deeper than Python's
-recursion reaches, which the import refuses as nested too deeply. With ``HERMES_TEST_GATEWAY_GATEWAY`` naming a
+bytes that are not UTF-8 or a lone surrogate), or would take a body nested deeper than
+``limits.MAX_DEPTH``, which the import refuses as nested too deeply. With ``HERMES_TEST_GATEWAY_GATEWAY`` naming a
 gateway-gateway checkout (``node_modules`` installed) and node on PATH, the verdicts are also
 recomputed from that checkout and must equal the fixture's.
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ FIXTURE = json.loads(plane_patch_cases.FIXTURE.read_text(encoding="utf-8-sig"))
 CASES = plane_patch_cases.cases()
 STRICTER = {"number_overflow", "number_negative_overflow", "number_int_beyond_double", "value_not_utf8",
             "value_lone_surrogate_escape", "record_lone_surrogate_escape", "record_5000_digit_number",
-            # nested past Python's recursion depth: refused as nested too deeply
+            # nested past limits.MAX_DEPTH: refused as nested too deeply
             "record_depth_999", "record_depth_1000", "record_depth_5000", "record_depth_32000",
             "record_deep_objects"}
 TOO_DEEP = {"record_depth_999", "record_depth_1000", "record_depth_5000", "record_depth_32000",
@@ -59,6 +60,54 @@ def test_a_body_nested_too_deeply_is_refused_as_such_never_raised_on():
         found = limits.validate_patch(data)
         assert any("nested too deeply" in v.text for v in found) == (cid in TOO_DEEP), cid
     assert limits.validate_patch(b'{"set":%s}' % (b"[" * 1_000_000)) == \
+        [limits.Violation(None, None, "the import request is " + limits._TOO_DEEP, "secret_request_invalid")]
+
+
+def _on_a_thread_with_a_large_stack(fn):
+    """*fn*'s result on a thread with a 256 MiB C stack: the stack a host with a large
+    ``ulimit -s`` gives, where Python 3.14's C JSON reader parses 100,000 levels without a
+    RecursionError (the CI runners that parsed ``unset_deep`` as a list of lists)."""
+    result = []
+    previous = threading.stack_size(256 * 1024 * 1024)
+    try:
+        thread = threading.Thread(target=lambda: result.append(fn()))
+        thread.start()
+    finally:
+        threading.stack_size(previous)
+    thread.join(60)
+    assert not thread.is_alive() and result
+    return result[0]
+
+
+def test_the_depth_cap_does_not_depend_on_the_stack():
+    deep = dict(CASES)["unset_deep"]
+    for found in (limits.validate_patch(deep), _on_a_thread_with_a_large_stack(lambda: limits.validate_patch(deep))):
+        assert found == [limits.Violation(None, None, "the import request is " + limits._TOO_DEEP,
+                                          "secret_request_invalid")]
+
+
+def test_the_depth_cap_is_exact_and_brackets_in_strings_do_not_count():
+    def record(depth: int) -> bytes:   # the body, auth, change and record objects are 4 levels
+        nested = "[" * (depth - 4) + "]" * (depth - 4)
+        return b'{"auth":{"codex":{"expectedVersion":0,"record":{"n":%s}}}}' % nested.encode()
+    assert limits.validate_patch(record(limits.MAX_DEPTH)) == []
+    assert any("nested too deeply" in v.text for v in limits.validate_patch(record(limits.MAX_DEPTH + 1)))
+    # A string's brackets, an escaped quote and an escaped backslash before its closing quote.
+    strings = b'{"auth":{"codex":{"expectedVersion":0,"record":{"s":"%s","t":"\\"[{","u":"\\\\"}}}}' % (b"[{" * 5000)
+    assert limits.validate_patch(strings) == []
+
+
+def test_a_python_body_nested_too_deeply_is_refused_before_it_is_encoded():
+    record: dict = {}
+    inner = record
+    for _ in range(limits.MAX_DEPTH):
+        inner["a"] = {}
+        inner = inner["a"]
+    blamed = [limits.Violation("auth", "codex", "auth record 'codex' is " + limits._TOO_DEEP, "secret_value_invalid")]
+    body = limits.import_body({"RV_A": "v"}, {"codex": record, "other": {}})
+    assert limits.check(body) == blamed
+    assert _on_a_thread_with_a_large_stack(lambda: limits.check(body)) == blamed
+    assert limits.check({"expectedProfileVersion": 0, "set": {"RV_A": "v"}, "unset": record}) == \
         [limits.Violation(None, None, "the import request is " + limits._TOO_DEEP, "secret_request_invalid")]
 
 

@@ -13,10 +13,16 @@ UTF-8 with one leading BOM dropped, a number of any length of digits.
 
 Stricter than the plane in three ways. Where the plane would store something else: a number a
 JavaScript number cannot hold (``1e400``, a 400-digit integer; the plane stores null), and bytes
-that are not UTF-8 or a lone surrogate (the plane stores U+FFFD). And a body or record nested
-deeper than Python's recursion reaches (about 1000 levels for a record; V8 takes 32,000): refused
-as nested too deeply, since no real credential nests like that and a stackless reader is more code
-to trust than the case is worth. A body of any JSON shape gets violations, never an exception.
+that are not UTF-8 or a lone surrogate (the plane stores U+FFFD). And a body nested more than
+:data:`MAX_DEPTH` arrays and objects deep (V8 takes 32,000): refused as nested too deeply, since
+no real credential nests like that. The brackets are counted before anything parses the body, and
+each part past the cap is cut out first, so the refusal names the auth record that holds it (the
+plane's ``secret_value_invalid``) or else the request as a whole. The
+cap is explicit because Python's own limit is not one number: from 3.14 the C JSON reader and
+encoder stop by the size of the thread's C stack (``ulimit -s``), so a body that raises
+RecursionError on one host parses on another. Under the cap every reader and the record's
+``JSON.stringify`` stay far inside any recursion limit. A body of any JSON shape gets violations,
+never an exception.
 
 :func:`check` encodes a body with the transport's own encoder
 (:func:`plugins.config_backends.remote.client.encode_body`, which refuses NaN / Infinity and lone
@@ -25,9 +31,11 @@ surrogates) and validates those bytes. Each problem is described by name and num
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import math
 import re
+import secrets
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -38,6 +46,9 @@ MAX_ENTRY_BYTES = 64 * 1024
 MAX_ENTRIES_PER_LEVEL = 1000
 MAX_BODY_BYTES = 1024 * 1024
 MAX_VERSION = 2147483647
+#: The deepest a body may nest (arrays and objects, the body itself included): a record may nest
+#: about 500 levels inside ``{"auth":{id:{"record":...}}}``.
+MAX_DEPTH = 512
 #: The plane's name rules (contract §2; gateway-gateway refuses others with ``secret_name_invalid``).
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 AUTH_ID = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,63}")
@@ -45,6 +56,10 @@ RESERVED_NAMES = Path(__file__).parent / "vendor" / "conformance" / "secrets-res
 _BODY_KEYS = frozenset({"expectedProfileVersion", "set", "unset", "auth"})
 _UNHOLDABLE = object()   # a JSON number a JavaScript number cannot hold (the plane reads ±Infinity)
 _TOO_DEEP = "nested too deeply (no credential nests this far; refused, though the plane would take it)"
+#: A JSON string (escapes included), whose brackets do not nest, and the brackets that do.
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
+_NOT_A_BRACKET = re.compile(r"[^\[\]{}]+")
+_NESTING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]')
 
 
 class Violation(NamedTuple):
@@ -65,10 +80,13 @@ def import_body(env: dict[str, Any], records: dict[str, Any]) -> dict[str, Any]:
 
 def check(body: dict[str, Any]) -> list[Violation]:
     """Every rule the plane would refuse *body* by, as the transport encodes it; [] when it would
-    take it. A body the encoder refuses is blamed on the entries it refuses."""
+    take it. A body the encoder refuses, or one nested too deeply, is blamed on the entries it
+    refuses."""
+    if _nests_too_deeply(body, MAX_DEPTH):
+        return _too_deep(body)
     try:
         data = encode_body(body)
-    except (ValueError, TypeError, RecursionError):   # UnicodeEncodeError is a ValueError
+    except (ValueError, TypeError):               # UnicodeEncodeError is a ValueError
         return _unencodable(body)
     return validate_patch(data)
 
@@ -80,12 +98,27 @@ def validate_patch(data: bytes) -> list[Violation]:
     if len(data) > MAX_BODY_BYTES:
         out.append(_whole(f"the import request would be {len(data)} bytes (at most {MAX_BODY_BYTES}): "
                           "too much at once", "secret_body_too_large"))
+    not_json = _whole("the import request is not JSON", "secret_request_invalid")
     try:
-        raw = _parse(data)
-    except RecursionError:
-        return [*out, _whole(f"the import request is {_TOO_DEEP}", "secret_request_invalid")]
-    except ValueError:                            # not UTF-8, not JSON, or a NaN / Infinity token
-        return [*out, _whole("the import request is not JSON", "secret_request_invalid")]
+        text = data.decode("utf-8-sig")           # the WHATWG decoder drops one leading BOM
+    except UnicodeDecodeError:
+        return [*out, not_json]
+    too_deep = _whole(f"the import request is {_TOO_DEEP}", "secret_request_invalid")
+    cut = None
+    if _text_depth(text) > MAX_DEPTH:
+        cut = json.dumps("\0too deep " + secrets.token_hex(16))
+        text = _cut_too_deep(text, cut)
+        if text is None:
+            return [*out, too_deep]
+    try:
+        raw = _parse(text)
+    except ValueError:                            # not JSON, or a NaN / Infinity token
+        return [*out, not_json]
+    deep_records = frozenset()
+    if cut is not None:
+        deep_records, elsewhere = _cut_places(raw, json.loads(cut))
+        if elsewhere:
+            return [*out, too_deep]
     # The plane's order (patch.ts parseProfilePatch): the body's keys, `set`, `unset`, `auth`, then
     # the version. A part of the wrong JSON type ends the check, as the plane's first throw does.
     not_a_write = _whole("the import request is not a profile write", "secret_request_invalid")
@@ -102,7 +135,7 @@ def validate_patch(data: bytes) -> list[Violation]:
     auth = raw.get("auth", {})
     if not isinstance(auth, dict):
         return [*out, not_a_write]
-    out += _auth_violations(auth, not_a_write)
+    out += _auth_violations(auth, not_a_write, deep_records)
     if not (env or unset or auth):
         out.append(_whole("the import request writes nothing", "secret_request_invalid"))
     if "expectedProfileVersion" in raw:
@@ -142,7 +175,7 @@ def _unset_violations(unset: list, env: dict, not_a_write: Violation) -> list[Vi
     return out
 
 
-def _auth_violations(auth: dict, not_a_write: Violation) -> list[Violation]:
+def _auth_violations(auth: dict, not_a_write: Violation, deep_records: frozenset) -> list[Violation]:
     out = []
     for rid, change in auth.items():
         out += _name("auth", rid)
@@ -153,11 +186,10 @@ def _auth_violations(auth: dict, not_a_write: Violation) -> list[Violation]:
         record = change["record"]
         if record is None:
             continue
-        try:
-            size = _utf8_size(_js_json(record)) if isinstance(record, dict) else None
-        except RecursionError:
+        if rid in deep_records:
             out.append(Violation("auth", rid, f"auth record {shown(rid)} is {_TOO_DEEP}", "secret_value_invalid"))
             continue
+        size = _utf8_size(_js_json(record)) if isinstance(record, dict) else None
         if size is None:
             out.append(Violation("auth", rid, f"auth record {shown(rid)} (not a JSON object of UTF-8 text, or it "
                                  "holds a number JavaScript cannot hold: NaN, Infinity or beyond 1.8e308)",
@@ -228,7 +260,7 @@ def _unencodable(body: dict[str, Any]) -> list[Violation]:
     def fails(*values) -> bool:
         try:
             encode_body({"v": values})
-        except (ValueError, TypeError, RecursionError):
+        except (ValueError, TypeError):
             return True
         return False
     def entries(part: str) -> list:
@@ -241,12 +273,87 @@ def _unencodable(body: dict[str, Any]) -> list[Violation]:
     return out or [_whole("the import request cannot be encoded", "secret_request_invalid")]
 
 
-def _parse(data: bytes) -> Any:
-    """The value the plane's ``JSON.parse`` makes of *data*. Raises ValueError for bytes that are
-    not UTF-8 or text that is not JSON (NaN and Infinity are not JSON), RecursionError when nested
-    deeper than the scanner goes."""
-    return json.loads(data.decode("utf-8-sig"),  # the WHATWG decoder drops one leading BOM
-                      parse_constant=_not_json, parse_float=_number, parse_int=_number)
+def _text_depth(text: str) -> int:
+    """How deep *text*'s arrays and objects nest, counted without parsing (brackets inside JSON
+    strings do not count). For text that is not JSON it is an upper bound the parser then refuses."""
+    brackets = _NOT_A_BRACKET.sub("", _JSON_STRING.sub("", text))
+    return max(itertools.accumulate(1 if c in "[{" else -1 for c in brackets), default=0)
+
+
+def _cut_too_deep(text: str, cut: str) -> str | None:
+    """*text* with each array or object that opens more than :data:`MAX_DEPTH` deep replaced by
+    the JSON string *cut*; None when one never closes (the text is not JSON)."""
+    parts, kept, depth, start = [], 0, 0, None
+    for token in _NESTING.finditer(text):
+        bracket = token.group()
+        if bracket in "[{":
+            depth += 1
+            if depth == MAX_DEPTH + 1:
+                start = token.start()
+        elif bracket in "]}":
+            if depth == MAX_DEPTH + 1 and start is not None:
+                parts += [text[kept:start], cut]
+                kept, start = token.end(), None
+            depth -= 1
+    return None if start is not None else "".join(parts) + text[kept:]
+
+
+def _cut_places(raw: Any, cut: str) -> tuple[frozenset, bool]:
+    """The auth records of the parsed body *raw* that hold *cut*, and whether any other part does."""
+    auth = raw.get("auth") if isinstance(raw, dict) else None
+    records = {rid: change["record"] for rid, change in (auth.items() if isinstance(auth, dict) else ())
+               if isinstance(change, dict) and "record" in change}
+    deep = frozenset(rid for rid, record in records.items() if _holds(record, cut))
+    rest = [v for k, v in raw.items() if k != "auth"] if isinstance(raw, dict) else [raw]
+    rest += [{k: v for k, v in change.items() if k != "record"} if isinstance(change, dict) else change
+             for change in (auth.values() if isinstance(auth, dict) else ())]
+    return deep, _holds(rest, cut)
+
+
+def _holds(value: Any, cut: str) -> bool:
+    """Whether the parsed *value* holds the string *cut* anywhere (keys never do)."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if item == cut:
+            return True
+        if isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
+
+
+def _too_deep(body: dict[str, Any]) -> list[Violation]:
+    """The auth records that put *body* past :data:`MAX_DEPTH` (each sits 3 levels down), else
+    the request as a whole."""
+    auth = body.get("auth")
+    out = [Violation("auth", rid, f"auth record {shown(rid)} is {_TOO_DEEP}", "secret_value_invalid")
+           for rid, change in (auth.items() if isinstance(auth, dict) else ())
+           if isinstance(change, dict) and _nests_too_deeply(change.get("record"), MAX_DEPTH - 3)]
+    return out or [_whole(f"the import request is {_TOO_DEEP}", "secret_request_invalid")]
+
+
+def _nests_too_deeply(value: Any, limit: int) -> bool:
+    """Whether the Python value *value* nests lists, tuples and dicts more than *limit* deep;
+    walked with a stack of its own, never by recursion."""
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, dict):
+            item = item.values()
+        elif not isinstance(item, (list, tuple)):
+            continue
+        if depth > limit:
+            return True
+        stack.extend((v, depth + 1) for v in item)
+    return False
+
+
+def _parse(text: str) -> Any:
+    """The value the plane's ``JSON.parse`` makes of *text* (nested at most :data:`MAX_DEPTH`
+    deep). Raises ValueError for text that is not JSON (NaN and Infinity are not JSON)."""
+    return json.loads(text, parse_constant=_not_json, parse_float=_number, parse_int=_number)
 
 
 def _not_json(token: str) -> Any:
@@ -264,7 +371,7 @@ def _number(text: str) -> Any:
 
 def _js_json(value: Any) -> str | None:
     """``JSON.stringify`` of *value* once the plane has parsed it (JavaScript numbers), or None
-    for what the plane cannot hold. Raises RecursionError past Python's recursion depth."""
+    for what the plane cannot hold. *value* nests at most :data:`MAX_DEPTH` deep."""
     if value is None or isinstance(value, bool):
         return json.dumps(value)
     if isinstance(value, (int, float)):

@@ -137,7 +137,7 @@ def cases() -> list[tuple[str, bytes]]:
     out.append(("unset_deep", b'{"expectedProfileVersion":0,"set":{"RV_X":"v"},"unset":%s%s}' %
                 (b"[" * 100_000, b"]" * 100_000)))
     # The plane reads the bytes as Request.text() and JSON.parse do: a BOM dropped, any depth (the
-    # import refuses a record nested past Python's recursion depth: stricter).
+    # import refuses a body nested past limits.MAX_DEPTH: stricter).
     out.append(("bom", b"\xef\xbb\xbf" + _body({"RV_A": "v"})))
     out.append(("two_boms", b"\xef\xbb\xbf\xef\xbb\xbf" + _body({"RV_A": "v"})))
     for depth in (500, 999, 1000, 5000, 32_000):

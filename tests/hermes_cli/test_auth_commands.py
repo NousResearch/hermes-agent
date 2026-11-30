@@ -16,7 +16,7 @@ import hermes_yaml as yaml
 def _write_auth_store(tmp_path, payload: dict) -> None:
     hermes_home = tmp_path / "hermes"
     hermes_home.mkdir(parents=True, exist_ok=True)
-    (hermes_home / "auth.json").write_text(json.dumps(payload, indent=2))
+    (hermes_home / "auth.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
 def _write_groq_provider_config(
@@ -108,7 +108,7 @@ def test_auth_add_api_key_persists_manual_entry(tmp_path, monkeypatch):
 
     auth_add_command(_Args())
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
     entries = payload["credential_pool"]["openrouter"]
     entry = next(item for item in entries if item["source"] == "manual")
     assert entry["label"] == "personal"
@@ -176,7 +176,7 @@ def test_auth_add_migrates_legacy_prefixed_key_for_configured_provider(
 
     auth_add_command(_Args())
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     assert "custom:groq" not in payload["credential_pool"]
     assert {
         entry["access_token"] for entry in payload["credential_pool"]["groq"]
@@ -221,7 +221,7 @@ def test_auth_add_migrates_display_name_derived_legacy_pool_key(
     with patch("hermes_cli.models.clear_provider_models_cache"):
         auth_add_command(_Args())
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     assert "custom:groq" not in payload["credential_pool"]
     assert {
         entry["access_token"]
@@ -256,7 +256,7 @@ def test_auth_add_non_registry_configured_provider_preserves_endpoint(
         )()
     )
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     entry = payload["credential_pool"]["private-groq"][0]
     assert entry["base_url"] == "https://private.example/v1"
 
@@ -380,7 +380,7 @@ def test_interactive_auth_add_normalizes_display_name_to_provider_key(
 
     auth_commands._interactive_add()
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     assert "custom:groq-enterprise" not in payload["credential_pool"]
     assert payload["credential_pool"]["groq-cloud"][0]["access_token"] == "gsk-test"
 
@@ -407,7 +407,7 @@ def test_auth_add_explicit_custom_provider_keeps_prefixed_pool_key(
 
     auth_add_command(_Args())
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     assert "custom:groq" in payload["credential_pool"]
     assert "groq" not in payload["credential_pool"]
 
@@ -457,7 +457,7 @@ def test_auth_add_nous_oauth_persists_pool_entry(tmp_path, monkeypatch):
 
     auth_add_command(_Args())
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
 
     # Pool has exactly one canonical `device_code` entry — not a duplicate
     # pair of `manual:device_code` + `device_code` (the latter would be
@@ -534,7 +534,7 @@ def test_auth_add_nous_oauth_honors_custom_label(tmp_path, monkeypatch):
 
     auth_add_command(_Args())
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
 
     # Custom label reaches the pool entry …
     pool_entry = payload["credential_pool"]["nous"][0]
@@ -611,7 +611,7 @@ def test_auth_add_codex_oauth_keeps_distinct_pool_accounts(tmp_path, monkeypatch
         "second-refresh-token",
     ]
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
     # No singleton block — the add path is now pool-only.
     assert "openai-codex" not in payload.get("providers", {})
     # First add activated the provider; second add left it as-is.
@@ -769,7 +769,7 @@ def test_auth_add_xai_oauth_keeps_distinct_pool_accounts(tmp_path, monkeypatch):
         "second-xai-refresh",
     ]
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
     # No singleton block — the add path is now pool-only.
     assert "xai-oauth" not in payload.get("providers", {})
     # First add activated the provider; second add left it as-is.
@@ -821,7 +821,7 @@ def test_auth_remove_reindexes_priorities(tmp_path, monkeypatch):
 
     auth_remove_command(_Args())
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
     entries = payload["credential_pool"]["anthropic"]
     assert len(entries) == 1
     assert entries[0]["label"] == "secondary"
@@ -1115,7 +1115,7 @@ def test_auth_remove_codex_migrates_legacy_dict_suppression(tmp_path, monkeypatc
 
     auth_remove_command(_Args())
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
     assert payload.get("credential_pool", {}).get("openai-codex", []) == []
     assert payload["suppressed_sources"]["openai-codex"] == [
         "legacy",
@@ -1167,7 +1167,7 @@ def test_clear_provider_auth_removes_provider_pool_entries(tmp_path, monkeypatch
 
     assert clear_provider_auth("anthropic") is True
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
     assert payload["active_provider"] is None
     assert "anthropic" not in payload.get("providers", {})
     assert "anthropic" not in payload.get("credential_pool", {})
@@ -1196,7 +1196,7 @@ def test_logout_resets_codex_config_when_auth_state_already_cleared(tmp_path, mo
 
     logout_command(SimpleNamespace(provider="openai-codex"))
 
-    config_text = (hermes_home / "config.yaml").read_text()
+    config_text = (hermes_home / "config.yaml").read_text(encoding="utf-8-sig")
     assert "provider: auto" in config_text
     assert "base_url: https://openrouter.ai/api/v1" in config_text
 
@@ -1243,7 +1243,7 @@ def test_unsuppress_credential_source_clears_marker(tmp_path, monkeypatch):
     assert cleared is True
     assert is_source_suppressed("openai-codex", "device_code") is False
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
     # Empty suppressed_sources dict should be cleaned up entirely
     assert "suppressed_sources" not in payload
 
@@ -1281,7 +1281,7 @@ def test_seed_from_singletons_respects_hermes_pkce_suppression(tmp_path, monkeyp
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
 
     import hermes_yaml as yaml
-    (hermes_home / "config.yaml").write_text(yaml.safe_dump({"model": {"provider": "anthropic", "model": "claude"}}))
+    (hermes_home / "config.yaml").write_text(yaml.safe_dump({"model": {"provider": "anthropic", "model": "claude"}}), encoding="utf-8")
     (hermes_home / "auth.json").write_text(json.dumps({
         "version": 1,
         "providers": {},
@@ -1378,7 +1378,7 @@ def test_auth_add_openrouter_oauth_persists_pkce_key_without_touching_api_key_de
     assert resolve_provider("auto") == "openrouter"
     auth_add_command(_Plain())
 
-    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
+    payload = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))
     by_source = {e["source"]: e for e in payload["credential_pool"]["openrouter"]}
     assert by_source["manual:openrouter_pkce"]["auth_type"] == "api_key"
     assert by_source["manual:openrouter_pkce"]["access_token"] == "sk-or-v1-from-pkce"

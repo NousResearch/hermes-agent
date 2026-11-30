@@ -601,9 +601,12 @@ def uniquify_tool_call_ids(tool_calls: list, taken: Iterable[str] = ()) -> list:
         try:
             # Keep a composite id's response-item half so the provider's fc_/item id survives.
             old = _tc_field(tc, "id")
-            _tc_set(tc, "id", f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id)
+            _set_provider_tool_id(
+                tc, "id",
+                f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id,
+            )
             if _tc_field(tc, "call_id"):
-                _tc_set(tc, "call_id", new_id)
+                _set_provider_tool_id(tc, "call_id", new_id)
         except Exception:
             logger.warning("Could not uniquify duplicate tool call id %s", cid)
             continue

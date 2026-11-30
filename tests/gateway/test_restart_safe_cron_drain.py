@@ -1,5 +1,6 @@
 """The final restart drain must honor the scheduler's profile-scoped worker split."""
 import asyncio
+import time
 from unittest.mock import AsyncMock
 
 import pytest
@@ -60,3 +61,26 @@ async def test_final_restart_drain_waits_for_same_id_in_another_profile(tmp_path
     finally:
         for home in homes:
             scheduler.release_running_job("shared-id", home)
+
+
+@pytest.mark.asyncio
+async def test_final_restart_drain_skips_an_aged_isolated_worker(tmp_path, monkeypatch):
+    """Age past the stale-inflight allowance makes a scoped worker ``wedged``, but it still
+    owns its own scope and durable delivery, so it outlives the restart and must not hold the drain."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("cron.jobs.load_jobs", list)
+    runner, _ = make_restart_runner()
+    runner._restart_requested = True
+    assert scheduler.try_register_running_job("aged")
+    scheduler._record_external_cron_worker("aged", 4321, scope_isolated=True)
+    with scheduler._running_lock:
+        scheduler._running_since[scheduler._inflight_key("aged")] = time.time() - 702 * 60
+    poll = AsyncMock()
+    monkeypatch.setattr("gateway.run_shutdown.asyncio.sleep", poll)
+    try:
+        assert scheduler.get_wedged_job_ids() == frozenset({"aged"})
+        _, timed_out = await asyncio.wait_for(runner._drain_active_agents(0, 0.5), timeout=5)
+        assert not timed_out
+        assert poll.await_count == 0
+    finally:
+        scheduler.release_running_job("aged")

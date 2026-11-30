@@ -821,10 +821,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
     def _drain_work_counts(self) -> tuple:
         """``(agents, cron, api, deferred, delegations)`` the drain waits on; a managed-worker turn is a chat turn."""
         cron = self._active_cron_job_count()
-        if getattr(self, "_restart_requested", False):
-            # Count per profile; subtracting from bare job IDs can hide another profile's run.
-            counts = self._restart_wait_cron_counts()
-            cron = counts["awaitable"] + counts["wedged"]
+        with suppress(Exception):  # restart: per profile; a scoped worker of any age outlives it
+            from cron.scheduler import get_running_job_details
+            if getattr(self, "_restart_requested", False):
+                cron = sum(not run["restart_safe"] for run in get_running_job_details())
         return (
             self._running_agent_count() + managed_turn_count(self), cron,
             self._active_api_run_count(), self._active_deferred_agent_worker_count(),

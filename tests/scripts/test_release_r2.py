@@ -1769,3 +1769,51 @@ def test_download_default_single_stream_and_slot_pool_bounds_connections_and_hon
     finally:
         release_holder.set()
         holder.join(timeout=2.0)
+
+
+def test_failed_part_cancels_siblings_queued_behind_another_transfers_slots(monkeypatch):
+    import contextlib
+    import io
+    from scripts.releases import r2_multipart
+
+    pool = r2_multipart._RangedSlotPool(1)
+    monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", pool)
+    queued = threading.Event()
+    real_wait = pool._cond.wait
+
+    def wait(timeout=None):
+        queued.set()
+        return real_wait(timeout)
+
+    monkeypatch.setattr(pool._cond, "wait", wait)
+    real_fetch_part = r2_multipart._fetch_part
+
+    def fetch_part(*args, start, **kwargs):
+        if start == 1024:  # fails for good once its sibling is queued for a slot
+            assert queued.wait(timeout=5.0)
+            raise r2.R2RequestError("GET", "/hermes-releases/part.msix", 403)
+        return real_fetch_part(*args, start=start, **kwargs)
+
+    monkeypatch.setattr(r2_multipart, "_fetch_part", fetch_part)
+    outcome = []
+
+    def download():
+        try:
+            r2_multipart._download_remaining_parts(
+                "http://127.0.0.1:9/hermes-releases/part.msix", "/hermes-releases/part.msix",
+                io.BytesIO(), lambda *_args, **_kwargs: {},
+                expected_size=3072, part_size=1024, max_workers=2, parent_budget=None,
+                part_timeout=5.0, part_idle_timeout=5.0,
+            )
+        except r2.R2RequestError as error:
+            outcome.append(error.status)
+
+    worker = threading.Thread(target=download, daemon=True)
+    with contextlib.ExitStack() as other_transfer:
+        other_transfer.enter_context(pool.slot())  # an unrelated download holds every slot
+        worker.start()
+        worker.join(timeout=10.0)
+        finished_while_held = not worker.is_alive()
+    worker.join(timeout=10.0)
+    assert finished_while_held, "the queued sibling kept waiting after the download failed"
+    assert outcome == [403]

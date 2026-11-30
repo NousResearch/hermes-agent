@@ -93,6 +93,9 @@ export interface BotMeta {
   title?: string
   /** Creation timestamp in ms. Deliberately not copied when duplicating a bot. */
   created?: number
+  /** Animated avatar identifier (e.g. 'issa-v1'). When set and the bot has an image,
+   *  the image is rendered with activity-driven motion instead of staying static. */
+  avatarMotion?: 'issa-v1'
 }
 
 export interface RosterRow {
@@ -385,6 +388,9 @@ export interface AvatarAppearance {
   image: null | string
   /** Free-form: a bare shape, `sigil-<n>`, a platonic solid, or `blobatar:<seed>:<kind>`. */
   shape: string
+  /** Animated avatar identifier (e.g. 'issa-v1'). When set and the bot has an image,
+   *  the image is rendered with activity-driven motion instead of staying static. */
+  avatarMotion?: 'issa-v1'
 }
 
 export type AttentionClass = 'agent_blocked' | 'missing_config' | 'provider_auth_or_access' | 'provider_quota_limit'

@@ -985,6 +985,7 @@ export function stopFaceClock() {
 }
 
 interface BotFaceProps {
+  avatarMotion?: 'issa-v1'
   color: string
   image?: null | string
   mood?: FaceMood
@@ -999,14 +1000,15 @@ interface BotFaceProps {
  * Live math face. Photos still use <img>. Shape avatars stay SVG so
  * the clock can move them (a baked PNG cannot).
  */
-export function BotFace({ shape, color, image, size = 36, name = 'agent', mood = 'idle' }: BotFaceProps) {
+export function BotFace({ avatarMotion, shape, color, image, size = 36, name = 'agent', mood = 'idle' }: BotFaceProps) {
   startFaceClock()
 
   if (image) {
-    return (
+    const photo = (
       <img
         alt=""
         aria-hidden
+        className={avatarMotion === 'issa-v1' ? 'hb-issa-avatar__image' : undefined}
         src={image}
         style={{
           width: size,
@@ -1017,6 +1019,30 @@ export function BotFace({ shape, color, image, size = 36, name = 'agent', mood =
         }}
       />
     )
+
+    if (avatarMotion === 'issa-v1') {
+      return (
+        <span
+          aria-hidden
+          className="hb-issa-avatar"
+          data-hb-issa-avatar="true"
+          data-hb-mood={mood}
+          style={{
+            width: size,
+            height: size,
+            display: 'block',
+            lineHeight: 0,
+            position: 'relative',
+            overflow: 'visible'
+          }}
+        >
+          {photo}
+          <span className="hb-issa-avatar__bubbles" />
+        </span>
+      )
+    }
+
+    return photo
   }
 
   // Blobatar shapes: the library draws the whole face (body + eyes + its own
@@ -1151,13 +1177,15 @@ export function botAppearance(name: string, meta: BotMeta | null | undefined): A
     return {
       shape: 'squircle',
       color: PRIMARY_AVATAR_COLOR,
-      image: meta?.image || null
+      image: meta?.image || null,
+      avatarMotion: meta?.avatarMotion
     }
   }
 
   return {
     shape: meta?.shape || defaultShapeFor(name),
     color: meta?.color || profileColor(name),
-    image: meta?.image || null
+    image: meta?.image || null,
+    avatarMotion: meta?.avatarMotion
   }
 }

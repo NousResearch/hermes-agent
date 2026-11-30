@@ -131,7 +131,7 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
   // can highlight a remote row, which has no focusable local chat.
   const isActive = botRowOwnsWorkspace(bot, activeGroup, botChatFocused, focusedOwner, selectedRosterKey)
 
-  const { shape, color, image } = botAppearance(bot.name, meta)
+  const { shape, color, image, avatarMotion } = botAppearance(bot.name, meta)
   // Keep user photos/pets. Drop the 160px SVG backfill so the math face can move.
   const photo = Boolean(image && !isBackfilledFacePng(image))
   const turnBusy = useTurnBusy()
@@ -255,6 +255,7 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
     >
       <div className={cn('shrink-0', !sourceStatus.available && 'grayscale opacity-60')}>
         <BotFace
+          avatarMotion={avatarMotion}
           color={avatarColor(color, bot.name)}
           image={photo ? image : null}
           mood={botMood}

@@ -35,15 +35,17 @@ type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' 
 
 type InboxViewProps = React.ComponentProps<'section'>
 
-/** The SessionInfo-shaped row `openCronRun` judges: a running item stays
- *  scheduler-owned (read-only), a finished one is closed (writable). */
+/** The SessionInfo-shaped row `openCronRun` judges. A finished item is closed
+ *  (writable: the first reply continues it). A running item is open and NOT
+ *  scheduler-owned, which `isResumableCronRun` reads as view-only: the server
+ *  converts only a finished item, so a live composer would just fail on send. */
 export function inboxRun(item: InboxItem, profile: string): InboxRun {
   return {
     ended_at: item.running ? null : item.delivered_at,
     id: item.session_id,
     last_active: item.delivered_at,
     profile,
-    scheduler_owned: item.running,
+    scheduler_owned: false,
     source: 'cron'
   }
 }

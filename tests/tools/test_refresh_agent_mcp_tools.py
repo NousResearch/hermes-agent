@@ -566,7 +566,7 @@ def test_authorized_message_agent_survives_every_snapshot_rebuild(
     managed_bot_home, monkeypatch, rebuild
 ):
     """Compaction, live refreshes and eviction/resume all preserve the guarded tool."""
-    from tools.bot_mode_dm import ensure_message_agent_tool
+    from tools.message_agent_tool import ensure_message_agent_tool
     from tools import registry as registry_mod
 
     agent = _bot_mode_agent(managed_bot_home)

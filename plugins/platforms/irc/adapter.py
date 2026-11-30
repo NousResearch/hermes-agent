@@ -27,18 +27,19 @@ from gateway.config import Platform
 
 
 LIBERA_POLICY_WARNING = (
-    "Libera.Chat forbids LLM-powered agents. Prefer a local IRCd "
-    "(e.g. ergo on 127.0.0.1) or a network that permits agentic clients."
+    "Libera.Chat's policy is incompatible with autonomous IRC clients. "
+    "Use a local IRCd (e.g. Ergo on 127.0.0.1) or a network that permits them."
 )
 
 
 def is_libera_chat_host(server: str) -> bool:
-    """Return True when *server* is a Libera.Chat hostname (policy-banned for agents)."""
-    host = (server or "").strip().lower().split("%", 1)[0].rstrip(".")
+    """Return True when *server* is a Libera.Chat hostname."""
+    host = (server or "").strip().lower()
     if host.startswith("[") and "]" in host:
         return False
     if host.count(":") == 1:
         host = host.split(":", 1)[0]
+    host = host.rstrip(".")
     return host == "libera.chat" or host.endswith(".libera.chat")
 
 
@@ -383,8 +384,7 @@ def interactive_setup() -> None:
     if declines_reconfigure("IRC", "Reconfigure IRC?", "IRC_SERVER"):
         return
     info("Connect Hermes to an IRC network. Uses Python stdlib — no extra packages needed.",
-         "   Prefer a local IRCd (ergo/InspIRCd on 127.0.0.1) or a network that allows agents.",
-         "   Libera.Chat bans LLM-powered clients — do not use it as the recommended host.")
+         "   Prefer a local IRCd (Ergo/InspIRCd on 127.0.0.1) or a network that allows agents.")
     print()
     server = prompt("IRC server hostname (e.g. 127.0.0.1)", default=existing_server or "")
     if not server:

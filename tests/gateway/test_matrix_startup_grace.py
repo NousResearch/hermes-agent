@@ -70,4 +70,5 @@ async def test_cold_boot_grace_drop_logs_one_summary(caplog, tmp_path, monkeypat
     phases = ["Matrix: initial sync", "Matrix: decrypted backlog"] if encryption else ["Matrix: initial sync"]
     assert [m.split(" skipped ")[0] for m in summaries] == phases
     assert "skipped 2 message(s)" in summaries[0] and (not encryption or "skipped 1 message(s)" in summaries[1])
+    assert all("set platforms.matrix.extra.catch_up_window_seconds" in m for m in summaries)  # names the fix
     await adapter.disconnect()

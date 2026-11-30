@@ -104,7 +104,29 @@ def select_catch_up_ids(sync_data, startup_ts, window, cap=20, *, saved_at, user
     return {event_id for _, event_id in sorted(candidates, reverse=True)[:100]}
 
 
+_NO_GRACE_SKIPS = (0, 0.0, float("inf"))  # (count, oldest age, newest age) of startup-grace drops
+
+
 class MatrixCatchUpMixin:
+    def _log_grace_skips(self, phase: str) -> None:
+        """One WARNING for the startup-grace drops counted since the last summary, then reset the count."""
+        skipped, oldest, newest = self._grace_skips
+        if skipped:
+            # Name the knob: the operator who reads this is the one who can turn recovery on.
+            remedy = (f"those outside catch_up_window_seconds ({self._catch_up_window}s), before the saved "
+                      "sync checkpoint, or over the replay cap were not delivered" if self._catch_up_window else
+                      "any sent while the gateway was offline were not delivered; set "
+                      "platforms.matrix.extra.catch_up_window_seconds to answer them after a restart")
+            logger.warning("Matrix: %s skipped %d message(s) older than startup (oldest %ds, newest %ds "
+                           "before); %s", phase, skipped, oldest, newest, remedy)
+        self._grace_skips = _NO_GRACE_SKIPS
+
+    def _flush_grace_backlog(self) -> None:
+        """Report E2EE backlog drops still pending since the initial-sync summary (at most once per connect)."""
+        if self._grace_backlog_open:
+            self._grace_backlog_open = False
+            self._log_grace_skips("decrypted backlog")
+
     def _prepare_catch_up_store(self, client):
         if self._catch_up_window:
             client.sync_store = persistent_sync_store(self._store_dir, self._user_id)

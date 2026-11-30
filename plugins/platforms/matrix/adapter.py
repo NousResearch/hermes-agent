@@ -81,7 +81,7 @@ from gateway.platforms.helpers import ThreadParticipationTracker, hash_for_log
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
-from plugins.platforms.matrix.catch_up import MatrixCatchUpMixin, resolve_catch_up_window
+from plugins.platforms.matrix.adapter_catch_up import _NO_GRACE_SKIPS, MatrixCatchUpMixin, resolve_catch_up_window
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
@@ -322,7 +322,6 @@ def _resolve_max_message_length(config) -> int:
 from hermes_constants import get_hermes_dir as _get_hermes_dir, mkdir_under_hermes_home, named_profile_home
 
 _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds before startup
-_NO_GRACE_SKIPS = (0, 0.0, float("inf"))  # (count, oldest age, newest age) of startup-grace drops
 
 _OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
@@ -1823,21 +1822,6 @@ class MatrixAdapter(MatrixCatchUpMixin, BasePlatformAdapter):
             logger.debug("Matrix: could not resolve room identity for allowlist check in %s: %s", room_id, exc)
             return False
 
-    def _log_grace_skips(self, phase: str) -> None:
-        """One WARNING for the startup-grace drops counted since the last summary, then reset the count."""
-        skipped, oldest, newest = self._grace_skips
-        if skipped:
-            logger.warning("Matrix: %s skipped %d message(s) older than startup (oldest %ds, newest %ds "
-                           "before); any sent while the gateway was offline were not delivered",
-                           phase, skipped, oldest, newest)
-        self._grace_skips = _NO_GRACE_SKIPS
-
-    def _flush_grace_backlog(self) -> None:
-        """Report E2EE backlog drops still pending since the initial-sync summary (at most once per connect)."""
-        if self._grace_backlog_open:
-            self._grace_backlog_open = False
-            self._log_grace_skips("decrypted backlog")
-
     async def _on_room_message(self, event: Any) -> None:
         room_id = str(getattr(event, "room_id", ""))
         sender = str(getattr(event, "sender", ""))
@@ -1873,7 +1857,8 @@ class MatrixAdapter(MatrixCatchUpMixin, BasePlatformAdapter):
             self._grace_skips = (skipped + 1, max(oldest, age), min(newest, age))
             self._note_late_grace_drop(event_ts)
             return
-        self._flush_grace_backlog()  # first live message closes the E2EE backlog window (a slow decrypt may undercount)
+        if not catch_up:  # first live message closes the E2EE backlog window (a slow decrypt may undercount)
+            self._flush_grace_backlog()
         content = getattr(event, "content", None)
         if content is None:
             return

@@ -333,7 +333,7 @@ workflow that needs back-and-forth (still capped at `max_hops`, default 4).
 
 ### Messages sent while the gateway is offline
 
-Startup drops old events by default. Opt in with `config.yaml` (seconds, clamped to 0–86400; default `0`):
+Startup drops old events by default, and logs one WARNING per connect with the count and age range (`Matrix: initial sync skipped N message(s) older than startup …`; with E2EE, one more `decrypted backlog skipped …` line for events decrypted after the sync). Opt in with `config.yaml` (seconds, clamped to 0–86400; default `0`):
 
 ```yaml
 platforms:

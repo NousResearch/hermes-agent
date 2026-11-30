@@ -926,6 +926,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-safe-start` | `env(safe-area-inset-left, 0px)` | ″ |  |
 | `--portal-safe-end` | `env(safe-area-inset-right, 0px)` | ″ |  |
 | `--portal-panel-width` | `var(--portal-sidebar-width, var(--sessions-pane-width))` | ″ | ONE sidebar column for every rail destination: page panels (Agents, Routines, Settings) take the chat sidebar's width — the user's sash width once they size it (published by the pane tree as --portal-sidebar-width), else its default — so switching destinations never moves the panel edge, its divider or the stage's content edge. |
+| `--portal-panel-width-compact` | `clamp(9.5rem, 34cqi, 13rem)` | ″ | Narrow split route tiles (portal-layout.css <= 48rem): keep list panels readable without crushing detail panes. |
 | `--portal-frame-inset` | `1.25rem` | ″ | The page-frame contract: a page's content column sits centred in its stage (the frame past the page's sidebar panel, where it has one), as the chat column does, and never closer to the stage's edges than this inset. Figma left-anchors the column; the owner centres it. `(max-width: 639.98px)`: `1rem`. |
 | `--portal-workspace-inset-end` | `0.9375rem` | ″ | The workspace frame's gaps, where the artwork shows (Content 16292:14463): 15px to the window's end (the "inset" column 18521:22266 and the frame's 5px edge) and to its floor (the "Spacer" 18521:17513). Beside a rail there is none: the frame starts at the rail's own edge, not Figma's 5px past it, so a rail's buttons stand as far from the frame as from the window's edge. |
 | `--portal-workspace-inset-bottom` | `0.9375rem` | ″ |  |
@@ -953,7 +954,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-page-title-block` | `4.25rem` | ″ |  |
 | `--portal-page-header-gap` | `1.5rem` | ″ |  |
 | `--portal-page-rhythm` | `2rem` | ″ |  |
-| `--portal-page-tab-height` | `2rem` | ″ | `(hover: hover) and (pointer: fine)` on `:root[data-shell='portal'][data-portal-density='compact']`: `var(--portal-row-chrome)`; `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
+| `--portal-page-tab-height` | `2rem` | ″ | `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
 | `--portal-page-tab-inset` | `0.75rem` | ″ |  |
 | `--portal-panel-title-top` | `1.875rem` | ″ | A page's list panel (Agents, Routines) shares the chat sidebar's and the Settings column's header (Top 16292:15498, 16292:16360): its title 30px in and 30px down on a 36px line, its first control 122px under the panel's top, where New chat and the Settings rows start. |
 | `--portal-panel-title-inset` | `1.875rem` | ″ |  |
@@ -975,7 +976,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-session-tab-inset` | `1.5625rem` | ″ | The band's title pill starts 25px past the stage's leading edge (tab 16292:15297 at x 425, the stage at 400), after the Back/Forward group. |
 | `--portal-band-trail-inset` | `0.8125rem` | ″ | The band's trailing Agent settings (settings-2 16292:15303) steps 13px in from the trailing cluster's end, which stands 12px off the window or beside the native caption buttons: 25px from the window's end, 10px inside a frame that ends 15px from it. |
 | `--portal-row-chrome` | `1.875rem` | ″ | Row heights: 30 chrome buttons (906:19469), 40 panel list rows (1038:7408). `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
-| `--portal-row-panel` | `2.5rem` | ″ | `(hover: hover) and (pointer: fine)` on `:root[data-shell='portal'][data-portal-density='compact']`: `2rem`; `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
+| `--portal-row-panel` | `2.5rem` | ″ | `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
 | `--portal-icon-size` | `1rem` | ″ | Shared icon glyph box and chat stage/composer/transcript spacing tokens. |
 | `--portal-composer-dock-floor` | `1.875rem` | ″ |  |
 | `--portal-composer-dock-fade` | `1rem` | ″ |  |
@@ -1094,8 +1095,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-gutter` | `calc(var(--portal-sidebar-inset) - var(--portal-sidebar-bleed))` | ″ |  |
 | `--portal-sidebar-actions-gap` | `1rem` | ″ |  |
 | `--portal-sidebar-row` | `2rem` | ″ | A caption sits 10px under what precedes it and 16px over its first row's text; rows are 20px of text 16px apart (36 pitch, 04 · Workspace/Agent); an agent's chats are 40px (16292:15602). |
-| `--portal-sidebar-pin-row` | `2.25rem` | ″ | `(hover: hover) and (pointer: fine)` on `:root[data-shell='portal'][data-portal-density='compact']`: `1.875rem`. |
-| `--portal-sidebar-chat-row` | `2.5rem` | ″ | `(hover: hover) and (pointer: fine)` on `:root[data-shell='portal'][data-portal-density='compact']`: `2rem`. |
+| `--portal-sidebar-pin-row` | `2.25rem` | ″ |  |
+| `--portal-sidebar-chat-row` | `2.5rem` | ″ |  |
 | `--portal-sidebar-row-gap` | `0px` | ″ |  |
 | `--portal-sidebar-section-gap` | `0.5rem` | ″ |  |
 | `--portal-sidebar-label-top` | `0.625rem` | ″ |  |

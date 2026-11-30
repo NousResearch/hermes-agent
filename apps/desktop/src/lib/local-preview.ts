@@ -7,7 +7,7 @@ import {
   readDesktopFileDataUrl,
   readDesktopFileText
 } from '@/lib/desktop-fs'
-import { isAudioFilePath } from '@/lib/media'
+import { isAudioFilePath, isVideoFilePath } from '@/lib/media'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import type { PreviewTarget } from '@/store/preview'
 
@@ -263,6 +263,7 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
   // owns the extension table (shared with the chat transcript's player), so the
   // two surfaces can't disagree about what is listenable.
   const isAudio = isAudioFilePath(path)
+  const isVideo = isVideoFilePath(path)
 
   return {
     kind: 'file',
@@ -270,10 +271,10 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
     language: LANGUAGE_BY_EXT[ext] || 'text',
     path,
     // Renderer fallback can't stat/sniff without reading; assume text unless
-    // image/html/pdf/audio extension says otherwise. LocalFilePreview still
+    // image/html/pdf/audio/video extension says otherwise. LocalFilePreview still
     // guards binary/large files when readFileText/readFileDataUrl returns
     // metadata.
-    previewKind: isHtml ? 'html' : isImage ? 'image' : isPdf ? 'pdf' : isAudio ? 'audio' : 'text',
+    previewKind: isHtml ? 'html' : isImage ? 'image' : isPdf ? 'pdf' : isAudio ? 'audio' : isVideo ? 'video' : 'text',
     source: raw,
     url: pathToFileUrl(path)
   }

@@ -91,6 +91,11 @@ export function isAudioFilePath(path: string): boolean {
   return mediaKind(path) === 'audio'
 }
 
+/** Is this path playable as VIDEO? Same table, for the rail's video player. */
+export function isVideoFilePath(path: string): boolean {
+  return mediaKind(path) === 'video'
+}
+
 // Markdown is renderable content, not an opaque download: the preview rail
 // already knows how to render a `.md` file (rendered/source toggle), so the
 // MEDIA delivery path routes these to a preview instead of a download link.

@@ -742,7 +742,7 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
 /**
- * Plays an audio file in the preview rail.
+ * Plays an audio or video file in the preview rail.
  *
  * The source goes through `resolveMediaPlaybackSrc`, NOT a data URL: it yields
  * the `hermes-media://stream/…` protocol, which serves the file with Range
@@ -754,13 +754,15 @@ export type PreviewViewMode = 'diff' | 'rendered' | 'source'
  * in place the source is re-resolved and the <audio> element remounted, since an
  * unchanged `src` string would never make Chromium re-request the bytes.
  */
-function AudioPreviewPlayer({
+function MediaPreviewPlayer({
   filePath,
+  kind,
   label,
   reloadKey,
   sessionId
 }: {
   filePath: string
+  kind: 'audio' | 'video'
   label: string
   reloadKey: number
   sessionId?: string
@@ -820,7 +822,7 @@ function AudioPreviewPlayer({
     return (
       <div className="grid max-w-sm justify-items-center gap-3 text-center">
         <div className="truncate text-sm font-medium text-foreground">{label}</div>
-        <div className="text-xs leading-relaxed text-muted-foreground">{t.preview.audioUnavailable}</div>
+        <div className="text-xs leading-relaxed text-muted-foreground">{kind === 'video' ? t.preview.videoUnavailable : t.preview.audioUnavailable}</div>
         <button
           className="rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
           onClick={() => openExternalLink(mediaExternalUrl(filePath))}
@@ -829,6 +831,19 @@ function AudioPreviewPlayer({
           {t.preview.openInExternal}
         </button>
       </div>
+    )
+  }
+
+  if (kind === 'video') {
+    return (
+      <video
+        className="block max-h-full max-w-full rounded-lg bg-black"
+        controls
+        key={reloadKey}
+        onError={() => setPlayer({ src: '', status: 'failed' })}
+        preload="metadata"
+        src={player.src}
+      />
     )
   }
 
@@ -848,23 +863,27 @@ function AudioPreviewPlayer({
 }
 
 /**
- * The rail body for an audio file (`previewKind === 'audio'`). Audio is played,
- * never read: the text sniff is what used to refuse it as binary, so this kind is
- * routed here by the pane before `LocalFilePreview` would read it.
+ * The rail body for an audio or video file (`previewKind` 'audio' | 'video').
+ * Media is played, never read: the text sniff is what used to refuse it as
+ * binary, so these kinds are routed here by the pane before `LocalFilePreview`
+ * would read it.
  */
-export function AudioFilePreview({
+export function MediaFilePreview({
+  kind,
   reloadKey,
   sessionId,
   target
 }: {
+  kind: 'audio' | 'video'
   reloadKey: number
   sessionId?: string
   target: PreviewTarget
 }) {
   return (
     <div className="flex h-full w-full items-center justify-center overflow-auto bg-transparent p-4">
-      <AudioPreviewPlayer
+      <MediaPreviewPlayer
         filePath={filePathForTarget(target)}
+        kind={kind}
         label={target.label}
         reloadKey={reloadKey}
         sessionId={sessionId}

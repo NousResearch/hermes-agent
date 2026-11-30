@@ -14,7 +14,7 @@
  * `<audio controls>` for the very same paths.
  */
 
-export type PreviewKind = 'audio' | 'binary' | 'html' | 'image' | 'pdf' | 'text'
+export type PreviewKind = 'audio' | 'binary' | 'html' | 'image' | 'pdf' | 'text' | 'video'
 
 export interface PreviewKindInput {
   /** Result of the byte sniff in `previewFileMetadata`. */
@@ -58,6 +58,11 @@ export function previewKindForFile(input: PreviewKindInput): PreviewKind {
   // says nothing about whether the rail can play the file.
   if (isAudio(input.mimeType)) {
     return 'audio'
+  }
+
+  // Same rule for video: the transcript already plays these paths through the same stream.
+  if (input.mimeType.startsWith('video/')) {
+    return 'video'
   }
 
   return input.binary ? 'binary' : 'text'

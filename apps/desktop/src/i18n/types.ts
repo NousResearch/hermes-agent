@@ -3784,6 +3784,7 @@ export interface Translations extends NoticeTranslations {
     binaryTitle: string
     binaryBody: (label: string) => string
     audioUnavailable: string
+    videoUnavailable: string
     largeTitle: string
     largeBody: (label: string, size: string) => string
     previewAnyway: string

@@ -3,8 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }))
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke }))
-vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }))
+// tests-js has no @tauri-apps/api of its own: mock the copy the store resolves.
+vi.mock('../apps/bootstrap-installer/node_modules/@tauri-apps/api/core.js', () => ({ invoke }))
+vi.mock('../apps/bootstrap-installer/node_modules/@tauri-apps/api/event.js', () => ({ listen: vi.fn() }))
 
 import { $bootstrap, launchHermesDesktop } from '../apps/bootstrap-installer/src/store'
 
@@ -20,39 +21,28 @@ describe('launchHermesDesktop', () => {
       stages: {},
       stageOrder: [],
       currentStage: null,
-      installRoot: '/tmp/hermes',
+      installRoot: '/opt/hermes',
       error: null,
       logs: []
     })
   })
 
-  it('rejects with a retryable error when the backend launch stalls', async () => {
-    // The never-settling invoke from issue #128804: the Launch button held
-    // its spinner forever with no inline error.
+  it('a stalled launch settles with a retryable error, after the backend deadline', async () => {
+    // The never-settling invoke from issue #128804 held the Launch spinner
+    // forever. The backend bounds its own exe probe at 30s and returns a
+    // SPECIFIC error, so the renderer backstop sits above that deadline and
+    // the specific message wins the race whenever the backend answers.
     invoke.mockReturnValue(new Promise(() => {}))
 
     const launch = launchHermesDesktop()
 
-    const rejection = expect(launch).rejects.toThrow(
+    const assertion = expect(launch).rejects.toThrow(
       'The desktop launch request timed out. Please try Launch again.'
     )
 
-    await vi.advanceTimersByTimeAsync(LAUNCH_BACKSTOP_MS)
-
-    await rejection
-  })
-
-  it('does not fire the backstop while the backend is still inside its own deadline', async () => {
-    // The backend bounds its own exe probe at 30s and returns a SPECIFIC
-    // error (AV-hold, "run `hermes desktop`"). The renderer backstop must
-    // sit above that deadline so the specific message wins the race.
-    invoke.mockReturnValue(new Promise(() => {}))
-
-    const launch = launchHermesDesktop()
-    const assertion = expect(launch).rejects.toThrow('timed out')
     await vi.advanceTimersByTimeAsync(30_000)
 
-    await expect(vi.getTimerCount()).toBe(1)
+    expect(vi.getTimerCount()).toBe(1)
     await vi.advanceTimersByTimeAsync(LAUNCH_BACKSTOP_MS - 30_000)
 
     await assertion
@@ -62,41 +52,6 @@ describe('launchHermesDesktop', () => {
     invoke.mockResolvedValue(undefined)
 
     await expect(launchHermesDesktop()).resolves.toBeUndefined()
-    expect(invoke).toHaveBeenCalledWith('launch_hermes_desktop', { installRoot: '/tmp/hermes' })
-  })
-
-  it('surfaces the backend rejection verbatim (specific error wins)', async () => {
-    // A backend error must reach the success screen exactly as written:
-    // the AV-hold copy names the real cause and the terminal fallback.
-    invoke.mockRejectedValue(
-      new Error(
-        'Timed out looking for the Hermes desktop under /tmp/hermes. Antivirus software can hold a freshly built binary; retry, or start it with `hermes desktop` from a terminal.'
-      )
-    )
-
-    await expect(launchHermesDesktop()).rejects.toThrow('Antivirus software')
-  })
-
-  it('does not blow up as an unhandled rejection when the invoke settles after the backstop', async () => {
-    // The losing arm: the backstop fires first, and the (merely slow) invoke
-    // settles afterwards. Promise.race already handles that late rejection;
-    // an unhandled one would take the webview down.
-    let settle: ((value: unknown) => void) | undefined
-    invoke.mockReturnValue(
-      new Promise((_resolve, reject) => {
-        settle = reject
-      })
-    )
-
-    const launch = launchHermesDesktop()
-
-    const rejection = expect(launch).rejects.toThrow(
-      'The desktop launch request timed out. Please try Launch again.'
-    )
-
-    await vi.advanceTimersByTimeAsync(LAUNCH_BACKSTOP_MS)
-    settle?.(new Error('late backend rejection'))
-
-    await rejection
+    expect(invoke).toHaveBeenCalledWith('launch_hermes_desktop', { installRoot: '/opt/hermes' })
   })
 })

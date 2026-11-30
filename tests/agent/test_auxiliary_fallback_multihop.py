@@ -44,8 +44,8 @@ def _payment_402(lane: str) -> Exception:
     return exc
 
 
-def _quarantine_remaining(base_url: str) -> float:
-    key = ac._unhealthy_cache_key("custom", base_url)
+def _quarantine_remaining(base_url: str, model: str = "") -> float:
+    key = ac._unhealthy_cache_key("custom", base_url, model or None)
     return ac._aux_unhealthy_until[key] - time.time()
 
 
@@ -118,6 +118,73 @@ async def test_async_walk_exhausts_every_configured_lane_once_then_raises_primar
     assert discovery.call_count >= 1
 
 
+def test_rate_limited_model_does_not_hide_its_sibling_on_the_same_router_endpoint():
+    """A 429 on one model of a multi-model ``custom`` router quarantines that model, not the
+    endpoint: the next ``fallback_chain`` entry, a healthy sibling on the same ``base_url``, serves."""
+    endpoint = "http://127.0.0.1:9/v1"
+    chain = [
+        {"provider": "custom", "base_url": endpoint, "model": "modelB"},
+        {"provider": "custom", "base_url": endpoint, "model": "modelC"},
+    ]
+
+    def create(**kwargs):
+        if kwargs.get("model") == "modelB":
+            raise _plain_429("B")
+        return _ok_response("OK")
+
+    shared_lane = _client(endpoint, MagicMock(side_effect=create))
+    primary = _client("http://127.0.0.1:1/v1", MagicMock(side_effect=_quota_429("A")))
+
+    with patch("agent.auxiliary_client._resolve_task_provider_model",
+               return_value=("auto", None, None, None, None)), \
+            patch("agent.auxiliary_client._get_cached_client", return_value=(primary, "modelA")), \
+            patch("agent.auxiliary_client._get_auxiliary_task_config",
+                  return_value={"fallback_chain": chain}), \
+            patch("agent.auxiliary_client._resolve_fallback_entry",
+                  side_effect=lambda entry: (shared_lane, entry["model"])), \
+            patch("agent.auxiliary_client._try_main_fallback_chain", return_value=(None, None, "")), \
+            patch("agent.auxiliary_client._try_payment_fallback", return_value=(None, None, "")):
+        result = call_llm(task="title_generation", messages=[{"role": "user", "content": "Reply OK"}])
+
+    assert result.choices[0].message.content == "OK"
+    assert ac._is_provider_unhealthy("custom", endpoint, "modelB")
+    assert not ac._is_provider_unhealthy("custom", endpoint, "modelC")
+
+
+def test_a_rate_limited_plain_provider_still_hides_the_whole_endpoint():
+    """No custom ``base_url``: a 429 is the account's limit, so every model of that provider is
+    skipped exactly as before the per-model scoping."""
+    ac._quarantine_fallback_candidate(
+        "title_generation", "fallback_chain[0](openai)", "openai", _plain_429("A"),
+        reason="rate limit", model="gpt-5-mini")
+
+    assert ac._is_provider_unhealthy("openai")
+    assert ac._is_provider_unhealthy("openai", None, "another-model")
+
+
+@pytest.mark.parametrize(("reason", "model", "endpoint_wide"), [
+    (None, "modelB", True),                                   # dead credential: the token is the unit
+    ("auth error", "modelB", True),
+    ("payment error", "modelB", True),                        # depleted credit belongs to the account
+    ("rate limit", "modelB", False),                          # a router limit names one deployment
+    ("model not found", "modelB", False),
+    ("model incompatible with route", "modelB", False),
+    ("server error", "modelB", False),
+    ("rate limit", "", True),                                 # no model known: the endpoint is all we have
+])
+def test_quarantine_scope_follows_the_reason_on_a_custom_endpoint(reason, model, endpoint_wide):
+    """One contract for the whole table: which reasons may hide siblings on a multi-model router."""
+    endpoint = "http://127.0.0.1:7/v1"
+
+    ac._quarantine_fallback_candidate(
+        "title_generation", "fallback_chain[0](custom)", "custom", _plain_429("A"),
+        base_url=endpoint, reason=reason, model=model)
+
+    assert ac._is_provider_unhealthy("custom", endpoint, model or None)
+    assert ac._is_provider_unhealthy("custom", endpoint) is endpoint_wide
+    assert ac._is_provider_unhealthy("custom", endpoint, "another-model") is endpoint_wide
+
+
 def test_candidate_quarantine_ttl_is_short_for_transient_429_and_long_for_payment(caplog):
     """A per-minute 429 on a candidate hides the lane for seconds, not the 10-minute payment hold,
     and the warning names the real class; a 402 candidate still gets the long hold."""
@@ -133,7 +200,12 @@ def test_candidate_quarantine_ttl_is_short_for_transient_429_and_long_for_paymen
         result = call_llm(task="title_generation", messages=[{"role": "user", "content": "Reply OK"}])
 
     assert result.choices[0].message.content == "OK"
-    assert 0 < _quarantine_remaining("http://127.0.0.1:2/v1") <= 60
+    # The rate-limited model is hidden for seconds; its siblings on that endpoint are not.
+    assert 0 < _quarantine_remaining("http://127.0.0.1:2/v1", "modelB") <= 60
+    assert not ac._is_provider_unhealthy("custom", "http://127.0.0.1:2/v1", "modelC")
+    # Depleted credit belongs to the account: the whole endpoint takes the long hold.
     assert _quarantine_remaining("http://127.0.0.1:3/v1") > 60
-    marks = [r.getMessage() for r in caplog.records if "marking local/custom unhealthy" in r.getMessage()]
-    assert marks and "payment" not in marks[0] and "rate limit" in marks[0]
+    marks = [r.getMessage() for r in caplog.records if "marking local/custom" in r.getMessage()]
+    rate_marks = [m for m in marks if "rate limit" in m]
+    assert rate_marks and "model modelB" in rate_marks[0] and "for 60s" in rate_marks[0]
+    assert any("payment error" in m and "for 600s" in m for m in marks)

@@ -2,6 +2,9 @@
 import contextlib
 from typing import Any, Optional
 
+from agent.auxiliary_error_policy import (
+    AUTH_ERROR, MODEL_INCOMPATIBLE, MODEL_NOT_FOUND, PAYMENT_ERROR,
+)
 from hermes_cli.route_identity import normalize_route_base_url
 
 def _unhealthy_cache_key(provider: str, base_url: Optional[str] = None, model: Optional[str] = None) -> Any:
@@ -57,3 +60,23 @@ def fallback_candidate_quarantine_ttl(reason: Optional[str]) -> Optional[float]:
     """Seconds to hide a fallback candidate for ``reason`` (a ``fallback_label`` label, or None
     for a stale credential); None means the long default TTL."""
     return _CANDIDATE_QUARANTINE_TTL.get(reason or "")
+
+
+_ACCOUNT_WIDE_QUARANTINE_REASONS = frozenset({AUTH_ERROR, PAYMENT_ERROR})
+_MODEL_SCOPED_QUARANTINE_REASONS = frozenset({MODEL_NOT_FOUND, MODEL_INCOMPATIBLE})
+
+
+def scoped_quarantine_model(provider: str, base_url: Optional[str], model: Optional[str],
+                            reason: Optional[str]) -> Optional[str]:
+    """The ``model`` a candidate quarantine marks, or None to hide the whole endpoint.
+
+    A route that lacks or refuses a model always marks only that model. So does any per-request
+    failure on an explicit custom endpoint, where one ``base_url`` serves many models: a 429 from
+    the router for model B says nothing about sibling model C (#161812). Payment, auth and a dead
+    credential stay endpoint-wide — they belong to the account or the token, not to the model.
+    """
+    if not model or reason is None or reason in _ACCOUNT_WIDE_QUARANTINE_REASONS:
+        return None  # no reachable model, or a dead credential / the account's own limit
+    if reason in _MODEL_SCOPED_QUARANTINE_REASONS or _custom_health_base_url(provider, base_url):
+        return model
+    return None

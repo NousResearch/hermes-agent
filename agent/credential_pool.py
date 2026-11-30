@@ -1253,7 +1253,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if not is_xai and not (stored.access_token or "").strip() and not (stored.refresh_token or "").strip():
                 return entry
             tokens_changed = (stored.access_token, stored.refresh_token) != (entry.access_token, entry.refresh_token)
-            if tokens_changed or stored.last_status in {STATUS_DEAD, STATUS_EXHAUSTED} - {entry.last_status}:
+            if tokens_changed or (entry.last_status != STATUS_DEAD  # our own DEAD verdict is never downgraded
+                                  and stored.last_status in {STATUS_DEAD, STATUS_EXHAUSTED} - {entry.last_status}):
                 logger.debug(
                     "Pool entry %s: adopting the %s row %s by another pool instance",
                     entry.id, display, "rotated" if tokens_changed else f"marked {stored.last_status}",
@@ -1474,14 +1475,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
             synced = self._sync_entry_from_pool_store(entry)
-            # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its lock
-            # (inner, per ``_auth_store_lock``'s ordering) and re-read it before adopting. If the ``claude`` CLI rotates
-            # it before the POST, ``_recover_failed_refresh`` retries once with the re-read grant.
+            # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its
+            # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.
             claude_code = self.provider == "anthropic" and synced.source == "claude_code"
             with self._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
                 if claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                if failed_key and synced is entry:  # nothing changed on disk: only this process's rotation counts
+                if failed_key and synced is entry:  # no newer row was read (unchanged, unreadable, or borrowed)
                     adopt = self._replaces_failed_key(entry, failed_key)
                 else:  # claude_code: only a new grant counts; a pool-owned row also counts a new bearer
                     adopt = synced.refresh_token != entry.refresh_token or (
@@ -1494,7 +1494,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         """``synced`` holds a bearer other than the failed one that is not DEAD/EXHAUSTED, due, or a spent rotation."""
         from agent.anthropic_credentials import entry_rotation_is_spent
         return (synced.runtime_api_key not in ("", failed_key) and synced.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED)
-                and not self._entry_needs_refresh(synced)
+                and not self._entry_needs_refresh(synced) and not plugin_row_is_expiring(synced, unreadable=True)
                 and not (self.provider == "anthropic" and entry_rotation_is_spent(synced)))
 
     def _claude_code_credentials_lock(self):

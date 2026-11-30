@@ -117,6 +117,15 @@ class _EmptyStore:
 _EMPTY_STORE = _EmptyStore()
 
 
+def _rekey_stale_receipt(db, sid: str, profile: str) -> dict[str, int]:
+    """Align one stale receipt. ``rekey_legacy_main_sessions`` counts only session rows it renamed
+    (none here: the row moved already); its transaction rewrites every ``agent:main:`` route in
+    *sid*'s receipts, and ``--apply`` runs with no gateway owning the store, so the planned stale
+    receipt is the one rewritten."""
+    db.rekey_legacy_main_sessions([sid], profile)
+    return {"receipts_rekeyed": 1}
+
+
 # ── enumeration ───────────────────────────────────────────────────────────────
 
 def enumerate_stores() -> list[Store]:
@@ -264,7 +273,7 @@ class RepairPlan:
                 "stale_receipt", store.profile, sid,
                 f"session row is on agent:{store.profile}: but its receipt still routes agent:main:",
                 action=f"rekey the receipt to agent:{store.profile}:",
-                _fix=lambda s, st=store, i=sid: {"rekeyed": s.db(st).rekey_legacy_main_sessions([i], st.profile)}))
+                _fix=lambda s, st=store, i=sid: _rekey_stale_receipt(s.db(st), i, st.profile)))
 
     def _plan_legacy_main_row(self, store: Store, row: dict[str, Any], moving: set[str]) -> None:
         if self.standalone_profiles.get(store.profile, False):

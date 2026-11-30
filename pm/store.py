@@ -134,7 +134,7 @@ def _elf_loader_is_musl(binary: Path) -> bool | None:
                     loader = handle.read(size).rstrip(b"\0")
                     if b"ld-musl-" in loader:
                         return True
-                    if b"ld-linux" in loader or b"/libc.so" in loader:
+                    if b"ld-linux" in loader:
                         return False
                     return None
     except (OSError, IndexError, KeyError, struct.error):

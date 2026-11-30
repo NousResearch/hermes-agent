@@ -799,6 +799,21 @@ def test_explicit_provider_without_model_survives_launch_policy(store):
     assert created["model"] == "cfg-model", created
 
 
+def test_provider_only_resume_keeps_the_frozen_route(store):
+    """`-r <id> --provider <the session's entry>` without `-m` resumes on the session's frozen model: the
+    provider-only pick (and the model it resolves to) is for a NEW session, never a refused `-m` change."""
+    from hermes_cli.cli_init_mixin import CLIInitMixin
+
+    db, client = store
+    _frozen_launch(client, {"model": "other-b", "provider": "custom:opencode-go"})
+    host = types.SimpleNamespace(session_id="local-old", _resumed=True, enabled_toolsets=["file"],
+                                 _session_db=GatewaySessionStore(db.connection), model="cfg-model",
+                                 _explicit_model_override=False, _explicit_provider="custom:opencode-go",
+                                 requested_provider="custom:opencode-go")
+    CLIInitMixin._ensure_gateway_session(host)
+    assert host.session_id == "local-old" and "session.create" not in [m for m, _ in client.calls]
+
+
 def test_new_session_keeps_the_runs_launch_policy(store, monkeypatch):
     """CLI-3: `/new` keeps `--max-turns`, `--checkpoints`, `--run-budget`, `-v` and `-s` (main kept one
     AIAgent across /new); only the explicit model route is left to the profile default."""

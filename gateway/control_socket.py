@@ -124,9 +124,9 @@ def resolve_server_socket_path(home: Path) -> tuple[Path, Optional[Path]]:
 
 
 def resolve_client_socket_path(home: Path) -> Optional[Path]:
-    """Candidate socket path a client should connect to for ``home``, or None. An unprivate direct
-    socket is replaced only by a validated private pointer (else None). Path discovery only: it does
-    not authenticate the listener."""
+    """Candidate socket path a client should connect to for ``home``, or None. On POSIX an unprivate
+    direct socket is replaced only by a validated private pointer (else None). Path discovery only:
+    it does not authenticate the listener."""
     direct = Path(home) / _SOCKET_FILENAME
     with contextlib.suppress(OSError):  # an un-stat-able stale inode (#123761) is absent, not an error
         if direct.exists():
@@ -324,7 +324,7 @@ class GatewayControlServer:
         node = bind_path.lstat()
         if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid():  # windows-footgun: ok -- POSIX listener
             raise PermissionError("control socket must be a socket owned by the gateway user")
-        # cleanup_files() unlinks this path only while it still carries this inode.
+        # cleanup_files() checks this inode before unlinking the path.
         self._bind_path = bind_path
         self._file_identities[bind_path] = (node.st_dev, node.st_ino)
         if node.st_mode & 0o077:

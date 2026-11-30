@@ -644,12 +644,13 @@ def _uninstall_profile(profile) -> None:
 
 def run_data_uninstall(args):
     """Erase this home's data, preserving installed runtimes and sibling profiles."""
-    from hermes_cli.data_cleanup import plan_data_removal, remove_data
+    from hermes_cli.data_cleanup import guard_data_removal_home, plan_data_removal, remove_data
     from hermes_cli.gui_uninstall import desktop_userdata_dir
 
     home = get_hermes_home()
     try:
         userdata = getattr(args, "desktop_userdata", None)
+        guard_data_removal_home(home, get_project_root())
         plan = plan_data_removal(home, get_project_root(), Path(userdata) if userdata else desktop_userdata_dir())
     except (OSError, ValueError, RuntimeError) as exc:
         log_warn(str(exc))

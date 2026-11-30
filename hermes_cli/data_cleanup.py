@@ -25,18 +25,27 @@ _HOME_MARKERS = ("config.yaml", "state.db", "auth.json")
 _DATA_REMOVED_RECORD = ".hermes-data-removed"
 
 
-def guard_data_removal_home(home: Path, project: Path) -> Path:
-    """Return the canonical home, or refuse a home whose removal reaches data Hermes does not own.
-
-    Refused: a filesystem root, the user's home or any ancestor of it, a home inside the
-    install directory, and an existing directory carrying no Hermes marker file. A link
-    anywhere in the path is followed: the checks run on the directory that would be emptied.
-    """
+def _refuse_foreign_location(home: Path, project: Path) -> Path:
+    """Return the canonical home, or refuse one whose removal would reach a filesystem root, the
+    user's home or any ancestor of it, or the install directory. A link anywhere in the path is
+    followed: the checks run on the directory that would be emptied."""
     resolved_home = home.resolve()
     if resolved_home == Path(resolved_home.anchor) or Path.home().resolve().is_relative_to(resolved_home):
         raise ValueError(f"refusing to remove {resolved_home}: it is a filesystem root or contains your home folder")
     if resolved_home.is_relative_to(project.resolve()):
         raise ValueError(f"refusing to remove {resolved_home}: it is inside the installation directory")
+    return resolved_home
+
+
+def guard_data_removal_home(home: Path, project: Path) -> Path:
+    """Return the canonical home, or refuse a home whose removal reaches data Hermes does not own.
+
+    Every uninstall entry point runs this before its first step: on top of
+    :func:`_refuse_foreign_location` it refuses an existing directory carrying no Hermes marker
+    file. :func:`plan_data_removal` applies only the location rule, so a caller that already
+    vetted the home can plan any directory under it.
+    """
+    resolved_home = _refuse_foreign_location(home, project)
     if resolved_home.is_dir() and not any(
             (resolved_home / name).exists() for name in (*_HOME_MARKERS, _DATA_REMOVED_RECORD)):
         raise ValueError(
@@ -67,7 +76,7 @@ def plan_data_removal(home: Path, project: Path, userdata: Path | None = None) -
     from hermes_cli.steward import is_bundled_payload
     from agent.checkpoints.pruning import store_lock_path
 
-    home = guard_data_removal_home(home, project)
+    home = _refuse_foreign_location(home, project)
     machine = get_default_hermes_root(home=home).resolve()
     protected = {
         project.resolve(), base_venv(project).resolve(), store_root(project).resolve(),

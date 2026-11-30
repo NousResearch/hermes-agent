@@ -484,3 +484,20 @@ def test_a_spent_but_uncommitted_rotation_is_not_adopted(endpoint, fake_pool_sto
     got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
 
     assert got is None and endpoint.posts == [], "a spent pair was handed back or POSTed"
+
+
+def test_a_dead_claude_code_grant_with_an_unreadable_expiry_is_not_reported_as_usable(fake_pool_store, monkeypatch, tmp_path):
+    from agent.anthropic_credentials import AnthropicOAuthError
+
+    def dead_grant(refresh_token, **_):
+        raise AnthropicOAuthError(400, "invalid_grant", "", what="refresh")
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr("agent.anthropic_credentials.refresh_anthropic_oauth_pure", dead_grant)
+    monkeypatch.setattr("agent.credential_pool_plugin._UNREADABLE_EXPIRY_WARNED", set())
+    row = replace(_row("claude-3"), source="claude_code", expires_at_ms="malformed")
+    pool = CredentialPool("anthropic", [row])
+
+    got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+
+    assert got is None or got.access_token != "claude-3-at-0", "the 401'd bearer came back as a successful refresh"

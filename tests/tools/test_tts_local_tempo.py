@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hermes_platform.resolver import locate_command
+from speech.synthesis.delivery import _apply_local_tempo
 from tools import tts_tool
-from tools.tts_tool_delivery import _apply_local_tempo
 
 
 @pytest.mark.parametrize("mode", [None, "forward", "local"])
@@ -30,7 +30,7 @@ def test_config_selects_local_tempo_without_changing_default(tmp_path, monkeypat
         lambda path: Path(path).write_bytes(b"ID3" + b"\0" * 64))
 
     with patch.object(tts_tool, "_import_openai_client", return_value=MagicMock(return_value=client)), \
-         patch("tools.tts_tool_openai._resolve_openai_audio_client_config",
+         patch("speech.synthesis.openai_compatible._resolve_openai_audio_client_config",
                return_value=("synthetic-test-key", None, False)), \
          patch.object(tts_tool, "_apply_local_tempo", return_value=str(output)) as tempo:
         result = json.loads(tts_tool.text_to_speech_tool("Synthetic test", output_path=str(output)))
@@ -48,7 +48,7 @@ def test_config_selects_local_tempo_without_changing_default(tmp_path, monkeypat
 def test_normal_speed_needs_no_ffmpeg_and_leaves_file_unchanged(tmp_path):
     output = tmp_path / "speech.wav"
     output.write_bytes(b"original")
-    with patch("tools.tts_tool_delivery.locate_command") as lookup:
+    with patch("speech.synthesis.delivery.locate_command") as lookup:
         assert _apply_local_tempo(str(output), 1.0) == str(output)
     lookup.assert_not_called()
     assert output.read_bytes() == b"original"

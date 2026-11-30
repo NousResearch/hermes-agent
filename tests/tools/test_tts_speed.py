@@ -62,7 +62,7 @@ class TestOpenaiTtsSpeed:
         mock_cls = MagicMock(return_value=mock_client)
 
         with patch("tools.tts_tool._import_openai_client", return_value=mock_cls), \
-             patch("tools.tts_tool_openai._resolve_openai_audio_client_config",
+             patch("speech.synthesis.openai_compatible._resolve_openai_audio_client_config",
                    return_value=("test-key", None, False)):
             from tools.tts_tool import _generate_openai_tts
             _generate_openai_tts("Hello", str(tmp_path / "out.mp3"), tts_config)
@@ -92,7 +92,7 @@ class TestOpenaiTtsSpeed:
         mock_cls = MagicMock(return_value=mock_client)
 
         with patch("tools.tts_tool._import_openai_client", return_value=mock_cls), \
-             patch("tools.tts_tool_openai._resolve_openai_audio_client_config",
+             patch("speech.synthesis.openai_compatible._resolve_openai_audio_client_config",
                    return_value=("test-key", None, False)), \
              patch("tools.tts_tool._apply_local_tempo", return_value=str(output)) as apply_tempo:
             from tools.tts_tool import _generate_openai_tts
@@ -116,16 +116,16 @@ class TestLocalOpenaiTempo:
         ],
     )
     def test_filter_stages_stay_in_portable_range(self, speed, expected):
-        from tools.tts_tool_delivery import _build_atempo_filter
+        from speech.synthesis.delivery import _build_atempo_filter
         assert _build_atempo_filter(speed) == expected
 
     def test_atomic_replace_and_failure_cleanup(self, tmp_path):
-        from tools.tts_tool_delivery import _apply_local_tempo
+        from speech.synthesis.delivery import _apply_local_tempo
 
         output = tmp_path / "out.mp3"
         output.write_bytes(b"original")
 
-        with patch("tools.tts_tool_delivery.locate_command", return_value=MagicMock(command=())), \
+        with patch("speech.synthesis.delivery.locate_command", return_value=MagicMock(command=())), \
              pytest.raises(RuntimeError, match="requires ffmpeg"):
             _apply_local_tempo(str(output), 1.5)
         assert output.read_bytes() == b"original"
@@ -134,9 +134,9 @@ class TestLocalOpenaiTempo:
             Path(args[-1]).write_bytes(b"processed")
             return CompletedProcess(args, 0, b"", b"")
 
-        with patch("tools.tts_tool_delivery.locate_command",
+        with patch("speech.synthesis.delivery.locate_command",
                    return_value=MagicMock(command=("/usr/bin/ffmpeg",))), \
-             patch("tools.tts_tool_delivery._ffmpeg_run", side_effect=successful_run):
+             patch("speech.synthesis.delivery._ffmpeg_run", side_effect=successful_run):
             assert _apply_local_tempo(str(output), 1.5) == str(output)
         assert output.read_bytes() == b"processed"
         assert not list(tmp_path.glob(".*.atempo.mp3"))
@@ -147,9 +147,9 @@ class TestLocalOpenaiTempo:
             Path(args[-1]).write_bytes(b"partial")
             return CompletedProcess(args, 1, b"", b"encoder failed")
 
-        with patch("tools.tts_tool_delivery.locate_command",
+        with patch("speech.synthesis.delivery.locate_command",
                    return_value=MagicMock(command=("/usr/bin/ffmpeg",))), \
-             patch("tools.tts_tool_delivery._ffmpeg_run", side_effect=failed_run), \
+             patch("speech.synthesis.delivery._ffmpeg_run", side_effect=failed_run), \
              pytest.raises(RuntimeError, match="encoder failed"):
             _apply_local_tempo(str(output), 1.5)
         assert output.read_bytes() == b"original"
@@ -169,7 +169,7 @@ class TestOpenaiTtsLangCode:
         mock_cls = MagicMock(return_value=mock_client)
 
         with patch("tools.tts_tool._import_openai_client", return_value=mock_cls), \
-             patch("tools.tts_tool_openai._resolve_openai_audio_client_config",
+             patch("speech.synthesis.openai_compatible._resolve_openai_audio_client_config",
                    return_value=("test-key", None, False)):
             from tools.tts_tool import _generate_openai_tts
             _generate_openai_tts("Hola", str(tmp_path / "out.mp3"), tts_config)
@@ -310,7 +310,7 @@ class TestToolLevelSpeed:
         mock_cls = MagicMock(return_value=mock_client)
 
         with patch("tools.tts_tool._import_openai_client", return_value=mock_cls), \
-             patch("tools.tts_tool_openai._resolve_openai_audio_client_config",
+             patch("speech.synthesis.openai_compatible._resolve_openai_audio_client_config",
                    return_value=("test-key", None, False)), \
              patch("tools.tts_tool._load_tts_config", return_value={"provider": "openai", "openai": {}}), \
              patch("tools.tts_tool._get_provider", return_value="openai"), \

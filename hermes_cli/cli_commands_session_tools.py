@@ -107,14 +107,14 @@ class CLICommandsSessionToolsMixin:
     # ---- /rollback chat undo --------------------------------------------------------------
     @staticmethod
     def _checkpoint_taken_at(cwd, commit):
-        from tools.checkpoint_undo_hint import checkpoint_taken_at
+        from agent.checkpoints.undo_hint import checkpoint_taken_at
         return checkpoint_taken_at(cwd, commit)
 
     def _rollback_chat_turn(self, taken) -> None:
         """Main's whole-tree ``/rollback`` also undoes the newest chat turn, but only one that made or followed
         the checkpoint taken at ``taken``: after ``/undo`` removed that turn, the turns the user kept stay."""
         from hermes_cli.cli_session_mixin import _user_turn_indices
-        from tools.checkpoint_undo_hint import rollback_rewinds_newest_turn
+        from agent.checkpoints.undo_hint import rollback_rewinds_newest_turn
         history = self.conversation_history
         if history and rollback_rewinds_newest_turn(history, _user_turn_indices(history), taken):
             self.undo_last(prefill=False)
@@ -138,6 +138,12 @@ class CLICommandsSessionToolsMixin:
             request_hard_interrupt(self.agent)
         from agent.memory_provider import spawn_context_thread
         spawn_context_thread(_stop_background_work, name="cli-stop").start()
+
+    def _handle_pause_command(self, cmd: str):
+        """Handle ``/pause [reason]`` / ``/pause off`` — the global emergency stop, with the messaging
+        reply (``agent.estop.pause_command``): the sentinel holds new turns on every surface."""
+        from agent.estop import pause_command
+        _cp(f"  {pause_command(_command_arg(cmd))}")
 
     def _handle_agents_command(self):
         """Handle /agents — show background processes and agent status. On the gateway both run there:

@@ -104,6 +104,7 @@ _TRIGGER_EVERYTHING = {
                  "singularity_image": f"docker://{_LEGACY_IMAGE}", "vercel_runtime": "node24"},
     "security": {"tirith_enabled": True, "tirith_path": "x"},
     "browser": {"backend": "x", "extension_control": True},
+    "platforms": {"dingtalk": {"enabled": True}},
 }
 
 
@@ -145,6 +146,7 @@ _NOT_TRIGGERED_HERE = {
     21: "skips when plugins.enabled exists, which v38's trigger needs",
     31: "matches verify_on_stop None/auto; v32's trigger is the literal true",
     40: "matches ttl_hours 1; v25's trigger is 24",
+    54: "drops only the template's commented cache_ttl line; a dumped bare 5m is a user pin",
 }
 
 
@@ -308,9 +310,9 @@ class TestNewerStamp:
         """v46 does not run on a newer file, so its `disabled: true` stays on disk; the runtime
         must still read it as off, or this build spawns a server the user turned off."""
         from hermes_cli.config import load_config, migrate_config
-        import tools.mcp_tool as core
-        from tools import mcp_tool_discovery as discovery
-        from tools.mcp_tool_common import mcp_server_enabled
+        import tools.mcp.client as core
+        from tools.mcp import discovery
+        from tools.mcp.common import mcp_server_enabled
 
         config_path = self._newer(tmp_path, monkeypatch)
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))

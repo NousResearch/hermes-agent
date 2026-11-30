@@ -1,7 +1,7 @@
 name: android-pilot
 title: Android Pilot
 repo: https://github.com/Santrionlinecom/hermes-android-pilot
-sha: 380a073dc73b1c900b3e81714fb1b82b8d6b3cc5
+sha: f30a3d85ab15cc2a69f5eab80f213292c57ba982
 description: >-
   Owner-only, one-step-at-a-time control of the visible screen of ONE pinned physical Android device over
   USB ADB (optionally the same pinned device over private Wi-Fi/Tailscale ADB, opt-in): private screenshot,
@@ -21,7 +21,7 @@ tier: community
 category: tools
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/Santrionlinecom/hermes-android-pilot#readme
-version: "0.1.1"
+version: "0.1.2"
 platforms: [linux, macos]
 known_issues:
   - "Needs Android SDK Platform-Tools (adb) and a physical device with USB debugging; emulators are refused by design."

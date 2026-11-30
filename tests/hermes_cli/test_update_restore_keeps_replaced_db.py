@@ -135,3 +135,22 @@ def test_row_committed_after_the_copy_is_never_lost(tmp_path, monkeypatch):
 def test_backups_skip_the_kept_copy():
     assert _should_exclude(Path("state.db.replaced-20260101-000000-1"))
     assert _should_exclude(Path("profiles/work/state.db.replaced-20260101-000000-1-wal"))
+
+
+def test_restore_published_but_damaged_says_the_db_was_replaced(tmp_path, monkeypatch, capsys):
+    """#139012: once the snapshot is published the output must say state.db WAS replaced and
+    where the old one is, never only "did not complete" as if nothing changed."""
+    home, damaged = _damaged_home_with_old_snapshot(tmp_path)
+
+    def publish_bad_bytes(src, dst):
+        dst.write_bytes(b"\x00" * 4096)
+        return True
+
+    monkeypatch.setattr("hermes_cli.backup_restore._safe_restore_db", publish_bad_bytes)
+
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
+
+    kept = min(home.glob("state.db.replaced-*"), key=lambda path: len(path.name))
+    assert kept.read_bytes() == damaged
+    out = capsys.readouterr().out
+    assert f"state.db WAS replaced from snapshot {_SNAPSHOT_ID}" in out and str(kept) in out

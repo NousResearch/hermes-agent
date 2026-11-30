@@ -145,15 +145,33 @@ export function userLauncherInstallRoot(
   isWindows: boolean = process.platform === 'win32',
   hermesHome: string = process.env.HERMES_HOME ?? ''
 ): { launcher: string; root: string } | null {
-  for (const launcher of userBinLaunchers(isWindows, hermesHome)) {
-    const root: string | null = launcherInstallDirectory(launcher)
+  return discoverUserLauncherInstall(isWindows, hermesHome).found
+}
 
-    if (root && existsSync(path.join(root, 'hermes_cli', 'main.py'))) {
-      return { launcher, root }
+export interface UserLauncherDiscovery {
+  found: { launcher: string; root: string } | null
+  /** A published launcher whose `--version` timed out: its install is unknown, not absent (#79087). */
+  timedOut: string | null
+}
+
+/** userLauncherInstallRoot, keeping "a launcher exists but did not answer in time" visible. */
+export function discoverUserLauncherInstall(
+  isWindows: boolean = process.platform === 'win32',
+  hermesHome: string = process.env.HERMES_HOME ?? ''
+): UserLauncherDiscovery {
+  let timedOut: string | null = null
+
+  for (const launcher of userBinLaunchers(isWindows, hermesHome)) {
+    const probe: LauncherDirectoryProbe = probeLauncherInstallDirectory(launcher)
+
+    if (probe.root && existsSync(path.join(probe.root, 'hermes_cli', 'main.py'))) {
+      return { found: { launcher, root: probe.root }, timedOut: null }
     }
+
+    timedOut ??= probe.timedOut ? launcher : null
   }
 
-  return null
+  return { found: null, timedOut }
 }
 
 export function launcherTargetsInstallation(launcher: string, root: string): boolean {
@@ -190,6 +208,7 @@ export function launcherInstallRoot(launcher: string): Promise<string | undefine
   const cached = launcherInstallRoots.get(launcher)
 
   if (cached) {return cached}
+
   const flight = launcherInstallDirectoryAsync(launcher).then(root => {
     if (root === null) {
       launcherInstallRoots.delete(launcher)
@@ -242,18 +261,28 @@ function reportedInstallDirectory(stdout: string): string | null {
   return reported ? realpathSync(reported) : null
 }
 
-/** The real install directory a launcher's `--version` reports, or null. */
-export function launcherInstallDirectory(launcher: string, root?: string): string | null {
+interface LauncherDirectoryProbe {
+  root: string | null
+  timedOut: boolean
+}
+
+function probeLauncherInstallDirectory(launcher: string, root?: string): LauncherDirectoryProbe {
   try {
     const probe: LauncherVersionProbe | null = launcherVersionProbe(launcher, root)
 
-    if (!probe) {return null}
+    if (!probe) {return { root: null, timedOut: false }}
     const result: SpawnSyncReturns<string> = spawnSync(probe.command, probe.args, { ...probe.options, encoding: 'utf8' })
+    const timedOut: boolean = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
 
-    return result.error || result.status !== 0 ? null : reportedInstallDirectory(result.stdout)
+    return { root: result.error || result.status !== 0 ? null : reportedInstallDirectory(result.stdout), timedOut }
   } catch {
-    return null
+    return { root: null, timedOut: false }
   }
+}
+
+/** The real install directory a launcher's `--version` reports, or null. */
+export function launcherInstallDirectory(launcher: string, root?: string): string | null {
+  return probeLauncherInstallDirectory(launcher, root).root
 }
 
 /** launcherInstallDirectory without blocking the caller's event loop. */

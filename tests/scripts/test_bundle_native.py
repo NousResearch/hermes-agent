@@ -944,3 +944,50 @@ def test_pack_uv_cache_archive_fails_when_a_cache_dir_cannot_be_listed(tmp_path,
     with pytest.raises(PermissionError):
         native.pack_uv_cache_archive(tmp_path / "uv-cache", archive)
     assert not archive.exists()
+
+
+def _killed_pack(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Pack in a child that dies mid-write (``os._exit``, so no ``finally`` runs); return the
+    source, the payload directory and the partial file the child left there."""
+    source = tmp_path / "uv-cache"
+    (source / "archive-v0" / "bucket").mkdir(parents=True)
+    (source / "archive-v0" / "bucket" / "module.py").write_text("ok\n", encoding="utf-8")
+    out = tmp_path / "payload"
+    out.mkdir()
+    killed = subprocess.run(
+        [sys.executable, "-c",
+         "import os, shutil, sys\n"
+         "from pathlib import Path\n"
+         "from scripts.bundles import native\n"
+         "shutil.copyfileobj = lambda *args, **kwargs: os._exit(9)\n"
+         "native.pack_uv_cache_archive(Path(sys.argv[1]), Path(sys.argv[2]))\n",
+         str(source), str(out / "uv-cache.hpkg")],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, check=False)
+    assert killed.returncode == 9, killed.stderr
+    [partial] = out.iterdir()
+    return source, out, partial
+
+
+def test_repacking_after_a_killed_pack_leaves_only_the_archive(tmp_path):
+    """Desktop packaging ships the whole payload directory, so the partial archive a killed pack
+    leaves there must be gone once the next preparation packs again."""
+    source, out, _ = _killed_pack(tmp_path)
+
+    native.pack_uv_cache_archive(source, out / "uv-cache.hpkg")
+
+    assert [entry.name for entry in out.iterdir()] == ["uv-cache.hpkg"]
+
+
+def test_repacking_replaces_a_link_left_at_the_staging_name_without_writing_through_it(tmp_path):
+    """Whatever an earlier run left at the staging name is replaced, never opened for writing: a
+    link there would truncate the file it points to."""
+    source, out, partial = _killed_pack(tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"not the payload's\n")
+    partial.unlink()
+    os.link(outside, partial)
+
+    native.pack_uv_cache_archive(source, out / "uv-cache.hpkg")
+
+    assert outside.read_bytes() == b"not the payload's\n"
+    assert [entry.name for entry in out.iterdir()] == ["uv-cache.hpkg"]

@@ -512,9 +512,9 @@ class TestPerCellRpcAuthority(unittest.TestCase):
 
     def _recorder(self, seen):
         def _handle(tool_name, tool_args, task_id=None):
-            from tools.thread_context import _callback_api
+            from tools.context import prompt_callback_accessors
 
-            (get_approval, _set_a), *_rest = _callback_api()
+            (get_approval, _set_a), *_rest = prompt_callback_accessors()
             seen.append(
                 {
                     "tool": tool_name,

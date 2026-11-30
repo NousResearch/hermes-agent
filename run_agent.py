@@ -103,8 +103,8 @@ if not _loaded_env_paths:
 
 from model_tools import get_toolset_for_tool
 from tools.terminal_tool_lifecycle import cleanup_vm, get_active_env
-from tools.interrupt import set_interrupt as _set_interrupt
-from tools.browser_session_lifecycle import cleanup_browser
+from tools.context import set_interrupt as _set_interrupt
+from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
 
 from agent.memory_provider import is_trivial_prompt
@@ -289,6 +289,8 @@ class AIAgent(
             warnings.warn("tool_delay is deprecated and ignored; sequential tool calls "
                           "no longer sleep between executions.", DeprecationWarning, stacklevel=2)
         from agent.agent_init import init_agent
+        from hermes_cli.profiles_run_elsewhere import require_home_runs_here
+        require_home_runs_here()  # no agent on this host for a profile a plugin runs elsewhere
         init_agent(self, **init_kwargs)
 
     def _get_session_db_for_recall(self):
@@ -297,7 +299,7 @@ class AIAgent(
         as both the store and its interface."""
         # Persistence-isolated forks (background review) must not lazily open the canonical state DB —
         # that would re-arm the flush to write the fork's harness turn into the user's real session.
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if getattr(self, "_persist_disabled", False) or not host_feature_enabled("session_recall"):
             return None  # hosted: the profile's state.db is not the agent's recall store
         if self._session_db is not None:
@@ -599,7 +601,7 @@ class AIAgent(
             return implicit
 
         from agent.chat_completion_helpers import _high_effort_silence_floor, cap_to_run_budget, estimate_request_context_tokens
-        from agent.gemini_long_decode import long_decode_stale_multiplier
+        from agent.output_budget_timeout import output_budget_stale_multiplier
         est_tokens = estimate_request_context_tokens(api_payload)
         explicit = self._stale_timeout_is_explicit()
         # The context tiers raise only an implicit base: an explicit value can shorten patience (#115024).
@@ -610,7 +612,7 @@ class AIAgent(
         if self.api_mode == "codex_responses" and not explicit:
             timeout = max(timeout, _high_effort_silence_floor(self))
         if not explicit:
-            timeout *= long_decode_stale_multiplier(api_payload)
+            timeout *= output_budget_stale_multiplier(api_payload)
         # Run-budget cap: an implicit stale timeout is capped at half the remaining budget (>= 60s) so one
         # hung call cannot eat the run. Never raises the timeout; explicit user config still wins.
         if not explicit:
@@ -793,7 +795,7 @@ class AIAgent(
         (/refine, with or without focus) is user-initiated: it bypasses the automatic-only delegate,
         ``enabled`` and idle-defer gates (#87250: ``enabled: false`` stops only automatic forks).
         """
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not host_feature_enabled("background_review"):
             return  # hosted: the review fork writes the profile's memory and skills on this host
         # Automatic-review gates run at enqueue/spawn time; the idle dispatcher re-checks `enabled` at dispatch time.
@@ -835,7 +837,7 @@ class AIAgent(
         from agent.background_review import (
             finish_background_review_run, prepare_background_review_run, spawn_background_review_thread,
         )
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
 
         review_run = prepare_background_review_run(self)
         if review_run is None:
@@ -1235,7 +1237,7 @@ class AIAgent(
     def _cap_delegate_task_calls(tool_calls: list) -> list:
         """Cap delegate_task calls in one turn at max_concurrent_children (non-delegate calls all kept);
         returns the original list when nothing was truncated."""
-        from tools.delegate_tool import _get_max_concurrent_children
+        from agent.subagents.spawn import _get_max_concurrent_children
         max_children = _get_max_concurrent_children()
         delegate_count = sum(1 for tc in tool_calls if tc.function.name == "delegate_task")
         if delegate_count <= max_children:
@@ -1395,7 +1397,8 @@ class AIAgent(
 
     def _dispatch_delegate_task(self, function_args: dict) -> str:
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
-        from tools.delegate_tool import _strip_model_hidden_task_fields, delegate_task as _delegate_task
+        from tools.delegate_task_tool import _strip_model_hidden_task_fields
+        from agent.subagents.spawn import delegate_task as _delegate_task
         # Top-level MODEL delegations run in the background (handle returned, results re-enter as messages),
         # unless the session's delegate_task is the joined variant (one-shot, delegation.gateway_mode inline).
         # An ORCHESTRATOR SUBAGENT (depth > 0) stays synchronous — it needs results in-turn and owns no gateway

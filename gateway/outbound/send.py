@@ -7,10 +7,8 @@ import logging
 import os
 import re
 
-from agent.secret_scope import get_secret
 
-# Pinned name: these lines stay under `hermes logs --component tools`.
-logger = logging.getLogger("tools.send_message_tool")
+logger = logging.getLogger(__name__)
 
 from gateway.outbound.targets import (
     _HOME_CHANNEL_ENV_OVERRIDES, resolve_send_target, unknown_platform_error,
@@ -20,6 +18,7 @@ from gateway.outbound.senders import (
     SharedBotTargetRefused, _adapter_media_method, _error, _live_adapter, _media_caption_split,
     _optional_sender_kwargs, _plugin_standalone_sender, _registry_standalone_send, _resolve_slack_user_target,
     _sanitize_error_text, _send_matrix_via_adapter)
+from tools.context import run_async
 from tools.registry import tool_error
 
 # A bare Slack user id (session metadata / home-channel config) is opened as a DM; same shape the
@@ -162,7 +161,7 @@ def _handle_send(args):
     platform_name, chat_id, thread_id, resolution_error = _resolve_tool_target(target)
     if resolution_error:
         return tool_error(resolution_error)
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
     if is_interrupted():
         return tool_error("Interrupted")
     try:
@@ -211,7 +210,6 @@ def _handle_send(args):
         return tool_error(_relay_denial)
 
     try:
-        from model_tools import _run_async
         # Only custom plugin handlers receive the complete typed request. ``mentions`` is only for platforms
         # whose StandaloneSendPolicy declares it (WhatsApp; the CLI rejects it elsewhere); other platforms'
         # standalone senders don't accept the kwarg.
@@ -219,9 +217,9 @@ def _handle_send(args):
         mentions = args.get("mentions")
         if mentions and entry is not None and entry.standalone_send is not None and entry.standalone_send.mentions:
             handler_args["mentions"] = [mentions] if isinstance(mentions, str) else list(mentions)
-        result = _run_async(_send_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
-                                              media_files=media_files, force_document=force_document_attachments,
-                                              **handler_args))
+        result = run_async(_send_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
+                                             media_files=media_files, force_document=force_document_attachments,
+                                             **handler_args))
         if isinstance(result, dict) and result.get("success"):
             if used_home_channel:
                 result["note"] = f"Sent to {platform_name} home channel (chat_id: {chat_id})"
@@ -254,7 +252,8 @@ def _platform_enum(platform_name):
 
 def _resolve_platform_config(platform_name, config):
     """``(platform, pconfig, registry_entry, error)``. Plugin platforms must be registered;
-    disabled/missing platforms error, except Weixin, which may be configured purely via .env."""
+    disabled/missing platforms error, unless the plugin's ``StandaloneSendPolicy.sends_while_disabled``
+    lets its standalone sender deliver from the credentials it still sees."""
     from gateway.config import Platform
     from gateway.platform_registry import platform_registry
     entry = platform_registry.get(platform_name)
@@ -265,10 +264,29 @@ def _resolve_platform_config(platform_name, config):
         return None, None, None, err
     pconfig = config.platforms.get(platform)
     if not pconfig or not pconfig.enabled:
-        pconfig = _weixin_env_pconfig() if platform_name == "weixin" else None
+        pconfig = _send_only_pconfig(entry, pconfig)
     if pconfig is None:
         return None, None, None, _not_configured_error(platform_name, platform, entry)
     return platform, pconfig, entry, None
+
+
+def _send_only_pconfig(entry, pconfig):
+    """The disabled/absent platform's own config, enabled, for a plugin whose policy sends while disabled
+    and routes every send through its registered standalone sender (``all_sends``), when its
+    ``is_connected`` sees credentials (config or the profile's env); else None."""
+    import dataclasses
+    from gateway.config import PlatformConfig
+    policy = getattr(entry, "standalone_send", None)
+    if not (policy is not None and policy.sends_while_disabled and policy.all_sends
+            and entry.standalone_sender_fn is not None and entry.is_connected is not None):
+        return None
+    candidate = dataclasses.replace(pconfig, enabled=True) if pconfig is not None else PlatformConfig(enabled=True)
+    try:
+        connected = entry.is_connected(candidate)
+    except Exception as exc:  # health: allow BLE001 -- a plugin's credential probe must not escape send's JSON errors
+        logger.debug("is_connected for %s raised: %s", entry.name, exc)
+        return None
+    return candidate if connected else None
 
 
 def _not_configured_error(platform_name, platform, entry):
@@ -342,15 +360,10 @@ def _secret_sources_state(user_config):
 
 def _home_chat_id(config, platform, platform_name):
     """``(home chat_id, home thread_id, None)`` or ``(None, None, actionable error)``; the thread is
-    where /sethome ran (a Telegram topic). Weixin also honours WEIXIN_HOME_CHANNEL."""
+    where /sethome ran (a Telegram topic)."""
     home = config.get_home_channel(platform)
     if home:
         return home.chat_id, getattr(home, "thread_id", None) or None, None
-    # Home channel is a per-profile target like the token beside it: a raw environ read would post a
-    # multiplexed secondary's message into the default profile's Weixin chat.
-    wx_home = (get_secret("WEIXIN_HOME_CHANNEL", "") or "").strip() if platform_name == "weixin" else ""
-    if wx_home:
-        return wx_home, None, None
     home_env = _HOME_CHANNEL_ENV_OVERRIDES.get(platform_name, f"{platform_name.upper()}_HOME_CHANNEL")
     return None, None, (f"No home channel set for {platform_name} to determine where to send the message. "
                   f"Either specify a channel directly with '{platform_name}:CHANNEL_NAME', "
@@ -363,8 +376,7 @@ def _slack_dm_chat_id(pconfig, chat_id):
     dm_target = f"user:{chat_id}" if chat_id.startswith("U") and _SLACK_USER_ID_RE.fullmatch(chat_id) else chat_id
     if not dm_target.startswith(("user:", "user_name:")):
         return chat_id, None
-    from model_tools import _run_async
-    return _run_async(_resolve_slack_user_target(pconfig.token, dm_target))
+    return run_async(_resolve_slack_user_target(pconfig.token, dm_target))
 
 
 def _mirror_sent_message(platform_name, chat_id, mirror_text, thread_id):
@@ -378,18 +390,6 @@ def _mirror_sent_message(platform_name, chat_id, mirror_text, thread_id):
             user_id=get_session_env("HERMES_SESSION_USER_ID", "") or None))
     except Exception:
         return False
-
-
-def _weixin_env_pconfig():
-    """Synthesize a Weixin PlatformConfig from .env secrets, or None."""
-    wx_token = get_secret("WEIXIN_TOKEN", "").strip()
-    wx_account = get_secret("WEIXIN_ACCOUNT_ID", "").strip()
-    if not (wx_token and wx_account):
-        return None
-    from gateway.config import PlatformConfig
-    return PlatformConfig(enabled=True, token=wx_token, extra={
-        "account_id": wx_account, "base_url": get_secret("WEIXIN_BASE_URL", "").strip(),
-        "cdn_base_url": get_secret("WEIXIN_CDN_BASE_URL", "").strip()})
 
 
 def _describe_media_for_mirror(media_files):
@@ -493,7 +493,7 @@ async def _dispatch_on_gateway_loop(runner, make_coro, log_message):
     if fut is None:
         return {"error": "Gateway loop unavailable for send dispatch"}
     # shield: a cancelled caller must not cancel the enqueued send (a retry would duplicate it).
-    # No timeout: the adapter and outer _run_async bound the wait.
+    # No timeout: the adapter and outer run_async bound the wait.
     return await asyncio.shield(asyncio.wrap_future(fut))
 
 
@@ -660,28 +660,26 @@ def _via_adapter_route(p, pc, cid, chunk, media, tid, fd):
 # Native-media chunked routes for built-in platforms; media rides on the final chunk, non-final
 # chunks get the sentinel. platform -> (media required, sentinel, sender(platform, pconfig,
 # chat_id, chunk, media, thread_id, force_document)). Matrix: ALL sends use the native adapter
-# (E2EE text). WeCom: media needs the running gateway. Slack text: live adapter (multi-workspace, ignored_channels gates) else the
-# plugin's standalone sender. Names resolve at call time so tests can monkeypatch the senders.
+# (E2EE text). Slack text: live adapter (multi-workspace, ignored_channels gates) else the plugin's
+# standalone sender. A plugin whose media needs the running gateway declares
+# ``StandaloneSendPolicy.media_via_adapter`` (WeCom). Names resolve at call time so tests can
+# monkeypatch the senders.
 _CHUNKED_ROUTES = {
     "matrix": (False, [], lambda p, pc, cid, chunk, media, tid, fd: _send_matrix_via_adapter(
         pc, cid, chunk, media_files=media, thread_id=tid)),
-    "slack": (False, [], _via_adapter_route),
-    "wecom": (True, None, _via_adapter_route)}
+    "slack": (False, [], _via_adapter_route)}
+_MEDIA_VIA_ADAPTER_ROUTE = (True, None, _via_adapter_route)
 
-_MEDIA_PLATFORMS_NOTE = "telegram, discord, matrix, weixin, signal, feishu, whatsapp, slack and qqbot"
+_MEDIA_PLATFORMS_NOTE = "telegram, discord, matrix, weixin, signal, feishu, whatsapp and slack"
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,
                             force_document=False, mentions=None, args=None, notify=None):
     """Route to the platform sender, chunking long text with the adapters' splitter. Order matters:
-    Weixin first (its native helper must not be blocked by unrelated optional imports such as
-    lark-oapi), Telegram (chunks itself), plugin standalone media, native chunked, generic text."""
+    Telegram (chunks itself), plugin standalone sends, native chunked, generic text."""
     from gateway.config import Platform
     platform_name = platform.value if hasattr(platform, "value") else str(platform)
     media_files = media_files or []
-    if platform_name == "weixin":  # plugin standalone sender only: no other plugin's import can block it
-        return await _send_plugin_standalone(platform_name, pconfig, chat_id, message, [message], media_files,
-                                             thread_id=thread_id, max_len=None, force_document=force_document)
     # Telegram's plugin sender chunks internally on the *formatted* text (escaping inflates length).
     if platform == Platform.TELEGRAM:
         sender, err = _plugin_standalone_sender(platform_name)
@@ -695,7 +693,8 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
         return await _send_plugin_standalone(platform_name, pconfig, chat_id, message, chunks, media_files,
                                              thread_id=thread_id, max_len=max_len, force_document=force_document,
                                              mentions=mentions)
-    route = _CHUNKED_ROUTES.get(platform_name)
+    route = _CHUNKED_ROUTES.get(platform_name) or (
+        _MEDIA_VIA_ADAPTER_ROUTE if policy is not None and policy.media_via_adapter else None)
     if route is not None and (media_files or not route[0]):
         _, empty_media, sender = route
         return await _send_chunks(chunks, lambda chunk, is_last: sender(

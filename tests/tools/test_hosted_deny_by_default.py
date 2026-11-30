@@ -1,6 +1,6 @@
 """A hosted scope is deny-by-default: an allowlist of sandbox-only tools, one switch for host features.
 
-``tools/hosted_tool_policy.py`` holds both decisions. These tests drive every route a tool call can take
+``tools/context.py`` holds both decisions. These tests drive every route a tool call can take
 (the agent loop's sequential and concurrent paths, inline agent tools, memory-provider tools, the
 registry, ``handle_function_call``) and every non-tool feature that reads or writes this host's
 profile state, under a hosted scope, and check nothing reaches the host. The same entry points with no
@@ -49,9 +49,9 @@ def _png() -> bytes:
 
 
 def test_the_allowlist_is_exactly_the_sandbox_only_tools():
-    """A tool joins only by editing this set (with a reason in hosted_tool_policy.py): anything new
+    """A tool joins only by editing this set (with a reason in tools/context.py): anything new
     stays refused in a hosted scope until then."""
-    from tools.hosted_tool_policy import HOSTED_TOOL_ALLOWLIST
+    from tools.context import HOSTED_TOOL_ALLOWLIST
     assert HOSTED_TOOL_ALLOWLIST == {
         "terminal", "process_manage", "execute_code", "read_file", "write_file", "patch", "search_files",
     }
@@ -75,7 +75,7 @@ def test_a_newly_registered_tool_is_refused_until_allowlisted():
 def test_in_a_local_scope_the_allowlist_is_never_consulted(monkeypatch):
     """Unscoped and local: the policy answers "allowed" without looking at the allowlist, and every
     tool dispatches to its handler as before."""
-    import tools.hosted_tool_policy as policy
+    import tools.context as policy
     from tools.registry import registry
 
     class Exploding(frozenset):
@@ -424,7 +424,7 @@ def test_no_checkpoint_preflight_in_a_hosted_scope(tmp_path):
 
 
 def test_every_host_feature_is_off_in_a_hosted_scope_and_on_locally():
-    from tools.hosted_tool_policy import HOST_FEATURES, host_feature_enabled
+    from tools.context import HOST_FEATURES, host_feature_enabled
     with bind_state(A):
         assert not any(host_feature_enabled(f) for f in HOST_FEATURES)
     with bind_state(_local_scope()):

@@ -589,8 +589,8 @@ def _init_prompt_cache_config(agent):
     if ttl in ("5m", "1h"):  # a tuple: an unhashable YAML value (a list) must not raise here
         agent._cache_ttl = ttl
     elif ttl == AUTO_CACHE_TTL and not getattr(agent, "side_agent", False):
-        # From the session's source (delegate_tool clamps children to 5m; a side agent keeps 5m); a 1h
-        # choice starts on 5m and upgrades at the first pause over 5 minutes (prompt_cache_lifecycle.tier).
+        # From the session's source (agent/subagents/spawn.py clamps children to 5m; a side agent keeps 5m); a 1h
+        # choice starts on 5m and upgrades once its 5m entry first expires (prompt_cache_lifecycle.tier).
         agent._cache_ttl = auto_start_cache_ttl(agent)
     elif cache_ttl_means_disabled(ttl):
         agent._use_prompt_caching = False
@@ -963,7 +963,7 @@ _HOST_DEFAULT_HEADERS: list[tuple[str, Callable[[Any, str], dict[str, str]]]] = 
     ("api.kimi.com", lambda _k, _b: {"User-Agent": "claude-code/0.1.0"}),
     ("portal.qwen.ai", _lazy_headers("agent.client_lifecycle", "_qwen_portal_headers")),
     ("chatgpt.com", _lazy_headers("agent.codex_headers", "codex_cloudflare_headers", pass_key=True)),
-    ("x.ai", _lazy_headers("tools.xai_http", "hermes_xai_default_headers")),
+    ("x.ai", _lazy_headers("agent.client_lifecycle", "xai_default_headers")),
 ]
 
 
@@ -1144,7 +1144,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     agent._turns_since_memory = 0
     agent._iters_since_skill = 0
     from agent.safe_worker_policy import safe_worker_enabled
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory
         agent._memory_manager = None
         return
@@ -1197,7 +1197,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
             if not is_core_memory_provider(_mem_provider_name):
                 from agent.memory_manager import MemoryManager as _MemoryManager
                 agent._memory_manager = _MemoryManager()
-                _mp = resolve_memory_provider(_mem_provider_name, say=agent._emit_startup_warning)
+                _mp = resolve_memory_provider(_mem_provider_name, say=agent._emit_startup_warning, agent=agent)
                 if _mp is not None:
                     agent._memory_manager.add_provider(_mp)
                 if agent._memory_manager.providers and agent._memory_manager.initialize_for_agent(
@@ -1785,21 +1785,21 @@ def _select_context_engine(_agent_cfg):
 
 
 def _compressor_max_tokens(agent):
-    """``agent.max_tokens``, or the native-Gemini adapter default when unset: generateContent
-    still sends maxOutputTokens=65,535 and the threshold is pct×(window − max_tokens), so
-    reserving 0 let the provider 400 before compaction fired."""
+    """``agent.max_tokens``, or the provider's implicit output reservation when unset (native Gemini
+    still sends maxOutputTokens=65,535 so reserving 0 let the provider 400 before compaction fired)."""
     if agent.max_tokens is not None:
         return agent.max_tokens
     with suppress(Exception):
-        from agent.gemini_native_adapter import (
-            GEMINI_DEFAULT_MAX_OUTPUT_TOKENS, is_native_gemini_base_url
-        )
-        _gemini_provider = str(agent.provider or "").strip().lower() in {
-            "gemini", "google", "google-gemini", "google-ai-studio",
-        }
-        if _gemini_provider or is_native_gemini_base_url(agent.base_url):
-            return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-    return None
+        from providers import get_provider_profile
+        profile = get_provider_profile(getattr(agent, "provider", "") or "")
+        reserved = profile.implicit_max_output_tokens(
+            model=getattr(agent, "model", None), base_url=str(getattr(agent, "base_url", "") or ""),
+        ) if profile is not None else None
+        if reserved is not None:
+            return reserved
+    from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
+    from agent.gemini_urls import is_native_gemini_base_url
+    return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS if is_native_gemini_base_url(agent.base_url) else None
 
 
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,

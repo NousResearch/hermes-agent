@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tools import browser_supervisor as module
+from browser import supervisor as module
 
 
 @pytest.mark.parametrize("matches", [1, 2])

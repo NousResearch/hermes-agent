@@ -474,13 +474,13 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             return
         try:
             from agent.runtime_cwd import set_session_cwd
-            from tools.mcp_tool_discovery import register_mcp_servers
+            from tools.mcp.discovery import register_mcp_servers
 
             configs = {s.name: _mcp_server_config(s) for s in mcp_servers}
 
             def _register_pinned() -> None:
                 # new_session/load_session run outside the per-turn cwd pin; the session's logical cwd is
-                # the default stdio child cwd (tools/mcp_tool_transport.py::_run_stdio), so pin it here.
+                # the default stdio child cwd (tools/mcp/transport.py::_run_stdio), so pin it here.
                 set_session_cwd(state.cwd)
                 register_mcp_servers(configs)
 
@@ -519,7 +519,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
     def _schedule_mcp_late_refresh(self, state: SessionState) -> None:
         """Refresh the tool snapshot when background MCP discovery lands after agent build
         (``_make_agent`` only joins ~1.5s). Waits up to 30s off the critical path, then rebuilds
-        via ``refresh_agent_mcp_tools`` (same as ``/reload-mcp``).
+        via ``refresh_agent_mcp_tools`` (same as ``/reload mcp``).
 
         Cache safety: only pre-first-turn (nothing cached yet); afterwards the snapshot stays
         frozen and late servers land via the between-turns prologue refresh

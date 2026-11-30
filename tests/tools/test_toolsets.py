@@ -160,6 +160,10 @@ class TestToolsetConsistency:
             assert "tools" in ts, f"{name} missing tools"
             assert "includes" in ts, f"{name} missing includes"
 
+    def test_importing_toolsets_gives_the_registry_the_core_tool_names(self):
+        from tools.registry import registry
+        assert registry.core_tool_names == frozenset(toolsets_mod._HERMES_CORE_TOOLS)
+
 class TestPluginToolsets:
     def test_get_all_toolsets_includes_plugin_toolset(self, monkeypatch):
         reg = ToolRegistry()

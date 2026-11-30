@@ -2,7 +2,7 @@
 
 Owns the restore side of ``hermes_cli.backup``: the page-copy SQLite restore
 (``_safe_restore_db`` plus the foreign-holder scan) and the zip-member publish
-helpers used by ``hermes import`` and ``/snapshot restore``.  Backup
+helpers used by ``hermes import`` and ``/backup snapshot restore``.  Backup
 *creation* (``run_backup``, full-zip writing) stays in ``hermes_cli.backup``,
 which composes these helpers.
 """
@@ -303,7 +303,7 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
                 return False
             # The foreign-pid scan above deliberately excludes THIS process,
             # but an in-process SessionDB (the agent's own handle during
-            # /snapshot restore, a second SessionDB instance, a read pool)
+            # /backup snapshot restore, a second SessionDB instance, a read pool)
             # is exactly as much of a live holder: unlinking the DB and its
             # sidecars under it leaves this process on deleted-inode fds —
             # the same #90950 split brain, produced first-party (proven live
@@ -597,7 +597,7 @@ def _import_db_member_exclusive(
 
     ``hermes import`` is the disaster-recovery path, so that failure mode lands
     on users who have already lost something once.  Route the member through
-    the same ``_safe_restore_db`` page copy that ``/snapshot restore`` has used
+    the same ``_safe_restore_db`` page copy that ``/backup snapshot restore`` has used
     since #65942: the live inode is preserved, every open connection converges
     on the imported data, and the sidecars are handled there.
 

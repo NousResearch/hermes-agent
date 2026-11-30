@@ -471,6 +471,9 @@ class GatewayTurnPrepareMixin:
         from gateway.run_heartbeat_acceptance import resolve_heartbeat_owner
         if not await resolve_heartbeat_owner(self, event, session_entry):
             return
+        from gateway.run_loop_acceptance import loop_tick_is_current
+        if not await loop_tick_is_current(self, event, session_entry.session_id):
+            return  # its /loop was stopped or replaced while the tick waited in the queue
         return source, session_entry, session_key
 
     async def _hmwa_heal_telegram_topic_binding(self, source, session_entry, session_key):

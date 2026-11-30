@@ -11,13 +11,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+from pathlib import Path
 
 from hermes_constants import get_hermes_dir, get_routing_process_hermes_home
 
 logger = logging.getLogger(__name__)
 
 
-def _lid_mapping_session_dirs() -> tuple:
+def _lid_mapping_session_dirs() -> tuple[Path, ...]:
     """Session dirs to read ``lid-mapping-*`` from, scoped dir first.
 
     The bridge writes its mapping files under the gateway's launch home, but this resolver also

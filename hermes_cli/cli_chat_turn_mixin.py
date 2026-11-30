@@ -42,6 +42,21 @@ def _program_outcome(result):
     return ("done", "")
 
 
+def _adopt_turn_state(cli, turn, agent) -> None:
+    """Take a finished turn's transcript and the live session id of the agent that ran it."""
+    if turn.result:
+        cli.conversation_history = turn.result.get("messages", cli.conversation_history)
+    # Mid-turn auto-compression continues in a child session: sync so /status, /resume,
+    # titling and the exit summary target the live child, not the ended parent.
+    if (agent and getattr(agent, "session_id", None)
+            and agent.session_id != cli.session_id):
+        from tools.approval_yolo import transfer_session_yolo
+        transfer_session_yolo(cli.session_id, agent.session_id)
+        cli.session_id = agent.session_id
+        cli._write_terminal_breadcrumb()
+        cli._pending_title = None
+
+
 class CLIChatTurnMixin:
     """chat() and its per-turn phase helpers."""
 
@@ -673,22 +688,7 @@ class CLIChatTurnMixin:
         # box; the sleep lets the renderer paint before we draw.
         sys.stdout.flush()
         time.sleep(0.15)
-        self._chat_adopt_turn_state(turn)
-
-    def _chat_adopt_turn_state(self, turn, agent=None):
-        """Take the finished turn's transcript and the live session id of the agent that ran it."""
-        agent = self.agent if agent is None else agent
-        if turn.result:
-            self.conversation_history = turn.result.get("messages", self.conversation_history)
-        # Mid-turn auto-compression continues in a child session: sync so /status, /resume,
-        # titling and the exit summary target the live child, not the ended parent.
-        if (agent and getattr(agent, "session_id", None)
-                and agent.session_id != self.session_id):
-            from tools.approval_yolo import transfer_session_yolo
-            transfer_session_yolo(self.session_id, agent.session_id)
-            self.session_id = agent.session_id
-            self._write_terminal_breadcrumb()
-            self._pending_title = None
+        _adopt_turn_state(self, turn, self.agent)
 
     def _handle_discard_command(self, cmd_original: str):
         """/discard <admission_id>: acknowledge a turn the gateway lost in a restart without replaying
@@ -762,7 +762,7 @@ class CLIChatTurnMixin:
         if owner is not None and getattr(owner, "_interrupt_requested", False):
             owner.clear_interrupt()
         if session_id == self.session_id:  # a /new or /resume in between owns the transcript now
-            self._chat_adopt_turn_state(turn, owner)
+            _adopt_turn_state(self, turn, owner)
         return True
 
     def _chat_defer_message(self, message, images, voice_input):

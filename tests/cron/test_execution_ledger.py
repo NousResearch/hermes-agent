@@ -514,3 +514,31 @@ def test_history_orders_by_instant_across_dst_fall_back(monkeypatch, tmp_path):
     ]
     page = executions.list_executions(job_id="dst-job", before_claimed_at=later["claimed_at"])
     assert [r["id"] for r in page] == [earlier["id"]]
+
+
+def test_worker_adoption_outlasts_a_lock_held_past_the_default_busy_timeout(monkeypatch, tmp_path):
+    """A cold worker adopting while a sibling holds the ledger write lock for longer than the
+    5s default busy timeout must wait, not exit with "database is locked" and fail the job."""
+    import threading
+    import time
+
+    executions = _point_ledger(monkeypatch, tmp_path)
+    record = executions.create_execution("contended-job", source="builtin")
+    assert executions.mark_execution_handoff_pending(record["id"]) is not None
+
+    holder = sqlite3.connect(
+        tmp_path / "cron" / "executions.db", isolation_level=None, check_same_thread=False
+    )
+    holder.execute("BEGIN IMMEDIATE")
+    released = threading.Timer(6.5, holder.rollback)
+    released.start()
+    try:
+        started = time.monotonic()
+        adopted = executions.adopt_claimed_execution(record["id"])
+    finally:
+        released.join()
+        holder.close()
+
+    assert adopted is not None
+    assert adopted["status"] == "running"
+    assert time.monotonic() - started >= 6.0

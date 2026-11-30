@@ -154,3 +154,20 @@ def test_restore_published_but_damaged_says_the_db_was_replaced(tmp_path, monkey
     assert kept.read_bytes() == damaged
     out = capsys.readouterr().out
     assert f"state.db WAS replaced from snapshot {_SNAPSHOT_ID}" in out and str(kept) in out
+
+
+def test_no_raw_copy_under_a_live_connection_in_this_process(tmp_path, capsys):
+    """Closing a raw copy's handles would cancel this process's POSIX locks on state.db, so a
+    live in-process connection refuses the restore before any byte is copied aside."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    home, damaged = _damaged_home_with_old_snapshot(tmp_path)
+    held = connect_tracked(home / "state.db", connect_fn=sqlite3.connect)
+    try:
+        update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
+    finally:
+        held.close()
+
+    assert (home / "state.db").read_bytes() == damaged
+    assert not list(home.glob("state.db.replaced-*"))
+    assert "state.db was not restored" in capsys.readouterr().out

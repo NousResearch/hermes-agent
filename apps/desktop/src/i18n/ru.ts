@@ -15,6 +15,7 @@ import { ruErrorCodes } from './ru_error_codes'
 import { ruErrorLayers } from './ru_error_layers'
 import { ruFirstRun } from './ru_first_run'
 import { ruGatewayHost } from './ru_gateway_host'
+import { ruInbox } from './ru_inbox'
 import { ruLocalModels } from './ru_local_models'
 import { ruMemoryLayers } from './ru_memory_layers'
 import { ruModelMenu } from './ru_model_menu'
@@ -363,6 +364,7 @@ export const ruOverrides = {
       text: 'Справа открываются файлы, терминал, проверка изменений и встроенный браузер.'
     }
   },
+  inbox: ruInbox,
   firstRun: ruFirstRun,
   sessionImport: ruConnectors.sessionImport,
   common: {
@@ -3523,7 +3525,8 @@ export const ruOverrides = {
       capabilities: 'Возможности',
       messaging: 'Сообщения',
       artifacts: 'Артефакты',
-      cron: 'Запланированные задачи'
+      cron: 'Запланированные задачи',
+      inbox: 'Входящие'
     },
     searchAria: 'Поиск сеансов',
     searchPlaceholder: 'Поиск сеансов…',

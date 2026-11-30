@@ -30,7 +30,7 @@ from tools.delegate_tool_child_run import (
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
 )
 from tools.delegate_tool_config import (
-    _DEFAULT_MAX_CONCURRENT_CHILDREN, _get_max_concurrent_children,
+    _get_max_concurrent_children,
     _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
     _inherit_parent_capabilities, _merge_request_overrides, _resolve_child_credential_pool,
     _resolve_child_runtime,
@@ -804,17 +804,6 @@ _DESCRIPTION_TAIL = (
     "- Children inherit the parent model unless pinned via delegation.provider / delegation.model in config.yaml."
 )
 
-def _build_tasks_param_description() -> str:
-    """Compose the 'tasks' parameter description with current concurrency limit."""
-    try:
-        max_children = _get_max_concurrent_children()
-    except Exception:
-        max_children = _DEFAULT_MAX_CONCURRENT_CHILDREN
-    return (
-        f"One entry per subagent; several run in parallel, up to {max_children} for this user (set via "
-        "delegation.max_concurrent_children). Required when spawning."
-    )
-
 def _build_dynamic_schema_overrides() -> dict:
     """Per-call schema overrides (ToolEntry.dynamic_schema_overrides): every
     get_definitions() pass rewrites the descriptions to the user's actual limits."""
@@ -824,9 +813,8 @@ def _build_dynamic_schema_overrides() -> dict:
     overrides_params = {**DELEGATE_TASK_SCHEMA["parameters"]}
     # Copy properties so the static schema dict is never mutated.
     overrides_params["properties"] = {k: dict(v) for k, v in DELEGATE_TASK_SCHEMA["parameters"]["properties"].items()}
-    overrides_params["properties"]["tasks"]["description"] = _build_tasks_param_description()
-
     tasks = overrides_params["properties"]["tasks"]
+    tasks["maxItems"] = _get_max_concurrent_children()
     if independent_completions:
         tasks["items"] = {**tasks["items"], "required": ["goal", "group"]}
     else:
@@ -852,7 +840,7 @@ def _p(type_: str, description: str, **extra) -> dict:
 
 DELEGATE_TASK_SCHEMA = {
     "name": "delegate_task",
-    # description / tasks.description are placeholders: the real text is built per get_definitions() call by
+    # description is a placeholder: the real text, and tasks.maxItems, are built per get_definitions() call by
     # _build_dynamic_schema_overrides() so the model sees the user's actual max_concurrent_children / max_spawn_depth.
     # Lazy (not at import) so cli.CLI_CONFIG isn't forced to load before the test conftest redirects HERMES_HOME.
     "description": (
@@ -864,8 +852,9 @@ DELEGATE_TASK_SCHEMA = {
         "properties": {
             # The handler also accepts the legacy single-goal shape (top-level `goal`/`context`/`output_schema`),
             # wrapped into a one-entry batch at dispatch, and a per-task `role` (legacy, ignored: capability is
-            # depth-derived). Both unadvertised on purpose (old transcripts only); do not re-add. No maxItems — the
-            # runtime limit (delegation.max_concurrent_children) is enforced with a clear error in delegate_task().
+            # depth-derived). Both unadvertised on purpose (old transcripts only); do not re-add. maxItems is the
+            # user's delegation.max_concurrent_children, set by _build_dynamic_schema_overrides(); a constant
+            # here would misstate a configured limit. delegate_task() refuses a longer list with a clear error.
             "tasks": {
                 "type": "array",
                 "minItems": 1,
@@ -890,11 +879,12 @@ DELEGATE_TASK_SCHEMA = {
                         ),
                         "images": _p(
                             "array",
-                            "Images this child must SEE (max 8): local file paths or http(s) URLs — e.g. a "
+                            "Images this child must SEE: local file paths or http(s) URLs — e.g. a "
                             "screenshot the user sent, a design mock, a chart. Vision-capable children receive the "
                             "pixels on their first turn; non-vision children get path hints for vision_analyze. Text "
                             "files do NOT belong here — put paths in 'context' instead.",
                             items={"type": "string"},
+                            maxItems=_MAX_TASK_IMAGES,
                         ),
                         "group": _p(
                             "string",
@@ -905,7 +895,10 @@ DELEGATE_TASK_SCHEMA = {
                     },
                     "required": ["goal"],
                 },
-                "description": "(rebuilt at get_definitions() time)",
+                "description": (
+                    "One entry per subagent; several run in parallel. The user sets the entry limit with "
+                    "delegation.max_concurrent_children. Required when spawning."
+                ),
             },
             # `background` (bool) is also accepted — DEPRECATED, ignored: top-level
             # delegations always run in the background. Unadvertised; do not re-add.

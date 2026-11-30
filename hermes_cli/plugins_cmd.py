@@ -534,11 +534,12 @@ def _admit_and_save_plugin_sets(
         raise
     except AdmissionRefused as exc:
         if console is not None:
+            from pm.nix_admission import nix_package
+
             console.print(f"[red]✗[/red] {action} refused: {exc}")
-            console.print(
-                "[dim]config.yaml and the active environment are unchanged. "
-                "Run `hermes pm install` to resolve dependencies, then retry.[/dim]"
-            )
+            # A Nix refusal names its own remedy; `hermes pm install` cannot add to the package.
+            retry = "" if nix_package() is not None else " Run `hermes pm install` to resolve dependencies, then retry."
+            console.print(f"[dim]config.yaml and the active environment are unchanged.{retry}[/dim]")
         raise
 
 

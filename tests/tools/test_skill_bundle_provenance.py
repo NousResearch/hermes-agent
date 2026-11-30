@@ -39,7 +39,7 @@ class _QuietHandler(SimpleHTTPRequestHandler):
 def served_repo(tmp_path, monkeypatch):
     # The fixture intentionally serves over loopback. Keep exercising the real
     # HTTP transport while opting this test server into private-address access.
-    monkeypatch.setattr("tools.url_safety._global_allow_private_urls", lambda: True)
+    monkeypatch.setattr("utils.url_safety._global_allow_private_urls", lambda: True)
 
     repo = tmp_path / "upstream"
     repo.mkdir()
@@ -423,7 +423,7 @@ def served_repo_missing_support(tmp_path, monkeypatch):
     # Serve over loopback while opting this test server into private-address
     # access, so the SSRF-safe HTTP client is exercised for real (see
     # ``served_repo``).
-    monkeypatch.setattr("tools.url_safety._global_allow_private_urls", lambda: True)
+    monkeypatch.setattr("utils.url_safety._global_allow_private_urls", lambda: True)
 
     repo = tmp_path / "upstream-missing"
     repo.mkdir()

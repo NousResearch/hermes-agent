@@ -67,7 +67,7 @@ KANBAN_LIST_SCHEMA = _schema(
         "List Kanban task summaries so an orchestrator can discover work to route. Supports the same core filters as the CLI: assignee, "
         "status, tenant, include_archived, and limit. Returns compact rows "
         "with ids, title, status, assignee, priority, parent/child ids, and "
-        "counts. Bounded to 50 rows by default, 200 max, with truncation "
+        "counts. Bounded to 50 rows by default, with truncation "
         "metadata. Also recomputes ready tasks before listing, matching the "
         "CLI. Orchestrator-only — dispatcher-spawned task workers never see "
         "this tool."
@@ -81,7 +81,7 @@ KANBAN_LIST_SCHEMA = _schema(
         },
         "tenant": _prop("string", "Optional tenant/project namespace filter."),
         "include_archived": _prop("boolean", "Include archived tasks. Defaults to false."),
-        "limit": _prop("integer", "Optional maximum rows to return (default 50, max 200)."),
+        "limit": {**_prop("integer", "Optional maximum rows to return (default 50)."), "maximum": 200},
     },
     [],
 )

@@ -874,6 +874,33 @@ class TestDeferredCallSchemaProbe:
         assert result["ok"] is True
         assert calls == [{"value": None}]
 
+    @pytest.mark.parametrize(("name", "arguments"), [
+        ("read_file", {"path": "notes.txt", "limit": 5000}),
+        ("web_extract", {"urls": [f"https://example.com/{n}" for n in range(6)]}),
+        ("web_search", {"query": "hermes", "limit": 0}),
+    ])
+    def test_built_in_tool_applies_its_own_number_and_list_size_limits(self, name, arguments):
+        """A built-in handler cuts a number or a list past its limit on a direct call, so the
+        same value sent through tool_call reaches that handler instead of being refused."""
+        import model_tools  # registers the built-in tools
+        from tools.tool_search import validate_deferred_call_args
+
+        assert validate_deferred_call_args(name, arguments) is None
+
+    def test_fixed_length_list_and_remote_tool_bounds_are_still_refused(self):
+        import model_tools  # registers the built-in tools
+        from tools.tool_search import validate_deferred_call_args
+
+        five_numbers = {"image_url": "chart.png", "question": "What is shown?", "region": [0, 0, 10, 10, 10]}
+        assert json.loads(validate_deferred_call_args("vision_analyze", five_numbers))["constraint"] == "maxItems"
+
+        self._register_schema("mcp_probe_bound_validation", "mcp-probe-bound", {
+            "type": "object",
+            "properties": {"count": {"type": "integer", "maximum": 5}},
+        }, [])
+        refusal = json.loads(validate_deferred_call_args("mcp_probe_bound_validation", {"count": 9}))
+        assert refusal["constraint"] == "maximum"
+
     def test_schema_normalization_preserves_literal_enum_objects(self):
         from tools.tool_search import validate_deferred_call_args
 

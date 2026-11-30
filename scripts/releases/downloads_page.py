@@ -12,10 +12,12 @@ DEFAULT_REPO = "NousResearch/hermes-agent"
 
 _ASSET_RE = re.compile(
     r"^(?P<app>HermesBundled|HermesLight)-(?P<version>[^-]+)"
-    r"-(?P<os>mac|win|linux)-(?P<arch>x86_64|x64|arm64)\.(?P<ext>dmg|msix|AppImage)$"
+    r"-(?P<os>mac|win|linux)-(?P<arch>x86_64|x64|arm64)\.(?P<ext>dmg|msixbundle|msix|AppImage)$"
 )
 _VALID_ASSETS = frozenset({
     ("mac", "arm64", "dmg"),
+    ("win", "x64", "msixbundle"),
+    ("win", "arm64", "msixbundle"),
     ("win", "x64", "msix"),
     ("win", "arm64", "msix"),
     ("linux", "x86_64", "AppImage"),
@@ -30,7 +32,13 @@ _ARCH_LABEL = {
     ("linux", "x64"): "x86 (64-bit)",
     ("linux", "arm64"): "ARM (arm64 / aarch64)",
 }
-_KIND_LABEL = {"dmg": "DMG", "msix": "MSIX", "AppImage": "AppImage"}
+_KIND_LABEL = {
+    "dmg": "DMG",
+    "msixbundle": "MSIXBUNDLE (manual install and updates)",
+    "msix": "MSIX",
+    "AppImage": "AppImage",
+}
+_EXT_PRIORITY = {"msixbundle": 2, "msix": 1}
 _ROW_ORDER = [("mac", "arm64"), ("win", "x64"), ("win", "arm64"),
               ("linux", "x64"), ("linux", "arm64")]
 
@@ -54,6 +62,8 @@ _BUILD_META_RE = re.compile(r'<meta name="hermes-build" content="([^"]*)"')
 
 _COMMIT_CLAIM_ASSETS = (
     ("Windows", "Universal (x64 + arm64)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win\.msixbundle$"),
+    ("Windows", "x86 (64-bit)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win-x64\.msixbundle$"),
+    ("Windows", "ARM (arm64 / aarch64)", "MSIXBUNDLE", r"^HermesBundled-[^-]+-win-arm64\.msixbundle$"),
     ("Windows", "x86 (64-bit)", "MSIX", r"^HermesBundled-[^-]+-win-x64\.msix$"),
     ("Windows", "ARM (arm64 / aarch64)", "MSIX", r"^HermesBundled-[^-]+-win-arm64\.msix$"),
     ("macOS", "Apple Silicon (M-series)", "DMG", r"^HermesBundled-[^-]+-mac-arm64\.dmg$"),
@@ -74,7 +84,11 @@ def parse_assets(names: list[str]) -> dict[str, dict[tuple[str, str], tuple[str,
         if (os_name, arch, ext) not in _VALID_ASSETS:
             continue
         norm_arch = "x64" if arch == "x86_64" else arch
-        out[match.group("app")][(os_name, norm_arch)] = (name, ext)
+        slot = out[match.group("app")]
+        existing = slot.get((os_name, norm_arch))
+        if existing is not None and _EXT_PRIORITY.get(existing[1], 0) > _EXT_PRIORITY.get(ext, 0):
+            continue
+        slot[(os_name, norm_arch)] = (name, ext)
     return out
 
 

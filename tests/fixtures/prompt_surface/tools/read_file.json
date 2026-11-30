@@ -3,15 +3,28 @@
   "name": "read_file",
   "parameters": {
     "properties": {
+      "cursor": {
+        "description": "Outline continuation from next_cursor, for the same path and task. Expires in 10 minutes; restart if file changed.",
+        "type": "string"
+      },
       "limit": {
         "default": 2000,
-        "description": "Maximum number of lines to read (default: 2000, max: 2000). Reads are additionally capped at a ~100K-character budget with a next_offset continuation.",
+        "description": "Maximum lines (default/max 2000) with a ~100K-character budget and next_offset continuation. In outline mode, maximum headings (capped at 500).",
         "maximum": 2000,
         "type": "integer"
       },
+      "mode": {
+        "default": "read",
+        "description": "outline: Markdown headings, levels and source lines. Scans up to 2 MiB per call. Use a heading's line number to read its body. Follow next_cursor for more headings; scan_complete marks a complete outline.",
+        "enum": [
+          "read",
+          "outline"
+        ],
+        "type": "string"
+      },
       "offset": {
         "default": 1,
-        "description": "Line number to start reading from (1-indexed, default: 1); negative reads the last N lines",
+        "description": "Starting line (1-based); negative reads the last N lines. In outline mode, the initial heading ordinal (ignored with cursor).",
         "type": "integer"
       },
       "path": {

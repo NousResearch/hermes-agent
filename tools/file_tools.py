@@ -27,6 +27,7 @@ from tools.file_operations import (
 from tools.file_operations_common import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing, settle_tail, tail_offset,
     tail_request, tail_start)
+from tools.file_outline import outline_page
 from tools import file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
@@ -640,31 +641,92 @@ def _read_device_base(path: str, task_id: str) -> tuple[Path | PurePosixPath | N
         return None, True
 
 
-def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
-    """The denylist refusal for a read, else a host directory's listing (``ls -la``), else None.
-    The denylist runs first so a protected directory is never listed."""
+def _validate_read_options(mode: str, cursor: str | None) -> None:
+    if mode not in ("read", "outline"):
+        raise ValueError("mode must be 'read' or 'outline'")
+    if cursor is not None and (mode != "outline" or not isinstance(cursor, str)):
+        raise ValueError("cursor must be a string used with mode='outline'")
+
+
+def _read_outline(path: str, resolved: Path | PurePosixPath, offset: int, limit: int, task_id: str,
+                  cursor: str | None) -> str:
+    """Track repeated outline reads separately from the body-read and write baselines."""
+    identity = str(resolved)
+    cached = _check_not_found_cache("read", identity, task_id)
+    if cached is not None:
+        return cached
+    ops = _get_file_ops(task_id)
+    host_paths = _file_ops_uses_host_paths(ops)
+    version = _file_metadata(identity) if host_paths else None
+    dedup_key = (identity, "outline", offset, limit)
+    with _read_tracker_lock:
+        task_data = _task_data(task_id)
+        cached_version = task_data["dedup"].get(dedup_key) if cursor is None else None
+        served = dedup_key in task_data["dedup_generation_reads"]
+    if version is not None and cached_version == version and served:
+        return _dedup_stub_or_block(task_data, dedup_key, path)
+    result = outline_page(ops, identity if host_paths else path, identity,
+                          task_id, offset, limit, cursor)
+    if "error" not in result:
+        with _read_tracker_lock:
+            if cursor is None:
+                task_data["dedup_hits"].pop(dedup_key, None)
+                task_data["dedup_generation_reads"].add(dedup_key)
+                if version is not None and _file_metadata(identity) == version:
+                    task_data["dedup"][dedup_key] = version
+            count = _bump_consecutive(
+                task_data, ("read", path, "outline", cursor or offset, limit))
+            _cap_read_tracker_data(task_data)
+        if count >= 4:
+            return tool_error(
+                f"BLOCKED: You have requested this exact outline {count} times in a row. "
+                "The file has NOT changed. Use the outline you already have.",
+                path=path, already_read=count)
+        if count >= 3:
+            result["_warning"] = (
+                f"You have requested this exact outline {count} times consecutively. "
+                "The file has not changed; use the outline you already have.")
+    return json.dumps(result, ensure_ascii=False)
+
+
+def _read_special_view(path: str, resolved: Path | PurePosixPath, offset: int, limit: int, task_id: str,
+                       mode: str, cursor: str | None, tail: int | None) -> str | None:
+    """Apply the shared denylist, then handle outlines, directories and extracted documents."""
     block_error = get_read_block_error(str(resolved))
     if block_error:
         return tool_error(block_error)
+    if mode == "outline":
+        return _read_outline(path, resolved, offset, limit, task_id, cursor)
     if _file_ops_uses_host_paths(_get_file_ops(task_id)) and os.path.isdir(resolved):
         cell = is_programmatic_read()  # a cell gets every entry; the model's table keeps to the read budget
         listing = directory_listing(str(resolved), structured=cell, max_chars=None if cell else _get_max_read_chars())
         return json.dumps(listing, ensure_ascii=False)
+    extracted = _read_extracted_document(path, resolved, offset, limit, task_id, tail=tail)
+    if extracted is not None:
+        return extracted
+    # The extension is a claim; the content-sniffing path names the actual magic-byte type.
+    if has_binary_extension(str(resolved)):
+        return tool_error(
+            f"Cannot read binary file '{path}' ({resolved.suffix.lower()}). "
+            "Use vision_analyze for images, or terminal to inspect binary files.")
     return None
 
 
-def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
-    """Read a file with pagination and line numbers.
+def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default",
+                   mode: str = "read", cursor: str | None = None) -> str:
+    """Read a file with pagination and line numbers, or request its Markdown outline.
 
     Guard order: NT/device-namespace prefix (raw string, no resolution) →
     device-path blocklist (no I/O) → stat-based special-file guard (host only)
-    → Hermes internal denylist → document extraction → binary-extension guard
+    → Hermes internal denylist → requested outline, directory listing or document extraction
+    → binary-extension guard
     → negative-result cache → dedup stub → real read.
     """
     try:
         raw_offset = offset
         offset, limit = normalize_read_pagination(offset, limit)
-        tail, limit = tail_request(raw_offset, limit)
+        _validate_read_options(mode, cursor)
+        tail, limit = tail_request(raw_offset if mode == "read" else offset, limit)
 
         # On the RAW model-supplied string, before any expanduser()/resolve():
         # on Windows resolving \??\UNC\host\share already sends SMB auth (NTLM
@@ -699,20 +761,9 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         # credential stores). Runs BEFORE document extraction so a
         # protected SQLite store (state.db) cannot be read through the extractor. Pass the RESOLVED path: the denylist's own
         # resolve() uses the process cwd and would miss a relative "auth.json".
-        refused_or_listed = _denied_or_directory_listing(_resolved, task_id)
-        if refused_or_listed is not None:
-            return refused_or_listed
-
-        extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail)
-        if extracted is not None:
-            return extracted
-
-        # The extension is a claim, so this message names only the extension;
-        # the content-sniffing path names the actual magic-byte type.
-        if has_binary_extension(str(_resolved)):
-            return tool_error(
-                f"Cannot read binary file '{path}' ({_resolved.suffix.lower()}). "
-                "Use vision_analyze for images, or terminal to inspect binary files.")
+        special_view = _read_special_view(path, _resolved, offset, limit, task_id, mode, cursor, tail)
+        if special_view is not None:
+            return special_view
 
         resolved_str = str(_resolved)
         cached_not_found = _check_not_found_cache("read", resolved_str, task_id)
@@ -1269,8 +1320,10 @@ READ_FILE_SCHEMA = {
         "type": "object",
         "properties": {
             "path": {"type": "string", "description": "File to read, or a directory to list with each entry's type and size (absolute, relative, or ~/path)"},
-            "offset": {"type": "integer", "description": "Line number to start reading from (1-indexed, default: 1); negative reads the last N lines", "default": 1},
-            "limit": {"type": "integer", "description": "Maximum number of lines to read (default: 2000, max: 2000). Reads are additionally capped at a ~100K-character budget with a next_offset continuation.", "default": DEFAULT_READ_LIMIT, "maximum": 2000}
+            "offset": {"type": "integer", "description": "Starting line (1-based); negative reads the last N lines. In outline mode, the initial heading ordinal (ignored with cursor).", "default": 1},
+            "limit": {"type": "integer", "description": "Maximum lines (default/max 2000) with a ~100K-character budget and next_offset continuation. In outline mode, maximum headings (capped at 500).", "default": DEFAULT_READ_LIMIT, "maximum": 2000},
+            "mode": {"type": "string", "enum": ["read", "outline"], "default": "read", "description": "outline: Markdown headings, levels and source lines. Scans up to 2 MiB per call. Use a heading's line number to read its body. Follow next_cursor for more headings; scan_complete marks a complete outline."},
+            "cursor": {"type": "string", "description": "Outline continuation from next_cursor, for the same path and task. Expires in 10 minutes; restart if file changed."}
         },
         "required": ["path"]
     }
@@ -1420,7 +1473,9 @@ SEARCH_FILES_SCHEMA = {
 
 def _handle_read_file(args, **kw):
     tid = kw.get("task_id") or "default"
-    return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1), limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid)
+    return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1),
+                          limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid,
+                          mode=args.get("mode", "read"), cursor=args.get("cursor"))
 
 
 def _handle_write_file(args, **kw):

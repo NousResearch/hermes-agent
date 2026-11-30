@@ -113,19 +113,36 @@ def _latched_compressor(base_url):
 
 
 def _rotated_agent(compressor, base_url):
-    """A native Anthropic agent that rotated OLD -> NEW through the real pool swap."""
+    """A native Anthropic agent that a real 401 rotated from pool entry ``first`` (OLD) to ``second`` (NEW).
+
+    The compaction runs after the 5-minute 401 bench on ``first`` elapsed, so the persisted pool lists
+    ``first`` as available again: the pre-compression refresh must not hand its revoked token back.
+    """
+    from agent.credential_pool import load_pool
+
+    auth = Path(os.environ["HERMES_HOME"], "auth.json")
+    auth.write_text(json.dumps({"credential_pool": {"anthropic": [
+        {"id": seat, "label": seat, "auth_type": "oauth", "priority": priority, "source": "manual",
+         "access_token": key, "base_url": base_url}
+        for priority, (seat, key) in enumerate([("first", OLD), ("second", NEW)])
+    ]}}), encoding="utf-8")
+    pool = load_pool("anthropic")
+    assert pool.select().id == "first"
     agent = AIAgent.__new__(AIAgent)
     agent.provider, agent.model, agent.api_mode = "anthropic", "claude-opus-5-5", "anthropic_messages"
     agent.base_url = agent._anthropic_base_url = base_url
     agent.api_key = agent._anthropic_api_key = OLD
     agent._is_anthropic_oauth, agent._oauth_1m_beta_disabled = True, False
-    agent._credential_pool, agent._credential_pool_entry_id = None, "first"
+    agent._credential_pool, agent._credential_pool_entry_id = pool, "first"
     agent._anthropic_client = anthropic_adapter.build_anthropic_client(OLD, base_url)
     agent.context_compressor = compressor
-    agent._try_refresh_anthropic_client_credentials = lambda: False  # nothing refreshed in place
-    entry = SimpleNamespace(id="second", runtime_api_key=NEW, access_token=NEW, runtime_base_url=base_url,
-                            base_url=base_url)
-    assert agent._swap_credential(entry) is True
+    rotated = pool.mark_exhausted_and_rotate(status_code=401, api_key_hint=OLD, credential_id="first")
+    assert rotated.id == "second" and agent._swap_credential(rotated) is True
+    store = json.loads(auth.read_text(encoding="utf-8-sig"))
+    for row in store["credential_pool"]["anthropic"]:
+        if row["id"] == "first":
+            row["last_status_at"] -= 6 * 60  # the 401 bench has run out by the time compaction runs
+    auth.write_text(json.dumps(store), encoding="utf-8")
     return agent
 
 
@@ -137,9 +154,10 @@ def test_latched_summary_after_pool_rotation_sends_the_live_key(wire, compressor
     compressor = _latched_compressor(wire.root + compressor_path)
     agent = _rotated_agent(compressor, wire.root + "/anthropic")
 
-    _refresh_main_credential(agent)  # the pre-compression step of every compaction
+    _refresh_main_credential(agent)  # the pre-compression step of every compaction, real refresh included
     summary = compressor._generate_summary(TURNS)
 
+    assert (agent._credential_pool_entry_id, agent._anthropic_api_key) == ("second", NEW)
     assert {who for _path, who, _model in wire.seen} == expected
     assert bool(summary) is (expected == {"NEW"})
     agent._anthropic_client.close()

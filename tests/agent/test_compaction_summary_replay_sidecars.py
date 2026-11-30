@@ -82,3 +82,41 @@ def test_merged_summary_reaches_the_wire(wire, with_sidecar):
     compressed = _compress(_history(wire, with_sidecar))
     assert _MARKER in json.dumps(compressed)
     assert _MARKER in _wire_text(wire, compressed)
+
+
+def _interleaved_turn(i):
+    """One Anthropic response with signed thinking interleaved between two tool calls."""
+    ids = [f"call_{i:02d}a", f"call_{i:02d}b"]
+    blocks = [
+        {"type": "thinking", "thinking": f"plan {i}", "signature": f"sigA{i:02d}"},
+        {"type": "text", "text": f"Reading slice {i}"},
+        {"type": "tool_use", "id": ids[0], "name": "read_file", "input": {"n": i}},
+        {"type": "thinking", "thinking": f"then {i}", "signature": f"sigB{i:02d}"},
+        {"type": "tool_use", "id": ids[1], "name": "read_file", "input": {"n": -i}},
+    ]
+    calls = [{"id": cid, "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"n": n})}}
+             for cid, n in zip(ids, (i, -i))]
+    return [
+        {"role": "assistant", "content": f"Reading slice {i}", "tool_calls": calls,
+         "reasoning_details": [blocks[0], blocks[3]], "anthropic_content_blocks": blocks},
+        *({"role": "tool", "tool_call_id": cid, "content": f"slice {cid} " + "x" * 200} for cid in ids),
+    ]
+
+
+def test_merged_summary_keeps_interleaved_signed_thinking_order():
+    """The rewrite takes the summary into the replayed text without regrouping signed thinking
+    (rebuilding from ``reasoning_details`` + ``tool_calls`` would put both thinking blocks first)."""
+    history = [{"role": "system", "content": "system prompt"}]
+    for i in range(1, 4):
+        history += [{"role": "user", "content": f"task {i}"}, *_interleaved_turn(i),
+                    {"role": "assistant", "content": f"done {i}"}]
+    history += [{"role": "user", "content": "task four"}, *_interleaved_turn(4)]
+    wire = convert_messages_to_anthropic(copy.deepcopy(_compress(history)), base_url="https://api.anthropic.com",
+                                         model="claude-sonnet-5-5")[1]
+    carrier = next(m for m in wire if _MARKER in json.dumps(m))
+    assert carrier["role"] == "assistant"
+    shape = [(b["type"], b.get("signature") or b.get("id")) for b in carrier["content"]]
+    i = int(shape[0][1][-2:])
+    assert shape == [("thinking", f"sigA{i:02d}"), ("text", None), ("tool_use", f"call_{i:02d}a"),
+                     ("thinking", f"sigB{i:02d}"), ("tool_use", f"call_{i:02d}b")]
+    assert _MARKER in carrier["content"][1]["text"]

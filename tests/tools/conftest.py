@@ -71,7 +71,7 @@ def _no_host_bot_desktop_autostart():
     tests that exercise the desktop path monkeypatch ``runtime`` themselves.
     """
     try:
-        from tools.bot_desktop import runtime as bd_runtime
+        from bots.desktop import runtime as bd_runtime
     except Exception:
         yield
         return

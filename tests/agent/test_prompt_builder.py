@@ -783,9 +783,9 @@ class TestEnvironmentHints:
         import agent.prompt_builder as _pb
         monkeypatch.setattr(_pb, "is_wsl", lambda: False)
         monkeypatch.delenv("TERMINAL_ENV", raising=False)
-        monkeypatch.setattr("tools.bot_desktop.runtime.published_env",
+        monkeypatch.setattr("bots.desktop.runtime.published_env",
                             lambda: {"DISPLAY": ":20", "XAUTHORITY": "/run/x"})
-        monkeypatch.setattr("tools.bot_desktop.lease.get", lambda: SimpleNamespace(holder="agent"))
+        monkeypatch.setattr("bots.desktop.lease.get", lambda: SimpleNamespace(holder="agent"))
         hints = _pb.build_environment_hints()
         assert "Bot Screen" in hints and "display :20" in hints and "you hold it" in hints
 
@@ -793,8 +793,8 @@ class TestEnvironmentHints:
         import agent.prompt_builder as _pb
         monkeypatch.setattr(_pb, "is_wsl", lambda: False)
         monkeypatch.delenv("TERMINAL_ENV", raising=False)
-        monkeypatch.setattr("tools.bot_desktop.runtime.published_env", lambda: {"DISPLAY": ":20"})
-        monkeypatch.setattr("tools.bot_desktop.lease.get", lambda: SimpleNamespace(holder="human"))
+        monkeypatch.setattr("bots.desktop.runtime.published_env", lambda: {"DISPLAY": ":20"})
+        monkeypatch.setattr("bots.desktop.lease.get", lambda: SimpleNamespace(holder="human"))
         hints = _pb.build_environment_hints()
         assert "a human holds it" in hints and "do not drive the screen" in hints
 
@@ -803,7 +803,7 @@ class TestEnvironmentHints:
         import agent.prompt_builder as _pb
         monkeypatch.setattr(_pb, "is_wsl", lambda: False)
         monkeypatch.delenv("TERMINAL_ENV", raising=False)
-        monkeypatch.setattr("tools.bot_desktop.runtime.published_env", dict)
+        monkeypatch.setattr("bots.desktop.runtime.published_env", dict)
         _pb._BACKEND_PROBE_CACHE.clear()
         assert "Bot Screen" not in _pb.build_environment_hints()
 
@@ -813,7 +813,7 @@ class TestEnvironmentHints:
         monkeypatch.setattr(_pb, "is_wsl", lambda: False)
         monkeypatch.setenv("TERMINAL_ENV", "docker")
         monkeypatch.setattr(_pb, "_probe_remote_backend", lambda _t: None)
-        monkeypatch.setattr("tools.bot_desktop.runtime.published_env",
+        monkeypatch.setattr("bots.desktop.runtime.published_env",
                             lambda: {"DISPLAY": ":20"})
         _pb._BACKEND_PROBE_CACHE.clear()
         assert "Bot Screen" not in _pb.build_environment_hints()

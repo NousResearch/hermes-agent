@@ -586,7 +586,7 @@ async def recover_bot_mailbox(authority):
     client keeps working instead of the whole gateway refusing to start. Any other failure still
     aborts startup."""
     from gateway.session_bot import recover_bot_deliveries
-    from tools.bot_live_delivery import MailboxUnusable
+    from bots.live_delivery import MailboxUnusable
     try:
         await recover_bot_deliveries(authority)
     except MailboxUnusable as exc:

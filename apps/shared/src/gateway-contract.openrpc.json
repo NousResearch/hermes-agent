@@ -7570,7 +7570,7 @@
       },
       "BotDeliveryRow": {
         "additionalProperties": false,
-        "description": "``tools/bot_delivery_status.py::list_sender_deliveries``. ``since`` is the receipt's last\nwrite (epoch seconds); ``waiting_on`` is set for ``waiting_on_you``, ``reason`` (+ ``error``)\nfor ``failed`` \u2014 ``unknown_outcome`` means the target may have acted: never resend it.",
+        "description": "``bots/delivery_status.py::list_sender_deliveries``. ``since`` is the receipt's last\nwrite (epoch seconds); ``waiting_on`` is set for ``waiting_on_you``, ``reason`` (+ ``error``)\nfor ``failed`` \u2014 ``unknown_outcome`` means the target may have acted: never resend it.",
         "properties": {
           "delivery_id": {
             "title": "Delivery Id",
@@ -17835,7 +17835,7 @@
       },
       "DisplayLease": {
         "additionalProperties": false,
-        "description": "``tools/bot_desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a\ncapability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself.",
+        "description": "``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a\ncapability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself.",
         "properties": {
           "holder": {
             "$ref": "#/components/schemas/LeaseHolder"
@@ -18202,7 +18202,7 @@
       },
       "DisplayStatus": {
         "additionalProperties": false,
-        "description": "``tools/bot_desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for.",
+        "description": "``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for.",
         "properties": {
           "profile": {
             "title": "Profile",
@@ -35125,7 +35125,7 @@
       },
       "RelayAgentRow": {
         "additionalProperties": true,
-        "description": "A roster row the Desktop pushes (``tools/bot_relay.py::_normalize_roster_row``); invalid\nrows are dropped server-side, so the shape stays open.",
+        "description": "A roster row the Desktop pushes (``bots/relay.py::_normalize_roster_row``); invalid\nrows are dropped server-side, so the shape stays open.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -35217,7 +35217,7 @@
       },
       "RelayEnvelope": {
         "additionalProperties": true,
-        "description": "``tools/bot_relay.py::enqueue_envelope``.",
+        "description": "``bots/relay.py::enqueue_envelope``.",
         "properties": {
           "id": {
             "title": "Id",

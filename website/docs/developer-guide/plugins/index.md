@@ -403,6 +403,8 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.approval_prompt` | `approval.prompt` |
 | `tools.approval_smart` | `approval.smart` |
 | `tools.async_delegation` | `agent.subagents.background` |
+| `tools.bot_desktop` and its submodules | `bots.desktop` |
+| `tools.bot_live_delivery` | `bots.live_delivery` |
 | `tools.browser_session_cdp` | `browser.session_cdp` |
 | `tools.browser_session_lifecycle` | `browser.session_lifecycle` |
 | `tools.delegate_tool` | `agent.subagents.spawn` |

@@ -73,7 +73,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
         None if case == "no_wrapper" else "/usr/bin/systemd-run") if name == "systemd-run" else real_which(name, *a, **k))
     monkeypatch.setattr(local_env, "_foreground_degraded_warned", False)
     # "private_bus" = this profile's Bot Desktop published its own Xfce session bus (#125830).
-    from tools.bot_desktop import runtime as bot_desktop_runtime
+    from bots.desktop import runtime as bot_desktop_runtime
     published = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/xfce-bus"} if case == "private_bus" else {}
     monkeypatch.setattr(bot_desktop_runtime, "published_env", lambda: published)
     # No real snapshot bootstrap (it would wait out its timeouts against the fake Popen) and

@@ -37,7 +37,7 @@ def _is_bot_mode_session(session: dict) -> bool:
     title lands after turn 1 and ``pending_title`` is cleared once it does), then the
     live title from the session store.
     """
-    from tools.bot_mode_probe import BOT_CHAT_TITLE
+    from bots.roster_probe import BOT_CHAT_TITLE
     hint = str(getattr(session.get("agent"), "_session_title_hint", "") or "").strip()
     if hint:  # any explicit hint decides; only an empty one costs a session-store read
         return hint == BOT_CHAT_TITLE

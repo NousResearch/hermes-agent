@@ -24,8 +24,8 @@ def housekeeping_media_caches() -> None:
         cleanup_video_cache)
     from tools.results import cleanup_spillover_cache
     from tools.environments.local import cleanup_terminal_temp_cache
-    from tools.bot_mode_dm import cleanup_bot_dm_cache
-    from tools.bot_relay import cleanup_bot_relay_artifacts
+    from bots.dm_delivery import cleanup_bot_dm_cache
+    from bots.relay import cleanup_bot_relay_artifacts
     from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
     from gateway.run import _housekeeping_chore
 

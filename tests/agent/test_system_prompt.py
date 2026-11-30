@@ -1012,13 +1012,13 @@ class TestSessionReadsThroughTheStorageInterface:
         from unittest.mock import MagicMock
 
         from agent.system_prompt import _bot_mode_parts
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
+        from bots.roster_probe import BOT_CHAT_TITLE
 
         handle = SimpleNamespace(read_only=False, sessions=MagicMock(), scope=SimpleNamespace(profile_dir=tmp_path))
         handle.sessions.get_title.return_value = BOT_CHAT_TITLE
         agent = self._agent(handle, session_id="sess-1")
-        with patch("tools.bot_mode_probe.get_bot_mode_protocol_section", return_value="BOT PROTOCOL") as section, \
-                patch("tools.bot_mode_probe.epoch_line", return_value="EPOCH"):
+        with patch("bots.roster_probe.get_bot_mode_protocol_section", return_value="BOT PROTOCOL") as section, \
+                patch("bots.roster_probe.epoch_line", return_value="EPOCH"):
             assert _bot_mode_parts(agent) == ["BOT PROTOCOL", "EPOCH"]
         section.assert_called_once_with(tmp_path)
         handle.sessions.get_title.assert_called_once_with("sess-1")

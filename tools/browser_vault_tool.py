@@ -327,7 +327,7 @@ def _human_lease_refusal(task_id: str) -> Optional[dict[str, Any]]:
     from tools.browser_vault_preview import active_page
     if active_page() is not None or not _bot_desktop_browser_session(task_id):
         return None
-    from tools.bot_desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease
     try:
         _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as exc:

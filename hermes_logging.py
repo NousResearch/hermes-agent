@@ -338,7 +338,8 @@ COMPONENT_PREFIXES = {
     # ``speech``: the voice and speech modules left ``tools/`` and stay under this component.
     # ``utils.url_safety``: the SSRF guard left ``tools/``; its "Blocked request" lines stay under this component.
     # ``approval``: the approval gate, command detection and human prompts that left ``tools/`` keep their component.
-    "tools": ("tools", "browser", "speech", "utils.url_safety", "approval"),
+    # ``bots``: Bot Mode delivery and the Bot Desktop left ``tools/`` and stay under this component.
+    "tools": ("tools", "browser", "speech", "utils.url_safety", "approval", "bots"),
     "cli": ("hermes_cli", "cli"),
     "cron": ("cron",),
     "gui": ("hermes_cli.web_server", "hermes_cli.pty_bridge", "hermes_cli.desktop", "tui_gateway", "uvicorn"),

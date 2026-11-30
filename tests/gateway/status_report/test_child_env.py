@@ -110,7 +110,7 @@ def test_a_dashboard_gateway_action_for_another_profile_keeps_them_and_other_act
 
 def test_a_served_child_built_from_the_process_env_drops_them(stamped, child_env):
     """An explicit base (the bot relay's delivery child passes os.environ) is scrubbed too."""
-    from tools.bot_relay import delivery_env
+    from bots.relay import delivery_env
 
     assert _stamps(local.served_profile_child_env(base=os.environ, inherit_credentials=True)) == dict.fromkeys(STAMPS)
     assert _stamps(delivery_env(None, Path(os.environ["HERMES_HOME"]))) == dict.fromkeys(STAMPS)

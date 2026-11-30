@@ -142,6 +142,22 @@ REQUIRED_NAMES: dict[str, str] = {
     "tools.self_repo_guard": "module",  # v0.21.6..v0.23.5: tools/terminal_tool_guards.py:670@v0.23.5
     "tools.slash_confirm": "module",  # v0.21.6..v0.23.5: gateway/run_inbound.py:275@v0.23.5
     "tools.write_approval": "module",  # v0.21.6..v0.23.5: tools/memory_tool.py:88@v0.23.5
+    # A process that outlives the update reaches these lazily: the Bot Desktop on its next tool call or
+    # prompt build, the roster on its next session, the rest on its first message_agent call (the old
+    # tools/bot_mode_dm.py imports its siblings inside functions) or the hourly gateway housekeeping.
+    "tools.bot_delivery_status": "module",  # v0.23.3..v0.23.5: gateway/session_teammate_waits.py:24@v0.23.5
+    "tools.bot_desktop": "package",  # v0.21.6..v0.23.5: hermes_cli/profiles.py:1639@v0.23.5
+    "tools.bot_desktop.lease": "module",  # v0.21.6..v0.23.5: hermes_cli/subcommands/computer_use_screen.py:13@v0.23.5
+    "tools.bot_desktop.placement": "module",  # v0.21.6..v0.23.5: tools/computer_use/cua_backend.py:166@v0.23.5
+    "tools.bot_desktop.runtime": "module",  # v0.21.6..v0.23.5: tools/environments/local.py:905@v0.23.5
+    "tools.bot_desktop.sandbox_host": "module",  # v0.21.6..v0.23.5: tools/bot_desktop/runtime.py:338@v0.23.5
+    "tools.bot_failure_reasons": "module",  # v0.21.6..v0.23.5: gateway/hosted_room_discussion.py:221@v0.23.5
+    "tools.bot_live_delivery": "module",  # v0.21.6..v0.23.5: tools/bot_mode_dm.py:568@v0.23.5
+    "tools.bot_mode_dm_chain": "module",  # v0.23.0..v0.23.5: tools/bot_mode_dm.py:303@v0.23.5
+    "tools.bot_mode_dm_coordination": "module",  # v0.23.0..v0.23.5: tools/bot_mode_dm.py:293@v0.23.5
+    "tools.bot_mode_dm_outcome": "module",  # v0.23.0..v0.23.5: tools/bot_mode_dm.py:678@v0.23.5
+    "tools.bot_mode_probe": "module",  # v0.21.6..v0.23.5: agent/system_prompt.py:365@v0.23.5
+    "tools.bot_relay": "module",  # v0.21.6..v0.23.5: gateway/run_housekeeping_disk.py:28@v0.23.5
     # A process that outlives the update runs its old per-turn browser cleanup, which imports these lazily.
     "tools.browser_session": "module",  # v0.22.7..v0.23.5: tools/browser_session_lifecycle.py:27@v0.23.5
     "tools.browser_session_cloud": "module",  # v0.22.7..v0.23.5: agent/chat_completion_helpers.py:2274@v0.23.5
@@ -182,6 +198,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "hermes_cli/update_finish.py": "by-path",  # v0.22.7..v0.23.0: hermes_cli/_update_takeover.py:190@v0.23.0
     "hermes_cli/update_serve_resume.py": "by-path",  # v0.22.7..v0.23.0: hermes_cli/_update_takeover.py:153@v0.23.0
     "scripts/docker_config_migrate.py": "by-path",  # v0.21.6..v0.23.0: docker/stage2-hook.sh:660@v0.23.0
+    "tools/bot_mode_dm.py": "by-path",  # v0.21.6..v0.23.5: the DM runner started by path, tools/bot_relay.py:474@v0.23.5; imported as tools.bot_mode_dm, gateway/run_housekeeping_disk.py:27@v0.23.5
     "tools/skills_sync.py": "by-path",  # v0.21.6..v0.23.0: docker/stage2-hook.sh:767
     # A release takes plugins/platforms/<name>/ for a bundled platform only when the folder holds __init__.py
     # and plugin.yaml (Platform._scan_bundled_plugin_platforms), and reads the manifest's name. Only then does

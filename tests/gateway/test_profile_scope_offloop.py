@@ -67,10 +67,12 @@ def test_terminal_policy_is_built_off_the_loop(gateway_run, profile_home, monkey
 
 def test_loop_keeps_running_while_the_terminal_policy_stalls(gateway_run, profile_home, monkeypatch):
     real_build = terminal_scope.build_profile_terminal_scope
+    build_started = threading.Event()
     release = threading.Event()
 
     def stalled_build(*args, **kwargs):
-        # Blocks the worker until the loop proves it can still schedule work (no wall-clock wait).
+        # Held until the loop ticks after the build began: on the loop thread nothing ticks.
+        build_started.set()
         if not release.wait(2.0):
             raise AssertionError("event loop did not keep running while the build was in flight")
         return real_build(*args, **kwargs)
@@ -83,10 +85,11 @@ def test_loop_keeps_running_while_the_terminal_policy_stalls(gateway_run, profil
         async def ticker():
             nonlocal ticks
             while not release.is_set():
-                await asyncio.sleep(0)  # yield only
-                ticks += 1
-                if ticks >= 5:
-                    release.set()
+                await asyncio.sleep(0)
+                if build_started.is_set():
+                    ticks += 1
+                    if ticks >= 5:
+                        release.set()
 
         task = asyncio.create_task(ticker())
         try:
@@ -160,7 +163,6 @@ def test_websocket_close_prepares_profile_policy_off_loop(profile_home, monkeypa
 
     monkeypatch.setattr(terminal_scope, "build_profile_terminal_scope", stalled_build)
 
-    # A connection with no live subscriptions still enters its owner's scope on close.
     # Keep transport teardown real while avoiding an unrelated SessionDB fixture.
     authority = SimpleNamespace(
         profile_id=str(profile_home),
@@ -172,7 +174,7 @@ def test_websocket_close_prepares_profile_policy_off_loop(profile_home, monkeypa
     connection.authority = authority
     connection.actor = SimpleNamespace(transport_id="teardown-test")
     connection._siblings = {}
-    connection.subscriptions = {}
+    connection.subscriptions = {"evicted-session": object()}  # its session is gone: no detach call
     connection.handed_back = set()
 
     async def drive_close():
@@ -224,8 +226,10 @@ def test_handoff_watcher_reads_the_launch_scope_off_the_loop(monkeypatch):
     monkeypatch.setattr(secret_scope, "load_env_file", stalled_load)
     monkeypatch.setattr(run, "_handoff_watch_scopes", lambda _runner: [(None, None)])
 
-    async def no_sleep(_seconds):
-        return None
+    real_sleep = asyncio.sleep
+
+    async def no_sleep(_seconds):  # the watcher's fixed 5 s startup wait; still yields
+        await real_sleep(0)
 
     class _Coordination:
         async def list_pending_handoffs(self):
@@ -286,3 +290,55 @@ def test_async_routed_scope_builds_the_policy_under_the_routed_profile(profile_h
         assert asyncio.run(body()) == "routed-host"
     finally:
         managed_scope.invalidate_managed_cache()
+
+
+def test_websocket_close_cleans_up_when_cancelled_during_scope_preparation(profile_home, monkeypatch):
+    """A second cancel while the owner scope is prepared in its worker must still unbind the
+    transport and drop its event registration (they ran unconditionally before the await existed)."""
+    from types import SimpleNamespace
+
+    from gateway import session_local_migration
+    from gateway.session_controls import AuthorityConnection
+
+    read_started = threading.Event()
+    release = threading.Event()
+    real_build = terminal_scope.build_profile_terminal_scope
+
+    def stalled_build(*args, **kwargs):
+        read_started.set()
+        release.wait(2.0)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(terminal_scope, "build_profile_terminal_scope", stalled_build)
+    unbound: list[str] = []
+    monkeypatch.setattr(session_local_migration, "unbind_native_transport",
+                        lambda _authority, actor: unbound.append(actor.transport_id))
+
+    authority = SimpleNamespace(
+        profile_id=str(profile_home),
+        runner=SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True)),
+        sessions={},
+        events={"cancel-test": object()},
+    )
+    connection = object.__new__(AuthorityConnection)
+    connection.authority = authority
+    connection.actor = SimpleNamespace(transport_id="cancel-test")
+    connection._siblings = {}
+    connection.subscriptions = {"evicted-session": object()}
+    connection.handed_back = set()
+
+    async def drive():
+        task = asyncio.create_task(connection.close())
+        while not read_started.is_set():
+            await asyncio.sleep(0)
+        task.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    asyncio.run(drive())
+    assert unbound == ["cancel-test"]
+    assert connection.subscriptions == {}
+    assert "cancel-test" not in authority.events

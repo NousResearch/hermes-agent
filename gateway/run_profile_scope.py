@@ -3,7 +3,7 @@
 Entering a routed profile's scope reads its ``.env`` (secrets) and ``config.yaml`` + ``.env``
 (terminal policy). On the gateway loop a stalled read starves every other task until the liveness
 watchdog exits the process with 75 (#144883), so the async seam builds both here, in a worker
-thread, and the loop only sets the context variables.
+thread, and the loop binds the prepared values without reading either file.
 """
 from __future__ import annotations
 

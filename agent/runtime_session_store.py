@@ -21,10 +21,10 @@ from hermes_dir_acl import make_user_dir
 
 logger = logging.getLogger(__name__)
 
-# How long a journal entry keeps being resent after the owner stops answering. It matches
-# ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client`` (the longest the submitter waits on a silent
-# owner); it is repeated here because that module is a bootstrap entry point the agent package must
-# not import.
+# How long, from its first attempt, a journal entry may keep being resent while the owner stays
+# silent. Same value as ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client`` (the longest the
+# submitter waits on a silent owner), repeated because that module is a bootstrap entry point the agent
+# package must not import; the two clocks start at different moments.
 RECEIPT_RECOVERY_S = 180.0
 _RECOVERY_REDIAL_PAUSE_S = 1.0
 
@@ -75,8 +75,8 @@ class WorkerPersistenceError(RuntimeError):
 class WorkerRPCRefused(WorkerPersistenceError):
     """Refused before the request left this process, so nothing reached the owner.
 
-    No ordering or receipt state was touched, so the store may re-probe such a failure on a
-    later call instead of carrying it. Every other failure (receipt timeout, journal write)
+    The owner's receipt state is untouched and the entry is still the journal's next pending one,
+    so the store may re-probe such a failure on a later call instead of carrying it. Every other failure (receipt timeout, journal write)
     has an outcome the store cannot re-derive and stays sticky until retry or adoption.
     """
 
@@ -268,7 +268,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     Pending journals live outside age-pruned cache trees.
 
     One class is not sticky: a refusal raised before the request left the process
-    (``WorkerRPCRefused``) touched no ordering state, so the next call from a thread that can
+    (``WorkerRPCRefused``) never reached the owner, so the next call from a thread that can
     run the RPC re-probes the pending entry instead of the refusal killing the worker for the
     rest of the turn (#139029).
     """
@@ -429,27 +429,31 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         A receipt timeout leaves the outcome unknown (the owner may have committed it), which is
         exactly what the owner's exact-retry receipt resolves: the same scope, sequence and payload
         return the stored result instead of writing twice. So a stalled owner is redialled and sent the
-        same entry until ``RECEIPT_RECOVERY_S`` has passed since the first send; only then does the
-        failure stand (and stick). Once the owner has gone silent, a failed redial (its handshake
-        stalls too) or a closed connection is part of the same stall and is retried inside the same
-        window; an owner refusal or any other error is final at once. No attempt starts once the
-        window has passed (pauses included); one already in flight still finishes its own wait.
+        same entry while ``RECEIPT_RECOVERY_S`` (counted from the first attempt) still has room for
+        another attempt as long as the slowest unanswered one; otherwise the failure stands (and
+        sticks). So the recovery ends about when the window does, never a whole attempt past it, and the
+        store lock it holds (which the turn-lease renewal also needs) stays well inside that lease's
+        300 s TTL whatever the per-attempt receive wait is. Once the owner has
+        gone silent, a failed redial (a refused or reset connection, a discovery that finds no ready
+        owner) or a closed connection is part of the same stall and is retried after a short pause;
+        an owner refusal or any other error, a local permission or TLS failure included, is final at
+        once.
         """
-        started, silent = time.monotonic(), False
+        started, slowest = time.monotonic(), None  # slowest: the longest attempt the owner left unanswered
         while True:
+            attempt = time.monotonic()
             try:
                 return self.rpc('worker.persist', **self.scope, **entry)
             except Exception as exc:  # health: allow BLE001 -- re-raised unless it is the owner's silence
                 if isinstance(exc, WorkerReceiptTimeout):
-                    silent = True
-                elif not (silent and self._owner_unreachable(exc)):
+                    slowest = max(slowest or 0.0, time.monotonic() - attempt)
+                elif slowest is None or not self._owner_unreachable(exc):
                     raise
                 remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
-                if remaining > 0 and not isinstance(exc, WorkerReceiptTimeout):
-                    # A receipt timeout already spent its wait; a refused dial returns at once.
+                if remaining >= slowest and not isinstance(exc, WorkerReceiptTimeout):
                     time.sleep(min(_RECOVERY_REDIAL_PAUSE_S, remaining))
                     remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
-                if remaining <= 0:
+                if remaining <= 0 or remaining < slowest:
                     raise
                 logger.warning('worker.persist seq %s: %s; resending on a new connection (%.0fs left)',
                                entry['sequence'], exc, remaining)
@@ -457,7 +461,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     @staticmethod
     def _owner_unreachable(exc):
         from websockets.exceptions import ConnectionClosed
-        return isinstance(exc, (TimeoutError, OSError, ConnectionClosed, WorkerOwnerUnavailable))
+        # ConnectionError, not OSError: a PermissionError or ssl.SSLError on redial is no stall.
+        return isinstance(exc, (TimeoutError, ConnectionError, ConnectionClosed, WorkerOwnerUnavailable))
 
     def adopt(self, epoch):
         """Install only a separately verified worker.adopt result; never self-adopt."""

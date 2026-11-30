@@ -27,7 +27,7 @@
   --sticky-human-top: var(--portal-stage-header-height);
   max-width: var(--portal-conversation-column);
   padding-inline: var(--portal-conversation-inset);
-  padding-top: calc(var(--portal-stage-header-height) + 0.75rem);
+  padding-top: var(--portal-stage-header-height);
 }
 
 /* Lines scrolling up fade out beneath the stage header row, and are gone by the time they reach
@@ -62,7 +62,7 @@
 }
 
 :root[data-shell='portal'] [data-slot='aui_message-group'] {
-  padding-bottom: var(--portal-conversation-turn-gap);
+  padding-bottom: calc(var(--portal-conversation-turn-gap) - var(--portal-conversation-prompt-clearance));
 }
 
 /* The hover actions under a reply fill the turn gap rather than adding to it. */
@@ -82,7 +82,7 @@
    bubble instead of butting against it. The turn gap absorbs it at rest. */
 :root[data-shell='portal'] [data-slot='aui_user-message-root'] {
   --human-msg-line-height: 1.6;
-  padding-block: 0 var(--portal-conversation-prompt-clearance);
+  padding-block: var(--portal-conversation-prompt-clearance);
 }
 
 /* The hard clip at a pinned prompt's edge (styles.css) cuts the reply line under it in half. Soften

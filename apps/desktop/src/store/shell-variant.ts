@@ -57,14 +57,11 @@ export const $portalPreferred = computed([$shellChoice, $shellForced], (choice, 
 export const rendersPortalShell = (
   choice: boolean | null,
   enabled: boolean = PORTAL_SHELL_RELEASE_ENABLED
-): boolean => enabled && choice !== false && !isBrowserWindow()
+): boolean => resolvePortalPreferred(choice, $shellForced.get(), enabled) && !isBrowserWindow()
 
 /** Whether THIS window renders the redesigned (portal) shell — the one presentation read, mirrored
  *  to `<html data-shell="portal">` for CSS. */
-export const $portalShell = computed(
-  [$shellChoice, $shellForced],
-  (choice, forced) => resolvePortalPreferred(choice, forced) && !isBrowserWindow()
-)
+export const $portalShell = computed([$shellChoice, $shellForced], choice => rendersPortalShell(choice))
 // The icon layer reads this through the dependency-free `shell-presentation` leaf.
 providePortalPresentation($portalShell)
 // The root error boundary's escape hatch, through the same leaf (it must not import this store).

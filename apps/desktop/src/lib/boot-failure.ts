@@ -1,7 +1,7 @@
+import { PORTAL_SHELL_RELEASE_ENABLED } from '@hermes/shared/portal-shell-flag'
 import collapseBold from '@nous-research/ui/fonts/Collapse-Bold.woff2?url'
 
 import { isTransparentWindow } from './transparent-windows'
-
 const SHELL_CHOICE_KEY = 'hermes.desktop.agentShell.v1'
 
 /** Remember classic through this machine's shared store before the reload: the preload's boot
@@ -146,18 +146,6 @@ export function showBootFailure(
   Object.assign(button.style, buttonChrome(true))
   button.addEventListener('click', () => reload())
 
-  // The escape hatch for a crash before React can show its own boundary: remember classic and
-  // reload into it. English is intentional here too — i18n lives in the graph that failed.
-  const classicButton = document.createElement('button')
-  classicButton.type = 'button'
-  classicButton.textContent = 'Start in classic'
-  Object.assign(classicButton.style, buttonChrome(false))
-  classicButton.addEventListener('click', () => {
-    // The IPC write is already queued to main; the forced query covers the reload itself.
-    void rememberClassic()
-    reload(classicUrl())
-  })
-
   const actions = document.createElement('div')
   Object.assign(actions.style, {
     display: 'flex',
@@ -165,8 +153,22 @@ export function showBootFailure(
     gap: '12px',
     justifyContent: 'center'
   })
-  actions.append(button, classicButton)
+  actions.append(button)
 
+  if (PORTAL_SHELL_RELEASE_ENABLED) {
+    // The escape hatch for a crash before React can show its own boundary: remember classic and
+    // reload into it. English is intentional here too — i18n lives in the graph that failed.
+    const classicButton = document.createElement('button')
+    classicButton.type = 'button'
+    classicButton.textContent = 'Start in classic'
+    Object.assign(classicButton.style, buttonChrome(false))
+    classicButton.addEventListener('click', () => {
+      // The IPC write is already queued to main; the forced query covers the reload itself.
+      void rememberClassic()
+      reload(classicUrl())
+    })
+    actions.append(classicButton)
+  }
   const alert = document.createElement('div')
   alert.setAttribute('role', 'alert')
   alert.append(heading, message)

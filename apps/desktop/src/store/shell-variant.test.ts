@@ -135,4 +135,8 @@ it('defaults off and ignores stored opt-in when PORTAL_SHELL_RELEASE_ENABLED is 
   expect(resolvePortalPreferred(null, true, false)).toBe(true)
   expect(rendersPortalShell(null, false)).toBe(false)
   expect(rendersPortalShell(true, false)).toBe(false)
+
+  const preview = await launch('?shell=redesign')
+
+  expect(preview.rendersPortalShell(null, false)).toBe(true)
 })

@@ -614,25 +614,42 @@ class SkillResolver:
             relevance_score=self._calculate_relevance(match, task, project_context),
         )
 
+    @staticmethod
+    def _text_mentions(term: str, text: str) -> bool:
+        """Whole-term mention test.
+
+        Substring matching let short tags score on unrelated words ('go' matched
+        'going'/'algorithm', 'r' matched 'for'), inflating relevance for skills
+        the task never mentions. Multi-word terms tolerate spelling variants, so
+        a 'code-review' tag matches 'code review' prose.
+        """
+        term = term.strip().lower()
+        if not term:
+            return False
+        parts = [re.escape(part) for part in re.split(r"[\s_-]+", term) if part]
+        if not parts:
+            return False
+        joiner = r"[\s_-]+"
+        return re.search(rf"(?<!\w){joiner.join(parts)}(?!\w)", text) is not None
+
     def _calculate_relevance(
         self,
         match: SkillMatch,
         task: Task,
         project_context: Optional[dict[str, Any]] = None,
     ) -> float:
-        """Calculate relevance score for a skill match."""
+        """Calculate relevance score for a task."""
         score = 0.0
 
-        # Check tags against task text
+        # Check tags against task text (whole-term mentions, not substrings)
         text = f"{task.title} {task.description}".lower()
         for tag in match.tags:
-            if tag.lower() in text:
+            if self._text_mentions(tag, text):
                 score += 0.2
 
         # Check category
-        if match.category:
-            if match.category.lower() in text:
-                score += 0.3
+        if match.category and self._text_mentions(match.category, text):
+            score += 0.3
 
         # Check description keywords
         desc_words = set(match.description.lower().split())

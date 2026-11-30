@@ -311,6 +311,37 @@ def test_skill_capability_gate_blocks_missing_skills():
         ]
 
 
+def test_skill_relevance_ignores_substring_tag_hits():
+    """A short tag scores on a whole-word mention, not inside other words.
+
+    'go' used to match inside 'going'/'algorithm', adding the full tag weight;
+    with the trust boost that alone carried a phantom skill past the floor.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        skills_dir = Path(tmpdir) / "skills"
+        skills_dir.mkdir()
+        _write_skill(skills_dir, "go", "Go tooling skill", approved=True, tags=("go",))
+        resolver = SkillResolver(SkillResolverConfig(skills_dir=str(skills_dir)))
+
+        unrelated = Task.create(
+            project_id="p",
+            title="Plan the going-forward roadmap",
+            description="Algorithm choices for the scheduler",
+            source=TaskSource.PLANNING_FILE,
+            source_reference="x:1",
+        )
+        assert resolver.resolve_skills(unrelated) == []
+
+        related = Task.create(
+            project_id="p",
+            title="Migrate the go module",
+            description="Update the go toolchain",
+            source=TaskSource.PLANNING_FILE,
+            source_reference="x:2",
+        )
+        assert [m.skill_name for m in resolver.resolve_skills(related)] == ["go"]
+
+
 def test_skill_index_is_not_mutated_across_tasks():
     """Relevance scores are per-task: resolving task B must not overwrite the
     SkillMatch objects task A's caller still holds (index entries are shared)."""

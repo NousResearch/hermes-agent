@@ -11,9 +11,169 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any
-from typing import Optional
+from collections.abc import Mapping
+from typing import Any, Optional
 from pathlib import Path
+
+
+def _installed_profile_names() -> set[str]:
+    try:
+        from hermes_cli import kanban_db as _kb
+
+        return set(_kb.list_profiles_on_disk())
+    except Exception:
+        return set()
+
+
+def _normalize_name(name: Any) -> Optional[str]:
+    try:
+        from hermes_cli.profiles import normalize_profile_name
+
+        return normalize_profile_name(str(name).strip() if not isinstance(name, str) else name)
+    except Exception:
+        if isinstance(name, str) and name.strip():
+            return name.strip().lower()
+        return None
+
+
+def profile_description(name: str) -> str:
+    try:
+        from hermes_cli.profiles import normalize_profile_name, get_profile_dir, read_profile_meta
+
+        canon = normalize_profile_name(name)
+        return str(read_profile_meta(get_profile_dir(canon)).get("description") or "").strip()
+    except Exception:
+        return ""
+
+
+def board_allowed_profiles_raw(board: Optional[str] = None) -> Any:
+    try:
+        from hermes_cli import kanban_db as _kb
+
+        slug = board if board else _kb.get_current_board()
+        return read_board_metadata(slug).get("allowed_profiles")
+    except Exception:
+        return None
+
+
+def global_dispatch_profiles() -> Optional[frozenset]:
+    try:
+        from hermes_cli import kanban_db_dispatch as kbd
+
+        try:
+            from hermes_cli.profiles import normalize_profile_name
+        except Exception:
+            def normalize_profile_name(n):
+                return str(n).strip().lower() if isinstance(n, str) else str(n).strip().lower()
+        return kbd._dispatch_profile_allowlist(normalize_profile_name)
+    except Exception:
+        return frozenset()
+
+
+def board_profile_policy_state(board: Optional[str] = None) -> str:
+    raw = board_allowed_profiles_raw(board)
+    if raw is None:
+        return "unrestricted"
+    if not isinstance(raw, list):
+        return "restricted"
+    if raw == []:
+        return "empty"
+    return "restricted"
+
+
+def _configured_profile_names(board: Optional[str] = None) -> list[str]:
+    raw = board_allowed_profiles_raw(board)
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        name = _normalize_name(item)
+        if name and name not in seen:
+            seen.add(name)
+            out.append(name)
+    return out
+
+
+def unavailable_board_profiles(board: Optional[str] = None) -> list[str]:
+    installed = _installed_profile_names()
+    return [n for n in _configured_profile_names(board) if n not in installed]
+
+
+def effective_board_profiles(board: Optional[str] = None) -> list[str]:
+    raw = board_allowed_profiles_raw(board)
+    installed = _installed_profile_names()
+    if raw is None:
+        board_set = None
+    elif not isinstance(raw, list):
+        board_set = set()
+    elif raw == []:
+        board_set = set()
+    else:
+        board_set = set(_configured_profile_names(board))
+    global_allow = global_dispatch_profiles()
+    result = set(installed)
+    if board_set is not None:
+        result = result & board_set
+    if global_allow is not None:
+        result = result & set(global_allow)
+    return sorted(result)
+
+
+def profile_eligible_for_board(profile: Any, board: Optional[str] = None) -> bool:
+    try:
+        from hermes_cli.profiles import normalize_profile_name, profile_exists
+    except Exception:
+        def normalize_profile_name(n):
+            return str(n).strip().lower()
+        def profile_exists(n):
+            return n in _installed_profile_names() or n == "default"
+    try:
+        canon = normalize_profile_name(profile if isinstance(profile, str) else str(profile))
+    except Exception:
+        return False
+    raw = board_allowed_profiles_raw(board)
+    if raw is None:
+        # Unrestricted board: no board-level restriction.
+        return True
+    if not isinstance(raw, list):
+        return False
+    if raw == []:
+        return False
+    configured = set(_configured_profile_names(board))
+    if canon not in configured:
+        return False
+    # Unavailable configured profiles are not eligible.
+    try:
+        if not profile_exists(canon):
+            return False
+    except Exception:
+        if canon not in _installed_profile_names() and canon != "default":
+            return False
+    return True
+
+
+def validate_board_profile_names(names: list[str]) -> list[str]:
+    installed = _installed_profile_names()
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for n in names:
+        if not isinstance(n, str):
+            raise ValueError(f"profile name must be a string, got {n!r}")
+        try:
+            from hermes_cli.profiles import normalize_profile_name
+        except Exception:
+            def normalize_profile_name(x):
+                return x.strip().lower()
+        canon = normalize_profile_name(n)
+        if canon not in installed:
+            raise ValueError(f"profile {n!r} is not an installed Hermes profile")
+        if canon not in seen:
+            seen.add(canon)
+            normalized.append(canon)
+    return normalized
 
 
 def _dir_holds_board(d: Path) -> bool:
@@ -48,6 +208,10 @@ def read_board_metadata(board: Optional[str] = None) -> dict:
         "default_workdir": None,
         # Project scope: new tasks inherit it (deterministic worktree + branch).
         "project_id": None,
+        # Board-level agent profile allowlist. None/absent = unrestricted (subject
+        # to global dispatch restrictions); [] = explicitly deny all; non-empty =
+        # only listed profiles eligible. See kanban board profile policy.
+        "allowed_profiles": None,
         "created_at": None,
         "archived": False,
     }
@@ -66,18 +230,19 @@ def read_board_metadata(board: Optional[str] = None) -> dict:
     return meta
 
 
+_UNSET = object()
+
+
 def write_board_metadata(
     board: Optional[str], *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, archived: Optional[bool] = None,
     default_workdir: Optional[str] = None, project_id: Optional[str] = None,
+    allowed_profiles: Any = _UNSET,
 ) -> dict:
-    """Create/update ``board.json``; unmentioned fields are preserved, ``created_at``
-    set on first write. ``project_id``/``default_workdir``: ``None`` = unchanged,
-    "" = clear (``project_id`` is not validated here)."""
+    """Create/update board.json; unmentioned fields preserved."""
     _kb._assert_not_delegated_child_mutation()
     slug = _kb._slug_or_default(board)
     meta = read_board_metadata(slug)
-    # db_path is derived on every read; never persist it into board.json.
     meta.pop("db_path", None)
     if name is not None:
         meta["name"] = str(name).strip() or _default_board_display_name(slug)
@@ -89,6 +254,11 @@ def write_board_metadata(
     for key, value in (("default_workdir", default_workdir), ("project_id", project_id)):
         if value is not None:
             meta[key] = str(value) if value else None
+    if allowed_profiles is not _UNSET:
+        if allowed_profiles is None:
+            meta["allowed_profiles"] = None
+        else:
+            meta["allowed_profiles"] = list(allowed_profiles)
     if not meta.get("created_at"):
         meta["created_at"] = int(time.time())
     path = board_metadata_path(slug)
@@ -187,6 +357,7 @@ def remove_board(slug: str, *, archive: bool = True) -> dict:
             color=prior_meta.get("color"),
             default_workdir=prior_meta.get("default_workdir"),
             project_id=prior_meta.get("project_id"),
+            allowed_profiles=prior_meta.get("allowed_profiles"),
             archived=True,
         )
         return {"slug": normed, "action": "archived", "new_path": str(target)}

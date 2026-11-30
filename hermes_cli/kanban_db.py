@@ -1150,6 +1150,16 @@ def create_task(
     model_override, provider_override = _validate_model_override(model_override, provider_override)
     reasoning_effort = normalize_reasoning_effort(reasoning_effort)
     assignee = _canonical_assignee(assignee)
+    if assignee is not None:
+        try:
+            from hermes_cli import kanban_db_boards as _kbb
+            _board = board if board else get_current_board()
+            if not _kbb.profile_eligible_for_board(assignee, _board):
+                raise ValueError(
+                    f"profile {assignee!r} is not eligible for board {_board!r}"
+                )
+        except ValueError:
+            raise
     if not title or not title.strip():
         raise ValueError("title is required")
     if initial_status not in VALID_INITIAL_STATUSES:
@@ -1414,6 +1424,14 @@ def list_tasks(
 def assign_task(conn: sqlite3.Connection, task_id: str, profile: Optional[str]) -> bool:
     """Assign/reassign; raises RuntimeError while the task is running under a claim."""
     profile = _canonical_assignee(profile)
+    if profile is not None:
+        try:
+            from hermes_cli import kanban_db_boards as _kbb
+            _board = get_current_board()
+            if not _kbb.profile_eligible_for_board(profile, _board):
+                raise ValueError(f"profile {profile!r} is not eligible for board {_board!r}")
+        except ValueError:
+            raise
     with write_txn(conn):
         row = conn.execute(
             "SELECT status, claim_lock, assignee FROM tasks WHERE id = ?", (task_id,)
@@ -2137,6 +2155,15 @@ def claim_task(
     already claimed (or is not ``ready``, or no longer ``expect_assignee``'s).
     """
     now = int(time.time())
+    # Board-level profile policy: an ineligible assignee's task must not be claimed.
+    try:
+        _task = get_task(conn, task_id)
+        if _task is not None and getattr(_task, "assignee", None) is not None:
+            from hermes_cli import kanban_db_boards as _kbb
+            if not _kbb.profile_eligible_for_board(_task.assignee, get_current_board()):
+                return None
+    except Exception:
+        pass
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
@@ -2170,6 +2197,15 @@ def claim_review_task(
     (one may have reopened meanwhile) and a NEW run tracks the reviewer
     separately from the implementer."""
     now = int(time.time())
+    # Board-level profile policy: an ineligible assignee's task must not be claimed.
+    try:
+        _task = get_task(conn, task_id)
+        if _task is not None and getattr(_task, "assignee", None) is not None:
+            from hermes_cli import kanban_db_boards as _kbb
+            if not _kbb.profile_eligible_for_board(_task.assignee, get_current_board()):
+                return None
+    except Exception:
+        pass
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
@@ -4061,6 +4097,21 @@ def known_assignees(conn: sqlite3.Connection) -> list[dict]:
         {"name": name, "on_disk": name in on_disk, "counts": counts.get(name, {})}
         for name in sorted(on_disk | set(counts))
     ]
+
+# Convenience re-exports for board-level profile policy (centralized authorization).
+def board_profile_policy_state(*a, **kw):
+    from hermes_cli import kanban_db_boards as _kbb
+    return _kbb.board_profile_policy_state(*a, **kw)
+
+
+def effective_board_profiles(*a, **kw):
+    from hermes_cli import kanban_db_boards as _kbb
+    return _kbb.effective_board_profiles(*a, **kw)
+
+
+def profile_eligible_for_board(*a, **kw):
+    from hermes_cli import kanban_db_boards as _kbb
+    return _kbb.profile_eligible_for_board(*a, **kw)
 
 
 # --- Runs (attempt history on a task) ---

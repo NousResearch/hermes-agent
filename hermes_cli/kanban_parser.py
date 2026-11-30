@@ -146,7 +146,25 @@ _BOARD_SPECS = [
     )),
 ]
 
-# Top-level ``hermes kanban <action>`` records, in ``--help`` order.
+_PROFILE_SPECS = [
+    _cmd("show", [_json_flag()], help="Show board profile policy"),
+    _cmd("set", [
+        _arg("--none", action="store_true",
+             help="Explicitly deny all profiles (empty allowlist)"),
+        _arg("profiles", nargs="*", help="Profiles to allow"),
+        _json_flag(),
+    ], help="Replace the board's allowed profiles"),
+    _cmd("add", [
+        _arg("profiles", nargs="+", help="Profiles to add"),
+        _json_flag(),
+    ], help="Add allowed profiles"),
+    _cmd("remove", [
+        _arg("profiles", nargs="+", help="Profiles to remove"),
+        _json_flag(),
+    ], help="Remove allowed profiles"),
+    _cmd("clear", [_json_flag()], help="Clear board profile restrictions"),
+]
+
 _SPECS = [
     _cmd("init", help="Create kanban.db if missing (idempotent)"),
     _cmd("boards", children=("boards_action", _BOARD_SPECS),
@@ -157,6 +175,8 @@ _SPECS = [
              "loop — tasks on one board cannot collide with tasks on another. The first board is "
              "'default' and always exists."
          )),
+    _cmd("profiles", children=("profiles_action", _PROFILE_SPECS),
+         help="Manage board-level allowed agent profiles"),
     _cmd("create", [
         _arg("title", help="Task title"),
         _arg("--body", help="Optional opening post"),

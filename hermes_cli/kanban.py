@@ -28,7 +28,7 @@ from hermes_cli.kanban_output import (
     _fmt_counts, _fmt_task_line, _fmt_ts, _json_out, _obj_dict, _print_json,
     _task_to_dict,
 )
-from hermes_cli.kanban_boards import _dispatch_boards
+from hermes_cli.kanban_boards import _dispatch_boards, _dispatch_profiles
 from hermes_cli.kanban_ops import (
     _cmd_daemon, _kanban_config, _cmd_dispatch, _cmd_gc, _cmd_repair, _cmd_tail, _cmd_watch,
 )
@@ -188,6 +188,8 @@ def kanban_command(args: argparse.Namespace) -> int:
         except Exception as exc:
             return _err(f"kanban: could not initialize database: {exc}")
 
+        if action == "profiles":
+            return _dispatch_profiles(args)
         handler = _HANDLERS.get(action)
         if not handler:
             return _err(f"kanban: unknown action {action!r}", 2)

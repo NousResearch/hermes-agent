@@ -297,7 +297,7 @@ class ManagedWorker:
             stopper.cancel()
             arrived.cancel()
 
-    def interrupt(self):
+    def interrupt(self, message=None, *, tool_reason=None):
         self.control({'type': 'stop'})
 
     def respond(self, kind, prompt_id, value):

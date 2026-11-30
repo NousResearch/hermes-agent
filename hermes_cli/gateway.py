@@ -2177,31 +2177,25 @@ def _home_owns_bare_service_name(home: Path) -> bool:
 
 
 def _profile_suffix() -> str:
-    """Service-name suffix for HERMES_HOME: "" for a home that owns the bare name, the profile name for
-    ``<root>/profiles/<name>``, else a short hash of the path.
+    """Host-service suffix: bare for native/pinned homes, root-qualified for custom profiles.
 
-    Bare-name owners: this process's platform-native default (``~/.hermes``), under sudo the invoking
-    user's native default, and the home pinned by an installed ``hermes-gateway.service``. Under sudo the
-    naming basis moves MID-COMMAND — sudo strips HERMES_HOME and sets HOME=/root, then
-    ``_sync_hermes_home_from_systemd_unit()`` adopts the unit's own HERMES_HOME into ``os.environ`` — so a
-    basis derived from the process alone names one unit before the adoption and another after it. The
-    unit-pinned check must precede the profile branch: ``sudo hermes gateway install --system`` resolves
-    the BARE name from root's default, then pins the invoking user's remapped home, so the bare unit
-    legitimately carries a ``<root>/profiles/<name>`` home.
-
-    The bare name is deliberately NOT tied to ``get_default_hermes_root()``: that helper treats any
-    HERMES_HOME outside ``~/.hermes`` (Docker ``/opt/data``, a temp dir) as "the root itself", which let a
-    temp-home harness resolve to the default profile's ``hermes-gateway`` unit and uninstall the
-    production gateway. Service names are host-wide identities; a home with no installed bare unit and
-    no native default keeps its own suffix.
+    Bare owners include the invoking user's default under sudo and an installed unit's pinned
+    home. Keep that check before the profile branch: sudo strips HERMES_HOME, then adopts the
+    unit's value mid-command, so its identity must not change. Never treat an arbitrary custom
+    HERMES_HOME as canonical: a temporary harness could otherwise uninstall the production unit.
+    Named profiles on native roots keep their existing suffix; identical names on different
+    custom roots need distinct identities, including service discovery by explicit requested home.
     """
     import hashlib
     from hermes_constants import get_default_hermes_root
     home = get_hermes_home().resolve()
     if _home_owns_bare_service_name(home):
         return ""
-    name = _profile_name_from_home(home, get_default_hermes_root().resolve())
-    return name or hashlib.sha256(str(home).encode()).hexdigest()[:8]
+    root = get_default_hermes_root().resolve()
+    name = _profile_name_from_home(home, root)
+    if name:
+        return gateway_service_owner.profile_service_suffix(name, root, _native_service_homes())
+    return hashlib.sha256(str(home).encode()).hexdigest()[:8]
 
 
 def _current_profile_name() -> str:
@@ -2785,14 +2779,17 @@ def launchd_gateway_labels_for_install() -> list[str]:
     the profile layout, NOT by globbing ``~/Library/LaunchAgents``, so a sandboxed HERMES_HOME never
     restarts another install's fleet. Names that can't map to a suffix are skipped."""
     from hermes_cli.profiles import list_profiles
-    from hermes_constants import PROFILE_ID_RE
+    from hermes_constants import PROFILE_ID_RE, get_default_hermes_root
+    root = get_default_hermes_root().resolve()
+    native_homes = _native_service_homes()
     root_label: list[str] = []
     profile_labels: list[str] = []
     for profile in list_profiles():
         if profile.is_default:
             root_label.append("ai.hermes.gateway")
         elif PROFILE_ID_RE.match(profile.name):
-            profile_labels.append(f"ai.hermes.gateway-{profile.name}")
+            suffix = gateway_service_owner.profile_service_suffix(profile.name, root, native_homes)
+            profile_labels.append(f"ai.hermes.gateway-{suffix}")
     return root_label + sorted(profile_labels)
 
 

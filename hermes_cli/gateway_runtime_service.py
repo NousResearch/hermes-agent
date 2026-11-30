@@ -19,6 +19,7 @@ from xml.parsers.expat import ExpatError
 
 from gateway.runtime_contract import RuntimeState
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.gateway_service_owner import profile_service_suffix
 
 
 class RuntimeStartError(RuntimeError):
@@ -46,7 +47,7 @@ def service_suffix(home: Path) -> str:
 
     Same rule as ``hermes_cli.gateway._profile_suffix``: only the platform-native
     default home owns the bare unit name; ``<root>/profiles/<name>`` yields the
-    profile name; any other root (Docker, a temp harness) yields a path hash so a
+    root-qualified profile name; any other root (Docker, a temp harness) yields a path hash so a
     custom root can never resolve to the production ``hermes-gateway`` unit.
     """
     from hermes_constants import account_default_hermes_home
@@ -61,7 +62,7 @@ def service_suffix(home: Path) -> str:
     if home != root:
         name = _profile_name_from_home(home, root)
         if name:
-            return name
+            return profile_service_suffix(name, root, {default})
     return hashlib.sha256(str(home).encode()).hexdigest()[:8]
 
 

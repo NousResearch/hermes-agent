@@ -14,10 +14,19 @@ refuse the same way. ``hermes gateway install --force-unit-path`` is the explici
 from __future__ import annotations
 
 import os
+import hashlib
 import plistlib
 import sys
 from pathlib import Path
 from xml.parsers.expat import ExpatError
+
+
+def profile_service_suffix(name: str, root: Path, native_homes: set[Path]) -> str:
+    """Keep native profile names stable; distinguish same-named profiles on custom roots."""
+    root = root.resolve()
+    if root in native_homes:
+        return name
+    return f"{name}-{hashlib.sha256(str(root).encode()).hexdigest()[:8]}"
 
 
 def pinned_home(definition_path: Path) -> str | None:

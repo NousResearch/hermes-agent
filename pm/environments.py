@@ -483,10 +483,12 @@ def running_from_selected_environment(project_root: Path) -> bool:
 
 
 class NoCommittedEnvironment(RuntimeError):
-    """PM's store Python with no committed generation: no retry fixes it, only `hermes pm repair`."""
+    """PM's store Python with no committed generation it can load: no retry fixes it, only
+    `hermes pm repair`."""
 
 
-def _require_own_dependencies(project_root: Path) -> None:
+def _require_own_dependencies(project_root: Path,
+                              reason: str = "no dependency environment is committed for this install") -> None:
     """With nothing committed, an interpreter keeps the packages it booted with.
 
     PM's store Python boots with none, so for it there is nothing to keep: refuse instead of
@@ -497,7 +499,40 @@ def _require_own_dependencies(project_root: Path) -> None:
     if sys.prefix != sys.base_prefix:
         return  # a venv interpreter (developer .venv, test env) carries its own packages
     if Path(sys.base_prefix).resolve().is_relative_to(store_root(project_root).resolve()):
-        raise NoCommittedEnvironment("no dependency environment is committed for this install")
+        raise NoCommittedEnvironment(reason)
+
+
+def _foreign_python(environment: Path) -> tuple[int, int] | None:
+    """The Python *environment* was built for, when that is not this interpreter's."""
+    import sys
+
+    built = venv_python_version(environment)
+    return None if built in (None, sys.version_info[:2]) else built
+
+
+def _refuse_foreign_environment(project_root: Path, environment: Path, built: tuple[int, int]) -> None:
+    """Never put a dependency environment built for another Python on this one's import path.
+
+    Its compiled modules cannot load here (a cp314 ``pydantic_core`` under 3.11), while its
+    pure-Python packages would shadow this interpreter's own copies, so imports fail far from
+    this decision. The process keeps the packages it booted with, as with nothing committed,
+    minus any copy of that tree it inherited (``PYTHONPATH`` from a parent on the environment's
+    own Python), which its children would inherit in turn.
+    """
+    import sys
+
+    running = sys.version_info[:2]
+    foreign = site_packages(environment).resolve()
+    sys.path[:] = [entry for entry in sys.path if not entry or Path(entry).resolve() != foreign]
+    inherited = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    kept = [entry for entry in inherited if entry and Path(entry).resolve() != foreign]
+    if kept != [entry for entry in inherited if entry]:
+        os.environ["PYTHONPATH"] = os.pathsep.join(kept)
+    _require_own_dependencies(
+        project_root,
+        f"the dependency environment is built for Python {built[0]}.{built[1]}, "
+        f"but this process runs Python {running[0]}.{running[1]}",
+    )
 
 
 def activate_dependencies(project_root: Path) -> None:
@@ -527,23 +562,9 @@ def activate_dependencies(project_root: Path) -> None:
             while not held and (current := committed_venv(project_root)) not in (None, environment):
                 release()
                 environment, release = current, lease_generation(current)
-            built = venv_python_version(environment)
-            if built is not None and built != (sys.version_info.major, sys.version_info.minor):
-                # A generation compiled for one interpreter must never land on
-                # another's sys.path: every compiled module in it fails to load,
-                # and the failure surfaces far away from here. A venv interpreter
-                # keeps the packages it booted with (see _require_own_dependencies);
-                # PM's bare store Python owns none and refuses rather than run on
-                # unloadable paths.
+            if (built := _foreign_python(environment)) is not None:
                 release()
-                if sys.prefix != sys.base_prefix:
-                    return
-                raise RuntimeError(
-                    "the committed dependency environment was built for Python "
-                    f"{built[0]}.{built[1]} but this process runs "
-                    f"{sys.version_info.major}.{sys.version_info.minor}; "
-                    "run `hermes pm repair` to rebuild it for this interpreter"
-                )
+                return _refuse_foreign_environment(project_root, environment, built)
             selected = site_packages(environment)
             if not selected.is_dir() and not runtime_facts_path(project_root).is_file():
                 return
@@ -554,6 +575,8 @@ def activate_dependencies(project_root: Path) -> None:
         environment = payload_venv(project_root)
         if environment is None:
             return _require_own_dependencies(project_root)
+        if (built := _foreign_python(environment)) is not None:
+            return _refuse_foreign_environment(project_root, environment, built)
         selected = site_packages(environment)
         if not selected.is_dir():
             return  # External/Nix interpreter owns its original sys.path.

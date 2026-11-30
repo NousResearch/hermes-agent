@@ -1,79 +1,67 @@
-"""activate_dependencies must not inject a generation built for another interpreter.
+"""Boot never puts a dependency environment built for another Python on this one's path.
 
-Regression tests for #122395: a mismatched generation is refused by PM's bare
-store Python (with the repair remedy) and never selected by a venv interpreter,
-which keeps the packages it booted with.
+#122555, #122395: a 3.11 process selected a 3.14 generation, so every compiled module in it
+(``pydantic_core``) failed to load, and its pure-Python packages shadowed the interpreter's own.
 """
 
+import json
+import os
+import subprocess
 import sys
-from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
-import pm.environments as env
+
+def _foreign_generation(tmp_path, monkeypatch):
+    """A committed, lease-managed generation whose pyvenv.cfg names another CPython minor."""
+    from pm.environments import install_state_dir
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    state = install_state_dir(root)
+    venv = state / "environments" / "foreign" / "venv"
+    major, minor = sys.version_info[0], sys.version_info[1] + 1
+    site = venv / ("Lib/site-packages" if os.name == "nt" else f"lib/python{major}.{minor}/site-packages")
+    site.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(f"home = test\nversion_info = {major}.{minor}.0\n", encoding="utf-8")
+    (site / "foreign_only.py").write_text("", encoding="utf-8")
+    (venv.parent / ".lease-managed").touch()
+    (state / "facts.json").write_text(
+        json.dumps({"schema": 1, "packages": {"venv": {"environment": str(venv)}}}), encoding="utf-8")
+    return root, state, site
 
 
-@contextmanager
-def _runtime_lock(_project_root):
-    yield True
-
-
-def _mismatched_install(monkeypatch, tmp_path, *, venv_interpreter):
-    """An install whose committed generation was built for Python 3.99."""
-    venv = tmp_path / "generation"
-    (venv / "lib" / "python3.99").mkdir(parents=True)
-    (venv / "pyvenv.cfg").write_text("version = 3.99.0\n", encoding="utf-8")
-    state = tmp_path / "state"
-    state.mkdir()
-    monkeypatch.setattr(env, "install_state_dir", lambda _root: state)
-    monkeypatch.setattr(env, "committed_venv", lambda _root: venv)
-    monkeypatch.setattr(env, "runtime_facts_path", lambda _root: tmp_path / "facts.json")
-
-    import hermes_cli.runtime_state as runtime_state
-
-    monkeypatch.setattr(runtime_state, "runtime_lock", _runtime_lock)
-    monkeypatch.setattr(runtime_state, "recover_publication", lambda _root: None)
-    monkeypatch.setattr(runtime_state, "lease_generation", lambda _environment: lambda: None)
-
-    store_prefix = str(tmp_path / "store-python")
-    monkeypatch.setattr(sys, "base_prefix", store_prefix)
-    monkeypatch.setattr(sys, "prefix", str(tmp_path / "venv-python") if venv_interpreter else store_prefix)
-    return venv
-
-
-def test_store_python_refuses_generation_built_for_another_interpreter(monkeypatch, tmp_path):
-    _mismatched_install(monkeypatch, tmp_path, venv_interpreter=False)
-    with pytest.raises(RuntimeError, match=r"built for Python 3\.99 but this process runs"):
-        env.activate_dependencies(tmp_path)
-
-
-def test_venv_interpreter_keeps_its_own_packages(monkeypatch, tmp_path):
-    _mismatched_install(monkeypatch, tmp_path, venv_interpreter=True)
-    before = list(sys.path)
-    env.activate_dependencies(tmp_path)  # no raise: keep the boot contract
-    assert sys.path == before
-
-
-def test_matching_generation_still_selects(monkeypatch, tmp_path):
-    venv = tmp_path / "generation"
-    running = f"python{sys.version_info.major}.{sys.version_info.minor}"
-    (venv / "lib" / running).mkdir(parents=True)
-    (venv / "pyvenv.cfg").write_text(
-        f"version = {sys.version_info.major}.{sys.version_info.minor}.0\n", encoding="utf-8"
+def test_boot_keeps_its_own_packages_and_drops_an_inherited_foreign_tree(tmp_path, monkeypatch):
+    root, _state, site = _foreign_generation(tmp_path, monkeypatch)
+    own = [entry for entry in sys.path if Path(entry).name in ("site-packages", "dist-packages")]
+    code = (
+        "import importlib.util, json, os, sys; from pathlib import Path\n"
+        "from pm.environments import activate_dependencies\n"
+        "activate_dependencies(Path(sys.argv[1]))\n"
+        "print(json.dumps([importlib.util.find_spec('foreign_only') is None,\n"
+        "                  os.environ.get('PYTHONPATH', '').split(os.pathsep), sys.path]))\n"
     )
-    (venv / "lib" / running / "site-packages").mkdir()
-    state = tmp_path / "state"
-    state.mkdir()
-    monkeypatch.setattr(env, "install_state_dir", lambda _root: state)
-    monkeypatch.setattr(env, "committed_venv", lambda _root: venv)
-    monkeypatch.setattr(env, "runtime_facts_path", lambda _root: tmp_path / "facts.json")
+    repo = str(Path(__file__).resolve().parents[2])
+    # A parent on the generation's own Python exported its tree; this child runs another Python.
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([repo, str(site)])}
+    result = subprocess.run([sys.executable, "-c", code, str(root)], env=env, cwd=repo,
+                            text=True, capture_output=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    unloadable, pythonpath, path = json.loads(result.stdout)
+    assert unloadable
+    assert str(site) not in pythonpath and repo in pythonpath
+    assert set(own) <= set(path)
 
-    import hermes_cli.runtime_state as runtime_state
 
-    monkeypatch.setattr(runtime_state, "runtime_lock", _runtime_lock)
-    monkeypatch.setattr(runtime_state, "recover_publication", lambda _root: None)
-    monkeypatch.setattr(runtime_state, "lease_generation", lambda _environment: lambda: None)
+def test_store_python_refuses_a_generation_built_for_another_python(tmp_path, monkeypatch):
+    from pm import environments
 
-    before = list(sys.path)
-    env.activate_dependencies(tmp_path)
-    assert sys.path != before  # the generation was selected
+    root, _state, site = _foreign_generation(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "prefix", sys.base_prefix)
+    monkeypatch.setattr(environments, "store_root", lambda _root: Path(sys.base_prefix).parent)
+    monkeypatch.setattr(sys, "path", [*sys.path, str(site)])
+    with pytest.raises(environments.NoCommittedEnvironment, match=r"built for Python \d+\.\d+, but this process runs"):
+        environments.activate_dependencies(root)
+    assert str(site) not in sys.path

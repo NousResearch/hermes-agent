@@ -313,6 +313,29 @@ class TestClassifyApiError:
         assert result.should_rotate_credential is True
         assert result.should_fallback is True
 
+    @pytest.mark.parametrize(("detail_code", "message", "billing"), [
+        # Verbatim body from platform.claude.com/docs/en/api/rate-limits#reaching-your-spend-cap.
+        ("enforced_spend_limit_reached",
+         "You have reached your API usage limits: your organization has crossed its monthly API usage "
+         "threshold, set based on your organization's API tier. You will regain access on 2026-12-01 at 00:00 UTC.",
+         True),
+        ("credits_required", "This request would exceed your organization's rate limit.", True),
+        # Ramp limits are real throttling and keep the retry path.
+        ("ramp_limit_exceeded", "This request would exceed your organization's ramp limit.", False),
+    ])
+    def test_anthropic_429_detail_error_code_decides_billing(self, detail_code, message, billing):
+        """Anthropic's spend cap and credits walls share ``type: rate_limit_error`` with throttling;
+        only ``error.details.error_code`` tells them apart (#91091: a ~50 min retry stall)."""
+        body = {"type": "error", "error": {"type": "rate_limit_error", "message": message,
+                                           "details": {"error_code": detail_code}}}
+        e = MockAPIError(f"Error code: 429 - {body}", status_code=429, body=body)
+
+        result = classify_api_error(e, provider="anthropic", model="claude-opus-5-5")
+
+        assert (result.reason == FailoverReason.billing) is billing
+        assert result.retryable is not billing
+        assert result.should_fallback is True
+
     def test_anthropic_429_usage_limit_without_reset_is_billing(self):
         e = MockAPIError(
             "usage limit reached",

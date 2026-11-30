@@ -170,6 +170,9 @@ _BILLING_ERROR_CODES = frozenset({
     "organization_usage_limit_exceeded", "project_spend_limit_exceeded",
     # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
     "insufficient_credits_for_paid_model",
+    # Anthropic's monthly tier spend cap: a 429 ``rate_limit_error`` with no retry-after, told
+    # apart only by ``error.details.error_code`` (platform.claude.com/docs/en/api/rate-limits).
+    "enforced_spend_limit_reached",
 })
 
 # Anthropic plan-entitlement exhaustion: asking a subscription for a model the plan is not
@@ -1272,7 +1275,7 @@ def _status_429(c: _Ctx) -> Verdict:
     # A structured billing code is decisive: LiteLLM stamps
     # ``terminal_quota_exhausted`` (a hard cap, not throttling) on 429s, and
     # this handler always returns, so _by_error_code never sees the code.
-    if c.code in _BILLING_ERROR_CODES:
+    if c.code in _BILLING_ERROR_CODES or _detail_error_code(c.body) in _BILLING_ERROR_CODES:
         return _V_BILLING
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
@@ -1739,6 +1742,14 @@ def _code_from_payload(payload: Any, top_keys: Sequence[str], peek_message: bool
     code = next((payload.get(k) for k in top_keys if payload.get(k)), "")
     text = str(code).strip() if isinstance(code, (str, int)) else ""
     return text if text and text != "400" else ""
+
+
+def _detail_error_code(body: Any) -> str:
+    """Anthropic's ``error.details.error_code``: the only field telling a spend-cap or
+    credits 429 apart from throttling, since both carry ``type: rate_limit_error``."""
+    details = _error_obj(body).get("details")
+    code = details.get("error_code") if isinstance(details, dict) else None
+    return code.strip().lower() if isinstance(code, str) else ""
 
 
 def _extract_error_code(body: dict) -> str:

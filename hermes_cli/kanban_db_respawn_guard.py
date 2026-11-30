@@ -56,13 +56,12 @@ def check_respawn_guard(
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
     quota-flavored and would otherwise park the task forever — that path never
-    increments ``consecutive_failures``), ``"blocker_auth"`` (latest run's
-    recorded error matches a quota/auth pattern while the task's
-    ``last_failure_error`` stamp still stands — ``unblock_task``,
-    ``complete_task`` or a re-``assign_task`` NULLs the stamp, and a cleared
+    increments ``consecutive_failures``), ``"blocker_auth"`` (the evidence
+    picked by ``_blocker_evidence`` matches a quota/auth pattern while the
+    task's ``last_failure_error`` stamp still stands — ``unblock_task``,
+    ``complete_task`` or a change of assignee NULLs the stamp, and a cleared
     stamp is the operator's "retry"; the breaker still trips eventually), then
-    for the
-    ready lane only ``"recent_success"`` (completed run within the window, unless
+    for the ready lane only ``"recent_success"`` (completed run within the window, unless
     a re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
     (PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
     handoff event followed the comment: the named profile must work on that
@@ -110,23 +109,22 @@ def check_respawn_guard(
         return None
 
     # 2. Quota / auth blocker: retrying immediately will not help.  The text
-    #    judged is the LATEST run's own ``error`` (see ``_blocker_evidence``),
-    #    not the task-level ``last_failure_error``: that stamp is only written
-    #    on failures and only cleared on success or a deliberate
-    #    unblock/reassign, so a later run ending ``blocked``/
+    #    judged is normally the LATEST ended run's own ``error`` (fallbacks in
+    #    ``_blocker_evidence``), not the task-level ``last_failure_error``:
+    #    that stamp is only written on failures and only cleared on success or
+    #    a deliberate unblock/reassign, so a later run ending ``blocked``/
     #    ``review_requested``/``changes_requested`` leaves a stale quota
     #    string parked over evidence that no longer holds it (#119070).  The
-    #    stamp still gates the match because NULLing it is the operator's
-    #    "retry"; without the gate, a cleared task would re-park on the same
-    #    run's error with no CLI escape left.  A plain crash is different: its
+    #    stamp still gates the match (``_blocker_evidence`` returns None while
+    #    it is NULL) because NULLing it is the operator's "retry"; without the
+    #    gate, a cleared task would re-park on the same run's error with no CLI
+    #    escape left.  A plain crash is different: its
     #    persisted error includes the worker's last captured output, which is
     #    context rather than a diagnosis and may contain benign commands such
     #    as ``claude auth status`` (#117097).
     err = _blocker_evidence(row["last_failure_error"], latest_run)
     latest_outcome = latest_run["outcome"] if latest_run is not None else None
-    if (err and latest_outcome != "crashed" and not infrastructure
-            and row["last_failure_error"] is not None
-            and _RESPAWN_BLOCKER_RE.search(err)):
+    if err and latest_outcome != "crashed" and not infrastructure and _RESPAWN_BLOCKER_RE.search(err):
         return "blocker_auth"
 
     # Review-lane spawns stop here: a recent completed run and a fresh PR URL
@@ -166,16 +164,19 @@ def check_respawn_guard(
 
 _GUARD_TIME_COLS = {"task_runs": "ended_at", "task_events": "created_at", "task_comments": "created_at"}
 
-# Failing outcomes whose ``_record_task_failure`` path stamps ``last_failure_error`` in the same
-# write that closes the run: with no text of their own, the stamp is still THEIR evidence.
+# Failing outcomes whose ``_record_task_failure`` path stamps ``last_failure_error`` together
+# with closing the run: when such a run carries no text of its own, the stamp stands in for it.
 _STAMPING_OUTCOMES = frozenset({"spawn_failed", "timed_out", "gave_up"})
 
 
 def _blocker_evidence(stamp: Any, latest_run: Optional[sqlite3.Row]) -> Optional[str]:
-    """Text that may still claim a quota/auth blocker: the latest ended run's own ``error``.
+    """Text that may still claim a quota/auth blocker, or None.
 
-    The task stamp stands in only where no newer run can have superseded it: no ended run at all
-    (boards migrated from ``last_spawn_error``) or a stamping failure that recorded no text."""
+    None while the stamp is cleared (the operator's retry latch). Otherwise the latest ended run's
+    own ``error``; the stamp stands in when there is no ended run at all (boards migrated from
+    ``last_spawn_error``) or the latest run is a stamping failure that recorded no text."""
+    if stamp is None:
+        return None
     if latest_run is None:
         return _kb._lossy_text(stamp)
     if latest_run["error"] is not None:

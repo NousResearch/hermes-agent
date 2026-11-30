@@ -29,8 +29,8 @@ def kanban_home(tmp_path, monkeypatch):
 
 
 def _seed_ended_run(conn, tid, *, outcome, error=None, ended_at=5_000_000):
-    """Claim ``tid`` then close its run with ``outcome``/``error``; the task
-    lands back on ``ready`` with a caller-supplied ``last_failure_error``."""
+    """Claim ``tid`` and close its run with ``outcome``/``error``; the caller
+    then resets the task row."""
     kb.claim_task(conn, tid)
     run_id = kb.get_task(conn, tid).current_run_id
     conn.execute(
@@ -43,8 +43,8 @@ def test_respawn_guard_ignores_stale_stamp_after_later_run(kanban_home):
     """A quota/auth ``last_failure_error`` left by an OLDER failure must not
     park the card once a later run ended without that diagnosis.
 
-    The stamp is written only on failures and cleared only on success or a
-    deliberate unblock, so a run that ends ``blocked`` (observation timeout),
+    The stamp is written only on failures and cleared only on success, an
+    unblock or a change of assignee, so a run that ends ``blocked`` (observation timeout),
     ``review_requested`` or ``reclaimed`` leaves the stale quota string behind.
     Judging the stamp instead of the latest run's own ``error`` parked ready
     cards forever — observed live in shimpeiws/hermes-setup#545 and the same

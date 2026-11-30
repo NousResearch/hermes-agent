@@ -522,23 +522,14 @@ class CLIInfoMixin:
     def _should_handle_goal_command_inline(
         self, text: str, has_images: bool = False
     ) -> bool:
-        """Return True when /goal control commands or /subgoal should be dispatched while the agent runs.
-
-        Commands like ``/goal gate add ...``, ``/goal wait ...``, ``/goal unwait``,
-        ``/goal pause``, ``/goal resume``, ``/goal show``, ``/goal status``, and ``/subgoal``
-        control the active GoalState while an iterative goal loop is executing.
-        Queuing them through ``_pending_input`` defers execution until the goal turn or
-        entire goal is over, leading to 'no active goal' errors (#87446).
-        """
-        from hermes_cli.commands import resolve_command
+        """Apply controls such as ``/goal gate add`` before the active goal can finish (#87446)."""
         from hermes_cli.goal_command import is_goal_control
 
-        if not self._busy_inline_command(text, has_images, ("goal", "subgoal")):
+        if not self._busy_inline_command(text, has_images, ("goal",)):
             return False
-        tokens = text.strip().split(None, 1)
-        command = resolve_command(tokens[0].lower().lstrip('/'))
         # The shared parser owns control-word ambiguity and /goal -- <literal text>.
-        return bool(command and (command.name == "subgoal" or is_goal_control(tokens[1] if len(tokens) > 1 else "")))
+        tokens = text.split(maxsplit=1)
+        return is_goal_control(tokens[1] if len(tokens) == 2 else "")
 
     def _quick_command(self, name: str) -> tuple[str, dict] | None:
         """The ``quick_commands`` entry ``/name`` runs → ``(key, entry)``; the typed spelling first

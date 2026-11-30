@@ -27,7 +27,7 @@ def _rotated_store(tmp_path):
 def test_owner_process_list_keeps_processes_spawned_before_a_rotating_compression(tmp_path):
     """The classic CLI dock / status bar (and Desktop, Ink) read the owner's ``process.list``: a
     process spawned under the ended segment stays listed for the continuation; another conversation's never."""
-    from gateway.session_ancillary import process_snapshot
+    from gateway.session_ancillary import _process_lineage, process_snapshot
 
     store = _rotated_store(tmp_path)
     procs = []
@@ -41,7 +41,9 @@ def test_owner_process_list_keeps_processes_spawned_before_a_rotating_compressio
             before, after, foreign = (p.id for p in procs)
 
             def listed(sid):
-                return sorted(r['session_id'] for r in process_snapshot(authority, SimpleNamespace(session_id=sid), None, []))
+                ref = SimpleNamespace(session_id=sid)
+                lineage = _process_lineage(authority, ref, authority.sessions[sid])
+                return sorted(r['session_id'] for r in process_snapshot(authority, ref, None, [], lineage))
             assert listed('tip') == sorted([before, after])
             assert listed('elsewhere') == [foreign]
         finally:

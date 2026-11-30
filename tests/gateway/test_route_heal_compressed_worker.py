@@ -65,3 +65,35 @@ def test_a_worker_the_chat_adopted_keeps_its_compression_tip(tmp_path):
         assert store.get_or_create_session(_SOURCE).session_id == tip
     finally:
         db.close()
+
+
+def test_a_named_profiles_worker_tip_is_checked_in_that_profiles_store(tmp_path, monkeypatch):
+    """The tip is not in the route index yet, so only the route key names the store that holds it."""
+    from hermes_cli.profiles import get_profile_dir
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_BASE_HOME", str(tmp_path))
+    import gateway.run as gw
+    monkeypatch.setattr(gw, "_hermes_home", tmp_path)
+    home = get_profile_dir("alpha")
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("{}\n")
+    store = SessionStore(tmp_path / "sessions", GatewayConfig(multiplex_profiles=True))
+    source = replace(_SOURCE, profile="alpha")
+    try:
+        entry = store.get_or_create_session(source)
+        db = store._persistence_for_key(entry.session_key)
+        assert db is not None and db is not store.persistence
+        parent = entry.session_id
+        seed_messages(db, parent, {"role": "user", "content": "host apps on the cluster"})
+        worker = parent + "-worker"
+        seed_session(db, worker, "subagent", parent_session_id=parent)
+        with store._lock:
+            store._entries[entry.session_key] = replace(entry, session_id=worker)
+            store._save()
+
+        _compress(db, worker, {})
+
+        assert store.get_or_create_session(source).session_id == parent
+    finally:
+        store.close_all_db_handles()

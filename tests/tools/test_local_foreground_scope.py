@@ -147,7 +147,7 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
     assert spawned == [["/usr/bin/systemctl", "--user", "--no-block", "kill", "--signal=SIGKILL",
                         "hermes-fg-4244-1.scope"]]
 
-    monkeypatch.setattr(process_registry, "CHECKPOINT_PATH", tmp_path / "processes.json")
+    monkeypatch.setattr(process_registry, "_checkpoint_path", lambda: tmp_path / "processes.json")
     monkeypatch.setattr(process_registry.ProcessRegistry, "_track_started", lambda self, *a, **k: None)
     monkeypatch.setattr(process_registry.ProcessRegistry, "_safe_host_start_time", lambda self, pid: 0.0)
     session = process_registry.ProcessRegistry().adopt_local(
@@ -157,7 +157,6 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
     # A command that exited normally can leave a daemonized descendant holding its scope,
     # outside the gateway cgroup: the host-exit funnel must stop this process's scopes.
     from tools import terminal_tool_lifecycle
-    monkeypatch.setattr(terminal_tool_lifecycle, "_scratch_paths", lambda: [])
     monkeypatch.setattr(local_env, "_foreground_scope_issued", True)
     exit_stops: list = []
     monkeypatch.setattr(process_registry_systemd, "_stop_systemd_unit",

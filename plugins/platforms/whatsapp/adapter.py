@@ -395,7 +395,7 @@ def _is_allowed_bridge_path(url: str) -> bool:
 
 # bridge.js exits with this when WhatsApp demands passkey pairing and no signer is available (PASSKEY_REQUIRED_EXIT there).
 PASSKEY_REQUIRED_EXIT = 78
-# bridge.js LOGGED_OUT_EXIT_CODE: WhatsApp unlinked this device, only a new pairing recovers it.
+# bridge.js exits with this in gateway mode when WhatsApp unlinked this device (LOGGED_OUT_EXIT there); only pairing again recovers it.
 LOGGED_OUT_EXIT = 77
 
 

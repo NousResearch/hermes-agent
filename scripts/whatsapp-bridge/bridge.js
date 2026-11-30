@@ -130,6 +130,9 @@ try {
 const PAIR_ONLY = args.includes('--pair-only');
 // Exit status the gateway adapter reads as a non-retryable "pair with a passkey first" (PASSKEY_REQUIRED_EXIT in adapter.py).
 const PASSKEY_REQUIRED_EXIT = 78;
+// Exit status the gateway adapter reads as a non-retryable logout (LOGGED_OUT_EXIT in adapter.py): WhatsApp unlinked
+// this device, so only a new pairing recovers the session and the gateway must stop reconnecting.
+const LOGGED_OUT_EXIT = 77;
 const PAIR_JSON = args.includes('--pair-json');
 const PASSKEY_BROWSER = getArg('passkey-browser', '');
 let passkeySigner;
@@ -282,9 +285,6 @@ const logger = pino({ level: 'warn' });
 // Message queue for polling
 const messageQueue = [];
 const MAX_QUEUE_SIZE = 100;
-// Exit code read by the Python adapter (LOGGED_OUT_EXIT), apart from PASSKEY_REQUIRED_EXIT: WhatsApp
-// unlinked this device, so only a new pairing recovers the session and the gateway must stop reconnecting.
-const LOGGED_OUT_EXIT_CODE = 77;
 
 // Track recently sent message IDs.  Two purposes:
 //   1. Prevent echo-back loops with media in self-chat mode.
@@ -508,7 +508,8 @@ async function startSocket() {
         if (!PAIR_JSON) {
           console.log('❌ Logged out. Delete session and restart to re-authenticate.');
         }
-        process.exit(LOGGED_OUT_EXIT_CODE);
+        // Pairing (hermes whatsapp, the dashboard) keeps exit 1: only the gateway adapter reads LOGGED_OUT_EXIT.
+        process.exit(PAIR_ONLY ? 1 : LOGGED_OUT_EXIT);
       } else {
         // 515 = restart requested (common after pairing). Always reconnect.
         emitPairEvent({ event: 'disconnected', reason });

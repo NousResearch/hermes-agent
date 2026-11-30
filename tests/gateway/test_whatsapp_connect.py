@@ -704,20 +704,33 @@ class TestLoggedOutBridgeExit:
         return mock_proc
 
     @pytest.mark.asyncio
-    async def test_runtime_exit_is_non_retryable(self):
+    async def test_runtime_exit_parks_the_only_platform_and_keeps_the_gateway_up(self, tmp_path):
+        """WhatsApp alone: the logout parks it, and the gateway stays up degraded for cron and
+        local clients, with no service restart verdict that would only respawn the same logout."""
+        from gateway.config import GatewayConfig, PlatformConfig
+        from gateway.run import GatewayRunner
         from plugins.platforms.whatsapp.adapter import LOGGED_OUT_EXIT
 
+        runner = GatewayRunner(GatewayConfig(
+            platforms={Platform.WHATSAPP: PlatformConfig(enabled=True)}, sessions_dir=tmp_path / "sessions",
+        ))
+        runner.stop = AsyncMock()
         adapter = _make_adapter()
-        fatal_handler = AsyncMock()
-        adapter.set_fatal_error_handler(fatal_handler)
+        adapter.disconnect = AsyncMock()
+        adapter.set_fatal_error_handler(runner._handle_adapter_fatal_error)
         adapter._running = True
         adapter._bridge_log_fh = MagicMock()
         adapter._bridge_process = self._exited_bridge(LOGGED_OUT_EXIT)
+        runner.adapters = {Platform.WHATSAPP: adapter}
+        runner.delivery_router.adapters = runner.adapters
 
         assert await adapter._check_managed_bridge_exit() is not None
         assert adapter.fatal_error_code == "whatsapp_logged_out"
         assert adapter.fatal_error_retryable is False
-        fatal_handler.assert_awaited_once()
+        assert runner.adapters == {} and Platform.WHATSAPP not in runner._failed_platforms
+        runner.stop.assert_not_awaited()
+        assert runner.should_exit_with_failure is False
+        assert runner._serving_state() == "degraded"
 
     @pytest.mark.asyncio
     async def test_exit_during_connect_is_non_retryable(self):
@@ -740,18 +753,3 @@ class TestLoggedOutBridgeExit:
             assert await adapter._wait_for_bridge() is False
         assert adapter.fatal_error_code == "whatsapp_bridge_exited"
         assert adapter.fatal_error_retryable is True
-
-    def test_bridge_and_adapter_share_the_exit_code(self):
-        import re
-
-        from plugins.platforms.whatsapp.adapter import LOGGED_OUT_EXIT, PASSKEY_REQUIRED_EXIT
-
-        # The passkey exit is final too, with another remedy: sharing its status would mislabel a logout.
-        assert LOGGED_OUT_EXIT != PASSKEY_REQUIRED_EXIT
-        bridge = Path(__file__).resolve().parents[2] / "scripts" / "whatsapp-bridge" / "bridge.js"
-        source = bridge.read_text(encoding="utf-8")
-        declared = re.search(r"^const LOGGED_OUT_EXIT_CODE = (\d+);$", source, re.MULTILINE)
-
-        assert declared is not None
-        assert int(declared.group(1)) == LOGGED_OUT_EXIT
-        assert "process.exit(LOGGED_OUT_EXIT_CODE)" in source

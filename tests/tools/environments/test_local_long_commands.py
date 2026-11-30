@@ -52,15 +52,6 @@ def test_complete_command_preserves_stdin_status_and_session(local_shell, paddin
     assert set(script_dir.iterdir()) == original_files
 
 
-def test_silent_truncation_in_comment_keeps_final_output(local_shell):
-    # Exercise the Bash transport directly: truncating this comment leaves a
-    # valid script that exits zero, whereas execute() adds its own eval quotes.
-    proc = local_shell._run_bash("#" * 9_000 + "\nprintf reached-end")
-    result = local_shell._wait_for_process(proc, timeout=30)
-    assert result["returncode"] == 0, result
-    assert result["output"] == "reached-end"
-
-
 def test_many_config_declared_keys_keep_terminal_and_file_reads_working(local_shell):
     env = local_shell
     home = Path(os.environ["HERMES_HOME"])

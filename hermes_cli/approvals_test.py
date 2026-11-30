@@ -26,6 +26,32 @@ _VERDICT_EXIT = {
 }
 
 
+_ALLOWLIST_REASONS = {
+    "empty_command": "the command text is empty",
+    "scan_incomplete": "the hardline scan could not read the whole command, so only a human "
+                       "may approve it (the allowlist cannot pre-approve it)",
+    "compound_command": "the command carries an unquoted shell operator, so the allowlist "
+                        "shortcut never applies to it — split it into a single clean command",
+    "no_matching_entry": "no entry in command_allowlist matches this command text",
+}
+
+
+def _allowlist_report(command: str) -> dict:
+    """How ``command_allowlist`` treats *command*: the matched entry, or why it did not match.
+
+    A refused command used to say only "no rule matched", leaving the operator to
+    guess between an unquoted shell operator, an unreadable hardline scan and a
+    genuinely absent entry. This names the reason.
+    """
+    from tools import approval_floors
+    entry, reason = approval_floors._permanent_allowlist_match(command)
+    return {
+        "matched_entry": entry,
+        "match_reason": reason,
+        "explanation": _ALLOWLIST_REASONS.get(reason or "", ""),
+    }
+
+
 def evaluate_command(command: str, env_type: str = "local") -> dict:
     """Return the dry-run verdict for *command* on *env_type*.
 
@@ -49,6 +75,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
             "command": command, "env_type": env_type, "verdict": verdict,
             "exit_code": _VERDICT_EXIT[verdict], "rule": rule, "detail": detail,
             "normalized_variants": variants,
+            "allowlist": _allowlist_report(command),
         }
 
     # 1. Isolated container backends skip every guard except the operator's approvals.deny
@@ -112,7 +139,8 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
         )
 
     # 6. Permanent command_allowlist (never for a command the hardline scan could not finish).
-    if not unread and approval_floors._command_matches_permanent_allowlist(command):
+    allowlist_entry, _ = approval_floors._permanent_allowlist_match(command)
+    if not unread and allowlist_entry is not None:
         return result("allow", detail="matches command_allowlist in config.yaml (permanently approved)")
 
     # 7. Dangerous-pattern detection → would prompt.
@@ -143,6 +171,11 @@ def _render_text(verdict: dict) -> None:
         print(f"rule    : {verdict['rule']}")
     if verdict["detail"]:
         print(f"detail  : {verdict['detail']}")
+    allowlist = verdict.get("allowlist") or {}
+    if allowlist.get("matched_entry"):
+        print(f"allowlist: matched entry {allowlist['matched_entry']!r}")
+    elif allowlist.get("match_reason"):
+        print(f"allowlist: not matched — {allowlist.get('explanation') or allowlist['match_reason']}")
     print("normalized trace (variants the detectors evaluated):")
     for v in verdict["normalized_variants"]:
         print(f"  - {v}")

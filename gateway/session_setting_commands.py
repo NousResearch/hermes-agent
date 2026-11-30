@@ -24,7 +24,7 @@ def local_policy(runner, source):
     return policy_for_source(runner, source)
 
 
-def session_busy_mode(runner, live):
+def session_busy_mode(runner, live, *, authority=None):
     """The busy mode a local session's next input runs under (what ``config.get busy`` reports)."""
     value = getattr(live, 'busy_input_mode', None)
     if value in ('interrupt', 'steer', 'queue'):
@@ -38,7 +38,13 @@ def session_busy_mode(runner, live):
     fallback = 'queue' if policy is not None and getattr(policy, 'source', None) == 'tui' else 'interrupt'
     if policy is None:
         return runner._effective_busy_input_mode(live.source)
-    value = (policy.config().get('display') or {}).get('busy_input_mode') or fallback
+    # A Desktop chat that follows the profile should honor the current setting even when
+    # its launch receipt predates the change. Keep the rest of its launch policy intact.
+    profile = None
+    if policy.source == 'gui' and not policy.ignore_user_config:
+        profile = policy.read_profile(authority)
+    config = policy.config() if profile is None else profile
+    value = (config.get('display') or {}).get('busy_input_mode')
     return value if value in ('interrupt', 'steer', 'queue') else fallback
 
 

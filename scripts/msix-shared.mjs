@@ -288,13 +288,15 @@ function xmlAttrEscape(value) {
 
 /**
  * Inject uap13:AutoUpdate into a sideload MSIX manifest template (inside <Properties>)
- * and declare uap13 in <Package> + IgnorableNamespaces.
+ * and declare uap13 in <Package> + IgnorableNamespaces. The closing </Properties> line
+ * that is checked is the one written to, so a template it cannot place the element in
+ * is refused, never shipped without it.
  *
  * @param {string} xml
- * @param {string} [appInstallerPath]
  */
-export function embedAutoUpdateManifest(xml, appInstallerPath = EMBEDDED_APPINSTALLER_PATH) {
-  if (!xml.includes('</Properties>')) throw new Error('MSIX manifest missing </Properties>')
+export function embedAutoUpdateManifest(xml) {
+  const closing = /^([ \t]*)<\/Properties>/m
+  if (!closing.test(xml)) throw new Error('MSIX manifest has no </Properties> line to insert uap13:AutoUpdate before')
   if (!/IgnorableNamespaces="[^"]*"/.test(xml)) throw new Error('MSIX manifest missing IgnorableNamespaces')
   let out = xml
   if (!out.includes(`xmlns:uap13="${UAP13_XMLNS}"`)) {
@@ -308,8 +310,9 @@ export function embedAutoUpdateManifest(xml, appInstallerPath = EMBEDDED_APPINST
     if (!tokens.includes('uap13')) tokens.push('uap13')
     return `IgnorableNamespaces="${tokens.join(' ')}"`
   })
-  const block = `    <uap13:AutoUpdate>\n      <uap13:AppInstaller File="${xmlAttrEscape(appInstallerPath)}" />\n    </uap13:AutoUpdate>\n  </Properties>`
-  return out.replace('  </Properties>', block)
+  const file = xmlAttrEscape(EMBEDDED_APPINSTALLER_PATH)
+  return out.replace(closing, (_, indent) =>
+    `${indent}  <uap13:AutoUpdate>\n${indent}    <uap13:AppInstaller File="${file}" />\n${indent}  </uap13:AutoUpdate>\n${indent}</Properties>`)
 }
 
 /**

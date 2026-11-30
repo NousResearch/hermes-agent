@@ -1,0 +1,31 @@
+name: morse-provider
+title: Morse
+repo: https://github.com/trymorse/hermes-provider-morse
+sha: 15b8532df9b8defaf2fc808b853e3741c1a74fd9
+description: >-
+  Morse as a Hermes model provider: private, OpenAI-compatible inference for open-weight chat
+  models (GLM 5.3 and 5.3 Flash, Kimi K3.1 Pro, DeepSeek V4 Pro, Qwen3.8 27B, DeepSeek V4.1 Flash
+  Uncensored), each with its context window, tool support, reasoning and image input declared,
+  reasoning effort sent as the top-level reasoning_effort clamped to each model's levels, and the
+  cost Hermes records taken from the amount Morse charged (usage.cost). Pick Morse in
+  `hermes model` or use `--provider morse`. Disclosure — registers one model provider at import
+  and nothing else (no tools, hooks, middleware, commands, background work or file access); chat
+  requests (prompts, tool schemas and results, attached images) and the model list go to
+  https://inference.trymorse.ai/v1 (or MORSE_BASE_URL) through Hermes's own client with
+  MORSE_API_KEY, which Hermes reads; usage is billed to your Morse account; the plugin itself
+  opens no connections.
+maintainer: trymorse
+tier: community
+category: models
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/trymorse/hermes-provider-morse#readme
+version: "1.0.0"
+platforms: []
+known_issues:
+  - "The picker lists six models, fixed per release. Any other Morse model id works with -m."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MORSE_API_KEY

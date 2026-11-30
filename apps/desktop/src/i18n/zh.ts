@@ -3246,6 +3246,8 @@ export const zhOverrides = {
       copyId: '复制 ID',
       export: '导出',
       branchFrom: '分支',
+      handoff: '移交到…',
+      handoffNoPlatforms: '未连接任何消息平台',
       rename: '重命名…',
       archive: '归档',
       unarchive: '取消归档',

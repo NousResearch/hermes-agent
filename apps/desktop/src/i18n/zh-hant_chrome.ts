@@ -201,6 +201,8 @@ export const zhHantChrome = {
       copyId: '複製 ID',
       export: '匯出',
       branchFrom: '分支',
+      handoff: '交接至…',
+      handoffNoPlatforms: '尚未連接任何訊息平台',
       rename: '重新命名…',
       archive: '封存',
       unarchive: '取消封存',

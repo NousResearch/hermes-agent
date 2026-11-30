@@ -313,6 +313,8 @@ export const arChrome = {
       copyId: 'نسخ المعرف',
       export: 'تصدير',
       branchFrom: 'فرع',
+      handoff: 'نقل إلى…',
+      handoffNoPlatforms: 'لا توجد منصة مراسلة متصلة',
       rename: 'إعادة تسمية…',
       archive: 'أرشفة',
       unarchive: 'إلغاء الأرشفة',

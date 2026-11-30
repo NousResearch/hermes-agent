@@ -2327,6 +2327,8 @@ export const jaOverrides = {
       copyId: 'ID をコピー',
       export: 'エクスポート',
       branchFrom: '分岐',
+      handoff: '引き継ぐ…',
+      handoffNoPlatforms: '接続済みのメッセージプラットフォームはありません',
       rename: '名前を変更…',
       archive: 'アーカイブ',
       unarchive: 'アーカイブを解除',

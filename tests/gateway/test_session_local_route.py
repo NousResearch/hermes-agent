@@ -75,12 +75,14 @@ def test_provider_only_pick_runs_the_picked_entrys_default_model(home, monkeypat
               "providers": {"named-host": {"api": "http://127.0.0.1:2/v1", "key_env": "NAMED_KEY",
                                            "default_model": "model-named"}}}
 
-    def launch(**pick):
-        params = resolve_launch_route({"source": "cli", "cwd": str(home), "toolsets": [], **pick}, config)
+    def launch(launch_key=None, **pick):
+        key = {"api_key": launch_key} if launch_key else {}
+        params = resolve_launch_route({"source": "cli", "cwd": str(home), "toolsets": [], **pick, **key}, config)
         policy = build_policy(params, config, profile_terminal=False)
         frozen, model = policy.effective()
-        runtime, _ = route_runtime(policy, frozen, model, None, fallback=False)
+        runtime, _ = route_runtime(policy, frozen, model, launch_key, fallback=False)
         return model, runtime["base_url"].rstrip("/")
 
     assert launch(provider="named-host") == ("model-named", "http://127.0.0.1:2/v1")
+    assert launch("sk-launch", provider="named-host") == ("model-named", "http://127.0.0.1:2/v1")  # --api-key too
     assert launch() == (None, "http://127.0.0.1:1/v1")  # the owner fills in the profile default

@@ -819,7 +819,8 @@ Workflows open centered and fitted to the canvas. Drag empty space to pan, or
 scroll on the canvas. Use **+**, **−**, or Ctrl/Command-scroll to zoom, and **Fit**
 to bring the full graph back into view. With the canvas focused, the arrow keys
 pan and **0** fits the graph. **Format** aligns connected steps left to right,
-spaces out branches, and fits the new layout. Save to keep the positions.
+reserves space for wires that skip a column, and fits the new layout. Save to
+keep the positions.
 
 Use the dock's **Undo** and **Redo** controls to step through your current edits.
 Ctrl/Cmd+Z undoes an edit. Ctrl/Cmd+Shift+Z or Ctrl+Y redoes it. While typing in
@@ -847,7 +848,9 @@ different branches or feed the same downstream step.
   shows the endpoint path and Workflow ID to use in the gateway configuration.
   See [Route a signed webhook to a workflow](#route-a-signed-webhook-to-a-workflow).
 
-- **Script** has a built-in editor for Python and JavaScript.
+- **Script** has a built-in editor for Python and JavaScript. Select **Full screen**
+  for more room. Press **Escape** or select **Exit full screen** to return to the
+  workflow with your edits and undo history.
   The step reads one JSON document on stdin and prints one JSON value to stdout.
   Save the definition to use the edited source in future runs. On an existing
   file-based step, **Open in editor** copies the file into the workflow.

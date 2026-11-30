@@ -149,7 +149,30 @@
 .workflows-tabs-list { flex-wrap: wrap; }
 .workflows-step-tabs [role=tabpanel][data-state=inactive] { display: none; }
 .workflows-step-tabs [role=tabpanel] { min-width: 0; }
-.workflows-inspector, .workflows-script-editor, .workflows-script-import { display: grid; align-content: start; gap: .875rem; min-width: 0; }
+.workflows-inspector, .workflows-script-editor[open], .workflows-script-import { display: grid; align-content: start; gap: .875rem; min-width: 0; }
+.workflows-script-editor {
+  position: static;
+  inline-size: 100%;
+  max-inline-size: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.workflows-script-toolbar { justify-content: space-between; align-items: end; }
+.workflows-script-toolbar .workflows-field { flex: 1 1 9rem; max-inline-size: 15rem; }
+.workflows-script-editor:modal {
+  position: fixed;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  max-block-size: none;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: 1rem;
+  background: var(--ui-bg-elevated);
+}
+.workflows-script-editor:modal .workflows-code { block-size: auto; min-block-size: 0; }
 .workflows-inspector :is(input, textarea, .workflows-select) { width: 100%; }
 .workflows-inspector .workflows-remove-step { justify-self: start; margin-block-start: .5rem; }
 .workflows-code, .workflows-agent-prompt { block-size: clamp(13rem, 35dvh, 24rem); }

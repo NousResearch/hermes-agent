@@ -61,3 +61,25 @@ it('centers offset content on both axes and retains the point under the zoom anc
   expect((anchor.x - zoomed.x) / zoomed.zoom).toBeCloseTo((anchor.x - view.x) / view.zoom)
   expect((anchor.y - zoomed.y) / zoomed.zoom).toBeCloseTo((anchor.y - view.y) / view.zoom)
 })
+
+it.each([
+  { branch: 'true', bypass: 'false', side: -1 },
+  { branch: 'false', bypass: 'true', side: 1 },
+])('keeps the $branch branch clear of a wire that goes straight to the join', ({ branch, bypass, side }) => {
+  const scenario: Workflow['scenario'] = {
+    version: 1,
+    steps: [step('join'), step('review', 'agent'), step('check'), step('decision', 'if'), step('trigger', 'trigger')],
+    edges: [edge('trigger', 'decision'), edge('decision', 'join', bypass), edge('decision', 'review', branch),
+      edge('review', 'check'), edge('check', 'join')]
+  }
+  const widths = new Map([['review', MAX_NODE_WIDTH], ['check', MAX_NODE_WIDTH]])
+  const result = formatScenario(scenario, widths)
+  const at = (id: string) => result.steps.find(item => item.id === id)!.position!
+  expect(at('decision').x).toBeLessThan(at('review').x)
+  expect(at('review').x).toBeLessThan(at('check').x)
+  expect(at('check').x).toBeLessThan(at('join').x)
+  expect(at('decision').y).toBe(at('join').y)
+  expect(at('review').y).toBe(at('check').y)
+  expect((at('review').y - at('join').y) * side).toBeGreaterThan(nodeHeight(step('review', 'agent')))
+  expect(formatScenario(result, widths)).toBe(result)
+})

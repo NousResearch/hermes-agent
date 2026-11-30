@@ -256,3 +256,31 @@ it('adds an item loop and suggests array paths from the test payload', async () 
     query.clear()
   }
 })
+
+it('expands the same script editor and restores the inspector on Escape', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  request.mockResolvedValue([])
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Script step' }))
+    const panel = screen.getByRole('dialog', { name: 'Script editor' }) as HTMLDialogElement
+    const editor = await screen.findByLabelText('Script source')
+    panel.close = vi.fn(() => { panel.open = false })
+    panel.showModal = vi.fn(() => { panel.open = true })
+    panel.show = vi.fn(() => { panel.open = true })
+    const expand = screen.getByRole('button', { name: 'Full-screen script editor' })
+    fireEvent.click(expand)
+    expect(panel.showModal).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Exit full-screen script editor' })).toBe(expand)
+    expect(screen.getByLabelText('Script source')).toBe(editor)
+    fireEvent.keyDown(editor, { key: 'Escape' })
+    fireEvent(panel, new Event('cancel', { cancelable: true }))
+    expect(panel.show).toHaveBeenCalledOnce()
+    expect(screen.getByLabelText('Script source')).toBe(editor)
+    expect(screen.getByRole('button', { name: 'Full-screen script editor' })).toBe(document.activeElement)
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})

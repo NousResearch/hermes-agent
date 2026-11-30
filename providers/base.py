@@ -717,9 +717,12 @@ class ProviderProfile:
         """``hermes auth remove`` of *source*: ``(sources_to_suppress, hints)``; None = generic removal."""
         return None
 
-    def refresh_runtime_credentials(self, *, reason: str) -> tuple[str, str | None] | None:
+    def refresh_runtime_credentials(self, *, reason: str, rejected_token: str | None = None) -> tuple[str, str | None] | None:
         """Re-mint the live client's ``(api_key, base_url or None)`` on ``reason`` (``unauthorized`` |
-        ``stale`` | ``auxiliary_unauthorized``); None = nothing fresher. Error path only, I/O allowed."""
+        ``stale`` | ``auxiliary_unauthorized``); None = nothing fresher. Error path only, I/O allowed.
+        ``rejected_token`` is the bearer the endpoint just refused: a provider sharing a rotating
+        credential file re-reads it and adopts a fresher token another request already minted, re-minting
+        only when the file still holds the rejected token (the CLI's getAccessToken(rejectedToken) guard)."""
         return None
 
     def is_stale_credential_error(self, *, status_code: int | None, message: str) -> bool:

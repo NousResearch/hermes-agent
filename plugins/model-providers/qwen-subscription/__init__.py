@@ -1,7 +1,14 @@
 """Qwen Plus subscription provider profile (current Qwen CLI login, #156945)."""
+import threading
+
 from hermes_cli.auth_constants import QWEN_SUBSCRIPTION_BASE_URL
 from providers import register_provider
 from providers.base import ProviderProfile
+
+# Single-flight guard for the error-path refresh, mirroring the CLI's locked getAccessToken:
+# concurrent 401s in one process serialize, so the second adopts the first's re-minted token
+# instead of redeeming the rotating grant again and revoking the token its siblings hold.
+_REFRESH_LOCK = threading.Lock()
 
 # Verified against the live subscription endpoint (/compatible-mode/v1/models).
 _SUBSCRIPTION_MODELS = ("qwen4-max", "qwen3.8-max", "qwen3.8-flash")
@@ -41,17 +48,33 @@ def _picker_catalog(force_refresh: bool):
 class QwenSubscriptionProfile(ProviderProfile):
     """Qwen Plus subscription — runtime credential self-heal on the error path."""
 
-    def refresh_runtime_credentials(self, *, reason: str):
-        """Re-mint the CLI subscription token on ``unauthorized`` (401), ``stale``
-        (a non-auth error read as a stale credential) or ``auxiliary_unauthorized``.
-        None = the refresh failed; the caller then surfaces the sign-in card.
+    def refresh_runtime_credentials(self, *, reason: str, rejected_token: str | None = None):
+        """Renew the CLI subscription token on ``unauthorized`` (401), ``stale`` (a non-auth
+        error read as a stale credential) or ``auxiliary_unauthorized``, the way the CLI's
+        ``getAccessToken(signal, rejectedToken)`` does: under a single-flight lock, re-read the
+        shared file and ADOPT a fresher token another request already minted; re-mint only when
+        the file still holds the rejected token (or none). An unconditional force-refresh on every
+        401 redeems the rotating grant each time and revokes the token concurrent requests hold —
+        the rotation storm this guard avoids. None = the refresh failed; the caller surfaces the
+        sign-in card.
         """
         from hermes_cli.auth_constants import AuthError
         from hermes_cli.auth_qwen_subscription import resolve_qwen_subscription_runtime_credentials
-        try:
-            creds = resolve_qwen_subscription_runtime_credentials(force_refresh=True)
-        except AuthError:
-            return None
+        rejected = str(rejected_token or "")
+        with _REFRESH_LOCK:
+            try:
+                # Re-read the shared file; the resolver refreshes only when the token is near
+                # expiry (the CLI's 30s skew), so a fresh file token is returned untouched.
+                creds = resolve_qwen_subscription_runtime_credentials(force_refresh=False)
+                token = str(creds.get("api_key") or "")
+                if token and token != rejected:
+                    # A fresher token already exists — another request/process refreshed, or the
+                    # near-expiry refresh above minted one. Adopt it; do not re-mint.
+                    return token, str(creds.get("base_url") or "") or None
+                # The file still holds the rejected token: re-mint once.
+                creds = resolve_qwen_subscription_runtime_credentials(force_refresh=True)
+            except AuthError:
+                return None
         token = str(creds.get("api_key") or "")
         if not token:
             return None

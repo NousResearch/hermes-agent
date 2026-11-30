@@ -572,7 +572,9 @@ def test_picker_catalog_signed_out_falls_through_to_curated(sub_path):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("reason", ["unauthorized", "stale", "auxiliary_unauthorized"])
-def test_refresh_hook_remints_with_forced_refresh(sub_path, monkeypatch, reason):
+def test_refresh_hook_remints_when_file_still_holds_rejected_token(sub_path, monkeypatch, reason):
+    # The CLI's getAccessToken(rejectedToken) guard: the file still holds the refused bearer,
+    # so the hook re-mints once (re-read first, then a single forced refresh).
     import hermes_cli.auth_qwen_subscription as aqs
     from providers import get_provider_profile
     prof = get_provider_profile("qwen-subscription")
@@ -580,11 +582,92 @@ def test_refresh_hook_remints_with_forced_refresh(sub_path, monkeypatch, reason)
 
     def fake_resolve(**kw):
         calls.append(kw)
-        return {"api_key": "new-at", "base_url": QWEN_SUBSCRIPTION_BASE_URL}
+        token = "old-at" if not kw.get("force_refresh") else "new-at"
+        return {"api_key": token, "base_url": QWEN_SUBSCRIPTION_BASE_URL}
 
     monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", fake_resolve)
-    assert prof.refresh_runtime_credentials(reason=reason) == ("new-at", QWEN_SUBSCRIPTION_BASE_URL)
-    assert calls == [{"force_refresh": True}]
+    assert prof.refresh_runtime_credentials(reason=reason, rejected_token="old-at") == (
+        "new-at", QWEN_SUBSCRIPTION_BASE_URL)
+    assert calls == [{"force_refresh": False}, {"force_refresh": True}]
+
+
+def test_refresh_hook_adopts_fresher_file_token_without_reminting(sub_path, monkeypatch):
+    # The anti-rotation-storm guard: another request/process already minted a fresher token,
+    # so the hook adopts it and never redeems the rotating grant a second time.
+    import hermes_cli.auth_qwen_subscription as aqs
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    calls = []
+
+    def fake_resolve(**kw):
+        calls.append(kw)
+        return {"api_key": "fresh-at", "base_url": QWEN_SUBSCRIPTION_BASE_URL}
+
+    monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", fake_resolve)
+    assert prof.refresh_runtime_credentials(reason="unauthorized", rejected_token="old-at") == (
+        "fresh-at", QWEN_SUBSCRIPTION_BASE_URL)
+    assert calls == [{"force_refresh": False}]
+
+
+def test_refresh_hook_adopts_when_no_rejected_token(sub_path, monkeypatch):
+    # With no rejected bearer to compare, a valid file token is adopted without a forced refresh.
+    import hermes_cli.auth_qwen_subscription as aqs
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    calls = []
+
+    def fake_resolve(**kw):
+        calls.append(kw)
+        return {"api_key": "fresh-at", "base_url": QWEN_SUBSCRIPTION_BASE_URL}
+
+    monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", fake_resolve)
+    assert prof.refresh_runtime_credentials(reason="stale") == ("fresh-at", QWEN_SUBSCRIPTION_BASE_URL)
+    assert calls == [{"force_refresh": False}]
+
+
+def test_refresh_hook_single_flight_serializes_concurrent_401(sub_path, monkeypatch):
+    # Two concurrent 401s in one process: the lock serializes them so exactly ONE forced refresh
+    # happens; the second adopts the first's re-minted token (the CLI's locked getAccessToken).
+    import threading
+    import time
+    import hermes_cli.auth_qwen_subscription as aqs
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    state = {"file_token": "old-at", "mints": 0, "active": 0, "max_active": 0}
+    guard = threading.Lock()
+    barrier = threading.Barrier(2)
+
+    def fake_resolve(**kw):
+        if kw.get("force_refresh"):
+            with guard:
+                state["active"] += 1
+                state["max_active"] = max(state["max_active"], state["active"])
+            time.sleep(0.05)  # health: allow HX013 -- the delay IS the concurrency window under test: it forces an unserialized caller to overlap so the single-flight lock is observable
+            with guard:
+                state["active"] -= 1
+                state["mints"] += 1
+                state["file_token"] = f"minted-{state['mints']}"
+                token = state["file_token"]
+            return {"api_key": token, "base_url": QWEN_SUBSCRIPTION_BASE_URL}
+        with guard:
+            return {"api_key": state["file_token"], "base_url": QWEN_SUBSCRIPTION_BASE_URL}
+
+    monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", fake_resolve)
+    results = []
+
+    def worker():
+        barrier.wait()
+        results.append(prof.refresh_runtime_credentials(reason="unauthorized", rejected_token="old-at"))
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    # The lock serializes the forced refresh: never two at once, exactly one mint, both adopt it.
+    assert state["max_active"] == 1
+    assert state["mints"] == 1
+    assert all(r == ("minted-1", QWEN_SUBSCRIPTION_BASE_URL) for r in results)
 
 
 def test_refresh_hook_none_on_auth_error(sub_path, monkeypatch):
@@ -599,7 +682,7 @@ def test_refresh_hook_none_on_auth_error(sub_path, monkeypatch):
                         code="qwen_subscription_rate_limited", retry_after=30.0, retryable=True)
 
     monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", deny)
-    assert prof.refresh_runtime_credentials(reason="unauthorized") is None
+    assert prof.refresh_runtime_credentials(reason="unauthorized", rejected_token="old-at") is None
 
 
 def test_refresh_hook_none_on_empty_token(sub_path, monkeypatch):
@@ -608,7 +691,7 @@ def test_refresh_hook_none_on_empty_token(sub_path, monkeypatch):
     prof = get_provider_profile("qwen-subscription")
     monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials",
                         lambda **kw: {"api_key": "", "base_url": QWEN_SUBSCRIPTION_BASE_URL})
-    assert prof.refresh_runtime_credentials(reason="unauthorized") is None
+    assert prof.refresh_runtime_credentials(reason="unauthorized", rejected_token="old-at") is None
 
 
 def test_refresh_hook_base_url_none_when_absent(sub_path, monkeypatch):
@@ -617,7 +700,25 @@ def test_refresh_hook_base_url_none_when_absent(sub_path, monkeypatch):
     prof = get_provider_profile("qwen-subscription")
     monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials",
                         lambda **kw: {"api_key": "new-at"})
-    assert prof.refresh_runtime_credentials(reason="unauthorized") == ("new-at", None)
+    assert prof.refresh_runtime_credentials(reason="unauthorized", rejected_token="new-at") == ("new-at", None)
+
+
+def test_aux_refresh_forwards_the_failed_bearer(sub_path, monkeypatch):
+    # The auxiliary 401 path forwards the failed api_key as rejected_token to the profile hook.
+    import agent.auxiliary_client as aux
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    seen = {}
+
+    def spy(*, reason, rejected_token=None):
+        seen["reason"] = reason
+        seen["rejected_token"] = rejected_token
+        return ("fresh-at", QWEN_SUBSCRIPTION_BASE_URL)
+
+    monkeypatch.setattr(prof, "refresh_runtime_credentials", spy)
+    monkeypatch.setattr(aux, "_evict_cached_clients", lambda *a, **k: None)
+    assert aux._refresh_provider_credentials("qwen-subscription", failed_api_key="old-at") is True
+    assert seen == {"reason": "auxiliary_unauthorized", "rejected_token": "old-at"}
 
 
 def test_refresh_notice_names_the_login():

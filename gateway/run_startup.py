@@ -25,7 +25,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
-    is_global_startup_conflict, lock_conflict_with_own_predecessor,
+    is_foreign_startup_conflict, is_global_startup_conflict,
 )
 from gateway.run_shutdown import _log_suppressed, _send_error
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
@@ -1359,10 +1359,9 @@ class GatewayStartupMixin:
                 continue
             # A live foreign token holder is an ownership conflict, not a blip: retryable only for
             # MID-RUN reconnects; at startup route it non-retryable so the gateway exits 78, not deaf.
-            # Our OWN predecessor (restart race) is the exception: it is exiting by contract, so the
-            # adapter keeps its retry and the reconnect watcher takes the lock over (#131875).
-            _conflict = is_global_startup_conflict(adapter.fatal_error_code) and not (
-                lock_conflict_with_own_predecessor(adapter))
+            # A holder on our OWN home (restart race) is the exception: the adapter keeps its
+            # retry and the reconnect watcher takes the lock once it is released (#131875).
+            _conflict = is_foreign_startup_conflict(adapter)
             if _conflict:
                 self._startup_ownership_conflict = True
             _retryable = adapter.fatal_error_retryable and not _conflict
@@ -1456,14 +1455,15 @@ class GatewayStartupMixin:
                 logger.error("Gateway hit a non-retryable startup conflict: %s", reason)
                 self._startup_fail_fatal_config(reason)
                 return True
-            # Every platform is parked, but local clients and cron still need this gateway: exiting 78
-            # would take them all down over one unusable bot. Stay up degraded, like the mixed case.
+            # Every primary platform is parked, but local clients, cron and any queued secondary retry
+            # still need this gateway: exiting 78 would take them all down. Stay up degraded.
             self._startup_parked_platforms = True
             logger.error(
                 "%d configured platform(s) failed to start and are parked (fix the reported error, then "
                 "`hermes gateway restart`): %s. The gateway is DEGRADED — it serves local clients and "
-                "cron with no messaging platform.",
-                len(startup_nonretryable_errors), "; ".join(startup_nonretryable_errors),
+                "cron %s.", len(startup_nonretryable_errors), "; ".join(startup_nonretryable_errors),
+                "while secondary-profile platforms retry" if self._startup_secondary_retry_queued
+                else "with no messaging platform",
             )
             return False
         if startup_nonretryable_errors:

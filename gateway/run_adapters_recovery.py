@@ -23,7 +23,7 @@ from agent.async_utils import consume_detached_task_result
 from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import carry_inbound_dedup, hand_over_held_inbound
-from gateway.restart import is_global_startup_conflict, lock_conflict_with_own_predecessor
+from gateway.restart import is_foreign_startup_conflict
 from gateway.run_shutdown import _log_suppressed
 
 logger = logging.getLogger("gateway.run")
@@ -673,13 +673,12 @@ class GatewaySecondaryReconnectMixin:
         when nothing was built at all (a platform whose creation may still heal)."""
         if not getattr(adapter, "fatal_error_retryable", True):
             return
-        if (adapter is not None and is_global_startup_conflict(getattr(adapter, "fatal_error_code", None))
-                and not lock_conflict_with_own_predecessor(adapter)):
+        if adapter is not None and is_foreign_startup_conflict(adapter):
             # A live foreign token holder is an ownership conflict, not a blip: park it fatal.
             logger.error(
                 # Park it fatal (like ``duplicate_credential``) instead of retry-storming the token every
-                # backoff (#83183). Our own restart predecessor is exempt: it is draining out, so the
-                # queued reconnect takes the lock over once it exits (#131875).
+                # backoff (#83183). A holder on our own home (restart race) is exempt: the queued
+                # reconnect takes the lock once it is released (#131875).
                 "[MULTIPLEX] Profile '%s': %s credential is held by another "
                 "gateway (%s) — parked, not retried. %s", profile_name, platform.value,
                 adapter.fatal_error_code, adapter.fatal_error_message or "",

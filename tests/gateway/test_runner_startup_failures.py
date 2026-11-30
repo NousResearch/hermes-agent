@@ -670,5 +670,8 @@ async def test_own_predecessor_token_lock_at_startup_stays_retryable(monkeypatch
         assert state["gateway_state"] != "startup_failed"
         assert state["platforms"]["telegram"]["state"] == "retrying"
         assert state["platforms"]["telegram"]["error_code"] == "telegram-bot-token_lock"
+        # No "stop that gateway" remedy: for this home it would stop the gateway that is retrying.
+        assert "retrying until it is released" in state["platforms"]["telegram"]["error_message"]
+        assert "gateway stop" not in state["platforms"]["telegram"]["error_message"]
     finally:
         await runner.stop()

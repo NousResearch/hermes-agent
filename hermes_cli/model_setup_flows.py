@@ -424,7 +424,7 @@ def _model_flow_xai_oauth(_config, current_model="", *, args=None):
 
 
 def _model_flow_qwen_oauth(_config, current_model="", *, args=None):
-    """Qwen OAuth menu entry → the living Qwen CLI (subscription) login.
+    """Qwen OAuth menu entry → the current Qwen CLI (subscription) login.
 
     Qwen Portal OAuth was discontinued on 2026-04-15 and the portal no longer
     exists; the current Qwen CLI signs in via the subscription device flow.

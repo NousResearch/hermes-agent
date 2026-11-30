@@ -214,7 +214,7 @@ def test_qwen_refresh_rejection_names_api_key_providers(qwen_env):
 
 def test_model_flow_qwen_oauth_missing_creds_routes_to_cli_login(qwen_env, monkeypatch, capsys):
     """No oauth_creds.json: the entry names the discontinuation once and routes
-    to the living CLI login; the legacy portal model picker is never used."""
+    to the current CLI login; the legacy portal model picker is never used."""
     from hermes_cli.model_setup_flows import _model_flow_qwen_oauth
 
     prompt_called = {"value": False}

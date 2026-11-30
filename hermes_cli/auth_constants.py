@@ -107,7 +107,7 @@ QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120
 # and inference is served at api.qwen.ai/compatible-mode/v1 with the same Bearer token.
 QWEN_SUBSCRIPTION_AUTH_BASE_URL = 'https://auth.qwen.ai'
 QWEN_SUBSCRIPTION_CLIENT_ID = "qwen-code-cli"
-QWEN_SUBSCRIPTION_WEB_ORIGIN = "https://" + "chat.qwen.ai"
+QWEN_SUBSCRIPTION_WEB_ORIGIN = "https://chat.qwen.ai"
 QWEN_SUBSCRIPTION_SCOPE = 'model:invoke profile:read'
 QWEN_SUBSCRIPTION_BASE_URL = 'https://api.qwen.ai/compatible-mode/v1'
 QWEN_SUBSCRIPTION_TOKEN_URL = QWEN_SUBSCRIPTION_AUTH_BASE_URL + '/api/oauth/token'

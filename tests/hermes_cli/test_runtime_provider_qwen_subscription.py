@@ -87,3 +87,9 @@ def test_pool_entry_keeps_explicit_endpoint():
         "qwen-subscription", entry, {}, "", "https://relay.example.test/v1")
     assert api_mode == "chat_completions"
     assert base_url == "https://relay.example.test/v1"
+
+
+def test_pool_entry_simple_mode_row_registered():
+    # The fixed simple-mode row pins chat_completions + the subscription endpoint for
+    # pool entries; deleting it would fall through to the plugin-profile path.
+    assert rp._POOL_ENTRY_SIMPLE_MODES["qwen-subscription"] == ("chat_completions", QWEN_SUBSCRIPTION_BASE_URL)

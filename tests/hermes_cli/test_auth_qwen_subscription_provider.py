@@ -369,7 +369,7 @@ def test_device_login_writes_cli_compatible_file(device_env):
     on_disk = json.loads((device_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
     assert on_disk["baseUrl"] == QWEN_SUBSCRIPTION_AUTH_BASE_URL
     assert on_disk["clientId"] == QWEN_SUBSCRIPTION_CLIENT_ID
-    assert on_disk["webOrigin"] == "https://" + "chat.qwen.ai"
+    assert on_disk["webOrigin"] == "https://chat.qwen.ai"
     # The CLI's signIn writes revision = signInAttempt; pin the fidelity.
     assert on_disk["revision"] == captured["attempt"]
     assert on_disk["tokens"]["access_token"] == "device-at"
@@ -471,7 +471,7 @@ def test_device_flow_sends_waf_safe_user_agent(device_env):
 
 
 # ---------------------------------------------------------------------------
-# Round-1 verifier findings: pins for the tightened protocol edges
+# Protocol edges: refresh form, invalid_grant cleanup, rate-limit cooldown
 # ---------------------------------------------------------------------------
 
 def test_refresh_429_http_date_retry_after(sub_env):
@@ -557,7 +557,7 @@ def test_device_login_429_backs_off(device_env):
 
 
 # ---------------------------------------------------------------------------
-# Round-2 fidelity pins: CLI credentialSchema/deviceSchema boundaries, signIn
+# CLI schema boundaries: credentialSchema/deviceSchema, signIn
 # attempt lifecycle, device-stage cooldown, poll error dispatch
 # ---------------------------------------------------------------------------
 
@@ -720,7 +720,7 @@ def test_whitespace_token_rejected():
 
 
 # ---------------------------------------------------------------------------
-# Round-3 pins: symlink refusal, revision-guarded shared writes, CLI ordering,
+# Shared-file safety: symlink refusal, revision-guarded writes, CLI ordering,
 # scene-tagged authorize URL
 # ---------------------------------------------------------------------------
 
@@ -805,7 +805,7 @@ def test_device_display_uses_cli_authorize_url(device_env):
 
 
 # ---------------------------------------------------------------------------
-# Round-3 B/C pins: models sub-schema, retryAfter finiteness, origin patchability
+# Models sub-schema, retryAfter finiteness, origin patchability
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("models", [[], [123], ["x" * 300], ["a,b"], "garbage", [""], ["   "], ["a\nb"], ["a\u2028b"]],
@@ -841,3 +841,101 @@ def test_device_auth_file_follows_origin_patch(device_env):
     with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses):
         creds = _qwen_subscription_device_code_login(open_browser=False)
     assert creds["auth_file"] == str(device_env / ".qwen" / "subscription_credentials.json")
+
+
+# ---------------------------------------------------------------------------
+# Finiteness and concurrent-write safety
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("header", ["inf", "Infinity", "1e999", "nan", "-inf"])
+def test_retry_after_non_finite_is_zero(header):
+    # A non-finite Retry-After must never reach the cooldown write-back (OverflowError).
+    assert _retry_after_seconds(header) == 0.0
+
+
+def test_refresh_429_non_finite_retry_after_no_crash(sub_env):
+    _write_subscription_creds(sub_env)
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(429, {"error": "rate_limited"}, headers={"Retry-After": "inf"})):
+        with pytest.raises(AuthError) as exc:
+            _refresh_qwen_subscription_tokens(_read_qwen_subscription_credentials())
+    assert exc.value.code == "qwen_subscription_rate_limited"
+    on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
+    assert "retryAfter" not in on_disk  # retry_after == 0 -> no cooldown written
+
+
+@pytest.mark.parametrize("field", ["expires_in", "expiresAt"])
+def test_read_gate_rejects_huge_integer(sub_env, field):
+    creds = _make_subscription_creds()
+    creds["tokens"][field] = 10 ** 400  # JSON arbitrary-precision int; math.isfinite would overflow
+    _write_subscription_creds(sub_env, creds)
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+def test_read_gate_rejects_huge_retry_after(sub_env):
+    _write_subscription_creds(sub_env, _make_subscription_creds(retryAfter={"device": 10 ** 400}))
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+def test_status_huge_integer_does_not_crash(sub_env):
+    creds = _make_subscription_creds()
+    creds["tokens"]["expiresAt"] = 10 ** 400
+    _write_subscription_creds(sub_env, creds)
+    assert get_qwen_subscription_auth_status(refresh=False)["logged_in"] is False
+
+
+def test_refresh_429_writeback_preserves_concurrent_rotation(sub_env):
+    _write_subscription_creds(sub_env)
+    creds = _read_qwen_subscription_credentials()
+    path = sub_env / ".qwen" / "subscription_credentials.json"
+    newer = _make_subscription_creds(access_token="***")
+    newer["revision"] = "99999999-8888-7777-6666-555555555555"
+
+    def post_rotates(*a, **k):
+        path.write_text(json.dumps(newer), encoding="utf-8")  # another client rotates mid-refresh
+        return _Response(429, {"error": "rate_limited"}, headers={"Retry-After": "30"})
+
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=post_rotates):
+        with pytest.raises(AuthError):
+            _refresh_qwen_subscription_tokens(creds)
+    on_disk = json.loads(path.read_text(encoding="utf-8-sig"))
+    assert on_disk["revision"] == newer["revision"]  # the newer rotation is preserved
+    assert "retryAfter" not in on_disk  # the stale cooldown is not clobbered onto the newer file
+
+
+def test_invalid_grant_preserves_newer_concurrent_signin(sub_env):
+    _write_subscription_creds(sub_env)
+    creds = _read_qwen_subscription_credentials()
+    path = sub_env / ".qwen" / "subscription_credentials.json"
+    newer = {"baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL, "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
+             "revision": "99999999-8888-7777-6666-555555555555", "signInAttempt": "new-attempt"}
+
+    def post_rotates(*a, **k):
+        path.write_text(json.dumps(newer), encoding="utf-8")
+        return _Response(400, {"error": "invalid_grant"})
+
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=post_rotates):
+        with pytest.raises(AuthError) as exc:
+            _refresh_qwen_subscription_tokens(creds)
+    assert exc.value.code == "qwen_subscription_refresh_invalid_grant"
+    assert path.exists()  # the newer signIn file is preserved, not deleted
+    assert json.loads(path.read_text(encoding="utf-8-sig"))["signInAttempt"] == "new-attempt"
+
+
+def test_cached_models_are_trimmed(sub_env):
+    _write_subscription_creds(sub_env, _make_subscription_creds(models=[" qwen4-max ", "qwen3.8-max"]))
+    assert qwen_subscription_cached_models() == ["qwen4-max", "qwen3.8-max"]
+
+
+def test_device_cooldown_huge_integer_no_crash(sub_env):
+    # The device cooldown gate reads the raw previous file; a huge device cooldown must
+    # not overflow the rate-limit message (the read gate does not protect this path).
+    import hermes_cli.auth_qwen_subscription as mod
+    prev = _make_subscription_creds(retryAfter={"device": 10 ** 400})
+    _write_subscription_creds(sub_env, prev)
+    attempt = mod._start_device_attempt("attempt-id")
+    assert attempt["signInAttempt"] == "attempt-id"

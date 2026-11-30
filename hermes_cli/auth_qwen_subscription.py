@@ -68,6 +68,18 @@ def _qwen_subscription_model_id_valid(value: Any) -> bool:
     return all(unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") for ch in trimmed)
 
 
+def _is_finite_number(value: Any) -> bool:
+    """A real finite number (not bool). math.isfinite raises OverflowError on integers
+    too large to convert to float (JSON carries arbitrary-precision ints), so a huge
+    expires_in/expiresAt/retryAfter must be rejected as invalid, not crash the read."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _read_shared_subscription_file() -> dict[str, Any] | None:
     """Raw best-effort read of the shared CLI login file.
 
@@ -128,9 +140,9 @@ def _read_qwen_subscription_credentials() -> dict[str, Any]:
         tokens.get("token_type") != "Bearer"
         or not isinstance(tokens.get("scope"), str)
         or not isinstance(expires_in, (int, float)) or isinstance(expires_in, bool)
-        or not math.isfinite(expires_in) or expires_in <= 0
+        or not _is_finite_number(expires_in) or expires_in <= 0
         or not isinstance(expires_at, (int, float)) or isinstance(expires_at, bool)
-        or not math.isfinite(expires_at)
+        or not _is_finite_number(expires_at)
     ):
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     retry_after = data.get("retryAfter")
@@ -141,7 +153,7 @@ def _read_qwen_subscription_credentials() -> dict[str, Any]:
         # schema-checked, and z.number() rejects non-finite values.
         for key in ("device", "refresh", "userinfo"):
             v = retry_after.get(key)
-            if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v)):
+            if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool) or not _is_finite_number(v)):
                 raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     sign_in_attempt = data.get("signInAttempt")
     if sign_in_attempt is not None and (not isinstance(sign_in_attempt, str) or not sign_in_attempt.strip()):
@@ -175,8 +187,9 @@ def _qwen_subscription_token_is_expiring(
 def _retry_after_seconds(header_value: Any) -> float:
     """Server ``Retry-After`` as non-negative seconds: delta-seconds or HTTP-date, as the CLI parses both.
 
-    RFC 7231 delta-seconds are decimal; the CLI's Number() would also accept exotic forms
-    like hex, which no real server sends — float() deliberately parses the RFC form only.
+    Only a finite delta-seconds value is accepted; non-finite forms ('inf', '1e999') fall
+    through to the HTTP-date parse and then to 0.0, mirroring the CLI's Number.isFinite
+    guard so a malformed header can never overflow the cooldown write-back.
     """
     text = str(header_value or "").strip()
     if not text:
@@ -185,7 +198,7 @@ def _retry_after_seconds(header_value: Any) -> float:
         delta = float(text)
     except (TypeError, ValueError):
         delta = None
-    if delta is not None:
+    if delta is not None and math.isfinite(delta):
         return max(0.0, delta)
     try:
         from email.utils import parsedate_to_datetime
@@ -219,7 +232,7 @@ def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, 
         not access_token or not refresh_token
         or payload.get("token_type") != "Bearer"
         or not isinstance(expires_in, (int, float)) or isinstance(expires_in, bool)
-        or not math.isfinite(expires_in) or expires_in <= 0
+        or not _is_finite_number(expires_in) or expires_in <= 0
         or not isinstance(payload.get("scope"), str)
     ):
         raise _qwen_sub_err("Qwen Plus token response missing required fields.", invalid_code)
@@ -285,6 +298,11 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
                     fresh = None
                 if fresh is not None:
                     return fresh
+                # The newer concurrent state (e.g. an in-progress signIn) is not a usable
+                # login yet; preserve it intact rather than destroying it with the cleanup.
+                raise _qwen_sub_err(
+                    f"Qwen Plus refresh token was rejected (invalid_grant). {_SIGN_IN_HINT}",
+                    "qwen_subscription_refresh_invalid_grant", relogin=True)
             # The grant is dead for every client sharing this file. Mirror the CLI's refresh
             # cleanup exactly: a completed login's file is removed so later reads fail locally
             # with the sign-in hint; a file still marked with a signInAttempt keeps its marker
@@ -305,11 +323,15 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
         if response.status_code == 429:
             retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
             if retry_after > 0:
-                prior_map = creds.get("retryAfter")
-                retry_after_map = dict(prior_map) if isinstance(prior_map, dict) else {}
-                retry_after_map["refresh"] = int(time.time() * 1000 + retry_after * 1000)
-                creds["retryAfter"] = retry_after_map
-                _save_qwen_subscription_credentials(creds)
+                # Revision guard, as on the success write-back: a concurrent rotation of
+                # the shared file owns the newer state; do not clobber it with this cooldown.
+                current = _read_shared_subscription_file()
+                if current is None or current.get("revision") == start_revision:
+                    prior_map = creds.get("retryAfter")
+                    retry_after_map = dict(prior_map) if isinstance(prior_map, dict) else {}
+                    retry_after_map["refresh"] = int(time.time() * 1000 + retry_after * 1000)
+                    creds["retryAfter"] = retry_after_map
+                    _save_qwen_subscription_credentials(creds)
             raise AuthError(
                 "Qwen Plus refresh was rate-limited (HTTP 429)." + (f" Response: {body}" if body else ""),
                 provider="qwen-subscription", code="qwen_subscription_rate_limited",
@@ -423,7 +445,7 @@ def qwen_subscription_cached_models() -> list[str]:
     models = creds.get("models")
     if not isinstance(models, list):
         return []
-    return [m for m in models if isinstance(m, str) and m.strip()]
+    return [m.strip() for m in models if isinstance(m, str) and m.strip()]
 
 
 def _qwen_subscription_authorization_url(user_code: str) -> str:
@@ -470,7 +492,9 @@ def _start_device_attempt(attempt: str) -> dict[str, Any]:
     cooldown_ms = prior_cooldown.get("device", 0) if isinstance(prior_cooldown, dict) else 0
     try:
         cooldown_ms = float(cooldown_ms)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        cooldown_ms = 0.0
+    if not math.isfinite(cooldown_ms):
         cooldown_ms = 0.0
     # CLI ordering: signIn stamps the attempt file BEFORE requestWithCooldown's gate, so
     # during a cooldown the file already carries the new signInAttempt marker.
@@ -546,9 +570,9 @@ def _qwen_subscription_device_code_login(
         isinstance(device.get(key), str) and device.get(key)
         for key in ("device_code", "user_code", "verification_uri", "verification_uri_complete")
     ) or not isinstance(expires_value, (int, float)) or isinstance(expires_value, bool) \
-            or not math.isfinite(expires_value) or expires_value <= 0 \
+            or not _is_finite_number(expires_value) or expires_value <= 0 \
             or not isinstance(interval_value, (int, float)) or isinstance(interval_value, bool) \
-            or not math.isfinite(interval_value) or interval_value <= 0 \
+            or not _is_finite_number(interval_value) or interval_value <= 0 \
             or not _is_http_url(device.get("verification_uri")) \
             or not _is_http_url(device.get("verification_uri_complete")):
         raise _qwen_sub_err(
@@ -611,7 +635,8 @@ def _qwen_subscription_device_code_login(
             candidate = poll.json()
         except ValueError as exc:
             # The CLI's pollForToken throws invalid_response here instead of retrying: with
-            # the explicit WAF-safe UA, a 200 non-JSON body is a protocol failure, not weather.
+            # the explicit WAF-safe UA, a 200 non-JSON body is a protocol failure, not a
+            # transient network condition to retry.
             raise _qwen_sub_err(
                 f"Qwen Plus sign-in poll returned invalid JSON: {exc}",
                 "qwen_subscription_login_invalid_response") from exc

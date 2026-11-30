@@ -30,8 +30,20 @@ export function usePluginProbe(unavailableMessage: string, gatewayProbe?: Gatewa
       const probeFn = window.hermesDesktop?.probePluginRepo
       const viaGateway = gateway.current
 
-      const run: Promise<ProbeResult> = probeFn
-        ? probeFn(ref ? { identifier: repo, ref } : { identifier: repo })
+      const nativeRun = probeFn?.(ref ? { identifier: repo, ref } : { identifier: repo })
+
+      const run: Promise<ProbeResult> = nativeRun
+        ? nativeRun.then(async native => {
+            // Host authority, not the client binary, decides which powers exist. Older hosts
+            // retain the native inspection and install pending, never with inferred grants.
+            if (!native.ok || !native.agent || !viaGateway) {
+              return native
+            }
+
+            const host = await viaGateway(repo)
+
+            return host.ok && host.capabilities ? host : native
+          })
         : viaGateway
           ? viaGateway(repo)
           : Promise.resolve({

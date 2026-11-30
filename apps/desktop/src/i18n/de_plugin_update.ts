@@ -2,6 +2,10 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override. */
 export const dePluginUpdate: PluginUpdateTranslations = {
+  capabilitiesTitle: 'Host-Berechtigungen',
+  capabilitiesHint:
+    'Wähle die erlaubten Berechtigungen. Nicht ausgewählte bleiben aus. Plugins laufen als normales Python, nicht in einer Sandbox.',
+  capabilityUnavailable: 'auf diesem Hermes nicht verfügbar',
   folderAccess: {
     title: 'Ordnerzugriff',
     hint: (name: string) => `${name} darf Dateien in diesen Ordnern lesen und ändern. Ein Widerruf gilt sofort.`,
@@ -30,5 +34,5 @@ export const dePluginUpdate: PluginUpdateTranslations = {
   updateScanConfirm: 'Trotzdem aktualisieren',
   updateScanBlocked: name =>
     `Die Sicherheitsprüfung hat das Update von ${name} blockiert (Urteil „gefährlich“). Das lässt sich nicht übergehen.`,
-  updatedGit: name => `${name} wurde auf den neuesten Commit aktualisiert.`,
+  updatedGit: name => `${name} wurde auf den neuesten Commit aktualisiert.`
 }

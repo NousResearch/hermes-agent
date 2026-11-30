@@ -16,6 +16,10 @@ export const arCapabilities = {
   },
   skills: {
     plugins: {
+      capabilitiesTitle: 'قدرات المضيف',
+      capabilitiesHint:
+        'اختر القدرات المسموح بها. تبقى القدرات غير المحددة معطلة. تعمل الإضافات كبرامج Python عادية، لا في بيئة معزولة.',
+      capabilityUnavailable: 'غير متاح على هذا Hermes',
       ...arPluginPreviewAccess,
       ...arPluginUpdateAll,
       pageBlurb: 'يمكن للإضافة توسيع هذا التطبيق أو الوكيل أو كليهما — ولكل جزء مفتاح تشغيل مستقل.',

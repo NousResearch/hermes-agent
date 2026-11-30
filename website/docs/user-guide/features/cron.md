@@ -737,7 +737,9 @@ profile's history.
 `deliver` omitted or `origin`, delivers to `inbox`. Before this, such a job wrote its result
 into the creating chat as a note. Jobs created in the Bot Chat keep Bot Chat delivery, and
 CLI/TUI jobs keep the local-chat note. A script-only job (`no_agent`) writes no run session, so it
-keeps its old default.
+keeps its old default, and an explicit `inbox` target on one is refused when the job is created
+or updated. A fire that fails before its run session exists has nothing to file, so its notice
+goes to the chat that created the job, as `origin` did.
 
 **Continuing.** Open an item and reply from the Desktop or the Web app. A run that finished becomes
 an ordinary chat on the surface you reply from: on that first message the session's frozen cron

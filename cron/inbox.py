@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from typing import Optional
 
 logger = logging.getLogger("cron.scheduler")
@@ -45,6 +46,19 @@ def script_job_error(no_agent: bool, *delivers: Optional[str]) -> Optional[str]:
 
 def inbox_target() -> dict:
     return {"platform": INBOX_PLATFORM, "chat_id": "", "thread_id": None}
+
+
+def target_for(job: dict, creating_chat: Callable[[], Optional[dict]]) -> Optional[dict]:
+    """The Inbox target, or the chat that created the job for a fire that failed before its run session
+    existed (a refused admission): that notice has nothing to file, and ``origin`` is where it went before
+    the Inbox default. A job not firing (no execution id) resolves to the Inbox."""
+    if not job.get("execution_id"):
+        return inbox_target()
+    from persistence_assembly import open_persistence, profile_scope
+    if _run_session(open_persistence(profile_scope()), job):
+        return inbox_target()
+    logger.info("Job '%s': no run session to file into the Inbox; delivering to its creating chat", job.get("id"))
+    return creating_chat()
 
 
 def default_deliver(deliver: Optional[str]) -> Optional[str]:

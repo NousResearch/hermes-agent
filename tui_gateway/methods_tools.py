@@ -1743,7 +1743,7 @@ def _plugins_install(rid, params):
     _ensure_plugin_activation_listener()
     result = _tools_mod("hermes_cli.plugins_cmd").dashboard_install_plugin(
         ident, force=bool(params.get("force")), enable=params.get("enable", True), catalog_name=catalog_name or None,
-        ref=str(params.get("ref") or "").strip() or None,
+        ref=str(params.get("ref") or "").strip() or None, capability_consent=params.get("capability_consent"),
         inspected_sha=str(params.get("inspected_sha") or "").strip() or None)
     if not result.get("ok"):
         return _err(rid, 5026, result.get("error") or "install failed", data=_refusal_data(result))

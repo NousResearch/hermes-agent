@@ -562,8 +562,23 @@ capabilities:          # privileged host surfaces you request (consent flow)
 
 If your plugin needs a privileged host surface — overriding a built-in tool,
 picking the model for `ctx.llm` calls, etc. — declare it in `capabilities:`.
-At install/enable time the user sees the list and consents once; if a later
-version adds a capability, the update flow asks again for just the addition.
+At install/enable time the user sees the list and consents explicitly.
+Desktop shows supported powers as unchecked choices in the existing Install confirmation;
+unsupported declarations are listed as **not available on this Hermes**, never granted.
+The backend checks the exact reviewed source commit and declaration hash before publication,
+then saves the approved subset before activation. Installing with no choices leaves the
+powers pending. Catalog verification, `enable: true` and dependency consent are not capability consent.
+
+The CLI prints the same declaration, including unavailable capabilities, and prompts with
+a default-No question. For unattended installs, repeat `--grant-capability <id>` for the
+explicit subset to approve, for example:
+
+```bash
+hermes plugins install example/plugin --enable --yes-deps --grant-capability conversation.cards
+```
+
+Without that flag a non-interactive install grants nothing. Existing grants are retained.
+If a later version adds a capability, it needs a fresh review.
 Undeclared or unconsented capabilities are simply off (fail closed), so
 **probe before using them and degrade gracefully**:
 

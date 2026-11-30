@@ -84,7 +84,10 @@ def detect_components(root: Path, fallback_name: str) -> dict[str, Any]:
     if agent:
         agent_name = (_manifest_name(yaml_manifest) or _manifest_name(_read_manifest(portable, json.loads))
                       or fallback_name)
-    return {"agent": agent, "desktop": desktop, "agent_name": agent_name}
+    from hermes_cli.plugin_capabilities import capability_disclosure
+    disclosure = capability_disclosure(yaml_manifest)
+    return {"agent": agent, "desktop": desktop, "agent_name": agent_name,
+            **({"capabilities": disclosure} if agent and disclosure["declared"] else {})}
 
 
 def _desktop_folder_name(git_url: str, subdir: Optional[str]) -> str:
@@ -143,7 +146,8 @@ def inspect_plugin_source(identifier: str, *, catalog_name: Optional[str] = None
 
 def _copy(result: dict[str, Any]) -> dict[str, Any]:
     """Each caller gets its own answer: one shared by joined requests must not be edited through another."""
-    return {**result, "warnings": list(result["warnings"])}
+    import copy
+    return copy.deepcopy(result)
 
 
 def forget_inspection(identifier: str, *, catalog_name: Optional[str] = None) -> None:

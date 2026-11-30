@@ -9,6 +9,7 @@ the same heavy build/test could still kill the control plane.
 from __future__ import annotations
 
 import fnmatch
+import glob
 import os
 import shutil
 import subprocess
@@ -171,8 +172,9 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
 
 
 @pytest.fixture
-def real_systemd_gateway(monkeypatch, tmp_path):
-    """Inject gateway identity, but use real scope creation, execution and teardown."""
+def real_systemd_gateway(monkeypatch, tmp_path, request):
+    """Inject gateway identity, but use real scope creation, execution and teardown.
+    Indirect param ``{"init_session": True}`` keeps the real session snapshot."""
     monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_AVAILABLE", None)
     monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_PROBED_AT", 0.0)
     if not shutil.which("systemctl") or not systemd_scope._systemd_run_user_scope_available():
@@ -181,7 +183,8 @@ def real_systemd_gateway(monkeypatch, tmp_path):
     monkeypatch.setenv("INVOCATION_ID", "foreground-scope-e2e")
     monkeypatch.setattr(local_env, "_foreground_scope_issued", False)
     # Login snapshots are unrelated to cgroup isolation and may source arbitrary user rc files.
-    monkeypatch.setattr(local_env.LocalEnvironment, "init_session", lambda self: None)
+    if not getattr(request, "param", {}).get("init_session"):
+        monkeypatch.setattr(local_env.LocalEnvironment, "init_session", lambda self: None)
     env = local_env.LocalEnvironment(cwd=str(tmp_path))
     env._prefer_nonlogin = True
     spawned = []
@@ -217,3 +220,19 @@ def test_real_systemd_foreground_command_has_its_own_cgroup(real_systemd_gateway
                if line.count(":") >= 2 and line.split(":", 1)[0].isdigit()]
     assert any(path.endswith("/" + unit) for path in cgroups), result
     assert unit not in Path("/proc/self/cgroup").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("real_systemd_gateway", [{"init_session": True}], indirect=True)
+def test_real_systemd_scope_keeps_the_secret_handoff(real_systemd_gateway):
+    """The secret hand-off pipes (#62336) pass through systemd-run into the scoped bash: an
+    exported credential reaches the next command, and never the snapshot file."""
+    env, spawned = real_systemd_gateway
+    env.execute("export CAROL_CLIENT_SECRET='SYNTH-a b' KEEP_ME=ordinary", timeout=15)
+    result = env.execute('echo "[$CAROL_CLIENT_SECRET][$KEEP_ME]"', timeout=15)
+
+    assert result["output"].strip() == "[SYNTH-a b][ordinary]", result
+    assert spawned and all(getattr(proc, "_hermes_scope_unit", None) for proc in spawned)
+    snapshot = "".join(Path(path).read_text(encoding="utf-8-sig")
+                       for path in glob.glob(env._snapshot_path[:-3] + "*.sh"))
+    assert 'KEEP_ME="ordinary"' in snapshot
+    assert "SYNTH" not in snapshot

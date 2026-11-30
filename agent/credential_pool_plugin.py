@@ -133,7 +133,9 @@ def plugin_row_is_expiring(entry: PooledCredential, *, unreadable: bool = False)
     try:
         return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _EXPIRY_SKEW_MS
     except (TypeError, ValueError, OverflowError):
-        if (entry.provider, entry.id) not in _UNREADABLE_EXPIRY_WARNED and len(_UNREADABLE_EXPIRY_WARNED) < 256:
+        if (entry.provider, entry.id) not in _UNREADABLE_EXPIRY_WARNED:
+            if len(_UNREADABLE_EXPIRY_WARNED) >= 256:  # bound the set; a row may warn again after a reset
+                _UNREADABLE_EXPIRY_WARNED.clear()
             _UNREADABLE_EXPIRY_WARNED.add((entry.provider, entry.id))
             logger.warning(
                 "%s credential %s (%s) has an unreadable expires_at_ms, so Hermes cannot renew it ahead of expiry. "

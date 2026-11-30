@@ -505,3 +505,23 @@ def test_a_row_rotated_on_disk_is_adopted_on_mains_rule_even_for_a_late_401(endp
     got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
 
     assert (endpoint.posts, got.access_token) == ([], "claude-3-at-1")
+
+
+def test_a_sibling_rotated_bearer_with_an_unreadable_expiry_is_not_adopted(endpoint, fake_pool_store, monkeypatch):
+    monkeypatch.setattr("agent.credential_pool_plugin._UNREADABLE_EXPIRY_WARNED", set())
+    row = replace(_row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1"), expires_at_ms="malformed")
+    pool = CredentialPool("anthropic", [row])
+    fake_pool_store["anthropic"] = [row.to_dict()]
+
+    pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+
+    assert endpoint.posts == ["claude-3-rt-1"], "an in-memory bearer of unknown expiry was adopted"
+
+
+def test_a_peers_benched_verdict_never_downgrades_our_dead_row(endpoint, fake_pool_store):
+    pool = CredentialPool("anthropic", [replace(_row("claude-3"), last_status=STATUS_DEAD)])
+    fake_pool_store["anthropic"] = [replace(_row("claude-3"), last_status=STATUS_EXHAUSTED).to_dict()]
+
+    pool._sync_entry_from_pool_store(pool._find(lambda e: e.id == "claude-3"))
+
+    assert _status(pool, "claude-3") == STATUS_DEAD

@@ -199,6 +199,8 @@ with a name allows that one name only.
 | `agent.retry_utils` | `parse_retry_after_seconds` | plugins/index.md § Read a Retry-After header the way Hermes does |
 | `agent.aux_accounting` | `main_endpoint_pricing_key` | plugins/index.md § Price a main-endpoint call with the key Hermes uses |
 | `hermes_cli.version_info` | `hermes_user_agent` | plugins/index.md § Send the Hermes User-Agent header |
+| `hermes_cli.auth_xai` | `resolve_xai_http_credentials` | plugins/index.md § Call xAI with the credentials Hermes resolves |
+| `hermes_cli.auth_xai` | `has_xai_credentials` | plugins/index.md § Call xAI with the credentials Hermes resolves |
 | `hermes_cli.chat_launch` | `hermes_command` | user-guide/features/plugins.md § A plugin with its own chat client |
 | `hermes_cli.chat_launch` | `print_exit_summary` | user-guide/features/plugins.md § A plugin with its own chat client |
 | `hermes_cli.gateway_chat` | `shell_client_env` | user-guide/features/plugins.md § A plugin with its own chat client |

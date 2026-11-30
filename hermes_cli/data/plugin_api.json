@@ -274,6 +274,13 @@
       ]
     },
     {
+      "source": "plugins/index.md § Call xAI with the credentials Hermes resolves",
+      "entries": [
+        "hermes_cli.auth_xai:resolve_xai_http_credentials",
+        "hermes_cli.auth_xai:has_xai_credentials"
+      ]
+    },
+    {
       "source": "user-guide/features/plugins.md § A plugin with its own chat client",
       "entries": [
         "hermes_cli.chat_launch:hermes_command",

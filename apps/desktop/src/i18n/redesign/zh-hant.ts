@@ -2,6 +2,10 @@ import type { RedesignOverlay } from './types'
 
 // Traditional Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhHantRedesign: RedesignOverlay = {
+  inbox: {
+    emptyDesc: '例行任務完成後，結果會出現在這裡。',
+    newResultsTitle: (count: number) => `${count} 則新的例行任務結果`
+  },
   sharedMetrics: {
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和例行任務的數量',
     collectedUsage: '智慧體品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
@@ -128,6 +132,10 @@ export const zhHantRedesign: RedesignOverlay = {
       kinds: {
         input: {
           description: '智慧體提出了問題，或需要密碼或密鑰。'
+        },
+        inbox: {
+          label: '例行任務結果',
+          description: '一個例行任務已完成，結果已在收件匣中。'
         }
       }
     },

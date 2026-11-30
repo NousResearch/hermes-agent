@@ -4,6 +4,10 @@ import type { RedesignOverlay } from './types'
 
 // Russian wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const ruRedesign: RedesignOverlay = {
+  inbox: {
+    emptyDesc: 'Когда регулярная задача завершится, её результат появится здесь.',
+    newResultsTitle: (count: number) => `Новых результатов регулярных задач: ${count}`
+  },
   sharedMetrics: {
     collectedMilestones:
       'Настройка: какие шаги завершены, подключения провайдеров, сколько навыков, плагинов и регулярных задач',
@@ -160,6 +164,10 @@ export const ruRedesign: RedesignOverlay = {
       kinds: {
         input: {
           description: 'Агент задал вопрос или требует пароль/секрет.'
+        },
+        inbox: {
+          label: 'Результаты регулярных задач',
+          description: 'Регулярная задача завершилась, и её результат находится во входящих.'
         }
       }
     },

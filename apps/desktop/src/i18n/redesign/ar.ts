@@ -2,6 +2,10 @@ import type { RedesignOverlay } from './types'
 
 // Arabic wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const arRedesign: RedesignOverlay = {
+  inbox: {
+    emptyDesc: 'عند انتهاء مهمة روتينية، تصل نتيجتها إلى هنا.',
+    newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام الروتينية`
+  },
   sharedMetrics: {
     collectedMilestones: 'الإعداد: الخطوات المكتملة، واتصالات المزوّدين، وعدد المهارات والإضافات والمهام الروتينية',
     sending:
@@ -270,6 +274,10 @@ export const arRedesign: RedesignOverlay = {
       kinds: {
         input: {
           description: 'طرح الوكيل سؤالا أو يحتاج إلى كلمة مرور أو سر.'
+        },
+        inbox: {
+          label: 'نتائج المهام الروتينية',
+          description: 'انتهت مهمة روتينية ووصلت نتيجتها إلى البريد الوارد.'
         }
       }
     },

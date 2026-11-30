@@ -2,6 +2,10 @@ import type { RedesignOverlay } from './types'
 
 // Spanish wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const esRedesign: RedesignOverlay = {
+  inbox: {
+    emptyDesc: 'Cuando termina una rutina, su resultado llega aquí.',
+    newResultsTitle: (count: number) => `${count} resultados nuevos de rutinas`
+  },
   sharedMetrics: {
     sending:
       'Si compartes, Hermes envía las estadísticas a Nous una vez al día con un ID aleatorio para este agente. Salvo un aviso único de que Hermes se instaló, las estadísticas de antes de aceptar nunca se envían. Puedes cambiarlo cuando quieras en Configuración.',
@@ -355,6 +359,10 @@ export const esRedesign: RedesignOverlay = {
       kinds: {
         input: {
           description: 'El agente hizo una pregunta o necesita una contraseña o un secreto.'
+        },
+        inbox: {
+          label: 'Resultados de rutinas',
+          description: 'Una rutina terminó y su resultado está en la Bandeja de entrada.'
         }
       }
     },

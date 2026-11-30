@@ -2,6 +2,10 @@ import type { RedesignOverlay } from './types'
 
 // Japanese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const jaRedesign: RedesignOverlay = {
+  inbox: {
+    emptyDesc: 'ルーティンが完了すると、その結果がここに届きます。',
+    newResultsTitle: (count: number) => `ルーティンの新しい結果が ${count} 件あります`
+  },
   sharedMetrics: {
     collectedMilestones: 'セットアップ：完了したステップ、プロバイダーの接続、スキル・プラグイン・ルーティンの数',
     sending:
@@ -237,6 +241,10 @@ export const jaRedesign: RedesignOverlay = {
       kinds: {
         input: {
           description: 'エージェントが質問したか、パスワードやシークレットを必要としています。'
+        },
+        inbox: {
+          label: 'ルーティンの結果',
+          description: 'ルーティンが完了し、その結果が受信トレイに届きました。'
         }
       }
     },

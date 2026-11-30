@@ -2,6 +2,10 @@ import type { RedesignOverlay } from './types'
 
 // German wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const deRedesign: RedesignOverlay = {
+  inbox: {
+    emptyDesc: 'Wenn eine Routine fertig ist, landet ihr Ergebnis hier.',
+    newResultsTitle: (count: number) => `${count} neue Routine-Ergebnisse`
+  },
   sharedMetrics: {
     collectedMilestones:
       'Einrichtung: welche Schritte abgeschlossen sind, Anbieterverbindungen, wie viele Skills, Plugins und Routinen',
@@ -375,6 +379,10 @@ export const deRedesign: RedesignOverlay = {
       kinds: {
         input: {
           description: 'Der Agent hat eine Frage gestellt oder braucht ein Passwort oder Geheimnis.'
+        },
+        inbox: {
+          label: 'Routine-Ergebnisse',
+          description: 'Eine Routine ist fertig und ihr Ergebnis liegt im Posteingang.'
         }
       }
     },

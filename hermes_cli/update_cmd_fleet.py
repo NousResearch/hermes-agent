@@ -1292,10 +1292,12 @@ def _repair_unit_without_fatal_exit_park(svc_name: str, scope: str) -> None:
 def _restart_one_systemd_gateway_unit(
     svc_name: str, *, scope: str, scope_cmd: list, drain_budget: float, _manage_cmd_cache: dict,
     restarted_services: list, failed_or_stale_units: list, self_restart_pending: set | None = None,
+    left_running: set | None = None,
 ) -> None:
     """Restart one active systemd gateway/serve unit: graceful SIGUSR1 drain, then forced restart.
 
-    Appends settled names to ``restarted_services`` and failures to ``failed_or_stale_units``.
+    Appends settled names to ``restarted_services`` and failures to ``failed_or_stale_units``; the
+    MainPID of a unit deliberately not restarted goes to ``left_running``.
     """
     check = _systemctl(scope_cmd + ["is-active", svc_name], timeout=5)
     if check.stdout.strip() != "active":
@@ -1309,6 +1311,8 @@ def _restart_one_systemd_gateway_unit(
     if _needs_sudo(scope) and system_unit_launches_stale_runtime(svc_name, scope):
         failed_or_stale_units.append(svc_name)
         warn_stale_system_unit_left_running(svc_name)
+        if left_running is not None and (pid := _unit_main_pid(scope_cmd, svc_name)) > 0:
+            left_running.add(pid)  # fleet verification must not drain it into the same respawn
         return
 
     # None ⇒ no non-interactive privilege path; avoid manage-units verbs
@@ -1407,6 +1411,7 @@ def _restart_one_systemd_gateway_unit(
 
 def _restart_systemd_gateway_units(
     restarted_services, failed_or_stale_units, restarted_scoped_units, drain_budget, self_restart_pending=None,
+    left_running=None,
 ):
     """Restart every active hermes-gateway*/hermes-serve* systemd unit (user + system).
 
@@ -1483,6 +1488,7 @@ def _restart_systemd_gateway_units(
                 restarted_services=restarted_services,
                 failed_or_stale_units=failed_or_stale_units,
                 self_restart_pending=self_restart_pending,
+                left_running=left_running,
             )
         except subprocess.TimeoutExpired as exc:
             _on_unit_timeout(svc_name, exc)
@@ -1532,6 +1538,9 @@ class _GatewayRestartOutcome:
     #: (``_drain_or_signal_gateway_for_update`` branch 1): they restart only after this process
     #: exits, so the fleet matrix renders them as pending instead of STALE (#119597).
     self_restart_pending_pids: set = field(default_factory=set)
+    #: MainPIDs of system units left running because restarting them would boot a stale runtime
+    #: (#151375); the stale-survivor escalation must not drain them into that same respawn.
+    left_running_pids: set = field(default_factory=set)
     #: Units the restart phase itself could not restart. Verification warns about the ones its fleet
     #: probe does not prove current: a timed-out ``systemctl`` call can still bring its unit up. Not
     #: ``failed_or_stale_units``: the Windows resume merge and an aborted phase add to that list, and
@@ -1811,7 +1820,7 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
 
         _restart_systemd_gateway_units(
             out.restarted_services, out.failed_or_stale_units, restarted_scoped_units, _drain_budget,
-            out.self_restart_pending_pids,
+            out.self_restart_pending_pids, out.left_running_pids,
         )
 
         # macOS: EVERY ai.hermes.gateway* LaunchAgent (systemd parity).

@@ -255,10 +255,11 @@ def inherit_parent_acl(path: Path) -> bool:
     DACL makes the root inherit from its parent, and Windows propagates that down the tree in place
     of the entries the children inherited from the staging folder. Explicit entries are kept.
 
-    A parent whose own grants are "this folder only" (explicit entries without container
-    inheritance, or marked no-propagate) passes them nothing, and an empty DACL inheriting nothing
-    denies everyone. Those explicit entries are copied onto the root as inheritable ones, so the
-    tree ends with the parent's access either way.
+    A parent that grants only "this folder only" (no allow entry inherits into subfolders past
+    its children) passes the root nothing, and an empty DACL inheriting nothing denies everyone,
+    the installing process included. Only then the root also gets one explicit inheritable
+    full-control entry for the token's user, the account that just wrote the tree; no other
+    account's access is widened.
 
     Best effort, never raises: a volume without ACLs (FAT, some shares) keeps what it had. Returns
     whether the DACL was applied; always False off Windows.
@@ -287,33 +288,57 @@ def inherit_parent_acl(path: Path) -> bool:
         if not parent_dacl.value:  # a NULL DACL grants everyone and passes nothing down
             return False
         size = int.from_bytes(ctypes.string_at(parent_dacl.value + 2, 2), "little")
-        aces = _parent_only_aces(ctypes.string_at(parent_dacl.value, size))
+        inherits = _passes_access_below(ctypes.string_at(parent_dacl.value, size))
     finally:
         kernel32.LocalFree(descriptor)
-    acl = ctypes.create_string_buffer(_acl_bytes(aces))
+    user = None if inherits else _token_user_sid(advapi, kernel32)
+    acl = ctypes.create_string_buffer(_acl_bytes([] if user is None else [_full_control_ace(user)]))
     return advapi.SetNamedSecurityInfoW(os.fspath(path), se_file_object, dacl | unprotected_dacl,
                                         None, None, acl, None) == 0
 
 
-_ACCESS_ALLOWED, _ACCESS_DENIED = 0, 1
-_OBJECT_INHERIT, _CONTAINER_INHERIT, _NO_PROPAGATE, _INHERIT_ONLY, _INHERITED = 0x01, 0x02, 0x04, 0x08, 0x10
+_ACCESS_ALLOWED = 0
+_OBJECT_INHERIT, _CONTAINER_INHERIT, _NO_PROPAGATE = 0x01, 0x02, 0x04
+_FILE_ALL_ACCESS = 0x001F01FF
 
 
-def _parent_only_aces(acl: bytes) -> list[bytes]:
-    """The explicit plain allow/deny entries of a raw ACL that apply to its folder but never reach
-    a grandchild folder, rewritten as explicit object+container-inheriting entries, denies first."""
-    denied: list[bytes] = []
-    allowed: list[bytes] = []
+def _passes_access_below(acl: bytes) -> bool:
+    """Whether a raw ACL holds an allow entry that subfolders below its children still inherit."""
     offset = 8  # sizeof(ACL)
     for _ in range(int.from_bytes(acl[4:6], "little")):
         kind, flags, size = acl[offset], acl[offset + 1], int.from_bytes(acl[offset + 2:offset + 4], "little")
-        ace, offset = acl[offset:offset + size], offset + size
-        reaches_below = flags & _CONTAINER_INHERIT and not flags & _NO_PROPAGATE
-        if kind not in (_ACCESS_ALLOWED, _ACCESS_DENIED) or flags & (_INHERITED | _INHERIT_ONLY) or reaches_below:
-            continue
-        rewritten = bytes((kind, _OBJECT_INHERIT | _CONTAINER_INHERIT)) + ace[2:]
-        (denied if kind == _ACCESS_DENIED else allowed).append(rewritten)
-    return denied + allowed
+        if kind == _ACCESS_ALLOWED and flags & _CONTAINER_INHERIT and not flags & _NO_PROPAGATE:
+            return True
+        offset += size
+    return False
+
+
+def _token_user_sid(advapi, kernel32) -> bytes | None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                           ctypes.POINTER(wintypes.DWORD)]
+    advapi.GetLengthSid.argtypes = [ctypes.c_void_p]
+    token, needed = wintypes.HANDLE(), wintypes.DWORD()
+    if not advapi.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        return None
+    try:
+        buffer = ctypes.create_string_buffer(256)  # TOKEN_USER: a SID is at most 68 bytes
+        if not advapi.GetTokenInformation(token, 1, buffer, ctypes.sizeof(buffer), ctypes.byref(needed)):  # TokenUser
+            return None
+        sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+        return ctypes.string_at(sid, advapi.GetLengthSid(sid))
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _full_control_ace(sid: bytes) -> bytes:
+    header = bytes((_ACCESS_ALLOWED, _OBJECT_INHERIT | _CONTAINER_INHERIT)) + (8 + len(sid)).to_bytes(2, "little")
+    return header + _FILE_ALL_ACCESS.to_bytes(4, "little") + sid
 
 
 def _acl_bytes(aces: list[bytes]) -> bytes:

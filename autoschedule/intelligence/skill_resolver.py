@@ -1,5 +1,6 @@
 """Skill Resolution Engine - detects and selects required skills for tasks."""
 
+import dataclasses
 import logging
 import os
 import re
@@ -315,18 +316,14 @@ class SkillResolver:
             content = skill_file.read_text(encoding="utf-8")
 
             # Extract frontmatter
-            import re
-
             frontmatter_match = re.match(
                 r"^---\s*\n(.*?)\n---\s*\n", content, re.DOTALL
             )
             if not frontmatter_match:
                 return None
 
-            import yaml
-
-            frontmatter = yaml.safe_load(frontmatter_match.group(1))
-            if not isinstance(frontmatter, dict):
+            frontmatter = self._parse_frontmatter(frontmatter_match.group(1))
+            if not isinstance(frontmatter, dict) or not frontmatter:
                 return None
 
             name = frontmatter.get("name", skill_dir.name)
@@ -351,6 +348,44 @@ class SkillResolver:
         except Exception as e:
             logger.debug(f"Failed to parse skill {skill_file}: {e}")
             return None
+
+    def _parse_frontmatter(self, raw: str) -> dict:
+        """SKILL.md frontmatter as a dict.
+
+        PyYAML is optional: without it the resolver used to index NOTHING (each
+        ``import yaml`` raised inside a per-skill ``except`` at debug level — an
+        invisible empty index, so skill resolution silently no-opped). The
+        fallback reads the flat ``key: value`` / inline-``[a, b]`` shapes this
+        resolver consumes (name, description, category, tags); anything richer
+        still needs PyYAML and yields {} rather than a wrong parse.
+        """
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            try:
+                data = yaml.safe_load(raw)
+            except Exception:
+                return {}
+            return data if isinstance(data, dict) else {}
+
+        data = {}
+        for line in raw.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or ":" not in stripped:
+                continue
+            key, _, value = stripped.partition(":")
+            key = key.strip()
+            value = value.strip()
+            if not key:
+                continue
+            if value.startswith("[") and value.endswith("]"):
+                items = [v.strip().strip("'\"") for v in value[1:-1].split(",")]
+                data[key] = [v for v in items if v]
+            else:
+                data[key] = value.strip("'\"")
+        return data
 
     def _determine_trust_level(
         self, skill_dir: Path, frontmatter: dict
@@ -388,10 +423,16 @@ class SkillResolver:
 
         return list(set(tags))
 
-    def resolve_skills(
+    def _resolve_all(
         self, task: Task, project_context: Optional[dict[str, Any]] = None
     ) -> list[SkillMatch]:
-        """Resolve required skills for a task."""
+        """Every candidate match for *task*, ranked and capped — NO trust filter.
+
+        The capability queries (``get_missing_skills``,
+        ``can_execute_with_available_skills``) must see UNKNOWN/UNTRUSTED
+        matches: filtering them out first made both queries structurally
+        always-green (a missing required skill was invisible to them).
+        """
         # Start with explicitly required skills
         required_skills = set(task.required_skills)
 
@@ -430,6 +471,14 @@ class SkillResolver:
             if m.relevance_score >= self.config.min_relevance_score
         ]
 
+        return unique_matches
+
+    def resolve_skills(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[SkillMatch]:
+        """Resolve required skills for a task (trusted matches only by default)."""
+        unique_matches = self._resolve_all(task, project_context)
+
         # Filter by trust level if not allowing unknown
         if not self.config.allow_unknown_skills:
             unique_matches = [
@@ -463,10 +512,15 @@ class SkillResolver:
             for fw in project_context.get("frameworks", []):
                 inferred.add(fw)
 
-        # Match keywords
+        # Match keywords on token boundaries. Plain substring matching made
+        # short keywords fire inside longer words ("r " inside "for this"
+        # inferred an R skill; "ts" inside unrelated words inferred TypeScript),
+        # polluting the candidate set with phantom skills.
         for skill, keywords in self.SKILL_KEYWORDS.items():
             for keyword in keywords:
-                if keyword.lower() in text:
+                if re.search(
+                    rf"(?<!\w){re.escape(keyword.strip().lower())}(?!\w)", text
+                ):
                     inferred.add(skill)
                     break
 
@@ -504,9 +558,8 @@ class SkillResolver:
 
         # Exact match
         if skill_name in self._skill_index:
-            match = self._skill_index[skill_name]
-            match.relevance_score = self._calculate_relevance(
-                match, task, project_context
+            match = self._score_match(
+                self._skill_index[skill_name], task, project_context
             )
             matches.append(match)
             return matches
@@ -514,10 +567,7 @@ class SkillResolver:
         # Fuzzy match
         for indexed_name, match in self._skill_index.items():
             if self._fuzzy_match(skill_name, indexed_name):
-                match.relevance_score = self._calculate_relevance(
-                    match, task, project_context
-                )
-                matches.append(match)
+                matches.append(self._score_match(match, task, project_context))
 
         # If no match found, create a placeholder for missing skill
         if not matches:
@@ -543,10 +593,26 @@ class SkillResolver:
         for skill_name, match in self._skill_index.items():
             relevance = self._calculate_relevance(match, task, project_context)
             if relevance >= self.config.min_relevance_score:
-                match.relevance_score = relevance
-                matches.append(match)
+                matches.append(dataclasses.replace(match, relevance_score=relevance))
 
         return matches
+
+    def _score_match(
+        self,
+        match: SkillMatch,
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+    ) -> SkillMatch:
+        """A COPY of *match* carrying this task's relevance score.
+
+        Index entries are shared across tasks and resolutions: mutating them in
+        place leaked one task's score into every later task's results (and let
+        callers mutate the index through returned objects).
+        """
+        return dataclasses.replace(
+            match,
+            relevance_score=self._calculate_relevance(match, task, project_context),
+        )
 
     def _calculate_relevance(
         self,
@@ -611,8 +677,12 @@ class SkillResolver:
     def get_missing_skills(
         self, task: Task, project_context: Optional[dict[str, Any]] = None
     ) -> list[str]:
-        """Get list of required skills that are not available."""
-        matches = self.resolve_skills(task, project_context)
+        """Get list of required skills that are not available.
+
+        Runs on the UNFILTERED candidate set: the trusted-only ``resolve_skills``
+        output hides UNKNOWN matches, so this used to return [] for every task.
+        """
+        matches = self._resolve_all(task, project_context)
         return [
             m.skill_name
             for m in matches
@@ -622,8 +692,12 @@ class SkillResolver:
     def can_execute_with_available_skills(
         self, task: Task, project_context: Optional[dict[str, Any]] = None
     ) -> tuple[bool, list[str]]:
-        """Check if task can be executed with available skills."""
-        matches = self.resolve_skills(task, project_context)
+        """Check if task can be executed with available skills.
+
+        Same unfiltered basis: a required-but-missing skill must BLOCK, not be
+        filtered into invisibility (the gate always answered (True, []) before).
+        """
+        matches = self._resolve_all(task, project_context)
         missing = [
             m.skill_name
             for m in matches

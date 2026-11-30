@@ -16,6 +16,7 @@ from autoschedule import (
     ProjectIntelligenceEngine,
     TaskPrioritizer,
     SkillResolver,
+    SkillResolverConfig,
     AgentResolver,
     ModelRouter,
     HarnessResolver,
@@ -221,6 +222,25 @@ def test_task_prioritization():
     assert prioritized[0].priority_score > prioritized[1].priority_score
 
 
+def _write_skill(
+    skills_dir: Path,
+    name: str,
+    description: str,
+    *,
+    approved: bool = False,
+    tags: tuple[str, ...] = (),
+) -> None:
+    pkg = skills_dir / name
+    pkg.mkdir(parents=True)
+    if approved:
+        (pkg / ".approved").touch()
+    lines = ["---", f"name: {name}", f"description: {description}"]
+    if tags:
+        lines.append("tags: [" + ", ".join(tags) + "]")
+    lines += ["---", "", f"# {name}", "", "## usage notes"]
+    (pkg / "SKILL.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def test_skill_resolver():
     """Test skill resolution."""
     project = Project.create("Test", "/tmp")
@@ -243,6 +263,95 @@ def test_skill_resolver():
     )
 
     assert isinstance(matches, list)
+
+
+def test_skill_capability_gate_blocks_missing_skills():
+    """A required-but-unavailable skill must BLOCK and be named.
+
+    Both queries used to read the trust-filtered ``resolve_skills`` output, where
+    UNKNOWN matches are removed by default — so the gate answered (True, []) and
+    get_missing_skills() returned [] for every task, missing or not.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        skills_dir = Path(tmpdir) / "skills"
+        skills_dir.mkdir()
+        _write_skill(
+            skills_dir, "pdf", "PDF handling skill", approved=True, tags=("pdf",)
+        )
+
+        resolver = SkillResolver(
+            SkillResolverConfig(skills_dir=str(skills_dir), min_relevance_score=0.1)
+        )
+
+        missing_task = Task.create(
+            project_id="p",
+            title="Ship the quarterly export",
+            description="No skill for this exists",
+            source=TaskSource.PLANNING_FILE,
+            source_reference="x:1",
+            required_skills=["nonexistent-thing"],
+        )
+        ok, missing = resolver.can_execute_with_available_skills(missing_task)
+        assert (ok, missing) == (False, ["nonexistent-thing"])
+        assert resolver.get_missing_skills(missing_task) == ["nonexistent-thing"]
+
+        available_task = Task.create(
+            project_id="p",
+            title="Convert this pdf export",
+            description="Use the pdf skill",
+            source=TaskSource.PLANNING_FILE,
+            source_reference="x:2",
+            required_skills=["pdf"],
+        )
+        ok, missing = resolver.can_execute_with_available_skills(available_task)
+        assert (ok, missing) == (True, [])
+        # The trusted skill is what resolve_skills returns for the executable task
+        assert [m.skill_name for m in resolver.resolve_skills(available_task)] == [
+            "pdf"
+        ]
+
+
+def test_skill_index_is_not_mutated_across_tasks():
+    """Relevance scores are per-task: resolving task B must not overwrite the
+    SkillMatch objects task A's caller still holds (index entries are shared)."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        skills_dir = Path(tmpdir) / "skills"
+        skills_dir.mkdir()
+        _write_skill(
+            skills_dir, "pdf", "PDF handling skill", approved=True, tags=("pdf",)
+        )
+
+        resolver = SkillResolver(
+            SkillResolverConfig(skills_dir=str(skills_dir), min_relevance_score=0.1)
+        )
+        assert resolver._skill_index["pdf"].relevance_score == 0.0
+
+        task_a = Task.create(
+            project_id="p",
+            title="Convert this pdf export",
+            description="pdf work",
+            source=TaskSource.PLANNING_FILE,
+            source_reference="a:1",
+            required_skills=["pdf"],
+        )
+        task_b = Task.create(
+            project_id="p",
+            title="Unrelated maintenance",
+            description="nothing to match",
+            source=TaskSource.PLANNING_FILE,
+            source_reference="b:1",
+            required_skills=[],
+        )
+
+        matches_a = resolver.resolve_skills(task_a)
+        assert [m.skill_name for m in matches_a] == ["pdf"]
+        score_after_a = matches_a[0].relevance_score
+        assert score_after_a > 0
+
+        resolver.resolve_skills(task_b)
+        # Task A's returned copy keeps its own score; the index entry is untouched
+        assert matches_a[0].relevance_score == score_after_a
+        assert resolver._skill_index["pdf"].relevance_score == 0.0
 
 
 def test_model_router():

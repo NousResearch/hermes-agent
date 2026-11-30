@@ -79,7 +79,6 @@ def pending_receipts(authority, ref):
     read-only observer tells a queue waiting behind a turn lost across an owner restart (``unknown``,
     resolved only by the owner's ``prompt.resolve_unknown`` / ``/discard``) from one that is running,
     without attaching. The same rows the stream's ``session.info`` event publishes."""
-    from dataclasses import asdict
     with authority.sessions[ref.session_id].event_stream.lock:
         return [asdict(authority._receipt(row)) for row in pending_rows(authority, ref)]
 

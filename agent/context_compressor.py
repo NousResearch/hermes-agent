@@ -58,7 +58,7 @@ from session_rules import turns as _turns
 from session_rules.turns import drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
-from tools.tool_result_storage import strip_archive_list
+from tools.results import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, user_originated_turn_view
 from session_rules.turns import (
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,

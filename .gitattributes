@@ -57,6 +57,8 @@ tests/fixtures/prompt_surface/** text eol=lf
 /tools/mcp_tool_discovery.py linguist-generated=true
 /tools/plugin_guard.py linguist-generated=true
 /tools/thread_context.py linguist-generated=true
+/tools/tool_output_limits.py linguist-generated=true
+/tools/tool_result_storage.py linguist-generated=true
 /tools/tts_streaming.py linguist-generated=true
 /tools/url_safety.py linguist-generated=true
 # END shims

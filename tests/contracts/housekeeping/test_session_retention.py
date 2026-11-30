@@ -381,11 +381,11 @@ def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_
 
     # CONTRACT: the delete recorded both archives its rows named, the shared one included.
     assert state() == {"files": ["gone.txt", "kept.txt"], "candidates": ["gone.txt", "kept.txt"]}
-    monkeypatch.setattr("tools.tool_result_storage.referenced_spillover_names", lambda d: scanned.append(d))
+    monkeypatch.setattr("tools.results.referenced_spillover_names", lambda d: scanned.append(d))
     session_retention.collect_retired_spillover(store, tmp_path)
     # CONTRACT: an unknown reference set keeps files and candidates.
     assert state() == {"files": ["gone.txt", "kept.txt"], "candidates": ["gone.txt", "kept.txt"]}
-    monkeypatch.setattr("tools.tool_result_storage.referenced_spillover_names", lambda d: scanned.append(d) or {"kept.txt"})
+    monkeypatch.setattr("tools.results.referenced_spillover_names", lambda d: scanned.append(d) or {"kept.txt"})
     session_retention.collect_retired_spillover(store, tmp_path)
     # CONTRACT: the referenced archive stays on disk, the other goes, and both candidates are dropped.
     assert state() == {"files": ["kept.txt"], "candidates": []}

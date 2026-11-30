@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from tools.tool_output_truncate import HEAD_RATIO, truncate_head_tail
+from tools.results import HEAD_RATIO, truncate_head_tail
 
 _NOTICE = re.compile(r"\n\n\.\.\. \[(?P<label>[A-Z ]+) TRUNCATED - (?P<omitted>[\d,]+) (?P<unit>chars|bytes) "
                      r"omitted out of (?P<total>[\d,]+) total\] \.\.\.\n\n")
@@ -29,7 +29,7 @@ def _assert_head_tail(result: str, *, budget: int, total: int, unit: str = "char
 
 def test_terminal_result_truncation(monkeypatch):
     from tools import terminal_tool_result
-    monkeypatch.setattr("tools.tool_output_limits.get_max_bytes", lambda: 1000)
+    monkeypatch.setattr("tools.results.get_max_bytes", lambda: 1000)
     info = _assert_head_tail(terminal_tool_result._truncate_head_tail(TEXT), budget=1000, total=10_000)
     assert info["label"] == "OUTPUT"
 

@@ -32,7 +32,7 @@ from tools.code_execution_env import _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
     _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
 )
-from tools.tool_output_truncate import head_tail_split, truncation_notice
+from tools.results import head_tail_split, truncation_notice
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +91,7 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         import hashlib
         from hermes_constants import get_hermes_dir
         from tools.spill_safety import ensure_spill_dir, write_text_exclusive
-        from tools.tool_result_storage import _persist_hosted
+        from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
             stdout_text = (stdout_text[:MAX_SPILLED_STDOUT_BYTES]
                            + f"\n\n[... spill capped at {MAX_SPILLED_STDOUT_BYTES:,} bytes ...]")

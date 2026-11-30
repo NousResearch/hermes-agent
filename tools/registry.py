@@ -133,7 +133,7 @@ def discover_builtin_tools(tools_dir: Optional[Path] = None) -> list[str]:
         # Toolset filtering happens AFTER import. Keep the troubleshooting worker's
         # import graph closed over reviewed core tools, not plugin-backed wrappers
         # or a profile-writable discovery cache. Core approval/redaction stay intact.
-        module_names = ["tools.file_tools", "tools.terminal_tool", "tools.process_registry"]
+        module_names = ["tools.file_tools", "tools.terminal_tool", "tools.process_manage_tool"]
         for module_name in module_names:
             importlib.import_module(module_name)
         return module_names

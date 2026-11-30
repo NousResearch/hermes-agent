@@ -262,6 +262,7 @@ def test_explicit_kill_returns_output_before_consuming_notification(monkeypatch)
 
 
 def test_process_tool_redacts_explicit_kill_output(monkeypatch):
+    from tools import process_manage_tool
     from tools import process_registry as pr_module
 
     registry = ProcessRegistry()
@@ -276,15 +277,16 @@ def test_process_tool_redacts_explicit_kill_output(monkeypatch):
     )
     registry._finished[session.id] = session
     monkeypatch.setattr(pr_module, "process_registry", registry)
+    monkeypatch.setattr(process_manage_tool, "process_registry", registry)
 
     def _redact(result):
         assert result["output"] == "PRIVATE_TOKEN=opaque-value\n"
         result["output"] = "PRIVATE_TOKEN=<redacted>\n"
         return result
 
-    monkeypatch.setattr(pr_module, "_redact_process_result", _redact)
+    monkeypatch.setattr(process_manage_tool, "_redact_process_result", _redact)
 
-    result = json.loads(pr_module._handle_process({
+    result = json.loads(process_manage_tool._handle_process({
         "action": "kill",
         "session_id": session.id,
     }))

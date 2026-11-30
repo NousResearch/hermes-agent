@@ -223,7 +223,8 @@ class Store:
                 "SELECT 1 FROM runs WHERE status IN ('queued','running') OR (status='waiting' AND wake IS NOT NULL) LIMIT 1"
             ).fetchone() is not None
 
-    def request(self, run_id: str, action: str, step: str | None = None, *, iteration: int | None = None) -> dict:
+    def request(self, run_id: str, action: str, step: str | None = None, *,
+                iteration: int | None = None, iteration_path: list[int] | None = None) -> dict:
         """Apply a control request or raise Conflict if the run has moved on.
 
         Approval decisions select a node output. Pause and cancel on an active
@@ -235,7 +236,8 @@ class Store:
                 raise Conflict("This run has ended")
             if action in ("approve", "reject"):
                 row = state["nodes"].get(step)
-                if not row or row["status"] != "approval" or row.get("iteration") != iteration:
+                if (not row or row["status"] != "approval"
+                        or (row.get("iteration"), row.get("iteration_path")) != (iteration, iteration_path)):
                     raise Conflict("This step is no longer awaiting a decision")
                 decision = "approved" if action == "approve" else "rejected"
                 row.update(status="done", port=decision, output={"decision": decision}, finished=time.time())

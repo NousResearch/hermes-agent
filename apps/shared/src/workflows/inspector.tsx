@@ -4,7 +4,7 @@ import { useWorkflowHost } from './host'
 
 import { conditionPaths } from './condition-paths'
 import { AgentSettings } from './agent-settings'
-import { type Edge, type Operator, type Predicate, type Run, type Step, type StepConfig, type SwitchCase, type TestPins } from './model'
+import { type Edge, type LoopMode, type Operator, type Predicate, type Run, type Step, type StepConfig, type SwitchCase, type TestPins } from './model'
 import { ScriptEditor } from './script-editor'
 
 interface InspectorProps {
@@ -59,7 +59,7 @@ function JsonValue({ value, change }: { value: unknown; change: (value: unknown)
   </label>
 }
 
-/** Edit the path, operator, and comparison value shared by If and Switch. */
+/** Edit the path, operator, and comparison value shared by conditional steps. */
 function Condition({ predicate, change, options }: {
   predicate: Partial<Predicate>; change: (value: Partial<Predicate>) => void; options: PathOptions
 }) {
@@ -69,9 +69,11 @@ function Condition({ predicate, change, options }: {
     <div className="workflows-field"><span>Operator</span>
       <Select label="Operator" value={predicate.op ?? 'eq'} change={value => change({ ...predicate, op: value as Operator })}
         options={[{ value: 'eq', label: 'Equals' }, { value: 'ne', label: 'Does not equal' },
+          { value: 'gt', label: 'Greater than' }, { value: 'gte', label: 'At least' },
+          { value: 'lt', label: 'Less than' }, { value: 'lte', label: 'At most' },
           { value: 'exists', label: 'Exists' }, { value: 'missing', label: 'Is missing' }]} />
     </div>
-    {(predicate.op === 'eq' || predicate.op === 'ne') &&
+    {predicate.op !== 'exists' && predicate.op !== 'missing' &&
       <JsonValue value={predicate.value} change={value => change({ ...predicate, value })} />}
   </>
 }
@@ -93,16 +95,71 @@ function Cases({ cases, change, options }: { cases: SwitchCase[]; change: (value
   </>
 }
 
+const LOOP_CONDITION: Predicate = { path: 'payload.success', op: 'eq', value: true }
+
+/** Configure an array loop, fixed count, or bounded condition without changing the node ID. */
+function LoopSettings({ step, change, options }: {
+  step: Step; change: (next: StepConfig) => void; options: PathOptions
+}) {
+  const { Input, Select } = useWorkflowHost()
+  const { config, id } = step
+  const mode = config.mode ?? 'list'
+  const condition = config.condition
+
+  /** Keep only fields accepted by the new mode. */
+  function selectMode(value: string) {
+    const next = value as LoopMode
+    if (next === mode) return
+    const { title } = config
+    if (next === 'list') change({ title, path: 'payload.items', max_items: 100 })
+    else change({ title, mode: next, max_attempts: config.max_attempts ?? 5,
+      ...(next === 'while' ? { condition: { ...LOOP_CONDITION, path: 'payload.continue' } } : {}) })
+  }
+
+  return <>
+    <div className="workflows-field"><span>Loop mode</span>
+      <Select label="Loop mode" value={mode} change={selectMode} options={[
+        { value: 'list', label: 'For each item' }, { value: 'count', label: 'Count or retry' },
+        { value: 'while', label: 'While condition is true' }
+      ]} />
+    </div>
+    {mode === 'list' ? <>
+      <DataPath label="Array path" value={config.path ?? ''} change={path => change({ ...config, path })} options={options} />
+      <label>Maximum items<Input type="number" min={1} max={100} value={config.max_items ?? 100}
+        onChange={event => change({ ...config, max_items: Number(event.target.value) })} /></label>
+      <small>Connect Item to repeat steps for <code>outputs.{id}.item</code>. Done returns the ordered results.</small>
+    </> : <>
+      <label>Maximum attempts<Input type="number" min={1} max={100} value={config.max_attempts ?? 5}
+        onChange={event => change({ ...config, max_attempts: Number(event.target.value) })} /></label>
+      {mode === 'count' && <div className="workflows-field"><span>Finish when</span>
+        <Select label="Finish when" value={condition ? 'condition' : 'count'} change={value => {
+          const { condition, ...rest } = config
+          change(value === 'condition' ? { ...rest, condition: condition ?? LOOP_CONDITION } : rest)
+        }} options={[{ value: 'count', label: 'All attempts complete' }, { value: 'condition', label: 'Success condition matches' }]} />
+      </div>}
+      {condition && <fieldset>
+        <legend>{mode === 'while' ? 'Continue condition' : 'Success condition'}</legend>
+        <Condition predicate={condition} change={next => change({ ...config, condition: { ...condition, ...next } })} options={options} />
+        <small>{mode === 'while' ? 'Success runs when the condition becomes false.' : 'Success runs when the condition matches.'}
+          {' '}Exhausted runs when the limit is reached first.</small>
+      </fieldset>}
+      <small>Item starts each attempt. Later attempts can read <code>outputs.{id}.previous.outputs</code>.</small>
+    </>}
+  </>
+}
+
 /** Select the configuration controls for the current step kind. */
 export function Inspector({ step, triggerSettings, connection, profile, edges, exampleRun, testPayload, pins, change, remove, importScript,
   save, busy, sourceRevision }: InspectorProps) {
   const { Button, Input, Textarea } = useWorkflowHost()
   const config = step.config
+  const listLoop = step.kind === 'loop' && (config.mode ?? 'list') === 'list'
+  const conditionalLoop = step.kind === 'loop' && !listLoop && Boolean(config.condition)
   const options = useMemo(() => {
     const types = step.kind === 'if' || step.kind === 'switch' || step.kind === 'loop'
-      ? conditionPaths(edges, step.id, testPayload, pins, exampleRun, step.kind === 'loop') : new Map<string, string>()
+      ? conditionPaths(edges, step.id, testPayload, pins, exampleRun, listLoop, conditionalLoop) : new Map<string, string>()
     return { types, paths: [...types.keys()] }
-  }, [step.kind, step.id, edges, testPayload, pins, exampleRun])
+  }, [step.kind, step.id, edges, testPayload, pins, exampleRun, listLoop, conditionalLoop])
   const controls: Record<Step['kind'], () => ReactNode> = {
     trigger: () => <p>Starts a manual run or test. Existing schedules and webhooks can still use a workflow with this entry alone.</p>,
     schedule: () => triggerSettings,
@@ -113,13 +170,7 @@ export function Inspector({ step, triggerSettings, connection, profile, edges, e
     switch: () => <Cases cases={config.cases ?? []} change={cases => change({ ...config, cases })} options={options} />,
     agent: () => <AgentSettings config={config} change={change} connection={connection} owner={profile}
       busy={busy} save={save} sourceRevision={sourceRevision} />,
-    loop: () => <>
-      <DataPath label="Array path" value={config.path ?? ''} change={path => change({ ...config, path })} options={options} />
-      <label>Maximum items<Input type="number" min={1} max={100} value={config.max_items ?? 100}
-        onChange={event => change({ ...config, max_items: Number(event.target.value) })} /></label>
-      <small>Connect Item to the steps that repeat. In those steps, read <code>outputs.{step.id}.item</code>.</small>
-      <small>Connect Done to continue after all items. Its output contains the results in order.</small>
-    </>,
+    loop: () => <LoopSettings step={step} change={change} options={options} />,
     approval: () => <label>Approval question<Textarea rows={5} value={config.message ?? ''}
       onChange={event => change({ ...config, message: event.target.value })} /></label>,
     wait: () => <label>Seconds<Input type="number" min={1} max={604800} value={config.seconds ?? 60}

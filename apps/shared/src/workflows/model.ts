@@ -1,7 +1,8 @@
 export type TriggerKind = 'trigger' | 'schedule' | 'webhook'
 export type StepKind = TriggerKind | 'script' | 'if' | 'switch' | 'agent' | 'approval' | 'wait' | 'loop'
-export type Operator = 'eq' | 'ne' | 'exists' | 'missing'
+export type Operator = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists' | 'missing'
 export type ScriptLanguage = 'python' | 'javascript'
+export type LoopMode = 'list' | 'count' | 'while'
 
 /** Code stored in the definition and frozen into each run's snapshot. */
 export interface ScriptSource {
@@ -39,6 +40,9 @@ export type StepConfig = Partial<Predicate & ScriptSource> & {
   schedule?: string
   route?: string
   max_items?: number
+  mode?: LoopMode
+  max_attempts?: number
+  condition?: Predicate
 }
 
 export interface Position { x: number; y: number }
@@ -61,6 +65,8 @@ export interface RunNode {
   status: string
   loop?: string
   iteration?: number
+  iteration_path?: number[]
+  last_item?: LoopIteration['input']
   execution_outcome?: 'completed_before_settlement'
   parents?: string[]
   profile?: string
@@ -75,9 +81,11 @@ export interface RunNode {
 }
 /** An archived iteration keeps the virtual item output and its body checkpoints. */
 export interface LoopIteration {
-  input: { item: unknown; index: number; count: number }
+  input: { item: unknown; index: number; count: number; previous?: { index: number; outputs: Record<string, unknown> } }
   nodes: Record<string, RunNode>
+  loops?: LoopHistories
 }
+type LoopHistories = Record<string, { iterations: LoopIteration[] }>
 
 /** A persisted run with the definition as it existed at admission. */
 export interface Run extends RunSummary {
@@ -87,7 +95,7 @@ export interface Run extends RunSummary {
   payload: unknown
   control?: string | null
   nodes: Record<string, RunNode>
-  loops?: Record<string, { iterations: LoopIteration[] }>
+  loops?: LoopHistories
   test?: { through: string | null; pins: TestPins }
 }
 
@@ -97,15 +105,17 @@ export function stepInput(run: Run, id: string) {
   const parents = row?.parents
   if (!parents) return undefined
   const outputs = new Map<string, unknown>()
-  const pending = [...parents]
+  const pending = parents.map(key => ({ key, item: key === row.loop ? row.iteration : undefined }))
   while (pending.length) {
-    const parent = pending.pop()!
+    const { key: parent, item } = pending.pop()!
     if (outputs.has(parent)) continue
     const checkpoint = run.nodes[parent]
-    const iteration = parent === row.loop && row.iteration !== undefined && row.loop
-      ? run.loops?.[row.loop]?.iterations[row.iteration] : undefined
-    outputs.set(parent, iteration?.input ?? checkpoint?.output ?? null)
-    pending.push(...(checkpoint?.parents ?? []))
+    const iteration = item === undefined ? undefined
+      : checkpoint?.last_item ?? run.loops?.[parent]?.iterations[item]?.input
+    outputs.set(parent, iteration ?? checkpoint?.output ?? null)
+    pending.push(...(checkpoint?.parents ?? []).map(key => ({
+      key, item: key === checkpoint?.loop ? checkpoint.iteration : undefined
+    })))
   }
   return { payload: run.payload, inputs: Object.fromEntries(parents.map(key => [key, outputs.get(key)])),
     outputs: Object.fromEntries(outputs) }
@@ -115,6 +125,7 @@ export function stepInput(run: Run, id: string) {
 export function stepOutcome(node?: RunNode): string {
   if (node?.awaiting) return 'Waiting for a response in chat'
   if (node?.pinned) return 'Pinned output'
+  if (node?.status === 'done' && node.port === 'exhausted' && node.last_item) return 'Attempts exhausted'
   switch (node?.status) {
     case 'done': return 'Succeeded'
     case 'excluded': return 'Outside test scope'
@@ -141,7 +152,7 @@ export const KIND_LABEL: Record<StepKind, string> = {
   agent: 'Agent',
   approval: 'Approval',
   wait: 'Wait',
-  loop: 'Loop over items'
+  loop: 'Loop'
 }
 
 const PREDICATE: Predicate = { path: 'payload.type', op: 'eq', value: 'example' }
@@ -192,7 +203,8 @@ export function ports(step: Step): string[] {
     case 'if': return ['true', 'false']
     case 'switch': return [...(step.config.cases ?? []).map(item => item.id), 'default']
     case 'approval': return ['approved', 'rejected']
-    case 'loop': return ['item', 'done']
+    case 'loop': return step.config.mode === 'while' || (step.config.mode === 'count' && step.config.condition)
+      ? ['item', 'success', 'exhausted'] : ['item', 'done']
     default: return ['out']
   }
 }
@@ -209,7 +221,14 @@ export function compatibleTestPins(steps: Step[], pins: TestPins): TestPins {
 }
 
 /** Show the operator's title with a fallback to the step kind. */
-export const stepTitle = (step: Step): string => step.config.title || KIND_LABEL[step.kind]
+export const stepTitle = (step: Step): string => step.config.title || stepKindLabel(step)
+
+/** Display the selected loop mode wherever the editor names a node kind. */
+export function stepKindLabel(step: Step): string {
+  if (step.kind !== 'loop') return KIND_LABEL[step.kind]
+  if (step.config.mode === 'count') return step.config.condition ? 'Retry loop' : 'Count loop'
+  return step.config.mode === 'while' ? 'While loop' : 'Loop over items'
+}
 /** Identify an edge by both endpoints and the source handle, since branches can share a destination. */
 export const edgeKey = (edge: Edge): string => JSON.stringify([edge.source, edge.target, edge.sourceHandle])
 

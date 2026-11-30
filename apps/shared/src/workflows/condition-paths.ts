@@ -48,16 +48,26 @@ function expand(examples: Example[], arrayOnly: boolean) {
 }
 
 /** Suggest readable paths for the current graph from the editor payload, run, and pins. */
-export function conditionPaths(edges: Edge[], target: string, payload: string, pins: TestPins, run?: Run, arrayOnly = false): Map<string, string> {
+export function conditionPaths(edges: Edge[], target: string, payload: string, pins: TestPins, run?: Run,
+  arrayOnly = false, includeLoopBody = false): Map<string, string> {
   const examples: Example[] = []
   try { examples.push({ path: 'payload', value: JSON.parse(payload) }) } catch { /* The sample may be mid-edit. */ }
   if (run) examples.push({ path: 'payload', value: run.payload })
   const ancestry = upstream(edges, target)
-  for (const id of ancestry.upstream) {
+  const body = new Set<string>()
+  if (includeLoopBody) {
+    const pending = edges.filter(edge => edge.source === target && edge.sourceHandle === 'item').map(edge => edge.target)
+    for (const id of pending) {
+      if (id === target || body.has(id)) continue
+      body.add(id)
+      pending.push(...edges.filter(edge => edge.source === id).map(edge => edge.target))
+    }
+  }
+  for (const id of new Set([...ancestry.upstream, ...body])) {
     const row = run?.nodes[id]
     const entersItem = edges.some(edge => edge.source === id && edge.sourceHandle === 'item'
       && (edge.target === target || ancestry.upstream.has(edge.target)))
-    const item = entersItem ? run?.loops?.[id]?.iterations.at(-1)?.input : undefined
+    const item = entersItem ? row?.last_item ?? run?.loops?.[id]?.iterations.at(-1)?.input : undefined
     const example = Object.hasOwn(pins, id) ? pins[id] : item ? { output: item } : row
     if (!example || !Object.hasOwn(example, 'output')) continue
     if (ancestry.direct.has(id)) examples.push({ path: `inputs.${id}`, value: example.output })

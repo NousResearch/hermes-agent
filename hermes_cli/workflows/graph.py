@@ -7,6 +7,7 @@ NousResearch/hermes-agent#94367 and patrykkopycinski/hermes-agent#3.
 from collections import defaultdict, deque
 from dataclasses import dataclass
 import json
+import operator
 import re
 from typing import Any
 
@@ -20,6 +21,7 @@ SCRIPT_EXTENSIONS = {"python": ".py", "javascript": ".js"}
 _SCRIPT_FILENAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,110}\.(py|js|mjs|cjs)")
 _ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 MISSING = object()
+_ORDER = {"gt": operator.gt, "gte": operator.ge, "lt": operator.lt, "lte": operator.le}
 
 
 def identifier(value: Any) -> str:
@@ -85,7 +87,7 @@ class Graph:
                 needed.add(key)
                 for source, handle in self.incoming[key]:
                     pending.append(source)
-                    if handle == "done":
+                    if handle != "item":
                         pending.extend(self.loop_bodies.get(source, ()))
         return needed
 
@@ -105,10 +107,12 @@ def _predicate_config(config: dict) -> None:
             or any(not part for part in config["path"].split("."))):
         raise ValueError("Condition paths start with payload., inputs. or outputs.")
     operation = config.get("op")
-    if operation not in ("eq", "ne", "exists", "missing"):
+    if operation not in ("eq", "ne", "exists", "missing", *_ORDER):
         raise ValueError("Unknown condition operator")
     if operation in ("eq", "ne") and "value" not in config:
         raise ValueError("The condition needs a comparison value")
+    if operation in tuple(_ORDER) and type(config.get("value")) not in (int, float):
+        raise ValueError("The condition needs a numeric comparison value")
 
 
 def script_language(filename: str) -> str:
@@ -135,6 +139,35 @@ def _script_config(config: dict) -> None:
         raise ValueError("Script source must be at most 64 KiB")
 
 
+def _loop_ports(config: dict) -> set[str]:
+    """Validate the loop mode and determine which completion edges it can follow."""
+    mode = config.get("mode", "list")
+    if mode == "list":
+        _fields(config, {"mode", "path", "max_items"})
+        path = config.get("path")
+        if not isinstance(path, str) or (path != "payload" and (
+            not path.startswith(("payload.", "inputs.", "outputs.")) or any(not key for key in path.split("."))
+        )):
+            raise ValueError("Loop array paths start with payload, inputs. or outputs.")
+        limit = config.get("max_items", MAX_LOOP_ITEMS)
+        if type(limit) is not int or not 1 <= limit <= MAX_LOOP_ITEMS:
+            raise ValueError(f"Loop maximum items must be 1–{MAX_LOOP_ITEMS}")
+        return {"item", "done"}
+    if mode not in ("count", "while"):
+        raise ValueError("Unknown loop mode")
+    _fields(config, {"mode", "max_attempts", "condition"})
+    limit = config.get("max_attempts")
+    if type(limit) is not int or not 1 <= limit <= MAX_LOOP_ITEMS:
+        raise ValueError(f"Loop attempts must be 1–{MAX_LOOP_ITEMS}")
+    if mode == "count" and "condition" not in config:
+        return {"item", "done"}
+    condition = config.get("condition")
+    if not isinstance(condition, dict) or condition.keys() - {"path", "op", "value"}:
+        raise ValueError("A conditional loop needs a condition")
+    _predicate_config(condition)
+    return {"item", "success", "exhausted"}
+
+
 def _ports(kind: str, config: dict) -> set[str]:
     """Validate config for the step kind and return the output handles its edges can use."""
     if kind == "if":
@@ -157,16 +190,7 @@ def _ports(kind: str, config: dict) -> set[str]:
             _predicate_config(case)
         return ports
     if kind == "loop":
-        _fields(config, {"path", "max_items"})
-        path = config.get("path")
-        if not isinstance(path, str) or (path != "payload" and (
-            not path.startswith(("payload.", "inputs.", "outputs.")) or any(not key for key in path.split("."))
-        )):
-            raise ValueError("Loop array paths start with payload, inputs. or outputs.")
-        limit = config.get("max_items", MAX_LOOP_ITEMS)
-        if type(limit) is not int or not 1 <= limit <= MAX_LOOP_ITEMS:
-            raise ValueError(f"Loop maximum items must be 1–{MAX_LOOP_ITEMS}")
-        return {"item", "done"}
+        return _loop_ports(config)
     if kind == "script":
         _script_config(config)
         return {"out"}
@@ -266,16 +290,14 @@ def _execution_order(steps: dict, incoming: dict, outgoing: dict) -> tuple[str, 
 
 
 def _loop_bodies(steps, incoming, outgoing, order):
-    """Find each loop's item branch and forbid edges that cross its iteration boundary."""
+    """Find nested item regions and assign each step to its innermost loop."""
     entries = defaultdict(list)
     for target, parents in incoming.items():
         for source, handle in parents:
             if handle == "item" and steps[source]["kind"] == "loop":
                 entries[source].append(target)
-    bodies, owners = {}, {}
-    for loop, step in steps.items():
-        if step["kind"] != "loop":
-            continue
+    regions = {}
+    for loop in (key for key in order if steps[key]["kind"] == "loop"):
         pending = list(entries[loop])
         if not pending:
             raise ValueError(f"Loop {loop} needs a connection from its item output")
@@ -284,16 +306,19 @@ def _loop_bodies(steps, incoming, outgoing, order):
             key = pending.pop()
             if key in body:
                 continue
-            if steps[key]["kind"] == "loop":
-                raise ValueError("Nested loops are not supported")
             body.add(key)
             pending.extend(outgoing[key])
+        regions[loop] = body
+
+    owners = {}
+    for loop, body in sorted(regions.items(), key=lambda pair: len(pair[1])):
         for key in body:
-            if key in owners or any(source not in body and (source, handle) != (loop, "item")
-                                    for source, handle in incoming[key]):
-                raise ValueError(f"Step {key} must stay inside loop {loop}'s item branch. Use the done output to continue.")
-            owners[key] = loop
-        bodies[loop] = tuple(key for key in order if key in body)
+            if any(source not in body and (source, handle) != (loop, "item") for source, handle in incoming[key]):
+                raise ValueError(f"Step {key} must stay inside loop {loop}'s item branch. Use a completion output to continue.")
+            if key in owners and owners[key] not in body:
+                raise ValueError(f"Step {key} cannot belong to overlapping loop item branches")
+            owners.setdefault(key, loop)
+    bodies = {loop: tuple(key for key in order if key in body) for loop, body in regions.items()}
     return bodies, owners
 
 
@@ -347,5 +372,7 @@ def matches(config: dict, data: dict) -> bool:
         return (value is not MISSING) == (op == "exists")
     if value is MISSING:
         return False
+    if op in _ORDER:
+        return type(value) in (int, float) and _ORDER[op](value, config["value"])
     same = json.dumps(value, sort_keys=True) == json.dumps(config["value"], sort_keys=True)
     return same if op == "eq" else not same

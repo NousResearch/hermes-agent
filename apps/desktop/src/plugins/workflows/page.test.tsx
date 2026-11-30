@@ -259,7 +259,7 @@ it('adds an item loop and suggests array paths from the test payload', async () 
     fireEvent.change(screen.getByLabelText('Test payload (JSON)'), {
       target: { value: '{"jobs":[{"title":"Engineer"}],"channel":"test"}' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Add Loop over items step' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Loop step' }))
     expect(screen.getByRole('button', { name: 'Output item of Loop over items' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Output done of Loop over items' })).toBeTruthy()
     const array = screen.getByRole('combobox', { name: 'Array path' })
@@ -269,6 +269,37 @@ it('adds an item loop and suggests array paths from the test payload', async () 
     fireEvent.click(option)
     expect((array as HTMLInputElement).value).toBe('payload.jobs')
     expect((screen.getByLabelText('Maximum items') as HTMLInputElement).value).toBe('100')
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})
+
+it('configures a bounded retry without an array and shows its completion ports', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  request.mockResolvedValue([])
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Loop step' }))
+    await chooseOption('Loop mode', 'Count or retry')
+    expect(screen.queryByRole('combobox', { name: 'Array path' })).toBeNull()
+    expect(screen.getByLabelText<HTMLInputElement>('Maximum attempts').value).toBe('5')
+    expect(screen.getByRole('button', { name: 'Output done of Count loop' })).toBeTruthy()
+
+    await chooseOption('Finish when', 'Success condition matches')
+    await chooseOption('Operator', 'Greater than')
+    fireEvent.change(screen.getByLabelText('JSON value'), { target: { value: '90' } })
+    expect(screen.getByRole('button', { name: 'Output success of Retry loop' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Output exhausted of Retry loop' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Output done of Retry loop' })).toBeNull()
+
+    await chooseOption('Loop mode', 'While condition is true')
+    expect(screen.getByRole('group', { name: 'Continue condition' })).toBeTruthy()
+    expect(screen.queryByRole('combobox', { name: 'Finish when' })).toBeNull()
+    await chooseOption('Loop mode', 'For each item')
+    expect(screen.getByRole('combobox', { name: 'Array path' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Output done of Loop over items' })).toBeTruthy()
   } finally {
     view.unmount()
     query.clear()

@@ -4,8 +4,8 @@ import { MAX_ZOOM, MIN_ZOOM, useCanvasCamera } from './canvas-camera'
 import { CanvasDock, CanvasNavigation, draggedStep, STEP_DRAG_TYPE, type AddableStep } from './canvas-dock'
 import { formatScenario, graphBounds, MAX_NODE_WIDTH, MIN_NODE_HEIGHT, MIN_NODE_WIDTH, nodeHeight } from './canvas-layout'
 import type { HistoryCommands } from './draft-history'
-import { edgeKey, isTrigger, KIND_LABEL, ports, type Edge, type Position, position, type Run,
-  type Step, stepOutcome, stepTitle, type Workflow } from './model'
+import { edgeKey, isTrigger, ports, type Edge, type Position, position, type Run,
+  type Step, stepKindLabel, stepOutcome, stepTitle, type Workflow } from './model'
 
 interface CanvasProps {
   scenario: Workflow['scenario']
@@ -213,7 +213,7 @@ function CanvasNode({ step, layout, status, selected, armed, zoom, select, move,
   const suppressClick = useRef(false)
   const { at, outlets, height } = layout
   const title = stepTitle(step)
-  const detail = status ? stepOutcome(status) : `${KIND_LABEL[step.kind]} · ${step.id}`
+  const detail = status ? stepOutcome(status) : `${stepKindLabel(step)} · ${step.id}`
   return <div className="workflows-node" data-workflow-node={step.id} data-workflow-target={!isTrigger(step.kind) ? step.id : undefined}
     data-outcome={status?.status} data-connecting={Boolean(armed && armed.source !== step.id && !isTrigger(step.kind))}
     style={{ left: at.x, top: at.y, height }}>

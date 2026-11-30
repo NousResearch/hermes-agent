@@ -864,18 +864,37 @@ different branches or feed the same downstream step.
   by step ID and `outputs` includes all active ancestors. Focus **Data path**
   to browse fields from the test payload, pinned outputs, and the selected or
   latest run. Type to filter the suggestions or enter a path directly.
-  Comparisons accept JSON values. No model runs until an Agent step is reached.
-- **Loop over items** repeats the steps connected to **Item**, in order. Set
-  **Array path** to an array such as `payload.events`, `payload` for a root array,
-  or `outputs.prepare.items`. With a node ID of `each`, body steps can read the
-  current value from `outputs.each.item`, its zero-based `index`, and the total
-  `count`. Connect **Done** to the step that should run after the loop. Its
-  output contains `count` and ordered `results`, with each item's `index` and
-  the `outputs` of the last executed steps in that item's branches. An empty
-  array goes straight to **Done**. The maximum is 100 items per loop and can
-  be lowered in Settings. The input limit is checked before any item runs.
-  Keep the Item branch separate from Done and place loops in sequence to process
-  multiple arrays. Run History lets you open each completed item and its agent chats.
+  Equality comparisons accept JSON values. Ordering comparisons require JSON
+  numbers. No model runs until an Agent step is reached.
+- **Loop** repeats the steps connected to **Item**. Choose a mode in Settings.
+  - **For each item** reads an array such as `payload.events`, `payload` for a
+    root array, or `outputs.prepare.items`. An empty array goes straight to
+    **Done**. Hermes checks the input against the item limit before any item runs.
+  - **Count or retry** runs up to the specified number of attempts without an
+    array. Choose **All attempts complete** for a fixed count with a **Done**
+    output. Choose **Success condition matches** to stop as soon as a condition
+    matches and take **Success**. If the final attempt still falls short, the
+    loop takes **Exhausted**. For example, set five attempts with
+    `outputs.score.score` **Greater than** `90`.
+  - **While condition is true** continues while its condition matches and takes
+    **Success** when it becomes false. An upstream condition is checked before
+    the first attempt. A condition that reads a step inside the loop is first
+    checked after the body produces its output. **Exhausted** runs if the
+    condition still matches at the attempt limit.
+
+  For a loop ID of `each`, body steps read `outputs.each.item`, its zero-based
+  `index`, and the total or allowed `count`. In count and while modes, `item` is
+  the one-based attempt number, and later attempts can read the previous body's
+  outputs at `outputs.each.previous.outputs`. Completion outputs contain the
+  number of finished iterations and ordered results. Conditional loops also
+  return `last` with the final result, or `null` if there were no attempts. Each
+  loop allows up to 100 items or attempts.
+
+  You can connect a second loop inside the first loop's **Item** branch. The inner
+  loop starts fresh for every outer item. Keep both loops' completion paths
+  outside their own Item branches. Run History retains nested iterations and
+  their agent chats. Use conditions for expected unsuccessful attempts. Step
+  errors and interrupted side effects follow the normal run failure rules.
 - **Agent** uses the prompt, target Hermes profile, and optional model saved on
   the step. **Use profile default** follows the target profile's model.
   An explicit pick applies to the step's chat. To route into a

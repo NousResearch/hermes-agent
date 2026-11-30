@@ -11,7 +11,7 @@ from gateway.status import _try_acquire_file_lock
 from hermes_constants import get_hermes_home
 from . import steps
 from .graph import TRIGGERS, json_text, matches, parse
-from .loops import begin_loop, settle_loops
+from .loops import ancestor_outputs, begin_loop, settle_loops
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -55,18 +55,6 @@ def _settled_input(row, inside_loop):
     return status in ("done", "skipped") or (inside_loop and status == "looping")
 
 
-def _ancestors(nodes, inputs):
-    """Collect outputs through recorded live parents so skipped branches stay out of step inputs."""
-    found = {}
-    frontier = list(inputs)
-    while frontier:
-        key = frontier.pop()
-        if key not in found:
-            found[key] = nodes[key].get("output")
-            frontier.extend(nodes[key].get("parents", ()))
-    return found
-
-
 def _plan(state, graph):
     """Prepare the next transition inside the run's write transaction.
 
@@ -94,13 +82,16 @@ def _plan(state, graph):
     config = step.get("config", {})
     row = {"status": "running", "started": now, "parents": list(inputs)}
     if loop := graph.loop_owner.get(key):
-        row.update(loop=loop, iteration=state["nodes"][loop]["output"]["index"])
-    data = {"payload": state["payload"], "inputs": inputs, "outputs": _ancestors(state["nodes"], inputs)}
+        owner = state["nodes"][loop]
+        row.update(loop=loop, iteration=owner["output"]["index"])
+        if "iteration" in owner:
+            row["iteration_path"] = [*owner.get("iteration_path", [owner["iteration"]]), row["iteration"]]
+    data = {"payload": state["payload"], "inputs": inputs, "outputs": ancestor_outputs(state["nodes"], inputs)}
     state["nodes"][key] = row
     state["status"] = "running"
     pin = state.get("test", {}).get("pins", {}).get(key)
     if step["kind"] == "loop":
-        begin_loop(state, key, row, config, data, now)
+        begin_loop(state, key, row, config, data, now, graph.loop_bodies[key])
     elif pin is not None:
         row.update(status="done", port=pin["port"], output=pin["output"], pinned=True, finished=now)
     elif step["kind"] == "approval":
@@ -129,7 +120,7 @@ def _execute(home, state, step, data, cancelled, checkpoint):
         key = [state["id"], step["id"]]
         row = state["nodes"].get(step["id"], {})
         if "iteration" in row:
-            key.extend((row["loop"], row["iteration"]))
+            key.extend((row["loop"], row.get("iteration_path", row["iteration"])))
         identity = hashlib.sha256(json_text(key).encode()).hexdigest()
         return "out", steps.agent(home, config, data, identity, cancelled, checkpoint)
     raise ValueError(f"Unexpected executing step kind {kind}")

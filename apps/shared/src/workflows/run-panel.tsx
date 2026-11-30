@@ -48,10 +48,14 @@ export function RunPanel({ request, history, runId, run, runError, refresh,
   const trigger = run?.definition.scenario.steps.find(step => step.id === run.trigger)
 
   /** Apply a control request and refresh both the selected run and its history row. */
-  async function control(action: string, step?: string, iteration?: number) {
+  async function control(action: string, step?: string, item?: RunNode) {
     setBusy(true)
     try {
-      await request(`/runs/${runId}/control`, 'POST', { action, step, ...(iteration === undefined ? {} : { iteration }) })
+      await request(`/runs/${runId}/control`, 'POST', {
+        action, step,
+        ...(item?.iteration === undefined ? {} : { iteration: item.iteration }),
+        ...(item?.iteration_path ? { iteration_path: item.iteration_path } : {})
+      })
       await Promise.all([refresh(), history.refetch()])
     } catch (error) {
       report(error)
@@ -94,8 +98,8 @@ export function RunPanel({ request, history, runId, run, runError, refresh,
             {item?.status === 'approval' && !FINISHED.has(run.status) && <>
               <p>{step.config.message}</p>
               <div className="workflows-actions">
-                <Button type="button" disabled={busy} onClick={() => void control('approve', step.id, item.iteration)}>Approve</Button>
-                <Button type="button" disabled={busy} onClick={() => void control('reject', step.id, item.iteration)}>Reject</Button>
+                <Button type="button" disabled={busy} onClick={() => void control('approve', step.id, item)}>Approve</Button>
+                <Button type="button" disabled={busy} onClick={() => void control('reject', step.id, item)}>Reject</Button>
               </div>
             </>}
             {run.loops?.[step.id]?.iterations.length ? <LoopHistory key={run.id}
@@ -113,7 +117,7 @@ function StepResult({ step, node, report }: { step: Step; node?: RunNode; report
   return <>
     <div className="workflows-actions workflows-run-step">
       <strong>{stepTitle(step)}</strong><small>{stepOutcome(node)}</small>
-      {node?.iteration !== undefined && <small>Item {node.iteration + 1}</small>}
+      {node?.iteration !== undefined && <small>Item {(node.iteration_path ?? [node.iteration]).map(index => index + 1).join('.')}</small>}
       {node?.session_id && node.profile && <Button type="button" onClick={() => {
         const { session_id, profile } = node
         if (session_id && profile) void openSession(session_id, profile).catch(report)
@@ -137,6 +141,8 @@ function LoopHistory({ iterations, steps, report }: { iterations: LoopIteration[
       <details><summary>Item data</summary><pre>{JSON.stringify(frame.input.item, null, 2)}</pre></details>
       <ul>{steps.filter(step => Object.hasOwn(frame.nodes, step.id)).map(step => <li key={step.id}>
         <StepResult step={step} node={frame.nodes[step.id]} report={report} />
+        {frame.loops?.[step.id]?.iterations.length ? <LoopHistory key={frame.input.index}
+          iterations={frame.loops[step.id].iterations} steps={steps} report={report} /> : null}
       </li>)}</ul>
     </>}
   </details>

@@ -555,3 +555,107 @@ def test_loop_rejects_item_branch_rejoining_done_directly():
     graph["scenario"]["edges"].append(edge("review", "summary", "approved"))
     with pytest.raises(ValueError, match="item branch"):
         parse(graph)
+
+
+def test_nested_retry_routes_each_job_and_passes_feedback_without_reusing_agent_turns(tmp_path, monkeypatch):
+    """A five-attempt child stops on success and hands its results back to its own job."""
+    graph = document([
+        step("jobs", "loop", path="payload.jobs"),
+        step("retry", "loop", mode="count", max_attempts=5, condition={"path": "outputs.score.score", "op": "gt", "value": 90}),
+        step("score", "agent", profile="default", prompt="Score the next résumé draft"),
+        step("prepared", "script", language="python", source="print('true')"),
+        step("exhausted", "script", language="python", source="print('false')"),
+        step("summary", "script", language="python", source="import json,sys\nprint(json.dumps(json.load(sys.stdin)['inputs']['jobs']))"),
+    ], [
+        edge("trigger", "jobs"), edge("jobs", "retry", "item"), edge("retry", "score", "item"),
+        edge("retry", "prepared", "success"), edge("retry", "exhausted", "exhausted"),
+        edge("jobs", "summary", "done"),
+    ])
+    calls = []
+
+    def agent(_home, _config, data, identity, _cancelled, checkpoint):
+        job, attempt = (data["outputs"][name]["item"] for name in ("jobs", "retry"))
+        previous = data["outputs"]["retry"].get("previous")
+        if attempt == 1:
+            assert previous is None
+        else:
+            assert previous["outputs"]["score"]["feedback"] == f"{job}:{attempt - 1}"
+        calls.append((job, attempt, identity))
+        checkpoint(session_id=f"{job}-{attempt}", profile="default")
+        return {"score": 92 if job == "passes" and attempt == 2 else 90, "feedback": f"{job}:{attempt}"}
+
+    monkeypatch.setattr("hermes_cli.workflows.steps.agent", agent)
+    store = Store(tmp_path)
+    run = store.admit_test(graph["id"], graph, {"jobs": ["passes", "fails"]}, "summary", {})
+    assert advance(tmp_path, run["id"])
+    state = store.read(run["id"])
+    assert state["status"] == "completed"
+    assert [(job, attempt) for job, attempt, _ in calls] == [
+        ("passes", 1), ("passes", 2), *(("fails", n) for n in range(1, 6)),
+    ]
+    assert len({identity for _, _, identity in calls}) == 7
+    assert state["nodes"]["summary"]["output"] == {"count": 2, "results": [
+        {"index": 0, "outputs": {"prepared": True}}, {"index": 1, "outputs": {"exhausted": False}},
+    ]}
+    first, second = state["loops"]["jobs"]["iterations"]
+    for frame, port, count in ((first, "success", 2), (second, "exhausted", 5)):
+        retry = frame["nodes"]["retry"]
+        assert (retry["port"], retry["output"]["count"]) == (port, count)
+        assert retry["output"]["last"]["outputs"]["score"]["feedback"] == f"{frame['input']['item']}:{count}"
+        iterations = frame["loops"]["retry"]["iterations"]
+        assert [item["nodes"]["score"]["session_id"] for item in iterations] == [
+            f"{frame['input']['item']}-{n}" for n in range(1, count + 1)
+        ]
+
+
+@pytest.mark.parametrize("mode,path,expected,port", [
+    ("count", None, 3, "done"),
+    ("while", "payload.continue", 0, "success"),
+    ("while", "outputs.check.more", 2, "success"),
+    ("while", "payload.always", 3, "exhausted"),
+])
+def test_loop_without_an_input_list(tmp_path, mode, path, expected, port):
+    """Cover fixed counts, while entry checks, output-driven while, and the cap."""
+    config = {"mode": mode, "max_attempts": 3}
+    if path is not None:
+        config["condition"] = {"path": path, "op": "eq", "value": True}
+    graph = document([
+        step("repeat", "loop", **config),
+        step("check", "script", language="python", source=
+             "import json,sys\nattempt=json.load(sys.stdin)['outputs']['repeat']['item']"
+             "\nprint(json.dumps({'more': attempt < 2}))"),
+    ], [edge("trigger", "repeat"), edge("repeat", "check", "item")])
+    store = Store(tmp_path)
+    store.save(graph)
+    run, _ = store.admit(graph["id"], {"continue": False, "always": True}, "manual")
+    assert advance(tmp_path, run["id"])
+    state = store.read(run["id"])
+    loop = state["nodes"]["repeat"]
+    assert state["status"] == "completed"
+    assert (loop["port"], loop["output"]["count"]) == (port, expected)
+    assert len(loop["output"]["results"]) == expected
+    if not expected:
+        assert state["nodes"]["check"]["status"] == "skipped"
+
+
+def test_nested_approval_rejects_a_stale_outer_iteration(tmp_path):
+    """The same inner index in a later outer item must have a different approval scope."""
+    graph = document([
+        step("outer", "loop", path="payload"),
+        step("inner", "loop", mode="count", max_attempts=1),
+        step("review", "approval", message="Approve this item?"),
+    ], [edge("trigger", "outer"), edge("outer", "inner", "item"), edge("inner", "review", "item")])
+    store = Store(tmp_path)
+    store.save(graph)
+    run, _ = store.admit(graph["id"], ["first", "second"], "manual")
+    key = run["id"]
+    assert advance(tmp_path, key)
+    assert store.read(key)["nodes"]["review"]["iteration_path"] == [0, 0]
+    store.request(key, "approve", "review", iteration=0, iteration_path=[0, 0])
+    assert advance(tmp_path, key)
+    assert store.read(key)["nodes"]["review"]["iteration_path"] == [1, 0]
+    with pytest.raises(Conflict):
+        store.request(key, "approve", "review", iteration=0, iteration_path=[0, 0])
+    store.request(key, "reject", "review", iteration=0, iteration_path=[1, 0])
+    assert advance(tmp_path, key)
+    assert store.read(key)["status"] == "completed"

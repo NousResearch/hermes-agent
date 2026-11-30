@@ -3,7 +3,7 @@
 from cron.jobs import parse_schedule
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from hermes_cli.web_host_terminal import request_allowed as host_terminal_allowed
 from hermes_cli.web_models import CronJobCreate
@@ -49,6 +49,7 @@ class Control(BaseModel):
     action: Literal["approve", "reject", "pause", "resume", "cancel"]
     step: str | None = None
     iteration: int | None = Field(default=None, ge=0, strict=True)
+    iteration_path: list[Annotated[int, Field(ge=0, strict=True)]] | None = Field(default=None, max_length=80)
 
 
 def _store(profile: str | None) -> Store:
@@ -161,7 +162,7 @@ def control(run_id: str, body: Control, profile: str | None = None):
     """Persist an operator decision and wake a worker if the run becomes runnable."""
     store = _store(profile)
     try:
-        state = store.request(run_id, body.action, body.step, iteration=body.iteration)
+        state = store.request(run_id, body.action, body.step, iteration=body.iteration, iteration_path=body.iteration_path)
         if state["status"] == "queued":
             dispatch(store.root.parent, run_id)
         return state

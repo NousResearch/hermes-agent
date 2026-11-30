@@ -6,7 +6,7 @@ import { Canvas } from './canvas'
 import type { AddableStep } from './canvas-dock'
 import { Inspector } from './inspector'
 import { type EditOptions, stepEditOptions, useDraftHistory } from './draft-history'
-import { addStep, canConnect, compatibleTestPins, isTrigger, type Edge, newWorkflow, type Position, type Run, type ScriptSource, type StepConfig, stepTitle,
+import { addStep, canConnect, compatibleTestPins, isTrigger, type Edge, newWorkflow, ports, type Position, type Run, type ScriptSource, type StepConfig, stepTitle,
   testEntry, type TestPin, type TestPins, type Workflow } from './model'
 import { Connections } from './connections'
 import { WorkflowTestControls } from './execution-controls'
@@ -166,8 +166,10 @@ export function WorkflowPage({ connection, profile, workflowId, showTitle = true
   /** Update the selected step through the same undo history as canvas edits. */
   function configure(config: StepConfig) {
     if (!step) return
+    const outlets = step.kind === 'loop' ? ports({ ...step, config }) : undefined
     graph(value => ({
-      ...value, steps: value.steps.map(item => item.id === step.id ? { ...item, config } : item)
+      ...value, steps: value.steps.map(item => item.id === step.id ? { ...item, config } : item),
+      edges: outlets ? value.edges.filter(edge => edge.source !== step.id || outlets.includes(edge.sourceHandle)) : value.edges
     }), stepEditOptions(step, config))
   }
 

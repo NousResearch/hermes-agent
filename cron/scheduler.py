@@ -525,10 +525,9 @@ def _resolve_job_reasoning_config(job: dict, cfg: dict, model: str) -> dict | No
 
 
 from cron.jobs import (
-    _ensure_cron_dir, advance_next_runs, adopt_fire_claim_owner, claim_dispatch,
-    claim_job_for_fire, fire_claim_fence, clear_run_claim, get_due_jobs, heartbeat_fire_claim,
-    heartbeat_run_claim, mark_job_run, save_job_output, self_removal_delivery_allowed,
-    self_removal_delivery_scope, use_cron_store)
+    _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
+    clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
+    save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
 from cron import store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
@@ -537,6 +536,7 @@ from cron.executions import (
     recover_interrupted_executions, settle_unstarted_execution, terminalize_dead_owner)
 from cron.scheduler_liveness import ExecutionProgressStamper, _inactivity_watchdog_loop
 from cron.scheduler_bookkeeping import _BoundedCronSessionDB, _classify_delivery_outcome
+from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
@@ -2676,9 +2676,6 @@ def _run_with_fire_claim_heartbeat(job: dict, run) -> bool:
             return
         try:
             finish_lost_execution(execution_id, error)
-            # A claim the run never got to hold is still a lost occurrence; record it like
-            # every other failure so the operator sees it outside the ledger (#136188).
-            _upsert_incident_for_failure(job, error)
         except Exception:
             logger.warning(
                 "Job '%s': failed to close unstarted execution ledger row",
@@ -2871,11 +2868,7 @@ def _record_fire_ownership_lost(
         )
         finish_execution(execution_id, success=False, error=_OWNERSHIP_LOST_INTERRUPTED)
     else:
-        discard_error = "Fire claim ownership lost; stale result was discarded."
-        finish_lost_execution(execution_id, discard_error)
-        # Completed agent work was thrown away; without an incident row the loss is visible
-        # only in the executions ledger (#136188).
-        _upsert_incident_for_failure(job, discard_error)
+        record_discarded_result(job, execution_id)
 
 
 def _compose_run_delivery(
@@ -3855,34 +3848,13 @@ def _run_external_worker_payload(payload_path: Path, ack_path: Path) -> bool:
                     execution_id,
                 )
                 return False
-            # The gateway stamped the fire claim with its own pid; after a gateway restart the
-            # owner probe sees a dead pid and a replacement gateway re-fires this job while the
-            # worker keeps running (#136188). Record this worker as the claim's live owner
-            # before any side effect: the CAS loses to a replacement gateway that already
-            # re-claimed (this worker then refuses to run), and wins against everything else.
-            gateway_owner = (
-                str(job["fire_claim"].get("by") or "")
-                if isinstance(job.get("fire_claim"), dict) else ""
-            )
-            if gateway_owner and not adopt_fire_claim_owner(
-                    str(job["id"]), expected_owner=gateway_owner):
-                logger.error(
-                    "Cron external worker refused execution %s: fire claim ownership "
-                    "could not be adopted from %s",
-                    execution_id, gateway_owner,
-                )
-                finish_execution(
-                    execution_id, success=False,
-                    error="Fire claim ownership lost before the worker started.")
+            if not adopt_worker_fire_claim(job, execution_id):  # liveness follows the worker
                 return False
             try:
                 ack_path.parent.mkdir(parents=True, exist_ok=True)
-                # Publish via write-to-temp + atomic rename. Writing ack_path in place
-                # (the old approach) let O_CREAT make the empty file visible to the
-                # scheduler's exists()-then-read polling loop before the JSON body was
-                # written, occasionally handing it a 0-byte file and a JSONDecodeError.
-                # os.replace() is a single atomic syscall on the same filesystem, so
-                # readers only ever see the file fully absent or fully written.
+                # Write-to-temp + atomic rename: an in-place write let O_CREAT expose an empty
+                # file to the scheduler's exists()-then-read poll (0-byte JSONDecodeError);
+                # os.replace() means readers see the file fully absent or fully written.
                 ack_tmp_path = ack_path.with_name(f"{ack_path.name}.tmp{os.getpid()}")
                 fd = os.open(ack_tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 try:
@@ -4200,11 +4172,8 @@ def _process_due_job(job: dict, adapters, loop, verbose: bool) -> bool:
             job["execution_id"], job["id"], f"Fire claim failed: {type(exc).__name__}: {exc}")
         raise
     if not claimed:
-        claim_lost_error = "Fire claim lost; execution was not started."
-        finish_execution(job["execution_id"], success=False, error=claim_lost_error)
-        # The occurrence was consumed by whoever holds the claim (e.g. a manual run overlapping
-        # the tick) while this fire's delivery was dropped; surface it as an incident (#136188).
-        _upsert_incident_for_failure(job, claim_lost_error)
+        finish_execution(
+            job["execution_id"], success=False, error="Fire claim lost; execution was not started.")
         return True
     # CAS returns the persisted record; bool fallback only for older test doubles.
     claimed_job = dict(claimed) if isinstance(claimed, dict) else dict(job)

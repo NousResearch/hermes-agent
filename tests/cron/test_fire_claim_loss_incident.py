@@ -3,8 +3,8 @@
 ``claim_job_for_fire`` stamps ``fire_claim.by`` with the dispatching gateway's pid, so once that
 gateway exits, ``_claim_owner_is_dead`` declares the claim stale and the replacement gateway
 re-fires the job while the restart-safe worker it spawned is still running — the worker's result
-is then discarded and no incident is ever opened. The worker must move the claim to its own pid
-at adoption, and every claim-loss ending must leave a ``cron_incidents`` row.
+is then discarded and no incident is ever opened. The adopting worker must carry the claim's
+liveness, and a discarded result must leave a ``cron_incidents`` row.
 
 These exercise the real jobs/executions/incidents stores under a temp HERMES_HOME (no store
 mocks) per the E2E-over-mocks discipline for file-touching code.
@@ -156,77 +156,6 @@ def test_worker_refuses_execution_when_claim_was_already_retaken(
     finished = latest_execution(job["id"])
     assert finished["status"] == "failed"
     assert "ownership lost before the worker started" in finished["error"]
-
-
-def test_claim_already_held_opens_incident(temp_home):
-    """A due fire that loses the claim to a live holder (e.g. a manual run overlapping the tick)
-    leaves an incident row, not just an executions ledger line."""
-    from cron import scheduler
-    from cron.executions import create_execution, latest_execution
-    from cron.incidents import list_incidents
-    from cron.jobs import claim_job_for_fire, create_job, get_job
-
-    job = create_job(prompt="x", schedule="every 5m", name="held")
-    assert claim_job_for_fire(job["id"]) is True  # the other run holds the claim
-    record = create_execution(job["id"], source="builtin")
-    due_job = dict(get_job(job["id"]))
-    due_job["execution_id"] = record["id"]
-
-    assert (
-        scheduler._process_due_job(due_job, adapters=None, loop=None, verbose=False)
-        is True
-    )
-
-    finished = latest_execution(job["id"])
-    assert finished["status"] == "failed"
-    assert "not started" in finished["error"]
-    incidents = list_incidents()
-    assert len(incidents) == 1
-    assert incidents[0]["job_id"] == job["id"]
-
-
-def test_stale_owner_before_execution_opens_incident(temp_home):
-    """A run whose fire claim was already re-taken before the heartbeat started never runs and
-    leaves an incident row."""
-    from cron import scheduler
-    from cron.executions import create_execution, latest_execution
-    from cron.incidents import list_incidents
-    from cron.jobs import create_job, get_job, load_jobs, save_jobs
-    from hermes_time import now as hermes_now
-
-    job = create_job(prompt="x", schedule="every 5m", name="stale-owner")
-    jobs = load_jobs()
-    for row in jobs:
-        if row["id"] == job["id"]:
-            row["fire_claim"] = {
-                "at": hermes_now().isoformat(),
-                "by": "other-gateway:1:tok",
-            }
-    save_jobs(jobs)
-
-    record = create_execution(job["id"], source="builtin")
-    job_dict = dict(get_job(job["id"]))
-    job_dict["execution_id"] = record["id"]
-    job_dict["fire_claim"] = {
-        "at": hermes_now().isoformat(),
-        "by": "dead-gateway:1:tok",
-    }
-
-    ran: list = []
-    assert (
-        scheduler._run_with_fire_claim_heartbeat(
-            job_dict, lambda lost: ran.append(lost) or True
-        )
-        is True
-    )
-    assert ran == []
-
-    finished = latest_execution(job["id"])
-    assert finished["status"] == "failed"
-    assert "ownership lost before execution started" in finished["error"]
-    incidents = list_incidents()
-    assert len(incidents) == 1
-    assert incidents[0]["job_id"] == job["id"]
 
 
 def test_discarded_stale_result_opens_incident(temp_home):

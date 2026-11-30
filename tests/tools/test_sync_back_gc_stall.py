@@ -16,7 +16,11 @@ import threading
 
 import pytest
 
+import tools.environments.docker as docker_mod
 import tools.environments.ssh as ssh_mod
+from tools import terminal_tool
+from tools.environments import teardown_scope
+from tools.environments.base import BaseEnvironment
 from tools.environments.file_sync import FileSyncManager
 
 
@@ -95,3 +99,72 @@ def test_gc_inside_a_sync_back_does_not_deadlock_on_the_profile_sync_lock(make_s
     assert not reaper.is_alive(), "the reaper's sync-back waited on its own .sync.lock"
     assert collected_synced.wait(10)  # the collected env still synced back, after the reaper
     reaped._sync_manager = None
+
+
+def test_exit_drain_waits_for_a_docker_teardown_a_collected_env_started(monkeypatch):
+    """A collected docker env's handed-off cleanup starts docker's own teardown worker; the exit
+    drain must still be waiting for docker workers when that one appears."""
+    finalizer_drain_entered, release, docker_done = threading.Event(), threading.Event(), threading.Event()
+    seen_by_docker_drain = []
+
+    class DockerLike(BaseEnvironment):
+        def _run_bash(self, cmd_string, *, login=False, timeout=120, stdin_data=None):
+            raise NotImplementedError
+
+        def cleanup(self):
+            finalizer_drain_entered.wait(10)
+            docker_mod.DockerEnvironment._start_teardown(  # what DockerEnvironment.cleanup does
+                self, lambda: release.wait(10) and docker_done.set(), "collected")
+
+    real_finalizer_drain = teardown_scope.wait_for_finalizers
+    real_docker_drain = docker_mod.DockerEnvironment.wait_for_all_teardowns
+
+    def finalizer_drain(timeout):
+        finalizer_drain_entered.set()
+        return real_finalizer_drain(timeout)
+
+    def docker_drain(timeout=15.0):
+        with docker_mod._TEARDOWN_LOCK:
+            seen_by_docker_drain.extend(t for t in docker_mod._TEARDOWN_THREADS if t.is_alive())
+        release.set()
+        return real_docker_drain(timeout)
+
+    monkeypatch.setattr(teardown_scope, "wait_for_finalizers", finalizer_drain)
+    monkeypatch.setattr(docker_mod.DockerEnvironment, "wait_for_all_teardowns", staticmethod(docker_drain))
+
+    async def drop_env():
+        env = DockerLike(cwd="/", timeout=10)
+        del env  # collected on the loop thread: the cleanup is handed to a finalizer worker
+
+    asyncio.run(drop_env())
+    terminal_tool._atexit_cleanup()
+    release.set()
+
+    assert seen_by_docker_drain, "the docker drain ran before the collected env started its worker"
+    assert docker_done.is_set()
+
+
+@pytest.mark.platforms("posix")
+def test_collecting_an_env_while_the_profile_env_cache_is_locked_does_not_deadlock(make_ssh_env):
+    """GC can fire on any thread, e.g. one inside ``load_env_file`` holding its cache lock; an
+    inline cleanup there must not rebuild profile state through that same lock."""
+    from agent import secret_scope
+
+    synced = threading.Event()
+
+    def download(dest):
+        _write_empty_tar(dest)
+        synced.set()
+
+    def allocate_under_the_cache_lock():
+        with secret_scope._ENV_FILE_CACHE_LOCK:
+            env = make_ssh_env(download)
+            del env
+            gc.collect()
+
+    worker = threading.Thread(target=allocate_under_the_cache_lock, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+
+    assert not worker.is_alive(), "the collected env's cleanup waited on the lock its thread holds"
+    assert synced.wait(10)

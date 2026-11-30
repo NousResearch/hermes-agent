@@ -1010,14 +1010,15 @@ def _atexit_cleanup():
             if wait_fn is not None:
                 with _quiet("wait_for_cleanup raised on exit"):  # never block shutdown on a bad backend
                     wait_fn(timeout=15.0)
+    # Cleanups a garbage-collected env handed to a worker (BaseEnvironment.__del__) go first: a
+    # docker env's cleanup starts its own teardown worker, which the docker drain below must see.
+    if "tools.environments.teardown_scope" in sys.modules:
+        with _quiet("finalizer drain raised on exit"):
+            sys.modules["tools.environments.teardown_scope"].wait_for_finalizers(timeout=15.0)
     # Workers of envs the idle reaper already detached are not in the registry (#86317).
     if "tools.environments.docker" in sys.modules:
         with _quiet("teardown drain raised on exit"):
             sys.modules["tools.environments.docker"].DockerEnvironment.wait_for_all_teardowns(timeout=15.0)
-    # Cleanups that a garbage-collected env handed to a worker (BaseEnvironment.__del__).
-    if "tools.environments.base" in sys.modules:
-        with _quiet("finalizer drain raised on exit"):
-            sys.modules["tools.environments.base"].wait_for_finalizers(timeout=15.0)
 
 atexit.register(_atexit_cleanup)
 

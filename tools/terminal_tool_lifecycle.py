@@ -53,7 +53,7 @@ def _cleanup_env(env: Any, *, force_remove: Optional[bool] = None) -> None:
     the reaper thread and atexit carry none, so sync-back and snapshot stores would
     otherwise write into the launch profile's home.
     """
-    from tools.environments.base import owner_scope
+    from tools.environments.teardown_scope import owner_scope
     with owner_scope(env):
         if hasattr(env, 'cleanup'):
             if force_remove is not None and "force_remove" in inspect.signature(env.cleanup).parameters:
@@ -86,7 +86,7 @@ def _teardown_env(env: Any, task_id: str, *, force_remove: Optional[bool] = None
     try:
         if stop_idle:
             # Suspending can sync back or snapshot too: same owning-profile scope as _cleanup_env.
-            from tools.environments.base import owner_scope
+            from tools.environments.teardown_scope import owner_scope
             with owner_scope(env):
                 env.stop_idle()
         else:

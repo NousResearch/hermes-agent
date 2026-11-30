@@ -3,7 +3,7 @@ name: external-agents-agy
 repo: https://github.com/NomieC/hermes-external-agents
 sha: c9f7f6cb893d65102519375dced3748a163e0e7d
 subdir: plugins/external-agents-agy
-description: External-process AGY client for the paired External Agents delegation backend.
+description: "External-process AGY client for the paired External Agents delegation backend. Disclosure — launches your separately installed Google Antigravity `agy` CLI under its own login and permissions, sending the delegated task text and the child's instructions to Google; the full prompt appears in local process arguments, and final task answers are cached unencrypted in an owner-only SQLite file under the profile's plugin-data directory; works only as the subagent backend of the external-agents plugin. Disclosure — launches your separately installed Google Antigravity `agy` CLI under its own login and permissions, sending the delegated task text and the child's instructions to Google; the full prompt appears in local process arguments, and final task answers are cached unencrypted in an owner-only SQLite file under the profile's plugin-data directory; works only as the subagent backend of the external-agents plugin."
 maintainer: NomieC
 tier: community
 category: models

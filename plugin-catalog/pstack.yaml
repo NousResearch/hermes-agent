@@ -1,11 +1,11 @@
 name: pstack
 repo: https://github.com/Cloeille/pstack
-sha: 999a042b40eb7b1aa6a2568bd0fdd7d26ca40fb4
+sha: a7b94ded09a5ff3614e10ad3075bafde76695384
 description: "Engineering rigor stack: poteto-mode orchestrator with 23 playbooks, plus how, architect, interrogate, swarm, unslop, and 54 other skills and principles. Disclosure: registers skills only, no tools, hooks or network calls of its own. When the user asks: setup-pstack changes Hermes `delegation` model/provider/reasoning settings via `hermes config set`; the autopilot, shipping and babysit playbooks push and force-push the agent's own branches, squash-merge pull requests and arm hourly Hermes cron jobs to watch them; the reflect skill files backlog issues in your team's tracker without asking per item; the bundled watch-pr and statechart TypeScript helpers run `bun install --frozen-lockfile` and fetch Java and TLA+ tools via mise (pinned by checksum) on first use; make-bot-ui walks the user through installing Tailscale with its official install script."
 maintainer: Cloeille
 tier: community
 category: tools
-version: "0.5.0"
+version: "0.5.1"
 docs_url: https://github.com/Cloeille/pstack
 platforms: []
 capabilities:

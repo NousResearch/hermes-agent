@@ -25,9 +25,14 @@ from fastapi import APIRouter, HTTPException
 from gateway.config import SHARED_LISTENER_MIRROR_PLATFORMS as _LISTENER_MIRRORS
 from gateway.status import resolve_gateway_liveness, retained_gateway_state
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.catalog_platform_listing import (
+    available_catalog_platforms,
+    install_catalog_platform,
+    platform_list_signature,
+)
 from hermes_cli.config import OPTIONAL_ENV_VARS, get_env_path
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
-from hermes_constants import get_process_hermes_home
+from hermes_constants import get_hermes_home, get_process_hermes_home
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_gateway import _restart_gateway_after
 from hermes_cli.web_whatsapp_session import _backup_whatsapp_session
@@ -39,7 +44,7 @@ from hermes_cli.web_routers._common import (
     redacted_credential_preview,
 )
 from hermes_cli.web_models import (
-    MessagingPlatformUpdate, TelegramOnboardingApply, TelegramOnboardingStart,
+    MessagingCatalogInstall, MessagingPlatformUpdate, TelegramOnboardingApply, TelegramOnboardingStart,
     WhatsAppOnboardingApply, WhatsAppOnboardingStart,
 )
 
@@ -85,22 +90,10 @@ _MESSAGING_ENV_FALLBACKS: dict[str, dict[str, Any]] = {
         ("EMAIL_SMTP_HOST", "SMTP server host (e.g. smtp.gmail.com)", "SMTP host", {}),
         ("TWILIO_ACCOUNT_SID", "Twilio Account SID", "Twilio Account SID", {"url": "https://www.twilio.com/console"}),
         ("TWILIO_AUTH_TOKEN", "Twilio Auth Token", "Twilio Auth Token", {"password": True}),
-        ("WECOM_BOT_ID", "WeCom group bot ID", "WeCom Bot ID", {}),
-        ("WECOM_SECRET", "WeCom group bot secret", "WeCom Secret", {"password": True}),
-        ("WECOM_CALLBACK_CORP_ID", "WeCom corp ID", "WeCom Corp ID", {}),
-        ("WECOM_CALLBACK_CORP_SECRET", "WeCom app corp secret", "WeCom Corp Secret", {"password": True}),
-        ("WECOM_CALLBACK_AGENT_ID", "WeCom app agent ID", "WeCom Agent ID", {}),
-        ("WECOM_CALLBACK_TOKEN", "WeCom callback verification token", "WeCom Token", {}),
-        ("WECOM_CALLBACK_ENCODING_AES_KEY", "WeCom callback AES encoding key", "WeCom AES Key", {"password": True}),
-        ("WEIXIN_ACCOUNT_ID", "iLink Bot account ID obtained through QR login in hermes gateway setup", "iLink Bot account ID", {}),
-        ("WEIXIN_TOKEN", "iLink Bot token obtained through QR login in hermes gateway setup", "iLink Bot token", {"password": True}),
-        ("WEIXIN_BASE_URL", "iLink API base URL saved by QR login (default: https://ilinkai.weixin.qq.com)", "iLink API base URL", {}),
-        ("FEISHU_APP_ID", "Feishu / Lark app ID", "App ID", {}),
-        ("FEISHU_APP_SECRET", "Feishu / Lark app secret", "App secret", {"password": True}),
-        ("FEISHU_ENCRYPT_KEY", "Feishu / Lark encrypt key", "Encrypt key", {"password": True}),
-        ("FEISHU_VERIFICATION_TOKEN", "Feishu / Lark verification token", "Verification token", {"password": True}),
         ("DINGTALK_CLIENT_ID", "DingTalk client ID (App key)", "Client ID", {}),
         ("DINGTALK_CLIENT_SECRET", "DingTalk client secret (App secret)", "Client secret", {"password": True}),
+        ("QQ_APP_ID", "QQ Bot App ID from QQ Open Platform (q.qq.com)", "QQ App ID", {"url": "https://q.qq.com"}),
+        ("QQ_CLIENT_SECRET", "QQ Bot Client Secret from QQ Open Platform", "QQ Client Secret", {"password": True}),
     )
 }
 
@@ -136,8 +129,10 @@ def _validate_messaging_env_value(rules: dict[str, tuple[Any, str]], key: str, v
 _ALLOWLIST_KEY_RE = re.compile(r"_ALLOWED(?:_[A-Z]+)?$")
 
 
-def _messaging_env_info(key: str) -> dict[str, Any]:
-    info = OPTIONAL_ENV_VARS.get(key) or _MESSAGING_ENV_FALLBACKS.get(key) or {}
+def _messaging_env_info(key: str, declared: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Field copy and secrecy for *key*: ``declared`` is the card's own declaration (its plugin
+    manifest, read when the card was built), so a plugin installed mid-run is labelled and masked."""
+    info = declared or OPTIONAL_ENV_VARS.get(key) or _MESSAGING_ENV_FALLBACKS.get(key) or {}
     is_password = bool(info.get("password", False))
     return {
         "description": info.get("description", ""),
@@ -256,7 +251,7 @@ def _messaging_platform_payload(
 
     env_vars = []
     for key in entry["env_vars"]:
-        value, info = env_value(key), _messaging_env_info(key)
+        value, info = env_value(key), _messaging_env_info(key, entry.get("env_info", {}).get(key))
         env_vars.append({
             "key": key, "required": key in entry["required_env"], "is_set": bool(value) or key in source_keys,
             "redacted_value": redacted_credential_preview(value),
@@ -995,11 +990,44 @@ async def get_messaging_platforms(profile: Optional[str] = None):
         # the gateway status readers do NOT (they resolve process-level paths), so the profile directory is
         # passed explicitly for those (#71211).
         with _profile_scope(profile) as scoped_dir:
+            # Taken before the list is built: a move while it builds shows up as a changed signature on
+            # the page's next poll instead of being lost.
+            signature = platform_list_signature(get_hermes_home())
             return {
+                "signature": signature,
                 "env_path": str(get_env_path()),
                 "gateway_start_command": " ".join(["hermes", *_gateway_subcommand(profile, "start")]),
                 "platforms": _platform_payloads(scoped_dir, _messaging_platform_catalog()),
+                # Catalog platforms this profile can add: picking one installs it (POST below).
+                "available": [row.to_dict() for row in available_catalog_platforms()],
             }
+
+    return await asyncio.to_thread(_run)
+
+
+@router.get("/api/messaging/platforms/signature")
+async def get_messaging_platforms_signature(profile: Optional[str] = None):
+    """The digest ``GET /api/messaging/platforms`` returns as ``signature``, without building the list:
+    the Channels page polls it while visible and reloads when it moves (a platform plugin the background
+    default install or another terminal added, the gateway coming up), the dashboard's twin of Desktop's
+    ``platforms.changed``. Stat-cheap, so it skips ``_profile_scope``'s process-wide lock."""
+    def _run():
+        with _config_profile_scope(profile):
+            return {"signature": platform_list_signature(get_hermes_home())}
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post("/api/messaging/catalog/{name}/install")
+async def install_messaging_catalog_platform(name: str, body: MessagingCatalogInstall, profile: Optional[str] = None):
+    """Install and enable one catalog platform into the target profile, through the catalog install
+    every surface uses (pinned commit, kill list, scan). A refusal is ``ok: false`` with the reason and
+    the one command that installs it; the card's platforms are the ids it registered. The install
+    clones and resolves dependencies, so it runs outside ``_profile_scope``'s process-wide lock (the
+    installer serializes its own config writes), like the Plugins page's installs."""
+    def _run():
+        with _config_profile_scope(body.profile or profile):
+            return install_catalog_platform(name)
 
     return await asyncio.to_thread(_run)
 
@@ -1236,7 +1264,7 @@ def _messaging_platform_posture(
     - pairing grants: approved users in the profile's pairing store (the gateway honors
       the store as a UNION with the allowlists)
     - adapter/config-enforced policy (``dm_policy: allowlist`` with an ``allow_from``):
-      the own-policy adapters (WeCom, Weixin, QQBot, WhatsApp) gate at intake
+      the own-policy adapters (WeCom, WhatsApp, plugins such as Weixin and QQ Bot) gate at intake
 
     Everything failing → deny-all: the connection is up but no sender can get through,
     which the Channels "Test" button must not render as a plain green "connected".

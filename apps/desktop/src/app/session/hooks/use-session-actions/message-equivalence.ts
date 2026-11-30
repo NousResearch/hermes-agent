@@ -30,6 +30,7 @@ const COMPARED_FIELDS = [
   'recovered',
   'asyncResult',
   'asyncResultKind',
+  'pluginCard',
   'id',
   'role',
   'pending',
@@ -170,6 +171,7 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 const FLAG_FIELDS = ['failedTurn', 'interim', 'queuedTurnStarted', 'continued'] as const
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  a.pluginCard?.cardId !== b.pluginCard?.cardId ||
   FLAG_FIELDS.some(field => (a[field] ?? false) !== (b[field] ?? false))
 
 // Structured display descriptors — the error card (errorSurface) and the

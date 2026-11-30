@@ -1441,6 +1441,11 @@ class StoreHolder:
         else:
             self._write_sql(sql, (key, value))
 
+    def replace_meta(self, key: str, expected: str, value: str) -> bool:
+        """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""
+        return self._write_rowcount(
+            "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected)) == 1
+
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """``[(key, value), ...]`` for state_meta keys starting with the literal
         ``prefix`` (LIKE wildcards escaped) — e.g. ``loop:<session_id>`` rows."""

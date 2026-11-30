@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+import hermes_time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -30,6 +31,7 @@ from agent.credential_pool import (
     credential_pool_matches_provider,
 )
 from agent.error_classifier import FailoverReason
+from agent.credential_pool_model_cooldowns import record_plan_window, usage_allowance_spent
 from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
@@ -459,8 +461,6 @@ _STATUS_TO_FAILOVER_REASON = {
     402: FailoverReason.billing, 429: FailoverReason.rate_limit, 401: FailoverReason.auth,
     403: FailoverReason.auth,
 }
-_USAGE_LIMIT_REASON_TOKENS = ("usage_limit_reached", "gousagelimit")
-_USAGE_LIMIT_MESSAGE_TOKENS = ("usage limit reached", "usage limit has been reached")
 
 
 def _failed_credential_identity(agent, pool) -> tuple[Optional[str], Optional[str]]:
@@ -543,14 +543,7 @@ def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, c
             current_last_status,
         )
         return (True, False) if rotate_and_swap(429, "rate limit, pre-exhausted") else (False, True)
-    usage_limit_reached = False
-    if error_context:
-        context_reason = str(error_context.get("reason") or "").lower()
-        context_message = str(error_context.get("message") or "").lower()
-        usage_limit_reached = any(t in context_reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(
-            t in context_message for t in _USAGE_LIMIT_MESSAGE_TOKENS
-        )
-    if not has_retried_429 and not usage_limit_reached:
+    if not has_retried_429 and not usage_allowance_spent(error_context):
         return False, True
     return (True, False) if rotate_and_swap(429, "rate limit") else (False, True)
 
@@ -910,33 +903,6 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
         )
 
 
-def _revert_credential_rotation(agent) -> None:
-    """Move a live session back onto the credential a quota bench rotated it off, once the bench
-    lifts. New sessions already do this through ``select()``; without it a long-lived (gateway)
-    session keeps billing the fallback for its whole life (#114501). Credential-only: the
-    model/base_url/compressor restore stays gated on ``_fallback_activated``."""
-    revert_id = getattr(agent, "_credential_pool_revert_id", None)
-    if not revert_id:
-        return
-    pool = getattr(agent, "_credential_pool", None)
-    if pool is None or getattr(agent, "_credential_pool_entry_id", None) == revert_id:
-        agent._credential_pool_revert_id = None
-        return
-    try:
-        entry = pool.reclaim(revert_id, model=getattr(agent, "model", None))
-    except Exception as exc:
-        logger.warning("Credential revert check failed: %s", exc)
-        return
-    if entry is None:
-        return  # still cooling down; check again next turn
-    if agent._swap_credential(entry) is not False:
-        logger.info(
-            "Credential %s (%s) available again — reverted pool rotation",
-            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
-        )
-    agent._credential_pool_revert_id = None
-
-
 def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool) -> bool:
     """True when a Codex quota window that the primary pool still has benched has reopened.
 
@@ -980,6 +946,7 @@ def restore_primary_runtime(agent) -> bool:
         # Reset the index even without activation: a failed _try_activate_fallback() can strand
         # _fallback_index past the chain end and silently block future fallbacks (#20465).
         agent._fallback_index = 0
+        from agent.agent_runtime_credentials import _revert_credential_rotation
         _revert_credential_rotation(agent)
         return False
     rt = agent._primary_runtime
@@ -1006,7 +973,7 @@ def restore_primary_runtime(agent) -> bool:
         return loaded if loaded is not None and _matches_primary(loaded) else None
     if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool):
         agent._rate_limited_until = 0
-    if getattr(agent, "_rate_limited_until", 0) > time.monotonic():
+    if getattr(agent, "_rate_limited_until", 0) > hermes_time.deadline_clock():
         return False  # primary still in rate-limit cooldown, stay on fallback
     blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
         agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
@@ -2000,10 +1967,8 @@ def switch_model(
     _reset_stale_streak(agent)
     agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
-    logger.info(
-        "Model switched in-place: %s (%s) -> %s (%s)",
-        old_model, old_provider, new_model, new_provider,
-    )
+    agent._reconcile_credits_after_switch()  # Nous credits lines leave with the Nous route
+    logger.info("Model switched in-place: %s (%s) -> %s (%s)", old_model, old_provider, new_model, new_provider)
     _persist_switch_billing_route(agent)
 
 
@@ -2110,9 +2075,10 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
 
 def repair_tool_call(agent, tool_name: str) -> str | None:
     """Repair a mismatched tool name (case, separators, CamelCase, ``_tool`` suffixes twice so
-    ``TodoTool_tool`` reduces fully, then fuzzy match) before aborting. Returns the repaired
-    name if in valid_tool_names, else None."""
-    from difflib import get_close_matches
+    ``TodoTool_tool`` reduces fully) before aborting. Returns the repaired name if in
+    valid_tool_names, else None. Only spellings of the SAME name are repaired; a merely
+    similar name is never run on the model's behalf (it can be a different, even opposite,
+    operation) -- ``_invalid_tool_name_error_content`` offers it as a "Did you mean" hint."""
     if not tool_name:
         return None
     # VolcEngine api/plan leaks XML attribute fragments into tool_use.name (`terminal"
@@ -2120,7 +2086,7 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     # "write file" must reach ``_norm`` -> ``write_file``.
     # `terminal" parameter="command" string="true` `execute_code" parameter="code" string="true`
     # `session_search" parameter="session_id" string="true` We trim at the first unambiguous XML/quote
-    # character so the rest of the repair pipeline (lowercase / snake_case / fuzzy match) can resolve the
+    # character so the rest of the repair pipeline (lowercase / snake_case / suffix strip) can resolve the
     # cleaned name to a real tool. Crucially we DO NOT split on whitespace: legitimate inputs like "write
     # file" must keep flowing through ``_norm`` -> ``write_file`` (covered by test_space_to_underscore in
     # tests/agent/test_repair_tool_call_name.py). See #33007.
@@ -2154,8 +2120,7 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     for c in cands:
         if c and c in agent.valid_tool_names:
             return c
-    matches = get_close_matches(lowered, agent.valid_tool_names, n=1, cutoff=0.7)
-    return matches[0] if matches else None
+    return None
 
 
 # Escalate repeated heals once per session window, then stay quiet: repeated heals of the same poisoned
@@ -3163,7 +3128,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
             message = payload.get("error")
         if isinstance(message, str) and message.strip():
             context["message"] = message.strip()
-        reset = next((payload.get(k) for k in ("resets_at", "reset_at") if payload.get(k) not in {None, ""}), None)
+        reset = next((payload.get(k) for k in ("resets_at", "reset_at") if payload.get(k) not in (None, "")), None)
         if reset is not None:
             context["reset_at"] = reset
         elif isinstance(payload.get("resets_in_seconds"), (int, float)):
@@ -3176,6 +3141,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         ratelimit_reset = headers.get("x-ratelimit-reset")
         if ratelimit_reset and "reset_at" not in context:
             context["reset_at"] = ratelimit_reset
+        record_plan_window(context, headers)
         if "reset_at" not in context:
             _set_reset_from_vendor_headers(context, headers)
     if "message" not in context and str(error).strip():

@@ -519,7 +519,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
     def _schedule_mcp_late_refresh(self, state: SessionState) -> None:
         """Refresh the tool snapshot when background MCP discovery lands after agent build
         (``_make_agent`` only joins ~1.5s). Waits up to 30s off the critical path, then rebuilds
-        via ``refresh_agent_mcp_tools`` (same as ``/reload-mcp``).
+        via ``refresh_agent_mcp_tools`` (same as ``/reload mcp``).
 
         Cache safety: only pre-first-turn (nothing cached yet); afterwards the snapshot stays
         frozen and late servers land via the between-turns prologue refresh

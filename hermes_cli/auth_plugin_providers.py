@@ -323,6 +323,12 @@ def registry_lookup(provider_id: str) -> Optional[Any]:
     return pconfig
 
 
+def pool_is_per_profile(provider_id: str) -> bool:
+    """An agent CLI's logins (``external_process``) belong to one profile: a named profile never reads them through
+    the root ``auth.json`` fallback, or the root's login would beat the profile's own (and its isolation setting)."""
+    return getattr(registry_lookup(provider_id), "auth_type", "") == "external_process"
+
+
 def plugin_profile(provider: str) -> Optional[Any]:
     """The registered ``ProviderProfile`` for *provider*, or None (also when the layer is unavailable)."""
     try:

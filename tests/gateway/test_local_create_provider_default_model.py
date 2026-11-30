@@ -8,7 +8,8 @@ from persistence_assembly import close_stores_under
 CONFIG = ('platform_toolsets: {cli: []}\n'
           'model: {provider: custom, default: model-main, base_url: http://default.invalid/v1}\n'
           'providers:\n'
-          '  named-host: {api: http://named.invalid/v1, default_model: model-named}\n')
+          '  named-host: {api: http://named.invalid/v1, default_model: model-named}\n'
+          '  guest-proxy: {api: http://guest.invalid/v1, default_model: nous/welcome}\n')
 
 
 @pytest_asyncio.fixture
@@ -48,3 +49,16 @@ async def test_provider_only_create_runs_the_entry_default_and_its_exact_retry_r
     assert model(keyed) == 'model-named'
     assert model(create('plain', provider='named-host')) == 'model-renamed'
     assert model(create('unpicked')) == 'model-main'
+
+
+@pytest.mark.asyncio
+async def test_entry_default_named_like_the_trial_model_is_not_an_adopted_trial(owner):
+    """An entry whose default is the welcome trial's model id runs that entry: only the profile fallback to
+    the trial follows the profile, or the first turn would leave the picked entry for the profile route."""
+    from gateway.session_local import create_local_session
+    from gateway.session_policy import restore_policy
+    home, authority, connection = owner
+    ref = create_local_session(authority, connection.actor, {'request_id': 'guest', 'source': 'cli',
+                                                             'cwd': str(home), 'toolsets': [], 'provider': 'guest-proxy'})
+    policy = restore_policy(authority.persistence.bindings.receipt(ref.session_id).policy)
+    assert (policy.model, policy.follows_profile) == ('nous/welcome', False)

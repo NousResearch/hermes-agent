@@ -329,3 +329,52 @@ def test_cli_unsupported_grant_refuses_before_any_selection(source, monkeypatch)
     assert not selections and not observations
     assert not granted_capabilities("consent-demo")
     assert "consent-demo" not in load_config().get("plugins", {}).get("enabled", [])
+
+
+# An install approval is the explicit set. The dialog shows a reinstall's earlier grants unchecked under
+# "Unchecked powers stay off", so every install door persists exactly the reviewed subset and revokes the
+# rest; only the update re-consent keeps the union (it reviews additions alone).
+def door_install(door, repo, approved, *, force):
+    if door == "cli":
+        plugins_cmd.cmd_install(repo.as_uri(), force=force, enable=True, yes_deps=True, grant_capabilities=approved)
+        return None
+    inspected, consent = review(repo, approved)
+    if door == "rpc":
+        from tui_gateway import server
+        response = server.handle_request({"id": "narrow", "method": "plugins.manage", "params": {
+            "action": "install", "identifier": repo.as_uri(), "force": force,
+            "inspected_sha": inspected["sha"], "capability_consent": consent, "enable": True}})
+        assert "result" in response, response
+        return response["result"]
+    from starlette.testclient import TestClient
+    from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
+    client = TestClient(app, raise_server_exceptions=False, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
+    response = client.post("/api/dashboard/agent-plugins/install", json={
+        "identifier": repo.as_uri(), "force": force, "inspected_sha": inspected["sha"],
+        "capability_consent": consent, "enable": True})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("door", ["rpc", "http", "cli"])
+def test_reinstall_persists_exactly_the_reviewed_subset(source, monkeypatch, door):
+    repo, observations = source
+    if door == "cli":
+        cli_console(monkeypatch)
+    door_install(door, repo, ["conversation.cards", "llm.session_fork"], force=False)
+    assert granted_capabilities("consent-demo") == {"conversation.cards", "llm.session_fork"}
+
+    narrowed = door_install(door, repo, ["llm.side_question"], force=True)
+    assert granted_capabilities("consent-demo") == {"llm.side_question"}
+    assert observations[-1] == frozenset({"llm.side_question"}), observations
+    if narrowed is not None:
+        assert narrowed["capabilities"]["granted"] == ["llm.side_question"]
+        assert narrowed["capabilities"]["pending"] == ["conversation.cards", "llm.session_fork"]
+
+    declined = door_install(door, repo, [], force=True)
+    assert not granted_capabilities("consent-demo")
+    assert observations[-1] == frozenset(), observations
+    assert load_config()["plugins"]["entries"]["consent-demo"]["granted_capabilities"] == []
+    if declined is not None:
+        assert declined["capabilities"]["granted"] == []
+        assert declined["capabilities"]["pending"] == sorted(CAPS[:-1])

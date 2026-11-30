@@ -577,7 +577,11 @@ explicit subset to approve, for example:
 hermes plugins install example/plugin --enable --yes-deps --grant-capability conversation.cards
 ```
 
-Without that flag a non-interactive install grants nothing. Existing grants are retained.
+Without that flag a non-interactive install grants nothing new and keeps existing grants.
+An install review is the whole approval: when Desktop or `--grant-capability` reinstalls a
+plugin, exactly the approved subset is persisted and any earlier grant left unchecked is revoked.
+Only the update re-consent (`hermes plugins update`, `hermes plugins enable`) reviews additions
+alone and keeps earlier grants.
 If a later version adds a capability, it needs a fresh review.
 Undeclared or unconsented capabilities are simply off (fail closed), so
 **probe before using them and degrade gracefully**:

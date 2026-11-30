@@ -439,7 +439,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.requireConnectionGeneration(generation)
     }
 
-    if (!this.canonical) { return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal) }
+    if (!this.canonical) {
+      if (method === 'session.branch' && params.snapshot !== undefined) { throw new Error('This backend cannot branch a running chat') }
+
+      return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
+    }
+
     const redirected = this.canonicalRedirect<T>(method, params, timeoutMs, deadline, signal)
 
     if (redirected) { return redirected }

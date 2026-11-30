@@ -12,7 +12,7 @@ from ._runtime import _epoch, _json, replay_mutation_receipt
 DEFERRED_PICK_PREFIX = 'gateway.deferred_pick.v1.'
 
 
-def local_snapshot(holder, conn, session_id):
+def local_snapshot(holder, conn, session_id, *, require_advanceable=True):
     from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import validate_local_lineage
     from ._runtime_guards import require_target_advanceable
@@ -21,7 +21,8 @@ def local_snapshot(holder, conn, session_id):
         raise AuthorityRefusal('runtime_coordination_required')
     saved = json.loads(row[0])
     target = validate_local_lineage(conn, saved)
-    require_target_advanceable(holder, conn, list({session_id, target}))
+    if require_advanceable:
+        require_target_advanceable(holder, conn, list({session_id, target}))
     revision = conn.execute('SELECT runtime_revision FROM sessions WHERE id=?', (target,)).fetchone()[0]
     return {'receipt': saved, 'target': target, 'target_revision': revision}
 

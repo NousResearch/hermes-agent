@@ -148,6 +148,7 @@ class Branch(_Command):
     title: str | None = None
     through_message_id: int | None = None
     mcp_servers_fingerprint: str | None = None
+    snapshot: Literal["completed"] | None = None
     operation: ClassVar[str] = "branch"
 
     def payload(self) -> dict[str, Any]:
@@ -158,6 +159,8 @@ class Branch(_Command):
             out["through_message_id"] = self.through_message_id
         if self.mcp_servers_fingerprint is not None:
             out["mcp_servers"] = {"fingerprint": self.mcp_servers_fingerprint}
+        if self.snapshot is not None:
+            out["snapshot"] = self.snapshot
         return out
 
 
@@ -297,7 +300,7 @@ def _parse_model(operation: str, payload: dict[str, Any]) -> MutationCommand | N
 
 
 def _parse_branch(operation: str, payload: dict[str, Any]) -> MutationCommand | None:
-    if set(payload) - {"title", "through_message_id", "mcp_servers"}:
+    if set(payload) - {"title", "through_message_id", "mcp_servers", "snapshot"}:
         return None
     fingerprint = _editor_fingerprint(payload["mcp_servers"]) if "mcp_servers" in payload else None
     if "mcp_servers" in payload and fingerprint is None:
@@ -307,6 +310,11 @@ def _parse_branch(operation: str, payload: dict[str, Any]) -> MutationCommand | 
     through = payload.get("through_message_id")
     if "through_message_id" in payload and not (type(through) is int and through > 0):
         return None
+    if "snapshot" in payload:
+        if payload["snapshot"] != "completed" or through is None:
+            return None
+        return Branch(title=payload.get("title"), through_message_id=through,
+                      mcp_servers_fingerprint=fingerprint, snapshot="completed")
     return Branch(title=payload.get("title"), through_message_id=through, mcp_servers_fingerprint=fingerprint)
 
 

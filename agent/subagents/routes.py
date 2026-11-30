@@ -201,18 +201,23 @@ def _profile_route(home: Path) -> TaskRoute:
     """The profile's own primary route, resolved inside its scope (its config.yaml + secrets). The
     child never borrows the launching profile's key, pool, fallback chain or reasoning level."""
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_cli.auth import AuthError
+    from hermes_cli.runtime_provider import resolve_runtime_with_fallback
     from hermes_constants import resolve_reasoning_config
-    from agent.subagents.config import ResolvedReasoning, _credential_bundle, _require_pinned_command
+    from agent.subagents.config import (
+        ResolvedReasoning, _credential_bundle, _require_pinned_command, _unavailable_route_note,
+    )
     _refuse_under_worker_snapshot(home)
     with delegated_profile_scope(home):
         cfg = load_config_readonly() or {}
         request = _profile_model_request(cfg)
         try:
-            rt = resolve_runtime_provider(**request)
+            # A primary in an auth/quota state walks the profile's own fallback_providers, like its CLI startup.
+            rt, entry = resolve_runtime_with_fallback(cfg, **request)
         except Exception as exc:
-            raise DelegationRouteError(f"Profile at {home} has no usable model provider: {exc}") from exc
-        model = request["target_model"] or rt.get("model") or None
+            detail = f"{str(exc).rstrip('.')}.{_unavailable_route_note(exc)}" if isinstance(exc, AuthError) else exc
+            raise DelegationRouteError(f"Profile at {home} has no usable model provider: {detail}") from exc
+        model = (entry["model"] if entry else request["target_model"]) or rt.get("model") or None
         fallback = cfg.get("fallback_providers")
     # A named custom provider resolves to provider "custom": keep its name as the identity (as delegation.provider
     # does) so two named providers sharing one URL never lease each other's pool.

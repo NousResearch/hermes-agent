@@ -12,7 +12,7 @@ until someone shows it acts only through the agent's sandbox:
 
 * :func:`hosted_tool_refusal` — a tool runs in a hosted scope only if it is on
   :data:`HOSTED_TOOL_ALLOWLIST`, the tools whose every effect goes through the agent's own sandbox
-  (``tools.environments.sandbox_scope``). Everything else (memory, recall, todo, vision, browser, web,
+  (``terminal_backends.hosted_scope``). Everything else (memory, recall, todo, vision, browser, web,
   MCP, connectors, catalog, delegation, skills, cron, ...) is refused before its handler. The agent
   loop asks once per call, in ``agent.tool_executor._dispatch_authorized_once``: the one function every
   sequential, concurrent and batched call goes through, whatever executes it (inline agent tools,
@@ -71,7 +71,7 @@ logger = logging.getLogger(__name__)
 
 # --- Interruption ---
 
-# Opt-in debug tracing — pairs with HERMES_DEBUG_INTERRUPT in tools/environments/base.py.
+# Opt-in debug tracing — pairs with HERMES_DEBUG_INTERRUPT in terminal_backends/environment.py.
 _DEBUG_INTERRUPT = env_var_enabled("HERMES_DEBUG_INTERRUPT")
 # The trace has its own logger, so forcing its level leaves the other sections of this file alone.
 _interrupt_trace = logger.getChild("interrupt")
@@ -234,7 +234,7 @@ class HostedToolRefused(PermissionError):
 
 
 def _hosted() -> bool:
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     return hosted_scope() is not None
 
 

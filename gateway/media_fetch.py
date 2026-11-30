@@ -87,7 +87,7 @@ def fetch_remote_media(path: str) -> Optional[str]:
         return None
     from gateway.platforms.base import DOCUMENT_CACHE_DIR, _normalize_media_tag_path, validate_media_delivery_path
     from gateway.platforms.base_log_safety import _log_safe_path
-    from tools.environments.base import FileFetchError
+    from terminal_backends.environment import FileFetchError
 
     remote_home = getattr(env, "_remote_home", None)
     candidate = posixpath.normpath(_normalize_media_tag_path(str(path)) or "")

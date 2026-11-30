@@ -425,7 +425,7 @@ def _worker_env(authority):
     inherit the process env byte-for-byte, exactly as before."""
     from pathlib import Path
     from agent.secret_scope import is_multiplex_active
-    from tools.environments.local import _is_routed_home
+    from terminal_backends.local import _is_routed_home
     home = Path(str(authority.profile_id))
     if not home.is_absolute():
         return None
@@ -435,7 +435,7 @@ def _worker_env(authority):
     if not routed and not is_multiplex_active():
         return None
     from agent.secret_scope import build_profile_secret_scope
-    from tools.environments.local import _scrub_credentials, build_subprocess_env, strip_launch_profile_env
+    from terminal_backends.local import _scrub_credentials, build_subprocess_env, strip_launch_profile_env
     # The scrub removes credentials, not settings: the launch profile's TERMINAL_* policy and
     # its ``.env`` settings would otherwise reach the secondary's worker (cron/kanban rule).
     # Strip the RAW environ before the constructor injects this turn's own session/bridge context:
@@ -463,8 +463,8 @@ def _launch_env_only_credentials(home, env):
     (unbound session context, venv markers) stay removed, and Hermes-internal secrets
     (``AUXILIARY_*_API_KEY``, relay auth) never reach a child. Only the launch home's worker calls
     this; a routed home's worker sees its own files only."""
-    from tools.environments.local import _scrub_credentials
-    from tools.environments.local_env_policy import _is_hermes_internal_secret
+    from terminal_backends.local import _scrub_credentials
+    from terminal_backends.local_env_policy import _is_hermes_internal_secret
     from tui_gateway.launch_profile_policy import launch_secret_scope
     missing = {k: v for k, v in launch_secret_scope(home).items()
                if k not in env and not _is_hermes_internal_secret(k)}

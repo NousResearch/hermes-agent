@@ -18,7 +18,7 @@ import threading
 
 _PER_TURN_THREAD_LOCALS = (
     ("tools.terminal_tool", "_callback_tls"),
-    ("tools.environments.base", "_activity_callback_local"),
+    ("terminal_backends.environment", "_activity_callback_local"),
     ("agent.vault_backends.unlock", "_callback_tls"),
     ("agent.vault_backends.unlock", "_current_session_tls"),
     ("agent.auxiliary_client", "_aux_probe_state"),

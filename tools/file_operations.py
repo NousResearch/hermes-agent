@@ -570,7 +570,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         such as regex patterns. Backslash compensation applies only to the
         local Windows argv transport. Serialized shell text stays literal.
         """
-        from tools.environments.local import _IS_WINDOWS, _bash_safe_path
+        from terminal_backends.local import _IS_WINDOWS, _bash_safe_path
 
         if translate_path:
             arg = _bash_safe_path(arg)
@@ -584,7 +584,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         understand the MSYS ``/c/...`` form and Hermes disables MSYS argument
         conversion, so nothing translates it back (→ ``os error 3``). ``C:/Users/x``
         is accepted by every layer. Identical to ``_escape_shell_arg`` off Windows."""
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
         if _IS_WINDOWS and arg:
             arg = _msys_to_windows_path(arg).replace("\\", "/")
         return "'" + arg.replace("'", "'\"'\"'") + "'"

@@ -411,6 +411,12 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.delegate_tool_config` | `agent.subagents.config` |
 | `tools.delegate_tool_registry` | `agent.subagents.registry` |
 | `tools.delegation_live_log` | `agent.subagents.live_log` |
+| `tools.environments.base_output` | `terminal_backends.environment_output` |
+| `tools.environments.file_sync` | `terminal_backends.file_sync` |
+| `tools.environments.local` | `terminal_backends.local` |
+| `tools.environments.local_env_policy` | `terminal_backends.local_env_policy` |
+| `tools.environments.path_utils` | `terminal_backends.path_utils` |
+| `tools.environments.remote_common` | `terminal_backends.remote_common` |
 | `tools.interrupt` | `tools.context` |
 | `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
 | `tools.mcp_tool` | `tools.mcp.client` |

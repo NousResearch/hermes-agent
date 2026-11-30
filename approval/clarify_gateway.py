@@ -71,7 +71,7 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
     if entry is None:
         return None
     try:
-        from tools.environments.base import touch_activity_if_due
+        from terminal_backends.environment import touch_activity_if_due
     except Exception:  # pragma: no cover - optional
         touch_activity_if_due = None
     from tools.context import is_interrupted

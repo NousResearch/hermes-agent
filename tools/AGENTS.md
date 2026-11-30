@@ -102,7 +102,7 @@ docstrings); never grow them.
 
 ## Backends and providers inside tools/
 
-Several tools front pluggable backends: terminal environments in `tools/environments/` (local,
+Several tools front pluggable backends: terminal environments in `terminal_backends/` (local,
 docker, ssh, modal, daytona; `terminal_tool_backends.py`, `tool_backend_helpers.py`),
 browser (`browser/launcher.py` + `browser/session*.py`: lifecycle, cloud, cdp, real_profile, sandbox), MCP
 client (`mcp/`: config, discovery, transport, registration, content, errors), TTS

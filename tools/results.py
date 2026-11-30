@@ -403,7 +403,7 @@ def _is_host_side_env(env) -> bool:
     yet) or a backend whose files are the host's. Others resolve ``read_file`` inside the sandbox."""
     if env is None:
         return True
-    from tools.environments.base import env_uses_host_filesystem
+    from terminal_backends.environment import env_uses_host_filesystem
 
     return env_uses_host_filesystem(env)
 
@@ -510,7 +510,7 @@ def _archive_backend() -> str | None:
     (host paths) or a backend that publishes the folder. None keeps every result whole: a plugin or unknown
     backend (nothing says it mounts the folder), a hosted scope (its own sandbox, no host cache), or an
     unresolvable policy (refusal scope). Decided on the backend: the prune holds no environment to probe."""
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     from tools.terminal_scope import TerminalPolicyUnavailable, terminal_env
 
     if hosted_scope() is not None:
@@ -1032,7 +1032,7 @@ def _persist_hosted(content: str, tool_use_id: str, env) -> str | None:
     failed write — the caller truncates inline). Nothing is written on this host, and the file name
     carries the sandbox identity, so two agents' equal tool-use ids never share a file. ``None``
     outside a hosted scope: the caller keeps the host spillover."""
-    from tools.environments.sandbox_scope import (
+    from terminal_backends.hosted_scope import (
         CrossAgentHandleRefused, admit_env, current_sandbox_key)
     sandbox_key = current_sandbox_key()
     if not sandbox_key:

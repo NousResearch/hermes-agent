@@ -47,7 +47,7 @@ def _sigterm_pending(pid: int) -> bool:
 def local_sandbox(tmp_path, monkeypatch):
     from browser import session_sandbox as browser_session_sandbox
     from bots.desktop import runtime, sandbox_host
-    from tools.environments import streams
+    from terminal_backends import streams
 
     stub = tmp_path / "chromium"
     stub.write_text(_STUB.format(python=sys.executable), encoding="utf-8")

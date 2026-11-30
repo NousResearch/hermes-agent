@@ -186,7 +186,7 @@ def sanitized_cua_driver_env() -> dict[str, str]:
     with contextlib.suppress(Exception):
         # cua-driver is a third-party binary — never hand it provider API keys via inherited env (same
         # policy as the manifest probe and MCP spawn; #53503/#55709/#58889 lineage).
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
         return _sanitize_subprocess_env(env)
     return env
 

@@ -589,7 +589,7 @@ def _interrupt_worker_tids(agent, tids, *, reason=_NO_REASON) -> None:
 def _set_worker_activity_callback(agent) -> None:
     """The activity callback is thread-local: bind it on THIS thread so tool-layer heartbeats fire."""
     with contextlib.suppress(Exception):
-        from tools.environments.base import set_activity_callback
+        from terminal_backends.environment import set_activity_callback
 
         set_activity_callback(agent._touch_activity)
 

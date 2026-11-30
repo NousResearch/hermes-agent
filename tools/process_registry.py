@@ -19,8 +19,8 @@ import uuid
 from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
-from tools.environments.sandbox_scope import hosted_scope, producer_fields
-from tools.environments.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
+from terminal_backends.hosted_scope import hosted_scope, producer_fields
+from terminal_backends.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import windows_hide_flags
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -678,7 +678,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     @staticmethod
     def _new_session(command, task_id, owner_task_id, session_key, cwd, **extra) -> ProcessSession:
         from gateway.session_context import get_session_env
-        from tools.environments.sandbox_scope import current_sandbox_key
+        from terminal_backends.hosted_scope import current_sandbox_key
 
         return ProcessSession(
             id=f"proc_{uuid.uuid4().hex[:12]}", command=command, task_id=task_id,
@@ -937,7 +937,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 fd = None
             if not (isinstance(fd, int) and fd >= 0):
                 fd = None
-            from tools.environments.fd_wait import open_fd_waiter
+            from terminal_backends.fd_wait import open_fd_waiter
             _waiter = open_fd_waiter(fd) if fd is not None else None
             session._reader_selectable = _waiter is not None
             idle_after_exit = 0
@@ -1366,7 +1366,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     @staticmethod
     def _owns_event(evt: dict, session_key: str, owns_event, is_async_delegation: bool) -> bool:
         """Routing verdict for one drained event (see drain_notifications); False = requeue."""
-        from tools.environments.sandbox_scope import event_visible
+        from terminal_backends.hosted_scope import event_visible
         if not event_visible(evt):
             return False  # another agent's: stays queued for it, whatever the session routing says
         evt_session_key = str(evt.get("session_key") or "")
@@ -1466,7 +1466,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Session by full ID or unique prefix (``proc_4dae`` / bare ``4dae``, like git
         short hashes); ambiguous or too-short prefixes resolve to None, never a guess.
         Inside a hosted scope another agent's process is indistinguishable from a missing one."""
-        from tools.environments.sandbox_scope import sandbox_visible
+        from terminal_backends.hosted_scope import sandbox_visible
         if not isinstance(session_id, str) or not session_id:
             return None
         with self._lock:
@@ -1488,7 +1488,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             query = f"proc_{query}"
         if len(query) - len("proc_") < self._MIN_PREFIX_CHARS:
             return None
-        from tools.environments.sandbox_scope import sandbox_visible
+        from terminal_backends.hosted_scope import sandbox_visible
         matches = load_completed_results(query)
         with self._lock:
             matches.update({
@@ -1955,7 +1955,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         with self._lock:
             sessions.update(self._finished)
             sessions.update(self._running)
-        from tools.environments.sandbox_scope import sandbox_visible
+        from terminal_backends.hosted_scope import sandbox_visible
         all_sessions = [
             refreshed for refreshed in (
                 self._refresh_detached_session(s) for s in sessions.values() if sandbox_visible(s.sandbox_key)
@@ -2104,7 +2104,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         session end / compression / error recovery (#41225). An explicit operator stop
         (``process.kill`` via process_manage, CLI /stop) passes its own source and still
         reaches them, so the user can always stop a persisted process on purpose."""
-        from tools.environments.sandbox_scope import sandbox_visible
+        from terminal_backends.hosted_scope import sandbox_visible
         lifecycle = source in self._LIFECYCLE_KILL_SOURCES
         # A sweep reaches only the current activity's own processes; a hosted agent's run in its
         # sandbox and end with it (its kill would go through that agent's scope anyway).

@@ -20,7 +20,7 @@ import pytest
 
 from gateway import systemd_scope
 from tools import process_registry
-from tools.environments import local as local_env
+from terminal_backends import local as local_env
 
 # systemd transient scopes only exist on Linux (the code is gated on that host fact).
 pytestmark = pytest.mark.platforms("linux")

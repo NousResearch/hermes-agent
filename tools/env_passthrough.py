@@ -52,7 +52,7 @@ def _is_hermes_provider_credential(name: str) -> bool:
     in the ``execute_code`` child); non-Hermes keys (TENOR_API_KEY, …) stay
     registerable. Fails closed when the blocklist cannot be imported."""
     try:
-        from tools.environments.local_env_policy import (
+        from terminal_backends.local_env_policy import (
             _is_hermes_internal_secret, _is_provider_env_blocklisted)
     except Exception as e:
         logger.warning(

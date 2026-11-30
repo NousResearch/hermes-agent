@@ -170,8 +170,8 @@ class _ReconnectingEnv(_SandboxEnv):
 
 
 def test_ssh_backend_declares_that_cleanup_leaves_its_processes_running():
-    from tools.environments.base import BaseEnvironment
-    from tools.environments.ssh import SSHEnvironment
+    from terminal_backends.environment import BaseEnvironment
+    from terminal_backends.ssh import SSHEnvironment
 
     assert BaseEnvironment.cleanup_stops_processes is True
     assert SSHEnvironment.cleanup_stops_processes is False

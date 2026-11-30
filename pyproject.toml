@@ -762,6 +762,8 @@ include = [
   "approval.*",
   "bots",
   "bots.*",
+  "terminal_backends",
+  "terminal_backends.*",
 ]
 
 [tool.setuptools.package-data]

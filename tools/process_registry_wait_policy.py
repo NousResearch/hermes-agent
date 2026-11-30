@@ -104,7 +104,7 @@ def _caller_receives_completion(session) -> bool:
     suppressed unless handed off or ``delegation.surface_child_process_notifications`` is on). Fails
     closed: an unbound caller cannot prove ownership of a keyed process."""
     from gateway.session_context import get_session_env
-    from tools.environments.sandbox_scope import producer_fields
+    from terminal_backends.hosted_scope import producer_fields
     from tools.process_registry import ProcessRegistry
     from agent.completion_notices.rendering import should_surface_notification
     caller_key = get_session_env("HERMES_SESSION_KEY", "")

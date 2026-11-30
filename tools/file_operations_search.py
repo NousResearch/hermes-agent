@@ -60,8 +60,8 @@ _FILENAME_SEARCH_WAIT_SECONDS = 0.05
 
 def _normalized_filename_search_root(env: Any, root: str, fallback_cwd: str) -> str:
     """Normalize a filename-walk root without resolving remote paths locally."""
-    from tools.environments.base import env_uses_host_filesystem
-    from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+    from terminal_backends.environment import env_uses_host_filesystem
+    from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
 
     cwd = getattr(env, "cwd", None) or fallback_cwd
     if env_uses_host_filesystem(env):
@@ -551,8 +551,8 @@ class SearchMixin:
         cached = self._rg_resolution_cache.get(cmd)
         if cached:
             return cached
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS
 
         # A host search is Hermes's own work, so it runs the pinned ripgrep, never the
         # first rg on the terminal PATH, where the user's tools come first.
@@ -626,7 +626,7 @@ class SearchMixin:
         stderr is drained on its own pipe so diagnostics never use up the
         ``fetch_limit`` lines meant for results; it is prepended to stdout. ``row_mark``
         prefixes each stdout line, like the shell path's ``| sed``."""
-        from tools.environments.local import _kill_process_group_posix, _make_run_env
+        from terminal_backends.local import _kill_process_group_posix, _make_run_env
         cwd = getattr(self.env, "cwd", None) or self.cwd
         args = shlex.split(" ".join(argv))
         try:
@@ -717,7 +717,7 @@ class SearchMixin:
         """Quote an executable without leaking controller path semantics."""
         if re.fullmatch(r"[A-Za-z0-9_.-]+", executable):
             return executable
-        from tools.environments.base import env_uses_host_filesystem
+        from terminal_backends.environment import env_uses_host_filesystem
 
         if env_uses_host_filesystem(self.env):
             return self._escape_native_tool_arg(executable)
@@ -971,8 +971,8 @@ class SearchMixin:
     def _is_broad_local_search_root(self, path: str) -> bool:
         """Whether a no-rg LOCAL root (filesystem root, $HOME or an ancestor of it) is
         unsafe for recursive find. Controller paths never classify remotes."""
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
 
         if not env_uses_host_filesystem(self.env):
             return False
@@ -1216,8 +1216,8 @@ class SearchMixin:
         if failure is not None:
             return failure
 
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
         if _IS_WINDOWS and env_uses_host_filesystem(self.env):
             raw_files = [_msys_to_windows_path(file_path) for file_path in raw_files]
         return SearchResult(

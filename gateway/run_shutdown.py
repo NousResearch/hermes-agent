@@ -1361,7 +1361,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         """
         from gateway.config_loader import drop_bridged_env
         from hermes_constants import get_default_hermes_root, get_hermes_home
-        from tools.environments.local import gateway_child_env, host_gateway_child_env
+        from terminal_backends.local import gateway_child_env, host_gateway_child_env
 
         home = get_hermes_home()
         try:

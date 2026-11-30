@@ -9,7 +9,7 @@ import time
 
 from tests.tools.test_sandbox_scope_conformance import A
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as conformance
+from terminal_backends import conformance
 
 provider = _conformance_provider
 
@@ -81,7 +81,7 @@ def test_a_remote_kernel_command_on_a_later_turn_runs_under_that_turns_scope():
     from agent.runtime_scope import bind_state
     from hermes_scope import Fence
     from tools.code_kernel_remote import RemoteKernel
-    from tools.environments.sandbox_scope import ScopedEnvironment, sandbox_identity
+    from terminal_backends.hosted_scope import ScopedEnvironment, sandbox_identity
 
     turn1, turn2 = A.for_turn("s", "turn-1", Fence(1, 1)), A.for_turn("s", "turn-2", Fence(1, 2))
     reached = []

@@ -1118,7 +1118,7 @@ def test_delivery_command_round_trip_through_windows_local_shell(tmp_path):
     Peer (stdin) transport, like the Linux sibling: a local query-file delivery without a
     canonical Bot Chat owner is refused with ``runtime_unavailable`` by design.
     """
-    from tools.environments.local import _find_shell
+    from terminal_backends.local import _find_shell
 
     dm_file = tmp_path / "message with spaces.txt"
     dm_file.write_text("secret", encoding="utf-8")

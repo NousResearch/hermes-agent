@@ -26,7 +26,7 @@ from typing import Any, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
-from tools.environments import streams
+from terminal_backends import streams
 
 logger = logging.getLogger(__name__)
 

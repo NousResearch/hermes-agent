@@ -102,7 +102,7 @@ def _writes_host_filesystem(task_id: str) -> bool:
     """Whether this task's writes land on THIS host's disk: only then may a guard stat the target.
     A hosted path names the tenant's sandbox and an SSH/container path the backend's filesystem;
     probing the same string here would judge an unrelated host file."""
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     return hosted_scope() is None and _terminal_env_type_for_task(task_id) == "local"
 
 
@@ -214,7 +214,7 @@ def _protected_instruction_reason(filepath: str, task_id: str = "default",
     if not enabled:
         return None
 
-    from tools.environments.sandbox_scope import hosted_scope, sandbox_lexical_path
+    from terminal_backends.hosted_scope import hosted_scope, sandbox_lexical_path
     hosted = hosted_scope() is not None
     try:
         normalized = os.path.normpath(_expand_tilde(filepath, task_id))
@@ -591,7 +591,7 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
         return (
             f"{filepath} was modified since you last read it (external edit or "
             "concurrent agent). Re-read the file before writing.")
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     if not resolved or hosted_scope() is not None or _has_full_write_baseline(resolved, task_id):
         # A hosted agent's path names its sandbox, where no host baseline can exist (as for any
         # remote backend, whose files the host-side existence check below never finds).

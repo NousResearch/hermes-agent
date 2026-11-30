@@ -232,7 +232,7 @@ _RUST_FILENAMES = {"Cargo.toml", "Cargo.lock"}
 _REMOTE_BACKEND_PATHS = (
     "tools/environments/",
     "tools/terminal_tool",
-    "tests/tools/test_ssh_environment.py",
+    "tests/terminal_backends/test_ssh_environment.py",
     "tests/tools/test_docker_backend_real.py",
     "scripts/ci/start_test_sshd.sh",
     "scripts/ci/test_sshd_container_setup.sh",

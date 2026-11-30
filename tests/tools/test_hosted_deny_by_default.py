@@ -25,8 +25,8 @@ from agent.runtime_scope import bind_state
 from hermes_scope import Principal, Scope
 from tests.tools.test_sandbox_scope_conformance import A, B
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
-from tools.environments.sandbox_scope import sandbox_identity
+from terminal_backends import conformance as c
+from terminal_backends.hosted_scope import sandbox_identity
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 

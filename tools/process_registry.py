@@ -846,10 +846,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         session.process = proc
         session.pid = proc.pid
         session.host_start_time = self._safe_host_start_time(session.pid)
-        # Carry the transient scope the foreground spawn used (#70716): without it a later
-        # `process kill` / checkpoint recovery has no unit to stop and a double-forked
-        # descendant of the adopted command survives inside its own cgroup.
-        session.systemd_unit = getattr(proc, "_hermes_scope_unit", "") or ""
         session.notify_on_complete = notify_on_complete
         handed_pgid = getattr(proc, "_hermes_owned_pgid", None)
         self._take_handoff_group(session, proc)

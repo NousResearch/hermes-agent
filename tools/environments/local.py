@@ -24,6 +24,7 @@ from tools.environments.base_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
+from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from tools.environments.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
@@ -1255,8 +1256,6 @@ def sweep_dead_foreground_scopes() -> int:
     effort: an unreachable manager or an unnameable unit means no stop, and enqueuing a
     stop is not proof the scope is gone.
     """
-    from gateway.status import _pid_exists
-
     swept = 0
     for unit in systemd_scope.list_systemd_user_scope_units(f"{_FOREGROUND_SCOPE_PREFIX}-*.scope"):
         pid = foreground_scope_pid(unit)

@@ -6,7 +6,8 @@ The owner keeps that line on ``session.resume``: it re-derives exactly those fie
 current config and commits them as a new policy generation. ``reload.mcp`` commits the MCP part alone for the
 calling session. The creation flags (request_json), the model route and a committed ``/reasoning`` or workspace
 pick stay; a session with a turn running or queued keeps the policy that turn was admitted under. A Bot Chat an
-earlier build committed frozen follows its profile from the open on (``follow_bot_chat``).
+earlier build committed frozen follows its profile from the open on (``follow_bot_chat``). A refresh a busy
+session refused at open is retried before the next turn a client submits.
 """
 import asyncio
 import json
@@ -15,6 +16,10 @@ from dataclasses import asdict, replace
 from functools import partial
 
 logger = logging.getLogger(__name__)
+
+# The refusals of a session that is busy, not broken: a turn running or queued, an unresolved execution, a
+# concurrent edit. Logged at INFO and retried; any other reason is a WARNING.
+_BUSY_SKIPS = frozenset({'session_busy', 'unknown_execution', 'revision_conflict'})
 
 
 def _follow(target, live, key):
@@ -184,6 +189,19 @@ def _pending_adoptions(authority):
     return found
 
 
+def _pending_refreshes(authority):
+    """Local sessions whose open-time settings refresh a busy session refused: the next turn a client submits
+    retries it. Same lazy-attribute shape as _pending_adoptions."""
+    found = getattr(authority, '_pending_refreshes', None)
+    if found is None:
+        found = authority._pending_refreshes = set()
+    return found
+
+
+def mark_refresh_pending(authority, session_id):
+    _pending_refreshes(authority).add(session_id)
+
+
 def _in_flight(authority):
     found = getattr(authority, '_policy_refreshes', None)
     if found is None:
@@ -222,8 +240,11 @@ async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
     # An MCP-only refresh never runs follow_bot_chat: it neither settles nor commits an adoption, so it
     # leaves a pending one for the next open.
     pending = _pending_adoptions(authority) if not mcp_only else set()
+    # A full refresh settles what an earlier open could not; an MCP-only or adoption-only one does not.
+    refreshed = _pending_refreshes(authority) if not mcp_only and not adopt_only else set()
     if prepared is None:
         pending.discard(ref.session_id)
+        refreshed.discard(ref.session_id)
         return False
     stored, old, policy, secrets, replaced, generation = prepared
     if policy.follows_profile and not old.follows_profile:
@@ -238,6 +259,7 @@ async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
                                            new=asdict(policy), generation=generation),
                         then=lambda _generation: _publish(authority, ref, moved))
     pending.discard(ref.session_id)
+    refreshed.discard(ref.session_id)
     return True
 
 
@@ -253,14 +275,40 @@ async def refresh_resumed_policy(authority, ref, *, attached=False):
     try:
         await (commit_refresh(authority, ref, adopt_only=True) if attached else commit_refresh(authority, ref))
     except Exception as exc:  # health: allow BLE001 -- a refresh is best-effort; the resume itself must proceed
-        from persistence.core.errors import TransientStoreError
-        from storage_user_copy import error_type_name
-        reason = (None if isinstance(exc, TransientStoreError) else getattr(exc, 'reason', None)) or error_type_name(exc)
-        busy = reason in {'session_busy', 'unknown_execution', 'revision_conflict'}
-        if getattr(exc, 'field', None):
-            reason += f'[{exc.field}]' + (f': {exc.detail}' if exc.detail else '')
+        reason, busy = _skip_reason(exc)
+        if busy and not attached:
+            mark_refresh_pending(authority, ref.session_id)  # the next submitted turn retries
         logger.log(logging.INFO if busy else logging.WARNING, 'Session %s keeps its stored policy on resume: %s',
                    ref.session_id, reason)
+
+
+def _skip_reason(exc):
+    """``(reason as logged, True for the expected busy skip)`` of a refused refresh."""
+    from persistence.core.errors import TransientStoreError
+    from storage_user_copy import error_type_name
+    reason = (None if isinstance(exc, TransientStoreError) else getattr(exc, 'reason', None)) or error_type_name(exc)
+    busy = reason in _BUSY_SKIPS
+    if getattr(exc, 'field', None):
+        reason += f'[{exc.field}]' + (f': {exc.detail}' if exc.detail else '')
+    return reason, busy
+
+
+async def retry_pending_refresh(authority, ref):
+    """Commit the refresh an earlier open could not, before the next admission: a queued turn would refuse it
+    too, and a turn already admitted keeps the policy it was admitted under. False, with no work, when
+    *ref* is not pending. Never raises: a busy refusal keeps it pending (DEBUG), any other failure drops it
+    after one WARNING, and the turn is admitted either way. True only when a generation committed."""
+    if ref.session_id not in _pending_refreshes(authority):
+        return False
+    try:
+        return await commit_refresh(authority, ref)
+    except Exception as exc:  # health: allow BLE001 -- best-effort: the turn is admitted either way
+        reason, busy = _skip_reason(exc)
+        if not busy:
+            _pending_refreshes(authority).discard(ref.session_id)
+        logger.log(logging.DEBUG if busy else logging.WARNING, 'Session %s keeps its stored policy for this turn: %s',
+                   ref.session_id, reason)
+        return False
 
 
 def drop_session_terminal(authority, ref):

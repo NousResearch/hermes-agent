@@ -662,7 +662,7 @@ def test_a_skipped_resume_refresh_warns_unless_the_session_is_busy(monkeypatch, 
             raise failure
         monkeypatch.setattr(refresh, 'commit_refresh', fail)
         with caplog.at_level(logging.INFO, logger=refresh.__name__):
-            asyncio.run(refresh.refresh_resumed_policy(None, SimpleNamespace(session_id='s1')))
+            asyncio.run(refresh.refresh_resumed_policy(SimpleNamespace(), SimpleNamespace(session_id='s1')))
     levels = [(record.levelno, record.getMessage().rsplit(': ', 1)[1]) for record in caplog.records
               if 'keeps its stored policy' in record.getMessage()]
     assert levels == [(logging.INFO, 'session_busy'), (logging.WARNING, 'launch_credentials_unavailable'),

@@ -55,9 +55,12 @@ def local_presence(read: Callable[[list[str]], Optional[str]], target_ref: str,
     ``rev-list --missing=error``) walks all promisor packs before failing, lazy fetch disabled or
     not: tens of seconds on git 2.39-2.43 (#148759). ``--missing=print`` turns lookups off inside
     rev-list and lists a missing object as ``?<oid>``; a missing start commit is ``?<oid>`` on newer
-    git and a fatal "bad object" (None here) on older git."""
-    listing = read(["rev-list", "--objects", "--no-walk", "--sparse", "--missing=print", target_ref,
-                    "--", *paths])
+    git and a fatal "bad object" (None here) on older git. With no ``paths`` only the commit is
+    asked about: ``--objects`` with an empty pathspec would list the target's whole tree.
+    """
+    paths = tuple(paths)
+    objects = ("--objects", "--sparse") if paths else ()
+    listing = read(["rev-list", *objects, "--no-walk", "--missing=print", target_ref, "--", *paths])
     lines = (listing or "").splitlines()
     if listing is None or not lines or lines[0].startswith("?"):
         return "absent"

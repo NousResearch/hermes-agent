@@ -80,6 +80,13 @@ _OAUTH_BLOCKS = (
         ("Error:", "error", None, False))),
     ("xAI OAuth", "get_xai_oauth_auth_status", "hermes auth add xai-oauth", _FILE_REFRESH_ROWS))
 
+# Getters the status snapshot calls refresh-free with no args. Qwen Plus defaults to refresh=True
+# (fetched explicitly with refresh=False below) and xAI is guarded separately, so neither is here.
+# Name-based, not positional: inserting a block must not drop another from the snapshot.
+_STATUS_NOARG_GETTERS = tuple(
+    getter for _, getter, _, _ in _OAUTH_BLOCKS
+    if getter not in ("get_qwen_subscription_auth_status", "get_xai_oauth_auth_status"))
+
 _APIKEY_PROVIDERS = {
     "Z.AI / GLM": ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), "Kimi / Moonshot": ("KIMI_API_KEY",),
     "StepFun Step Plan": ("STEPFUN_API_KEY",), "MiniMax": ("MINIMAX_API_KEY",),
@@ -113,7 +120,7 @@ def _render_auth_providers(ctx):
         # Read-only display: the refresh-free snapshot, so `hermes status` never performs an OAuth
         # refresh or burns a single-use refresh token.
         nous_status = auth.get_nous_auth_status_local()
-        statuses = {getter: getattr(auth, getter)() for _, getter, _, _ in _OAUTH_BLOCKS[:3]}
+        statuses = {getter: getattr(auth, getter)() for getter in _STATUS_NOARG_GETTERS}
     except Exception:
         nous_status, statuses = {}, {}
     # xAI OAuth is guarded separately so an import failure there cannot disrupt the other rows.

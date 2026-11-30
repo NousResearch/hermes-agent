@@ -57,12 +57,24 @@ def _qwen_subscription_auth_path() -> Path:
     return Path.home() / ".qwen" / "subscription_credentials.json"
 
 
+# JS String.prototype.trim() removes exactly this set (WhiteSpace + LineTerminator + BOM),
+# which differs from Python str.strip() (JS keeps U+0085, removes U+FEFF). Match the CLI's trim.
+_JS_TRIM_CHARS = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000\ufeff")
+
+# A finite-but-huge Retry-After/expires_in passes the schema gates; cap the poll nap so it cannot
+# overflow time.sleep. The loop re-checks the deadline on wake, so a long wait stays correct.
+_MAX_POLL_NAP_SECONDS = 86400.0
+
+
 def _qwen_subscription_model_id_valid(value: Any) -> bool:
     """CLI subscriptionModelIdSchema: string().trim().min(1).max(256) with the regex
-    /^[^,\\p{C}\\p{Zl}\\p{Zp}]+$/u — no comma, no Unicode C/Zl/Zp characters."""
+    /^[^,\\p{C}\\p{Zl}\\p{Zp}]+$/u — no comma, no Unicode C/Zl/Zp characters. The trim uses
+    the JS trim character set, not Python's (they differ on U+0085 / U+FEFF)."""
     if not isinstance(value, str):
         return False
-    trimmed = value.strip()
+    trimmed = value.strip(_JS_TRIM_CHARS)
     if not 1 <= len(trimmed) <= 256 or "," in trimmed:
         return False
     return all(unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") for ch in trimmed)
@@ -121,7 +133,8 @@ def _read_qwen_subscription_credentials() -> dict[str, Any]:
         raise _qwen_sub_err(
             f"Qwen Plus subscription credentials in {auth_path} were written for a different Qwen auth "
             f"deployment (baseUrl/clientId mismatch). {_SIGN_IN_HINT}", "qwen_subscription_auth_mismatch")
-    if not str(data.get("revision", "") or "").strip():
+    revision = data.get("revision")
+    if not isinstance(revision, str) or not revision:
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     tokens = data.get("tokens")
     if not isinstance(tokens, dict):
@@ -197,7 +210,8 @@ def _retry_after_seconds(header_value: Any) -> float:
     if not text:
         return 0.0
     try:
-        delta = float(text)
+        # Python float() accepts underscore literals ('1_000'); JS Number() does not. Decimal only.
+        delta = float(text) if "_" not in text else None
     except (TypeError, ValueError):
         delta = None
     if delta is not None and math.isfinite(delta) and math.isfinite(delta * 1000):
@@ -601,7 +615,7 @@ def _qwen_subscription_device_code_login(
             raise _qwen_sub_err(
                 "Qwen Plus sign-in expired before it was approved. Run `hermes auth add qwen-subscription` to retry.",
                 "qwen_subscription_login_expired", relogin=True)
-        time.sleep(min(delay, remaining))
+        time.sleep(min(delay, remaining, _MAX_POLL_NAP_SECONDS))
         try:
             poll = httpx.post(
                 QWEN_SUBSCRIPTION_TOKEN_URL, headers=_QWEN_SUBSCRIPTION_HEADERS,

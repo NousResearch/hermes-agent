@@ -202,6 +202,35 @@ def test_status_getter_refresh_flag_passthrough(sub_path, tmp_path, monkeypatch)
     assert seen["refresh_if_expiring"] is False
 
 
+def test_status_render_refresh_free_and_fetches_all_oauth(monkeypatch):
+    # #68004: the status snapshot calls the Qwen Plus getter ONLY refresh-free, and still fetches
+    # every other OAuth block (MiniMax included). A positional [:3] slice once dropped MiniMax and
+    # called the Qwen Plus getter no-arg (refresh=True), burning a refresh token during status.
+    import types
+    from hermes_cli import auth
+    from hermes_cli import status_auth
+    calls = {}
+
+    def spy(name, retval):
+        def fn(*a, **k):
+            calls.setdefault(name, []).append((a, k))
+            return retval
+        return fn
+
+    monkeypatch.setattr(auth, "get_nous_auth_status_local", dict)
+    monkeypatch.setattr(auth, "get_codex_auth_status", spy("codex", {"logged_in": False}))
+    monkeypatch.setattr(auth, "get_qwen_auth_status", spy("qwen", {"logged_in": False}))
+    monkeypatch.setattr(auth, "get_minimax_oauth_auth_status", spy("minimax", {"logged_in": True}))
+    monkeypatch.setattr(auth, "get_xai_oauth_auth_status", spy("xai", {"logged_in": False}))
+    monkeypatch.setattr(auth, "get_qwen_subscription_auth_status", spy("qwen_sub", {"logged_in": True}))
+    monkeypatch.setattr(status_auth._status, "_section", lambda *a, **k: None)
+    monkeypatch.setattr(status_auth._status, "_row", lambda *a, **k: None)
+    monkeypatch.setattr(status_auth._status, "_detail", lambda *a, **k: None)
+    status_auth._render_auth_providers(types.SimpleNamespace(config={}))
+    assert calls["qwen_sub"] == [((), {"refresh": False})]  # never no-arg / refresh=True
+    assert "minimax" in calls  # MiniMax status fetched, not dropped by a positional slice
+
+
 def test_status_render_calls_subscription_getter_refresh_free(monkeypatch):
     # The `hermes status` display block must request the refresh-free snapshot.
     from types import SimpleNamespace
@@ -212,7 +241,7 @@ def test_status_render_calls_subscription_getter_refresh_free(monkeypatch):
     import hermes_cli.auth as auth_mod
     monkeypatch.setattr(auth_mod, "get_nous_auth_status_local", dict, raising=False)
     monkeypatch.setattr(auth_mod, "get_xai_oauth_auth_status", dict, raising=False)
-    for _, getter, _, _ in status_auth._OAUTH_BLOCKS[:3]:
+    for getter in status_auth._STATUS_NOARG_GETTERS:
         monkeypatch.setattr(auth_mod, getter, dict, raising=False)
     monkeypatch.setattr(auth_mod, "get_qwen_subscription_auth_status",
                         lambda **kw: seen.update(kw) or {}, raising=False)

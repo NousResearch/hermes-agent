@@ -498,7 +498,11 @@ def auth_add_command(args) -> None:
         # auth, working inference endpoint) instead of the retired portal login.
         from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
         print(QWEN_OAUTH_DISCONTINUED)
-        print("Adding the Qwen CLI login (qwen-subscription) instead.")
+        requested = str(getattr(args, "auth_type", "") or "").strip().lower()
+        if requested == "api-key":
+            print("Adding a qwen-subscription API-key credential instead.")
+        else:
+            print("Adding the Qwen CLI login (qwen-subscription) instead.")
         provider = "qwen-subscription"
         args.provider = "qwen-subscription"
     if dispatch_plugin_auth("add", args, provider):

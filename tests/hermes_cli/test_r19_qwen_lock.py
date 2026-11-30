@@ -132,3 +132,21 @@ def test_refresh_acquires_sibling_lockfile(sub_env, monkeypatch):
     prof.refresh_runtime_credentials(reason="unauthorized", rejected_token="other-at")
     # The redemption ran under an inter-process lockfile beside the credentials.
     assert lock_path.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows uses ACLs")
+def test_lockfile_and_dir_are_private(sub_env, monkeypatch):
+    import stat
+
+    import hermes_cli.auth_qwen_subscription as aqs
+    prof = _profile()
+    minted = "minted-at"
+    monkeypatch.setattr(
+        aqs, "resolve_qwen_subscription_runtime_credentials",
+        lambda **kw: {"api_key": minted, "base_url": QWEN_SUBSCRIPTION_BASE_URL})
+    lock_path = sub_env.with_suffix(".lock")
+    assert not lock_path.parent.exists()  # fresh ~/.qwen, as when signed out
+    prof.refresh_runtime_credentials(reason="unauthorized", rejected_token="other-at")
+    # A fresh/signed-out refresh must not leave ~/.qwen or the lock umask-readable.
+    assert stat.S_IMODE(lock_path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600

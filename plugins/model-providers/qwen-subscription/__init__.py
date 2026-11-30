@@ -23,9 +23,18 @@ def _subscription_file_lock():
     Windows uses ``msvcrt.locking`` so the footguns lane stays clean.
     """
     from hermes_cli.auth import _qwen_subscription_auth_path
+    from hermes_dir_acl import make_user_dir
     lock_path = _qwen_subscription_auth_path().with_suffix(".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # 0700 dir / 0600 lock inode, like the credential writers: a signed-out refresh must not
+    # leave ~/.qwen or the lock umask-readable. make_user_dir creates the dir 0700; the chmod
+    # tightens one an older run left loose; the lock inode is created 0600 (no umask window).
+    make_user_dir(lock_path.parent, mode=0o700, parents=True, exist_ok=True)
+    if os.name != "nt":  # windows-footgun: ok — POSIX branch
+        os.chmod(lock_path.parent, 0o700)  # windows-footgun: ok — POSIX branch
+    os.close(os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600))
     with open(lock_path, "a+b") as handle:
+        if os.name != "nt":  # windows-footgun: ok — POSIX branch
+            os.fchmod(handle.fileno(), 0o600)  # windows-footgun: ok — POSIX branch
         if os.name == "nt":  # pragma: no cover - Windows CI
             import msvcrt
             if handle.seek(0, os.SEEK_END) == 0:

@@ -7,13 +7,7 @@ value directly into the spawn argv treats every character as a token.
 """
 import pytest
 
-from tools import mcp_tool
-
-
-def _coerce(args):
-    fn = getattr(mcp_tool, "_coerce_mcp_stdio_args", None)
-    assert fn is not None
-    return fn(args)
+from tools.mcp.client import _coerce_mcp_stdio_args as _coerce
 
 
 class TestCoerceMcpStdioArgs:

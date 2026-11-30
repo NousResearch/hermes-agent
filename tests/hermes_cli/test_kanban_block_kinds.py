@@ -11,7 +11,8 @@ forever. The fix gives ``block_task`` a typed ``kind`` and a persistent
   and the block is recorded as ``needs_input`` (sticky, loop-counted).
 * ``needs_input`` / ``capability`` / un-typed blocks land in ``blocked``;
   each same-cause re-block after an unblock increments ``block_recurrences``,
-  and at ``BLOCK_RECURRENCE_LIMIT`` the task routes to ``triage`` for a human.
+  and at ``BLOCK_RECURRENCE_LIMIT`` (``NEEDS_INPUT_BLOCK_RECURRENCE_LIMIT`` for
+  ``needs_input``) the task routes to ``triage`` for a human.
 * ``unblock_task`` deliberately does NOT reset ``block_recurrences`` (the
   amnesia that let the loop run unbounded).
 * A successful ``complete_task`` resets the loop memory.
@@ -63,11 +64,39 @@ def _make_running_again(conn, tid):
 # ---------------------------------------------------------------------------
 
 
+def test_needs_input_gets_more_room_than_infra_kinds() -> None:
+    assert kb.NEEDS_INPUT_BLOCK_RECURRENCE_LIMIT > kb.BLOCK_RECURRENCE_LIMIT
 
 
+def test_sequential_needs_input_blocks_stay_blocked_until_their_limit(kanban_home: Path) -> None:
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        for n in range(1, kb.NEEDS_INPUT_BLOCK_RECURRENCE_LIMIT + 1):
+            assert kb.block_task(conn, tid, reason=f"question {n}", kind="needs_input")
+            task = kb.get_task(conn, tid)
+            if n < kb.NEEDS_INPUT_BLOCK_RECURRENCE_LIMIT:
+                assert (task.status, task.block_recurrences) == ("blocked", n)
+                assert kb.unblock_task(conn, tid)
+                assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.get_task(conn, tid).status == "triage"
+        loop = [e for e in kb.list_events(conn, tid) if e.kind == "block_loop_detected"][-1].payload
+        assert loop["limit"] == kb.NEEDS_INPUT_BLOCK_RECURRENCE_LIMIT
+        assert loop["kind"] == "needs_input"
 
 
-
+@pytest.mark.parametrize("kind", ["capability", "transient"])
+def test_infra_kinds_keep_the_tight_limit(kanban_home: Path, kind: str) -> None:
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        for n in range(1, kb.BLOCK_RECURRENCE_LIMIT + 1):
+            assert kb.block_task(conn, tid, reason="same cause", kind=kind)
+            if n < kb.BLOCK_RECURRENCE_LIMIT:
+                assert kb.get_task(conn, tid).status == "blocked"
+                assert kb.unblock_task(conn, tid)
+                assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.get_task(conn, tid).status == "triage"
+        loop = [e for e in kb.list_events(conn, tid) if e.kind == "block_loop_detected"][-1].payload
+        assert loop["limit"] == kb.BLOCK_RECURRENCE_LIMIT
 
 
 
@@ -141,13 +170,16 @@ def test_dependency_block_with_terminal_parents_parks_then_escalates(
         assert kb.recompute_ready(conn) == 0
         assert kb.get_task(conn, child).status == "blocked"
 
-        # A cron/human unblocks; the worker re-declares the same impossible wait.
-        assert kb.unblock_task(conn, child)
-        assert kb.claim_task(conn, child, claimer="worker") is not None
-        assert kb.block_task(conn, child, reason="still waiting", kind="dependency")
-        assert kb.get_task(conn, child).status == "triage"
+        # A cron/human unblocks; the worker re-declares the same impossible wait
+        # until the needs_input limit trips.
+        for n in range(2, kb.NEEDS_INPUT_BLOCK_RECURRENCE_LIMIT + 1):
+            assert kb.unblock_task(conn, child)
+            assert kb.claim_task(conn, child, claimer="worker") is not None
+            assert kb.block_task(conn, child, reason="still waiting", kind="dependency")
+            expected = "triage" if n == kb.NEEDS_INPUT_BLOCK_RECURRENCE_LIMIT else "blocked"
+            assert kb.get_task(conn, child).status == expected
         loop = [e for e in kb.list_events(conn, child) if e.kind == "block_loop_detected"][-1].payload
-        assert loop["recurrences"] == kb.BLOCK_RECURRENCE_LIMIT
+        assert loop["recurrences"] == kb.NEEDS_INPUT_BLOCK_RECURRENCE_LIMIT
 
 
 def test_dependency_block_with_open_parent_stays_parked_across_dispatch_tick(

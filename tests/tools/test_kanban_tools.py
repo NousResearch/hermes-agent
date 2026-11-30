@@ -822,6 +822,58 @@ def test_unblock_happy_path(monkeypatch, worker_env):
         conn.close()
 
 
+def test_unblock_recovers_triage_task(monkeypatch, worker_env):
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="looper", assignee="worker")
+        for n in range(kb.BLOCK_RECURRENCE_LIMIT):
+            assert kb.claim_task(conn, tid, claimer="worker") is not None
+            assert kb.block_task(conn, tid, reason="no gpu", kind="capability")
+            if n < kb.BLOCK_RECURRENCE_LIMIT - 1:
+                assert kb.unblock_task(conn, tid)
+        assert kb.get_task(conn, tid).status == "triage"
+    finally:
+        conn.close()
+
+    from tools import kanban_tools as kt
+    d = json.loads(kt._handle_unblock({"task_id": tid}))
+    assert d["ok"] is True
+    assert d["status"] == "ready"
+
+    conn = kbc.connect()
+    try:
+        assert kb.get_task(conn, tid).block_recurrences == 0
+    finally:
+        conn.close()
+
+
+def test_unblock_triage_with_open_parent_is_refused(monkeypatch, worker_env):
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    conn = kbc.connect()
+    try:
+        parent = kb.create_task(conn, title="parent", assignee="worker")
+        child = kb.create_task(conn, title="child", assignee="worker", parents=[parent])
+        conn.execute("UPDATE tasks SET status='triage' WHERE id=?", (child,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    from tools import kanban_tools as kt
+    d = json.loads(kt._handle_unblock({"task_id": child}))
+    assert d.get("error")
+
+    conn = kbc.connect()
+    try:
+        assert kb.get_task(conn, child).status == "triage"
+    finally:
+        conn.close()
+
+
 def test_unblock_with_pending_parents_returns_todo(monkeypatch, tmp_path):
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     home = tmp_path / ".hermes"

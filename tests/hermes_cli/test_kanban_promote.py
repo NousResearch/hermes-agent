@@ -73,6 +73,48 @@ def test_promote_refuses_undone_parent_and_names_the_real_remedy(conn):
     assert kb.claim_task(conn, child) is None  # still gated; nothing pretended
 
 
+def _claim_ready(conn, tid):
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+    assert kb.claim_task(conn, tid, claimer="worker") is not None
+
+
+def test_promote_recovers_triage_and_resets_loop_memory(conn):
+    tid = kb.create_task(conn, title="looper", assignee="worker")
+    _claim_ready(conn, tid)
+    assert kb.block_task(conn, tid, reason="no gpu", kind="capability")
+    assert kb.unblock_task(conn, tid)
+    _claim_ready(conn, tid)
+    assert kb.block_task(conn, tid, reason="no gpu", kind="capability")
+    task = kb.get_task(conn, tid)
+    assert (task.status, task.block_recurrences) == ("triage", kb.BLOCK_RECURRENCE_LIMIT)
+
+    ok, err = kb.promote_task(conn, tid, actor="tester")
+    assert ok, err
+    task = kb.get_task(conn, tid)
+    assert (task.status, task.block_kind, task.block_recurrences) == ("ready", None, 0)
+    promoted = [e for e in kb.list_events(conn, tid) if e.kind == "promoted_manual"][-1]
+    assert promoted.payload["from_triage"] is True
+
+    # The reset is what lets the next legitimate block land in `blocked`.
+    _claim_ready(conn, tid)
+    assert kb.block_task(conn, tid, reason="no gpu", kind="capability")
+    task = kb.get_task(conn, tid)
+    assert (task.status, task.block_recurrences) == ("blocked", 1)
+
+
+def test_promote_blocked_keeps_loop_memory(conn):
+    tid = kb.create_task(conn, title="blocked once", assignee="worker")
+    _claim_ready(conn, tid)
+    assert kb.block_task(conn, tid, reason="no gpu", kind="capability")
+    assert kb.get_task(conn, tid).block_recurrences == 1
+
+    ok, err = kb.promote_task(conn, tid, actor="tester")
+    assert ok, err
+    task = kb.get_task(conn, tid)
+    assert (task.status, task.block_kind, task.block_recurrences) == ("ready", "capability", 1)
+    promoted = [e for e in kb.list_events(conn, tid) if e.kind == "promoted_manual"][-1]
+    assert "from_triage" not in promoted.payload
 
 
 # ---------------------------------------------------------------------------

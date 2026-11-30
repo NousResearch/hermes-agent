@@ -41,3 +41,44 @@ def test_profile_stop_treats_a_closed_adopted_managed_worker_as_stopped():
     authority = _authority_with_adopted(worker)
     assert stop_authority_turns(authority, in_process=True) == 1
     assert _queued(worker) == []
+
+
+class _RaisingAgent:
+    def hard_interrupt(self, message=None, *, tool_reason=None):
+        raise RuntimeError('interrupt failed')
+
+
+class _BareInterruptAgent:
+    """An agent-like surface off the documented ABI: ``interrupt()`` takes no message."""
+
+    def __init__(self):
+        self.stopped = False
+
+    def interrupt(self):
+        self.stopped = True
+
+
+def test_shutdown_join_survives_a_raising_interrupt_and_still_stops_the_other_turns():
+    """``join_authority_work`` (what ``settle_gateway_runtime`` awaits in ``stop()``) must not abort
+    on one agent's raising interrupt: the other turn is still stopped and the join returns."""
+    import asyncio
+    from gateway.session_runtime_workers import join_authority_work
+
+    bare = _BareInterruptAgent()
+
+    async def scenario():
+        async def turn(done):
+            while not done():
+                await asyncio.sleep(0)
+
+        def live(done):
+            return SimpleNamespace(route='r', task=asyncio.ensure_future(turn(done)),
+                                   event_stream=SimpleNamespace(execution={'execution_generation': 3}))
+        authority = SimpleNamespace(
+            sessions={'a': live(lambda: True), 'b': live(lambda: bare.stopped)},
+            adopted={'a': (3, _RaisingAgent()), 'b': (3, bare)}, _managed_workers={}, _managed_spawning={},
+            pending_stops={}, runner=SimpleNamespace(_running_agents={}), profile_id='p')
+        await asyncio.wait_for(join_authority_work(authority, 5), 10)
+
+    asyncio.run(scenario())
+    assert bare.stopped

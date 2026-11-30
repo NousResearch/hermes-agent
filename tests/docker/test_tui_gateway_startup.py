@@ -64,8 +64,10 @@ def test_tui_bootstrap_starts_the_correct_supervised_owner(
         # Whether the gateway was still booting at the deadline (slow) or had stopped (stuck).
         gateway_log = docker_exec_sh(
             container_name,
-            "cat /opt/data/gateway_state.json; tail -n 40 /opt/data/logs/gateway.log "
-            "/opt/data/logs/agent.log /opt/data/logs/gateways/*/current 2>/dev/null",
+            # The root's files and the requested profile's own: a standalone profile's gateway writes there.
+            "; ".join(f"cat {root}/gateway_state.json; tail -n 40 {root}/logs/gateway.log {root}/logs/agent.log"
+                      for root in dict.fromkeys(("/opt/data", home)))
+            + "; tail -n 40 /opt/data/logs/gateways/*/current 2>/dev/null",
             user="root",
         ).stdout
         pytest.fail(f"{probe.stderr}\n--- gateway state and log tails ---\n{gateway_log[-6000:]}")

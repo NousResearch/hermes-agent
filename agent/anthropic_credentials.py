@@ -674,11 +674,7 @@ def _resolve_anthropic_pool_token(*, skip_borrowed: bool = False) -> Optional[st
             continue
         # load_pool() re-seeds rows from the singleton files, so a spent-but-uncommitted rotation
         # (possibly from another process) looks healthy here.
-        entry_source_path = spent_rotation_source_path(getattr(entry, "source", None))
-        if any(
-            is_rotation_consumed_uncommitted(secret, source_path=entry_source_path)
-            for secret in (token, getattr(entry, "refresh_token", None))
-        ):
+        if entry_rotation_is_spent(entry):
             logger.debug("Skipping Anthropic pool entry %s: rotated-but-uncommitted credential", getattr(entry, "id", "?"))
             continue
         return token

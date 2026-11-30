@@ -1466,7 +1466,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # processes adopt the same on-disk token, both POST it, and the loser gets ``refresh_token_reused`` /
         # ``invalid_grant`` (for Anthropic sources other than claude_code there was no recovery path at all).
         # Serialize through the shared cross-process auth-store flock; a waiter's in-lock re-sync picks up the
-        # winner's rotated token rather than POSTing the grant the winner already spent.
+        # winner's rotated token rather than POSTing the grant the winner already spent (Codex: unless forced).
         with _auth_store_lock(timeout_seconds=self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
                 synced = self._sync_entry_from_auth_store(entry)

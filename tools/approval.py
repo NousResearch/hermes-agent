@@ -477,6 +477,12 @@ def is_approved(session_key: str, pattern_key: str) -> bool:
     return _approval_scope(session_key, pattern_key) is not None
 
 
+def is_session_approved(session_key: str, pattern_key: str) -> bool:
+    """A ``session`` answer for this key in this session; a permanent allowlist entry does not count."""
+    with _lock:
+        return pattern_key in _session_approved.get(_session_grant_key(session_key), set())
+
+
 def _is_permanently_approved(pattern_key: str) -> bool:
     """Permanent approval only, with compatibility for migrated pattern keys (never the
     scan-incomplete key, see :func:`_approval_scope`)."""

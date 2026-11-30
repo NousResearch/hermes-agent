@@ -1,12 +1,10 @@
 """`hermes vault confirm`: manages ``vault.confirm_logins``, the sites whose saved logins need the user's
 approval on every fill. Entries are normalized to origins, deduplicated, removable, and ``*`` covers every
-login; ``--all-profiles`` re-runs the command once per profile."""
+login. `hermes vault grants` lists and revokes the grants an "Always" answer left."""
 
 from __future__ import annotations
 
 import argparse
-import subprocess
-from types import SimpleNamespace
 
 import hermes_yaml as yaml
 import pytest
@@ -65,11 +63,12 @@ def test_star_means_every_login_and_can_be_removed(hermes, capsys):
     assert saved() == ["https://bank.example"]
 
 
-def test_scalar_string_entry_is_treated_as_a_list(hermes):
+def test_an_unenforceable_existing_entry_is_a_clean_error(hermes, capsys):
     run, saved, home = hermes
     (home / "config.yaml").write_text("vault:\n  confirm_logins: '*'\n")
     run("confirm", "bank.example")
-    assert saved() == ["*", "https://bank.example"]
+    assert "must be a list" in capsys.readouterr().out
+    assert saved() == "*"  # left for the user to fix, never rewritten
 
 
 def test_bad_site_is_a_clean_error_and_writes_nothing(hermes, capsys):
@@ -79,18 +78,23 @@ def test_bad_site_is_a_clean_error_and_writes_nothing(hermes, capsys):
     assert not saved()
 
 
-def test_all_profiles_reruns_once_per_profile(hermes, monkeypatch):
+def test_grants_list_revoke_and_history(hermes, capsys):
+    from agent.vault_login_approval import LoginGrants
+
     run, _, _ = hermes
-    names = [SimpleNamespace(name=n) for n in ("default", "alpha", "beta")]
-    monkeypatch.setattr("hermes_cli.profiles.list_profiles", lambda **_: names)
-    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/hermes")
-    calls = []
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: calls.append((argv, kw)))
+    grants = LoginGrants()
+    grants.grant("vault_1", "https://www.bank.example", "Bank", days=30)
+    grants.grant("vault_2", "https://mail.example", "Mail", days=30)
+    grants.audit("approved_always", handle="vault_1", origin="https://www.bank.example", label="Bank")
 
-    run("confirm", "--all-profiles", "--remove", "bank.example")
-
-    assert [argv[2] for argv, _ in calls] == ["default", "alpha", "beta"]
-    for argv, kw in calls:
-        assert argv[:2] == ["/usr/bin/hermes", "-p"]
-        assert argv[3:] == ["vault", "confirm", "bank.example", "--remove"]
-        assert kw["timeout"] and kw["check"] is False
+    run("grants")
+    out = capsys.readouterr().out
+    assert "Bank" in out and "https://mail.example" in out
+    run("grants", "--revoke", "bank.example")
+    assert "Revoked 1" in capsys.readouterr().out
+    assert [g.handle for g in grants.active()] == ["vault_2"]
+    run("grants", "--revoke-all")
+    run("grants")
+    assert "No active login grants" in capsys.readouterr().out
+    run("grants", "--history", "5")
+    assert "approved_always" in capsys.readouterr().out

@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterator, Optional
 
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
+from tools.vault_login_gate import login_fill_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -546,7 +547,8 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
         return json.dumps({"success": False, "error_type": "save_failed", "error": str(exc)[:200]})
     finally:
         answer.clear()
-    filled = json.loads(browser_vault_fill(meta.id, task_id=effective_task_id))
+    # The user just typed this login for this page: asking them to approve it again would be noise.
+    filled = json.loads(browser_vault_fill(meta.id, task_id=effective_task_id, login_approved=True))
     return json.dumps({"success": True, "handle": meta.id, "origin": origin, "identifier": identifier,
                        "identifier_type": id_type, "fill": filled,
                        "next": filled.get("next") or "The login is saved but the fill did not land (see fill); call "
@@ -668,7 +670,8 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
 
 
 @plugin_errors_as_refusal
-def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True) -> str:
+def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True,
+                       login_approved: bool = False) -> str:
     """Fill the current page's login from a vault handle: the identifier and the password.
 
     The identifier is typed as trusted browser input: a normal input tool writes the value into
@@ -676,7 +679,8 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     password goes by the guarded JS write on its stamped control (never a keystroke, which lands
     wherever focus is). Both are read back. A card or address item goes by the same JS write:
     the login identifier is the only value ever typed.
-    Pass ``with_identifier=False`` to write the password only.
+    Pass ``with_identifier=False`` to write the password only. ``login_approved`` skips the
+    ``vault.confirm_logins`` gate; only ``save_login`` sets it (the model-facing dispatcher never does).
     The password is resolved server-side and never enters a result; the result reports only
     counts and metadata.
     """
@@ -713,9 +717,9 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     if meta.kind == "payment" and not _confirm_payment_fill(meta.label, page.origin):
         return json.dumps({"success": False, "error_type": "payment_declined",
                            "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
-    if meta.kind == "login" and _login_needs_confirm(meta, page.origin) and not _confirm_login_fill(meta.label, page.origin):
-        return json.dumps({"success": False, "error_type": "login_declined",
-                           "error": "The user did not approve filling this login. Do not retry; ask them instead."})
+    if meta.kind == "login" and not login_approved:
+        if (refusal := login_fill_refusal(handle, meta, page.origin)) is not None:
+            return json.dumps(refusal)
 
     with backend.fill_context(), _pinned_page_session(effective_task_id, page) as unpinned:
         refusal = unpinned or snapshot_refusal(backend, handle, meta, page.origin)
@@ -1215,45 +1219,6 @@ def _login_next(meta: Any, *, identifier_filled: bool) -> str:
              if meta.identifier and not identifier_filled else "Submit.")
     return (first + " If the site then asks for a verification code, call browser_vault action=enter_code with "
             "this handle" + (" (a code will be generated automatically)." if meta.has_otp else "."))
-
-
-def _login_needs_confirm(meta: Any, page_origin: str) -> bool:
-    """``vault.confirm_logins``: origins (or "*") whose saved logins need the user's approval per fill."""
-    from hermes_cli.config import load_config_readonly
-    from urllib.parse import urlparse
-
-    from agent.vault_store import VaultError, normalize_origin
-
-    section = load_config_readonly().get("vault") or {}
-    listed = section.get("confirm_logins") if isinstance(section, dict) else None
-    if isinstance(listed, str):
-        listed = [listed]
-    if not listed:
-        return False
-    origins = {o for o in (page_origin, getattr(meta, "origin", None), *getattr(meta, "allowed_origins", ())) if o}
-    for entry in listed:
-        entry = str(entry).strip()
-        if entry == "*":
-            return True
-        try:
-            want = urlparse(normalize_origin(entry if "://" in entry else f"https://{entry}")).hostname or ""
-            # A listed site covers its subdomains too (bank.com covers www.bank.com): over-asking is the safe side.
-            if any((h := urlparse(o).hostname or "") == want or h.endswith("." + want) for o in origins):
-                return True
-        except (VaultError, ValueError):
-            logger.warning("vault.confirm_logins: ignoring unparseable entry %r", entry)
-    return False
-
-
-def _confirm_login_fill(label: str, origin: str) -> bool:
-    """Human approval before a listed login is filled; headless sessions cannot approve and are refused."""
-    from tools.approval_prompt import request_elicitation_consent
-
-    return request_elicitation_consent(
-        f"Fill saved login '{label}' on {origin}",
-        "The agent wants to sign in with your saved password on this site. The password never enters the "
-        "conversation. Approve only if you asked for this.",
-        surface="vault-login", title="Approve login fill?") == "accept"
 
 
 def _confirm_payment_fill(label: str, origin: str) -> bool:

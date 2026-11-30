@@ -442,8 +442,8 @@ from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation)
 from gateway.platforms.base_exec_approval import (
     approval_timeout_seconds, ea_action_labels, ea_default_reason_text, ea_header_text,
-    ea_reason_label_text, ea_smart_deny_line_text, exec_approval_cmd_budget, format_approval_deadline_line,
-    card_shows_whole_command, render_exec_approval)
+    ea_reason_label_text, ea_smart_deny_line_text, exec_approval_actions, exec_approval_cmd_budget,
+    format_approval_deadline_line, card_shows_whole_command, render_exec_approval, ApprovalCopy)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
@@ -1560,6 +1560,7 @@ class ExecApprovalPrompt:
     smart_denied: bool
     metadata: Optional[dict[str, Any]] = None
     request_id: Optional[str] = None  # the ``tools.approval`` request this card answers (and only that one)
+    copy: Optional[ApprovalCopy] = None  # wording of a non-command card (vault login fill); None = command card
 
     @property
     def choices(self) -> list[str]:
@@ -2678,6 +2679,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     def _EA_SMART_DENY_LINE(self) -> str:
         return f"\n\n{ea_smart_deny_line_text()}"
 
+    def _ea_header(self, copy: Optional[ApprovalCopy]) -> str:  # a non-command card's own header, escaped
+        return self._EA_HEADER if copy is None else f"{self._ea_escape(copy.header)}\n\n"
+
+    def _ea_reason_label(self, copy: Optional[ApprovalCopy]) -> str:
+        return self._EA_REASON_LABEL if copy is None else f"{self._ea_escape(copy.reason_label)}: "
+
     @staticmethod
     def _truncate_preview(text: str, budget: int, suffix: str = "...") -> str:
         """Truncate ``text`` to ``budget`` chars, appending ``suffix`` when cut."""
@@ -2720,18 +2727,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     def _EA_ACTION_LABELS(self) -> dict[str, str]:
         return ea_action_labels()
 
-    def _exec_approval_actions(
-            self, *, allow_permanent: bool, allow_session: bool, smart_denied: bool) -> list[tuple[str, str, str]]:
-        """``(label, choice, style)`` rows for the approval buttons. A smart deny is an owner
-        override for one operation only, so it offers neither the session nor the permanent tier;
-        the permanent tier is never offered without the session tier."""
-        choices = ["once"]
-        if not smart_denied and allow_session:
-            choices.append("session")
-            if allow_permanent:
-                choices.append("always")
-        choices.append("deny")
-        return [(self._EA_ACTION_LABELS[c], c, self._EA_ACTION_STYLES.get(c, "")) for c in choices]
+    def _exec_approval_actions(self, *, allow_permanent: bool, allow_session: bool, smart_denied: bool,
+                               copy: Optional[ApprovalCopy] = None) -> list[tuple[str, str, str]]:
+        """``(label, choice, style)`` rows for the approval buttons (see :func:`exec_approval_actions`)."""
+        return exec_approval_actions(self, allow_permanent, allow_session, smart_denied, copy)
 
     @classmethod
     def supports_exec_approval_buttons(cls) -> bool:
@@ -2742,7 +2741,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def send_exec_approval(
         self, chat_id: str, command: str, session_key: str, description: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True,
-        smart_denied: bool = False, request_id: Optional[str] = None,
+        smart_denied: bool = False, request_id: Optional[str] = None, copy: Optional[ApprovalCopy] = None,
     ) -> SendResult:
         """Interactive exec-approval prompt; a press resolves via ``tools.approval.resolve_gateway_approval``.
         Text and choice set are shared; adapters render them natively in ``_send_exec_approval_prompt``.
@@ -2751,15 +2750,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         description = ea_default_reason_text() if description is None else description
         command = str(command or "")
         actions = self._exec_approval_actions(
-            allow_permanent=allow_permanent, allow_session=allow_session, smart_denied=smart_denied)
-        text, truncated = render_exec_approval(self, command, description, smart_denied, True)
+            allow_permanent=allow_permanent, allow_session=allow_session, smart_denied=smart_denied, copy=copy)
+        text, truncated = render_exec_approval(self, command, description, smart_denied, True, copy)
         # The request was created Deny-only; Approve goes live once the card or the full command shows it whole.
         if not await card_shows_whole_command(self, chat_id, session_key, request_id, command, metadata, truncated):
-            text = render_exec_approval(self, command, description, smart_denied, False)[0]
+            text = render_exec_approval(self, command, description, smart_denied, False, copy)[0]
             actions = [row for row in actions if row[1] == "deny"]
         return await self._send_exec_approval_prompt(ExecApprovalPrompt(
             chat_id=chat_id, session_key=session_key, metadata=metadata, command=command, description=description,
-            smart_denied=smart_denied, request_id=request_id, text=text, actions=actions))
+            smart_denied=smart_denied, request_id=request_id, text=text, actions=actions, copy=copy))
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Render ``prompt`` with the platform's native buttons; the default has none."""

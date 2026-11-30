@@ -1655,8 +1655,9 @@ class TestSaveLoginPrompt:
 
         unlock_mod.set_save_login_prompt_callback(prompt)
         monkeypatch.setattr(browser_vault_tool, "_current_page_origin", lambda task_id: "https://acme.test")
+        fills = []
         monkeypatch.setattr(browser_vault_tool, "browser_vault_fill",
-                            lambda handle, task_id=None: json.dumps({"success": True, "filled_fields": 1}))
+                            lambda handle, task_id=None, **kw: fills.append(kw) or json.dumps({"success": True, "filled_fields": 1}))
         with patch("agent.vault_store.get_vault_store", return_value=store), \
              patch("agent.vault_backends.unlock.can_prompt_here", return_value=True):
             out = json.loads(browser_vault_tool.browser_vault_save_login(task_id="t1"))
@@ -1667,6 +1668,7 @@ class TestSaveLoginPrompt:
         assert seen == {"origin": "https://acme.test", "site": "acme.test"}
         [meta] = store.list_items()
         assert meta.origin == "https://acme.test" and meta.identifier == "tek@acme.test"
+        assert fills == [{"login_approved": True}]  # the user just typed it: no second approval prompt
 
     @pytest.mark.parametrize("fill", [
         {"success": True, "filled_fields": 2, "identifier_filled": True, "next": "Submit."},
@@ -1683,7 +1685,7 @@ class TestSaveLoginPrompt:
 
         unlock_mod.set_save_login_prompt_callback(lambda origin, site: {"identifier": "tek@acme.test", "password": "pw-x"})
         monkeypatch.setattr(browser_vault_tool, "_current_page_origin", lambda task_id: "https://acme.test")
-        monkeypatch.setattr(browser_vault_tool, "browser_vault_fill", lambda handle, task_id=None: json.dumps(fill))
+        monkeypatch.setattr(browser_vault_tool, "browser_vault_fill", lambda handle, task_id=None, **_: json.dumps(fill))
         try:
             with patch("agent.vault_store.get_vault_store", return_value=store), \
                  patch("agent.vault_backends.unlock.can_prompt_here", return_value=True):

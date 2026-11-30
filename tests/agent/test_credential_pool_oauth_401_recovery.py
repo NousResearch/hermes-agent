@@ -347,41 +347,7 @@ def test_a_capped_refresh_never_reaches_the_post_on_any_provider_branch(
     assert posted == []
 
 
-def test_a_capped_codex_401_mentioning_a_usage_limit_never_lets_the_quota_probe_post(tmp_path, monkeypatch):
-    import base64
-    import json
-    from hermes_cli.auth import read_credential_pool
-    from hermes_cli.auth_codex import _entry_is_rate_limit_exhausted
-
-    def expired_jwt():
-        claims = (json.dumps(c).encode() for c in ({"alg": "none"}, {"exp": time.time() - 60}))
-        return ".".join(base64.urlsafe_b64encode(c).rstrip(b"=").decode() for c in claims) + ".sig"
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    codex_url, posts = "https://chatgpt.com/backend-api/codex", []
-
-    def token_endpoint(access_token, refresh_token, **_):
-        posts.append(refresh_token)
-        return {"access_token": expired_jwt(), "refresh_token": f"rt-{len(posts)}", "last_refresh": None}
-
-    monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", token_endpoint)
-    monkeypatch.setattr("hermes_cli.auth_codex.refresh_codex_oauth_pure", token_endpoint)
-    monkeypatch.setattr("hermes_cli.auth._probe_codex_quota_restored", lambda *a, **k: False)
-    row = replace(_row("cx-1"), provider="openai-codex", source="manual:device_code", access_token=expired_jwt(),
-                  base_url=codex_url)
-    pool = CredentialPool("openai-codex", [row])
-    child = _DelegatedChild(pool, "cx-1")
-    child.provider, child.base_url = "openai-codex", codex_url
-    error = {"message": "Token could not be verified (usage limit check)"}
-
-    for _ in range(3):
-        recover_with_credential_pool(child, status_code=401, has_retried_429=False, error_context=error)
-    pool.select()
-
-    assert posts == ["cx-1-rt-0", "rt-1"], "the capped row's grant was POSTed past the refresh cap"
-    (saved,) = read_credential_pool("openai-codex")
-    assert saved["last_status"] == STATUS_EXHAUSTED and not _entry_is_rate_limit_exhausted(saved)
-
+_CODEX_URL = "https://chatgpt.com/backend-api/codex"
 
 
 def _codex_jwt(seconds_left):
@@ -391,29 +357,56 @@ def _codex_jwt(seconds_left):
     return ".".join(base64.urlsafe_b64encode(c).rstrip(b"=").decode() for c in claims) + ".sig"
 
 
+class _CodexEndpoint(list):
+    """Refresh POSTs, in order; ``ttl_s`` sets the lifetime of the access token each one mints."""
+    ttl_s = 3600
+
+    def refresh(self, access_token, refresh_token, **_):
+        self.append(refresh_token)
+        return {"access_token": _codex_jwt(self.ttl_s), "refresh_token": f"rt-{len(self)}", "last_refresh": None}
+
+
 @pytest.fixture
 def codex_endpoint(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    posts = []
+    server = _CodexEndpoint()
+    monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", server.refresh)
+    monkeypatch.setattr("hermes_cli.auth_codex.refresh_codex_oauth_pure", server.refresh)
+    return server
 
-    def token_endpoint(access_token, refresh_token, **_):
-        posts.append(refresh_token)
-        return {"access_token": _codex_jwt(3600), "refresh_token": f"rt-{len(posts)}", "last_refresh": None}
 
-    monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", token_endpoint)
-    monkeypatch.setattr("hermes_cli.auth_codex.refresh_codex_oauth_pure", token_endpoint)
-    return posts
+def _codex_row(seconds_left, **overrides):
+    return replace(_row("cx-1"), provider="openai-codex", source="manual:device_code",
+                   access_token=_codex_jwt(seconds_left), base_url=_CODEX_URL, **overrides)
 
 
 def _codex_child(pool):
     child = _DelegatedChild(pool, "cx-1")
-    child.provider, child.base_url = "openai-codex", "https://chatgpt.com/backend-api/codex"
+    child.provider, child.base_url = "openai-codex", _CODEX_URL
     return child
 
 
+def test_a_capped_codex_401_mentioning_a_usage_limit_never_lets_the_quota_probe_post(codex_endpoint, monkeypatch):
+    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.auth_codex import _entry_is_rate_limit_exhausted
+
+    codex_endpoint.ttl_s = -60
+    monkeypatch.setattr("hermes_cli.auth._probe_codex_quota_restored", lambda *a, **k: False)
+    pool = CredentialPool("openai-codex", [_codex_row(-60)])
+    child = _codex_child(pool)
+    error = {"message": "Token could not be verified (usage limit check)"}
+
+    for _ in range(3):
+        recover_with_credential_pool(child, status_code=401, has_retried_429=False, error_context=error)
+    pool.select()
+
+    assert codex_endpoint == ["cx-1-rt-0", "rt-1"], "the capped row's grant was POSTed past the refresh cap"
+    (saved,) = read_credential_pool("openai-codex")
+    assert saved["last_status"] == STATUS_EXHAUSTED and not _entry_is_rate_limit_exhausted(saved)
+
+
 def test_codex_siblings_sharing_a_pool_do_not_revoke_each_other(codex_endpoint):
-    row = replace(_row("cx-1"), provider="openai-codex", source="manual:device_code", access_token=_codex_jwt(-60),
-                  base_url="https://chatgpt.com/backend-api/codex")
+    row = _codex_row(-60)
     pool = CredentialPool("openai-codex", [row])
     first, second = _codex_child(pool), _codex_child(pool)
 
@@ -426,8 +419,7 @@ def test_codex_siblings_sharing_a_pool_do_not_revoke_each_other(codex_endpoint):
 
 @pytest.mark.parametrize("allow_post", [True, False])
 def test_a_codex_401_for_the_current_token_still_refreshes_unless_capped(codex_endpoint, allow_post):
-    row = replace(_row("cx-1"), provider="openai-codex", source="manual:device_code", access_token=_codex_jwt(3600),
-                  base_url="https://chatgpt.com/backend-api/codex")
+    row = _codex_row(3600)
     pool = CredentialPool("openai-codex", [row])
 
     got = pool.try_refresh_matching(api_key_hint=row.access_token, credential_id="cx-1", allow_post=allow_post)
@@ -454,3 +446,22 @@ def test_a_forced_refresh_without_a_failed_key_never_reads_the_expiry(endpoint, 
     pool.try_refresh_matching(credential_id="claude-3")
 
     assert endpoint.posts == ["claude-3-rt-0"]
+
+
+def test_a_sibling_row_marked_dead_is_not_adopted(endpoint, fake_pool_store):
+    pool = CredentialPool("anthropic", [replace(_row("claude-3", access="claude-3-at-1"), last_status=STATUS_DEAD)])
+
+    pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+
+    assert endpoint.posts == ["claude-3-rt-0"]
+
+
+def test_a_refresh_only_codex_store_sync_posts_the_new_grant_instead_of_adopting(codex_endpoint, monkeypatch):
+    row = _codex_row(3600)
+    pool = CredentialPool("openai-codex", [row])
+    monkeypatch.setattr(CredentialPool, "_sync_entry_from_auth_store",
+                        lambda self, entry: replace(entry, refresh_token="cx-1-rt-store"))
+
+    pool.try_refresh_matching(api_key_hint="stale-bearer", credential_id="cx-1")
+
+    assert codex_endpoint == ["cx-1-rt-store"]

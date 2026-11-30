@@ -635,13 +635,16 @@ def hermes_managed_node_tree_present(home: Path | None = None) -> bool:
     return any((directory / name).is_file() for directory in iter_hermes_node_dirs(home) for name in names)
 
 
-def find_node_executable(command: str) -> str | None:
-    """Read PM's selected Node/npm/npx; ``None`` when PM has not installed it.
+def find_node_executable(command: str = "node") -> str | None:
+    """Resolve Node/npm/npx, honoring ``HERMES_NODE`` and PM's store.
 
-    Never falls back to the user's PATH copy (callers ``pm.ensure`` on ``None``):
-    mixing toolchains breaks native-addon ABIs and npm caches. Explicit
-    executable paths remain caller-owned. Discovery never installs, probes,
-    repairs, or activates the retired ``HERMES_HOME/node`` layout.
+    For ``node``, checks ``HERMES_NODE`` (when it points to an executable
+    file), then PM's installed ``node`` package, then ``PATH``.
+    For ``npm`` and ``npx``, reads only PM's selected package (never falling
+    back to the user's ``PATH`` copy, since mixing toolchains breaks
+    native-addon ABIs and npm caches). Explicit executable paths remain
+    caller-owned. Discovery never installs, probes, repairs, or activates
+    the retired ``HERMES_HOME/node`` layout.
     """
     command = str(command)
     if any(sep in command for sep in ("/", "\\")):
@@ -651,20 +654,25 @@ def find_node_executable(command: str) -> str | None:
     base = command.lower()
     for suffix in (".cmd", ".exe", ".ps1"):
         base = base.removesuffix(suffix)
+    if base == "node":
+        env_node = os.environ.get("HERMES_NODE")
+        if env_node and os.path.isfile(env_node) and (sys.platform == "win32" or os.access(env_node, os.X_OK)):
+            return env_node
     package_name = {"node": "node", "npm": "npm", "npx": "npm"}.get(base)
     if package_name is not None:
         from pm import installed_package
 
         installed = installed_package(package_name)
-        if installed is None or installed.binary is None:
+        if installed is not None and installed.binary is not None:
+            if base != "npx":
+                return str(installed.binary)
+            for name in _candidate_node_command_names("npx"):
+                candidate = installed.binary.parent / name
+                if candidate.is_file():
+                    return str(candidate)
             return None
-        if base != "npx":
-            return str(installed.binary)
-        for name in _candidate_node_command_names("npx"):
-            candidate = installed.binary.parent / name
-            if candidate.is_file():
-                return str(candidate)
-        return None
+        if base != "node":
+            return None
     if sys.platform != "win32":
         return shutil.which(command)
     directories = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]

@@ -382,3 +382,76 @@ def test_lsp_node_server_inherits_pm_runtime_and_preserves_overrides(node_store,
     ctx.env_overrides["typescript"]["PATH"] = "/explicit/project/tools"
     spec = server.build_spawn(str(tmp_path), ctx)
     assert spec is not None and spec.env["PATH"] == "/explicit/project/tools"
+
+
+@pytest.mark.platforms("posix")
+def test_hermes_node_env_wins_for_node_and_ignores_invalid_values(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(home / "tools"))
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    monkeypatch.setenv("PATH", "")
+
+    nix_node = tmp_path / "nix-node"
+    nix_node.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    nix_node.chmod(0o755)
+    monkeypatch.setenv("HERMES_NODE", str(nix_node))
+
+    assert hermes_constants.find_node_executable() == str(nix_node)
+    assert hermes_constants.find_node_executable("node") == str(nix_node)
+    assert hermes_constants.find_node_executable("npm") is None
+
+    # HERMES_NODE wins over PM store and PATH when valid.
+    pm_node = tmp_path / "pm-node"
+    pm_node.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    pm_node.chmod(0o755)
+    monkeypatch.setattr(
+        pm,
+        "installed_package",
+        lambda name: type("Installed", (), {"binary": pm_node})() if name == "node" else None,
+    )
+    assert hermes_constants.find_node_executable("node") == str(nix_node)
+
+    # Non-executable, directory, or missing HERMES_NODE falls back to PM store.
+    non_exec = tmp_path / "non-exec-node"
+    non_exec.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    non_exec.chmod(0o644)
+    for bad in (str(tmp_path / "missing-node"), str(tmp_path), str(non_exec)):
+        monkeypatch.setenv("HERMES_NODE", bad)
+        assert hermes_constants.find_node_executable("node") == str(pm_node)
+
+
+@pytest.mark.platforms("posix")
+def test_node_falls_back_to_path_when_absent_from_hermes_node_and_pm(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(home / "tools"))
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    monkeypatch.delenv("HERMES_NODE", raising=False)
+
+    path_dir = tmp_path / "bin"
+    path_dir.mkdir()
+    path_node = path_dir / "node"
+    path_node.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    path_node.chmod(0o755)
+    path_npm = path_dir / "npm"
+    path_npm.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    path_npm.chmod(0o755)
+    monkeypatch.setenv("PATH", str(path_dir))
+
+    # No HERMES_NODE and no PM node -> falls back to PATH for node, never for npm.
+    assert hermes_constants.find_node_executable("node") == str(path_node)
+    assert hermes_constants.find_node_executable("npm") is None
+
+    # PM store wins over PATH when present.
+    pm_node = tmp_path / "pm-node"
+    pm_node.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    pm_node.chmod(0o755)
+    monkeypatch.setattr(
+        pm,
+        "installed_package",
+        lambda name: type("Installed", (), {"binary": pm_node})() if name == "node" else None,
+    )
+    assert hermes_constants.find_node_executable("node") == str(pm_node)

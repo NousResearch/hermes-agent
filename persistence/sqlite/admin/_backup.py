@@ -274,6 +274,21 @@ def _probe_verdict(exc: BaseException) -> Optional[bool]:
     return False if code is not None and code & 0xFF in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT) else None
 
 
+def _wal_may_hold_pages(path: Path) -> bool:
+    """Whether *path* has a ``-wal`` sidecar SQLite may still read committed pages from.
+
+    A crashed writer can leave every committed page, page 1 included, in the WAL while the main
+    file is short or its header is damaged; a read-only open still serves those rows (#140053).
+    A sidecar that cannot be stat'd is not proof it is empty, so SQLite's probe decides.
+    """
+    try:
+        return path.with_name(path.name + "-wal").stat().st_size > 0
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def verify_sqlite_integrity(
     path: Path, *, check_header: bool = True, run_pragma: bool = True,
     max_bytes: int = DEFAULT_INTEGRITY_CHECK_MAX_BYTES) -> dict:
@@ -291,10 +306,15 @@ def verify_sqlite_integrity(
     except OSError as exc:
         return _done(f"cannot stat: {exc}")
     size = st.st_size
-    if size < 100:  # SQLite minimum viable size (header + 1 page)
-        return _done(f"too small ({size} bytes) to be a valid SQLite database", size=size)
+    # A short main file or a bad header magic is decided by SQLite itself when a WAL may still
+    # hold the pages and the caller asked for the probe; without either the raw verdict stands.
+    wal_may_serve = run_pragma and _wal_may_hold_pages(path)
     note = ""
-    if check_header:
+    if size < 100:  # SQLite minimum viable size (header + 1 page)
+        if not wal_may_serve:
+            return _done(f"too small ({size} bytes) to be a valid SQLite database", size=size)
+        note = f"main file only {size} bytes, read through its WAL; "
+    if check_header and not note:
         # Refused when a live connection exists: close() would cancel this process's POSIX locks
         # (see sqlite_safe_read). An OSError (a Windows sharing violation) or a short read is
         # refused too. Neither is evidence of corruption, so SQLite's own probe decides below.
@@ -302,7 +322,9 @@ def verify_sqlite_integrity(
         if head is None or len(head) < len(_SQLITE_HEADER):
             note = "cannot read header; "
         elif head != _SQLITE_HEADER:
-            return _done(f"missing SQLite header magic (got {head[:16].hex()!r})", size=size)
+            if not wal_may_serve:
+                return _done(f"missing SQLite header magic (got {head[:16].hex()!r})", size=size)
+            note = f"main header damaged (got {head[:16].hex()!r}), read through its WAL; "
     if max_bytes > 0 and size > max_bytes:
         # O(1) probe: the header check caught the zeroed signature; reading sqlite_master + page
         # geometry catches malformed-schema and truncated-header-page classes without a data walk.

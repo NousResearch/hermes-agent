@@ -190,7 +190,9 @@ class WorkerRPC:
         if discovery.state == 'ready' and discovery.endpoint is not None:
             self.endpoint = discovery.endpoint
         elif discovery.state != 'draining' or self.endpoint is None:
-            raise WorkerOwnerUnavailable('owner_unavailable')
+            # A control socket that timed out is a stalled owner; an unsafe or unauthorized one is not.
+            permanent = discovery.state == 'inaccessible' and discovery.reason_code != 'control_timeout'
+            raise (WorkerPersistenceError if permanent else WorkerOwnerUnavailable)('owner_unavailable')
         from hermes_cli.gateway_runtime import control_home_for
         endpoint = self.endpoint
         descriptor = query_identify(control_home_for(self.home, endpoint), timeout=5)
@@ -431,13 +433,14 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         return the stored result instead of writing twice. So a stalled owner is redialled and sent the
         same entry while ``RECEIPT_RECOVERY_S`` (counted from the first attempt) still has room for
         another attempt as long as the slowest unanswered one; otherwise the failure stands (and
-        sticks). So the recovery ends about when the window does, never a whole attempt past it, and the
-        store lock it holds (which the turn-lease renewal also needs) stays well inside that lease's
-        300 s TTL whatever the per-attempt receive wait is. Once the owner has
-        gone silent, a failed redial (a refused or reset connection, a discovery that finds no ready
-        owner) or a closed connection is part of the same stall and is retried after a short pause;
-        an owner refusal or any other error, a local permission or TLS failure included, is final at
-        once.
+        sticks). That is a forecast, not a deadline: a later attempt slower than every earlier one
+        (a slow dial on top of the receive wait) still finishes past the window by the difference.
+        That bounds the hold of the store lock the turn-lease renewal needs to about the window plus
+        one slow dial, not a whole attempt past it. Once the owner has gone silent,
+        a failed redial (a refused, reset or vanished socket, a discovery that finds no owner or times
+        out on its control socket) or a closed connection is part of the same stall and is retried
+        after a short pause; an owner refusal or any other error, a local permission, TLS or unsafe
+        control-path failure included, is final at once.
         """
         started, slowest = time.monotonic(), None  # slowest: the longest attempt the owner left unanswered
         while True:
@@ -461,8 +464,10 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     @staticmethod
     def _owner_unreachable(exc):
         from websockets.exceptions import ConnectionClosed
-        # ConnectionError, not OSError: a PermissionError or ssl.SSLError on redial is no stall.
-        return isinstance(exc, (TimeoutError, ConnectionError, ConnectionClosed, WorkerOwnerUnavailable))
+        # Not every OSError: a PermissionError or ssl.SSLError on redial is no stall. FileNotFoundError is
+        # a control socket unlinked by a restart between discovery and identify or ticket.
+        return isinstance(exc, (TimeoutError, ConnectionError, FileNotFoundError, ConnectionClosed,
+                                WorkerOwnerUnavailable))
 
     def adopt(self, epoch):
         """Install only a separately verified worker.adopt result; never self-adopt."""

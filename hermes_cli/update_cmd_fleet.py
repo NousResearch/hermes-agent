@@ -1305,12 +1305,11 @@ def _restart_one_systemd_gateway_unit(
     if not _systemd_unit_owned_by_update(scope_cmd, svc_name):
         return
     _repair_unit_without_fatal_exit_park(svc_name, scope)
-    from hermes_cli.update_cmd_fleet_stale_unit import (
-        system_unit_launches_stale_runtime, warn_stale_system_unit_left_running)
+    from hermes_cli.update_cmd_stale_survivors import stale_system_unit_home, warn_stale_system_unit_left_running
     # Checked before the drain: a SIGUSR1 exit respawns the unit as installed too (#151375).
-    if _needs_sudo(scope) and system_unit_launches_stale_runtime(svc_name, scope):
+    if _needs_sudo(scope) and (unit_home := stale_system_unit_home(svc_name, scope)) is not None:
         failed_or_stale_units.append(svc_name)
-        warn_stale_system_unit_left_running(svc_name)
+        warn_stale_system_unit_left_running(svc_name, unit_home)
         if left_running is not None and (pid := _unit_main_pid(scope_cmd, svc_name)) > 0:
             left_running.add(pid)  # fleet verification must not drain it into the same respawn
         return

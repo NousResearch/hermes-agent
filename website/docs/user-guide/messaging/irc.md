@@ -1,6 +1,6 @@
 # IRC
 
-The IRC adapter connects Hermes to any IRC server and relays messages between an IRC channel (or direct messages) and the agent. It speaks the IRC protocol over Python's stdlib `asyncio` — **no external dependencies, no SDK, no daemon**. Prefer a **local IRCd** (for example [Ergo](https://github.com/ergochat/ergo)) or a network that permits LLM-powered clients. [Libera.Chat forbids agentic connections](https://libera.chat/news/bot-policy-update).
+The IRC adapter connects Hermes to any IRC server and relays messages between an IRC channel (or direct messages) and the agent. It speaks the IRC protocol over Python's stdlib `asyncio` — **no external dependencies, no SDK, no daemon**. Prefer a **local IRCd** (for example [Ergo](https://github.com/ergochat/ergo)) or a network that permits autonomous clients. [Libera.Chat's policy](https://libera.chat/guides/faq) is incompatible with autonomous IRC clients.
 
 IRC is plain text: there is no voice, image, file, thread, reaction, typing, or streaming support — replies are sent as `PRIVMSG` lines, with long messages split to fit the IRC line limit.
 

@@ -154,3 +154,65 @@ def test_a_plugin_import_waiting_on_a_scanning_threads_module_import_does_not_de
     finally:
         sys.modules.pop(module_name, None)
         _reset_providers()
+
+
+_OVERLAP_INIT = textwrap.dedent("""
+    import _demo_overlap_gate as gate
+    from providers import register_provider
+    from providers.base import ProviderProfile
+
+    {step}
+    register_provider(ProviderProfile(name="{name}", base_url="process://{name}", auth_type="external_process"))
+""")
+
+
+def _write_provider_plugin(home, name, init):
+    plugin = home / "plugins" / name
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(f"name: {name}\nkind: model-provider\nversion: 1.0\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(init, encoding="utf-8")
+
+
+def test_a_provider_installed_after_overlapping_scans_reaches_the_auth_registry(tmp_path, monkeypatch):
+    """Scans on two threads overlap (A starts, B starts, A ends, B ends); a provider installed afterwards and
+    picked up by a forced refresh is mirrored into ``hermes_cli.auth``. Regression: each scan saved and
+    restored one shared "discovering" flag, so B restored the True it saw while A ran, and every later
+    scan skipped the auth mirror as if still mid-discovery."""
+    import providers
+    from hermes_cli import auth as auth_mod
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    _reset_providers()
+    providers.list_providers()  # process-wide discovery first: only the home scans below overlap
+    providers._HOME_LAYERS.clear()
+    gate = types.ModuleType("_demo_overlap_gate")
+    gate.b_scanning, gate.a_done = threading.Event(), threading.Event()
+    monkeypatch.setitem(sys.modules, "_demo_overlap_gate", gate)
+    _write_provider_plugin(home_a, "demo-overlap-a", _OVERLAP_INIT.format(name="demo-overlap-a",
+                                                                          step="gate.b_scanning.wait(5)"))
+    _write_provider_plugin(home_b, "demo-overlap-b", _OVERLAP_INIT.format(
+        name="demo-overlap-b", step="gate.b_scanning.set(); gate.a_done.wait(5)"))
+
+    def scan(home):
+        token = set_hermes_home_override(home)
+        try:
+            providers.get_provider_profile(f"demo-overlap-{home.name}")
+        finally:
+            reset_hermes_home_override(token)
+
+    first, second = threading.Thread(target=scan, args=(home_a,)), threading.Thread(target=scan, args=(home_b,))
+    try:
+        first.start()
+        second.start()
+        first.join(10)
+        gate.a_done.set()
+        second.join(10)
+        _write_provider_plugin(home_a, "demo-overlap-new", _OVERLAP_INIT.format(name="demo-overlap-new", step=""))
+        providers.refresh_bound_home()
+        assert "demo-overlap-new" in auth_mod.PROVIDER_REGISTRY
+    finally:
+        for key in [k for k in dict.keys(auth_mod.PROVIDER_REGISTRY) if k.startswith("demo-overlap")]:
+            dict.pop(auth_mod.PROVIDER_REGISTRY, key)
+        _reset_providers()

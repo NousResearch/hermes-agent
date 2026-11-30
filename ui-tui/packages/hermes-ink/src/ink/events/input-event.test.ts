@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import { parseMultipleKeypresses } from '../parse-keypress.js'
+
 import { InputEvent } from './input-event.js'
 
 const INITIAL_STATE = { mode: 'NORMAL', incomplete: '', isPasted: false, modeSwitched: false }
 
 const parseInput = (raw: string): InputEvent => {
   const [keys] = parseMultipleKeypresses({ ...INITIAL_STATE }, raw)
+
   return new InputEvent(keys[0])
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { parseMultipleKeypresses } from '../parse-keypress.js'
+
 import { createTokenizer } from './tokenize.js'
 
 const INITIAL = { mode: 'NORMAL', incomplete: '' } as any

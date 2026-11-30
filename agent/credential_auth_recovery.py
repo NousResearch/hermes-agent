@@ -60,10 +60,10 @@ def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code:
     if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
         return AuthRefresh(False)
     with credential_refresh_lock(agent):
-        return _refresh_after_401(agent, api_error, retry, status_code)
+        return _refresh_after_401(agent, retry, status_code)
 
 
-def _refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
+def _refresh_after_401(agent: Any, retry: Any, status_code: Optional[int]) -> AuthRefresh:
     from agent.conversation_loop import _credential_refresh_profile
 
     notes: list[tuple[str, str]] = []
@@ -98,7 +98,7 @@ def _refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code
         if isinstance(cooldown, (int, float)) and cooldown > 0:
             from agent.retry_utils import apply_refresh_cooldown_retry
             notice = apply_refresh_cooldown_retry(
-                retry, api_error, cooldown, profile.display_name or profile.name)
+                retry, cooldown, profile.display_name or profile.name)
             return AuthRefresh(True, (*notes, ("status", notice)))
     if (agent.api_mode == "anthropic_messages" and hasattr(agent, "_anthropic_api_key")
             and not retry.anthropic_auth_retry_attempted):

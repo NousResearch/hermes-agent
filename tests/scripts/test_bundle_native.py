@@ -912,3 +912,23 @@ def test_pack_uv_cache_archive_packs_a_member_too_big_for_a_plain_zip_header(tmp
     with zipfile.ZipFile(archive) as zf:
         assert zf.read("archive-v0/bucket/big.dll") == b"x" * 8192
         assert zf.read("archive-v0/bucket/small.py") == b"ok\n"
+
+
+def test_pack_uv_cache_archive_fails_when_a_cache_dir_cannot_be_listed(tmp_path, monkeypatch):
+    """``os.walk`` skips a directory it cannot list unless told otherwise. The archive would then
+    lack that subtree, and preparation deletes the loose cache it was packed from."""
+    for bucket in ("readable", "unlistable"):
+        (tmp_path / "uv-cache" / "archive-v0" / bucket).mkdir(parents=True)
+        (tmp_path / "uv-cache" / "archive-v0" / bucket / "module.py").write_text("ok\n", encoding="utf-8")
+    listing = os.scandir
+
+    def scandir(path="."):
+        if os.path.basename(path) == "unlistable":
+            raise PermissionError(13, "Permission denied", path)
+        return listing(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    archive = tmp_path / "uv-cache.hpkg"
+    with pytest.raises(PermissionError):
+        native.pack_uv_cache_archive(tmp_path / "uv-cache", archive)
+    assert not archive.exists()

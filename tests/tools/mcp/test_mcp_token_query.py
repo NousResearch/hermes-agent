@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from tools.mcp_tool import MCPServerTask
-from tools.mcp_tool_errors import InvalidMcpUrlError, _mcp_url_with_token
+from tools.mcp.client import MCPServerTask
+from tools.mcp.errors import InvalidMcpUrlError, _mcp_url_with_token
 
 
 class TestMcpUrlWithToken:
@@ -61,9 +61,9 @@ def test_profile_query_tokens_stay_isolated_and_rotation_rebinds(tmp_path, monke
     )
     from hermes_cli.mcp_config import _bearer_auth_token_ref, _save_bearer_auth_token, _save_mcp_server
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.mcp_tool_config import _load_mcp_config, _require_rendered_remote
-    from tools.mcp_tool_registration import _same_server_route
-    from tools.mcp_tool_transport import _connect_inputs
+    from tools.mcp.config import _load_mcp_config, _require_rendered_remote
+    from tools.mcp.registration import _same_server_route
+    from tools.mcp.transport import _connect_inputs
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     homes = [tmp_path / ".hermes", tmp_path / ".hermes/profiles/worker"]
@@ -151,9 +151,9 @@ def _build_server() -> MCPServerTask:
 
 
 class TestStreamableHttpTokenQueryParam:
-    def test_new_http_client_receives_token_query_param(self, monkeypatch):
-        """The mcp >= 1.24.0 streamable_http_client must see ``?token=...``."""
-        import tools.mcp_tool as mod
+    def test_new_http_client_receives_token_query_param(self, monkeypatch, caplog):
+        """The SDK receives the query credential while debug logging masks it."""
+        import tools.mcp.client as mod
 
         captured: dict = {}
 
@@ -171,7 +171,7 @@ class TestStreamableHttpTokenQueryParam:
         server = _build_server()
 
         async def drive():
-            with patch("httpx.AsyncClient", return_value=fake_httpx_client), \
+            with patch.object(mod.sdk_httpx(), "AsyncClient", return_value=fake_httpx_client), \
                  patch.object(MCPServerTask, "_wait_for_lifecycle_event", new=AsyncMock(return_value="shutdown")), \
                  patch.object(MCPServerTask, "_discover_tools", new=AsyncMock()), \
                  patch.object(mod, "ClientSession", _FakeClientSession):
@@ -185,13 +185,16 @@ class TestStreamableHttpTokenQueryParam:
                     timeout=2.0,
                 )
 
-        asyncio.run(drive())
+        with caplog.at_level("DEBUG", logger="tools.mcp.client"):
+            asyncio.run(drive())
 
         assert captured["url"] == "https://windmill.example.com/api/mcp?token=windmill-secret"
+        assert "connecting to https://windmill.example.com/api/mcp" in caplog.text
+        assert "windmill-secret" not in caplog.text
 
     def test_legacy_http_client_receives_token_query_param(self, monkeypatch):
         """The older streamablehttp_client must also see ``?token=...``."""
-        import tools.mcp_tool as mod
+        import tools.mcp.client as mod
 
         captured: dict = {}
 
@@ -226,7 +229,7 @@ class TestStreamableHttpTokenQueryParam:
 class TestSseTokenQueryParam:
     def test_sse_client_receives_token_query_param(self, monkeypatch):
         """The SSE transport must receive the URL with ``?token=...``."""
-        import tools.mcp_tool as mod
+        import tools.mcp.client as mod
 
         captured: dict = {}
 

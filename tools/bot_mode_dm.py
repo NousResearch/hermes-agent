@@ -608,9 +608,13 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
         # Idle seat detected: enqueue the DM for later delivery when the seat goes live.
         try:
             from pathlib import Path as PathType
-            
-            holder = _open_holder(PathType(home))
-            
+
+            # _open_holder lives in the persistence registry (top-level imports in this
+            # file are stdlib-only by design). It takes the profile's state.db file path —
+            # the profile home is a directory, not a store, so the file is the db's leaf.
+            from persistence.sqlite._registry import _open_holder
+            holder = _open_holder(PathType(home) / "state.db")
+
             # Import admit_session_input here to avoid circular import issues
             from persistence.sqlite.authority._admission_store import admit_session_input
             

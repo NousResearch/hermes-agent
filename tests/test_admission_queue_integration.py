@@ -86,6 +86,85 @@ def verify_admission_store_signature():
     print("✓ admit_session_input function signature verified")
 
 
+def test_idle_dm_branch_executes_and_queues(tmp_path, monkeypatch):
+    """FUNCTIONAL: the idle-seat branch (owner.session_id == '') actually executes.
+
+    Regression the QA gate caught: ``_open_holder`` was a bare global in
+    ``tools/bot_mode_dm.py`` (never imported), so line 612 raised ``NameError``,
+    the surrounding ``except Exception`` swallowed it, and the idle DM fell
+    through to the live path (``admission_conflict``). This drives the branch
+    with a real store + real ``_open_holder`` and a recorded
+    ``admit_session_input``, then asserts the DM is QUEUED (intent='queue').
+
+    - Before the fix: ``_open_holder`` is undefined -> NameError -> the branch
+      never reaches ``admit_session_input`` -> this test FAILS (0 calls).
+    - After the fix:  the import resolves, a real StoreHolder bound to the
+      profile's ``state.db`` is produced, and ``admit_session_input`` is called
+      exactly once with ``intent='queue'`` -> this test PASSES.
+    """
+    from types import SimpleNamespace
+
+    import hermes_cli.gateway_runtime as runtime
+    import persistence.sqlite.authority._admission_store as store_mod
+    import tools.bot_mode_dm as bot_mode_dm
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    # A profile store that EXISTS (so a canonical owner is found) but has no
+    # "Bot Chat" session -> the seat is idle (session_id == '').
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "scratch", "cli", title="Scratch")
+    db.close()
+
+    # Canonical owner lookup succeeds (authority ready) and reports the seat idle.
+    monkeypatch.setattr(
+        runtime, "discover_gateway_endpoint",
+        lambda home, timeout: SimpleNamespace(
+            state="ready", endpoint=SimpleNamespace(instance_id="authority-idle")))
+
+    # Record the admission call; hermetic (no network, no real store write).
+    calls = []
+
+    def fake_admit(holder, **kw):
+        calls.append({"holder": holder, **kw})
+        return ({"status": "queued", "intent": kw["intent"],
+                 "request_id": kw["request_id"],
+                 "principal_id": kw["principal_id"],
+                 "session_id": kw["session_id"]}, True)
+
+    monkeypatch.setattr(store_mod, "admit_session_input", fake_admit)
+
+    dm = tmp_path / "dm_idle.txt"
+    dm.write_text("hello idle seat", encoding="utf-8")
+
+    record = bot_mode_dm._admit_live_dm(tmp_path, str(dm), {"id": "sender-42"})
+
+    # The idle branch must have reached the store exactly once, as a queue.
+    assert len(calls) == 1, (
+        f"idle branch did not reach admit_session_input (calls={len(calls)}); "
+        "likely the _open_holder NameError was swallowed and the DM fell through "
+        "to the live path"
+    )
+    call = calls[0]
+    assert call["intent"] == "queue", f"expected intent='queue', got {call['intent']!r}"
+    assert call["request_id"], "admission must carry a request_id"
+    assert call["payload"].get("error") == "no_live_target", (
+        f"Part 3 split: idle queue payload should be no_live_target, got {call['payload']!r}"
+    )
+
+    # _open_holder must have resolved (no NameError) and produced a real
+    # StoreHolder bound to the profile's state.db file (not the home directory).
+    holder = call["holder"]
+    assert type(holder).__name__ == "StoreHolder", f"holder is {type(holder)!r}"
+    assert str(holder.db_path).endswith("state.db"), (
+        f"holder must bind the state.db file, got {holder.db_path!r}"
+    )
+
+    # The branch returns the queued record, not a live-delivery failure.
+    assert record.get("status") == "queued"
+    assert record.get("intent") == "queue"
+
+
 if __name__ == "__main__":
     test_module_compiles()
     verify_idle_seat_code_path()

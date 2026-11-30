@@ -398,6 +398,8 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 
 | Old module | Module now |
 |---|---|
+| `tools.browser_session_cdp` | `browser.session_cdp` |
+| `tools.browser_session_lifecycle` | `browser.session_lifecycle` |
 | `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
 | `tools.mcp_tool` | `tools.mcp.client` |
 | `tools.mcp_tool_common` | `tools.mcp.common` |

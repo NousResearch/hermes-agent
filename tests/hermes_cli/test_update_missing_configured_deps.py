@@ -45,7 +45,7 @@ def configured_update(source_launch, tmp_path, monkeypatch):
     # Application source is unchanged; the toy manifest keeps PM resolution
     # offline while exercising the real selected-environment launch boundary.
     for path in repository.iterdir():
-        if (path.name in {"hermes_cli", "gateway", "agent", "tools", "plugins", "pm", "hermes_platform", "providers", "utils",
+        if (path.name in {"hermes_cli", "gateway", "agent", "tools", "browser", "plugins", "pm", "hermes_platform", "providers", "utils",
                           "persistence", "session_rules"}
                 or path.suffix == ".py"):
             if (root / path.name).exists():

@@ -11,12 +11,18 @@ target by the first key that names it, so the oldest one is listed first.
 """
 
 MOVES: dict[str, str] = {
+    "tools.browser_session": "browser.session",
+    "tools.browser_session_cloud": "browser.session_cloud",
+    "tools.browser_supervisor": "browser.supervisor",
+    "tools.browser_supervisor_capture": "browser.supervisor_capture",
     "tools.checkpoint_manager": "agent.checkpoints.manager",
     "tools.mcp_elicitation_form": "tools.mcp.elicitation_form",
     "tools.mcp_oauth": "tools.mcp.oauth",
     "tools.mcp_tool_discovery": "tools.mcp.discovery",
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
+    "tools.browser_session_cdp": "browser.session_cdp",
+    "tools.browser_session_lifecycle": "browser.session_lifecycle",
     "tools.mcp_oauth_manager": "tools.mcp.oauth_manager",
     "tools.mcp_tool": "tools.mcp.client",
     "tools.mcp_tool_common": "tools.mcp.common",

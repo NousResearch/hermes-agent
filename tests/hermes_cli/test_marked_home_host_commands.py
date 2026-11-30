@@ -200,7 +200,7 @@ def test_a_marked_profiles_cron_script_and_inline_skill_shell_do_not_start(home,
 def test_a_marked_profiles_browser_executable_is_not_started(home, tmp_path):
     """``browser.executable_path`` names the Chromium a local browser session starts, and ``hermes doctor
     --live`` launches it without building an agent."""
-    from tools import browser_launcher
+    from browser import launcher as browser_launcher
 
     program, ran = _program(tmp_path, "browser")
     (home / "profiles" / "ops" / "config.yaml").write_text(

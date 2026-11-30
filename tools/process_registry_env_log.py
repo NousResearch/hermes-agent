@@ -6,27 +6,46 @@ from typing import Any, NamedTuple
 _HEADER = re.compile(r"([0-9]{1,20}) ([0-9]{1,20}) (?:(run)|exit:([0-9]{0,9}))")
 
 
+def _pid_alive_test(quoted_pid_path: str) -> str:
+    """Shell test that is true only when the pid file holds a numeric pid that
+    is still alive.
+
+    ``kill -0 "$(cat ...)"`` is not portable: bash in POSIX mode exits 0 for
+    an empty or non-numeric operand (so a missing pid file is reported as
+    still running). Validate the pid first, matching the guard already used
+    in ``hermes_cli/gateway_connections_ssh_remote.py``.
+    """
+    return (
+        f"pid=$(cat {quoted_pid_path} 2>/dev/null); "
+        "case \"$pid\" in ''|*[!0-9]*) pid='';; esac; "
+        '[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null'
+    )
+
+
 class LogDelta(NamedTuple):
     """One parsed ``log_delta_command`` reply. ``exit_code`` is ``None`` while the
     process runs; once it has exited it is the recorded code, or -1 when the
     wrapper recorded none."""
+
     size: int
     offset: int
     exit_code: int | None
     delta: str
 
 
-def log_delta_command(quoted_log_path: str, offset: int, quoted_pid_path: str, quoted_exit_path: str) -> str:
+def log_delta_command(
+    quoted_log_path: str, offset: int, quoted_pid_path: str, quoted_exit_path: str
+) -> str:
     """Shell command that reads only the log bytes written since ``offset``
     (``cat``-ing the whole file every poll re-sends all output over docker/SSH)
     and reports the process status in the same exec (sandboxes rate-limit exec
     starts, so one poll must cost one).
 
     Prints one header line ``"<size> <offset> <status>"`` then the bytes in
-    [offset, size). The status is ``run`` while ``kill -0`` on the pid file
-    succeeds, else ``exit:<code>`` (``exit:`` with no digits when the exit file
-    is missing or unreadable). It sits in the header line, ahead of the delta, so
-    log content cannot forge it.
+    [offset, size). The status is ``run`` while the pid file holds a numeric
+    pid that ``kill -0`` reports as alive, else ``exit:<code>`` (``exit:`` with
+    no digits when the exit file is missing or unreadable). It sits in the
+    header line, ahead of the delta, so log content cannot forge it.
 
     The status is taken BEFORE the size: the wrapper shell writes the exit file
     only after the command it wraps has returned, so once the wrapper is gone its
@@ -42,7 +61,7 @@ def log_delta_command(quoted_log_path: str, offset: int, quoted_pid_path: str, q
     header reports the trimmed size. After an exit no poll follows, so nothing is
     held back and a truncated trailing sequence is delivered (decoded as U+FFFD)."""
     return (
-        f'if kill -0 "$(cat {quoted_pid_path} 2>/dev/null)" 2>/dev/null; then T=run; '
+        f"if {_pid_alive_test(quoted_pid_path)}; then T=run; "
         f"else T=\"exit:$(cat {quoted_exit_path} 2>/dev/null | tr -dc '0-9')\"; fi; "
         f"O={offset}; "
         f"S=$({{ wc -c < {quoted_log_path}; }} 2>/dev/null | tr -dc '0-9'); "
@@ -81,16 +100,23 @@ def parse_log_delta_reply(raw: str) -> LogDelta | None:
     return LogDelta(int(size), int(offset), exit_code, delta)
 
 
-def fallback_exit_code(env: Any, quoted_pid_path: str, quoted_exit_path: str) -> int | None:
+def fallback_exit_code(
+    env: Any, quoted_pid_path: str, quoted_exit_path: str
+) -> int | None:
     """Separate liveness and exit-code reads for a reply the combined command
     could not deliver, so a backend that mangles it still sees the exit.
     ``None`` while the process looks alive, else the recorded code (-1 if none)."""
     check = env.execute(
-        f"kill -0 \"$(cat {quoted_pid_path} 2>/dev/null)\" 2>/dev/null; echo $?", cwd="/", timeout=5)
+        f"{_pid_alive_test(quoted_pid_path)}; echo $?", cwd="/", timeout=5
+    )
     check_output = check.get("output", "").strip()
     if not check_output or check_output.splitlines()[-1].strip() == "0":
         return None
-    exit_str = env.execute(f"cat {quoted_exit_path} 2>/dev/null", cwd="/", timeout=5).get("output", "").strip()
+    exit_str = (
+        env.execute(f"cat {quoted_exit_path} 2>/dev/null", cwd="/", timeout=5)
+        .get("output", "")
+        .strip()
+    )
     try:
         return int(exit_str.splitlines()[-1].strip())
     except (ValueError, IndexError):

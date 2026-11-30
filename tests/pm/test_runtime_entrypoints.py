@@ -26,6 +26,24 @@ def test_cli_runtime_executes_without_redispatch(monkeypatch):
     assert cli.main(["install", "venv"]) == 7
 
 
+@pytest.mark.parametrize("stray", ['{"name": "unrelated-app", "version": "1.0.0"}', '{"repo": "elsewhere"}'])
+def test_unrelated_manifest_beside_a_checkout_does_not_demand_a_packaged_runtime(tmp_path, monkeypatch, stray):
+    """#129301: `python -m pm.cli install` (setup-hermes.sh) in a checkout whose parent holds some
+    other tool's manifest.json bootstraps PM's runtime instead of failing "packaged PM runtime is
+    missing or invalid"."""
+    from pm import cli, paths, runtime
+
+    project = tmp_path / "hermes-agent"
+    project.mkdir()
+    (tmp_path / "manifest.json").write_text(stray, encoding="utf-8")
+    monkeypatch.setattr(paths, "repo_root", lambda: project)
+    monkeypatch.delenv("HERMES_INSTALL_ROOT", raising=False)
+    calls = []
+    monkeypatch.setattr(runtime, "run_cli", lambda argv: calls.append(argv) or 0)
+    assert cli.main(["install", "venv"]) == 0
+    assert calls == [["install", "venv"]]
+
+
 def test_ci_dependency_phase_uses_isolated_runtime(tmp_path, monkeypatch):
     from pm import client
     from pm import paths

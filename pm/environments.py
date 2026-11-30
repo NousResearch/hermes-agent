@@ -218,6 +218,12 @@ def _payload_path(payload_root: Path, relative: str, what: str) -> Path:
     return path
 
 
+def payload_root(project_root: Path) -> Path | None:
+    """The sealed payload directory whose manifest owns the resolved *project_root*, or ``None``."""
+    payload = _payload_manifest(Path(project_root).resolve())
+    return payload[1] if payload else None
+
+
 def payload_venv(project_root: Path) -> Path | None:
     """The environment a sealed payload ships with its tree, or ``None``."""
     root = Path(project_root).resolve()

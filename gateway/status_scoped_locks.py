@@ -32,12 +32,16 @@ def scoped_lock_record_is_own_home(record: Optional[dict[str, Any]]) -> bool:
     draining predecessor of a supervised restart, or a same-home helper (dashboard WhatsApp
     pairing). Neither needs the operator to stop a gateway (#131875). This is only a home match:
     a holder that never exits keeps the platform retrying at the reconnect backoff cap. A record
-    without a usable home stamp (older writer) reads as foreign."""
+    without a usable home stamp (older writer, or a path that cannot be resolved) reads as foreign."""
     if not isinstance(record, dict):
         return False
     home = record.get("hermes_home")
-    return (isinstance(home, str) and bool(home.strip())
-            and _status._same_hermes_home(home, _status._get_process_hermes_home()))
+    if not isinstance(home, str) or not home.strip():
+        return False
+    try:
+        return _status._same_hermes_home(home, _status._get_process_hermes_home())
+    except (OSError, RuntimeError, ValueError):  # symlink loop, NUL byte: proves nothing, so foreign
+        return False
 
 
 def scoped_lock_conflict(existing: Optional[dict[str, Any]], resource_desc: str) -> tuple[str, bool]:

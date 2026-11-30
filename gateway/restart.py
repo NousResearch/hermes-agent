@@ -240,8 +240,9 @@ def is_global_startup_conflict(error_code: str | None) -> bool:
 
 
 def is_foreign_startup_conflict(adapter: object) -> bool:
-    """True when an adapter's current fatal is a global startup conflict with a holder on ANOTHER
-    home: the ownership conflict that exits 78 at startup or parks a secondary (#83183).
+    """True when an adapter's current fatal is a global startup conflict that is NOT stamped as a
+    lock held on this home: the ownership conflict that exits 78 at startup or parks a secondary
+    (#83183). Unknown provenance (no stamp) counts as foreign.
 
     A ``{scope}_lock`` held on this process's launch home is excluded (#131875). A supervised
     restart (launchd ``kickstart -k``, systemd, s6) can start the replacement while the old

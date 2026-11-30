@@ -339,14 +339,16 @@ def _order_flush_files(paths) -> list[Path]:
 def _resolve_payload_session(session_resolver, source_key, payload: dict[str, Any], session_key: str):
     """``(session_id, persistence)`` for a pending payload, or None to preserve its file.
 
-    The store's key for the recorded ``source`` is tried first, then the recorded slot key: the
-    first one the store can land wins, and a failed lookup keeps the file for the next boot.
+    The recorded slot key is tried first: when the store knows it, it names the session the event
+    was queued for, and re-deriving from a source that no longer carries the receiving bot's
+    identity could pick another conversation. Only a slot key the store cannot land falls back to
+    the store's key for the recorded ``source``. A failed lookup keeps the file for the next boot.
     """
     keys = [session_key]
     source = payload.get("source")
     if callable(source_key) and isinstance(source, dict):
         try:
-            keys.insert(0, source_key(source))
+            keys.append(source_key(source))
         # health: allow BLE001 -- an underivable source still recovers through the recorded key
         except Exception as exc:
             logger.debug("Could not derive the store key for %s: %s", session_key, exc)
@@ -382,8 +384,8 @@ def recover_pending_spool(persistence=None, *, session_resolver=None,
     ``session_id``, so without it every recovery lands in the skip branch. A returned handle routes
     the append to the profile store owning the key (multiplexed gateways); ``None`` preserves the
     file. ``source_key`` (optional ``source dict -> session_key``) derives the store's own key from
-    a payload's recorded ``source``; it is tried before the recorded slot key, which follows the
-    queuing adapter's isolation flags and may name no session the store knows (#136189).
+    a payload's recorded ``source``; it is tried when the recorded slot key, which follows the
+    queuing adapter's isolation flags, names no session the store knows (#136189).
     Returns ``(recovered, held_back)``: the number of
     messages recovered, and the session ids whose spool files this pass held back after a failed
     replay, so the live writer can drain them before that session's next row.

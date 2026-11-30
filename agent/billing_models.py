@@ -83,9 +83,9 @@ class CachePlan:
         "subagent", "cron", "oneshot", "webhook", "kanban", "api", "api_server", "tool", "batch",
         "curator", "a2a", "msgraph_webhook", "gateway_hygiene",
     })
-    write_multiplier_5m: Decimal = D("1.25")
-    write_multiplier_1h: Decimal = D("2")
-    read_multiplier: Decimal = D("0.1")
+    write_multiplier_5m: Decimal = Decimal("1.25")
+    write_multiplier_1h: Decimal = Decimal(2)
+    read_multiplier: Decimal = Decimal("0.1")
     ttl_1h_clamp: str = "Qwen/Alibaba routes drop 1h except measured allow-list routes"
     disabled_values: frozenset[str] = frozenset({"off", "disabled", "no", "none", "false"})
     qwen_alibaba_providers: frozenset[str] = frozenset({

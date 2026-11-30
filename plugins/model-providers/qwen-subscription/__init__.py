@@ -19,6 +19,12 @@ def _picker_catalog(force_refresh: bool):
 
     None when signed out or nothing is cached: the generic profile path then serves
     ``fallback_models``. Credential lookup and token refresh stay with the auth module.
+
+    The credential layer always resolves with ``force_refresh=False``: a catalog open must
+    not redeem the rotating grant (the CLI's own fetch refreshes only near expiry). Catalog
+    freshness is handled upstream — ``cached_provider_model_ids`` bypasses the disk cache when
+    ``force_refresh`` is set — so the flag never reaches the credential layer. With no refresh
+    write on catalog fetches the credential fingerprint stays stable and the disk row serves.
     """
     from hermes_cli.auth_constants import AuthError
     from hermes_cli.auth_qwen_subscription import (
@@ -26,7 +32,7 @@ def _picker_catalog(force_refresh: bool):
         resolve_qwen_subscription_runtime_credentials,
     )
     try:
-        creds = resolve_qwen_subscription_runtime_credentials(force_refresh=force_refresh)
+        creds = resolve_qwen_subscription_runtime_credentials(force_refresh=False)
     except AuthError:
         return qwen_subscription_cached_models() or None
     import httpx
@@ -37,7 +43,12 @@ def _picker_catalog(force_refresh: bool):
             timeout=8.0,
         )
         resp.raise_for_status()
-        entries = resp.json().get("data")
+        payload = resp.json()
+        entries = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(entries, list):
+            # A 200 body of unexpected shape (error envelope, top-level list, null) is not a
+            # catalog: honor the fallback contract instead of raising on iteration/.get.
+            return qwen_subscription_cached_models() or None
         ids = [m["id"].strip() for m in entries
                if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip()]
     except (httpx.HTTPError, ValueError):

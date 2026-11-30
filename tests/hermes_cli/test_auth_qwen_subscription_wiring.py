@@ -529,7 +529,10 @@ def test_picker_catalog_live_ids(sub_path, monkeypatch):
     assert seen["headers"]["Authorization"].startswith("Bearer ")
 
 
-def test_picker_catalog_force_refresh_passthrough(sub_path, monkeypatch):
+def test_picker_catalog_never_force_refreshes_credentials(sub_path, monkeypatch):
+    # F2: a catalog open must not redeem the rotating grant. Even when the picker is asked to
+    # force-refresh the catalog, the credential layer resolves with force_refresh=False; catalog
+    # freshness is handled upstream by cached_provider_model_ids, so the flag never reaches it.
     import hermes_cli.auth_qwen_subscription as aqs
     from providers import get_provider_profile
     prof = get_provider_profile("qwen-subscription")
@@ -537,12 +540,12 @@ def test_picker_catalog_force_refresh_passthrough(sub_path, monkeypatch):
 
     def fake_resolve(**kw):
         calls.append(kw)
-        return {"base_url": QWEN_SUBSCRIPTION_BASE_URL, "api_key": "at"}
+        return {"base_url": QWEN_SUBSCRIPTION_BASE_URL, "api_key": "***"}
 
     monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", fake_resolve)
     monkeypatch.setattr("httpx.get", lambda *a, **k: _CatalogResp({"data": [{"id": "qwen4-max"}]}))
     assert prof.picker_catalog(True) == ["qwen4-max"]
-    assert calls == [{"force_refresh": True}]
+    assert calls == [{"force_refresh": False}]
 
 
 def test_picker_catalog_probe_failure_uses_cli_cache(sub_path, monkeypatch):

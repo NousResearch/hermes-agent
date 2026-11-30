@@ -428,14 +428,21 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
         _merge_request_overrides(request_overrides, explicit_request_overrides),
     )
 
-def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_base_url: Optional[str] = None) -> dict:
+def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_base_url: Optional[str] = None,
+                                  fallback_providers: Optional[list] = None) -> dict:
     """``delegation.provider`` branch: full bundle via the runtime provider system. ``explicit_base_url`` is handed
-    to the resolver the way the main agent hands it ``model.base_url``: the provider keeps its own key on it."""
+    to the resolver the way the main agent hands it ``model.base_url``: the provider keeps its own key on it.
+    ``fallback_providers`` (the route's own chain) is walked at resolution time when the primary raises an
+    AuthError (missing/expired credentials, exhausted quota, cooled-down pool), so a quota-walled primary
+    fails over instead of refusing the spawn."""
     configured_provider = v["provider"]
     try:
-        from hermes_cli.runtime_provider import resolve_runtime_provider
+        from hermes_cli.runtime_provider import resolve_runtime_with_fallback
         endpoint = {"explicit_base_url": explicit_base_url} if explicit_base_url else {}
-        runtime = resolve_runtime_provider(requested=configured_provider, target_model=v["model"], **endpoint)
+        config = {"fallback_providers": fallback_providers} if fallback_providers else None
+        runtime, fallback_entry = resolve_runtime_with_fallback(
+            config, requested=configured_provider, target_model=v["model"], **endpoint,
+        )
     except Exception as exc:
         raise ValueError(
             f"Cannot resolve delegation provider '{configured_provider}': {exc}. "
@@ -444,18 +451,21 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
             f"Available providers: openrouter, nous, zai, kimi-coding, minimax."
         ) from exc
 
+    # A fallback entry carries its own provider and model: name it in every diagnostic from here on.
+    selected_provider = fallback_entry["provider"] if fallback_entry is not None else configured_provider
+    selected_model = fallback_entry["model"] if fallback_entry is not None else v["model"]
     api_key = runtime.get("api_key", "")
     if not api_key:
         endpoint_hint = f", or set delegation.api_key for {explicit_base_url}" if explicit_base_url else ""
         raise ValueError(
-            f"Delegation provider '{configured_provider}' resolved but has no API key. "
+            f"Delegation provider '{selected_provider}' resolved but has no API key. "
             f"Set the appropriate environment variable or run 'hermes auth'{endpoint_hint}."
         )
     # A pinned ACP transport command must exist — refuse the spawn loudly rather than letting the child
     # silently fall back to another transport (#80450).
     pinned_command = runtime.get("command")
     _require_pinned_command(
-        pinned_command, f"Delegation provider '{configured_provider}' is pinned to the "
+        pinned_command, f"Delegation provider '{selected_provider}' is pinned to the "
         f"'{pinned_command}' command, which was not found on PATH. "
         f"Install it or choose a different delegation provider.",
     )
@@ -463,15 +473,15 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
     # carry its own endpoint. ACP transports are addressed by command and native-SDK providers by their SDK,
     # so neither needs a URL; anything else without one would otherwise be built with no endpoint at all.
     if (not runtime.get("base_url") and not pinned_command
-            and configured_provider.strip().lower() not in _NATIVE_SDK_PROVIDERS):
+            and selected_provider.strip().lower() not in _NATIVE_SDK_PROVIDERS):
         raise ValueError(
-            f"Delegation provider '{configured_provider}' resolved without a base_url. "
+            f"Delegation provider '{selected_provider}' resolved without a base_url. "
             f"Refusing to build a subagent with an incomplete credential bundle — check the provider's "
             f"configuration / auth, or set delegation.base_url for a direct endpoint."
         )
     return _credential_bundle(
-        v["model"] or runtime.get("model") or None,
-        configured_provider if runtime.get("provider") == _RUNTIME_PROVIDER_CUSTOM else runtime.get("provider"),
+        selected_model or runtime.get("model") or None,
+        selected_provider if runtime.get("provider") == _RUNTIME_PROVIDER_CUSTOM else runtime.get("provider"),
         runtime.get("base_url"), api_key, runtime.get("api_mode"),
         _merge_request_overrides(runtime.get("request_overrides"), explicit_request_overrides) or {},
         command=pinned_command, args=list(runtime.get("args") or []),
@@ -520,7 +530,12 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             values["model"], None, None, None, None,
             _merge_request_overrides(getattr(parent_agent, "request_overrides", None), explicit_request_overrides),
         )
-    return _runtime_provider_credentials(values, explicit_request_overrides)
+    # This branch is always pinned (an explicit delegation.provider), so the child may only use a
+    # chain declared on its own route: `scoped_fallback_chain` enforces that and normalizes entries.
+    return _runtime_provider_credentials(
+        values, explicit_request_overrides,
+        fallback_providers=_resolve_child_fallback_chain(parent_agent, cfg, pinned=True),
+    )
 
 def _load_config() -> dict:
     """The ``delegation`` config section (read-only — do NOT mutate). Prefers the shared ``load_config_readonly()``

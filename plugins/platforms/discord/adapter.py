@@ -4957,7 +4957,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     @property
     def _EA_REASON_LABEL(self) -> str:
-        return f"**{t('gateway.exec_approval.reason_label')}:** "
+        return f"**{ea_t('gateway.exec_approval.reason_label')}:** "
 
     @property
     def _EA_SMART_DENY_LINE(self) -> str:

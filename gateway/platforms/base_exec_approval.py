@@ -71,6 +71,19 @@ def _sibling(key: str, prefix: str) -> str:
     return f"{stem}.{prefix}_{leaf}"
 
 
+# A saved login's fill names the login, and its "always" is a time-limited grant: no surface may call it permanent.
+_VAULT_LOGIN_KEYS = {
+    **{f"gateway.exec_approval.{leaf}": f"gateway.exec_approval.vault_login_{leaf}" for leaf in (
+        "header", "reason_label", "action_always", "deadline", "timed_out_notice", "text_choice_always")},
+    "platform.discord.approval.question": "gateway.exec_approval.vault_login_header",
+    "platform.matrix.approval.typed_hint_always": "gateway.exec_approval.vault_login_typed_hint_always",
+    **{f"platform.{name}.approval.action_always": "gateway.exec_approval.vault_login_action_always"
+       for name in ("telegram", "feishu")},
+    **{f"platform.{name}.approval.resolved_always": "gateway.exec_approval.vault_login_resolved_always"
+       for name in ("telegram", "discord", "slack", "teams")},
+}
+
+
 # kind -> {catalog key: the key that kind renders instead}. A kind missing here renders as a command.
 _KIND_KEYS: dict[str, dict[str, str]] = {
     "schedule": {key: _sibling(key, "schedule") for key in _SCHEDULE_KEYS},
@@ -84,7 +97,10 @@ _KIND_KEYS: dict[str, dict[str, str]] = {
     "file_write": {},
     # Render-only: an MCP server's permission form (``prose``). Command words, but its body is a question.
     "mcp_form": {},
+    # Render-only: a saved login asking before it fills. "Always" there is a grant that expires.
+    "vault_login": _VAULT_LOGIN_KEYS,
 }
+VAULT_LOGIN_PATTERN = "vault_login"
 _FILE_WRITE_PATTERNS = frozenset({"protected_instruction_file", "ssh_config_write", "shell_rc_write"})
 # Kinds whose body is a job description (no command fence, nothing "flagged").
 SCHEDULE_KINDS = frozenset({"schedule", "schedule_edit", "schedule_batch"})
@@ -100,6 +116,8 @@ def approval_kind_of(approval_data: dict) -> str:
         return "schedule_batch"
     if not kind and approval_data.get("pattern_key") in _FILE_WRITE_PATTERNS:
         return "file_write"
+    if not kind and approval_data.get("pattern_key") == VAULT_LOGIN_PATTERN:
+        return "vault_login"
     if not kind and approval_data.get("prose"):
         return "mcp_form"
     return kind if kind in _KIND_KEYS else "command"
@@ -193,7 +211,7 @@ def ea_header_text() -> str:
 
 def ea_reason_label_text() -> str:
     """Localized ``EA_REASON_LABEL_TEXT``."""
-    return t("gateway.exec_approval.reason_label")
+    return ea_t("gateway.exec_approval.reason_label")
 
 
 def ea_smart_deny_line_text() -> str:

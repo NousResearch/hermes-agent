@@ -36,6 +36,7 @@ def build_exec_approval_view(discord, base, *, unauthorized):
             self.admin_user_ids = {str(a).strip() for a in (admin_user_ids or set()) if str(a).strip()}
             # The platform block: its admins answer any approval even with require_admin off (approval_actor).
             self.approval_extra = approval_extra
+            self._resolved_always_key = ea_key("platform.discord.approval.resolved_always")  # clicks run outside the kind's binding
             self._localize_buttons(
                 allow_once=ea_key("gateway.exec_approval.action_once"),
                 allow_session=ea_key("gateway.exec_approval.action_session"),
@@ -164,7 +165,7 @@ def build_exec_approval_view(discord, base, *, unauthorized):
 
         @discord.ui.button(label="Always Allow", style=discord.ButtonStyle.blurple)
         async def allow_always(self, interaction: discord.Interaction, button: discord.ui.Button):
-            await self._resolve(interaction, "always", discord.Color.purple(), "platform.discord.approval.resolved_always")
+            await self._resolve(interaction, "always", discord.Color.purple(), self._resolved_always_key)
 
         @discord.ui.button(label="Deny", style=discord.ButtonStyle.red)
         async def deny(self, interaction: discord.Interaction, button: discord.ui.Button):

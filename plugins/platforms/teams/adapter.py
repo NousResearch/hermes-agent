@@ -79,7 +79,7 @@ from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, SendResult, cache_image_from_url, cache_media_bytes_async,
     describe_proxy_error, env_proxy_for_redaction)
 from gateway.platforms.base import (
-    approval_expired_text, approval_kind, approval_kind_scope, code_fence, ea_header_text, is_prose_kind)
+    approval_expired_text, approval_kind, approval_kind_scope, code_fence, ea_header_text, ea_t, is_prose_kind)
 from gateway.platforms.base_exec_approval import approval_timeout_seconds, format_approval_deadline_line
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from agent.i18n import t
@@ -562,7 +562,7 @@ def _approval_body(cmd: str, desc: str, *, always: bool = False) -> list:
         body.append(TextBlock(text=f"⚠️ {ea_header_text()}", wrap=True, weight="Bolder"))
         body.append(TextBlock(text=f"{fence}\n{cmd}\n{fence}", wrap=True))
     if (desc or always) and not schedule:
-        body.append(TextBlock(text=f"{t('gateway.exec_approval.reason_label')}: {desc}", wrap=True, isSubtle=True))
+        body.append(TextBlock(text=f"{ea_t('gateway.exec_approval.reason_label')}: {desc}", wrap=True, isSubtle=True))
     return body
 
 
@@ -990,7 +990,7 @@ class TeamsAdapter(BasePlatformAdapter):
             session_key, choice, data.get("request_id"), actor_id=clicker, extra=self.config.extra)
         with approval_kind_scope(kind):  # the click runs outside the send's binding
             body = _approval_body(cmd, desc)
-            footer = t(_APPROVAL_LABEL_KEYS[choice]) if resolved else approval_expired_text("platform.shared.approval_expired")
+            footer = ea_t(_APPROVAL_LABEL_KEYS[choice]) if resolved else approval_expired_text("platform.shared.approval_expired")
         if not resolved:
             return self._invoke_card([*body, TextBlock(text=footer, wrap=True)])
         body.append(TextBlock(text=footer, wrap=True, weight="Bolder"))

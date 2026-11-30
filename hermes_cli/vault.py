@@ -8,6 +8,8 @@ Subcommands:
   handles. Passwords are never shown.
 - ``hermes vault rm``    remove an item by handle/id.
 - ``hermes vault key``   where the vault key lives; ``key migrate --to keychain|file`` moves it.
+- ``hermes vault confirm``  sites whose logins ask before each fill (``vault.confirm_logins``).
+- ``hermes vault grants``   logins an "Always" answer allowed for ``vault.login_grant_days``; revoke, history.
 
 The vault backs the password-blind browser autofill tools
 (``browser_vault`` list / fill): the agent sees handles
@@ -248,49 +250,49 @@ def _set_key_storage(value: str) -> None:
 
 def _cmd_confirm(args) -> None:
     """``vault.confirm_logins``: sites whose saved logins need your approval each time an agent fills them."""
-    from agent.vault_store import normalize_origin
-    from hermes_cli.config import _ensure_dict, load_config, save_config
+    from agent.vault_login_approval import EVERY_LOGIN, LoginApprovalPolicy, parse_site
+    from hermes_cli.config import load_config, save_config
 
-    if getattr(args, "all_profiles", False):
-        import shutil
-        import subprocess
-        import sys
-
-        from hermes_cli.profiles import list_profiles
-
-        rest = [*args.sites] + (["--remove"] if args.remove else [])
-        exe = shutil.which("hermes") or sys.executable
-        for name in [p.name for p in list_profiles()]:
-            _console().print(f"[bold]{name}[/]")
-            argv = [exe, "-p", name, "vault", "confirm", *rest]
-            subprocess.run(argv, check=False, timeout=120)
-        return
     c = _console()
     cfg = load_config()
-    current = (cfg.get("vault") or {}).get("confirm_logins") or []
-    current = [current] if isinstance(current, str) else list(current)
+    current = list(LoginApprovalPolicy.from_vault_config(cfg["vault"]).sites)  # validates what is there
     if args.sites:
-        wanted = []
-        for site in args.sites:
-            site = site.strip()
-            if site != "*":
-                site = normalize_origin(site if "://" in site else f"https://{site}")
-            wanted.append(site)
-        if args.remove:
-            current = [x for x in current if x not in wanted
-                       and (x == "*" or normalize_origin(x if "://" in x else f"https://{x}") not in wanted)]
-        else:
-            current += [w for w in wanted if w not in current]
-        _ensure_dict(cfg, "vault")["confirm_logins"] = current
+        wanted = [parse_site(site) for site in args.sites]
+        current = ([x for x in current if x not in wanted] if args.remove
+                   else current + [w for w in wanted if w not in current])
+        cfg["vault"]["confirm_logins"] = current
         save_config(cfg)
     if not current:
         c.print("No sites need approval; saved logins fill without asking.")
-    elif "*" in current:
+    elif EVERY_LOGIN in current:
         c.print("Every saved login needs your approval before it is filled.")
     else:
         c.print("Logins on these sites need your approval before they are filled:")
         for site in current:
             c.print(f"  {site}")
+
+
+def _cmd_grants(args) -> None:
+    """Time-limited login grants (an "Always" answer to a login prompt) and the decision log."""
+    from agent.vault_login_approval import LoginGrants
+
+    c = _console()
+    grants = LoginGrants()
+    if args.history:
+        for line in grants.audit_tail(args.history):
+            c.print(f"{line['ts'][:19]}  {line['decision']:<17} {line['label']}  {line['origin']}")
+        return
+    if args.revoke or args.revoke_all:
+        removed = grants.revoke(site=args.revoke)
+        c.print(f"Revoked {len(removed)} grant(s)." if removed else "No matching grants.")
+        return
+    active = grants.active()
+    if not active:
+        c.print("No active login grants. Logins on listed sites ask before each fill.")
+        return
+    c.print("Logins allowed without asking (until the date shown):")
+    for g in sorted(active, key=lambda g: g.expires_at):
+        c.print(f"  {g.label}  {g.origin}  until {g.expires_at:%Y-%m-%d}  [dim]{g.handle}[/]")
 
 
 def register_cli(subparser) -> None:
@@ -318,8 +320,14 @@ def register_cli(subparser) -> None:
         "confirm", help="Sites whose saved logins need your approval each time (no args: show the list)")
     p_conf.add_argument("sites", nargs="*", help='Sites to add, e.g. bank.com (covers www.bank.com and other subdomains); "*" = every login')
     p_conf.add_argument("--remove", action="store_true", help="Remove the given sites instead of adding them")
-    p_conf.add_argument("--all-profiles", action="store_true", help="Apply to the default profile and every profile")
     p_conf.set_defaults(_vault_handler=_cmd_confirm)
+
+    p_grants = subs.add_parser("grants", help="Logins allowed for a while by an \"Always\" answer (no args: list them)")
+    g_action = p_grants.add_mutually_exclusive_group()
+    g_action.add_argument("--revoke", metavar="SITE", help="Revoke grants on SITE (subdomains too)")
+    g_action.add_argument("--revoke-all", action="store_true", help="Revoke every grant")
+    g_action.add_argument("--history", metavar="N", type=int, help="Show the last N approval decisions")
+    p_grants.set_defaults(_vault_handler=_cmd_grants)
 
     p_src = subs.add_parser("sources", help="Show detected password managers (1Password, Bitwarden); they are on automatically")
     group = p_src.add_mutually_exclusive_group()

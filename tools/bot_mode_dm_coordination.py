@@ -106,13 +106,16 @@ def fan_out(targets: list[str], content: str, sender: Any, *, expects_reply: boo
 
 
 def _start_combined(collected: list[dict], sender: Any) -> dict:
-    from tools.bot_mode_dm import REPLY_COMPLETION_CHARS, _dm_dir, _spawn_delivery, _unlink_dm_file
+    # health: allow PLC0415 -- the delivery lane loads with the first fan-out, never with this module
+    from tools.bot_mode_dm import (
+        REPLY_COMPLETION_CHARS, _dm_dir, _spawn_delivery, _unlink_dm_file, runner_script,
+    )
 
     fd, spec = tempfile.mkstemp(prefix="fanout-", suffix=".json", dir=_dm_dir(), text=True)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         json.dump([{**{k: entry[k] for k in ("command", "label", "delivery_id")},
                     "output": _runner_output(entry["command"])} for entry in collected], stream)
-    argv = [sys.executable, str(Path(__file__).resolve().parent / "bot_mode_dm.py"), "--fan-out", spec]
+    argv = [sys.executable, runner_script(), "--fan-out", spec]
     if sys.platform == "win32":
         argv = [part.replace("\\", "/") for part in argv]  # Git Bash runs the tracked command (see _delivery_command)
     started = json.loads(_spawn_delivery(shlex.join(argv), f"{len(collected)} teammates", dm_file=spec,

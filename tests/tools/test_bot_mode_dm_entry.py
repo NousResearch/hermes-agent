@@ -22,10 +22,10 @@ import pytest
 
 from pm.environments import install_state_dir, runtime_facts_path, site_packages
 from tools import bot_relay
-from tools.bot_mode_dm import _dm_delivery_id
+from tools.bot_mode_dm import _dm_delivery_id, runner_script
 
 REPO = Path(__file__).resolve().parents[2]
-RUNNER = REPO / "tools" / "bot_mode_dm.py"
+RUNNER = Path(runner_script())
 # A bare interpreter: isolated (-I ignores PYTHONPATH/PYTHONHOME, user site) and no site
 # module (-S), so no third-party package is importable unless the entry activates one.
 BARE = [sys.executable, "-I", "-S"]

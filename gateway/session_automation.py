@@ -3,6 +3,7 @@
 Reuse the private native route envelope and FIFO, retaining nonhuman turn semantics.
 A producer ACK means committed input, not successful inference or outbound delivery.
 """
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -64,6 +65,15 @@ def completion_admission(runner, event):
             from gateway.session_authority import admission_row
             return admission_row(row)
     return None
+
+
+async def committed_completion(runner, event):
+    """``completion_admission`` on a worker thread: it resolves the route through the store and decodes
+    the owner's whole admission history. On the loop thread a long history stalled the gateway past its
+    liveness watchdog, which exits 75 mid-turn, so the session's in-flight turn comes back fenced
+    ``unknown`` and everything queued behind it waits. The profile scope is context-local and rides the
+    hop, as for the tick's own lookup (``_process_completed``)."""
+    return await asyncio.to_thread(completion_admission, runner, event)
 
 
 async def deliver_heartbeat(runner, event):

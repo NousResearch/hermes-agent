@@ -34,7 +34,7 @@ The intended autonomy level is moderate to high for reversible work inside the c
 - Keep `cron_mode`, `single_query_mode` and `unattended_mode` at `deny`; unattended work cannot answer its own approval prompt.
 - Allow ordinary repository inspection, edits, builds and required checks. Require human approval for destructive data operations, credential access, security-policy changes, plugin/system updates outside PM's pinned and scanned path, external messages, opening ports, Git pushes and releases.
 - Keep private URL blocking, secret redaction and protected instruction-file writes enabled. Scan agent-created skills, but leave routine skill and memory writes autonomous.
-- Keep unattended loop hard stops enabled. Bound a single turn to 20 web searches and 8 subagents; these caps reset on each turn.
+- Keep interactive and unattended loop hard stops enabled. The current stop thresholds are 5 exact failures, 8 repeated failures of the same tool, or 5 idempotent calls without progress. Bound a single turn to 20 web searches and 8 subagents; these caps reset on each turn.
 - Keep automatic plugin application disabled. Review updates and apply them explicitly through Hermes' supported update path.
 - Before enabling shared messaging rooms, set user allowlists and finite approval IDs. Do not use wildcard room access or rely on the default wildcard approver list in a shared chat.
 

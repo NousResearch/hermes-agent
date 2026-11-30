@@ -21,7 +21,7 @@
     "memory.write_approval":  false,
     "plugins.auto_apply":  false,
     "tool_loop_guardrails.warnings_enabled":  true,
-    "tool_loop_guardrails.hard_stop_enabled":  false,
+    "tool_loop_guardrails.hard_stop_enabled":  true,
     "tool_loop_guardrails.non_interactive_hard_stop_enabled":  true,
     "tool_loop_guardrails.hard_stop_after.exact_failure":  5,
     "tool_loop_guardrails.hard_stop_after.same_tool_failure":  8,

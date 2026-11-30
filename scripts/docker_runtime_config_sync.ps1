@@ -95,7 +95,7 @@ function Assert-SafeSnapshot {
             throw "Refusing to enable unattended dangerous commands through '$key'."
         }
     }
-    foreach ($key in @('security.redact_secrets', 'security.protected_instruction_files', 'skills.guard_agent_created', 'tool_loop_guardrails.non_interactive_hard_stop_enabled')) {
+    foreach ($key in @('security.redact_secrets', 'security.protected_instruction_files', 'skills.guard_agent_created', 'tool_loop_guardrails.hard_stop_enabled', 'tool_loop_guardrails.non_interactive_hard_stop_enabled')) {
         if ((Get-SnapshotValue $Snapshot $key) -ne $true) {
             throw "Refusing to disable required protection '$key'."
         }

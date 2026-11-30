@@ -72,17 +72,10 @@ def test_native_cli_consumes_real_minimal_preparation_without_bootstrap(tmp_path
     (runtime / "pm-runtime.json").write_text(json.dumps({"python": "../tools/python/bin/python3", "sitePackages": "lib/site-packages"}))
     features = out / "enabled-features.json"
     features.write_text('{"extras":[]}')
-    target = current_target()
-    if target.startswith("win32-"):
-        from scripts.bundles.native import pack_uv_cache_archive
-        cache_src = tmp_path / "uv-cache-src"
-        cache_src.mkdir()
-        pack_uv_cache_archive(cache_src, out / "uv-cache.hpkg")
-    else:
-        (out / "uv-cache").mkdir()
+    (out / "uv-cache").mkdir()
     prepared = publish_prepared(out, ROOT, "a" * 40, AgentInputs(
         project=code / "pyproject.toml", code=code, repo="hermes-agent", placement="contained",
-        target=target, python=python, site_packages=site, environment=out / "venv",
+        target=current_target(), python=python, site_packages=site, environment=out / "venv",
         tools=out / "tools", pm_runtime=runtime, features=features, ref="fixture",
         resources={name: code / name for name in RESOURCE_ENV},
     ))

@@ -42,6 +42,19 @@ def test_joined_variant_asks_for_no_delivery_group(monkeypatch):
     assert "group" not in joined["description"]
 
 
+def test_tasks_schema_states_the_limit_the_handler_enforces(monkeypatch):
+    from tools import delegate_tool_config
+
+    monkeypatch.setattr(delegate_tool_config, "_load_config", lambda: {"max_concurrent_children": 4})
+    tasks_schema = registry.get_definitions({"delegate_task"})[0]["function"]["parameters"]["properties"]["tasks"]
+    assert tasks_schema.get("maxItems") == 4
+
+    five = [{"goal": f"Review module {n}"} for n in range(5)]
+    normalized, error = _normalize_task_list(
+        None, None, five, None, "leaf", delegate_tool_config._get_max_concurrent_children())
+    assert normalized is None and "max_concurrent_children is 4" in (error or "")
+
+
 def test_legacy_group_replay_remains_accepted_and_delivery_policy_controls_units(monkeypatch):
     from tools import delegate_tool_config
 

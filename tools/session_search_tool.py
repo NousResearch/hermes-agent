@@ -1071,10 +1071,11 @@ SESSION_SEARCH_SCHEMA = {
                 "type": "integer",
                 "description": (
                     "Max sessions to return. Discovery defaults to 3; browse/no-args "
-                    "defaults to 10. Max 10. Bump discovery to 5–10 when the topic "
+                    "defaults to 10. Bump discovery to 5–10 when the topic "
                     "likely spans several sessions and you want to pick the right one "
                     "to scroll into."
                 ),
+                "maximum": 10,
             },
             "sort": {
                 "type": "string",
@@ -1120,8 +1121,9 @@ SESSION_SEARCH_SCHEMA = {
                 "description": (
                     "Discovery shape only. Session ids already inspected this task. "
                     "Those sessions and their lineage are omitted so a later query "
-                    "explores instead of repeating the same hit. Cap 20."
+                    "explores instead of repeating the same hit."
                 ),
+                "maxItems": _EXCLUDE_SESSION_IDS_CAP,
             },
             "session_id": {
                 "type": "string",
@@ -1144,9 +1146,11 @@ SESSION_SEARCH_SCHEMA = {
                 "type": "integer",
                 "description": (
                     "Scroll shape only. Messages to return on each side of the anchor "
-                    "(anchor itself always included). Clamped to [1, 20]. Default 5."
+                    "(anchor itself always included). Default 5."
                 ),
                 "default": 5,
+                "minimum": 1,
+                "maximum": 20,
             },
             "role_filter": {
                 "type": "string",

@@ -676,7 +676,9 @@ TTS_SCHEMA = {
             },
             "speed": {
                 "type": "number",
-                "description": "Playback speed multiplier. 1.0 = normal, 0.5 = very slow (language learning), 2.0 = fast. Range: 0.25-4.0. Overrides the speed configured in config.yaml."
+                "description": "Playback speed multiplier. 1.0 = normal, 0.5 = very slow (language learning), 2.0 = fast. Overrides the speed configured in config.yaml.",
+                "minimum": 0.25,
+                "maximum": 4.0,
             },
             "instructions": {
                 "type": "string",

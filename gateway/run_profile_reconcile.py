@@ -29,6 +29,7 @@ from typing import Any, Dict, Optional
 from gateway.run_platform_reconcile import GatewayPlatformReconcileMixin
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_secret_routing import SecretStoreUnavailable
 from utils import file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,9 @@ def profile_serve_signature(home: Path) -> tuple:
             sig.append(file_cache_version(Path(home) / name, always_digest=True))
         except OSError:
             sig.append(None)
-    return tuple(sig)
+    from hermes_secret_routing import routed_provider_for  # a store-held view changes with no local file change
+    store = routed_provider_for(Path(home))
+    return tuple(sig) if store is None else (*sig, store.view_version(Path(home)))
 
 
 def _added_profile_blocker(launch: Path) -> Optional[str]:
@@ -131,7 +134,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                     await self.reconcile_served_profiles(reason="watcher")
             except asyncio.CancelledError:
                 raise
-            except (Exception, ConfigBackendUnavailable):  # a config outage is a SystemExit by design
+            except (Exception, ConfigBackendUnavailable, SecretStoreUnavailable):  # plane outages: SystemExit by design
                 logger.warning("Served-profile reconcile failed; retrying next cycle", exc_info=True)
 
     async def _sync_hooks_on_consent_change(self) -> None:
@@ -454,7 +457,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             return None
         try:
             await serve_profile_runtime(self, name, home)
-        except (Exception, ConfigBackendUnavailable) as exc:  # unservable now: parked, retried by rescan
+        except (Exception, ConfigBackendUnavailable, SecretStoreUnavailable) as exc:  # parked, retried by rescan
             if self.session_authorities.for_home(home) is not None:
                 # Retirement of the failed attempt missed its deadline: its writer may still use
                 # this home, so the reservation and authority stay; the profile is parked (no

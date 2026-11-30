@@ -1433,15 +1433,22 @@ def _plan_changed(host, plan: BackendPlan, expected: str, *, as_json: bool, deta
 
 
 def _non_file_config_backend() -> Optional[str]:
-    """Why the selected config backend cannot be migrated (its settings live outside config.yaml), else None.
-    Read from this process's environment, so a ``--detach`` parent checks it too: its background run does not
-    inherit ``HERMES_CONFIG_BACKEND``."""
+    """Why the selected config backend or secret store cannot be migrated (its settings or secrets live outside
+    config.yaml / .env), else None. Read from this process's environment, so a ``--detach`` parent checks it too:
+    its background run does not inherit ``HERMES_CONFIG_BACKEND`` / ``HERMES_SECRET_STORE``."""
     from hermes_cli.config_backend import _FILE_BACKEND, BACKEND_ENV, get_config_backend
-    if (backend := get_config_backend()) is _FILE_BACKEND:
-        return None
-    return (f"{BACKEND_ENV}={backend.name} keeps the settings outside config.yaml, but the migration backs up, rolls "
-            f"back and restores only config.yaml, so it needs the file config backend. Move this home by hand with "
-            f"the steps in the docs. Nothing changed.")
+    if (backend := get_config_backend()) is not _FILE_BACKEND:
+        return (f"{BACKEND_ENV}={backend.name} keeps the settings outside config.yaml, but the migration backs up, "
+                f"rolls back and restores only config.yaml, so it needs the file config backend. Move this home by "
+                f"hand with the steps in the docs. Nothing changed.")
+    from hermes_secret_port import SECRET_STORE_ENV
+    from hermes_secret_routing import selected_store_name, supports_file_tooling
+    if not supports_file_tooling():
+        return (f"{SECRET_STORE_ENV}={selected_store_name()} keeps this profile's secrets outside .env, but the "
+                f"migration writes its sign-in keys into .env and backs up, rolls back and restores only that file, "
+                f"so it needs a secret store that keeps them in .env. Move this home by hand with the steps in the "
+                f"docs. Nothing changed.")
+    return None
 
 
 def _gateway_service_blockers(host, plan: BackendPlan) -> None:

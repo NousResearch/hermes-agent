@@ -1,0 +1,60 @@
+# Path-based labels for pull requests. Applied by .github/workflows/labeler.yml.
+#
+# Derived from how the upstream NousResearch/hermes-agent labels its PRs
+# (an external GitHub App applies them there; upstream has no labeler.yml).
+# Only labels that follow from file paths live here. Content labels
+# (type/bug, type/feature, area/*, provider/*) and severity (P0-P4)
+# are set by hand during triage.
+
+comp/agent:
+  - changed-files:
+      - any-glob-to-any-file: ['agent/**', 'tests/agent/**']
+
+comp/cli:
+  - changed-files:
+      - any-glob-to-any-file: ['hermes_cli/**', 'tests/hermes_cli/**']
+
+comp/gateway:
+  - changed-files:
+      - any-glob-to-any-file: ['gateway/**', 'tests/gateway/**']
+
+comp/tui-gateway:
+  - changed-files:
+      - any-glob-to-any-file: ['tui_gateway/**', 'tests/tui_gateway/**']
+
+comp/tools:
+  - changed-files:
+      - any-glob-to-any-file: ['tools/**', 'tests/tools/**']
+
+comp/plugins:
+  - changed-files:
+      - any-glob-to-any-file: ['plugin-catalog/**', 'plugins/**', 'tests/plugins/**']
+
+comp/desktop:
+  - changed-files:
+      - any-glob-to-any-file: ['apps/desktop/**']
+
+comp/dashboard:
+  - changed-files:
+      - any-glob-to-any-file: ['web/**', 'hermes_cli/web_server*.py', 'hermes_cli/web_routers/**']
+
+comp/acp:
+  - changed-files:
+      - any-glob-to-any-file: ['acp_adapter/**', 'tests/acp_adapter/**']
+
+comp/cron:
+  - changed-files:
+      - any-glob-to-any-file: ['cron/**', 'tests/cron/**']
+
+comp/ci:
+  - changed-files:
+      - any-glob-to-any-file: ['.github/**', 'scripts/ci/**', 'tests/ci/**']
+
+# Only when every changed file is docs / tests, so mixed fix PRs stay unlabeled.
+type/docs:
+  - changed-files:
+      - all-globs-to-all-files: ['website/**', 'docs/**', '**/*.md']
+
+type/test:
+  - changed-files:
+      - all-globs-to-all-files: ['tests/**', '**/test_*.py']

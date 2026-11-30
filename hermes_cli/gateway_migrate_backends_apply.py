@@ -918,38 +918,43 @@ def _is_privileged_service(rec: dict) -> bool:
     return False
 
 
+def _reenable_old_backend(run: Run, attempt, *, recovered: bool = False) -> None:
+    """Re-enable the old backend if it was recorded disabled, and record the success.
+
+    A failure goes through *attempt* into the rollback errors (the manifest stays ``failed`` for retry). Only on a
+    privileged system-scope service *recovered* by hand is it logged and tolerated, leaving the record as it is.
+    """
+    host, m, rec = run.host, run.data, run.data["old_backend"]
+    if not m.get("old_backend_enabled") or m.get("old_backend_disabled") is False:
+        return
+    if tolerated := recovered and _is_privileged_service(rec):
+        try:
+            host.old_enable(rec)
+        except Exception as exc:
+            logger.warning("backend migration rollback: re-enable skipped after manual recovery", exc_info=True)
+            print(f"  ⚠ could not re-enable the old backend ({exc}), but it is already answering on {m['old_address']}")
+            return
+    elif not attempt("re-enabled the old backend", lambda: host.old_enable(rec)):
+        return
+    _record_undone(run, "old_backend_disabled")
+    if tolerated:
+        print("  ✓ re-enabled the old backend")
+
+
+def _record_undone(run: Run, key: str) -> None:
+    run.data[key] = False
+    run.save()
+
+
 def _reconcile_manual_recovery(run: Run, attempt) -> None:
     """Reconcile a ``state == 'failed'`` manifest whose old backend is already answering by hand.
 
-    Still attempts ``old_enable`` when the old backend was recorded disabled (so a user unit or LaunchAgent
-    the operator started without re-enabling is enabled again). On a privileged system-scope service, an
-    unprivileged enable failure (such as a system LaunchDaemon already re-enabled with ``sudo``) is logged
-    and tolerated without clearing ``old_backend_disabled``; on a user-domain service, enable failure is
-    routed through *attempt* into rollback errors so the manifest stays ``failed`` for retry. Never calls
-    ``old_start`` (avoids failing on system daemons or spawning a duplicate manual backend).
+    Still re-enables one recorded disabled; never calls ``old_start`` (fails on system daemons, duplicates a backend).
     """
-    host, m = run.host, run.data
-    rec = m["old_backend"]
-    if m.get("old_backend_enabled") and m.get("old_backend_disabled") is not False:
-        if _is_privileged_service(rec):
-            try:
-                host.old_enable(rec)
-            except Exception as exc:
-                logger.warning("backend migration rollback: re-enable skipped after manual recovery", exc_info=True)
-                print(
-                    f"  ⚠ could not re-enable the old backend ({exc}), "
-                    f"but it is already answering on {m['old_address']}"
-                )
-            else:
-                m["old_backend_disabled"] = False
-                run.save()
-                print("  ✓ re-enabled the old backend")
-        elif attempt("re-enabled the old backend", lambda: host.old_enable(rec)):
-            m["old_backend_disabled"] = False
-            run.save()
+    m, rec = run.data, run.data["old_backend"]
+    _reenable_old_backend(run, attempt, recovered=True)
     if rec.get("was_active") or rec.get("was_loaded"):
-        m["old_backend_stopped"] = False
-        run.save()
+        _record_undone(run, "old_backend_stopped")
         print(f"  ✓ old backend is already answering on {m['old_address']} (manual recovery verified)")
 
 
@@ -973,16 +978,11 @@ def _undo_old_backend(run: Run, attempt, errors: list[str]) -> None:
 
 def _restore_old_backend(run: Run, attempt) -> None:
     """Re-enable and start the old backend during rollback/restore, recording progress for manual steps."""
-    host, m = run.host, run.data
-    rec = m["old_backend"]
-    if m.get("old_backend_enabled") and m.get("old_backend_disabled") is not False:
-        if attempt("re-enabled the old backend", lambda: host.old_enable(rec)):
-            m["old_backend_disabled"] = False
-            run.save()
+    host, rec = run.host, run.data["old_backend"]
+    _reenable_old_backend(run, attempt)
     if rec.get("was_active") or rec.get("was_loaded"):  # a loaded launchd job was unloaded by the stop step
         if attempt("started the old backend", lambda: _start_old(host, run)):
-            m["old_backend_stopped"] = False
-            run.save()
+            _record_undone(run, "old_backend_stopped")
 
 
 def _migrated_listener_up(host, m: dict) -> Optional[str]:

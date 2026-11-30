@@ -397,3 +397,65 @@ def test_never_reconciles_idle_backend_when_enable_fails(home):
 
     assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_ROLLBACK_INCOMPLETE
     assert engine.read_manifest(home)["state"] == "failed"
+
+
+# --------------------------------------------------------------------------- the shared re-enable step
+
+
+def test_recovered_system_service_records_and_reports_a_successful_enable(home, capsys):
+    engine.write_manifest(home, _failed_system_launchdaemon_manifest(home))
+    host = SystemLaunchDaemonHost(home)
+    host.old = {"enabled": True, "active": True}
+    host.fail_at["old_start"] = RuntimeError("Operation not permitted")
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_ROLLED_BACK
+
+    assert "old_enable" in host.calls and "old_start" not in host.calls
+    assert engine.read_manifest(home)["old_backend_disabled"] is False
+    assert "  ✓ re-enabled the old backend\n" in capsys.readouterr().out
+
+
+def test_recovered_backend_that_was_never_enabled_is_not_enabled(home):
+    engine.write_manifest(home, {**_failed_system_launchdaemon_manifest(home), "old_backend_enabled": False})
+    host = SystemLaunchDaemonHost(home)
+    host.old = {"enabled": True, "active": True}
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_ROLLED_BACK
+
+    assert "old_enable" not in host.calls
+
+
+def test_unrecovered_system_service_enable_failure_stays_a_rollback_error(home, capsys):
+    engine.write_manifest(home, _failed_system_launchdaemon_manifest(home, was_active=False))
+    host = SystemLaunchDaemonHost(home, running=False)
+    host.old = {"enabled": False, "active": False}
+    host.fail_at["old_enable"] = RuntimeError("Operation not permitted")
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_ROLLBACK_INCOMPLETE
+
+    manifest = engine.read_manifest(home)
+    assert manifest["state"] == "failed" and manifest["old_backend_disabled"] is True
+    assert "old_start" in host.calls and manifest["old_backend_stopped"] is False
+    assert "  ✗ re-enabled the old backend: Operation not permitted\n" in capsys.readouterr().out
+
+
+def test_restore_saves_the_enable_before_it_starts_the_old_backend(home):
+    host = FakeHost(home)
+    host.gateway_lies = True
+    host.fail_at["old_enable"] = RuntimeError("cannot enable")
+    host.fail_at["old_start"] = RuntimeError("cannot start")
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLBACK_INCOMPLETE
+    host.fail_at.clear()
+    on_disk_at_start = []
+    fake_start = host.old_start
+
+    def old_start(*a, **kw):
+        on_disk_at_start.append(engine.read_manifest(home)["old_backend_disabled"])
+        return fake_start(*a, **kw)
+
+    host.old_start = old_start
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_ROLLED_BACK
+
+    assert on_disk_at_start == [False]
+    assert engine.read_manifest(home)["old_backend_stopped"] is False

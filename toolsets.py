@@ -1,6 +1,7 @@
 """Toolset helpers: get/resolve/validate named tool groups (static TOOLSETS + registry-registered)."""
 
 from typing import Dict, List, Any, Set, Optional, Tuple
+from tools import jackson_toolset
 
 
 # Shared tool list for CLI and all messaging platform toolsets (edit once, all
@@ -158,6 +159,9 @@ TOOLSETS = {
     ),
     "discord": _ts("Discord read and participate tools (fetch messages, search members, create threads)", ["discord"]),
     "discord_admin": _ts("Discord server management (list channels/roles, pin messages, assign roles)", ["discord_admin"]),
+
+    # OSM-specific custom toolsets
+    "jackson": jackson_toolset.get_jackson_toolset(),
 
     # Scenario-specific toolsets
     "debugging": _ts("Debugging and troubleshooting toolkit", ["terminal", "process_manage"], includes=["web", "file"]),

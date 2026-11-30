@@ -136,7 +136,7 @@ def test_env_without_owner_home_is_torn_down_unchanged():
 
 
 def _assert_store_in_owner(owner: Path, name: str, task_id: str, value: str):
-    assert json.loads((owner / name).read_text()) == {task_id: value}
+    assert json.loads((owner / name).read_text(encoding="utf-8-sig")) == {task_id: value}
     assert not (get_hermes_home() / name).exists()
 
 
@@ -150,7 +150,7 @@ class _PluginBackendEnv(BaseEnvironment):
 
     def cleanup(self):
         store = get_hermes_home() / "plugin_snapshots.json"
-        store.write_text(json.dumps({self.task_id: "snap-1"}))
+        store.write_text(json.dumps({self.task_id: "snap-1"}), encoding="utf-8")
 
 
 def test_plugin_backend_snapshot_store_lands_in_owning_profile(tmp_path):
@@ -189,7 +189,7 @@ def test_modal_snapshot_store_lands_in_owning_profile(tmp_path):
 
     _in_fresh_thread(lambda: _cleanup_env(env))
 
-    store = json.loads((owner / "modal_snapshots.json").read_text())
+    store = json.loads((owner / "modal_snapshots.json").read_text(encoding="utf-8-sig"))
     assert store["direct:task-1"] == "im-reviewer"
     assert not (get_hermes_home() / "modal_snapshots.json").exists()
 

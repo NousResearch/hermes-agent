@@ -4,6 +4,7 @@ Execution means entering the gateway's agent runner after turn preparation,
 not reserving an adapter slot, successful model completion, or outbound delivery.
 The done callback retains the watch's profile ContextVars and manager claim.
 """
+import asyncio
 import logging
 
 logger = logging.getLogger("gateway.run")
@@ -89,7 +90,8 @@ async def admit_heartbeat(runner, adapter, source, session_id, route) -> bool:
     state = manager.state
     if state is None or not state.is_due():
         return True
-    if _route_has_no_committed_input(authority, source, route):
+    # Reads the route's whole admission history (one row per tick it admitted): off the loop.
+    if await asyncio.to_thread(_route_has_no_committed_input, authority, source, route):
         return False
     prompt = manager.due_prompt()
     if prompt is None:

@@ -95,3 +95,50 @@ async def test_a_delegation_completion_reads_admission_history_off_the_loop(tmp_
         assert off_loop >= 1
     finally:
         authority.persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_a_route_wake_reads_admission_history_off_the_loop(tmp_path, monkeypatch):
+    """A /loop or Kanban tick borrows the route's committed envelope; a forever loop adds a row per tick."""
+    from gateway.config import Platform
+    from gateway.session_automation import admit_route_wake
+    authority, _human, complete, _queued = await _discord_session(tmp_path, monkeypatch)
+    try:
+        runner = authority.runner
+        adapter = runner.adapters[Platform.DISCORD]
+        source = adapter.build_source(chat_id='42', chat_type='dm', user_id='42')
+        reads = _history_reads_by_thread(monkeypatch, authority)
+        assert await admit_route_wake(runner, adapter, source, 'tick-1', 'loop-tick') is True
+        on_loop, off_loop = list(reads['loop']), reads['worker']
+
+        assert 'tick-1' in complete.history()[-1].payload['text']
+        assert not on_loop, on_loop[0]
+        assert off_loop >= 1
+    finally:
+        authority.persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_a_due_heartbeat_reads_admission_history_off_the_loop(tmp_path, monkeypatch):
+    """A heartbeat tick checks the route has committed input before borrowing its envelope."""
+    from gateway.config import Platform
+    from gateway.run_heartbeat_acceptance import admit_heartbeat
+    from hermes_cli.heartbeat import HeartbeatState, save_heartbeat
+    authority, _human, complete, _queued = await _discord_session(tmp_path, monkeypatch)
+    try:
+        runner = authority.runner
+        adapter = runner.adapters[Platform.DISCORD]
+        source = adapter.build_source(chat_id='42', chat_type='dm', user_id='42')
+        route = runner.session_store._generate_session_key(source)
+        sid = runner.session_store.peek_session_id(route)
+        save_heartbeat(sid, HeartbeatState(prompt='heartbeat check', interval_seconds=60, created_at=1))
+        before = len(complete.history())
+        reads = _history_reads_by_thread(monkeypatch, authority)
+        assert await admit_heartbeat(runner, adapter, source, sid, route) is True
+        on_loop, off_loop = list(reads['loop']), reads['worker']
+
+        assert len(complete.history()) == before + 1
+        assert not on_loop, on_loop[0]
+        assert off_loop >= 1
+    finally:
+        authority.persistence.close()

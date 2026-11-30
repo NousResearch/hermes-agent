@@ -1002,7 +1002,8 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
         await authority.admit_automation(adapter, event, identity, replay=replay)
         return True
     from gateway.session_envelope import restore_native
-    envelope = committed_route_envelope(authority, entry)
+    # A whole-history read, and a forever loop's history grows by a row per tick: off the loop.
+    envelope = await asyncio.to_thread(committed_route_envelope, authority, entry)
     if envelope is None:
         return False
     # The route's committed source, which ``snapshot_automation`` re-derives and compares.

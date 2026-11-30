@@ -5,7 +5,6 @@ Cycle-safe import chain: this module imports nothing from model_tools or tool fi
 tools/*.py import it at module level; model_tools.py imports both; run_agent/cli import
 model_tools."""
 
-import ast
 import functools
 import importlib
 import inspect
@@ -82,140 +81,72 @@ def _bound_json_error_result(result: str) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _is_registry_register_call(node: ast.AST) -> bool:
-    """True when *node* is a ``registry.register(...)`` call expression."""
-    if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
-        return False
-    func = node.value.func
-    return (
-        isinstance(func, ast.Attribute) and func.attr == "register"
-        and isinstance(func.value, ast.Name) and func.value.id == "registry")
+# Every built-in module that registers a tool when it is imported, in import order: ``register()`` lets
+# a same-name, same-toolset duplicate overwrite silently, so the order is fixed here. A tool that is a
+# package registers from ``<pkg>/tool.py``. ``scripts/check_tool_discovery.py`` (in ``just check``) fails
+# when a module under ``tools/`` registers a tool and is not listed.
+_TOOL_MODULES: tuple[str, ...] = (
+    "tools.annotate_preview_tool",
+    "tools.browser_cdp_tool",
+    "tools.browser_dialog_tool",
+    "tools.browser_use_cli",
+    "tools.browser_vault_tool",
+    "tools.clarify_tool",
+    "tools.close_terminal_tool",
+    "tools.code_execution_tool",
+    "tools.computer_use_tool",
+    "tools.connectors.tool",
+    "tools.cronjob_tools",
+    "tools.delegate_task_tool",
+    "tools.discord_tool",
+    "tools.drive_preview_tool",
+    "tools.file_tools",
+    "tools.focus_pane_tool",
+    "tools.image_generation_tool",
+    "tools.kanban_tools",
+    "tools.memory_tool",
+    "tools.preview_tool",
+    "tools.process_manage_tool",
+    "tools.project_tools",
+    "tools.react_to_message_tool",
+    "tools.read_terminal_tool",
+    "tools.read_window_tool",
+    "tools.session_search_tool",
+    "tools.set_theme_tool",
+    "tools.setup_beat_tool",
+    "tools.skill_manager_tool",
+    "tools.skills_tool",
+    "tools.terminal_tool",
+    "tools.tip_tool",
+    "tools.todo_tool",
+    "tools.tour_tool",
+    "tools.tts_tool",
+    "tools.video_generation_tool",
+    "tools.vision_tools",
+    "tools.web_tools",
+)
 
 
-def _module_registers_tools(module_path: Path) -> bool:
-    """True when the module body (or a module-level ``for``) calls ``registry.register(...)``.
-    Only module-body statements count, so helpers registering inside a function are skipped;
-    a text prefilter avoids ``ast.parse`` for files lacking both words."""
-    try:
-        source = module_path.read_text(encoding="utf-8-sig")
-        if "registry" not in source or "register" not in source:
-            return False
-        tree = ast.parse(source, filename=str(module_path))
-    except (OSError, SyntaxError):
-        return False
-    # Table-driven modules register several tools from one loop, still at import time.
-    return any(
-        _is_registry_register_call(stmt)
-        or (isinstance(stmt, ast.For) and any(_is_registry_register_call(s) for s in stmt.body))
-        for stmt in tree.body)
-
-
-# Flat modules discovery never imports: the package itself and the registry. The tool-discovery
-# guard reads this same set.
-NOT_TOOL_MODULES = frozenset({"__init__.py", "registry.py"})
-
-
-def _tool_module_candidates(tools_path: Path) -> list[Path]:
-    """Flat ``tools/*.py`` modules plus the package entry point ``tools/<pkg>/tool.py``, in one
-    sorted list. Only ``tool.py`` is scanned in a package, so every other file in it is a library
-    by construction. Sorted after merging: ``register()`` lets a same-name, same-toolset duplicate
-    overwrite silently, so the import order must not depend on file depth."""
-    candidates = list(tools_path.glob("*.py")) + list(tools_path.glob("*/tool.py"))
-    return sorted(candidates)
-
-
-def discover_builtin_tools(tools_dir: Optional[Path] = None) -> list[str]:
-    """Import built-in self-registering tool modules and return their module names. The
-    per-file AST scan costs ~145 ms over ~100 files, so verdicts are memoized on disk keyed
-    by ``(mtime_ns, size)``; a mismatch or corrupt cache re-scans that file. The write is
-    best-effort and atomic, so concurrent processes race harmlessly."""
+def discover_builtin_tools() -> list[str]:
+    """Import the built-in tool modules and return the names of those that imported. A module that
+    fails to import is logged and skipped, so the rest still register."""
     from agent.safe_worker_policy import safe_worker_enabled
     if safe_worker_enabled():
         # Toolset filtering happens AFTER import. Keep the troubleshooting worker's
-        # import graph closed over reviewed core tools, not plugin-backed wrappers
-        # or a profile-writable discovery cache. Core approval/redaction stay intact.
+        # import graph closed over reviewed core tools, not plugin-backed wrappers.
+        # Core approval/redaction stay intact.
         module_names = ["tools.file_tools", "tools.terminal_tool", "tools.process_manage_tool"]
         for module_name in module_names:
             importlib.import_module(module_name)
         return module_names
-    tools_path = (Path(tools_dir) if tools_dir is not None else Path(__file__).resolve().parent).resolve()
-    cache = _load_discovery_cache()
-    fresh_cache: dict[str, list] = {}
-    cache_dirty = False
-    module_names: list[str] = []
-    for path in _tool_module_candidates(tools_path):
-        if path.name in NOT_TOOL_MODULES:
-            continue
-        rel_parts = path.relative_to(tools_path).with_suffix("").parts
-        if len(rel_parts) > 1 and not (path.parent / "__init__.py").exists():
-            # setuptools' package finder drops a directory without __init__.py, so this tool would
-            # register from a checkout and vanish from an installed wheel.
-            logger.warning("Skipping %s: package %s has no __init__.py", path, path.parent.name)
-            continue
-        abs_path = str(path.resolve())
-        try:
-            st = path.stat()
-            stat_key = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            continue
-        cached = cache.get(abs_path)
-        if isinstance(cached, (list, tuple)) and len(cached) == 3 and tuple(cached[:2]) == stat_key:
-            registers = bool(cached[2])
-        else:
-            registers = _module_registers_tools(path)
-            cache_dirty = True
-        fresh_cache[abs_path] = [stat_key[0], stat_key[1], registers]
-        if registers:
-            module_names.append(".".join(("tools", *rel_parts)))
-
-    # Drop entries for files that no longer exist; rewrite only when changed.
-    if cache_dirty or set(fresh_cache) != set(cache):
-        _save_discovery_cache(fresh_cache)
     imported: list[str] = []
-    for mod_name in module_names:
+    for mod_name in _TOOL_MODULES:
         try:
             importlib.import_module(mod_name)
             imported.append(mod_name)
         except Exception as e:
             logger.warning("Could not import tool module %s: %s", mod_name, e)
     return imported
-
-
-def _discovery_cache_path() -> Optional[Path]:
-    """Path of the tool-discovery verdict cache, or None if unresolvable."""
-    try:
-        # Deferred import keeps tools/registry.py a no-deps leaf at import time.
-        from hermes_constants import get_hermes_home
-        return Path(get_hermes_home()) / "cache" / "tool_discovery_cache.json"
-    except Exception:
-        return None
-
-
-def _load_discovery_cache() -> dict[str, list]:
-    """Read the discovery cache; any error → empty dict (full scan)."""
-    path = _discovery_cache_path()
-    if path is None:
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8-sig") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_discovery_cache(cache: dict[str, list]) -> None:
-    """Best-effort atomic write of the discovery cache. Never raises."""
-    path = _discovery_cache_path()
-    if path is None:
-        return
-    try:
-        from utils import atomic_json_write  # stdlib+yaml only; no cycle
-        from hermes_constants import mkdir_under_hermes_home
-        mkdir_under_hermes_home(path.parent)
-        atomic_json_write(path, cache, indent=0)
-    except Exception as e:
-        logger.debug("Could not write tool discovery cache %s: %s", path, e)
 
 
 @dataclass(eq=False, slots=True)

@@ -483,10 +483,10 @@ registry.register(
 )
 ```
 
-**Wire into a toolset (required):** Built-in tools are auto-discovered: any
-`tools/*.py` file that contains a top-level `registry.register(...)` call is
-imported by `discover_builtin_tools()` in `tools/registry.py` when `model_tools`
-loads. There is **no** manual import list in `model_tools.py` to maintain.
+**List the module and wire it into a toolset (both required):** Add the module
+name to `_TOOL_MODULES` in `tools/registry.py`. `discover_builtin_tools()` imports
+exactly that list when `model_tools` loads, and `just check` fails when a file
+with a top-level `registry.register(...)` call is missing from it.
 
 You must still add the tool name to the appropriate list in `toolsets.py`
 (for example `_HERMES_CORE_TOOLS` or a dedicated toolset); otherwise the tool

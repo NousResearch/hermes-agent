@@ -3,11 +3,12 @@
 manifest_version: 1
 
 name: linear
+connector_slug: linear
 description: Find, create, and update Linear issues, projects, and comments.
 source: https://linear.app/docs/mcp
 
 # Linear ships a remote MCP server with native OAuth 2.1 + Dynamic Client
-# Registration over Streamable HTTP. Hermes's MCP client + mcp_oauth_manager
+# Registration over Streamable HTTP. Hermes's MCP client + tools.mcp.oauth_manager
 # handle discovery, PKCE, token exchange, and refresh — nothing to install
 # locally.
 transport:
@@ -29,6 +30,13 @@ auth:
 # If you want to encode a curated subset here once it stabilizes, list the
 # tool names under `tools.default_enabled`. Probe failure would then apply
 # that list directly.
+
+# Composer-suggestion triggers (desktop brand pills).
+suggest:
+  keywords:
+    - linear
+  hosts:
+    - linear.app
 
 post_install: |
   On first connection, Hermes will open a browser to authenticate with Linear.

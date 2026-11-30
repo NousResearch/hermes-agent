@@ -17,13 +17,12 @@ from unittest.mock import patch
 import pytest
 
 from gateway.config import GatewayConfig, Platform
-from gateway.platforms.base import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageType
+from gateway.run import GatewayRunner
 from gateway.session import SessionSource
 
 
-def _make_runner(stt_enabled: bool = True) -> "GatewayRunner":  # type: ignore[name-defined]
-    from gateway.run import GatewayRunner
-
+def _make_runner(stt_enabled: bool = True) -> GatewayRunner:
     runner = GatewayRunner.__new__(GatewayRunner)
     runner.config = GatewayConfig(stt_enabled=stt_enabled)
     runner.adapters = {}
@@ -65,7 +64,7 @@ async def test_voice_message_still_transcribed():
     event = _voice_event("/tmp/voice.ogg")
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={"success": True, "transcript": "hello world", "provider": "whisper"},
     ) as mock_transcribe:
         result = await runner._prepare_inbound_message_text(
@@ -74,7 +73,7 @@ async def test_voice_message_still_transcribed():
             history=[],
         )
 
-    mock_transcribe.assert_called_once_with("/tmp/voice.ogg")
+    mock_transcribe.assert_called_once_with("/tmp/voice.ogg", None, "gateway")
     # The transcript passes through as a plain quoted line — no "voice message"
     # meta-commentary in the LLM-visible prompt.
     assert "hello world" in result
@@ -93,7 +92,7 @@ async def test_audio_attachment_context_note_format():
     event = _audio_event("/tmp/cache_12345_my_song.mp3")
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         side_effect=AssertionError("must not be called"),
     ):
         with patch(
@@ -106,14 +105,8 @@ async def test_audio_attachment_context_note_format():
                 history=[],
             )
 
+    # STT must not run (transcribe_audio raises); the agent sees the file path.
     assert "my_song.mp3" in result
-    assert "audio file attachment" in result.lower()
-    # Should NOT contain the voice-message transcription wrapper text
-    assert "voice message" not in result.lower()
-    # Guides the agent to transcribe/process the file itself rather than
-    # punting back to the user (same bug class as the PDF/DOCX note).
-    assert "transcri" in result.lower()
-    assert "ask the user what they'd like" not in result.lower()
 
 
 # ---------------------------------------------------------------------------

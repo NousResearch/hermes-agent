@@ -837,7 +837,18 @@ def test_native_dispatch_child_environment(tmp_path, monkeypatch, cache_source, 
     assert dict(os.environ) == before
 
 
-def test_pack_uv_cache_archive_rejects_symlinks_and_native_prepared_validates_windows_archive(tmp_path, monkeypatch):
+@pytest.mark.require_symlinks
+def test_pack_uv_cache_archive_rejects_symlinks(tmp_path):
+    source = tmp_path / "uv-cache"
+    (source / "archive-v0" / "bucket").mkdir(parents=True)
+    (source / "archive-v0" / "bucket" / "file.py").write_text("ok\n", encoding="utf-8")
+    os.symlink("file.py", source / "archive-v0" / "bucket" / "link.py")
+    with pytest.raises(ValueError, match="symlink"):
+        native.pack_uv_cache_archive(source, tmp_path / "bad.hpkg")
+    assert not (tmp_path / "bad.hpkg").exists()
+
+
+def test_native_prepared_validates_windows_archive(tmp_path, monkeypatch):
     """Windows native preparation ships uv-cache.hpkg instead of a loose directory, and
     native_prepared validates the archive digest on win32 targets while rejecting mixed layouts."""
     from scripts.build.inputs import AgentInputs, RESOURCE_ENV
@@ -846,10 +857,6 @@ def test_pack_uv_cache_archive_rejects_symlinks_and_native_prepared_validates_wi
     source = tmp_path / "uv-cache"
     (source / "archive-v0" / "bucket").mkdir(parents=True)
     (source / "archive-v0" / "bucket" / "file.py").write_text("ok\n", encoding="utf-8")
-    os.symlink("file.py", source / "archive-v0" / "bucket" / "link.py")
-    with pytest.raises(ValueError, match="symlink"):
-        native.pack_uv_cache_archive(source, tmp_path / "bad.hpkg")
-    (source / "archive-v0" / "bucket" / "link.py").unlink()
 
     out = tmp_path / "win-payload"
     for rel in ("hermes-agent/pyproject.toml", "tools/python/python.exe",
@@ -893,6 +900,11 @@ def test_pack_uv_cache_archive_rejects_symlinks_and_native_prepared_validates_wi
     (out / "uv-cache.hpkg").write_bytes(b"corrupted")
     with pytest.raises(ValueError, match="prepared bytes changed"):
         native_prepared.load_prepared(prepared)
+
+    # A loose cache beside the archive is a mixed layout, refused before anything is recorded.
+    (out / "uv-cache").mkdir()
+    with pytest.raises(ValueError, match="without loose uv-cache/"):
+        native_prepared.publish_prepared(out, tmp_path, "a" * 40, inputs)
 
 
 def test_pack_uv_cache_archive_packs_a_member_too_big_for_a_plain_zip_header(tmp_path, monkeypatch):

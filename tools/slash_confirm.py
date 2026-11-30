@@ -1,6 +1,6 @@
 """Generic slash-command confirmation primitive (gateway-side).
 
-Slash commands with an expensive side effect (currently only ``/reload-mcp``, which invalidates
+Slash commands with an expensive side effect (currently only ``/reload mcp``, which invalidates
 the provider prompt cache) route through here. Button-UI adapters render Approve Once / Always
 Approve / Cancel and call ``resolve()``; text-only adapters get a prompt and the gateway
 intercepts ``/approve``, ``/always``, ``/cancel``. State is module-level (like ``tools.approval``)

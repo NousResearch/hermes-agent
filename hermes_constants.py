@@ -15,7 +15,7 @@ from pathlib import Path
 
 _profile_fallback_warned: bool = False
 
-# TUI busy-indicator styles (CLI /indicator, TUI gateway config, /help registry).
+# TUI busy-indicator styles (CLI /statusbar indicator, TUI gateway config, /help registry).
 # Keep in sync with INDICATOR_STYLES / DEFAULT_INDICATOR_STYLE in ui-tui/src/app/interfaces.ts.
 INDICATOR_STYLES: tuple[str, ...] = ("ascii", "emoji", "kaomoji", "unicode")
 DEFAULT_INDICATOR_STYLE: str = "kaomoji"

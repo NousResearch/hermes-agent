@@ -183,7 +183,7 @@ def install_catalog_platform(name: str) -> dict[str, Any]:
     "platforms": [ids], "warnings"}`` on success; else ``{"ok": False, "error", "install_command"}``.
     Only a row :func:`available_catalog_platforms` offers installs: a community (Hermes Labs included)
     or unknown name is refused here, never installed past the list's tier rule."""
-    from hermes_cli.left_core_migration import _first_cause
+    from hermes_cli.left_core_migration.migrate import _first_cause
     from hermes_cli.plugins_cmd_install import dashboard_install_plugin
 
     if (present := _already_installed(name)) is not None:

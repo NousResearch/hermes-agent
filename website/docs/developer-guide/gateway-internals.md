@@ -150,7 +150,7 @@ An optional `profile` selector must match the owning daemon's profile. Caller so
 and routing overrides are rejected; another authenticated actor cannot operate the
 session.
 
-Supported read commands are `/help`, `/commands`, `/status`, `/context`, `/version`,
+Supported read commands are `/help` (including `/help <page>`), `/status`, `/context`, `/version`,
 and `/whoami` (`session:read`). `/title` requires `session:control`, even for a query,
 and retains the existing busy rejection. Registry aliases work. Handler results use
 `{type: "exec", output}`.
@@ -787,16 +787,12 @@ plugins/platforms/                  # plugin-packaged adapters (one dir each)
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # Email via IMAP/SMTP
 ├── sms/adapter.py          # SMS via Twilio
-├── dingtalk/adapter.py     # DingTalk WebSocket
 ├── feishu/adapter.py       # Feishu/Lark WebSocket or webhook
-├── wecom/adapter.py        # WeCom (WeChat Work) callback
 ├── line/adapter.py         # LINE Messaging API
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal via signal-cli HTTP daemon (SSE + JSON-RPC)
 ├── irc/adapter.py          # IRC (canonical scoped-lock example)
 ├── bluebubbles/adapter.py  # Apple iMessage via BlueBubbles macOS server
-├── weixin/adapter.py       # Weixin (personal WeChat) via iLink Bot API
-├── qqbot/                  # QQ Bot (Tencent QQ) via Official API v2
 └── …                       # google_chat, ntfy, photon, raft, simplex, …
 
 gateway/platforms/                  # core base + HTTP ingress adapters

@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from hermes_cli import managed_scope
-from tools.url_safety import _global_allow_private_urls, _reset_allow_private_cache, is_safe_url
+from utils.url_safety import _global_allow_private_urls, _reset_allow_private_cache, is_safe_url
 
 
 @pytest.fixture

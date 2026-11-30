@@ -139,10 +139,10 @@ class TestInboundCacheUsesSniffer:
 
         monkeypatch.setattr(base, "read_httpx_body_with_limit", _fake_read)
         monkeypatch.setattr(
-            "tools.url_safety.create_ssrf_safe_async_client",
+            "utils.url_safety.create_ssrf_safe_async_client",
             lambda **k: _FakeClient(),
         )
-        monkeypatch.setattr("tools.url_safety.is_safe_url", lambda u: True)
+        monkeypatch.setattr("utils.url_safety.is_safe_url", lambda u: True)
 
         result = await base.cache_audio_from_url("https://example.com/voice.ogg", ext=".ogg")
         assert result.endswith(".mp3")

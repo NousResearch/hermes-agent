@@ -21,6 +21,7 @@ MOVES: dict[str, str] = {
     "tools.mcp_tool_discovery": "tools.mcp.discovery",
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
     "tools.tts_streaming": "speech.synthesis.streaming",
+    "tools.url_safety": "utils.url_safety",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
     "tools.browser_session_cdp": "browser.session_cdp",
     "tools.browser_session_lifecycle": "browser.session_lifecycle",

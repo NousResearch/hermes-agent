@@ -110,7 +110,8 @@ def test_listener_config_keeps_uvicorn_on_the_console_and_out_of_the_hermes_logs
     assert "uvicorn-console-warning" not in agent_log and "/access-line" not in agent_log
 
 
-def test_a_listener_builds_with_no_console_at_all(monkeypatch):
+@pytest.mark.parametrize("build", [_gateway_listener, _dashboard_listener], ids=["gateway", "dashboard"])
+def test_a_listener_builds_with_no_console_at_all(monkeypatch, build):
     """Windows ``pythonw`` / a detached service has ``sys.stdout is None`` and ``sys.stderr is None``
     (CPython), and uvicorn's formatters read ``sys.stdout.isatty()`` at construction while
     ``logging.StreamHandler(None)`` adopts the same None stream and raises on the first emit. Both
@@ -121,7 +122,7 @@ def test_a_listener_builds_with_no_console_at_all(monkeypatch):
     monkeypatch.setattr(_sys, "stdout", None)
     monkeypatch.setattr(_sys, "stderr", None)
 
-    lifecycle._uvicorn_console_logging()
+    build(monkeypatch)
 
     for name in ("uvicorn", "uvicorn.access"):
         logger = logging.getLogger(name)

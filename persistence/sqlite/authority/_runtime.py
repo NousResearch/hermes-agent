@@ -91,37 +91,32 @@ def _text(value):
 _json = canonical_json
 
 
-def _join_surrogate_pairs(text: str) -> str:
-    """Normalize explicit UTF-16 surrogate pairs without changing lone surrogates."""
-    repaired = []
-    index = 0
-    while index < len(text):
-        high = ord(text[index])
-        if 0xD800 <= high <= 0xDBFF and index + 1 < len(text):
-            low = ord(text[index + 1])
-            if 0xDC00 <= low <= 0xDFFF:
-                repaired.append(chr(0x10000 + ((high - 0xD800) << 10) + low - 0xDC00))
-                index += 2
-                continue
-        repaired.append(text[index])
-        index += 1
-    return "".join(repaired)
-
-
 def _sqlite_text(text: str) -> str:
-    """Make JSON text safe for SQLite UTF-8 binding, preserving valid surrogate pairs."""
-    text = _join_surrogate_pairs(text)
+    """JSON text for a stored result or receipt, bindable by SQLite.
+
+    SQLite encodes TEXT strictly as UTF-8, so a lone UTF-16 surrogate (tool output decoded with
+    ``surrogateescape``, a provider's split emoji) raises inside the write transaction and leaves the
+    turn ``unknown`` with no way to settle or discard it (#144413). A split surrogate pair is re-joined
+    into its character and only an unpaired surrogate becomes U+FFFD, the replacement the transcript
+    store applies to the same text. Text that already encodes, every ordinary row, is returned as is."""
     try:
-        text.encode("utf-8")
-        return text
+        text.encode('utf-8')
     except UnicodeEncodeError:
-        return "".join(chr(0xFFFD) if 0xD800 <= ord(char) <= 0xDFFF else char for char in text)
+        return text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
+    return text
 
 
 def _sqlite_payload_json(value: dict) -> str:
-    """Canonical JSON safe for SQLite while retaining lone surrogates losslessly as JSON escapes."""
-    encoded = _join_surrogate_pairs(canonical_json(value))
-    return "".join(chr(92) + f"u{ord(char):04x}" if 0xD800 <= ord(char) <= 0xDFFF else char for char in encoded)
+    """``canonical_json(value)``, bindable by SQLite and lossless: when the canonical text holds a surrogate,
+    the same value is stored with every non-ASCII character escaped, so ``json.loads`` of the stored row returns
+    the payload the caller sent (a split pair as its character). Admission digests are derived from that
+    decoded value, so a stored, rehomed or folded payload keeps its retry identity."""
+    encoded = canonical_json(value)
+    try:
+        encoded.encode('utf-8')
+    except UnicodeEncodeError:
+        return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return encoded
 
 
 def _epoch(conn, epoch):

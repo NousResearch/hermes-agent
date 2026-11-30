@@ -445,15 +445,17 @@ def test_a_sibling_row_marked_dead_is_not_adopted(endpoint, fake_pool_store):
 
 
 
-def test_a_malformed_expiry_on_a_peer_rotated_row_is_renewed_not_raised(endpoint, fake_pool_store):
+def test_a_malformed_expiry_reads_as_unstamped_instead_of_raising(endpoint, fake_pool_store):
+    from agent.credential_pool_plugin import plugin_row_is_expiring
+
     pool = CredentialPool("anthropic", [_row("claude-3")])
-    fake_pool_store["anthropic"] = [replace(_row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1"),
-                                            expires_at_ms="malformed").to_dict()]
+    rotated = replace(_row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1"), expires_at_ms="malformed")
+    fake_pool_store["anthropic"] = [rotated.to_dict()]
 
     got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
 
-    assert endpoint.posts == ["claude-3-rt-1"]
-    assert got.access_token == "claude-3-at-2"
+    assert (endpoint.posts, got.access_token) == ([], "claude-3-at-1")
+    assert not plugin_row_is_expiring(rotated), "a stamp no refresh rewrites would refresh on every selection"
 
 
 def test_a_peers_dead_verdict_on_an_unchanged_row_is_not_adopted(endpoint, fake_pool_store):

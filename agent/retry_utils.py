@@ -241,3 +241,20 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
     return value if value is not None and value > 0 else None
+
+
+def apply_refresh_cooldown_retry(
+    retry_state: Any, api_error: Any, cooldown: float, label: str
+) -> str:
+    """Wait-and-retry bookkeeping for a cooldown-gated provider refresh (the CLI's 429
+    requestWithCooldown): re-arm the one-shot refresh, surface the cooldown as the turn's
+    Retry-After so ``compute_error_backoff`` waits it out — the same machinery a 429 uses —
+    and return the wait notice. The caller hands the notice back as a status line: the
+    recovery path also runs on the keep-alive timer thread, where nothing may print.
+    Provider-scoped: only the cooldown-gated refresh branch calls this."""
+    retry_state.provider_auth_refresh_attempted = False
+    body = getattr(api_error, "body", None)
+    merged = dict(body) if isinstance(body, dict) else {}
+    merged["retry_after"] = cooldown
+    api_error.body = merged
+    return f"⏱️ {label} refresh is rate-limited; waiting {cooldown:.0f}s before retrying..."

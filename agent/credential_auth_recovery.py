@@ -49,16 +49,6 @@ def key_was_judged(classified: Any) -> bool:
     return classified.reason is not FailoverReason.timeout
 
 
-def _feed_refresh_cooldown_backoff(api_error: Any, cooldown: float) -> None:
-    """Surface a provider refresh cooldown as the turn's Retry-After so ``compute_error_backoff``
-    waits it out before the next attempt — the same machinery a 429 uses. Provider-scoped: only
-    the cooldown-gated refresh branch calls this."""
-    body = getattr(api_error, "body", None)
-    merged = dict(body) if isinstance(body, dict) else {}
-    merged["retry_after"] = cooldown
-    api_error.body = merged
-
-
 def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
     """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
     ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
@@ -106,11 +96,10 @@ def _refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code
         # dead-grant sign-in failure: wait out the recorded cooldown, then re-attempt the refresh.
         cooldown = ask_on_error_path(profile, "credential_refresh_retry_after", None, reason="unauthorized")
         if isinstance(cooldown, (int, float)) and cooldown > 0:
-            retry.provider_auth_refresh_attempted = False
-            _feed_refresh_cooldown_backoff(api_error, cooldown)
-            return AuthRefresh(True, (*notes, ("status",
-                f"⏱️ {profile.display_name or profile.name} refresh is rate-limited; "
-                f"waiting {cooldown:.0f}s before retrying...")))
+            from agent.retry_utils import apply_refresh_cooldown_retry
+            notice = apply_refresh_cooldown_retry(
+                retry, api_error, cooldown, profile.display_name or profile.name)
+            return AuthRefresh(True, (*notes, ("status", notice)))
     if (agent.api_mode == "anthropic_messages" and hasattr(agent, "_anthropic_api_key")
             and not retry.anthropic_auth_retry_attempted):
         retry.anthropic_auth_retry_attempted = True

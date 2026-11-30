@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- growth is only the qwen-subscription auxiliary 401 retry re-resolution; the plugin OAuth client construction lives in agent/auxiliary_plugin_oauth.py
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →

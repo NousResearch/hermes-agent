@@ -1482,6 +1482,14 @@ def get_plugin_commands() -> dict[str, dict]:
     return _ensure_plugins_discovered()._plugin_commands
 
 
+def plugin_command_runs_mid_turn(registered: str | None) -> bool:
+    """True when the plugin command registered as *registered* (a name the dispatch resolver returned:
+    :func:`registered_plugin_command`, :func:`registered_command_key`; never a typed spelling) has
+    ``busy_policy="dispatch"``: the classic CLI and messaging run it while the turn runs."""
+    entry = get_plugin_commands().get(registered) if registered else None
+    return isinstance(entry, dict) and entry.get("busy_policy") == "dispatch"
+
+
 def get_plugin_auxiliary_tasks() -> list[dict[str, Any]]:
     """Plugin auxiliary-task registration dicts sorted by ``key`` (after idempotent discovery)."""
     manager = _ensure_plugins_discovered()
@@ -1515,12 +1523,16 @@ def get_plugin_toolsets() -> list[tuple]:
         from tools.registry import registry
     except Exception:
         return []
+    from toolsets import TOOLSETS
     # Group plugin tool names by their toolset, then map each toolset back to the plugin that
     # registered it (first owner wins) for the description.
     toolset_tools: dict[str, list[str]] = {}
     for tool_name in manager._plugin_tool_names:
         entry = registry.get_entry(tool_name)
-        if entry:
+        # A toolset that toolsets.py declares stays a core toolset when a plugin adds a tool to it,
+        # the rule toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
+        # be turned on for every platform (tools_config._enabled_plugin_toolsets).
+        if entry and entry.toolset not in TOOLSETS:
             toolset_tools.setdefault(entry.toolset, []).append(entry.name)
     toolset_plugin: dict[str, LoadedPlugin] = {}
     for loaded in manager._plugins.values():

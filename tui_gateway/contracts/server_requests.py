@@ -45,6 +45,9 @@ class ClarifyRequestParams(ServerRequestParams):
 
     questions: list[ClarifyQuestion]
     answers: dict[str, str | None] | None = None
+    # A plugin command's ``ctx.ask_choice``: the ``ask_owner`` its ``slash.exec`` carried, so the viewer
+    # that ran it answers it on the command's waiter, not in the turn's clarify (absent: the turn's own).
+    owner: str | None = None
 
 
 class ClarifyResult(Result):

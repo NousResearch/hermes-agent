@@ -19,6 +19,7 @@ from typing import Any, List, Optional
 
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
+from cron import inbox as _inbox
 
 
 # Log-record parity with the origin module.
@@ -227,8 +228,6 @@ def _maybe_mirror_cron_delivery(
         return
     try:
         from gateway.mirror import mirror_to_session
-        # USER role + labelled prefix, NOT assistant: an assistant-role mirror lands
-        # assistant→assistant and breaks strict alternation; consecutive user turns merge safely.
         # The brief is not the agent speaking; an assistant-role mirror lands as assistant→assistant after
         # the agent's last turn and breaks strict alternation (issue #2221, the exact failure #2313
         # removed). A user-role turn collapses safely via repair_message_sequence's consecutive-user merge
@@ -661,6 +660,8 @@ def _resolve_single_delivery_target(
     origin = _resolve_origin(job)
     if deliver_value == "local":
         return None
+    if _inbox.is_inbox_token(deliver_value):
+        return _inbox.target_for(job, lambda: _resolve_single_delivery_target(job, "origin", skipped=skipped))
     room_address = parse_room_deliver_token(deliver_value)
     if room_address is not None:
         return resolve_room_target(job, room_address)
@@ -1836,12 +1837,10 @@ def _deliver_result(
     external_execution = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER", "")
     if (external_execution and adapters is None
             and external_execution == str(job.get("execution_id") or "")
-            and any(target["platform"] not in (BOT_CHAT_PLATFORM, ROOM_PLATFORM) for target in targets)):
-        from cron.delivery_queue import enqueue_and_wait
-
+            and any(target["platform"] not in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM) for target in targets)):
+        from cron.delivery_queue import enqueue_and_wait, get_status
         _record_delivery_verification(job, [])
         error = enqueue_and_wait(external_execution, job, content, for_failure=for_failure)
-        from cron.delivery_queue import get_status
         delivery_status = get_status(external_execution)
         if delivery_status and delivery_status["status"] == "suppressed":
             job["_notification_all_targets_suppressed"] = True
@@ -1945,18 +1944,18 @@ def _deliver_result(
             # A queued, claimed or ambiguous send may still arrive; anything else reached nobody.
             reached += not bot_chat_error or bool(receipt and receipt["status"] in ("queued", "claimed", "ambiguous"))
             continue
-        if target["platform"] == ROOM_PLATFORM:
-            room_error = deliver_to_room(job, content, target["chat_id"], for_failure=for_failure)
-            delivery_errors.extend([room_error] if room_error else [])
-            reached += not room_error
+        if target["platform"] in (ROOM_PLATFORM, _inbox.INBOX_PLATFORM):  # local stores, no adapter
+            store_error = (deliver_to_room(job, content, target["chat_id"], for_failure=for_failure)
+                           if target["platform"] == ROOM_PLATFORM else _inbox.file_run(job, mirror_text))
+            delivery_errors.extend([store_error] if store_error else [])
+            reached += not store_error
             continue
         if target["platform"] == "local":
             from gateway.session_cron import deliver_to_local_chat
             from hermes_constants import get_hermes_home
             local_error = deliver_to_local_chat(get_hermes_home(), target["chat_id"],
                                                 cleaned_delivery_content, diagnostic=for_failure)
-            if local_error:
-                delivery_errors.append(local_error)
+            delivery_errors.extend([local_error] if local_error else [])
             reached += not local_error
             continue
 

@@ -11,6 +11,7 @@ import os
 import queue
 import threading
 from datetime import datetime
+from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.fallback_config import get_fallback_chain
 from pathlib import Path
 from rich.console import Console
@@ -533,6 +534,7 @@ class CLIInitMixin:
         self._slash_confirm_state = self._model_picker_state = None
         self._clarify_deadline = self._sudo_deadline = self._approval_deadline = self._slash_confirm_deadline = 0
         self._approval_lock = threading.Lock()
+        self._clarify_line = ClarifyLine()  # a turn and a mid-turn plugin command take turns on the panel
         try:  # composer placeholder chosen once so it stays stable on screen
             from hermes_cli.tips import get_random_composer_placeholder
             self._composer_placeholder = get_random_composer_placeholder()

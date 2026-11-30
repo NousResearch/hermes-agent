@@ -4,6 +4,9 @@ The plugin's hooks, tools and MCP servers live in the gateway, so its slash comm
 (``slash.exec``) and ``ctx.call_mcp`` reaches the connected servers. The CLI learns the command names
 from the gateway's ``commands.catalog``: no plugin code is imported or executed in the CLI process.
 """
+import queue
+from unittest.mock import ANY
+
 import pytest
 
 import cli as cli_mod
@@ -30,6 +33,12 @@ class _Conn:
 
     def call_until(self, method, _wake, **params):  # slash.exec: no answer deadline
         return self.call_tagged(method, **params)[0]
+
+    def owned_requests(self, owner):  # the command's own asks (none here)
+        return queue.Queue()
+
+    def drop_owned_requests(self, owner):
+        pass
 
     def call_tagged(self, method, **params):
         self.calls.append((method, params))
@@ -81,7 +90,7 @@ def test_plugin_command_runs_in_the_gateway(monkeypatch, capsys, local_plugin_re
     conn = _Conn({"mcp-status": "Ask the MCP server"})
     c = _cli(monkeypatch, conn)
     assert c._process_unregistered_slash("/mcp-status Deep Check", "/mcp-status deep check") is True
-    assert ("slash.exec", {"session_id": "local-s", "command": "mcp-status Deep Check"}) in conn.calls
+    assert ("slash.exec", {"session_id": "local-s", "command": "mcp-status Deep Check", "ask_owner": ANY}) in conn.calls
     assert "mcp says hi" in capsys.readouterr().out
     assert local_plugin_reads == []
 
@@ -500,3 +509,30 @@ def test_the_gateway_plugins_list_reply_carries_default_platforms_under_its_cont
     reply = asyncio.run(list_plugins(authority, actor, {}))
     assert reply["toolsets"][0]["default_platforms"] == ["slack"]
     METHODS["plugins.list"].result.model_validate(reply)
+
+
+def test_a_dispatch_command_the_gateway_gained_after_the_catalog_read_runs_mid_turn(monkeypatch):
+    """busy_policy="dispatch" on a plugin enabled after the CLI cached the catalog: the busy check reads
+    the catalog again on a miss (as dispatch does), so the command runs beside the turn instead of waiting."""
+    from hermes_cli import gateway_plugin_commands
+    conn = _Conn({})
+    c = _cli(monkeypatch, conn)
+    assert gateway_plugin_commands.runs_mid_turn(c, "side-look") is False  # caches a catalog without it
+    conn._plugins["side-look"] = "Look aside"
+    conn.extra["plugin_busy_commands"] = ["/side-look"]
+    assert gateway_plugin_commands.runs_mid_turn(c, "side-look") is True
+
+
+def test_every_spelling_idle_dispatch_resolves_runs_mid_turn(monkeypatch):
+    """The CLI's busy check resolves the typed name as idle dispatch does (``resolve``): each spelling
+    of a busy_policy="dispatch" command that idle runs, lowercased as the CLI types it, runs mid-turn."""
+    from hermes_cli import gateway_plugin_commands
+    conn = _Conn({"side-look": "Look aside", "side_snake": "Snake aside", "later": "Later"})
+    conn.extra["plugin_busy_commands"] = ["/side-look", "/side_snake"]
+    c = _cli(monkeypatch, conn)
+    for registered in ("side-look", "side_snake"):
+        swapped = registered.translate(str.maketrans("-_", "_-"))
+        for typed in {v.lower() for v in (registered, swapped, registered.upper(), swapped.title())}:
+            assert gateway_plugin_commands.resolve(c, typed) == registered, typed  # idle runs it
+            assert gateway_plugin_commands.runs_mid_turn(c, typed) is True, typed
+    assert gateway_plugin_commands.runs_mid_turn(c, "later") is False

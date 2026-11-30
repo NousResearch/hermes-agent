@@ -4007,6 +4007,7 @@ export interface CommandsCatalogResult {
   warning?: string
   plugin_discovery_error?: string
   plugin_commands?: Record<string, string>
+  plugin_busy_commands?: string[]
   retired?: Record<string, string>
 }
 export interface CommandCatalogMeta {
@@ -4056,6 +4057,7 @@ export interface SlashExecParams {
   session_id: string
   command: string
   profile?: string | null
+  ask_owner?: string | null
 }
 /** Plain worker/plugin text in ``output`` (+ ``warning``), or — when the command was rerouted to ``command.dispatch`` — that method's directive fields with ``type`` set. */
 export interface SlashExecResult {
@@ -4474,7 +4476,7 @@ export interface McpServersStatusResult {
   servers: McpServerRuntimeRow[]
   checked_at: number
 }
-/** Safe projection of ``tools.mcp_tool_discovery.get_mcp_status`` rows. */
+/** Safe projection of ``tools.mcp.discovery.get_mcp_status`` rows. */
 export interface McpServerRuntimeRow {
   name: string
   transport: string
@@ -5150,6 +5152,33 @@ export interface CronAdmissionParams {
 export interface CronCancelResult {
   ok: boolean
 }
+export interface InboxListParams {
+  profile?: string | null
+  limit?: number
+}
+export interface InboxListResult {
+  items: InboxItem[]
+  unread_count: number
+}
+/** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
+export interface InboxItem {
+  session_id: string
+  job_id: string
+  job_name: string
+  delivered_at: number
+  preview: string
+  unread: boolean
+  running: boolean
+}
+export interface InboxReadParams {
+  profile?: string | null
+  session_id: string
+  read?: boolean
+}
+export interface InboxReadResult {
+  session_id: string
+  unread: boolean
+}
 export interface KanbanRunParams {
   board: string
   task_id: string
@@ -5696,6 +5725,7 @@ export interface ClarifyRequestParams {
   session_id: string
   questions: ClarifyQuestion[]
   answers?: Record<string, string | null> | null
+  owner?: string | null
 }
 export interface ClarifyQuestion {
   qid: string
@@ -7268,6 +7298,10 @@ export interface CanonicalRpcMethods {
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
+  /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
+  'inbox.list': { params: InboxListParams; result: InboxListResult }
+  /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
+  'inbox.read': { params: InboxReadParams; result: InboxReadResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
@@ -7346,6 +7380,8 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.revoke',
   'groups.retry',
   'image.attach_bytes',
+  'inbox.list',
+  'inbox.read',
   'kanban.run',
   'profiles.list',
   'prompt.cancel',

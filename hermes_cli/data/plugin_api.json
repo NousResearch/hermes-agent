@@ -17,6 +17,7 @@
         "agent.browser_provider",
         "agent.context_engine",
         "agent.credential_pool",
+        "agent.credential_pool_plugin:external_process_pool_key",
         "agent.delegation_backends",
         "agent.delegation_provider",
         "hermes_cli.auth_model_picker:prompt_model_selection",

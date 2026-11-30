@@ -140,6 +140,51 @@ dependencies = ["fastapi", "pydantic"]
         assert "fastapi" in str(analysis["dependencies"].direct)
 
 
+def test_dependency_parsing_layouts():
+    """pyproject.toml parsing covers PEP 621, Poetry and truncated files."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        root = Path(tmpdir)
+
+        # PEP 621: [project].dependencies + optional-dependencies
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "pep621"\ndependencies = ["fastapi>=0.100", "pydantic"]\n'
+            '[project.optional-dependencies]\ndev = ["pytest"]\n',
+            encoding="utf-8",
+        )
+        project = Project.create("P", str(root))
+        deps = (
+            ProjectIntelligenceEngine().analyze_project(project)["dependencies"].direct
+        )
+        assert {"fastapi", "pydantic", "pytest"} <= set(deps)
+        # Version specifiers and extras markers must not leak into names
+        assert not any(char in d for d in deps for char in "<>=;")
+
+        # Poetry: dependencies live at the top level
+        (root / "pyproject.toml").write_text(
+            '[tool.poetry]\nname = "verse"\n'
+            '[tool.poetry.dependencies]\npython = "^3.11"\nrequests = "^2.31"\n',
+            encoding="utf-8",
+        )
+        project = Project.create("V", str(root))
+        deps = (
+            ProjectIntelligenceEngine().analyze_project(project)["dependencies"].direct
+        )
+        assert "requests" in deps
+
+        # Malformed pyproject: skipped without raising, other sources still parse
+        (root / "pyproject.toml").write_text(
+            "[project\nname = broken", encoding="utf-8"
+        )
+        (root / "requirements.txt").write_text(
+            "# comment\nflask>=2.0\n", encoding="utf-8"
+        )
+        project = Project.create("M", str(root))
+        deps = (
+            ProjectIntelligenceEngine().analyze_project(project)["dependencies"].direct
+        )
+        assert deps == ["flask"]
+
+
 def test_task_prioritization():
     """Test task prioritization."""
     project = Project.create("Test", "/tmp")
@@ -193,7 +238,9 @@ def test_skill_resolver():
     )
 
     resolver = SkillResolver()
-    matches = resolver.resolve_skills(task, {"languages": ["python"], "frameworks": ["fastapi"]})
+    matches = resolver.resolve_skills(
+        task, {"languages": ["python"], "frameworks": ["fastapi"]}
+    )
 
     assert isinstance(matches, list)
 
@@ -257,7 +304,9 @@ def test_job_planner():
     )
 
     planner = JobPlanner()
-    plan = planner.create_plan(task, {"languages": ["python"], "frameworks": ["fastapi"]})
+    plan = planner.create_plan(
+        task, {"languages": ["python"], "frameworks": ["fastapi"]}
+    )
 
     assert plan is not None
     assert len(plan.steps) > 0
@@ -271,6 +320,7 @@ def test_job_queue():
 
     # Create a minimal plan
     from autoschedule.models import ExecutionPlan
+
     plan = ExecutionPlan.create(
         task_id="test_task",
         project_id="test_project",
@@ -278,6 +328,7 @@ def test_job_queue():
     )
 
     from autoschedule.models import ScheduledJob, JobStatus
+
     job = ScheduledJob.create(
         task_id="test_task",
         project_id="test_project",
@@ -315,6 +366,7 @@ def test_verification_engine():
     engine = VerificationEngine()
 
     from autoschedule.models import ExecutionPlan, ScheduledJob
+
     plan = ExecutionPlan.create(
         task_id="test_task",
         project_id="test_project",
@@ -332,11 +384,13 @@ def test_verification_engine():
     assert engine._should_run_verification(VerificationType.UNIT_TESTS) is True
     assert engine._should_run_verification(VerificationType.BUILD) is True
     assert engine._should_run_verification(VerificationType.SECURITY_CHECK) is False
-    # Blocking gate: only typecheck and build failures block completion today
-    # (a failing unit-test suite does NOT — see report, flagged for review).
+    # A required check must be able to fail the job (a red suite under
+    # require_tests used to pass as COMPLETED); optional checks never block.
     assert engine._is_blocking_verification(VerificationType.TYPE_CHECK) is True
     assert engine._is_blocking_verification(VerificationType.BUILD) is True
-    assert engine._is_blocking_verification(VerificationType.GIT_DIFF_REVIEW) is False
+    assert engine._is_blocking_verification(VerificationType.UNIT_TESTS) is True
+    assert engine._is_blocking_verification(VerificationType.LINT) is True
+    assert engine._is_blocking_verification(VerificationType.SECURITY_CHECK) is False
 
 
 def test_recovery_engine():
@@ -344,6 +398,7 @@ def test_recovery_engine():
     engine = RecoveryEngine()
 
     from autoschedule.models import ExecutionPlan, ScheduledJob
+
     plan = ExecutionPlan.create(
         task_id="test_task",
         project_id="test_project",

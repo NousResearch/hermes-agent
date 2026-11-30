@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class AgentResolverConfig:
     """Configuration for agent resolution."""
+
     prefer_specialized: bool = True
     max_candidates: int = 5
     consider_workload: bool = True
@@ -22,7 +23,12 @@ class AgentResolverConfig:
 
 # Agent type mapping for task types
 TASK_TYPE_AGENT_MAP = {
-    TaskType.FEATURE: [AgentType.CODING, AgentType.FULLSTACK, AgentType.BACKEND, AgentType.FRONTEND],
+    TaskType.FEATURE: [
+        AgentType.CODING,
+        AgentType.FULLSTACK,
+        AgentType.BACKEND,
+        AgentType.FRONTEND,
+    ],
     TaskType.BUG: [AgentType.DEBUGGING, AgentType.CODING, AgentType.TESTING],
     TaskType.TECH_DEBT: [AgentType.CODING, AgentType.REFACTORING],
     TaskType.DOCUMENTATION: [AgentType.DOCUMENTATION, AgentType.CODING],
@@ -37,6 +43,7 @@ TASK_TYPE_AGENT_MAP = {
 @dataclass
 class AgentCandidate:
     """An agent candidate with scoring."""
+
     agent: AgentProfile
     score: float
     reasons: list[str] = field(default_factory=list)
@@ -49,8 +56,12 @@ class AgentResolver:
         self.config = config or AgentResolverConfig()
         self.workload_manager = get_workload_manager()
 
-    def resolve_agent(self, task: Task, required_skills: Optional[list[str]] = None,
-                      project_context: Optional[dict[str, Any]] = None) -> Optional[AgentCandidate]:
+    def resolve_agent(
+        self,
+        task: Task,
+        required_skills: Optional[list[str]] = None,
+        project_context: Optional[dict[str, Any]] = None,
+    ) -> Optional[AgentCandidate]:
         """Resolve the best agent for a task."""
         # Get candidate agents
         candidates = self._get_candidates(task, required_skills, project_context)
@@ -67,11 +78,17 @@ class AgentResolver:
 
         # Return top candidate
         best = scored[0]
-        logger.info(f"Selected agent {best.agent.name} for task {task.task_id} (score: {best.score:.2f})")
+        logger.info(
+            f"Selected agent {best.agent.name} for task {task.task_id} (score: {best.score:.2f})"
+        )
         return best
 
-    def _get_candidates(self, task: Task, required_skills: Optional[list[str]] = None,
-                        project_context: Optional[dict[str, Any]] = None) -> list[AgentProfile]:
+    def _get_candidates(
+        self,
+        task: Task,
+        required_skills: Optional[list[str]] = None,
+        project_context: Optional[dict[str, Any]] = None,
+    ) -> list[AgentProfile]:
         """Get candidate agents for a task."""
         # Determine preferred agent types
         preferred_types = TASK_TYPE_AGENT_MAP.get(task.task_type, [AgentType.GENERAL])
@@ -80,16 +97,14 @@ class AgentResolver:
 
         for agent_type in preferred_types:
             agents = self.workload_manager.get_available_agents(
-                required_skills=required_skills or [],
-                required_type=agent_type
+                required_skills=required_skills or [], required_type=agent_type
             )
             candidates.extend(agents)
 
         # If no specialized agents, try general
         if not candidates and self.config.prefer_specialized:
             general_agents = self.workload_manager.get_available_agents(
-                required_skills=required_skills,
-                required_type=AgentType.GENERAL
+                required_skills=required_skills, required_type=AgentType.GENERAL
             )
             candidates.extend(general_agents)
 
@@ -101,10 +116,14 @@ class AgentResolver:
                 seen.add(agent.agent_id)
                 unique.append(agent)
 
-        return unique[:self.config.max_candidates]
+        return unique[: self.config.max_candidates]
 
-    def _score_candidates(self, candidates: list[AgentProfile], task: Task,
-                           project_context: dict[str, Any] = None) -> list[AgentCandidate]:
+    def _score_candidates(
+        self,
+        candidates: list[AgentProfile],
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+    ) -> list[AgentCandidate]:
         """Score agent candidates."""
         scored = []
 
@@ -113,7 +132,9 @@ class AgentResolver:
             reasons = []
 
             # Base score from availability
-            capacity_ratio = 1.0 - (agent.current_jobs / max(1, agent.max_concurrent_jobs))
+            capacity_ratio = 1.0 - (
+                agent.current_jobs / max(1, agent.max_concurrent_jobs)
+            )
             score += capacity_ratio * 30
             if capacity_ratio > 0.8:
                 reasons.append("High availability")
@@ -134,7 +155,9 @@ class AgentResolver:
                 idx = preferred_types.index(agent.type)
                 bonus = (len(preferred_types) - idx) * 5
                 score += bonus
-                reasons.append(f"Specialized for {task.task_type.value} (rank {idx + 1})")
+                reasons.append(
+                    f"Specialized for {task.task_type.value} (rank {idx + 1})"
+                )
 
             # Success rate
             if self.config.consider_success_rate:
@@ -162,13 +185,19 @@ class AgentResolver:
                     score += 5
                     reasons.append("Historically faster than estimated")
 
-            scored.append(AgentCandidate(agent=agent, score=max(0, score), reasons=reasons))
+            scored.append(
+                AgentCandidate(agent=agent, score=max(0, score), reasons=reasons)
+            )
 
         return scored
 
-    def get_agent_recommendations(self, task: Task, required_skills: Optional[list[str]] = None,
-                                   project_context: Optional[dict[str, Any]] = None,
-                                   top_n: int = 3) -> list[AgentCandidate]:
+    def get_agent_recommendations(
+        self,
+        task: Task,
+        required_skills: Optional[list[str]] = None,
+        project_context: Optional[dict[str, Any]] = None,
+        top_n: int = 3,
+    ) -> list[AgentCandidate]:
         """Get top N agent recommendations with explanations."""
         candidates = self._get_candidates(task, required_skills, project_context)
         scored = self._score_candidates(candidates, task, project_context)
@@ -180,10 +209,12 @@ class AgentResolver:
         lines = [
             f"Selected Agent: {candidate.agent.name} ({candidate.agent.type.value})",
             f"Score: {candidate.score:.2f}/100",
-            f"Reasons:",
+            "Reasons:",
         ]
         for reason in candidate.reasons:
             lines.append(f"  - {reason}")
-        lines.append(f"Current Load: {candidate.agent.current_jobs}/{candidate.agent.max_concurrent_jobs}")
+        lines.append(
+            f"Current Load: {candidate.agent.current_jobs}/{candidate.agent.max_concurrent_jobs}"
+        )
         lines.append(f"Success Rate: {candidate.agent.success_rate:.0%}")
         return "\n".join(lines)

@@ -20,6 +20,7 @@ class SkillResolverConfig:
     ``skills_dir=None`` (default) resolves to ``<active Hermes home>/skills`` via
     :func:`autoschedule.paths.hermes_subpath`; a configured absolute path wins.
     """
+
     skills_dir: Optional[str] = None
     min_relevance_score: float = 0.3
     max_skills_per_task: int = 10
@@ -30,6 +31,7 @@ class SkillResolverConfig:
 @dataclass
 class SkillMatch:
     """A skill match with relevance score."""
+
     skill_name: str
     skill_path: Path
     relevance_score: float
@@ -69,7 +71,6 @@ class SkillResolver:
         "r": ["r ", "rstats", "cran"],
         "julia": ["julia", "julialang"],
         "shell": ["bash", "shell", "sh ", "zsh", "fish"],
-
         # Frameworks
         "react": ["react", "jsx", "hooks", "nextjs", "gatsby", "remix"],
         "vue": ["vue", "nuxt", "vuetify"],
@@ -83,66 +84,198 @@ class SkillResolver:
         "rails": ["rails", "active-record", "action-cable"],
         "laravel": ["laravel", "eloquent", "blade"],
         "dotnet": ["aspnet", "entity-framework", "ef core"],
-
         # Databases
         "postgresql": ["postgresql", "postgres", "psql"],
         "mysql": ["mysql", "mariadb"],
         "sqlite": ["sqlite"],
         "mongodb": ["mongodb", "mongo", "mongoose"],
         "redis": ["redis", "ioredis"],
-        "database": ["sql", "orm", "database", "db", "migration", "prisma", "sqlalchemy", "gorm"],
-
+        "database": [
+            "sql",
+            "orm",
+            "database",
+            "db",
+            "migration",
+            "prisma",
+            "sqlalchemy",
+            "gorm",
+        ],
         # DevOps
         "docker": ["docker", "dockerfile", "container", "docker-compose"],
         "kubernetes": ["kubernetes", "k8s", "helm", "kubectl", "istio"],
-        "ci-cd": ["ci", "cd", "github-actions", "gitlab-ci", "jenkins", "circleci", "travis"],
+        "ci-cd": [
+            "ci",
+            "cd",
+            "github-actions",
+            "gitlab-ci",
+            "jenkins",
+            "circleci",
+            "travis",
+        ],
         "terraform": ["terraform", "iac", "infrastructure-as-code"],
         "ansible": ["ansible", "playbook"],
         "aws": ["aws", "amazon web services", "ec2", "s3", "lambda", "rds"],
         "gcp": ["gcp", "google cloud", "cloud-run", "cloud-functions"],
         "azure": ["azure", "microsoft azure"],
-
         # Testing
-        "testing": ["test", "pytest", "jest", "vitest", "mocha", "cypress", "playwright",
-                    "junit", "testng", "mockito", "testing-library"],
+        "testing": [
+            "test",
+            "pytest",
+            "jest",
+            "vitest",
+            "mocha",
+            "cypress",
+            "playwright",
+            "junit",
+            "testng",
+            "mockito",
+            "testing-library",
+        ],
         "unit-tests": ["unit test", "unit-test"],
-        "integration-tests": ["integration test", "integration-test", "e2e", "end-to-end"],
+        "integration-tests": [
+            "integration test",
+            "integration-test",
+            "e2e",
+            "end-to-end",
+        ],
         "tdd": ["tdd", "test-driven"],
-
         # Security
-        "security": ["security", "auth", "authentication", "authorization", "oauth", "oidc",
-                     "jwt", "ssl", "tls", "encryption", "vulnerability", "penetration"],
+        "security": [
+            "security",
+            "auth",
+            "authentication",
+            "authorization",
+            "oauth",
+            "oidc",
+            "jwt",
+            "ssl",
+            "tls",
+            "encryption",
+            "vulnerability",
+            "penetration",
+        ],
         "oauth2": ["oauth2", "oauth 2", "openid connect", "oidc"],
-        "authentication": ["authentication", "login", "signup", "session", "cookie", "token"],
-
+        "authentication": [
+            "authentication",
+            "login",
+            "signup",
+            "session",
+            "cookie",
+            "token",
+        ],
         # Frontend
-        "frontend": ["frontend", "ui", "ux", "css", "scss", "tailwind", "bootstrap",
-                     "styled-components", "emotion", "responsive", "accessibility", "a11y"],
+        "frontend": [
+            "frontend",
+            "ui",
+            "ux",
+            "css",
+            "scss",
+            "tailwind",
+            "bootstrap",
+            "styled-components",
+            "emotion",
+            "responsive",
+            "accessibility",
+            "a11y",
+        ],
         "ui-design": ["design", "figma", "sketch", "ui design", "user interface"],
         "accessibility": ["accessibility", "a11y", "wcag", "aria"],
-
         # Backend
-        "backend": ["backend", "api", "rest", "graphql", "grpc", "microservice",
-                    "server", "service", "middleware", "webhook"],
+        "backend": [
+            "backend",
+            "api",
+            "rest",
+            "graphql",
+            "grpc",
+            "microservice",
+            "server",
+            "service",
+            "middleware",
+            "webhook",
+        ],
         "api-development": ["api design", "openapi", "swagger", "api development"],
-
         # Data Science / ML
-        "machine-learning": ["machine learning", "ml", "ai", "neural network", "deep learning",
-                             "pytorch", "tensorflow", "keras", "scikit-learn", "huggingface"],
-        "data-science": ["data science", "pandas", "numpy", "jupyter", "analysis", "visualization"],
-
+        "machine-learning": [
+            "machine learning",
+            "ml",
+            "ai",
+            "neural network",
+            "deep learning",
+            "pytorch",
+            "tensorflow",
+            "keras",
+            "scikit-learn",
+            "huggingface",
+        ],
+        "data-science": [
+            "data science",
+            "pandas",
+            "numpy",
+            "jupyter",
+            "analysis",
+            "visualization",
+        ],
         # Other
-        "documentation": ["documentation", "docs", "readme", "markdown", "mkdocs", "sphinx",
-                          "technical writing", "api docs"],
-        "debugging": ["debug", "debugging", "troubleshoot", "profiling", "logging", "monitoring"],
-        "performance": ["performance", "optimization", "benchmark", "profiling", "caching"],
-        "refactoring": ["refactor", "refactoring", "clean code", "code quality", "technical debt"],
+        "documentation": [
+            "documentation",
+            "docs",
+            "readme",
+            "markdown",
+            "mkdocs",
+            "sphinx",
+            "technical writing",
+            "api docs",
+        ],
+        "debugging": [
+            "debug",
+            "debugging",
+            "troubleshoot",
+            "profiling",
+            "logging",
+            "monitoring",
+        ],
+        "performance": [
+            "performance",
+            "optimization",
+            "benchmark",
+            "profiling",
+            "caching",
+        ],
+        "refactoring": [
+            "refactor",
+            "refactoring",
+            "clean code",
+            "code quality",
+            "technical debt",
+        ],
         "code-review": ["code review", "pull request", "pr review", "review"],
-        "architecture": ["architecture", "system design", "design patterns", "microservices",
-                         "event-driven", "domain-driven", "ddd"],
-        "devops": ["devops", "sre", "infrastructure", "deployment", "release", "observability"],
-        "monitoring": ["monitoring", "observability", "prometheus", "grafana", "datadog",
-                       "logging", "tracing", "metrics"],
+        "architecture": [
+            "architecture",
+            "system design",
+            "design patterns",
+            "microservices",
+            "event-driven",
+            "domain-driven",
+            "ddd",
+        ],
+        "devops": [
+            "devops",
+            "sre",
+            "infrastructure",
+            "deployment",
+            "release",
+            "observability",
+        ],
+        "monitoring": [
+            "monitoring",
+            "observability",
+            "prometheus",
+            "grafana",
+            "datadog",
+            "logging",
+            "tracing",
+            "metrics",
+        ],
     }
 
     def __init__(self, config: Optional[SkillResolverConfig] = None):
@@ -183,11 +316,15 @@ class SkillResolver:
 
             # Extract frontmatter
             import re
-            frontmatter_match = re.match(r"^---\s*\n(.*?)\n---\s*\n", content, re.DOTALL)
+
+            frontmatter_match = re.match(
+                r"^---\s*\n(.*?)\n---\s*\n", content, re.DOTALL
+            )
             if not frontmatter_match:
                 return None
 
             import yaml
+
             frontmatter = yaml.safe_load(frontmatter_match.group(1))
             if not isinstance(frontmatter, dict):
                 return None
@@ -195,9 +332,6 @@ class SkillResolver:
             name = frontmatter.get("name", skill_dir.name)
             description = frontmatter.get("description", "")
             category = frontmatter.get("category", "")
-            platforms = frontmatter.get("platforms", [])
-            environments = frontmatter.get("environments", [])
-            requires_apps = frontmatter.get("requires_apps", [])
 
             # Determine trust level
             trust_level = self._determine_trust_level(skill_dir, frontmatter)
@@ -218,7 +352,9 @@ class SkillResolver:
             logger.debug(f"Failed to parse skill {skill_file}: {e}")
             return None
 
-    def _determine_trust_level(self, skill_dir: Path, frontmatter: dict) -> SkillTrustLevel:
+    def _determine_trust_level(
+        self, skill_dir: Path, frontmatter: dict
+    ) -> SkillTrustLevel:
         """Determine skill trust level."""
         # Built-in skills
         if "built-in" in str(skill_dir).lower() or frontmatter.get("builtin", False):
@@ -252,7 +388,9 @@ class SkillResolver:
 
         return list(set(tags))
 
-    def resolve_skills(self, task: Task, project_context: dict[str, Any] = None) -> list[SkillMatch]:
+    def resolve_skills(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[SkillMatch]:
         """Resolve required skills for a task."""
         # Start with explicitly required skills
         required_skills = set(task.required_skills)
@@ -283,22 +421,34 @@ class SkillResolver:
         unique_matches.sort(key=lambda m: m.relevance_score, reverse=True)
 
         # Limit
-        unique_matches = unique_matches[:self.config.max_skills_per_task]
+        unique_matches = unique_matches[: self.config.max_skills_per_task]
 
         # Filter by minimum relevance
-        unique_matches = [m for m in unique_matches if m.relevance_score >= self.config.min_relevance_score]
+        unique_matches = [
+            m
+            for m in unique_matches
+            if m.relevance_score >= self.config.min_relevance_score
+        ]
 
         # Filter by trust level if not allowing unknown
         if not self.config.allow_unknown_skills:
-            unique_matches = [m for m in unique_matches
-                              if m.trust_level in (SkillTrustLevel.BUILTIN_TRUSTED,
-                                                   SkillTrustLevel.USER_APPROVED,
-                                                   SkillTrustLevel.VERIFIED_THIRD_PARTY)]
+            unique_matches = [
+                m
+                for m in unique_matches
+                if m.trust_level
+                in (
+                    SkillTrustLevel.BUILTIN_TRUSTED,
+                    SkillTrustLevel.USER_APPROVED,
+                    SkillTrustLevel.VERIFIED_THIRD_PARTY,
+                )
+            ]
 
         logger.debug(f"Resolved {len(unique_matches)} skills for task {task.task_id}")
         return unique_matches
 
-    def _infer_skills_from_task(self, task: Task, project_context: dict[str, Any] = None) -> set[str]:
+    def _infer_skills_from_task(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> set[str]:
         """Infer skills from task title, description, and context."""
         inferred = set()
 
@@ -343,38 +493,50 @@ class SkillResolver:
 
         return inferred
 
-    def _match_skill(self, skill_name: str, task: Task,
-                     project_context: dict[str, Any] = None) -> list[SkillMatch]:
+    def _match_skill(
+        self,
+        skill_name: str,
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+    ) -> list[SkillMatch]:
         """Match a skill name against available skills."""
         matches = []
 
         # Exact match
         if skill_name in self._skill_index:
             match = self._skill_index[skill_name]
-            match.relevance_score = self._calculate_relevance(match, task, project_context)
+            match.relevance_score = self._calculate_relevance(
+                match, task, project_context
+            )
             matches.append(match)
             return matches
 
         # Fuzzy match
         for indexed_name, match in self._skill_index.items():
             if self._fuzzy_match(skill_name, indexed_name):
-                match.relevance_score = self._calculate_relevance(match, task, project_context)
+                match.relevance_score = self._calculate_relevance(
+                    match, task, project_context
+                )
                 matches.append(match)
 
         # If no match found, create a placeholder for missing skill
         if not matches:
-            matches.append(SkillMatch(
-                skill_name=skill_name,
-                skill_path=Path(""),
-                relevance_score=0.5,
-                trust_level=SkillTrustLevel.UNKNOWN,
-                description=f"Missing skill: {skill_name}",
-                required_by=[task.task_id],
-            ))
+            matches.append(
+                SkillMatch(
+                    skill_name=skill_name,
+                    skill_path=Path(""),
+                    relevance_score=0.5,
+                    trust_level=SkillTrustLevel.UNKNOWN,
+                    description=f"Missing skill: {skill_name}",
+                    required_by=[task.task_id],
+                )
+            )
 
         return matches
 
-    def _find_relevant_skills(self, task: Task, project_context: dict[str, Any] = None) -> list[SkillMatch]:
+    def _find_relevant_skills(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[SkillMatch]:
         """Find skills relevant to the task but not explicitly required."""
         matches = []
 
@@ -386,8 +548,12 @@ class SkillResolver:
 
         return matches
 
-    def _calculate_relevance(self, match: SkillMatch, task: Task,
-                              project_context: dict[str, Any] = None) -> float:
+    def _calculate_relevance(
+        self,
+        match: SkillMatch,
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+    ) -> float:
         """Calculate relevance score for a skill match."""
         score = 0.0
 
@@ -439,20 +605,31 @@ class SkillResolver:
 
         # Levenshtein-like similarity
         from difflib import SequenceMatcher
+
         return SequenceMatcher(None, query, target).ratio() > 0.8
 
-    def get_missing_skills(self, task: Task, project_context: dict[str, Any] = None) -> list[str]:
+    def get_missing_skills(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[str]:
         """Get list of required skills that are not available."""
         matches = self.resolve_skills(task, project_context)
-        return [m.skill_name for m in matches
-                if m.trust_level == SkillTrustLevel.UNKNOWN or not m.skill_path.exists()]
+        return [
+            m.skill_name
+            for m in matches
+            if m.trust_level == SkillTrustLevel.UNKNOWN or not m.skill_path.exists()
+        ]
 
-    def can_execute_with_available_skills(self, task: Task,
-                                           project_context: dict[str, Any] = None) -> tuple[bool, list[str]]:
+    def can_execute_with_available_skills(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> tuple[bool, list[str]]:
         """Check if task can be executed with available skills."""
         matches = self.resolve_skills(task, project_context)
-        missing = [m.skill_name for m in matches
-                   if m.trust_level == SkillTrustLevel.UNKNOWN or m.trust_level == SkillTrustLevel.UNTRUSTED]
+        missing = [
+            m.skill_name
+            for m in matches
+            if m.trust_level == SkillTrustLevel.UNKNOWN
+            or m.trust_level == SkillTrustLevel.UNTRUSTED
+        ]
 
         return len(missing) == 0, missing
 

@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class NormalizationConfig:
     """Configuration for task normalization."""
+
     similarity_threshold: float = 0.85
     enable_semantic_dedup: bool = True
     max_description_length: int = 5000
@@ -27,6 +28,7 @@ class NormalizationConfig:
 @dataclass
 class DuplicateGroup:
     """A group of duplicate tasks."""
+
     primary: Task
     duplicates: list[Task]
     similarity_scores: dict[str, float]
@@ -55,7 +57,9 @@ class TaskNormalizer:
         """Normalize a single task."""
         # Trim description
         if len(task.description) > self.config.max_description_length:
-            task.description = task.description[:self.config.max_description_length] + "..."
+            task.description = (
+                task.description[: self.config.max_description_length] + "..."
+            )
 
         # Ensure title is reasonable
         if len(task.title) > 200:
@@ -68,7 +72,7 @@ class TaskNormalizer:
         task.complexity = max(1, min(10, task.complexity))
 
         # Generate stable identifier if not present
-        if not hasattr(task, 'stable_id') or not task.stable_id:
+        if not hasattr(task, "stable_id") or not task.stable_id:
             task.stable_id = self._generate_stable_id(task)
 
         # Update timestamp
@@ -82,12 +86,16 @@ class TaskNormalizer:
         content = f"{task.source_reference}|{task.title}|{task.project_id}"
         return hashlib.sha256(content.encode()).hexdigest()[:16]
 
-    def deduplicate_tasks(self, tasks: list[Task]) -> tuple[list[Task], list[DuplicateGroup]]:
+    def deduplicate_tasks(
+        self, tasks: list[Task]
+    ) -> tuple[list[Task], list[DuplicateGroup]]:
         """Deduplicate tasks using stable IDs and semantic similarity."""
         # First pass: exact stable ID matching
         by_stable_id: dict[str, list[Task]] = {}
         for task in tasks:
-            stable_id = getattr(task, 'stable_id', None) or self._generate_stable_id(task)
+            stable_id = getattr(task, "stable_id", None) or self._generate_stable_id(
+                task
+            )
             task.stable_id = stable_id
             if stable_id not in by_stable_id:
                 by_stable_id[stable_id] = []
@@ -103,11 +111,13 @@ class TaskNormalizer:
                 # Keep the most complete task (most metadata, earliest source)
                 primary = self._select_primary_task(group)
                 duplicates = [t for t in group if t != primary]
-                duplicate_groups.append(DuplicateGroup(
-                    primary=primary,
-                    duplicates=duplicates,
-                    similarity_scores={d.task_id: 1.0 for d in duplicates}
-                ))
+                duplicate_groups.append(
+                    DuplicateGroup(
+                        primary=primary,
+                        duplicates=duplicates,
+                        similarity_scores={d.task_id: 1.0 for d in duplicates},
+                    )
+                )
                 # Merge metadata from duplicates
                 self._merge_task_metadata(primary, duplicates)
                 unique_tasks.append(primary)
@@ -117,12 +127,15 @@ class TaskNormalizer:
             unique_tasks, semantic_groups = self._semantic_deduplicate(unique_tasks)
             duplicate_groups.extend(semantic_groups)
 
-        logger.info(f"Deduplicated {len(tasks)} tasks to {len(unique_tasks)} unique tasks "
-                   f"({len(duplicate_groups)} duplicate groups)")
+        logger.info(
+            f"Deduplicated {len(tasks)} tasks to {len(unique_tasks)} unique tasks "
+            f"({len(duplicate_groups)} duplicate groups)"
+        )
         return unique_tasks, duplicate_groups
 
     def _select_primary_task(self, tasks: list[Task]) -> Task:
         """Select the primary task from a group of duplicates."""
+
         # Score tasks by completeness
         def score_task(task: Task) -> int:
             score = 0
@@ -188,7 +201,9 @@ class TaskNormalizer:
             for key, value in dup.metadata.items():
                 if key not in primary.metadata:
                     primary.metadata[key] = value
-                elif isinstance(value, list) and isinstance(primary.metadata[key], list):
+                elif isinstance(value, list) and isinstance(
+                    primary.metadata[key], list
+                ):
                     # Merge lists
                     for item in value:
                         if item not in primary.metadata[key]:
@@ -200,7 +215,9 @@ class TaskNormalizer:
             if dup.source.value not in primary.metadata["sources"]:
                 primary.metadata["sources"].append(dup.source.value)
 
-    def _semantic_deduplicate(self, tasks: list[Task]) -> tuple[list[Task], list[DuplicateGroup]]:
+    def _semantic_deduplicate(
+        self, tasks: list[Task]
+    ) -> tuple[list[Task], list[DuplicateGroup]]:
         """Deduplicate using semantic similarity of titles and descriptions."""
         unique = []
         duplicate_groups = []
@@ -220,11 +237,13 @@ class TaskNormalizer:
                 is_duplicate = True
                 # Merge into best_match
                 self._merge_task_metadata(best_match, [task])
-                duplicate_groups.append(DuplicateGroup(
-                    primary=best_match,
-                    duplicates=[task],
-                    similarity_scores={task.task_id: best_score}
-                ))
+                duplicate_groups.append(
+                    DuplicateGroup(
+                        primary=best_match,
+                        duplicates=[task],
+                        similarity_scores={task.task_id: best_score},
+                    )
+                )
 
             if not is_duplicate:
                 unique.append(task)
@@ -234,7 +253,9 @@ class TaskNormalizer:
     def _compute_similarity(self, task1: Task, task2: Task) -> float:
         """Compute similarity between two tasks."""
         # Title similarity
-        title_sim = SequenceMatcher(None, task1.title.lower(), task2.title.lower()).ratio()
+        title_sim = SequenceMatcher(
+            None, task1.title.lower(), task2.title.lower()
+        ).ratio()
 
         # Description similarity (truncated for performance)
         desc1 = task1.description[:500].lower()
@@ -257,17 +278,22 @@ class TaskNormalizer:
         # Weighted combination
         return (title_sim * 0.5) + (desc_sim * 0.3) + (src_sim * 0.2)
 
-    def reconcile_task_status(self, existing_tasks: list[Task],
-                               discovered_tasks: list[Task]) -> list[Task]:
+    def reconcile_task_status(
+        self, existing_tasks: list[Task], discovered_tasks: list[Task]
+    ) -> list[Task]:
         """Reconcile status of existing tasks with newly discovered ones."""
         # Index existing tasks by stable_id
-        existing_by_id = {getattr(t, 'stable_id', None) or self._generate_stable_id(t): t
-                          for t in existing_tasks}
+        existing_by_id = {
+            getattr(t, "stable_id", None) or self._generate_stable_id(t): t
+            for t in existing_tasks
+        }
 
         reconciled = []
 
         for discovered in discovered_tasks:
-            stable_id = getattr(discovered, 'stable_id', None) or self._generate_stable_id(discovered)
+            stable_id = getattr(
+                discovered, "stable_id", None
+            ) or self._generate_stable_id(discovered)
             discovered.stable_id = stable_id
 
             if stable_id in existing_by_id:
@@ -276,8 +302,7 @@ class TaskNormalizer:
                 if self._is_status_further_along(existing.status, discovered.status):
                     discovered.status = existing.status
                 # Preserve existing priority if higher
-                if existing.priority > discovered.priority:
-                    discovered.priority = existing.priority
+                discovered.priority = max(discovered.priority, existing.priority)
                 # Preserve metadata
                 discovered.metadata.update(existing.metadata)
                 reconciled.append(discovered)
@@ -285,7 +310,10 @@ class TaskNormalizer:
                 reconciled.append(discovered)
 
         # Add tasks that were in existing but not in discovered (potentially completed/removed)
-        discovered_ids = {getattr(t, 'stable_id', None) or self._generate_stable_id(t) for t in discovered_tasks}
+        discovered_ids = {
+            getattr(t, "stable_id", None) or self._generate_stable_id(t)
+            for t in discovered_tasks
+        }
         for stable_id, existing in existing_by_id.items():
             if stable_id not in discovered_ids:
                 # Task no longer discovered - could be completed or stale
@@ -296,7 +324,9 @@ class TaskNormalizer:
 
         return reconciled
 
-    def _is_status_further_along(self, status1: TaskStatus, status2: TaskStatus) -> bool:
+    def _is_status_further_along(
+        self, status1: TaskStatus, status2: TaskStatus
+    ) -> bool:
         """Check if status1 is further along than status2."""
         order = {
             TaskStatus.DISCOVERED: 0,
@@ -316,14 +346,20 @@ class TaskNormalizer:
         }
         return order.get(status1, 0) > order.get(status2, 0)
 
-    def detect_stale_tasks(self, tasks: list[Task], max_age_days: int = 30) -> list[Task]:
+    def detect_stale_tasks(
+        self, tasks: list[Task], max_age_days: int = 30
+    ) -> list[Task]:
         """Detect tasks that haven't been updated in a long time."""
         stale = []
         now = datetime.now()
 
         for task in tasks:
             age = (now - task.updated_at).days
-            if age > max_age_days and task.status in (TaskStatus.PENDING, TaskStatus.DISCOVERED, TaskStatus.PLANNED):
+            if age > max_age_days and task.status in (
+                TaskStatus.PENDING,
+                TaskStatus.DISCOVERED,
+                TaskStatus.PLANNED,
+            ):
                 task.metadata["stale"] = True
                 task.metadata["stale_days"] = age
                 stale.append(task)

@@ -1,7 +1,9 @@
 """Harness Resolver - selects the appropriate execution harness for tasks."""
 
+import asyncio
 import logging
 import os
+import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -11,10 +13,27 @@ from autoschedule.models import HarnessProfile, Task, TaskType
 
 logger = logging.getLogger(__name__)
 
+# Availability probes run short commands (``<tool> --version``, ``docker info``), but
+# unbounded and on the event loop they would hang every concurrent resolution: a wedged
+# Docker daemon blocks forever and a blocking probe starves the loop.
+_PROBE_TIMEOUT_SECONDS = 10.0
+
+
+async def _probe(command: list[str]) -> subprocess.CompletedProcess:
+    """Run a short availability probe off the event loop, bounded and check-free."""
+    return await asyncio.to_thread(
+        subprocess.run,
+        command,
+        capture_output=True,
+        timeout=_PROBE_TIMEOUT_SECONDS,
+        check=False,
+    )
+
 
 @dataclass
 class HarnessResolverConfig:
     """Configuration for harness resolution."""
+
     prefer_isolated: bool = True
     prefer_local: bool = True
     cost_optimization: bool = True
@@ -42,11 +61,13 @@ class ExecutionHarness(ABC):
         pass
 
     @abstractmethod
-    async def estimate_cost(self, task: 'ScheduledTask') -> float:
+    async def estimate_cost(self, task: "ScheduledTask") -> float:
         pass
 
     @abstractmethod
-    async def execute(self, task: 'ScheduledTask', context: 'ExecutionContext') -> 'ExecutionResult':
+    async def execute(
+        self, task: "ScheduledTask", context: "ExecutionContext"
+    ) -> "ExecutionResult":
         pass
 
     @abstractmethod
@@ -54,17 +75,20 @@ class ExecutionHarness(ABC):
         pass
 
     @abstractmethod
-    async def get_status(self, job_id: str) -> 'JobStatus':
+    async def get_status(self, job_id: str) -> "JobStatus":
         pass
 
     @abstractmethod
-    async def validate_environment(self, project: 'ProjectContext') -> 'EnvironmentValidation':
+    async def validate_environment(
+        self, project: "ProjectContext"
+    ) -> "EnvironmentValidation":
         pass
 
 
 @dataclass
 class HarnessProfile:
     """Profile of an execution harness."""
+
     harness_id: str
     name: str
     capabilities: list[str] = field(default_factory=list)
@@ -87,10 +111,11 @@ class HarnessProfile:
 @dataclass
 class ScheduledTask:
     """Task scheduled for execution."""
+
     job_id: str
     task_id: str
     project_id: str
-    plan: 'ExecutionPlan'
+    plan: "ExecutionPlan"
     required_skills: list[str]
     agent_id: str
     model_id: str
@@ -99,6 +124,7 @@ class ScheduledTask:
 @dataclass
 class ExecutionPlan:
     """Execution plan."""
+
     plan_id: str
     objective: str
     steps: list[dict[str, Any]]
@@ -108,6 +134,7 @@ class ExecutionPlan:
 @dataclass
 class ExecutionContext:
     """Execution context."""
+
     project_root: str
     working_dir: str
     environment_vars: dict[str, str]
@@ -118,6 +145,7 @@ class ExecutionContext:
 @dataclass
 class ExecutionResult:
     """Execution result."""
+
     success: bool
     output: str
     error: Optional[str] = None
@@ -129,6 +157,7 @@ class ExecutionResult:
 @dataclass
 class JobStatus:
     """Job status."""
+
     status: str
     progress: float = 0.0
     message: str = ""
@@ -137,6 +166,7 @@ class JobStatus:
 @dataclass
 class EnvironmentValidation:
     """Environment validation result."""
+
     valid: bool
     issues: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -145,6 +175,7 @@ class EnvironmentValidation:
 @dataclass
 class ProjectContext:
     """Project context for harness."""
+
     project_id: str
     root_path: str
     languages: list[str]
@@ -184,10 +215,32 @@ class HarnessResolver:
                 harness_id="hermes_native",
                 name="Hermes Native Executor",
                 capabilities=["coding", "terminal", "file_ops", "git", "shell"],
-                supported_languages=["python", "typescript", "javascript", "rust", "go", "java", "csharp"],
-                supported_frameworks=["django", "flask", "fastapi", "react", "vue", "angular", "express"],
-                supported_task_types=[TaskType.FEATURE, TaskType.BUG, TaskType.TECH_DEBT,
-                                      TaskType.TESTING, TaskType.REFACTORING, TaskType.DOCUMENTATION],
+                supported_languages=[
+                    "python",
+                    "typescript",
+                    "javascript",
+                    "rust",
+                    "go",
+                    "java",
+                    "csharp",
+                ],
+                supported_frameworks=[
+                    "django",
+                    "flask",
+                    "fastapi",
+                    "react",
+                    "vue",
+                    "angular",
+                    "express",
+                ],
+                supported_task_types=[
+                    TaskType.FEATURE,
+                    TaskType.BUG,
+                    TaskType.TECH_DEBT,
+                    TaskType.TESTING,
+                    TaskType.REFACTORING,
+                    TaskType.DOCUMENTATION,
+                ],
                 has_filesystem_access=True,
                 has_git_access=True,
                 has_terminal_access=True,
@@ -202,11 +255,36 @@ class HarnessResolver:
             "opencode": HarnessProfile(
                 harness_id="opencode",
                 name="OpenCode",
-                capabilities=["coding", "terminal", "file_ops", "git", "shell", "repository_aware"],
-                supported_languages=["typescript", "javascript", "python", "rust", "go"],
-                supported_frameworks=["react", "vue", "nextjs", "svelte", "express", "fastapi"],
-                supported_task_types=[TaskType.FEATURE, TaskType.BUG, TaskType.REFACTORING,
-                                      TaskType.TESTING, TaskType.TECH_DEBT],
+                capabilities=[
+                    "coding",
+                    "terminal",
+                    "file_ops",
+                    "git",
+                    "shell",
+                    "repository_aware",
+                ],
+                supported_languages=[
+                    "typescript",
+                    "javascript",
+                    "python",
+                    "rust",
+                    "go",
+                ],
+                supported_frameworks=[
+                    "react",
+                    "vue",
+                    "nextjs",
+                    "svelte",
+                    "express",
+                    "fastapi",
+                ],
+                supported_task_types=[
+                    TaskType.FEATURE,
+                    TaskType.BUG,
+                    TaskType.REFACTORING,
+                    TaskType.TESTING,
+                    TaskType.TECH_DEBT,
+                ],
                 has_filesystem_access=True,
                 has_git_access=True,
                 has_terminal_access=True,
@@ -221,11 +299,40 @@ class HarnessResolver:
             "codex": HarnessProfile(
                 harness_id="codex",
                 name="Codex CLI",
-                capabilities=["coding", "terminal", "file_ops", "git", "shell", "repository_aware"],
-                supported_languages=["python", "typescript", "javascript", "rust", "go", "java"],
-                supported_frameworks=["django", "flask", "fastapi", "react", "vue", "nextjs", "express", "spring"],
-                supported_task_types=[TaskType.FEATURE, TaskType.BUG, TaskType.REFACTORING,
-                                      TaskType.TESTING, TaskType.TECH_DEBT, TaskType.SECURITY],
+                capabilities=[
+                    "coding",
+                    "terminal",
+                    "file_ops",
+                    "git",
+                    "shell",
+                    "repository_aware",
+                ],
+                supported_languages=[
+                    "python",
+                    "typescript",
+                    "javascript",
+                    "rust",
+                    "go",
+                    "java",
+                ],
+                supported_frameworks=[
+                    "django",
+                    "flask",
+                    "fastapi",
+                    "react",
+                    "vue",
+                    "nextjs",
+                    "express",
+                    "spring",
+                ],
+                supported_task_types=[
+                    TaskType.FEATURE,
+                    TaskType.BUG,
+                    TaskType.REFACTORING,
+                    TaskType.TESTING,
+                    TaskType.TECH_DEBT,
+                    TaskType.SECURITY,
+                ],
                 has_filesystem_access=True,
                 has_git_access=True,
                 has_terminal_access=True,
@@ -240,11 +347,44 @@ class HarnessResolver:
             "claude_code": HarnessProfile(
                 harness_id="claude_code",
                 name="Claude Code",
-                capabilities=["coding", "terminal", "file_ops", "git", "shell", "repository_aware", "analysis"],
-                supported_languages=["python", "typescript", "javascript", "rust", "go", "java", "csharp"],
-                supported_frameworks=["django", "flask", "fastapi", "react", "vue", "nextjs", "express", "spring", "rails"],
-                supported_task_types=[TaskType.FEATURE, TaskType.BUG, TaskType.REFACTORING,
-                                      TaskType.TESTING, TaskType.TECH_DEBT, TaskType.SECURITY, TaskType.RESEARCH],
+                capabilities=[
+                    "coding",
+                    "terminal",
+                    "file_ops",
+                    "git",
+                    "shell",
+                    "repository_aware",
+                    "analysis",
+                ],
+                supported_languages=[
+                    "python",
+                    "typescript",
+                    "javascript",
+                    "rust",
+                    "go",
+                    "java",
+                    "csharp",
+                ],
+                supported_frameworks=[
+                    "django",
+                    "flask",
+                    "fastapi",
+                    "react",
+                    "vue",
+                    "nextjs",
+                    "express",
+                    "spring",
+                    "rails",
+                ],
+                supported_task_types=[
+                    TaskType.FEATURE,
+                    TaskType.BUG,
+                    TaskType.REFACTORING,
+                    TaskType.TESTING,
+                    TaskType.TECH_DEBT,
+                    TaskType.SECURITY,
+                    TaskType.RESEARCH,
+                ],
                 has_filesystem_access=True,
                 has_git_access=True,
                 has_terminal_access=True,
@@ -259,12 +399,36 @@ class HarnessResolver:
             "docker_isolated": HarnessProfile(
                 harness_id="docker_isolated",
                 name="Docker Isolated Executor",
-                capabilities=["coding", "terminal", "file_ops", "git", "shell", "container", "isolation"],
-                supported_languages=["python", "typescript", "javascript", "rust", "go", "java", "csharp", "cpp", "c"],
+                capabilities=[
+                    "coding",
+                    "terminal",
+                    "file_ops",
+                    "git",
+                    "shell",
+                    "container",
+                    "isolation",
+                ],
+                supported_languages=[
+                    "python",
+                    "typescript",
+                    "javascript",
+                    "rust",
+                    "go",
+                    "java",
+                    "csharp",
+                    "cpp",
+                    "c",
+                ],
                 supported_frameworks=["all"],
-                supported_task_types=[TaskType.FEATURE, TaskType.BUG, TaskType.REFACTORING,
-                                      TaskType.TESTING, TaskType.TECH_DEBT, TaskType.SECURITY,
-                                      TaskType.DEPLOYMENT],
+                supported_task_types=[
+                    TaskType.FEATURE,
+                    TaskType.BUG,
+                    TaskType.REFACTORING,
+                    TaskType.TESTING,
+                    TaskType.TECH_DEBT,
+                    TaskType.SECURITY,
+                    TaskType.DEPLOYMENT,
+                ],
                 has_filesystem_access=True,
                 has_git_access=True,
                 has_terminal_access=True,
@@ -277,32 +441,51 @@ class HarnessResolver:
                 max_parallel_jobs=3,
             ),
         }
-        return profiles.get(harness.harness_id, HarnessProfile(
-            harness_id=harness.harness_id,
-            name=harness.name,
-        ))
+        return profiles.get(
+            harness.harness_id,
+            HarnessProfile(
+                harness_id=harness.harness_id,
+                name=harness.name,
+            ),
+        )
 
-    def resolve_harness(self, task: Task, project_context: Optional[dict[str, Any]] = None,
-                        execution_config: Optional[ExecutionConfig] = None) -> HarnessProfile:
+    def resolve_harness(
+        self,
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+        execution_config: Optional[ExecutionConfig] = None,
+    ) -> HarnessProfile:
         """Resolve the best harness for a task."""
         candidates = self._get_candidates(task, project_context, execution_config)
 
         if not candidates:
-            logger.warning(f"No suitable harnesses for task {task.task_id}, using default")
-            return self._profiles.get("hermes_native", list(self._profiles.values())[0])
+            logger.warning(
+                f"No suitable harnesses for task {task.task_id}, using default"
+            )
+            return self._profiles.get(
+                "hermes_native", next(iter(self._profiles.values()))
+            )
 
         # Score candidates
-        scored = self._score_candidates(candidates, task, project_context, execution_config)
+        scored = self._score_candidates(
+            candidates, task, project_context, execution_config
+        )
 
         # Sort by score
         scored.sort(key=lambda c: c[1], reverse=True)
 
         best_profile = scored[0][0]
-        logger.info(f"Selected harness {best_profile.name} for task {task.task_id} (score: {scored[0][1]:.2f})")
+        logger.info(
+            f"Selected harness {best_profile.name} for task {task.task_id} (score: {scored[0][1]:.2f})"
+        )
         return best_profile
 
-    def _get_candidates(self, task: Task, project_context: Optional[dict[str, Any]] = None,
-                        execution_config: Optional[ExecutionConfig] = None) -> list[HarnessProfile]:
+    def _get_candidates(
+        self,
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+        execution_config: Optional[ExecutionConfig] = None,
+    ) -> list[HarnessProfile]:
         """Get candidate harnesses."""
         candidates = []
 
@@ -311,19 +494,26 @@ class HarnessResolver:
                 continue
 
             # Check task type support
-            if profile.supported_task_types and task.task_type not in profile.supported_task_types:
+            if (
+                profile.supported_task_types
+                and task.task_type not in profile.supported_task_types
+            ):
                 continue
 
             # Check language support
             if project_context and project_context.get("languages"):
                 langs = project_context["languages"]
-                if profile.supported_languages and not any(l in profile.supported_languages for l in langs):
+                if profile.supported_languages and not any(
+                    l in profile.supported_languages for l in langs
+                ):
                     continue
 
             # Check framework support
             if project_context and project_context.get("frameworks"):
                 fws = project_context["frameworks"]
-                if profile.supported_frameworks and not any(f in profile.supported_frameworks for f in fws):
+                if profile.supported_frameworks and not any(
+                    f in profile.supported_frameworks for f in fws
+                ):
                     continue
 
             # Check permissions
@@ -338,9 +528,13 @@ class HarnessResolver:
 
         return candidates
 
-    def _score_candidates(self, candidates: list[HarnessProfile], task: Task,
-                           project_context: Optional[dict[str, Any]] = None,
-                           execution_config: Optional[ExecutionConfig] = None) -> list[tuple[HarnessProfile, float]]:
+    def _score_candidates(
+        self,
+        candidates: list[HarnessProfile],
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+        execution_config: Optional[ExecutionConfig] = None,
+    ) -> list[tuple[HarnessProfile, float]]:
         """Score harness candidates."""
         scored = []
 
@@ -421,6 +615,7 @@ class HarnessResolver:
 
 # Built-in harness implementations
 
+
 class HermesNativeHarness(ExecutionHarness):
     """Hermes native execution harness."""
 
@@ -445,7 +640,9 @@ class HermesNativeHarness(ExecutionHarness):
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.0
 
-    async def execute(self, task: ScheduledTask, context: ExecutionContext) -> ExecutionResult:
+    async def execute(
+        self, task: ScheduledTask, context: ExecutionContext
+    ) -> ExecutionResult:
         # This would delegate to Hermes' existing agent execution
         return ExecutionResult(
             success=True,
@@ -458,7 +655,9 @@ class HermesNativeHarness(ExecutionHarness):
     async def get_status(self, job_id: str) -> JobStatus:
         return JobStatus(status="unknown")
 
-    async def validate_environment(self, project: ProjectContext) -> EnvironmentValidation:
+    async def validate_environment(
+        self, project: ProjectContext
+    ) -> EnvironmentValidation:
         return EnvironmentValidation(valid=True)
 
 
@@ -476,8 +675,7 @@ class OpenCodeHarness(ExecutionHarness):
     async def is_available(self) -> bool:
         # Check if opencode is installed
         try:
-            import subprocess
-            result = subprocess.run(["opencode", "--version"], capture_output=True)
+            result = await _probe(["opencode", "--version"])
             return result.returncode == 0
         except Exception:
             return False
@@ -486,13 +684,22 @@ class OpenCodeHarness(ExecutionHarness):
         return HarnessProfile(
             harness_id=self.harness_id,
             name=self.name,
-            capabilities=["coding", "terminal", "file_ops", "git", "shell", "repository_aware"],
+            capabilities=[
+                "coding",
+                "terminal",
+                "file_ops",
+                "git",
+                "shell",
+                "repository_aware",
+            ],
         )
 
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.0
 
-    async def execute(self, task: ScheduledTask, context: ExecutionContext) -> ExecutionResult:
+    async def execute(
+        self, task: ScheduledTask, context: ExecutionContext
+    ) -> ExecutionResult:
         return ExecutionResult(
             success=True,
             output="Executed via OpenCode",
@@ -504,7 +711,9 @@ class OpenCodeHarness(ExecutionHarness):
     async def get_status(self, job_id: str) -> JobStatus:
         return JobStatus(status="unknown")
 
-    async def validate_environment(self, project: ProjectContext) -> EnvironmentValidation:
+    async def validate_environment(
+        self, project: ProjectContext
+    ) -> EnvironmentValidation:
         return EnvironmentValidation(valid=True)
 
 
@@ -521,8 +730,7 @@ class CodexHarness(ExecutionHarness):
 
     async def is_available(self) -> bool:
         try:
-            import subprocess
-            result = subprocess.run(["codex", "--version"], capture_output=True)
+            result = await _probe(["codex", "--version"])
             return result.returncode == 0
         except Exception:
             return False
@@ -531,13 +739,22 @@ class CodexHarness(ExecutionHarness):
         return HarnessProfile(
             harness_id=self.harness_id,
             name=self.name,
-            capabilities=["coding", "terminal", "file_ops", "git", "shell", "repository_aware"],
+            capabilities=[
+                "coding",
+                "terminal",
+                "file_ops",
+                "git",
+                "shell",
+                "repository_aware",
+            ],
         )
 
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.0
 
-    async def execute(self, task: ScheduledTask, context: ExecutionContext) -> ExecutionResult:
+    async def execute(
+        self, task: ScheduledTask, context: ExecutionContext
+    ) -> ExecutionResult:
         return ExecutionResult(
             success=True,
             output="Executed via Codex CLI",
@@ -549,7 +766,9 @@ class CodexHarness(ExecutionHarness):
     async def get_status(self, job_id: str) -> JobStatus:
         return JobStatus(status="unknown")
 
-    async def validate_environment(self, project: ProjectContext) -> EnvironmentValidation:
+    async def validate_environment(
+        self, project: ProjectContext
+    ) -> EnvironmentValidation:
         return EnvironmentValidation(valid=True)
 
 
@@ -566,8 +785,7 @@ class ClaudeCodeHarness(ExecutionHarness):
 
     async def is_available(self) -> bool:
         try:
-            import subprocess
-            result = subprocess.run(["claude", "--version"], capture_output=True)
+            result = await _probe(["claude", "--version"])
             return result.returncode == 0
         except Exception:
             return False
@@ -576,13 +794,23 @@ class ClaudeCodeHarness(ExecutionHarness):
         return HarnessProfile(
             harness_id=self.harness_id,
             name=self.name,
-            capabilities=["coding", "terminal", "file_ops", "git", "shell", "repository_aware", "analysis"],
+            capabilities=[
+                "coding",
+                "terminal",
+                "file_ops",
+                "git",
+                "shell",
+                "repository_aware",
+                "analysis",
+            ],
         )
 
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.0
 
-    async def execute(self, task: ScheduledTask, context: ExecutionContext) -> ExecutionResult:
+    async def execute(
+        self, task: ScheduledTask, context: ExecutionContext
+    ) -> ExecutionResult:
         return ExecutionResult(
             success=True,
             output="Executed via Claude Code",
@@ -594,7 +822,9 @@ class ClaudeCodeHarness(ExecutionHarness):
     async def get_status(self, job_id: str) -> JobStatus:
         return JobStatus(status="unknown")
 
-    async def validate_environment(self, project: ProjectContext) -> EnvironmentValidation:
+    async def validate_environment(
+        self, project: ProjectContext
+    ) -> EnvironmentValidation:
         return EnvironmentValidation(valid=True)
 
 
@@ -611,8 +841,7 @@ class DockerIsolatedHarness(ExecutionHarness):
 
     async def is_available(self) -> bool:
         try:
-            import subprocess
-            result = subprocess.run(["docker", "version"], capture_output=True)
+            result = await _probe(["docker", "version"])
             return result.returncode == 0
         except Exception:
             return False
@@ -621,13 +850,23 @@ class DockerIsolatedHarness(ExecutionHarness):
         return HarnessProfile(
             harness_id=self.harness_id,
             name=self.name,
-            capabilities=["coding", "terminal", "file_ops", "git", "shell", "container", "isolation"],
+            capabilities=[
+                "coding",
+                "terminal",
+                "file_ops",
+                "git",
+                "shell",
+                "container",
+                "isolation",
+            ],
         )
 
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.001  # Small cost for container overhead
 
-    async def execute(self, task: ScheduledTask, context: ExecutionContext) -> ExecutionResult:
+    async def execute(
+        self, task: ScheduledTask, context: ExecutionContext
+    ) -> ExecutionResult:
         return ExecutionResult(
             success=True,
             output="Executed via Docker isolated environment",
@@ -639,11 +878,12 @@ class DockerIsolatedHarness(ExecutionHarness):
     async def get_status(self, job_id: str) -> JobStatus:
         return JobStatus(status="unknown")
 
-    async def validate_environment(self, project: ProjectContext) -> EnvironmentValidation:
+    async def validate_environment(
+        self, project: ProjectContext
+    ) -> EnvironmentValidation:
         issues = []
         try:
-            import subprocess
-            result = subprocess.run(["docker", "info"], capture_output=True)
+            result = await _probe(["docker", "info"])
             if result.returncode != 0:
                 issues.append("Docker daemon not running")
         except Exception:

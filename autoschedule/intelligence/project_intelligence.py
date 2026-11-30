@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ProjectIntelligenceConfig:
     """Configuration for project intelligence."""
+
     analyze_architecture: bool = True
     analyze_dependencies: bool = True
     analyze_constraints: bool = True
@@ -29,6 +30,7 @@ class ProjectIntelligenceConfig:
 @dataclass
 class ArchitectureInfo:
     """Project architecture information."""
+
     pattern: str = "unknown"  # monolith, microservices, modular, layered, etc.
     layers: list[str] = field(default_factory=list)
     modules: list[str] = field(default_factory=list)
@@ -40,6 +42,7 @@ class ArchitectureInfo:
 @dataclass
 class DependencyInfo:
     """Project dependency information."""
+
     direct: list[str] = field(default_factory=list)
     transitive: list[str] = field(default_factory=list)
     outdated: list[str] = field(default_factory=list)
@@ -51,6 +54,7 @@ class DependencyInfo:
 @dataclass
 class ConstraintInfo:
     """Project constraints."""
+
     technical: list[str] = field(default_factory=list)
     business: list[str] = field(default_factory=list)
     regulatory: list[str] = field(default_factory=list)
@@ -62,6 +66,7 @@ class ConstraintInfo:
 @dataclass
 class GoalInfo:
     """Project goals and objectives."""
+
     short_term: list[str] = field(default_factory=list)
     long_term: list[str] = field(default_factory=list)
     okrs: list[str] = field(default_factory=list)
@@ -142,10 +147,15 @@ class ProjectIntelligenceEngine:
             return "layered"
 
         # Check for clean architecture
-        if any(d.exists() for d in [
-            root_path / "domain", root_path / "application",
-            root_path / "infrastructure", root_path / "interfaces"
-        ]):
+        if any(
+            d.exists()
+            for d in [
+                root_path / "domain",
+                root_path / "application",
+                root_path / "infrastructure",
+                root_path / "interfaces",
+            ]
+        ):
             return "clean"
 
         # Check for feature-based
@@ -162,13 +172,32 @@ class ProjectIntelligenceEngine:
         """Detect architectural layers."""
         layers = []
         common_layers = [
-            "presentation", "ui", "frontend", "web", "app",
-            "application", "service", "services", "usecases",
-            "domain", "core", "models", "entities",
-            "infrastructure", "data", "repository", "repositories",
-            "persistence", "database", "db",
-            "api", "controllers", "routes", "handlers",
-            "middleware", "interceptors",
+            "presentation",
+            "ui",
+            "frontend",
+            "web",
+            "app",
+            "application",
+            "service",
+            "services",
+            "usecases",
+            "domain",
+            "core",
+            "models",
+            "entities",
+            "infrastructure",
+            "data",
+            "repository",
+            "repositories",
+            "persistence",
+            "database",
+            "db",
+            "api",
+            "controllers",
+            "routes",
+            "handlers",
+            "middleware",
+            "interceptors",
         ]
 
         for layer in common_layers:
@@ -192,7 +221,9 @@ class ProjectIntelligenceEngine:
         # Check for Python packages
         for item in root_path.iterdir():
             if item.is_dir() and not item.name.startswith("."):
-                if (item / "__init__.py").exists() or (item / "pyproject.toml").exists():
+                if (item / "__init__.py").exists() or (
+                    item / "pyproject.toml"
+                ).exists():
                     modules.append(item.name)
 
         # Check for npm workspaces
@@ -214,7 +245,14 @@ class ProjectIntelligenceEngine:
         entry_points = []
 
         # Python entry points
-        for pattern in ["main.py", "app.py", "run.py", "server.py", "manage.py", "cli.py"]:
+        for pattern in [
+            "main.py",
+            "app.py",
+            "run.py",
+            "server.py",
+            "manage.py",
+            "cli.py",
+        ]:
             if (root_path / pattern).exists():
                 entry_points.append(pattern)
 
@@ -222,12 +260,14 @@ class ProjectIntelligenceEngine:
         if (root_path / "pyproject.toml").exists():
             try:
                 import tomllib
+
                 data = tomllib.loads((root_path / "pyproject.toml").read_text())
                 if "project" in data and "scripts" in data["project"]:
                     entry_points.extend(list(data["project"]["scripts"].keys()))
             except Exception:
                 try:
                     import tomli
+
                     data = tomli.loads((root_path / "pyproject.toml").read_text())
                     if "project" in data and "scripts" in data["project"]:
                         entry_points.extend(list(data["project"]["scripts"].keys()))
@@ -241,7 +281,11 @@ class ProjectIntelligenceEngine:
                 if "main" in pkg:
                     entry_points.append(pkg["main"])
                 if "bin" in pkg:
-                    entry_points.extend(list(pkg["bin"].keys()) if isinstance(pkg["bin"], dict) else [pkg["bin"]])
+                    entry_points.extend(
+                        list(pkg["bin"].keys())
+                        if isinstance(pkg["bin"], dict)
+                        else [pkg["bin"]]
+                    )
             except Exception:
                 pass
 
@@ -260,7 +304,10 @@ class ProjectIntelligenceEngine:
         comm = []
 
         # Check for REST APIs
-        if any(kw in str(project.frameworks).lower() for kw in ["express", "fastapi", "flask", "django", "spring", "rails"]):
+        if any(
+            kw in str(project.frameworks).lower()
+            for kw in ["express", "fastapi", "flask", "django", "spring", "rails"]
+        ):
             comm.append("REST")
 
         # Check for GraphQL
@@ -275,12 +322,17 @@ class ProjectIntelligenceEngine:
             comm.append("gRPC")
 
         # Check for WebSockets
-        if any("socket" in str(fw).lower() or "ws" in str(fw).lower() for fw in project.frameworks):
+        if any(
+            "socket" in str(fw).lower() or "ws" in str(fw).lower()
+            for fw in project.frameworks
+        ):
             comm.append("WebSockets")
 
         # Check for message queues
         mq_indicators = ["rabbitmq", "kafka", "redis", "sqs", "pubsub", "nats"]
-        if any(ind in str(project.detected_capabilities).lower() for ind in mq_indicators):
+        if any(
+            ind in str(project.detected_capabilities).lower() for ind in mq_indicators
+        ):
             comm.append("Message Queue")
 
         return list(set(comm))
@@ -300,7 +352,11 @@ class ProjectIntelligenceEngine:
                 pass
 
         # Python dependencies
-        for req_file in ["requirements.txt", "requirements-dev.txt", "requirements-prod.txt"]:
+        for req_file in [
+            "requirements.txt",
+            "requirements-dev.txt",
+            "requirements-prod.txt",
+        ]:
             req_path = root_path / req_file
             if req_path.exists():
                 try:
@@ -317,12 +373,14 @@ class ProjectIntelligenceEngine:
         if (root_path / "Cargo.toml").exists():
             try:
                 import tomllib
+
                 data = tomllib.loads((root_path / "Cargo.toml").read_text())
                 if "dependencies" in data:
                     deps.direct.extend(list(data["dependencies"].keys()))
             except Exception:
                 try:
                     import tomli
+
                     data = tomli.loads((root_path / "Cargo.toml").read_text())
                     if "dependencies" in data:
                         deps.direct.extend(list(data["dependencies"].keys()))
@@ -336,10 +394,12 @@ class ProjectIntelligenceEngine:
         if pyproject.exists():
             try:
                 import tomllib
+
                 data = tomllib.loads(pyproject.read_text())
             except Exception:
                 try:
                     import tomli
+
                     data = tomli.loads(pyproject.read_text())
                 except Exception:
                     data = None
@@ -350,14 +410,22 @@ class ProjectIntelligenceEngine:
                     name = re.split(r"[<>=!~;\[\s]", str(dep), maxsplit=1)[0].strip()
                     if name:
                         deps.direct.append(name)
-                for group in (project_table.get("optional-dependencies") or {}).values():
+                for group in (
+                    project_table.get("optional-dependencies") or {}
+                ).values():
                     for dep in group or []:
-                        name = re.split(r"[<>=!~;\[\s]", str(dep), maxsplit=1)[0].strip()
+                        name = re.split(r"[<>=!~;\[\s]", str(dep), maxsplit=1)[
+                            0
+                        ].strip()
                         if name:
                             deps.direct.append(name)
-                # Poetry layout keeps dependencies at the top level
-                if not project_table:
-                    deps.direct.extend(list((data.get("dependencies") or {}).keys()))
+                # Poetry layout: [tool.poetry.dependencies] (a bare top-level
+                # [dependencies] table is the PEP 621 legacy alias)
+                poetry_deps = (data.get("tool") or {}).get("poetry") or {}
+                poetry_deps = (
+                    poetry_deps.get("dependencies") or data.get("dependencies") or {}
+                )
+                deps.direct.extend(list(dict(poetry_deps).keys()))
 
         # Go dependencies
         if (root_path / "go.mod").exists():
@@ -365,7 +433,11 @@ class ProjectIntelligenceEngine:
                 content = (root_path / "go.mod").read_text()
                 for line in content.split("\n"):
                     line = line.strip()
-                    if line and not line.startswith("module") and not line.startswith("go "):
+                    if (
+                        line
+                        and not line.startswith("module")
+                        and not line.startswith("go ")
+                    ):
                         parts = line.split()
                         if parts:
                             deps.direct.append(parts[0])
@@ -408,17 +480,26 @@ class ProjectIntelligenceEngine:
             constraints.business.append("Contribution guidelines")
 
         # Security constraints
-        if any(cap in project.detected_capabilities for cap in ["authentication", "api", "backend"]):
+        if any(
+            cap in project.detected_capabilities
+            for cap in ["authentication", "api", "backend"]
+        ):
             constraints.security.append("Authentication and authorization required")
         if "database" in project.detected_capabilities:
             constraints.security.append("Data protection and privacy")
 
         # Performance constraints
-        if any(cap in project.detected_capabilities for cap in ["realtime", "high-performance", "low-latency"]):
+        if any(
+            cap in project.detected_capabilities
+            for cap in ["realtime", "high-performance", "low-latency"]
+        ):
             constraints.performance.append("Low latency requirements")
 
         # Compatibility constraints
-        if "browser" in project.detected_capabilities or "frontend" in project.detected_capabilities:
+        if (
+            "browser" in project.detected_capabilities
+            or "frontend" in project.detected_capabilities
+        ):
             constraints.compatibility.append("Cross-browser compatibility")
 
         return constraints
@@ -437,7 +518,8 @@ class ProjectIntelligenceEngine:
                     # Look for goal-like sections
                     goal_sections = re.findall(
                         r"##\s*(?:Goals?|Objectives?|Vision|Mission|Purpose|Aims?)\s*\n(.+?)(?:\n##|\Z)",
-                        content, re.IGNORECASE | re.DOTALL
+                        content,
+                        re.IGNORECASE | re.DOTALL,
                     )
                     for section in goal_sections:
                         for line in section.split("\n"):
@@ -457,10 +539,13 @@ class ProjectIntelligenceEngine:
                     # Extract milestones
                     milestones = re.findall(
                         r"(?:^|\n)[-*]\s*(?:\[.?\]\s*)?(.+?(?:by|due|target|deadline|Q[1-4]|20\d{2}).+?)(?:\n[-*]|\n##|\Z)",
-                        content, re.IGNORECASE | re.DOTALL
+                        content,
+                        re.IGNORECASE | re.DOTALL,
                     )
                     for m in milestones:
-                        goals.milestones.append({"description": m.strip()[:200], "source": plan_file})
+                        goals.milestones.append(
+                            {"description": m.strip()[:200], "source": plan_file}
+                        )
                 except Exception:
                     pass
 
@@ -472,17 +557,26 @@ class ProjectIntelligenceEngine:
 
         # Architecture risks
         arch = analysis.get("architecture")
-        if arch and arch.pattern == "monolith" and len(project.detected_capabilities) > 5:
+        if (
+            arch
+            and arch.pattern == "monolith"
+            and len(project.detected_capabilities) > 5
+        ):
             risks.append("Complex monolith - consider modularization")
 
         # Dependency risks
         deps = analysis.get("dependencies")
         if deps and len(deps.direct) > 50:
-            risks.append(f"High dependency count ({len(deps.direct)}) - maintenance burden")
+            risks.append(
+                f"High dependency count ({len(deps.direct)}) - maintenance burden"
+            )
 
         # Security risks
         constraints = analysis.get("constraints")
-        if constraints and "Authentication and authorization required" in constraints.security:
+        if (
+            constraints
+            and "Authentication and authorization required" in constraints.security
+        ):
             if not any("auth" in cap for cap in project.detected_capabilities):
                 risks.append("Authentication required but not detected in capabilities")
 
@@ -500,7 +594,9 @@ class ProjectIntelligenceEngine:
 
         return risks
 
-    def _identify_opportunities(self, project: Project, analysis: dict[str, Any]) -> list[str]:
+    def _identify_opportunities(
+        self, project: Project, analysis: dict[str, Any]
+    ) -> list[str]:
         """Identify improvement opportunities."""
         opportunities = []
 
@@ -531,7 +627,9 @@ class ProjectIntelligenceEngine:
 
         return opportunities
 
-    def get_project_context_for_task(self, project: Project, task: Any) -> dict[str, Any]:
+    def get_project_context_for_task(
+        self, project: Project, task: Any
+    ) -> dict[str, Any]:
         """Get relevant project context for a specific task."""
         # This would be used by the skill/agent/model resolvers
         return {

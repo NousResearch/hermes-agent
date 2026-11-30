@@ -9,6 +9,7 @@ import uuid
 
 class TaskStatus(str, Enum):
     """Task status."""
+
     DISCOVERED = "discovered"
     PENDING = "pending"
     PLANNED = "planned"
@@ -27,6 +28,7 @@ class TaskStatus(str, Enum):
 
 class TaskType(str, Enum):
     """Task type."""
+
     FEATURE = "feature"
     BUG = "bug"
     TECH_DEBT = "tech_debt"
@@ -41,6 +43,7 @@ class TaskType(str, Enum):
 
 class TaskSource(str, Enum):
     """Source of task discovery."""
+
     TODO_COMMENT = "todo_comment"
     PLANNING_FILE = "planning_file"
     GIT_ANALYSIS = "git_analysis"
@@ -51,6 +54,7 @@ class TaskSource(str, Enum):
 
 class ProjectHealth(str, Enum):
     """Project health status."""
+
     HEALTHY = "healthy"
     NEEDS_ATTENTION = "needs_attention"
     CRITICAL = "critical"
@@ -60,6 +64,7 @@ class ProjectHealth(str, Enum):
 
 class JobStatus(str, Enum):
     """Job execution status."""
+
     DISCOVERED = "discovered"
     PENDING = "pending"
     PLANNED = "planned"
@@ -78,6 +83,7 @@ class JobStatus(str, Enum):
 
 class FailureCategory(str, Enum):
     """Failure category for recovery."""
+
     TRANSIENT = "transient"
     MODEL_FAILURE = "model_failure"
     PROVIDER_FAILURE = "provider_failure"
@@ -96,6 +102,7 @@ class FailureCategory(str, Enum):
 
 class SkillTrustLevel(str, Enum):
     """Skill trust level."""
+
     BUILTIN_TRUSTED = "builtin_trusted"
     USER_APPROVED = "user_approved"
     VERIFIED_THIRD_PARTY = "verified_third_party"
@@ -105,6 +112,7 @@ class SkillTrustLevel(str, Enum):
 
 class AgentType(str, Enum):
     """Agent specialization type."""
+
     GENERAL = "general"
     PLANNER = "planner"
     RESEARCH = "research"
@@ -125,14 +133,16 @@ class AgentType(str, Enum):
 
 class ModelTier(str, Enum):
     """Model capability tier."""
-    FAST_CHEAP = "fast_cheap"      # Tier 1
-    STANDARD = "standard"           # Tier 2
-    ADVANCED = "advanced"           # Tier 3
-    SPECIALIST = "specialist"       # Tier 4
+
+    FAST_CHEAP = "fast_cheap"  # Tier 1
+    STANDARD = "standard"  # Tier 2
+    ADVANCED = "advanced"  # Tier 3
+    SPECIALIST = "specialist"  # Tier 4
 
 
 class VerificationType(str, Enum):
     """Verification check type."""
+
     UNIT_TESTS = "unit_tests"
     INTEGRATION_TESTS = "integration_tests"
     E2E_TESTS = "e2e_tests"
@@ -150,6 +160,7 @@ class VerificationType(str, Enum):
 @dataclass
 class Project:
     """Project profile."""
+
     project_id: str
     name: str
     root_path: str
@@ -175,13 +186,14 @@ class Project:
             project_id=f"project_{uuid.uuid4().hex[:12]}",
             name=name,
             root_path=root_path,
-            **kwargs
+            **kwargs,
         )
 
 
 @dataclass
 class Task:
     """Normalized task model."""
+
     task_id: str
     project_id: str
     title: str
@@ -210,8 +222,15 @@ class Task:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def create(cls, project_id: str, title: str, description: str,
-               source: TaskSource, source_reference: str, **kwargs) -> "Task":
+    def create(
+        cls,
+        project_id: str,
+        title: str,
+        description: str,
+        source: TaskSource,
+        source_reference: str,
+        **kwargs,
+    ) -> "Task":
         """Create a new task with generated ID."""
         return cls(
             task_id=f"task_{uuid.uuid4().hex[:12]}",
@@ -220,13 +239,14 @@ class Task:
             description=description,
             source=source,
             source_reference=source_reference,
-            **kwargs
+            **kwargs,
         )
 
 
 @dataclass
 class AgentProfile:
     """Agent workload profile."""
+
     agent_id: str
     name: str
     type: AgentType = AgentType.GENERAL
@@ -245,6 +265,7 @@ class AgentProfile:
 @dataclass
 class ModelProfile:
     """Model profile for routing."""
+
     model_id: str
     name: str
     provider: str
@@ -264,6 +285,7 @@ class ModelProfile:
 @dataclass
 class HarnessProfile:
     """Execution harness profile."""
+
     harness_id: str
     name: str
     capabilities: list[str] = field(default_factory=list)
@@ -282,6 +304,7 @@ class HarnessProfile:
 @dataclass
 class ExecutionPlan:
     """Structured execution plan for a task."""
+
     plan_id: str
     task_id: str
     project_id: str
@@ -304,20 +327,23 @@ class ExecutionPlan:
     regeneration_count: int = 0
 
     @classmethod
-    def create(cls, task_id: str, project_id: str, objective: str, **kwargs) -> "ExecutionPlan":
+    def create(
+        cls, task_id: str, project_id: str, objective: str, **kwargs
+    ) -> "ExecutionPlan":
         """Create a new execution plan."""
         return cls(
             plan_id=f"plan_{uuid.uuid4().hex[:12]}",
             task_id=task_id,
             project_id=project_id,
             objective=objective,
-            **kwargs
+            **kwargs,
         )
 
 
 @dataclass
 class ScheduledJob:
     """A scheduled job ready for execution."""
+
     job_id: str
     task_id: str
     project_id: str
@@ -346,8 +372,14 @@ class ScheduledJob:
     trace_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     @classmethod
-    def create(cls, task_id: str, project_id: str, plan: ExecutionPlan,
-               priority: float, **kwargs) -> "ScheduledJob":
+    def create(
+        cls,
+        task_id: str,
+        project_id: str,
+        plan: ExecutionPlan,
+        priority: float,
+        **kwargs,
+    ) -> "ScheduledJob":
         """Create a new scheduled job."""
         return cls(
             job_id=f"job_{uuid.uuid4().hex[:12]}",
@@ -355,13 +387,14 @@ class ScheduledJob:
             project_id=project_id,
             plan=plan,
             priority=priority,
-            **kwargs
+            **kwargs,
         )
 
 
 @dataclass
 class WorkloadSnapshot:
     """Snapshot of system workload."""
+
     timestamp: datetime
     active_projects: int
     pending_tasks: int
@@ -383,6 +416,7 @@ class WorkloadSnapshot:
 @dataclass
 class SchedulerCycle:
     """A single scheduler cycle record."""
+
     cycle_id: str
     started_at: datetime
     completed_at: Optional[datetime] = None

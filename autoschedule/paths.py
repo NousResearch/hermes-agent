@@ -22,4 +22,5 @@ def hermes_subpath(configured: Optional[str], relative: str) -> Path:
     if configured:
         return Path(configured).expanduser()
     from hermes_constants import get_hermes_home
+
     return Path(get_hermes_home()) / relative

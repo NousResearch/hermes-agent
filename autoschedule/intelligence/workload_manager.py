@@ -9,8 +9,13 @@ from typing import Any, Optional
 
 from autoschedule.config.schema import ExecutionConfig, load_autoschedule_config
 from autoschedule.models import (
-    AgentProfile, AgentType, ScheduledJob, JobStatus,
-    WorkloadSnapshot, ModelProfile, ModelTier
+    AgentProfile,
+    AgentType,
+    ScheduledJob,
+    JobStatus,
+    WorkloadSnapshot,
+    ModelProfile,
+    ModelTier,
 )
 
 logger = logging.getLogger(__name__)
@@ -19,6 +24,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class WorkloadConfig:
     """Configuration for workload management."""
+
     max_concurrent_jobs: int = 4
     max_jobs_per_project: int = 2
     max_jobs_per_agent: int = 3
@@ -54,12 +60,16 @@ class WorkloadManager:
         """Update agent last seen time."""
         with self._lock:
             if agent_id in self._agents:
-                self._agents[agent_id].estimated_available_at = datetime.now() + timedelta(
-                    seconds=self.config.agent_heartbeat_timeout_seconds
+                self._agents[agent_id].estimated_available_at = (
+                    datetime.now()
+                    + timedelta(seconds=self.config.agent_heartbeat_timeout_seconds)
                 )
 
-    def get_available_agents(self, required_skills: list[str] = None,
-                             required_type: Optional[AgentType] = None) -> list[AgentProfile]:
+    def get_available_agents(
+        self,
+        required_skills: Optional[list[str]] = None,
+        required_type: Optional[AgentType] = None,
+    ) -> list[AgentProfile]:
         """Get agents available for work."""
         with self._lock:
             available = []
@@ -81,7 +91,9 @@ class WorkloadManager:
 
                 # Check skills
                 if required_skills:
-                    if not all(skill in agent.available_skills for skill in required_skills):
+                    if not all(
+                        skill in agent.available_skills for skill in required_skills
+                    ):
                         continue
 
                 # Check type
@@ -145,12 +157,24 @@ class WorkloadManager:
     def get_workload_snapshot(self) -> WorkloadSnapshot:
         """Get current workload snapshot."""
         with self._lock:
-            running_jobs = [j for j in self._jobs.values() if j.status == JobStatus.RUNNING]
-            queued_jobs = [j for j in self._jobs.values() if j.status in (JobStatus.QUEUED, JobStatus.SCHEDULED)]
-            blocked_jobs = [j for j in self._jobs.values() if j.status == JobStatus.BLOCKED]
-            failed_jobs = [j for j in self._jobs.values() if j.status == JobStatus.FAILED]
+            running_jobs = [
+                j for j in self._jobs.values() if j.status == JobStatus.RUNNING
+            ]
+            queued_jobs = [
+                j
+                for j in self._jobs.values()
+                if j.status in (JobStatus.QUEUED, JobStatus.SCHEDULED)
+            ]
+            blocked_jobs = [
+                j for j in self._jobs.values() if j.status == JobStatus.BLOCKED
+            ]
+            failed_jobs = [
+                j for j in self._jobs.values() if j.status == JobStatus.FAILED
+            ]
 
-            available_agents = [a for a in self._agents.values() if a.status == "available"]
+            available_agents = [
+                a for a in self._agents.values() if a.status == "available"
+            ]
             total_capacity = sum(a.max_concurrent_jobs for a in available_agents)
             current_load = sum(a.current_jobs for a in available_agents)
 
@@ -164,7 +188,9 @@ class WorkloadManager:
                 failed_jobs=len(failed_jobs),
                 available_agents=len(available_agents),
                 total_agent_capacity=total_capacity,
-                current_agent_workload=current_load / total_capacity if total_capacity > 0 else 0.0,
+                current_agent_workload=current_load / total_capacity
+                if total_capacity > 0
+                else 0.0,
                 model_availability={},  # Would be populated from model registry
                 provider_quotas={},
                 token_budget_remaining=0.0,
@@ -175,14 +201,22 @@ class WorkloadManager:
         """Check if a job can be scheduled given current workload."""
         with self._lock:
             # Check global limit
-            running_count = sum(1 for j in self._jobs.values() if j.status == JobStatus.RUNNING)
+            running_count = sum(
+                1 for j in self._jobs.values() if j.status == JobStatus.RUNNING
+            )
             if running_count >= self.config.max_concurrent_jobs:
-                return False, f"Global concurrent job limit reached ({self.config.max_concurrent_jobs})"
+                return (
+                    False,
+                    f"Global concurrent job limit reached ({self.config.max_concurrent_jobs})",
+                )
 
             # Check project limit
             project_count = self._project_job_counts.get(job.project_id, 0)
             if project_count >= self.config.max_jobs_per_project:
-                return False, f"Project job limit reached ({self.config.max_jobs_per_project})"
+                return (
+                    False,
+                    f"Project job limit reached ({self.config.max_jobs_per_project})",
+                )
 
             # Check if suitable agent exists
             agents = self.get_available_agents(job.plan.required_skills)
@@ -195,19 +229,28 @@ class WorkloadManager:
         """Rebalance workload across agents."""
         with self._lock:
             now = time.time()
-            if now - self._last_rebalance < self.config.workload_rebalance_interval_seconds:
+            if (
+                now - self._last_rebalance
+                < self.config.workload_rebalance_interval_seconds
+            ):
                 return {"rebalanced": False, "reason": "Too soon since last rebalance"}
 
             self._last_rebalance = now
 
             # Identify overloaded agents
-            overloaded = [a for a in self._agents.values()
-                          if a.current_jobs > a.max_concurrent_jobs * 0.8]
+            overloaded = [
+                a
+                for a in self._agents.values()
+                if a.current_jobs > a.max_concurrent_jobs * 0.8
+            ]
 
             # Identify underloaded agents
-            underloaded = [a for a in self._agents.values()
-                           if a.current_jobs < a.max_concurrent_jobs * 0.3
-                           and a.status == "available"]
+            underloaded = [
+                a
+                for a in self._agents.values()
+                if a.current_jobs < a.max_concurrent_jobs * 0.3
+                and a.status == "available"
+            ]
 
             rebalanced = 0
             # Could implement job migration here
@@ -248,25 +291,41 @@ class WorkloadManager:
                 "workload_score": agent.workload_score,
                 "available_skills": agent.available_skills,
                 "current_project": agent.current_project,
-                "estimated_available_at": agent.estimated_available_at.isoformat() if agent.estimated_available_at else None,
+                "estimated_available_at": agent.estimated_available_at.isoformat()
+                if agent.estimated_available_at
+                else None,
                 "success_rate": agent.success_rate,
             }
 
     def get_project_workload(self, project_id: str) -> dict[str, Any]:
         """Get workload for a specific project."""
         with self._lock:
-            project_jobs = [j for j in self._jobs.values() if j.project_id == project_id]
+            project_jobs = [
+                j for j in self._jobs.values() if j.project_id == project_id
+            ]
 
             return {
                 "project_id": project_id,
                 "total_jobs": len(project_jobs),
-                "running": sum(1 for j in project_jobs if j.status == JobStatus.RUNNING),
-                "queued": sum(1 for j in project_jobs if j.status in (JobStatus.QUEUED, JobStatus.SCHEDULED)),
-                "blocked": sum(1 for j in project_jobs if j.status == JobStatus.BLOCKED),
-                "completed": sum(1 for j in project_jobs if j.status == JobStatus.COMPLETED),
+                "running": sum(
+                    1 for j in project_jobs if j.status == JobStatus.RUNNING
+                ),
+                "queued": sum(
+                    1
+                    for j in project_jobs
+                    if j.status in (JobStatus.QUEUED, JobStatus.SCHEDULED)
+                ),
+                "blocked": sum(
+                    1 for j in project_jobs if j.status == JobStatus.BLOCKED
+                ),
+                "completed": sum(
+                    1 for j in project_jobs if j.status == JobStatus.COMPLETED
+                ),
                 "failed": sum(1 for j in project_jobs if j.status == JobStatus.FAILED),
                 "limit": self.config.max_jobs_per_project,
-                "utilization": len(project_jobs) / self.config.max_jobs_per_project if self.config.max_jobs_per_project > 0 else 0,
+                "utilization": len(project_jobs) / self.config.max_jobs_per_project
+                if self.config.max_jobs_per_project > 0
+                else 0,
             }
 
     def estimate_wait_time(self, job: ScheduledJob) -> Optional[timedelta]:
@@ -278,9 +337,12 @@ class WorkloadManager:
                 return timedelta(0)
 
             # Estimate based on queue
-            queued_jobs = [j for j in self._jobs.values()
-                           if j.status in (JobStatus.QUEUED, JobStatus.SCHEDULED)
-                           and j.priority >= job.priority]
+            queued_jobs = [
+                j
+                for j in self._jobs.values()
+                if j.status in (JobStatus.QUEUED, JobStatus.SCHEDULED)
+                and j.priority >= job.priority
+            ]
 
             if not queued_jobs:
                 return None
@@ -288,7 +350,11 @@ class WorkloadManager:
             # Average job duration * queue position
             avg_duration = 30 * 60  # 30 minutes default
             position = len(queued_jobs)
-            return timedelta(seconds=avg_duration * position / max(1, self.config.max_concurrent_jobs))
+            return timedelta(
+                seconds=avg_duration
+                * position
+                / max(1, self.config.max_concurrent_jobs)
+            )
 
 
 # Global workload manager instance

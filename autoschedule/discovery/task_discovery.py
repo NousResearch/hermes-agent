@@ -15,22 +15,42 @@ from autoschedule.models import Task, TaskSource, TaskType, TaskStatus
 
 logger = logging.getLogger(__name__)
 
+# Compiled per pattern-set, not per call: _discover_todo_comments runs once per
+# project per cycle and re-compiled an identical regex every time.
+_COMMENT_REGEX_CACHE: dict[tuple[str, ...], re.Pattern[str]] = {}
+
 
 @dataclass
 class TaskDiscoveryConfig:
     """Configuration for task discovery."""
+
     scan_todo_comments: bool = True
     scan_planning_files: bool = True
     scan_git: bool = True
     scan_diagnostics: bool = True
-    todo_patterns: list[str] = field(default_factory=lambda: [
-        r"TODO", r"FIXME", r"BUG", r"HACK", r"XXX",
-        r"MISSING", r"NOT_IMPLEMENTED", r"PLACEHOLDER"
-    ])
-    planning_files: list[str] = field(default_factory=lambda: [
-        "TODO.md", "TASKS.md", "ROADMAP.md", "PLAN.md",
-        "PROJECT_PLAN.md", "CHANGELOG.md", "BACKLOG.md"
-    ])
+    todo_patterns: list[str] = field(
+        default_factory=lambda: [
+            r"TODO",
+            r"FIXME",
+            r"BUG",
+            r"HACK",
+            r"XXX",
+            r"MISSING",
+            r"NOT_IMPLEMENTED",
+            r"PLACEHOLDER",
+        ]
+    )
+    planning_files: list[str] = field(
+        default_factory=lambda: [
+            "TODO.md",
+            "TASKS.md",
+            "ROADMAP.md",
+            "PLAN.md",
+            "PROJECT_PLAN.md",
+            "CHANGELOG.md",
+            "BACKLOG.md",
+        ]
+    )
     max_tasks_per_project: int = 100
 
 
@@ -58,8 +78,10 @@ class TaskDiscoveryEngine:
 
         # Limit tasks per project
         if len(all_tasks) > self.config.max_tasks_per_project:
-            logger.warning(f"Project {project.name} has {len(all_tasks)} tasks, limiting to {self.config.max_tasks_per_project}")
-            all_tasks = all_tasks[:self.config.max_tasks_per_project]
+            logger.warning(
+                f"Project {project.name} has {len(all_tasks)} tasks, limiting to {self.config.max_tasks_per_project}"
+            )
+            all_tasks = all_tasks[: self.config.max_tasks_per_project]
 
         logger.info(f"Discovered {len(all_tasks)} tasks for project {project.name}")
         return all_tasks
@@ -71,17 +93,19 @@ class TaskDiscoveryEngine:
 
         # Build regex pattern for TODO-like comments
         patterns = self.config.todo_patterns
-        pattern_regex = r"|".join(patterns)
-        # NOTE: {{1,2}} — doubled braces. This is an f-string; a single {1,2} is parsed
-        # as a replacement field (the tuple "(1, 2)"), which both shifted the capture
-        # groups (keyword became group(2), group(1) won the bogus literal group) and
-        # broke the ``*``-comment branch: every match then raised
-        # 'NoneType' object has no attribute 'upper', swallowed by the per-file
-        # except below — silently discovering zero TODO/FIXME comments.
-        comment_regex = re.compile(
-            rf"(?://|#|/\*|\*{{1,2}}\s|--|;|%)\s*({pattern_regex})[:\s]*(.+)",
-            re.IGNORECASE
-        )
+        # NOTE on the shape: this is an f-string and the comment-prefix branch needs
+        # doubled braces — a single {1,2} parses as a replacement field, which shifts
+        # the capture groups (keyword becomes group(2)) and raises inside the match
+        # loop below, swallowed per-file: zero TODO/FIXME comments ever discovered.
+        pattern_key = tuple(patterns)
+        comment_regex = _COMMENT_REGEX_CACHE.get(pattern_key)
+        if comment_regex is None:
+            pattern_regex = r"|".join(patterns)
+            comment_regex = re.compile(
+                rf"(?://|#|/\*|\*{{1,2}}\s|--|;|%)\s*({pattern_regex})[:\s]*(.+)",
+                re.IGNORECASE,
+            )
+            _COMMENT_REGEX_CACHE[pattern_key] = comment_regex
 
         excluded_dirs = project.config.get("excluded_dirs", [])
         max_size = project.config.get("file_size_limit_mb", 10) * 1024 * 1024
@@ -103,7 +127,7 @@ class TaskDiscoveryEngine:
                     task_type = self._keyword_to_task_type(keyword)
 
                     # Get line number
-                    line_no = content[:match.start()].count("\n") + 1
+                    line_no = content[: match.start()].count("\n") + 1
 
                     task = Task.create(
                         project_id=project.project_id,
@@ -114,12 +138,14 @@ class TaskDiscoveryEngine:
                         task_type=task_type,
                         priority=self._estimate_priority_from_keyword(keyword),
                         complexity=self._estimate_complexity(description),
-                        estimated_duration_minutes=self._estimate_duration(description, task_type),
+                        estimated_duration_minutes=self._estimate_duration(
+                            description, task_type
+                        ),
                         metadata={
                             "file": str(file_path.relative_to(root_path)),
                             "line": line_no,
                             "keyword": keyword,
-                        }
+                        },
                     )
                     tasks.append(task)
 
@@ -146,15 +172,14 @@ class TaskDiscoveryEngine:
 
         return tasks
 
-    def _parse_planning_file(self, project, file_path: Path, content: str) -> list[Task]:
+    def _parse_planning_file(
+        self, project, file_path: Path, content: str
+    ) -> list[Task]:
         """Parse a planning file for tasks."""
         tasks = []
 
         # Markdown task list pattern: - [ ] Task description
-        task_pattern = re.compile(
-            r"^\s*[-*+]\s*\[([ xX])\]\s*(.+)$",
-            re.MULTILINE
-        )
+        task_pattern = re.compile(r"^\s*[-*+]\s*\[([ xX])\]\s*(.+)$", re.MULTILINE)
 
         for match in task_pattern.finditer(content):
             status_char = match.group(1)
@@ -164,7 +189,7 @@ class TaskDiscoveryEngine:
                 continue
 
             is_done = status_char.lower() == "x"
-            line_no = content[:match.start()].count("\n") + 1
+            line_no = content[: match.start()].count("\n") + 1
 
             task = Task.create(
                 project_id=project.project_id,
@@ -181,7 +206,7 @@ class TaskDiscoveryEngine:
                     "file": file_path.name,
                     "line": line_no,
                     "original_status": "done" if is_done else "pending",
-                }
+                },
             )
             tasks.append(task)
 
@@ -190,8 +215,11 @@ class TaskDiscoveryEngine:
         for match in header_pattern.finditer(content):
             header = match.group(1).strip()
             # Check if header looks like a task
-            if any(kw in header.lower() for kw in ["implement", "add", "fix", "create", "build", "refactor"]):
-                line_no = content[:match.start()].count("\n") + 1
+            if any(
+                kw in header.lower()
+                for kw in ["implement", "add", "fix", "create", "build", "refactor"]
+            ):
+                line_no = content[: match.start()].count("\n") + 1
                 task = Task.create(
                     project_id=project.project_id,
                     title=header[:100],
@@ -204,7 +232,7 @@ class TaskDiscoveryEngine:
                         "file": file_path.name,
                         "line": line_no,
                         "type": "header",
-                    }
+                    },
                 )
                 tasks.append(task)
 
@@ -219,7 +247,11 @@ class TaskDiscoveryEngine:
             # Check for uncommitted changes
             result = subprocess.run(
                 ["git", "status", "--porcelain"],
-                cwd=root_path, capture_output=True, text=True, timeout=10
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
             )
             if result.returncode == 0 and result.stdout.strip():
                 changes = result.stdout.strip().split("\n")
@@ -234,27 +266,43 @@ class TaskDiscoveryEngine:
                         priority=4,
                         complexity=3,
                         estimated_duration_minutes=30,
-                        metadata={"change_count": len(changes)}
+                        metadata={"change_count": len(changes)},
                     )
                     tasks.append(task)
 
             # Check for stale branches
             result = subprocess.run(
-                ["git", "branch", "-a", "--format=%(refname:short)|%(committerdate:iso8601)"],
-                cwd=root_path, capture_output=True, text=True, timeout=10
+                [
+                    "git",
+                    "branch",
+                    "-a",
+                    "--format=%(refname:short)|%(committerdate:iso8601)",
+                ],
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
             )
             if result.returncode == 0:
                 for line in result.stdout.strip().split("\n"):
                     if "|" in line:
-                        branch, date_str = line.split("|", 1)
-                        if not branch.startswith("origin/HEAD") and "HEAD" not in branch:
+                        branch, _date_str = line.split("|", 1)
+                        if (
+                            not branch.startswith("origin/HEAD")
+                            and "HEAD" not in branch
+                        ):
                             # Could analyze branch age here
                             pass
 
             # Check for recent commits that might need follow-up
             result = subprocess.run(
                 ["git", "log", "--oneline", "-20", "--grep=TODO\\|FIXME\\|WIP\\|HACK"],
-                cwd=root_path, capture_output=True, text=True, timeout=10
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
             )
             if result.returncode == 0 and result.stdout.strip():
                 for line in result.stdout.strip().split("\n"):
@@ -271,7 +319,7 @@ class TaskDiscoveryEngine:
                             priority=5,
                             complexity=4,
                             estimated_duration_minutes=45,
-                            metadata={"commit_hash": commit_hash}
+                            metadata={"commit_hash": commit_hash},
                         )
                         tasks.append(task)
 
@@ -290,7 +338,10 @@ class TaskDiscoveryEngine:
             tasks.extend(self._check_npm_diagnostics(project, root_path))
 
         # Check for Python project
-        if any((root_path / f).exists() for f in ["pyproject.toml", "requirements.txt", "setup.py"]):
+        if any(
+            (root_path / f).exists()
+            for f in ["pyproject.toml", "requirements.txt", "setup.py"]
+        ):
             tasks.extend(self._check_python_diagnostics(project, root_path))
 
         # Check for Rust project
@@ -310,6 +361,7 @@ class TaskDiscoveryEngine:
         try:
             # Read package.json for scripts
             import json
+
             pkg = json.loads((root_path / "package.json").read_text())
             scripts = pkg.get("scripts", {})
 
@@ -317,82 +369,106 @@ class TaskDiscoveryEngine:
             if "test" in scripts:
                 result = subprocess.run(
                     ["npm", "test", "--", "--passWithNoTests"],
-                    cwd=root_path, capture_output=True, text=True, timeout=120
+                    cwd=root_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
                 if result.returncode != 0:
-                    tasks.append(Task.create(
-                        project_id=project.project_id,
-                        title="Fix failing tests",
-                        description=f"npm test failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                        source=TaskSource.DIAGNOSTICS,
-                        source_reference="npm test",
-                        task_type=TaskType.TESTING,
-                        priority=8,
-                        complexity=5,
-                        estimated_duration_minutes=60,
-                        verification_requirements=["unit-tests"],
-                    ))
+                    tasks.append(
+                        Task.create(
+                            project_id=project.project_id,
+                            title="Fix failing tests",
+                            description=f"npm test failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                            source=TaskSource.DIAGNOSTICS,
+                            source_reference="npm test",
+                            task_type=TaskType.TESTING,
+                            priority=8,
+                            complexity=5,
+                            estimated_duration_minutes=60,
+                            verification_requirements=["unit-tests"],
+                        )
+                    )
 
             # Check for lint script
             if "lint" in scripts:
                 result = subprocess.run(
                     ["npm", "run", "lint"],
-                    cwd=root_path, capture_output=True, text=True, timeout=60
+                    cwd=root_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
                 )
                 if result.returncode != 0:
-                    tasks.append(Task.create(
-                        project_id=project.project_id,
-                        title="Fix linting errors",
-                        description=f"npm run lint failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                        source=TaskSource.DIAGNOSTICS,
-                        source_reference="npm run lint",
-                        task_type=TaskType.TECH_DEBT,
-                        priority=6,
-                        complexity=3,
-                        estimated_duration_minutes=30,
-                        verification_requirements=["lint"],
-                    ))
+                    tasks.append(
+                        Task.create(
+                            project_id=project.project_id,
+                            title="Fix linting errors",
+                            description=f"npm run lint failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                            source=TaskSource.DIAGNOSTICS,
+                            source_reference="npm run lint",
+                            task_type=TaskType.TECH_DEBT,
+                            priority=6,
+                            complexity=3,
+                            estimated_duration_minutes=30,
+                            verification_requirements=["lint"],
+                        )
+                    )
 
             # Check for typecheck script
             if "typecheck" in scripts or "tsc" in scripts:
                 script = "typecheck" if "typecheck" in scripts else "tsc"
                 result = subprocess.run(
                     ["npm", "run", script],
-                    cwd=root_path, capture_output=True, text=True, timeout=60
+                    cwd=root_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
                 )
                 if result.returncode != 0:
-                    tasks.append(Task.create(
-                        project_id=project.project_id,
-                        title="Fix TypeScript type errors",
-                        description=f"npm run {script} failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                        source=TaskSource.DIAGNOSTICS,
-                        source_reference=f"npm run {script}",
-                        task_type=TaskType.TECH_DEBT,
-                        priority=7,
-                        complexity=4,
-                        estimated_duration_minutes=45,
-                        verification_requirements=["typecheck"],
-                    ))
+                    tasks.append(
+                        Task.create(
+                            project_id=project.project_id,
+                            title="Fix TypeScript type errors",
+                            description=f"npm run {script} failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                            source=TaskSource.DIAGNOSTICS,
+                            source_reference=f"npm run {script}",
+                            task_type=TaskType.TECH_DEBT,
+                            priority=7,
+                            complexity=4,
+                            estimated_duration_minutes=45,
+                            verification_requirements=["typecheck"],
+                        )
+                    )
 
             # Check for build script
             if "build" in scripts:
                 result = subprocess.run(
                     ["npm", "run", "build"],
-                    cwd=root_path, capture_output=True, text=True, timeout=120
+                    cwd=root_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
                 if result.returncode != 0:
-                    tasks.append(Task.create(
-                        project_id=project.project_id,
-                        title="Fix build failure",
-                        description=f"npm run build failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                        source=TaskSource.DIAGNOSTICS,
-                        source_reference="npm run build",
-                        task_type=TaskType.TECH_DEBT,
-                        priority=9,
-                        complexity=5,
-                        estimated_duration_minutes=60,
-                        verification_requirements=["build"],
-                    ))
+                    tasks.append(
+                        Task.create(
+                            project_id=project.project_id,
+                            title="Fix build failure",
+                            description=f"npm run build failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                            source=TaskSource.DIAGNOSTICS,
+                            source_reference="npm run build",
+                            task_type=TaskType.TECH_DEBT,
+                            priority=9,
+                            complexity=5,
+                            estimated_duration_minutes=60,
+                            verification_requirements=["build"],
+                        )
+                    )
 
         except subprocess.TimeoutExpired:
             logger.debug(f"npm diagnostics timed out for {project.name}")
@@ -407,68 +483,95 @@ class TaskDiscoveryEngine:
 
         try:
             # Check pytest
-            if (root_path / "pytest.ini").exists() or (root_path / "pyproject.toml").exists():
+            if (root_path / "pytest.ini").exists() or (
+                root_path / "pyproject.toml"
+            ).exists():
                 result = subprocess.run(
                     ["python", "-m", "pytest", "--co", "-q"],
-                    cwd=root_path, capture_output=True, text=True, timeout=60
+                    cwd=root_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
                 )
-                if result.returncode != 0 and "no tests found" not in result.stdout.lower():
+                if (
+                    result.returncode != 0
+                    and "no tests found" not in result.stdout.lower()
+                ):
                     # Try running tests
                     result = subprocess.run(
                         ["python", "-m", "pytest", "-x", "-q"],
-                        cwd=root_path, capture_output=True, text=True, timeout=120
+                        cwd=root_path,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                        check=False,
                     )
                     if result.returncode != 0:
-                        tasks.append(Task.create(
-                            project_id=project.project_id,
-                            title="Fix failing Python tests",
-                            description=f"pytest failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                            source=TaskSource.DIAGNOSTICS,
-                            source_reference="pytest",
-                            task_type=TaskType.TESTING,
-                            priority=8,
-                            complexity=5,
-                            estimated_duration_minutes=60,
-                            verification_requirements=["unit-tests"],
-                        ))
+                        tasks.append(
+                            Task.create(
+                                project_id=project.project_id,
+                                title="Fix failing Python tests",
+                                description=f"pytest failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                                source=TaskSource.DIAGNOSTICS,
+                                source_reference="pytest",
+                                task_type=TaskType.TESTING,
+                                priority=8,
+                                complexity=5,
+                                estimated_duration_minutes=60,
+                                verification_requirements=["unit-tests"],
+                            )
+                        )
 
             # Check mypy
             result = subprocess.run(
                 ["python", "-m", "mypy", "."],
-                cwd=root_path, capture_output=True, text=True, timeout=60
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
             )
             if result.returncode != 0 and "not installed" not in result.stderr.lower():
-                tasks.append(Task.create(
-                    project_id=project.project_id,
-                    title="Fix mypy type errors",
-                    description=f"mypy failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                    source=TaskSource.DIAGNOSTICS,
-                    source_reference="mypy",
-                    task_type=TaskType.TECH_DEBT,
-                    priority=7,
-                    complexity=4,
-                    estimated_duration_minutes=45,
-                    verification_requirements=["typecheck"],
-                ))
+                tasks.append(
+                    Task.create(
+                        project_id=project.project_id,
+                        title="Fix mypy type errors",
+                        description=f"mypy failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                        source=TaskSource.DIAGNOSTICS,
+                        source_reference="mypy",
+                        task_type=TaskType.TECH_DEBT,
+                        priority=7,
+                        complexity=4,
+                        estimated_duration_minutes=45,
+                        verification_requirements=["typecheck"],
+                    )
+                )
 
             # Check ruff
             result = subprocess.run(
                 ["python", "-m", "ruff", "check", "."],
-                cwd=root_path, capture_output=True, text=True, timeout=60
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
             )
             if result.returncode != 0 and "not installed" not in result.stderr.lower():
-                tasks.append(Task.create(
-                    project_id=project.project_id,
-                    title="Fix ruff linting errors",
-                    description=f"ruff check failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                    source=TaskSource.DIAGNOSTICS,
-                    source_reference="ruff check",
-                    task_type=TaskType.TECH_DEBT,
-                    priority=6,
-                    complexity=3,
-                    estimated_duration_minutes=30,
-                    verification_requirements=["lint"],
-                ))
+                tasks.append(
+                    Task.create(
+                        project_id=project.project_id,
+                        title="Fix ruff linting errors",
+                        description=f"ruff check failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                        source=TaskSource.DIAGNOSTICS,
+                        source_reference="ruff check",
+                        task_type=TaskType.TECH_DEBT,
+                        priority=6,
+                        complexity=3,
+                        estimated_duration_minutes=30,
+                        verification_requirements=["lint"],
+                    )
+                )
 
         except subprocess.TimeoutExpired:
             logger.debug(f"Python diagnostics timed out for {project.name}")
@@ -485,64 +588,86 @@ class TaskDiscoveryEngine:
             # cargo check
             result = subprocess.run(
                 ["cargo", "check"],
-                cwd=root_path, capture_output=True, text=True, timeout=120
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
             )
             if result.returncode != 0:
-                tasks.append(Task.create(
-                    project_id=project.project_id,
-                    title="Fix Rust compilation errors",
-                    description=f"cargo check failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                    source=TaskSource.DIAGNOSTICS,
-                    source_reference="cargo check",
-                    task_type=TaskType.TECH_DEBT,
-                    priority=9,
-                    complexity=5,
-                    estimated_duration_minutes=60,
-                    verification_requirements=["build"],
-                ))
+                tasks.append(
+                    Task.create(
+                        project_id=project.project_id,
+                        title="Fix Rust compilation errors",
+                        description=f"cargo check failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                        source=TaskSource.DIAGNOSTICS,
+                        source_reference="cargo check",
+                        task_type=TaskType.TECH_DEBT,
+                        priority=9,
+                        complexity=5,
+                        estimated_duration_minutes=60,
+                        verification_requirements=["build"],
+                    )
+                )
 
             # cargo test
             result = subprocess.run(
                 ["cargo", "test", "--no-run"],
-                cwd=root_path, capture_output=True, text=True, timeout=60
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
             )
             if result.returncode == 0:
                 result = subprocess.run(
                     ["cargo", "test"],
-                    cwd=root_path, capture_output=True, text=True, timeout=180
+                    cwd=root_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                    check=False,
                 )
                 if result.returncode != 0:
-                    tasks.append(Task.create(
-                        project_id=project.project_id,
-                        title="Fix failing Rust tests",
-                        description=f"cargo test failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                        source=TaskSource.DIAGNOSTICS,
-                        source_reference="cargo test",
-                        task_type=TaskType.TESTING,
-                        priority=8,
-                        complexity=5,
-                        estimated_duration_minutes=60,
-                        verification_requirements=["unit-tests"],
-                    ))
+                    tasks.append(
+                        Task.create(
+                            project_id=project.project_id,
+                            title="Fix failing Rust tests",
+                            description=f"cargo test failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                            source=TaskSource.DIAGNOSTICS,
+                            source_reference="cargo test",
+                            task_type=TaskType.TESTING,
+                            priority=8,
+                            complexity=5,
+                            estimated_duration_minutes=60,
+                            verification_requirements=["unit-tests"],
+                        )
+                    )
 
             # clippy
             result = subprocess.run(
                 ["cargo", "clippy", "--", "-D", "warnings"],
-                cwd=root_path, capture_output=True, text=True, timeout=120
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
             )
             if result.returncode != 0:
-                tasks.append(Task.create(
-                    project_id=project.project_id,
-                    title="Fix clippy warnings",
-                    description=f"cargo clippy failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                    source=TaskSource.DIAGNOSTICS,
-                    source_reference="cargo clippy",
-                    task_type=TaskType.TECH_DEBT,
-                    priority=6,
-                    complexity=3,
-                    estimated_duration_minutes=30,
-                    verification_requirements=["lint"],
-                ))
+                tasks.append(
+                    Task.create(
+                        project_id=project.project_id,
+                        title="Fix clippy warnings",
+                        description=f"cargo clippy failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                        source=TaskSource.DIAGNOSTICS,
+                        source_reference="cargo clippy",
+                        task_type=TaskType.TECH_DEBT,
+                        priority=6,
+                        complexity=3,
+                        estimated_duration_minutes=30,
+                        verification_requirements=["lint"],
+                    )
+                )
 
         except subprocess.TimeoutExpired:
             logger.debug(f"Rust diagnostics timed out for {project.name}")
@@ -559,59 +684,77 @@ class TaskDiscoveryEngine:
             # go build
             result = subprocess.run(
                 ["go", "build", "./..."],
-                cwd=root_path, capture_output=True, text=True, timeout=120
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
             )
             if result.returncode != 0:
-                tasks.append(Task.create(
-                    project_id=project.project_id,
-                    title="Fix Go build errors",
-                    description=f"go build failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                    source=TaskSource.DIAGNOSTICS,
-                    source_reference="go build",
-                    task_type=TaskType.TECH_DEBT,
-                    priority=9,
-                    complexity=5,
-                    estimated_duration_minutes=60,
-                    verification_requirements=["build"],
-                ))
+                tasks.append(
+                    Task.create(
+                        project_id=project.project_id,
+                        title="Fix Go build errors",
+                        description=f"go build failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                        source=TaskSource.DIAGNOSTICS,
+                        source_reference="go build",
+                        task_type=TaskType.TECH_DEBT,
+                        priority=9,
+                        complexity=5,
+                        estimated_duration_minutes=60,
+                        verification_requirements=["build"],
+                    )
+                )
 
             # go test
             result = subprocess.run(
                 ["go", "test", "./..."],
-                cwd=root_path, capture_output=True, text=True, timeout=180
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
             )
             if result.returncode != 0:
-                tasks.append(Task.create(
-                    project_id=project.project_id,
-                    title="Fix failing Go tests",
-                    description=f"go test failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                    source=TaskSource.DIAGNOSTICS,
-                    source_reference="go test",
-                    task_type=TaskType.TESTING,
-                    priority=8,
-                    complexity=5,
-                    estimated_duration_minutes=60,
-                    verification_requirements=["unit-tests"],
-                ))
+                tasks.append(
+                    Task.create(
+                        project_id=project.project_id,
+                        title="Fix failing Go tests",
+                        description=f"go test failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                        source=TaskSource.DIAGNOSTICS,
+                        source_reference="go test",
+                        task_type=TaskType.TESTING,
+                        priority=8,
+                        complexity=5,
+                        estimated_duration_minutes=60,
+                        verification_requirements=["unit-tests"],
+                    )
+                )
 
             # go vet
             result = subprocess.run(
                 ["go", "vet", "./..."],
-                cwd=root_path, capture_output=True, text=True, timeout=60
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
             )
             if result.returncode != 0:
-                tasks.append(Task.create(
-                    project_id=project.project_id,
-                    title="Fix go vet issues",
-                    description=f"go vet failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
-                    source=TaskSource.DIAGNOSTICS,
-                    source_reference="go vet",
-                    task_type=TaskType.TECH_DEBT,
-                    priority=6,
-                    complexity=3,
-                    estimated_duration_minutes=30,
-                    verification_requirements=["static-analysis"],
-                ))
+                tasks.append(
+                    Task.create(
+                        project_id=project.project_id,
+                        title="Fix go vet issues",
+                        description=f"go vet failed:\n{result.stdout[-2000:]}\n{result.stderr[-1000:]}",
+                        source=TaskSource.DIAGNOSTICS,
+                        source_reference="go vet",
+                        task_type=TaskType.TECH_DEBT,
+                        priority=6,
+                        complexity=3,
+                        estimated_duration_minutes=30,
+                        verification_requirements=["static-analysis"],
+                    )
+                )
 
         except subprocess.TimeoutExpired:
             logger.debug(f"Go diagnostics timed out for {project.name}")
@@ -620,15 +763,47 @@ class TaskDiscoveryEngine:
 
         return tasks
 
-    def _iter_source_files(self, root_path: Path, excluded_dirs: list[str], max_size: int):
+    def _iter_source_files(
+        self, root_path: Path, excluded_dirs: list[str], max_size: int
+    ):
         """Iterate source files in project."""
         excluded = set(excluded_dirs)
         source_extensions = {
-            ".py", ".js", ".jsx", ".ts", ".tsx", ".rs", ".go", ".java",
-            ".kt", ".cs", ".cpp", ".cc", ".cxx", ".hpp", ".h", ".c",
-            ".rb", ".php", ".swift", ".dart", ".scala", ".clj", ".hs",
-            ".ex", ".exs", ".erl", ".lua", ".r", ".jl", ".sh", ".bash",
-            ".vue", ".svelte", ".astro", ".mdx"
+            ".py",
+            ".js",
+            ".jsx",
+            ".ts",
+            ".tsx",
+            ".rs",
+            ".go",
+            ".java",
+            ".kt",
+            ".cs",
+            ".cpp",
+            ".cc",
+            ".cxx",
+            ".hpp",
+            ".h",
+            ".c",
+            ".rb",
+            ".php",
+            ".swift",
+            ".dart",
+            ".scala",
+            ".clj",
+            ".hs",
+            ".ex",
+            ".exs",
+            ".erl",
+            ".lua",
+            ".r",
+            ".jl",
+            ".sh",
+            ".bash",
+            ".vue",
+            ".svelte",
+            ".astro",
+            ".mdx",
         }
 
         for dirpath, dirnames, filenames in os.walk(root_path):
@@ -660,9 +835,15 @@ class TaskDiscoveryEngine:
         text_lower = text.lower()
         if any(w in text_lower for w in ["fix", "bug", "error", "issue", "crash"]):
             return TaskType.BUG
-        elif any(w in text_lower for w in ["implement", "add", "create", "build", "new feature"]):
+        elif any(
+            w in text_lower
+            for w in ["implement", "add", "create", "build", "new feature"]
+        ):
             return TaskType.FEATURE
-        elif any(w in text_lower for w in ["refactor", "cleanup", "improve", "optimize", "rewrite"]):
+        elif any(
+            w in text_lower
+            for w in ["refactor", "cleanup", "improve", "optimize", "rewrite"]
+        ):
             return TaskType.REFACTORING
         elif any(w in text_lower for w in ["test", "spec", "coverage"]):
             return TaskType.TESTING
@@ -670,9 +851,13 @@ class TaskDiscoveryEngine:
             return TaskType.DOCUMENTATION
         elif any(w in text_lower for w in ["security", "auth", "vulnerab", "cve"]):
             return TaskType.SECURITY
-        elif any(w in text_lower for w in ["deploy", "release", "ci", "cd", "pipeline"]):
+        elif any(
+            w in text_lower for w in ["deploy", "release", "ci", "cd", "pipeline"]
+        ):
             return TaskType.DEPLOYMENT
-        elif any(w in text_lower for w in ["research", "investigate", "explore", "analyze"]):
+        elif any(
+            w in text_lower for w in ["research", "investigate", "explore", "analyze"]
+        ):
             return TaskType.RESEARCH
         return TaskType.UNKNOWN
 
@@ -693,15 +878,32 @@ class TaskDiscoveryEngine:
         """Estimate priority from task text."""
         text_lower = text.lower()
         # High priority indicators
-        if any(w in text_lower for w in ["critical", "urgent", "security", "crash", "data loss", "production"]):
+        if any(
+            w in text_lower
+            for w in [
+                "critical",
+                "urgent",
+                "security",
+                "crash",
+                "data loss",
+                "production",
+            ]
+        ):
             return 9
-        if any(w in text_lower for w in ["block", "blocker", "broken", "fail", "error"]):
+        if any(
+            w in text_lower for w in ["block", "blocker", "broken", "fail", "error"]
+        ):
             return 7
         # Medium priority
-        if any(w in text_lower for w in ["implement", "add", "feature", "refactor", "improve"]):
+        if any(
+            w in text_lower
+            for w in ["implement", "add", "feature", "refactor", "improve"]
+        ):
             return 5
         # Low priority
-        if any(w in text_lower for w in ["doc", "comment", "cleanup", "style", "format"]):
+        if any(
+            w in text_lower for w in ["doc", "comment", "cleanup", "style", "format"]
+        ):
             return 3
         return 5
 
@@ -709,20 +911,48 @@ class TaskDiscoveryEngine:
         """Estimate task complexity from description."""
         text_lower = text.lower()
         # Simple tasks
-        if any(w in text_lower for w in ["typo", "comment", "format", "rename", "add comment", "update doc"]):
+        if any(
+            w in text_lower
+            for w in [
+                "typo",
+                "comment",
+                "format",
+                "rename",
+                "add comment",
+                "update doc",
+            ]
+        ):
             return 2
         # Medium tasks
-        if any(w in text_lower for w in ["implement", "add", "create", "fix", "update", "modify"]):
+        if any(
+            w in text_lower
+            for w in ["implement", "add", "create", "fix", "update", "modify"]
+        ):
             return 5
         # Complex tasks
-        if any(w in text_lower for w in ["refactor", "rewrite", "architecture", "design", "integrate", "migrate"]):
+        if any(
+            w in text_lower
+            for w in [
+                "refactor",
+                "rewrite",
+                "architecture",
+                "design",
+                "integrate",
+                "migrate",
+            ]
+        ):
             return 8
         # Very complex
-        if any(w in text_lower for w in ["redesign", "rearchitecture", "platform", "framework"]):
+        if any(
+            w in text_lower
+            for w in ["redesign", "rearchitecture", "platform", "framework"]
+        ):
             return 9
         return 5
 
-    def _estimate_duration(self, text: str, task_type: TaskType = TaskType.UNKNOWN) -> int:
+    def _estimate_duration(
+        self, text: str, task_type: TaskType = TaskType.UNKNOWN
+    ) -> int:
         """Estimate task duration in minutes."""
         complexity = self._estimate_complexity(text)
 
@@ -739,7 +969,17 @@ class TaskDiscoveryEngine:
         }.get(task_type, 60)
 
         # Adjust by complexity
-        multiplier = {1: 0.25, 2: 0.5, 3: 0.75, 4: 0.9, 5: 1.0, 6: 1.25, 7: 1.5, 8: 2.0, 9: 3.0}.get(complexity, 1.0)
+        multiplier = {
+            1: 0.25,
+            2: 0.5,
+            3: 0.75,
+            4: 0.9,
+            5: 1.0,
+            6: 1.25,
+            7: 1.5,
+            8: 2.0,
+            9: 3.0,
+        }.get(complexity, 1.0)
         return int(base_minutes * multiplier)
 
 

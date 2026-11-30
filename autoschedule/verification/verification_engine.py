@@ -9,9 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from autoschedule.config.schema import VerificationConfig, load_autoschedule_config
-from autoschedule.models import (
-    VerificationType, ScheduledJob, Task, Project
-)
+from autoschedule.models import VerificationType, ScheduledJob, Task, Project
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +17,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class VerificationResult:
     """Result of a verification check."""
+
     verification_type: VerificationType
     success: bool
     output: str = ""
@@ -30,6 +29,7 @@ class VerificationResult:
 @dataclass
 class VerificationReport:
     """Complete verification report for a job."""
+
     job_id: str
     task_id: str
     project_id: str
@@ -62,7 +62,9 @@ class VerificationEngine:
 
             # Stop on first failure if configured
             if not result.success and self._is_blocking_verification(vr_type):
-                logger.warning(f"Blocking verification {vr_type.value} failed for job {job.job_id}")
+                logger.warning(
+                    f"Blocking verification {vr_type.value} failed for job {job.job_id}"
+                )
                 break
 
         completed_at = datetime.now()
@@ -80,9 +82,11 @@ class VerificationEngine:
             completed_at=completed_at,
         )
 
-        logger.info(f"Verification for job {job.job_id}: "
-                   f"{'PASSED' if overall_success else 'FAILED'} "
-                   f"({len([r for r in results if r.success])}/{len(results)} checks passed)")
+        logger.info(
+            f"Verification for job {job.job_id}: "
+            f"{'PASSED' if overall_success else 'FAILED'} "
+            f"({len([r for r in results if r.success])}/{len(results)} checks passed)"
+        )
 
         return report
 
@@ -101,12 +105,22 @@ class VerificationEngine:
         return True
 
     def _is_blocking_verification(self, vr_type: VerificationType) -> bool:
-        """Check if a verification failure should block the job."""
-        # Type check and build failures are typically blocking
-        return vr_type in (VerificationType.TYPE_CHECK, VerificationType.BUILD)
+        """Check if a verification failure should block the job.
 
-    def _run_verification(self, vr_type: VerificationType, job: ScheduledJob,
-                           project: Project) -> VerificationResult:
+        A check the operator requires (``require_*`` config) MUST be able to fail
+        the job when it fails — otherwise ``require_tests: true`` accepted a
+        red suite as a completed job. Type check and build are structural
+        correctness gates and stay blocking even when optional; an optional check
+        (``require_security_check: false``) never blocks.
+        """
+        return self._should_run_verification(vr_type) or vr_type in (
+            VerificationType.TYPE_CHECK,
+            VerificationType.BUILD,
+        )
+
+    def _run_verification(
+        self, vr_type: VerificationType, job: ScheduledJob, project: Project
+    ) -> VerificationResult:
         """Run a specific verification check."""
         start = time.time()
 
@@ -161,7 +175,10 @@ class VerificationEngine:
             return self._run_npm_script(root, "test", "Unit tests")
 
         # Python
-        if any((root / f).exists() for f in ["pyproject.toml", "requirements.txt", "setup.py"]):
+        if any(
+            (root / f).exists()
+            for f in ["pyproject.toml", "requirements.txt", "setup.py"]
+        ):
             return self._run_python_tests(root)
 
         # Rust
@@ -219,7 +236,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["npx", "tsc", "--noEmit"],
-                    cwd=root, capture_output=True, text=True, timeout=120
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
                 if result.returncode != 0:
                     return VerificationResult(
@@ -232,11 +253,18 @@ class VerificationEngine:
                 pass
 
         # Python (mypy)
-        if any((root / f).exists() for f in ["pyproject.toml", "requirements.txt", "setup.py"]):
+        if any(
+            (root / f).exists()
+            for f in ["pyproject.toml", "requirements.txt", "setup.py"]
+        ):
             try:
                 result = subprocess.run(
                     ["python", "-m", "mypy", "."],
-                    cwd=root, capture_output=True, text=True, timeout=120
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
                 return VerificationResult(
                     verification_type=VerificationType.TYPE_CHECK,
@@ -256,7 +284,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["cargo", "check"],
-                    cwd=root, capture_output=True, text=True, timeout=180
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                    check=False,
                 )
                 return VerificationResult(
                     verification_type=VerificationType.TYPE_CHECK,
@@ -286,11 +318,18 @@ class VerificationEngine:
             return self._run_npm_script(root, "lint", "Linting")
 
         # Python (ruff)
-        if any((root / f).exists() for f in ["pyproject.toml", "requirements.txt", "setup.py"]):
+        if any(
+            (root / f).exists()
+            for f in ["pyproject.toml", "requirements.txt", "setup.py"]
+        ):
             try:
                 result = subprocess.run(
                     ["python", "-m", "ruff", "check", "."],
-                    cwd=root, capture_output=True, text=True, timeout=120
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
                 return VerificationResult(
                     verification_type=VerificationType.LINT,
@@ -310,7 +349,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["cargo", "clippy", "--", "-D", "warnings"],
-                    cwd=root, capture_output=True, text=True, timeout=180
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                    check=False,
                 )
                 return VerificationResult(
                     verification_type=VerificationType.LINT,
@@ -330,7 +373,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["go", "vet", "./..."],
-                    cwd=root, capture_output=True, text=True, timeout=120
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
                 return VerificationResult(
                     verification_type=VerificationType.LINT,
@@ -364,7 +411,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["cargo", "build", "--release"],
-                    cwd=root, capture_output=True, text=True, timeout=300
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    check=False,
                 )
                 return VerificationResult(
                     verification_type=VerificationType.BUILD,
@@ -384,7 +435,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["go", "build", "./..."],
-                    cwd=root, capture_output=True, text=True, timeout=180
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                    check=False,
                 )
                 return VerificationResult(
                     verification_type=VerificationType.BUILD,
@@ -404,7 +459,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["python", "-m", "build"],
-                    cwd=root, capture_output=True, text=True, timeout=300
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    check=False,
                 )
                 return VerificationResult(
                     verification_type=VerificationType.BUILD,
@@ -439,7 +498,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["npm", "audit", "--audit-level=high"],
-                    cwd=root, capture_output=True, text=True, timeout=120
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
                 if result.returncode != 0:
                     return VerificationResult(
@@ -456,7 +519,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["python", "-m", "pip-audit"],
-                    cwd=root, capture_output=True, text=True, timeout=120
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
                 if result.returncode != 0:
                     return VerificationResult(
@@ -473,7 +540,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["cargo", "audit"],
-                    cwd=root, capture_output=True, text=True, timeout=120
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
                 )
                 if result.returncode != 0:
                     return VerificationResult(
@@ -500,7 +571,11 @@ class VerificationEngine:
             try:
                 result = subprocess.run(
                     ["npm", "outdated"],
-                    cwd=root, capture_output=True, text=True, timeout=60
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
                 )
                 if result.returncode != 0 and result.stdout.strip():
                     return VerificationResult(
@@ -518,7 +593,9 @@ class VerificationEngine:
             output="Dependencies up to date",
         )
 
-    def _check_acceptance_criteria(self, job: ScheduledJob, project: Project) -> VerificationResult:
+    def _check_acceptance_criteria(
+        self, job: ScheduledJob, project: Project
+    ) -> VerificationResult:
         """Check acceptance criteria."""
         criteria = job.plan.acceptance_criteria
         if not criteria:
@@ -549,14 +626,20 @@ class VerificationEngine:
             output=f"{passed}/{len(criteria)} acceptance criteria met",
         )
 
-    def _review_git_diff(self, job: ScheduledJob, project: Project) -> VerificationResult:
+    def _review_git_diff(
+        self, job: ScheduledJob, project: Project
+    ) -> VerificationResult:
         """Review git diff for the job."""
         root = Path(project.root_path)
 
         try:
             result = subprocess.run(
                 ["git", "diff", "--stat"],
-                cwd=root, capture_output=True, text=True, timeout=30
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
             )
             return VerificationResult(
                 verification_type=VerificationType.GIT_DIFF_REVIEW,
@@ -583,6 +666,7 @@ class VerificationEngine:
         try:
             # Check if script exists
             import json
+
             pkg = json.loads((root / "package.json").read_text())
             if script not in pkg.get("scripts", {}):
                 return VerificationResult(
@@ -593,7 +677,11 @@ class VerificationEngine:
 
             result = subprocess.run(
                 ["npm", "run", script],
-                cwd=root, capture_output=True, text=True, timeout=300
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
             )
             return VerificationResult(
                 verification_type=VerificationType.UNIT_TESTS,
@@ -608,19 +696,29 @@ class VerificationEngine:
                 error=str(e),
             )
 
-    def _run_python_tests(self, root: Path, test_type: str = "unit") -> VerificationResult:
+    def _run_python_tests(
+        self, root: Path, test_type: str = "unit"
+    ) -> VerificationResult:
         """Run Python tests."""
         try:
             if test_type == "integration":
                 # Could filter by markers
                 result = subprocess.run(
                     ["python", "-m", "pytest", "-m", "integration", "-v"],
-                    cwd=root, capture_output=True, text=True, timeout=300
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    check=False,
                 )
             else:
                 result = subprocess.run(
                     ["python", "-m", "pytest", "-v"],
-                    cwd=root, capture_output=True, text=True, timeout=300
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    check=False,
                 )
             return VerificationResult(
                 verification_type=VerificationType.UNIT_TESTS,
@@ -640,7 +738,11 @@ class VerificationEngine:
         try:
             result = subprocess.run(
                 ["cargo", "test"],
-                cwd=root, capture_output=True, text=True, timeout=300
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
             )
             return VerificationResult(
                 verification_type=VerificationType.UNIT_TESTS,
@@ -660,7 +762,11 @@ class VerificationEngine:
         try:
             result = subprocess.run(
                 ["go", "test", "./..."],
-                cwd=root, capture_output=True, text=True, timeout=300
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
             )
             return VerificationResult(
                 verification_type=VerificationType.UNIT_TESTS,

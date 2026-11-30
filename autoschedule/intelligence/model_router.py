@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ModelRouterConfig:
     """Configuration for model routing."""
+
     prefer_local_for_simple: bool = True
     cost_optimization: bool = True
     fallback_enabled: bool = True
@@ -36,7 +37,13 @@ TASK_TYPE_MODEL_TIER = {
 # Model capabilities
 MODEL_CAPABILITIES = {
     "coding": ["coding", "debugging", "refactoring", "code-generation", "code-review"],
-    "reasoning": ["reasoning", "planning", "architecture", "analysis", "problem-solving"],
+    "reasoning": [
+        "reasoning",
+        "planning",
+        "architecture",
+        "analysis",
+        "problem-solving",
+    ],
     "multilingual": ["multilingual", "translation", "localization"],
     "long-context": ["long-context", "large-files", "repository-aware"],
     "tool-use": ["tool-use", "function-calling", "api-integration"],
@@ -47,6 +54,7 @@ MODEL_CAPABILITIES = {
 @dataclass
 class ModelCandidate:
     """A model candidate with scoring."""
+
     model: ModelProfile
     score: float
     reasons: list[str] = field(default_factory=list)
@@ -77,7 +85,13 @@ class ModelRouter:
                 cost_per_1k_output=0.015,
                 latency_ms=2000,
                 reliability=0.99,
-                capabilities=["coding", "reasoning", "tool-use", "structured-output", "long-context"],
+                capabilities=[
+                    "coding",
+                    "reasoning",
+                    "tool-use",
+                    "structured-output",
+                    "long-context",
+                ],
             ),
             "gpt-4o-mini": ModelProfile(
                 model_id="gpt-4o-mini",
@@ -103,7 +117,13 @@ class ModelRouter:
                 cost_per_1k_output=0.015,
                 latency_ms=2500,
                 reliability=0.99,
-                capabilities=["coding", "reasoning", "tool-use", "structured-output", "long-context"],
+                capabilities=[
+                    "coding",
+                    "reasoning",
+                    "tool-use",
+                    "structured-output",
+                    "long-context",
+                ],
             ),
             "claude-3-5-haiku": ModelProfile(
                 model_id="claude-3-5-haiku",
@@ -116,7 +136,13 @@ class ModelRouter:
                 cost_per_1k_output=0.004,
                 latency_ms=800,
                 reliability=0.98,
-                capabilities=["coding", "reasoning", "tool-use", "structured-output", "long-context"],
+                capabilities=[
+                    "coding",
+                    "reasoning",
+                    "tool-use",
+                    "structured-output",
+                    "long-context",
+                ],
             ),
             "gemini-1.5-pro": ModelProfile(
                 model_id="gemini-1.5-pro",
@@ -129,7 +155,13 @@ class ModelRouter:
                 cost_per_1k_output=0.005,
                 latency_ms=3000,
                 reliability=0.97,
-                capabilities=["coding", "reasoning", "tool-use", "long-context", "multilingual"],
+                capabilities=[
+                    "coding",
+                    "reasoning",
+                    "tool-use",
+                    "long-context",
+                    "multilingual",
+                ],
             ),
             "gemini-1.5-flash": ModelProfile(
                 model_id="gemini-1.5-flash",
@@ -142,7 +174,13 @@ class ModelRouter:
                 cost_per_1k_output=0.0003,
                 latency_ms=1000,
                 reliability=0.97,
-                capabilities=["coding", "reasoning", "tool-use", "long-context", "multilingual"],
+                capabilities=[
+                    "coding",
+                    "reasoning",
+                    "tool-use",
+                    "long-context",
+                    "multilingual",
+                ],
             ),
         }
 
@@ -154,8 +192,9 @@ class ModelRouter:
         """Get a model by ID."""
         return self._models.get(model_id)
 
-    def list_models(self, tier: Optional[ModelTier] = None,
-                    available_only: bool = True) -> list[ModelProfile]:
+    def list_models(
+        self, tier: Optional[ModelTier] = None, available_only: bool = True
+    ) -> list[ModelProfile]:
         """List available models."""
         models = list(self._models.values())
         if available_only:
@@ -164,8 +203,12 @@ class ModelRouter:
             models = [m for m in models if m.tier == tier]
         return models
 
-    def route_model(self, task: Task, project_context: Optional[dict[str, Any]] = None,
-                    preferred_model: Optional[str] = None) -> ModelCandidate:
+    def route_model(
+        self,
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+        preferred_model: Optional[str] = None,
+    ) -> ModelCandidate:
         """Route a task to the best model."""
         # If preferred model specified and available, use it
         if preferred_model and preferred_model in self._models:
@@ -174,7 +217,7 @@ class ModelRouter:
                 return ModelCandidate(
                     model=model,
                     score=100.0,
-                    reasons=[f"Explicitly requested model: {model.name}"]
+                    reasons=[f"Explicitly requested model: {model.name}"],
                 )
 
         # Determine required tier
@@ -202,25 +245,42 @@ class ModelRouter:
             if len(scored) > 2:
                 best.fallback.fallback = scored[2]
 
-        logger.info(f"Selected model {best.model.name} for task {task.task_id} (score: {best.score:.2f})")
+        logger.info(
+            f"Selected model {best.model.name} for task {task.task_id} (score: {best.score:.2f})"
+        )
         return best
 
-    def _get_candidates(self, required_tier: ModelTier, task: Task,
-                         project_context: Optional[dict[str, Any]] = None) -> list[ModelProfile]:
+    def _get_candidates(
+        self,
+        required_tier: ModelTier,
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+    ) -> list[ModelProfile]:
         """Get candidate models."""
         # Start with models at or above required tier
-        tier_order = [ModelTier.FAST_CHEAP, ModelTier.STANDARD, ModelTier.ADVANCED, ModelTier.SPECIALIST]
+        tier_order = [
+            ModelTier.FAST_CHEAP,
+            ModelTier.STANDARD,
+            ModelTier.ADVANCED,
+            ModelTier.SPECIALIST,
+        ]
         required_idx = tier_order.index(required_tier)
         acceptable_tiers = tier_order[required_idx:]
 
-        candidates = [m for m in self._models.values()
-                      if m.available and m.tier in acceptable_tiers]
+        candidates = [
+            m
+            for m in self._models.values()
+            if m.available and m.tier in acceptable_tiers
+        ]
 
         # Filter by capabilities
         required_caps = self._get_required_capabilities(task)
         if required_caps:
-            candidates = [m for m in candidates
-                          if any(cap in m.capabilities for cap in required_caps)]
+            candidates = [
+                m
+                for m in candidates
+                if any(cap in m.capabilities for cap in required_caps)
+            ]
 
         # Filter by context window needs
         context_needed = self._estimate_context_needed(task, project_context)
@@ -251,8 +311,9 @@ class ModelRouter:
 
         return caps
 
-    def _estimate_context_needed(self, task: Task,
-                                  project_context: Optional[dict[str, Any]] = None) -> int:
+    def _estimate_context_needed(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> int:
         """Estimate required context window."""
         base = 32768  # 32K base
 
@@ -270,8 +331,12 @@ class ModelRouter:
 
         return base
 
-    def _score_candidates(self, candidates: list[ModelProfile], task: Task,
-                           project_context: Optional[dict[str, Any]] = None) -> list[ModelCandidate]:
+    def _score_candidates(
+        self,
+        candidates: list[ModelProfile],
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+    ) -> list[ModelCandidate]:
         """Score model candidates."""
         scored = []
 
@@ -290,7 +355,12 @@ class ModelRouter:
 
             # Tier appropriateness
             required_tier = TASK_TYPE_MODEL_TIER.get(task.task_type, ModelTier.STANDARD)
-            tier_order = [ModelTier.FAST_CHEAP, ModelTier.STANDARD, ModelTier.ADVANCED, ModelTier.SPECIALIST]
+            tier_order = [
+                ModelTier.FAST_CHEAP,
+                ModelTier.STANDARD,
+                ModelTier.ADVANCED,
+                ModelTier.SPECIALIST,
+            ]
             model_idx = tier_order.index(model.tier)
             required_idx = tier_order.index(required_tier)
 
@@ -332,11 +402,16 @@ class ModelRouter:
 
             # Prefer local for simple tasks
             if self.config.prefer_local_for_simple and model.is_local:
-                if task.complexity <= 4 and task.task_type in (TaskType.DOCUMENTATION, TaskType.TESTING):
+                if task.complexity <= 4 and task.task_type in (
+                    TaskType.DOCUMENTATION,
+                    TaskType.TESTING,
+                ):
                     score += 15
                     reasons.append("Local model preferred for simple task")
 
-            scored.append(ModelCandidate(model=model, score=max(0, score), reasons=reasons))
+            scored.append(
+                ModelCandidate(model=model, score=max(0, score), reasons=reasons)
+            )
 
         return scored
 
@@ -346,8 +421,10 @@ class ModelRouter:
         input_tokens = task.estimated_duration_minutes * 100  # rough estimate
         output_tokens = input_tokens // 4
 
-        cost = (input_tokens / 1000 * model.cost_per_1k_input +
-                output_tokens / 1000 * model.cost_per_1k_output)
+        cost = (
+            input_tokens / 1000 * model.cost_per_1k_input
+            + output_tokens / 1000 * model.cost_per_1k_output
+        )
 
         # Normalize: lower cost = higher score
         # Assume max acceptable cost per task is $1.00
@@ -362,9 +439,7 @@ class ModelRouter:
         for model in self._models.values():
             if model.available:
                 return ModelCandidate(
-                    model=model,
-                    score=50.0,
-                    reasons=["Fallback: any available model"]
+                    model=model, score=50.0, reasons=["Fallback: any available model"]
                 )
 
         # Absolute fallback
@@ -377,7 +452,7 @@ class ModelRouter:
                 available=True,
             ),
             score=10.0,
-            reasons=["No models available - using fallback"]
+            reasons=["No models available - using fallback"],
         )
 
     def estimate_cost(self, candidate: ModelCandidate, task: Task) -> float:
@@ -386,8 +461,10 @@ class ModelRouter:
         input_tokens = task.estimated_duration_minutes * 100
         output_tokens = input_tokens // 4
 
-        return (input_tokens / 1000 * model.cost_per_1k_input +
-                output_tokens / 1000 * model.cost_per_1k_output)
+        return (
+            input_tokens / 1000 * model.cost_per_1k_input
+            + output_tokens / 1000 * model.cost_per_1k_output
+        )
 
     def explain_selection(self, candidate: ModelCandidate) -> str:
         """Generate human-readable explanation for model selection."""
@@ -395,12 +472,14 @@ class ModelRouter:
             f"Selected Model: {candidate.model.name} ({candidate.model.provider})",
             f"Tier: {candidate.model.tier.value}",
             f"Score: {candidate.score:.2f}/100",
-            f"Reasons:",
+            "Reasons:",
         ]
         for reason in candidate.reasons:
             lines.append(f"  - {reason}")
         lines.append(f"Context Window: {candidate.model.context_window:,} tokens")
-        lines.append(f"Cost: ${candidate.model.cost_per_1k_input:.6f}/1K in, ${candidate.model.cost_per_1k_output:.6f}/1K out")
+        lines.append(
+            f"Cost: ${candidate.model.cost_per_1k_input:.6f}/1K in, ${candidate.model.cost_per_1k_output:.6f}/1K out"
+        )
         lines.append(f"Latency: ~{candidate.model.latency_ms}ms")
         lines.append(f"Reliability: {candidate.model.reliability:.0%}")
 

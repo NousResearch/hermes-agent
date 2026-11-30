@@ -25,6 +25,7 @@ class JobQueueConfig:
     ``db_path=None`` (default) resolves to ``<active Hermes home>/autoschedule/jobs.db``
     via :func:`autoschedule.paths.hermes_subpath`; a configured absolute path wins.
     """
+
     db_path: Optional[str] = None
     max_queue_size: int = 10000
     retention_days: int = 30
@@ -104,7 +105,8 @@ class JobQueue:
         with self._lock:
             with self._get_connection() as conn:
                 try:
-                    conn.execute("""
+                    conn.execute(
+                        """
                         INSERT INTO jobs (
                             job_id, task_id, project_id, plan_json, priority, status,
                             agent_id, model_id, harness_id, dependencies_json,
@@ -114,26 +116,36 @@ class JobQueue:
                             logs_json, artifacts_json, created_at, started_at,
                             completed_at, error, trace_id
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        job.job_id, job.task_id, job.project_id,
-                        json.dumps(job.plan.__dict__, default=str),
-                        job.priority, job.status.value,
-                        job.agent_id, job.model_id, job.harness_id,
-                        json.dumps(job.dependencies),
-                        job.estimated_cost, job.estimated_duration_minutes,
-                        job.actual_cost, job.actual_duration_minutes,
-                        job.retry_count, job.max_retries,
-                        json.dumps(job.execution_state),
-                        json.dumps(job.verification_state),
-                        job.approval_state,
-                        json.dumps(job.logs),
-                        json.dumps(job.artifacts),
-                        job.created_at.isoformat(),
-                        job.started_at.isoformat() if job.started_at else None,
-                        job.completed_at.isoformat() if job.completed_at else None,
-                        job.error,
-                        job.trace_id,
-                    ))
+                    """,
+                        (
+                            job.job_id,
+                            job.task_id,
+                            job.project_id,
+                            json.dumps(job.plan.__dict__, default=str),
+                            job.priority,
+                            job.status.value,
+                            job.agent_id,
+                            job.model_id,
+                            job.harness_id,
+                            json.dumps(job.dependencies),
+                            job.estimated_cost,
+                            job.estimated_duration_minutes,
+                            job.actual_cost,
+                            job.actual_duration_minutes,
+                            job.retry_count,
+                            job.max_retries,
+                            json.dumps(job.execution_state),
+                            json.dumps(job.verification_state),
+                            job.approval_state,
+                            json.dumps(job.logs),
+                            json.dumps(job.artifacts),
+                            job.created_at.isoformat(),
+                            job.started_at.isoformat() if job.started_at else None,
+                            job.completed_at.isoformat() if job.completed_at else None,
+                            job.error,
+                            job.trace_id,
+                        ),
+                    )
                     conn.commit()
                     logger.debug(f"Enqueued job {job.job_id}")
                     return True
@@ -141,17 +153,21 @@ class JobQueue:
                     logger.warning(f"Job {job.job_id} already exists")
                     return False
 
-    def dequeue(self, status: JobStatus = JobStatus.QUEUED,
-                limit: int = 10) -> list[ScheduledJob]:
+    def dequeue(
+        self, status: JobStatus = JobStatus.QUEUED, limit: int = 10
+    ) -> list[ScheduledJob]:
         """Dequeue jobs with given status, ordered by priority."""
         with self._lock:
             with self._get_connection() as conn:
-                rows = conn.execute("""
+                rows = conn.execute(
+                    """
                     SELECT * FROM jobs
                     WHERE status = ?
                     ORDER BY priority DESC, created_at ASC
                     LIMIT ?
-                """, (status.value, limit)).fetchall()
+                """,
+                    (status.value, limit),
+                ).fetchall()
 
                 jobs = []
                 for row in rows:
@@ -164,7 +180,8 @@ class JobQueue:
         """Update a job in the queue."""
         with self._lock:
             with self._get_connection() as conn:
-                cursor = conn.execute("""
+                cursor = conn.execute(
+                    """
                     UPDATE jobs SET
                         task_id = ?, project_id = ?, plan_json = ?, priority = ?, status = ?,
                         agent_id = ?, model_id = ?, harness_id = ?, dependencies_json = ?,
@@ -175,25 +192,34 @@ class JobQueue:
                         approval_state = ?, logs_json = ?, artifacts_json = ?,
                         started_at = ?, completed_at = ?, error = ?
                     WHERE job_id = ?
-                """, (
-                    job.task_id, job.project_id,
-                    json.dumps(job.plan.__dict__, default=str),
-                    job.priority, job.status.value,
-                    job.agent_id, job.model_id, job.harness_id,
-                    json.dumps(job.dependencies),
-                    job.estimated_cost, job.estimated_duration_minutes,
-                    job.actual_cost, job.actual_duration_minutes,
-                    job.retry_count, job.max_retries,
-                    json.dumps(job.execution_state),
-                    json.dumps(job.verification_state),
-                    job.approval_state,
-                    json.dumps(job.logs),
-                    json.dumps(job.artifacts),
-                    job.started_at.isoformat() if job.started_at else None,
-                    job.completed_at.isoformat() if job.completed_at else None,
-                    job.error,
-                    job.job_id
-                ))
+                """,
+                    (
+                        job.task_id,
+                        job.project_id,
+                        json.dumps(job.plan.__dict__, default=str),
+                        job.priority,
+                        job.status.value,
+                        job.agent_id,
+                        job.model_id,
+                        job.harness_id,
+                        json.dumps(job.dependencies),
+                        job.estimated_cost,
+                        job.estimated_duration_minutes,
+                        job.actual_cost,
+                        job.actual_duration_minutes,
+                        job.retry_count,
+                        job.max_retries,
+                        json.dumps(job.execution_state),
+                        json.dumps(job.verification_state),
+                        job.approval_state,
+                        json.dumps(job.logs),
+                        json.dumps(job.artifacts),
+                        job.started_at.isoformat() if job.started_at else None,
+                        job.completed_at.isoformat() if job.completed_at else None,
+                        job.error,
+                        job.job_id,
+                    ),
+                )
                 conn.commit()
                 return cursor.rowcount > 0
 
@@ -201,7 +227,9 @@ class JobQueue:
         """Get a job by ID."""
         with self._lock:
             with self._get_connection() as conn:
-                row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
                 if row:
                     return self._row_to_job(row)
                 return None
@@ -210,34 +238,51 @@ class JobQueue:
         """Get all jobs with a given status."""
         with self._lock:
             with self._get_connection() as conn:
-                rows = conn.execute("SELECT * FROM jobs WHERE status = ?", (status.value,)).fetchall()
+                rows = conn.execute(
+                    "SELECT * FROM jobs WHERE status = ?", (status.value,)
+                ).fetchall()
                 return [self._row_to_job(row) for row in rows]
 
     def get_jobs_by_project(self, project_id: str) -> list[ScheduledJob]:
         """Get all jobs for a project."""
         with self._lock:
             with self._get_connection() as conn:
-                rows = conn.execute("SELECT * FROM jobs WHERE project_id = ?", (project_id,)).fetchall()
+                rows = conn.execute(
+                    "SELECT * FROM jobs WHERE project_id = ?", (project_id,)
+                ).fetchall()
                 return [self._row_to_job(row) for row in rows]
 
-    def get_pending_jobs(self, project_id: Optional[str] = None, limit: int = 100) -> list[ScheduledJob]:
+    def get_pending_jobs(
+        self, project_id: Optional[str] = None, limit: int = 100
+    ) -> list[ScheduledJob]:
         """Get pending jobs ordered by priority."""
         with self._lock:
             with self._get_connection() as conn:
                 if project_id:
-                    rows = conn.execute("""
+                    rows = conn.execute(
+                        """
                         SELECT * FROM jobs
                         WHERE status IN (?, ?) AND project_id = ?
                         ORDER BY priority DESC, created_at ASC
                         LIMIT ?
-                    """, (JobStatus.PENDING.value, JobStatus.QUEUED.value, project_id, limit)).fetchall()
+                    """,
+                        (
+                            JobStatus.PENDING.value,
+                            JobStatus.QUEUED.value,
+                            project_id,
+                            limit,
+                        ),
+                    ).fetchall()
                 else:
-                    rows = conn.execute("""
+                    rows = conn.execute(
+                        """
                         SELECT * FROM jobs
                         WHERE status IN (?, ?)
                         ORDER BY priority DESC, created_at ASC
                         LIMIT ?
-                    """, (JobStatus.PENDING.value, JobStatus.QUEUED.value, limit)).fetchall()
+                    """,
+                        (JobStatus.PENDING.value, JobStatus.QUEUED.value, limit),
+                    ).fetchall()
 
                 return [self._row_to_job(row) for row in rows]
 
@@ -245,7 +290,9 @@ class JobQueue:
         """Get all running jobs."""
         return self.get_jobs_by_status(JobStatus.RUNNING)
 
-    def count_jobs(self, status: Optional[JobStatus] = None, project_id: Optional[str] = None) -> int:
+    def count_jobs(
+        self, status: Optional[JobStatus] = None, project_id: Optional[str] = None
+    ) -> int:
         """Count jobs."""
         with self._lock:
             with self._get_connection() as conn:
@@ -269,16 +316,23 @@ class JobQueue:
         """Remove completed jobs older than retention period."""
         with self._lock:
             with self._get_connection() as conn:
-                cutoff = datetime.now().timestamp() - (self.config.retention_days * 86400)
-                cursor = conn.execute("""
+                cutoff = datetime.now().timestamp() - (
+                    self.config.retention_days * 86400
+                )
+                cursor = conn.execute(
+                    """
                     DELETE FROM jobs
                     WHERE status IN (?, ?, ?, ?)
                     AND completed_at < ?
-                """, (
-                    JobStatus.COMPLETED.value, JobStatus.FAILED.value,
-                    JobStatus.CANCELLED.value, JobStatus.BLOCKED.value,
-                    datetime.fromtimestamp(cutoff).isoformat()
-                ))
+                """,
+                    (
+                        JobStatus.COMPLETED.value,
+                        JobStatus.FAILED.value,
+                        JobStatus.CANCELLED.value,
+                        JobStatus.BLOCKED.value,
+                        datetime.fromtimestamp(cutoff).isoformat(),
+                    ),
+                )
                 conn.commit()
                 return cursor.rowcount
 
@@ -287,6 +341,7 @@ class JobQueue:
         plan_data = json.loads(row["plan_json"])
         # Reconstruct ExecutionPlan (simplified)
         from autoschedule.models import ExecutionPlan
+
         plan = ExecutionPlan(**plan_data)
 
         return ScheduledJob(
@@ -312,8 +367,12 @@ class JobQueue:
             logs=json.loads(row["logs_json"]),
             artifacts=json.loads(row["artifacts_json"]),
             created_at=datetime.fromisoformat(row["created_at"]),
-            started_at=datetime.fromisoformat(row["started_at"]) if row["started_at"] else None,
-            completed_at=datetime.fromisoformat(row["completed_at"]) if row["completed_at"] else None,
+            started_at=datetime.fromisoformat(row["started_at"])
+            if row["started_at"]
+            else None,
+            completed_at=datetime.fromisoformat(row["completed_at"])
+            if row["completed_at"]
+            else None,
             error=row["error"],
             trace_id=row["trace_id"],
         )

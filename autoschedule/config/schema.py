@@ -8,6 +8,7 @@ from pathlib import Path
 @dataclass
 class ProjectConfig:
     """Configuration for a single project."""
+
     path: str
     enabled: bool = True
     priority: int = 5
@@ -15,14 +16,27 @@ class ProjectConfig:
     budget: float = 0.0
     scan_depth: int = 10
     max_scan_depth: int = 10
-    excluded_dirs: list[str] = field(default_factory=lambda: [
-        "node_modules", ".git", "vendor", "dist", "build", ".next",
-        ".venv", "virtualenv", "__pycache__", ".pytest_cache",
-        ".mypy_cache", ".ruff_cache", "cache", "target"
-    ])
-    excluded_files: list[str] = field(default_factory=lambda: [
-        "*.min.js", "*.map", "*.lock", "*.log"
-    ])
+    excluded_dirs: list[str] = field(
+        default_factory=lambda: [
+            "node_modules",
+            ".git",
+            "vendor",
+            "dist",
+            "build",
+            ".next",
+            ".venv",
+            "virtualenv",
+            "__pycache__",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+            "cache",
+            "target",
+        ]
+    )
+    excluded_files: list[str] = field(
+        default_factory=lambda: ["*.min.js", "*.map", "*.lock", "*.log"]
+    )
     file_size_limit_mb: int = 10
     git_aware: bool = True
     change_detection: bool = True
@@ -32,6 +46,7 @@ class ProjectConfig:
 @dataclass
 class PrioritizationConfig:
     """Configuration for task prioritization weights."""
+
     security: bool = True
     blockers: bool = True
     deadlines: bool = True
@@ -51,6 +66,7 @@ class PrioritizationConfig:
 @dataclass
 class ExecutionConfig:
     """Configuration for job execution boundaries."""
+
     allow_shell: bool = True
     allow_network: bool = False
     allow_git_write: bool = True
@@ -68,6 +84,7 @@ class ExecutionConfig:
 @dataclass
 class VerificationConfig:
     """Configuration for verification requirements."""
+
     require_tests: bool = True
     require_build: bool = True
     require_typecheck: bool = True
@@ -79,6 +96,7 @@ class VerificationConfig:
 @dataclass
 class BudgetConfig:
     """Configuration for cost budgets."""
+
     daily_budget: float = 10.00
     monthly_budget: float = 100.00
     per_project_budget: dict[str, float] = field(default_factory=dict)
@@ -89,6 +107,7 @@ class BudgetConfig:
 @dataclass
 class AutoScheduleConfig:
     """Main AutoSchedule configuration."""
+
     enabled: bool = True
     mode: str = "autonomous_with_approval"  # fully_autonomous | autonomous_with_approval | planning_only
     scan_interval_minutes: int = 15
@@ -128,7 +147,7 @@ class AutoScheduleConfig:
             execution=execution,
             verification=verification,
             budget=budget,
-            projects=projects
+            projects=projects,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -198,13 +217,14 @@ class AutoScheduleConfig:
                     "file_size_limit_mb": p.file_size_limit_mb,
                 }
                 for p in self.projects
-            ]
+            ],
         }
 
 
 def load_autoschedule_config() -> AutoScheduleConfig:
     """Load AutoSchedule configuration from config.yaml."""
     from hermes_cli.config import load_config_readonly
+
     cfg = load_config_readonly() or {}
     autoschedule_data = cfg.get("autoschedule", {}) if isinstance(cfg, dict) else {}
     return AutoScheduleConfig.from_dict(autoschedule_data)
@@ -222,7 +242,11 @@ def validate_autoschedule_config(config: AutoScheduleConfig) -> list[str]:
         errors.append("max_concurrent_jobs must be >= 1")
     if config.max_jobs_per_project < 1:
         errors.append("max_jobs_per_project must be >= 1")
-    if config.mode not in ("fully_autonomous", "autonomous_with_approval", "planning_only"):
+    if config.mode not in (
+        "fully_autonomous",
+        "autonomous_with_approval",
+        "planning_only",
+    ):
         errors.append(f"Invalid mode: {config.mode}")
 
     for i, project in enumerate(config.projects):

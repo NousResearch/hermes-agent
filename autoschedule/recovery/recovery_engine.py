@@ -8,8 +8,13 @@ from enum import Enum
 from typing import Any, Callable, Optional
 
 from autoschedule.models import (
-    ScheduledJob, JobStatus, FailureCategory, Task, AgentProfile,
-    ModelProfile, HarnessProfile
+    ScheduledJob,
+    JobStatus,
+    FailureCategory,
+    Task,
+    AgentProfile,
+    ModelProfile,
+    HarnessProfile,
 )
 
 logger = logging.getLogger(__name__)
@@ -17,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 class RecoveryStrategy(str, Enum):
     """Recovery strategy."""
+
     RETRY_SAME = "retry_same"
     RETRY_DIFFERENT_MODEL = "retry_different_model"
     RETRY_DIFFERENT_HARNESS = "retry_different_harness"
@@ -31,6 +37,7 @@ class RecoveryStrategy(str, Enum):
 @dataclass
 class RecoveryConfig:
     """Configuration for recovery."""
+
     max_retries: int = 3
     base_backoff_seconds: int = 60
     max_backoff_seconds: int = 3600
@@ -46,6 +53,7 @@ class RecoveryConfig:
 @dataclass
 class FailureContext:
     """Context about a failure."""
+
     job: ScheduledJob
     error: str
     category: FailureCategory
@@ -57,6 +65,7 @@ class FailureContext:
 @dataclass
 class RecoveryAction:
     """A recovery action to take."""
+
     strategy: RecoveryStrategy
     description: str
     parameters: dict[str, Any] = field(default_factory=dict)
@@ -94,7 +103,9 @@ class RecoveryEngine:
         # Update circuit breaker
         self._update_circuit_breaker(job, category)
 
-        logger.warning(f"Job {job.job_id} failed (attempt {attempt}): {category.value} - {error[:200]}")
+        logger.warning(
+            f"Job {job.job_id} failed (attempt {attempt}): {category.value} - {error[:200]}"
+        )
         return context
 
     def _categorize_failure(self, error: str) -> FailureCategory:
@@ -102,23 +113,44 @@ class RecoveryEngine:
         error_lower = error.lower()
 
         # Transient failures
-        if any(kw in error_lower for kw in ["timeout", "timed out", "connection reset", "temporary"]):
+        if any(
+            kw in error_lower
+            for kw in ["timeout", "timed out", "connection reset", "temporary"]
+        ):
             return FailureCategory.TRANSIENT
 
         # Rate limiting
-        if any(kw in error_lower for kw in ["rate limit", "429", "quota exceeded", "too many requests"]):
+        if any(
+            kw in error_lower
+            for kw in ["rate limit", "429", "quota exceeded", "too many requests"]
+        ):
             return FailureCategory.RATE_LIMIT
 
         # Model failures
-        if any(kw in error_lower for kw in ["model", "inference", "generation", "token limit", "context length"]):
+        if any(
+            kw in error_lower
+            for kw in [
+                "model",
+                "inference",
+                "generation",
+                "token limit",
+                "context length",
+            ]
+        ):
             return FailureCategory.MODEL_FAILURE
 
         # Provider failures
-        if any(kw in error_lower for kw in ["provider", "api error", "service unavailable", "503", "502"]):
+        if any(
+            kw in error_lower
+            for kw in ["provider", "api error", "service unavailable", "503", "502"]
+        ):
             return FailureCategory.PROVIDER_FAILURE
 
         # Harness failures
-        if any(kw in error_lower for kw in ["harness", "executor", "runtime", "container", "docker"]):
+        if any(
+            kw in error_lower
+            for kw in ["harness", "executor", "runtime", "container", "docker"]
+        ):
             return FailureCategory.HARNESS_FAILURE
 
         # Agent failures
@@ -126,27 +158,44 @@ class RecoveryEngine:
             return FailureCategory.AGENT_FAILURE
 
         # Skill failures
-        if any(kw in error_lower for kw in ["skill", "procedure", "not found", "import error"]):
+        if any(
+            kw in error_lower
+            for kw in ["skill", "procedure", "not found", "import error"]
+        ):
             return FailureCategory.SKILL_FAILURE
 
         # Dependency failures
-        if any(kw in error_lower for kw in ["dependency", "import", "module not found", "package"]):
+        if any(
+            kw in error_lower
+            for kw in ["dependency", "import", "module not found", "package"]
+        ):
             return FailureCategory.DEPENDENCY_FAILURE
 
         # Test failures
-        if any(kw in error_lower for kw in ["test failed", "assertion", "pytest", "jest", "cargo test"]):
+        if any(
+            kw in error_lower
+            for kw in ["test failed", "assertion", "pytest", "jest", "cargo test"]
+        ):
             return FailureCategory.TEST_FAILURE
 
         # Build failures
-        if any(kw in error_lower for kw in ["build failed", "compilation", "compile error", "syntax error"]):
+        if any(
+            kw in error_lower
+            for kw in ["build failed", "compilation", "compile error", "syntax error"]
+        ):
             return FailureCategory.BUILD_FAILURE
 
         # Permission failures
-        if any(kw in error_lower for kw in ["permission denied", "unauthorized", "forbidden", "403", "401"]):
+        if any(
+            kw in error_lower
+            for kw in ["permission denied", "unauthorized", "forbidden", "403", "401"]
+        ):
             return FailureCategory.PERMISSION_FAILURE
 
         # Cost limit
-        if any(kw in error_lower for kw in ["cost", "budget", "quota", "limit exceeded"]):
+        if any(
+            kw in error_lower for kw in ["cost", "budget", "quota", "limit exceeded"]
+        ):
             return FailureCategory.COST_LIMIT
 
         return FailureCategory.UNKNOWN
@@ -155,7 +204,11 @@ class RecoveryEngine:
         """Update circuit breaker for failure category."""
         key = f"{job.project_id}:{category.value}"
         if key not in self._circuit_breakers:
-            self._circuit_breakers[key] = {"count": 0, "last_failure": None, "open": False}
+            self._circuit_breakers[key] = {
+                "count": 0,
+                "last_failure": None,
+                "open": False,
+            }
 
         cb = self._circuit_breakers[key]
         cb["count"] += 1
@@ -387,7 +440,7 @@ class RecoveryEngine:
 
     def _calculate_backoff(self, attempt: int) -> int:
         """Calculate exponential backoff delay."""
-        delay = self.config.base_backoff_seconds * (2 ** attempt)
+        delay = self.config.base_backoff_seconds * (2**attempt)
         return min(delay, self.config.max_backoff_seconds)
 
     def execute_recovery(self, context: FailureContext, action: RecoveryAction) -> bool:
@@ -413,13 +466,15 @@ class RecoveryEngine:
             if "debugging" not in job.plan.required_skills:
                 job.plan.required_skills.append("debugging")
         elif action.strategy == RecoveryStrategy.REGENERATE_PLAN:
-            job.plan.regeneration_count = getattr(job.plan, 'regeneration_count', 0) + 1
+            job.plan.regeneration_count = getattr(job.plan, "regeneration_count", 0) + 1
             # Would regenerate plan here
         elif action.strategy == RecoveryStrategy.SPLIT_TASK:
             # Would split task into subtasks
             pass
 
-        logger.info(f"Executing recovery for job {job.job_id}: {action.strategy.value} - {action.description}")
+        logger.info(
+            f"Executing recovery for job {job.job_id}: {action.strategy.value} - {action.description}"
+        )
         return True
 
     def get_failure_history(self, job_id: str) -> list[FailureContext]:
@@ -428,7 +483,9 @@ class RecoveryEngine:
 
     def get_recovery_stats(self) -> dict[str, Any]:
         """Get recovery statistics."""
-        total_failures = sum(len(failures) for failures in self._failure_history.values())
+        total_failures = sum(
+            len(failures) for failures in self._failure_history.values()
+        )
         categories = {}
         for failures in self._failure_history.values():
             for f in failures:
@@ -439,7 +496,9 @@ class RecoveryEngine:
             "total_failures": total_failures,
             "jobs_with_failures": len(self._failure_history),
             "by_category": categories,
-            "circuit_breakers_open": sum(1 for cb in self._circuit_breakers.values() if cb["open"]),
+            "circuit_breakers_open": sum(
+                1 for cb in self._circuit_breakers.values() if cb["open"]
+            ),
         }
 
     def reset_circuit_breaker(self, project_id: str, category: FailureCategory) -> bool:

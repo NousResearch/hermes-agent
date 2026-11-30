@@ -11,12 +11,24 @@ from autoschedule.intelligence.harness_resolver import HarnessResolver
 from autoschedule.intelligence.model_router import ModelRouter
 from autoschedule.intelligence.skill_resolver import SkillResolver
 from autoschedule.intelligence.task_prioritizer import TaskPrioritizer
-from autoschedule.intelligence.workload_manager import WorkloadManager, get_workload_manager
-from autoschedule.models import (
-    ExecutionPlan, ScheduledJob, Task, TaskStatus, TaskType,
-    VerificationType, AgentType, ModelTier
+from autoschedule.intelligence.workload_manager import (
+    WorkloadManager,
+    get_workload_manager,
 )
-from autoschedule.intelligence.harness_resolver import HarnessResolver, HarnessProfile as IntelligenceHarnessProfile
+from autoschedule.models import (
+    ExecutionPlan,
+    ScheduledJob,
+    Task,
+    TaskStatus,
+    TaskType,
+    VerificationType,
+    AgentType,
+    ModelTier,
+)
+from autoschedule.intelligence.harness_resolver import (
+    HarnessResolver,
+    HarnessProfile as IntelligenceHarnessProfile,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +36,16 @@ logger = logging.getLogger(__name__)
 @dataclass
 class PlannerConfig:
     """Configuration for job planning."""
+
     max_plan_steps: int = 20
-    default_verification: list[VerificationType] = field(default_factory=lambda: [
-        VerificationType.UNIT_TESTS,
-        VerificationType.LINT,
-        VerificationType.TYPE_CHECK,
-        VerificationType.BUILD,
-    ])
+    default_verification: list[VerificationType] = field(
+        default_factory=lambda: [
+            VerificationType.UNIT_TESTS,
+            VerificationType.LINT,
+            VerificationType.TYPE_CHECK,
+            VerificationType.BUILD,
+        ]
+    )
     enable_parallel_planning: bool = True
 
 
@@ -46,14 +61,18 @@ class JobPlanner:
         self.task_prioritizer = TaskPrioritizer()
         self.workload_manager = get_workload_manager()
 
-    def create_plan(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> ExecutionPlan:
+    def create_plan(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> ExecutionPlan:
         """Create an execution plan for a task."""
         # Resolve skills
         skill_matches = self.skill_resolver.resolve_skills(task, project_context)
         required_skills = [m.skill_name for m in skill_matches]
 
         # Resolve agent
-        agent_candidate = self.agent_resolver.resolve_agent(task, required_skills, project_context)
+        agent_candidate = self.agent_resolver.resolve_agent(
+            task, required_skills, project_context
+        )
         selected_agent = agent_candidate.agent.agent_id if agent_candidate else None
 
         # Resolve model
@@ -107,24 +126,32 @@ class JobPlanner:
             execution_mode=execution_mode,
         )
 
-        logger.info(f"Created plan {plan.plan_id} for task {task.task_id} with {len(steps)} steps")
+        logger.info(
+            f"Created plan {plan.plan_id} for task {task.task_id} with {len(steps)} steps"
+        )
         return plan
 
-    def _generate_plan_steps(self, task: Task, project_context: Optional[dict[str, Any]] = None,
-                              required_skills: Optional[list[str]] = None) -> list[dict[str, Any]]:
+    def _generate_plan_steps(
+        self,
+        task: Task,
+        project_context: Optional[dict[str, Any]] = None,
+        required_skills: Optional[list[str]] = None,
+    ) -> list[dict[str, Any]]:
         """Generate plan steps based on task type and context."""
         steps = []
 
         # Step 1: Inspect current state
-        steps.append({
-            "step_id": f"step_{uuid.uuid4().hex[:8]}",
-            "name": "Inspect current state",
-            "description": "Examine relevant files and understand current implementation",
-            "type": "inspect",
-            "skills": ["code-reading", "repository-analysis"],
-            "estimated_minutes": 10,
-            "dependencies": [],
-        })
+        steps.append(
+            {
+                "step_id": f"step_{uuid.uuid4().hex[:8]}",
+                "name": "Inspect current state",
+                "description": "Examine relevant files and understand current implementation",
+                "type": "inspect",
+                "skills": ["code-reading", "repository-analysis"],
+                "estimated_minutes": 10,
+                "dependencies": [],
+            }
+        )
 
         # Task-type specific steps
         if task.task_type == TaskType.FEATURE:
@@ -146,34 +173,40 @@ class JobPlanner:
 
         # Add verification steps
         for i, vr in enumerate(task.verification_requirements):
-            steps.append({
-                "step_id": f"step_{uuid.uuid4().hex[:8]}",
-                "name": f"Run {vr.value.replace('_', ' ')}",
-                "description": f"Execute {vr.value} verification",
-                "type": "verify",
-                "verification_type": vr.value,
-                "estimated_minutes": 15,
-                "dependencies": [steps[-1]["step_id"]] if steps else [],
-            })
+            steps.append(
+                {
+                    "step_id": f"step_{uuid.uuid4().hex[:8]}",
+                    "name": f"Run {vr.value.replace('_', ' ')}",
+                    "description": f"Execute {vr.value} verification",
+                    "type": "verify",
+                    "verification_type": vr.value,
+                    "estimated_minutes": 15,
+                    "dependencies": [steps[-1]["step_id"]] if steps else [],
+                }
+            )
 
         # Add review step
-        steps.append({
-            "step_id": f"step_{uuid.uuid4().hex[:8]}",
-            "name": "Review changes",
-            "description": "Review git diff and verify acceptance criteria",
-            "type": "review",
-            "skills": ["code-review"],
-            "estimated_minutes": 10,
-            "dependencies": [steps[-1]["step_id"]] if steps else [],
-        })
+        steps.append(
+            {
+                "step_id": f"step_{uuid.uuid4().hex[:8]}",
+                "name": "Review changes",
+                "description": "Review git diff and verify acceptance criteria",
+                "type": "review",
+                "skills": ["code-review"],
+                "estimated_minutes": 10,
+                "dependencies": [steps[-1]["step_id"]] if steps else [],
+            }
+        )
 
         # Limit steps
         if len(steps) > self.config.max_plan_steps:
-            steps = steps[:self.config.max_plan_steps]
+            steps = steps[: self.config.max_plan_steps]
 
         return steps
 
-    def _generate_feature_steps(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    def _generate_feature_steps(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[dict[str, Any]]:
         """Generate steps for feature implementation."""
         return [
             {
@@ -214,7 +247,9 @@ class JobPlanner:
             },
         ]
 
-    def _generate_bug_fix_steps(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    def _generate_bug_fix_steps(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[dict[str, Any]]:
         """Generate steps for bug fixing."""
         return [
             {
@@ -255,7 +290,9 @@ class JobPlanner:
             },
         ]
 
-    def _generate_refactoring_steps(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    def _generate_refactoring_steps(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[dict[str, Any]]:
         """Generate steps for refactoring."""
         return [
             {
@@ -296,7 +333,9 @@ class JobPlanner:
             },
         ]
 
-    def _generate_testing_steps(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    def _generate_testing_steps(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[dict[str, Any]]:
         """Generate steps for testing tasks."""
         return [
             {
@@ -328,7 +367,9 @@ class JobPlanner:
             },
         ]
 
-    def _generate_documentation_steps(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    def _generate_documentation_steps(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[dict[str, Any]]:
         """Generate steps for documentation."""
         return [
             {
@@ -360,7 +401,9 @@ class JobPlanner:
             },
         ]
 
-    def _generate_security_steps(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    def _generate_security_steps(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[dict[str, Any]]:
         """Generate steps for security tasks."""
         return [
             {
@@ -392,7 +435,9 @@ class JobPlanner:
             },
         ]
 
-    def _generate_deployment_steps(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    def _generate_deployment_steps(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[dict[str, Any]]:
         """Generate steps for deployment."""
         return [
             {
@@ -424,7 +469,9 @@ class JobPlanner:
             },
         ]
 
-    def _generate_generic_steps(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    def _generate_generic_steps(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[dict[str, Any]]:
         """Generate generic steps for unknown task types."""
         return [
             {
@@ -447,7 +494,9 @@ class JobPlanner:
             },
         ]
 
-    def _determine_verification_plan(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> list[VerificationType]:
+    def _determine_verification_plan(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> list[VerificationType]:
         """Determine verification plan for a task."""
         plan = list(task.verification_requirements)
 
@@ -479,7 +528,10 @@ class JobPlanner:
         if "must" in desc or "should" in desc:
             for sentence in task.description.split("."):
                 sentence = sentence.strip()
-                if any(kw in sentence.lower() for kw in ["must", "should", "ensure", "verify"]):
+                if any(
+                    kw in sentence.lower()
+                    for kw in ["must", "should", "ensure", "verify"]
+                ):
                     if len(sentence) > 10:
                         criteria.append(sentence)
 
@@ -494,7 +546,9 @@ class JobPlanner:
 
         return criteria[:10]  # Limit
 
-    def _determine_required_tools(self, task: Task, steps: list[dict[str, Any]]) -> list[str]:
+    def _determine_required_tools(
+        self, task: Task, steps: list[dict[str, Any]]
+    ) -> list[str]:
         """Determine required tools from plan steps."""
         tools = set()
 
@@ -516,9 +570,13 @@ class JobPlanner:
         # Check if steps can run in parallel
         parallelizable = 0
         for step in steps:
-            if step.get("type") in ("implement", "test") and "frontend" in str(step.get("skills", [])):
+            if step.get("type") in ("implement", "test") and "frontend" in str(
+                step.get("skills", [])
+            ):
                 parallelizable += 1
-            if step.get("type") in ("implement", "test") and "backend" in str(step.get("skills", [])):
+            if step.get("type") in ("implement", "test") and "backend" in str(
+                step.get("skills", [])
+            ):
                 parallelizable += 1
 
         if parallelizable >= 2:
@@ -533,7 +591,9 @@ class JobPlanner:
             return "rollback deployment to previous version"
         return None
 
-    def _check_approval_required(self, task: Task, project_context: Optional[dict[str, Any]] = None) -> bool:
+    def _check_approval_required(
+        self, task: Task, project_context: Optional[dict[str, Any]] = None
+    ) -> bool:
         """Check if task requires approval."""
         if task.requires_approval:
             return True
@@ -562,7 +622,9 @@ class JobPlanner:
         if model_candidate and model_candidate.model:
             model_cost = self.model_router.estimate_cost(model_candidate, task)
 
-        harness_cost = harness_profile.estimated_cost_per_minute * task.estimated_duration_minutes
+        harness_cost = (
+            harness_profile.estimated_cost_per_minute * task.estimated_duration_minutes
+        )
 
         return model_cost + harness_cost
 
@@ -572,8 +634,13 @@ class JobPlanner:
         # Add buffer
         return int(total * 1.2)
 
-    def create_scheduled_job(self, task: Task, plan: ExecutionPlan,
-                              priority: float, project_context: Optional[dict[str, Any]] = None) -> ScheduledJob:
+    def create_scheduled_job(
+        self,
+        task: Task,
+        plan: ExecutionPlan,
+        priority: float,
+        project_context: Optional[dict[str, Any]] = None,
+    ) -> ScheduledJob:
         """Create a scheduled job from a task and plan."""
         return ScheduledJob.create(
             task_id=task.task_id,

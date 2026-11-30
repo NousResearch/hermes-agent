@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ScanResult:
     """Result of a project scan."""
+
     project: Project
     files_scanned: int = 0
     tasks_found: int = 0
@@ -30,18 +31,32 @@ class ScanResult:
 @dataclass
 class ProjectDiscoveryConfig:
     """Configuration for project discovery."""
+
     scan_interval_minutes: int = 15
     max_projects: int = 50
     max_scan_depth: int = 10
     max_file_size_mb: int = 10
-    excluded_dirs: list[str] = field(default_factory=lambda: [
-        "node_modules", ".git", "vendor", "dist", "build", ".next",
-        ".venv", "virtualenv", "__pycache__", ".pytest_cache",
-        ".mypy_cache", ".ruff_cache", "cache", "target"
-    ])
-    excluded_files: list[str] = field(default_factory=lambda: [
-        "*.min.js", "*.map", "*.lock", "*.log"
-    ])
+    excluded_dirs: list[str] = field(
+        default_factory=lambda: [
+            "node_modules",
+            ".git",
+            "vendor",
+            "dist",
+            "build",
+            ".next",
+            ".venv",
+            "virtualenv",
+            "__pycache__",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".ruff_cache",
+            "cache",
+            "target",
+        ]
+    )
+    excluded_files: list[str] = field(
+        default_factory=lambda: ["*.min.js", "*.map", "*.lock", "*.log"]
+    )
     git_aware: bool = True
     change_detection: bool = True
     cache_scans: bool = True
@@ -71,8 +86,9 @@ class ProjectDiscoveryEngine:
         logger.info(f"Discovered {len(projects)} projects")
         return projects
 
-    def _discover_project(self, config: ProjectConfig,
-                          force_refresh: bool = False) -> Optional[Project]:
+    def _discover_project(
+        self, config: ProjectConfig, force_refresh: bool = False
+    ) -> Optional[Project]:
         """Discover a single project."""
         root_path = Path(config.path).expanduser().resolve()
 
@@ -82,7 +98,11 @@ class ProjectDiscoveryEngine:
 
         # Check cache
         cache_key = str(root_path)
-        if not force_refresh and self.config.cache_scans and cache_key in self._scan_cache:
+        if (
+            not force_refresh
+            and self.config.cache_scans
+            and cache_key in self._scan_cache
+        ):
             cached_time, cached_project = self._scan_cache[cache_key]
             if time.time() - cached_time < self.config.scan_interval_minutes * 60:
                 return cached_project
@@ -140,7 +160,7 @@ class ProjectDiscoveryEngine:
             metadata={
                 "git": git_metadata,
                 "discovered_at": datetime.now().isoformat(),
-            }
+            },
         )
 
         return project
@@ -152,6 +172,7 @@ class ProjectDiscoveryEngine:
         if package_json.exists():
             try:
                 import json
+
                 data = json.loads(package_json.read_text())
                 if "name" in data:
                     return data["name"]
@@ -163,18 +184,28 @@ class ProjectDiscoveryEngine:
         if pyproject.exists():
             try:
                 import tomllib
+
                 data = tomllib.loads(pyproject.read_text())
                 if "project" in data and "name" in data["project"]:
                     return data["project"]["name"]
-                if "tool" in data and "poetry" in data["tool"] and "name" in data["tool"]["poetry"]:
+                if (
+                    "tool" in data
+                    and "poetry" in data["tool"]
+                    and "name" in data["tool"]["poetry"]
+                ):
                     return data["tool"]["poetry"]["name"]
             except Exception:
                 try:
                     import tomli
+
                     data = tomli.loads(pyproject.read_text())
                     if "project" in data and "name" in data["project"]:
                         return data["project"]["name"]
-                    if "tool" in data and "poetry" in data["tool"] and "name" in data["tool"]["poetry"]:
+                    if (
+                        "tool" in data
+                        and "poetry" in data["tool"]
+                        and "name" in data["tool"]["poetry"]
+                    ):
                         return data["tool"]["poetry"]["name"]
                 except Exception:
                     pass
@@ -203,8 +234,9 @@ class ProjectDiscoveryEngine:
             return "svn"
         return "none"
 
-    def _detect_languages_frameworks(self, root_path: Path,
-                                      config: ProjectConfig) -> tuple[list[str], list[str]]:
+    def _detect_languages_frameworks(
+        self, root_path: Path, config: ProjectConfig
+    ) -> tuple[list[str], list[str]]:
         """Detect programming languages and frameworks."""
         languages = set()
         frameworks = set()
@@ -238,40 +270,24 @@ class ProjectDiscoveryEngine:
             "makefile": ["Makefile", "makefile"],
         }
 
-        # Framework detection by config files
-        framework_indicators = {
-            "react": ["package.json"],
-            "vue": ["package.json"],
-            "angular": ["angular.json", "angular-cli.json"],
-            "svelte": ["package.json"],
-            "next": ["next.config.js", "next.config.ts"],
-            "nuxt": ["nuxt.config.js", "nuxt.config.ts"],
-            "express": ["package.json"],
-            "fastapi": ["pyproject.toml", "requirements.txt"],
-            "django": ["manage.py", "django"],
-            "flask": ["pyproject.toml", "requirements.txt"],
-            "spring": ["pom.xml", "build.gradle"],
-            "rails": ["Gemfile", "config/application.rb"],
-            "laravel": ["composer.json", "artisan"],
-            "dotnet": ["*.csproj", "*.sln", "*.fsproj", "*.vbproj"],
-            "cargo": ["Cargo.toml"],
-            "go_modules": ["go.mod"],
-            "maven": ["pom.xml"],
-            "gradle": ["build.gradle", "build.gradle.kts"],
-        }
-
         # Scan for files (limited depth)
         for file_path in self._iter_project_files(root_path, config):
             # Check languages
             for lang, exts in lang_extensions.items():
-                if any(file_path.name.endswith(ext) or file_path.name == ext for ext in exts):
+                if any(
+                    file_path.name.endswith(ext) or file_path.name == ext
+                    for ext in exts
+                ):
                     languages.add(lang)
 
             # Check frameworks via package.json
             if file_path.name == "package.json":
                 try:
                     data = json.loads(file_path.read_text())
-                    deps = {**data.get("dependencies", {}), **data.get("devDependencies", {})}
+                    deps = {
+                        **data.get("dependencies", {}),
+                        **data.get("devDependencies", {}),
+                    }
                     if "react" in deps:
                         frameworks.add("react")
                     if "vue" in deps:
@@ -352,9 +368,9 @@ class ProjectDiscoveryEngine:
         regex = pattern.replace(".", r"\.").replace("*", ".*")
         return re.fullmatch(regex, filename) is not None
 
-    def _detect_capabilities(self, root_path: Path,
-                              languages: list[str],
-                              frameworks: list[str]) -> list[str]:
+    def _detect_capabilities(
+        self, root_path: Path, languages: list[str], frameworks: list[str]
+    ) -> list[str]:
         """Detect project capabilities."""
         capabilities = []
 
@@ -395,7 +411,9 @@ class ProjectDiscoveryEngine:
         # Check for specific files indicating capabilities
         if (root_path / "Dockerfile").exists():
             capabilities.append("containerization")
-        if (root_path / "docker-compose.yml").exists() or (root_path / "docker-compose.yaml").exists():
+        if (root_path / "docker-compose.yml").exists() or (
+            root_path / "docker-compose.yaml"
+        ).exists():
             capabilities.append("orchestration")
         if (root_path / ".github" / "workflows").exists():
             capabilities.append("ci-cd")
@@ -411,14 +429,16 @@ class ProjectDiscoveryEngine:
         """Detect project health status."""
         # Check for build failures, failing tests, etc.
         # This is a simplified version - in practice would run diagnostics
-        has_build_config = any([
-            (root_path / "package.json").exists(),
-            (root_path / "pyproject.toml").exists(),
-            (root_path / "Cargo.toml").exists(),
-            (root_path / "go.mod").exists(),
-            (root_path / "pom.xml").exists(),
-            (root_path / "build.gradle").exists(),
-        ])
+        has_build_config = any(
+            [
+                (root_path / "package.json").exists(),
+                (root_path / "pyproject.toml").exists(),
+                (root_path / "Cargo.toml").exists(),
+                (root_path / "go.mod").exists(),
+                (root_path / "pom.xml").exists(),
+                (root_path / "build.gradle").exists(),
+            ]
+        )
 
         if not has_build_config:
             return ProjectHealth.UNKNOWN
@@ -438,7 +458,11 @@ class ProjectDiscoveryEngine:
             # Get current branch
             result = subprocess.run(
                 ["git", "branch", "--show-current"],
-                cwd=root_path, capture_output=True, text=True, timeout=5
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
             )
             if result.returncode == 0:
                 metadata["branch"] = result.stdout.strip()
@@ -446,17 +470,27 @@ class ProjectDiscoveryEngine:
             # Get status
             result = subprocess.run(
                 ["git", "status", "--porcelain"],
-                cwd=root_path, capture_output=True, text=True, timeout=5
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
             )
             if result.returncode == 0:
-                changes = result.stdout.strip().split("\n") if result.stdout.strip() else []
+                changes = (
+                    result.stdout.strip().split("\n") if result.stdout.strip() else []
+                )
                 metadata["uncommitted_changes"] = len(changes)
                 metadata["has_uncommitted"] = len(changes) > 0
 
             # Get last commit
             result = subprocess.run(
                 ["git", "log", "-1", "--format=%H|%s|%an|%ad"],
-                cwd=root_path, capture_output=True, text=True, timeout=5
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
             )
             if result.returncode == 0:
                 parts = result.stdout.strip().split("|", 3)
@@ -471,7 +505,11 @@ class ProjectDiscoveryEngine:
             # Get remotes
             result = subprocess.run(
                 ["git", "remote", "-v"],
-                cwd=root_path, capture_output=True, text=True, timeout=5
+                cwd=root_path,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
             )
             if result.returncode == 0:
                 remotes = []
@@ -494,7 +532,10 @@ class ProjectDiscoveryEngine:
         # Find matching project config
         project_config = None
         for pc in config.projects:
-            if Path(pc.path).expanduser().resolve() == Path(project.root_path).resolve():
+            if (
+                Path(pc.path).expanduser().resolve()
+                == Path(project.root_path).resolve()
+            ):
                 project_config = pc
                 break
 
@@ -517,9 +558,7 @@ class ProjectDiscoveryEngine:
 
         duration = time.time() - start_time
         return ScanResult(
-            project=project,
-            tasks_found=len(changes),
-            duration_seconds=duration
+            project=project, tasks_found=len(changes), duration_seconds=duration
         )
 
     def _compare_projects(self, old: Project, new: Project) -> list[str]:
@@ -530,7 +569,9 @@ class ProjectDiscoveryEngine:
         if old.frameworks != new.frameworks:
             changes.append(f"Frameworks changed: {old.frameworks} -> {new.frameworks}")
         if old.detected_capabilities != new.detected_capabilities:
-            changes.append(f"Capabilities changed: {old.detected_capabilities} -> {new.detected_capabilities}")
+            changes.append(
+                f"Capabilities changed: {old.detected_capabilities} -> {new.detected_capabilities}"
+            )
         if old.health != new.health:
             changes.append(f"Health changed: {old.health} -> {new.health}")
         return changes

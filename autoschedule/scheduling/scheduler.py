@@ -15,10 +15,19 @@ from autoschedule.discovery.task_normalization import TaskNormalizer
 from autoschedule.intelligence.project_intelligence import ProjectIntelligenceEngine
 from autoschedule.intelligence.task_prioritizer import TaskPrioritizer
 from autoschedule.intelligence.workload_manager import get_workload_manager
-from autoschedule.scheduling.job_planner import JobPlanner, build_dependency_graph, find_execution_order
+from autoschedule.scheduling.job_planner import (
+    JobPlanner,
+    build_dependency_graph,
+    find_execution_order,
+)
 from autoschedule.scheduling.job_queue import JobQueue, get_job_queue
 from autoschedule.models import (
-    Project, Task, ScheduledJob, JobStatus, SchedulerCycle, TaskStatus
+    Project,
+    Task,
+    ScheduledJob,
+    JobStatus,
+    SchedulerCycle,
+    TaskStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,6 +36,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class SchedulerConfig:
     """Configuration for the scheduler."""
+
     scan_interval_minutes: int = 15
     planning_interval_minutes: int = 30
     max_concurrent_jobs: int = 4
@@ -111,13 +121,17 @@ class AutoScheduleScheduler:
                 "enabled": self.autoschedule_config.enabled,
                 "mode": self.autoschedule_config.mode,
                 "cycles_completed": len(self._cycles),
-                "current_cycle": self._current_cycle.cycle_id if self._current_cycle else None,
+                "current_cycle": self._current_cycle.cycle_id
+                if self._current_cycle
+                else None,
                 "jobs_pending": self.job_queue.count_jobs(JobStatus.PENDING),
                 "jobs_queued": self.job_queue.count_jobs(JobStatus.QUEUED),
                 "jobs_running": self.job_queue.count_jobs(JobStatus.RUNNING),
                 "jobs_completed": self.job_queue.count_jobs(JobStatus.COMPLETED),
                 "jobs_failed": self.job_queue.count_jobs(JobStatus.FAILED),
-                "last_cycle": self._cycles[-1].started_at.isoformat() if self._cycles else None,
+                "last_cycle": self._cycles[-1].started_at.isoformat()
+                if self._cycles
+                else None,
             }
 
     def get_recent_cycles(self, limit: int = 10) -> list[SchedulerCycle]:
@@ -125,8 +139,12 @@ class AutoScheduleScheduler:
         with self._lock:
             return self._cycles[-limit:]
 
-    def set_callbacks(self, on_job_complete: Callable = None,
-                      on_job_fail: Callable = None, on_cycle_complete: Callable = None):
+    def set_callbacks(
+        self,
+        on_job_complete: Optional[Callable] = None,
+        on_job_fail: Optional[Callable] = None,
+        on_cycle_complete: Optional[Callable] = None,
+    ):
         """Set callback functions."""
         self._on_job_complete = on_job_complete
         self._on_job_fail = on_job_fail
@@ -184,10 +202,12 @@ class AutoScheduleScheduler:
 
         # Normalize and deduplicate tasks
         normalized = self.task_normalizer.normalize_tasks(all_tasks)
-        unique_tasks, dup_groups = self.task_normalizer.deduplicate_tasks(normalized)
+        unique_tasks, _dup_groups = self.task_normalizer.deduplicate_tasks(normalized)
 
-        logger.info(f"Discovery cycle complete: {len(projects)} projects, "
-                   f"{len(all_tasks)} raw tasks, {len(unique_tasks)} unique tasks")
+        logger.info(
+            f"Discovery cycle complete: {len(projects)} projects, "
+            f"{len(all_tasks)} raw tasks, {len(unique_tasks)} unique tasks"
+        )
 
     def _run_planning_cycle(self) -> SchedulerCycle:
         """Run a full planning cycle."""
@@ -215,21 +235,26 @@ class AutoScheduleScheduler:
 
             # 3. Normalize and deduplicate
             normalized = self.task_normalizer.normalize_tasks(all_tasks)
-            unique_tasks, dup_groups = self.task_normalizer.deduplicate_tasks(normalized)
+            unique_tasks, dup_groups = self.task_normalizer.deduplicate_tasks(
+                normalized
+            )
             cycle.tasks_normalized = len(unique_tasks)
             cycle.tasks_deduplicated = len(dup_groups)
 
             # 4. Analyze project intelligence
             for project in projects:
-                project.metadata["intelligence"] = self.project_intelligence.analyze_project(project)
+                project.metadata["intelligence"] = (
+                    self.project_intelligence.analyze_project(project)
+                )
 
             # 5. Prioritize tasks
             # Build context for prioritization
             task_context = self._build_prioritization_context(projects, unique_tasks)
-            prioritized = self.task_prioritizer.prioritize_tasks(unique_tasks, task_context)
+            prioritized = self.task_prioritizer.prioritize_tasks(
+                unique_tasks, task_context
+            )
 
-            # 6. Build dependency graph and find execution order
-            dep_graph = build_dependency_graph(prioritized)
+            # 6. Find execution order from the dependency graph
             execution_order = find_execution_order(prioritized)
 
             # 7. Create plans and schedule jobs
@@ -251,14 +276,18 @@ class AutoScheduleScheduler:
                         continue
 
                     # Create plan
-                    project_context = self._get_project_context(task.project_id, projects)
+                    project_context = self._get_project_context(
+                        task.project_id, projects
+                    )
                     plan = self.job_planner.create_plan(task, project_context)
 
                     # Calculate priority
                     priority = task.priority_score
 
                     # Create scheduled job
-                    job = self.job_planner.create_scheduled_job(task, plan, priority, project_context)
+                    job = self.job_planner.create_scheduled_job(
+                        task, plan, priority, project_context
+                    )
 
                     # Check if can schedule
                     can_schedule, reason = self.workload_manager.can_schedule_job(job)
@@ -273,7 +302,9 @@ class AutoScheduleScheduler:
                         cycle.jobs_scheduled += 1
 
             cycle.jobs_scheduled = scheduled_count
-            logger.info(f"Planning cycle {cycle.cycle_id} complete: {scheduled_count} jobs scheduled")
+            logger.info(
+                f"Planning cycle {cycle.cycle_id} complete: {scheduled_count} jobs scheduled"
+            )
 
         except Exception as e:
             logger.error(f"Planning cycle failed: {e}")
@@ -281,7 +312,9 @@ class AutoScheduleScheduler:
             cycle.status = "failed"
         finally:
             cycle.completed_at = datetime.now()
-            cycle.total_duration_seconds = (cycle.completed_at - cycle.started_at).total_seconds()
+            cycle.total_duration_seconds = (
+                cycle.completed_at - cycle.started_at
+            ).total_seconds()
             cycle.status = "completed"
 
             with self._lock:
@@ -304,7 +337,9 @@ class AutoScheduleScheduler:
             if job.started_at:
                 elapsed = (datetime.now() - job.started_at).total_seconds() / 60
                 if elapsed > job.estimated_duration_minutes * 2:  # 2x estimated time
-                    logger.warning(f"Job {job.job_id} appears stuck (running for {elapsed:.0f} min)")
+                    logger.warning(
+                        f"Job {job.job_id} appears stuck (running for {elapsed:.0f} min)"
+                    )
                     # Could trigger recovery here
 
         # Check for jobs that can be promoted from QUEUED to SCHEDULED
@@ -319,7 +354,9 @@ class AutoScheduleScheduler:
         scheduled_jobs = self.job_queue.get_jobs_by_status(JobStatus.SCHEDULED)
         for job in scheduled_jobs:
             # Try to assign agent
-            agents = self.workload_manager.get_available_agents(job.plan.required_skills)
+            agents = self.workload_manager.get_available_agents(
+                job.plan.required_skills
+            )
             if agents:
                 agent = agents[0]
                 if self.workload_manager.assign_job_to_agent(job, agent.agent_id):
@@ -329,7 +366,9 @@ class AutoScheduleScheduler:
                     self.job_queue.update_job(job)
                     logger.info(f"Started job {job.job_id} on agent {agent.name}")
 
-    def _build_prioritization_context(self, projects: list[Project], tasks: list[Task]) -> dict[str, Any]:
+    def _build_prioritization_context(
+        self, projects: list[Project], tasks: list[Task]
+    ) -> dict[str, Any]:
         """Build context for task prioritization."""
         # Build dependency counts
         task_map = {t.task_id: t for t in tasks}
@@ -340,7 +379,11 @@ class AutoScheduleScheduler:
             task.metadata["blocking_count"] = blocking
 
             # Count resolved dependencies
-            resolved = sum(1 for dep in task.dependencies if dep in task_map and task_map[dep].status == TaskStatus.COMPLETED)
+            resolved = sum(
+                1
+                for dep in task.dependencies
+                if dep in task_map and task_map[dep].status == TaskStatus.COMPLETED
+            )
             task.metadata["dependencies_resolved"] = resolved
 
         # Get project priorities
@@ -350,7 +393,9 @@ class AutoScheduleScheduler:
             "projects": project_priorities,
         }
 
-    def _get_project_context(self, project_id: str, projects: list[Project]) -> Optional[dict[str, Any]]:
+    def _get_project_context(
+        self, project_id: str, projects: list[Project]
+    ) -> Optional[dict[str, Any]]:
         """Get project context for planning."""
         project = next((p for p in projects if p.project_id == project_id), None)
         if not project:
@@ -362,8 +407,12 @@ class AutoScheduleScheduler:
             "languages": project.languages,
             "frameworks": project.frameworks,
             "capabilities": project.detected_capabilities,
-            "architecture": project.metadata.get("intelligence", {}).get("architecture", {}),
-            "constraints": project.metadata.get("intelligence", {}).get("constraints", {}),
+            "architecture": project.metadata.get("intelligence", {}).get(
+                "architecture", {}
+            ),
+            "constraints": project.metadata.get("intelligence", {}).get(
+                "constraints", {}
+            ),
             "root_path": project.root_path,
             "repository": project.repository,
         }

@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class PrioritizationWeights:
     """Weights for priority scoring."""
+
     business_impact: float = 20.0
     urgency: float = 15.0
     deadline_pressure: float = 15.0
@@ -44,7 +45,9 @@ class TaskPrioritizer:
             resource_penalty=self.config.resource_penalty,
         )
 
-    def calculate_priority(self, task: Task, context: dict[str, Any]) -> tuple[float, list[str]]:
+    def calculate_priority(
+        self, task: Task, context: dict[str, Any]
+    ) -> tuple[float, list[str]]:
         """Calculate priority score for a task with explanation."""
         reasons = []
         score = 0.0
@@ -169,15 +172,21 @@ class TaskPrioritizer:
 
         return score, reasons
 
-    def prioritize_tasks(self, tasks: list[Task], context: dict[str, Any]) -> list[Task]:
+    def prioritize_tasks(
+        self, tasks: list[Task], context: dict[str, Any]
+    ) -> list[Task]:
         """Prioritize a list of tasks."""
         # Calculate priority for each task
         for task in tasks:
             task_context = context.copy()
-            task_context.update({
-                "blocking_count": self._count_blocked_tasks(task, tasks),
-                "dependencies_resolved": self._count_resolved_dependencies(task, tasks),
-            })
+            task_context.update(
+                {
+                    "blocking_count": self._count_blocked_tasks(task, tasks),
+                    "dependencies_resolved": self._count_resolved_dependencies(
+                        task, tasks
+                    ),
+                }
+            )
             self.calculate_priority(task, task_context)
 
         # Sort by priority score (descending)
@@ -199,14 +208,16 @@ class TaskPrioritizer:
 
     def _count_resolved_dependencies(self, task: Task, all_tasks: list[Task]) -> int:
         """Count how many of this task's dependencies are completed."""
-        completed_ids = {t.task_id for t in all_tasks if t.status == TaskStatus.COMPLETED}
+        completed_ids = {
+            t.task_id for t in all_tasks if t.status == TaskStatus.COMPLETED
+        }
         return sum(1 for dep in task.dependencies if dep in completed_ids)
 
     def get_priority_explanation(self, task: Task) -> str:
         """Get human-readable priority explanation."""
         lines = [
             f"Task priority: {task.priority_score:.1f}/100",
-            f"Reasons:",
+            "Reasons:",
         ]
         for reason in task.priority_reasons:
             lines.append(f"  - {reason}")
@@ -243,16 +254,19 @@ class TaskPrioritizer:
 
         return critical
 
-    def calculate_dependency_unlock_value(self, task: Task, all_tasks: list[Task]) -> float:
+    def calculate_dependency_unlock_value(
+        self, task: Task, all_tasks: list[Task]
+    ) -> float:
         """Calculate the value of unblocking this task."""
         # Count transitive dependents
         dependents = self._get_transitive_dependents(task.task_id, all_tasks)
         return len(dependents) * 5.0  # 5 points per dependent
 
-    def _get_transitive_dependents(self, task_id: str, all_tasks: list[Task]) -> set[str]:
+    def _get_transitive_dependents(
+        self, task_id: str, all_tasks: list[Task]
+    ) -> set[str]:
         """Get all tasks that transitively depend on the given task."""
         dependents = set()
-        task_map = {t.task_id: t for t in all_tasks}
 
         def find_dependents(tid: str):
             for task in all_tasks:

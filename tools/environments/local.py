@@ -644,13 +644,10 @@ def _find_bash() -> str:
     pm.shell() for callers that need a bash binary."""
     import pm.shell
 
-    bash = pm.shell.bash()
-    if bash:
-        return bash
-    raise RuntimeError(
-        "No shell found. Hermes needs bash (Git for Windows on Windows). "
-        "Run `hermes pm install` or reinstall the bundle."
-    )
+    resolution = pm.shell.resolve_bash()
+    if resolution.path:
+        return resolution.path
+    raise RuntimeError(resolution.failure_message())
 
 
 _git_bash_bin_dirs_cache: list[str] | None = None

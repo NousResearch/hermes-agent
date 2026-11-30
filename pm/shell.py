@@ -20,6 +20,12 @@ Resolution order:
      systemd/cron-launched gateway may have a minimal PATH and macOS /bin/bash
      is not on PATH by default, so `which` alone is not enough there. See
      posix_bash_candidates().
+
+Every Windows candidate must run ``bash -c "exit 0"`` within
+``PROBE_TIMEOUT_SECONDS`` before it is used, and one resolution probes inside a
+shared ``RESOLVE_BUDGET_SECONDS``. resolve_bash() keeps each
+rejected candidate's outcome, so a slow-starting Git Bash is reported as slow
+rather than as a missing installation.
 """
 
 from __future__ import annotations
@@ -30,7 +36,10 @@ import posixpath
 import shutil
 import string
 import subprocess
+import time
 from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
 
 from pm import paths
 from pm.lock import Facts
@@ -93,17 +102,85 @@ def windows_bash_candidates(on_path: str | None, env: Mapping[str, str]) -> list
     return list(dict.fromkeys(candidates))
 
 
-def _bash_starts(candidate: str) -> bool:
-    """An existing bash.exe can still be broken or be a launcher stub."""
+# Git for Windows (MSYS2) bash has been measured at 6.6s for ``-c "exit 0"`` on a
+# loaded host (agent-home #1109) and 7-13s under memory pressure (#133756), while
+# a healthy start is well under a second. The bound stays finite: a candidate that
+# has not exited by then is unverified and is not used. Probes run one after
+# another and _find_bash resolves per command, so one resolution shares a total
+# budget instead of paying the per-candidate bound for every candidate.
+PROBE_TIMEOUT_SECONDS = 15
+RESOLVE_BUDGET_SECONDS = 30
+
+
+class ProbeOutcome(Enum):
+    READY = "ready"
+    TIMED_OUT = "timed out"
+    LAUNCH_FAILED = "failed to launch"
+    EXITED_NONZERO = "exited nonzero"
+
+
+@dataclass(frozen=True)
+class ProbeResult:
+    """One candidate's probe. ``detail`` is an exit code or an exception class and
+    errno, never the child's output or environment."""
+
+    candidate: str
+    outcome: ProbeOutcome
+    detail: str = ""
+
+    def describe(self) -> str:
+        suffix = f" ({self.detail})" if self.detail else ""
+        return f"{self.candidate}: {self.outcome.value}{suffix}"
+
+
+def _probe(candidate: str, timeout: float = PROBE_TIMEOUT_SECONDS) -> ProbeResult:
+    """An existing bash.exe can still be broken, slow, hung, or a launcher stub."""
     try:
-        return subprocess.run(
+        code = subprocess.run(
             [candidate, "-c", "exit 0"], stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            check=False,
-        ).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
+        ).returncode
+    except subprocess.TimeoutExpired:
+        return ProbeResult(candidate, ProbeOutcome.TIMED_OUT, f"no exit within {round(timeout, 1):g}s")
+    except OSError as exc:
+        code_attr = getattr(exc, "winerror", None) or exc.errno
+        detail = type(exc).__name__ + (f" {code_attr}" if code_attr is not None else "")
+        return ProbeResult(candidate, ProbeOutcome.LAUNCH_FAILED, detail)
+    if code != 0:
+        return ProbeResult(candidate, ProbeOutcome.EXITED_NONZERO, f"exit {code}")
+    return ProbeResult(candidate, ProbeOutcome.READY)
+
+
+@dataclass(frozen=True)
+class BashResolution:
+    """The resolved bash, or None, plus every probed candidate that was refused."""
+
+    path: str | None
+    rejected: tuple[ProbeResult, ...] = ()
+
+    def failure_message(self) -> str:
+        """Why no bash is usable. A timed-out candidate exists but was slow or hung,
+        which reinstalling does not fix; a broken one still gets install advice."""
+        tried = "; ".join(r.describe() for r in self.rejected)
+        reinstall = "Run `hermes pm install` or reinstall Git for Windows."
+        broken = any(r.outcome is not ProbeOutcome.TIMED_OUT for r in self.rejected)
+        if any(r.outcome is ProbeOutcome.TIMED_OUT for r in self.rejected):
+            advice = f" Candidates that failed outright: {reinstall}" if broken else ""
+            return (
+                "A bash candidate exists but did not finish starting in time (slow or "
+                "hung), so it was not used. Host load or antivirus scanning can cause this; retry "
+                f"once the host settles.{advice} Tried: {tried}"
+            )
+        if self.rejected:
+            return (
+                "No working shell found: every bash candidate failed its startup check. "
+                f"{reinstall} Tried: {tried}"
+            )
+        return (
+            "No shell found. Hermes needs bash (Git for Windows on Windows). "
+            "Run `hermes pm install` or reinstall the bundle."
+        )
 
 
 # Where bash lives when PATH does not list it: the distribution's own dirs, then the Nix profiles
@@ -132,17 +209,38 @@ def posix_bash_candidates(env: Mapping[str, str]) -> list[str]:
     return list(dict.fromkeys(candidates))
 
 
-def bash() -> str | None:
-    """Resolve the bash binary to use, or None if none is available."""
+def resolve_bash() -> BashResolution:
+    """Resolve the bash binary to use, keeping why each probed candidate was refused."""
+    rejected: list[ProbeResult] = []
+    deadline = time.monotonic() + RESOLVE_BUDGET_SECONDS
+
+    def first_ready(candidates: list[str]) -> str | None:
+        for candidate in candidates:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                rejected.append(ProbeResult(candidate, ProbeOutcome.TIMED_OUT,
+                                            f"not probed: {RESOLVE_BUDGET_SECONDS}s budget spent"))
+                continue
+            result = _probe(candidate, min(PROBE_TIMEOUT_SECONDS, remaining))
+            if result.outcome is ProbeOutcome.READY:
+                return candidate
+            rejected.append(result)
+        return None
+
     staged = _staged_bash()
-    if staged and _bash_starts(staged):
-        return staged
+    if staged and first_ready([staged]):
+        return BashResolution(staged, tuple(rejected))
 
     on_path = shutil.which("bash")
     if os.name == "nt":
-        return next((c for c in windows_bash_candidates(on_path, os.environ)
-                     if os.path.isfile(c) and _bash_starts(c)), None)
-    if on_path:
-        return on_path
-    return next((c for c in posix_bash_candidates(os.environ)
-                 if os.path.isfile(c) and os.access(c, os.X_OK)), None)
+        found = first_ready([c for c in windows_bash_candidates(on_path, os.environ)
+                             if os.path.isfile(c)])
+        return BashResolution(found, tuple(rejected))
+    found = on_path or next((c for c in posix_bash_candidates(os.environ)
+                             if os.path.isfile(c) and os.access(c, os.X_OK)), None)
+    return BashResolution(found, tuple(rejected))
+
+
+def bash() -> str | None:
+    """Resolve the bash binary to use, or None if none is available."""
+    return resolve_bash().path

@@ -411,7 +411,7 @@
   },
   {
     "path": "pm/shell.py",
-    "symbol": "bash",
+    "symbol": "resolve_bash",
     "kind": "bare_which"
   },
   {

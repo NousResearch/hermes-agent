@@ -107,19 +107,37 @@ class TestFindBashCollapsedToPmShell:
     def test_delegates_to_pm_shell(self, monkeypatch):
         """_find_bash returns whatever pm.shell() resolves (store bash or
         provisioned PATH)."""
+        from pm.shell import BashResolution
+
         monkeypatch.setattr(
-            "pm.shell.bash", lambda: r"C:\store\tools\git-x\usr\bin\bash.exe"
+            "pm.shell.resolve_bash",
+            lambda: BashResolution(r"C:\store\tools\git-x\usr\bin\bash.exe"),
         )
         assert _find_bash() == r"C:\store\tools\git-x\usr\bin\bash.exe"
 
     def test_raises_when_pm_shell_finds_nothing(self, monkeypatch):
         """A store with no bash (and no PATH bash) surfaces a clear error
         pointing at `hermes pm install` instead of hunting locations."""
-        monkeypatch.setattr("pm.shell.bash", lambda: None)
+        from pm.shell import BashResolution
+
+        monkeypatch.setattr("pm.shell.resolve_bash", lambda: BashResolution(None))
         with pytest.raises(RuntimeError) as exc_info:
             _find_bash()
         assert "No shell found" in str(exc_info.value)
         assert "hermes pm install" in str(exc_info.value)
+
+    def test_slow_installed_bash_is_not_reported_missing(self, monkeypatch):
+        """A candidate that timed out surfaces as slow startup, not as
+        install advice (agent-home #1109)."""
+        from pm.shell import BashResolution, ProbeOutcome, ProbeResult
+
+        monkeypatch.setattr("pm.shell.resolve_bash", lambda: BashResolution(None, (
+            ProbeResult(r"C:\Git\bin\bash.exe", ProbeOutcome.TIMED_OUT, "no exit within 15s"),
+        )))
+        with pytest.raises(RuntimeError) as exc_info:
+            _find_bash()
+        assert "slow or hung" in str(exc_info.value)
+        assert "hermes pm install" not in str(exc_info.value)
 
 
 

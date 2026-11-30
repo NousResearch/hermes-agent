@@ -461,10 +461,16 @@ def test_default_run_conversation_warns_without_guardrail_halt():
     assert any("repeated_exact_failure_warning" in content for content in tool_contents)
 
 
-@pytest.mark.parametrize("hard_stop_enabled", [False, True])
-@pytest.mark.parametrize("tool_name", ["kanban_comment", "terminal"])
-def test_run_conversation_bounds_successful_mutations_but_allows_changing_terminal_output(tool_name, hard_stop_enabled):
-    agent = _make_agent(tool_name, config=_hard_stop_config(hard_stop_enabled=hard_stop_enabled))
+@pytest.mark.parametrize("tool_name, config, platform, dispatched", [
+    ("kanban_comment", {}, "cli", 7),  # attended default: warned, never blocked
+    ("kanban_comment", _hard_stop_config(), "cli", 5),  # hard stops opted in
+    ("kanban_comment", {}, "telegram", 5),  # unattended platforms hard-stop by default
+    ("terminal", _hard_stop_config(), "cli", 7),  # changing command output is observation
+])
+def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name, config, platform, dispatched):
+    """#137170: an identical state-changing call that keeps succeeding with a fresh id is warned
+    from the 3rd success and, with hard stops on, never reaches dispatch a 6th time."""
+    agent = _make_agent(tool_name, config=config, platform=platform)
     args = {"task_id": "task-1", "body": "hello"} if tool_name == "kanban_comment" else {"command": "check progress"}
     agent.client.chat.completions.create.side_effect = [
         _mock_response(
@@ -476,7 +482,7 @@ def test_run_conversation_bounds_successful_mutations_but_allows_changing_termin
 
     with (
         patch("model_tools.handle_function_call", side_effect=[
-            json.dumps({"success": True, "id": i, "output": f"progress {i}", "exit_code": 0})
+            json.dumps({"ok": True, "comment_id": i, "output": f"progress {i}", "exit_code": 0})
             for i in range(7)
         ]) as dispatch,
         patch.object(agent, "_persist_session"),
@@ -485,18 +491,18 @@ def test_run_conversation_bounds_successful_mutations_but_allows_changing_termin
     ):
         result = agent.run_conversation("repeat the tool call")
 
-    if hard_stop_enabled and tool_name == "kanban_comment":
-        assert dispatch.call_count == 5  # the sixth mutation never reaches dispatch
-        assert result["turn_exit_reason"] == "guardrail_halt"
-        assert any(
-            "repeated_successful_call_block" in m["content"]
-            for m in result["messages"] if m.get("role") == "tool"
-        )
-    else:
-        assert dispatch.call_count == 7
-        assert result["turn_exit_reason"].startswith("text_response")
+    tool_contents = [m["content"] for m in result["messages"] if m.get("role") == "tool"]
+    assert dispatch.call_count == dispatched
+    if tool_name == "terminal":
         assert result["final_response"] == "done"
-        assert "guardrail" not in result
+        assert not any("succeeded" in c for c in tool_contents)
+        return
+    assert ["each one succeeded" in c for c in tool_contents[:5]] == [False, False, True, True, True]
+    if dispatched == 5:
+        assert result["turn_exit_reason"] == "guardrail_halt"
+        assert "repeated_successful_call_block" in tool_contents[-1]
+    else:
+        assert result["final_response"] == "done"
 
 
 

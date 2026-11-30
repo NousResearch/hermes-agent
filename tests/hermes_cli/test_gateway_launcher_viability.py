@@ -89,3 +89,27 @@ def test_launchd_start_keeps_the_working_plist_instead_of_reporting_a_broken_one
     assert "kickstart" in verbs and not {"bootout", "bootstrap"} & set(verbs), launchctl  # the kept job runs
     out = capsys.readouterr().out
     assert "Not writing the gateway launchd plist" in out and "would exit at start" in out
+
+
+def test_launchd_restart_after_a_refused_rewrite_restarts_the_kept_job(
+        uncommitted_store_tree, tmp_path, monkeypatch):
+    """A refused rewrite is not a failed reload: bootstrapping the still-registered job would EIO."""
+    plist = tmp_path / "ai.hermes.gateway.plist"
+    plist.write_text("<working/>", encoding="utf-8")
+    launchctl = []
+    monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(gw, "get_launchd_label", lambda: "ai.hermes.gateway")
+    monkeypatch.setattr(gw, "_launchd_domain", lambda: "gui/501")
+    monkeypatch.setattr(gw, "launchd_plist_is_current", lambda: False)
+    monkeypatch.setattr(gw, "generate_launchd_plist", lambda: "<string>/srv/hermes-agent/.hermes/bin/hermes</string>")
+    monkeypatch.setattr(gateway_service_owner, "refuse_foreign_launchd_plist", lambda action: None)
+    monkeypatch.setattr(gateway_service_owner, "definition_belongs_to_home", lambda *a, **k: True)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "_wait_for_api_server_port_free", lambda *a, **k: None)
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: launchctl.append(argv) or subprocess.CompletedProcess(argv, 0))
+
+    gw.launchd_restart()
+
+    assert plist.read_text(encoding="utf-8-sig") == "<working/>"
+    assert ["launchctl", "kickstart", "-k", "gui/501/ai.hermes.gateway"] in launchctl
+    assert not [argv for argv in launchctl if argv[1] in ("bootstrap", "bootout")], launchctl

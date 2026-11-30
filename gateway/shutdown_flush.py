@@ -21,7 +21,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
 from hermes_dir_acl import make_user_dir
 from persistence.core.errors import PersistenceError
 
@@ -82,6 +82,9 @@ def _flush_value(flush_dir: Path, kind: str, session_key: str, value: Any, **ext
         serialised = _serialise_value(value)
         if serialised is None:
             return False
+        source = _source_dict(value)
+        if source is not None:
+            extra["source"] = source
         _write_payload(flush_dir, {"session_key": session_key, **extra, "data": serialised})
         return True
     except Exception as exc:
@@ -89,92 +92,51 @@ def _flush_value(flush_dir: Path, kind: str, session_key: str, value: Any, **ext
         return False
 
 
-def _store_key_fields(value: Any, slot_key: str,
-                      session_key_for: Optional[Callable[[Any], Any]] = None) -> dict[str, str]:
-    """The key fields to record for *value*: the store's key for its source, plus the slot key.
+def _source_dict(value: Any) -> Optional[dict[str, Any]]:
+    """The event's ``SessionSource`` as a dict, so boot recovery can derive the store's key (#136189).
 
-    Slots are keyed by the adapter's own isolation flags (``PlatformConfig.extra``), which may
-    differ from the gateway-wide ones ``SessionStore`` routes by: an operator can override
-    ``group_sessions_per_user`` / ``thread_sessions_per_user`` on one platform, in either
-    direction. Recovery resolves a key through the store only, so a slot key the store never
-    derives strands the message in the spool forever (#136189).
-
-    ``session_key_for`` maps the value's ``source`` to the key the store routes it by
-    (``SessionStore._generate_session_key`` or ``GatewayRunner._session_key_for_source``). When it
-    differs from the slot key, that derivation becomes ``session_key`` and the slot key rides along
-    as ``slot_key``: recovery tries the derivation first and falls back to the slot key, so a
-    synthetic producer whose partial ``source`` derives a key no session lives under still lands
-    where it was queued. Deciding at recovery rather than here keeps shutdown free of store
-    lookups, which is the moment the database may be the thing that failed.
+    The slot key a value was queued under follows the adapter's own isolation flags
+    (``PlatformConfig.extra``), which may differ from the gateway-wide ones the store routes by.
+    Recording the source defers that derivation to boot, where the store can read what it needs;
+    shutdown must not wait on the database to save the only copy.
     """
-    source = getattr(value, "source", None)
-    if source is None or not callable(session_key_for):
-        return {"session_key": slot_key}
-    try:
-        key = session_key_for(source)
-    # health: allow BLE001 -- shutdown flush must write the payload under the slot key whatever the derivation raises
-    except Exception:
-        logger.debug("Could not derive the store key for %s; recording the slot key", slot_key,
-                     exc_info=True)
-        return {"session_key": slot_key}
-    if not isinstance(key, str) or not key or key == slot_key:
-        return {"session_key": slot_key}
-    return {"session_key": key, "slot_key": slot_key}
+    to_dict = getattr(getattr(value, "source", None), "to_dict", None)
+    if not callable(to_dict):
+        return None
+    source = to_dict()
+    return source if isinstance(source, dict) and _json_safe(source) else None
 
 
-def adapter_flush_keying(adapter: Any) -> dict[str, Any]:
-    """Keying kwargs for an adapter's shutdown flush: its session store's key derivation."""
-    derive = getattr(getattr(adapter, "_session_store", None), "_generate_session_key", None)
-    return {"session_key_for": derive if callable(derive) else None}
-
-
-def runner_flush_keying(runner: Any) -> dict[str, Any]:
-    """Keying kwargs for the runner's own flush (queue head and overflow tail)."""
-    derive = getattr(runner, "_session_key_for_source", None)
-    return {"session_key_for": derive if callable(derive) else None}
-
-
-def flush_pending_to_file(pending: dict[str, Any], *, reason: str = "shutdown",
-                          session_key_for: Optional[Callable[[Any], Any]] = None) -> int:
-    """Serialise non-empty ``_pending_messages`` slots (``MessageEvent`` or str); return count.
-
-    ``session_key_for`` maps a slot's ``source`` to the key the session store routes it by, so the
-    payload replays after a restart even when the adapter that queued it derived a different key
-    (see :func:`_store_key_fields`).
-    """
+def flush_pending_to_file(pending: dict[str, Any], *, reason: str = "shutdown") -> int:
+    """Serialise non-empty ``_pending_messages`` slots (``MessageEvent`` or str); return count."""
     if not pending:
         return 0
     flush_dir, ts, flushed = _get_flush_dir(), int(time.time()), 0
-    for slot_key, value in list(pending.items()):
+    for session_key, value in list(pending.items()):
         if value is not None:
-            keys = _store_key_fields(value, slot_key, session_key_for)
-            flushed += _flush_value(flush_dir, "pending", keys.pop("session_key"), value, **keys,
-                                    reason=reason, ts=ts)
+            flushed += _flush_value(flush_dir, "pending", session_key, value, reason=reason, ts=ts)
     if flushed:
         logger.info("Flushed %d pending message(s) to %s (reason=%s)", flushed, flush_dir, reason)
     return flushed
 
 
-def flush_overflow_to_file(overflow_by_session: dict[str, Any], *, reason: str = "shutdown",
-                           session_key_for: Optional[Callable[[Any], Any]] = None) -> int:
+def flush_overflow_to_file(overflow_by_session: dict[str, Any], *, reason: str = "shutdown") -> int:
     """Serialise the FIFO overflow tails (``queued_events``) to disk; return events flushed.
 
     The adapter slot holds the queue head and ``SessionState.conversation.queued_events`` the
     tail; both must survive restart. Each event is its own payload in the slot-flush shape so
     ``recover_pending_to_db`` replays them unchanged; ``seq`` preserves arrival order per session.
-    ``session_key_for`` keys each event exactly as in :func:`flush_pending_to_file`.
     """
     if not overflow_by_session:
         return 0
     flush_dir, ts, flushed = _get_flush_dir(), int(time.time()), 0
-    for slot_key, events in list(overflow_by_session.items()):
-        if not slot_key or not events:
+    for session_key, events in list(overflow_by_session.items()):
+        if not session_key or not events:
             continue
         for seq, value in enumerate(list(events)):
             if value is not None:
-                keys = _store_key_fields(value, slot_key, session_key_for)
-                flushed += _flush_value(flush_dir, "overflow", keys.pop("session_key"), value,
-                                        **keys, reason=reason, ts=ts, seq=seq)
+                flushed += _flush_value(flush_dir, "overflow", session_key, value, reason=reason,
+                                        ts=ts, seq=seq)
     if flushed:
         logger.info("Flushed %d queued overflow message(s) to %s (reason=%s)", flushed, flush_dir,
                     reason)
@@ -374,13 +336,21 @@ def _order_flush_files(paths) -> list[Path]:
     return [path for _key, path in entries]
 
 
-def _resolve_payload_session(session_resolver, payload: dict[str, Any], session_key: str):
+def _resolve_payload_session(session_resolver, source_key, payload: dict[str, Any], session_key: str):
     """``(session_id, persistence)`` for a pending payload, or None to preserve its file.
 
-    Tries the recorded key, then the producer's ``slot_key`` when the flush recorded the store's
-    derivation in its place (:func:`_store_key_fields`): the first key the store can land wins.
+    The store's key for the recorded ``source`` is tried first, then the recorded slot key: the
+    first one the store can land wins, and a failed lookup keeps the file for the next boot.
     """
-    for key in dict.fromkeys((session_key, payload.get("slot_key"))):
+    keys = [session_key]
+    source = payload.get("source")
+    if callable(source_key) and isinstance(source, dict):
+        try:
+            keys.insert(0, source_key(source))
+        # health: allow BLE001 -- an underivable source still recovers through the recorded key
+        except Exception as exc:
+            logger.debug("Could not derive the store key for %s: %s", session_key, exc)
+    for key in dict.fromkeys(keys):
         if not isinstance(key, str) or not key:
             continue
         try:
@@ -394,13 +364,15 @@ def _resolve_payload_session(session_resolver, payload: dict[str, Any], session_
     return None
 
 
-def recover_pending_to_db(persistence=None, *, session_resolver=None) -> int:
+def recover_pending_to_db(persistence=None, *, session_resolver=None, source_key=None) -> int:
     """Replay flush-dir ``*.json`` files into state.db; return the number of messages recovered.
     See :func:`recover_pending_spool`, which also reports the sessions it held back."""
-    return recover_pending_spool(persistence, session_resolver=session_resolver)[0]
+    return recover_pending_spool(persistence, session_resolver=session_resolver,
+                                 source_key=source_key)[0]
 
 
-def recover_pending_spool(persistence=None, *, session_resolver=None) -> tuple[int, set[str]]:
+def recover_pending_spool(persistence=None, *, session_resolver=None,
+                          source_key=None) -> tuple[int, set[str]]:
     """Replay flush-dir ``*.json`` files via ``messages.append``, deleting each on success.
 
     ``persistence`` is a storage interface handle; ``None`` opens (and afterwards closes) one on the
@@ -409,7 +381,10 @@ def recover_pending_spool(persistence=None, *, session_resolver=None) -> tuple[i
     store) is required for real flush files: adapter ``MessageEvent`` objects carry no
     ``session_id``, so without it every recovery lands in the skip branch. A returned handle routes
     the append to the profile store owning the key (multiplexed gateways); ``None`` preserves the
-    file. Returns ``(recovered, held_back)``: the number of
+    file. ``source_key`` (optional ``source dict -> session_key``) derives the store's own key from
+    a payload's recorded ``source``; it is tried before the recorded slot key, which follows the
+    queuing adapter's isolation flags and may name no session the store knows (#136189).
+    Returns ``(recovered, held_back)``: the number of
     messages recovered, and the session ids whose spool files this pass held back after a failed
     replay, so the live writer can drain them before that session's next row.
     """
@@ -438,7 +413,7 @@ def recover_pending_spool(persistence=None, *, session_resolver=None) -> tuple[i
                 if payload.get("reason") == AGENT_HISTORY_REASON:
                     continue
                 if _recover_one_payload(persistence, path, payload,
-                                        session_resolver=session_resolver,
+                                        session_resolver=session_resolver, source_key=source_key,
                                         blocked_sessions=blocked_sessions):
                     recovered += 1
                     _remove_replayed(path, payload.get("session_key", ""))
@@ -460,7 +435,8 @@ def recover_pending_spool(persistence=None, *, session_resolver=None) -> tuple[i
 
 
 def _recover_one_payload(persistence, path: Path, payload: dict[str, Any], *,
-                         session_resolver=None, blocked_sessions: dict[str, int]) -> bool:
+                         session_resolver=None, source_key=None,
+                         blocked_sessions: dict[str, int]) -> bool:
     """Append one flush payload through ``persistence``; False when it was not replayed (the file is
     kept, or quarantined when the database rejected the row itself)."""
     from persistence.conversation.messages import NewMessage
@@ -506,7 +482,7 @@ def _recover_one_payload(persistence, path: Path, payload: dict[str, Any], *,
     # ambient root store (a None handle from the resolver is not a fallback signal; it is "preserve").
     session_id, target = data.get("session_id", ""), persistence
     if not session_id and session_resolver is not None:
-        resolved = _resolve_payload_session(session_resolver, payload, session_key)
+        resolved = _resolve_payload_session(session_resolver, source_key, payload, session_key)
         if resolved:
             session_id, target = resolved
     if not session_id:
@@ -529,6 +505,7 @@ def recover_gateway_pending(runner) -> int:
     holds back are marked on the session store, so their next live row drains the spool first.
     """
     from gateway.run import _multiplex_profile_homes
+    from gateway.session import SessionSource
     from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 
     store = runner.session_store
@@ -538,7 +515,11 @@ def recover_gateway_pending(runner) -> int:
         resolved = store.resolve_session_id_for_key(session_key, not_after=not_after)
         return (resolved[0], store._persistence_for_key(session_key)) if resolved else None
 
-    recovered, held_back = recover_pending_spool(session_resolver=resolve)
+    def source_key(source):
+        # The store's own key for the queued event's source, whatever the adapter keyed it by.
+        return store._generate_session_key(SessionSource.from_dict(source))
+
+    recovered, held_back = recover_pending_spool(session_resolver=resolve, source_key=source_key)
     store.mark_spooled_drop_sessions(held_back)
     if not getattr(runner.config, "multiplex_profiles", False):
         return recovered
@@ -548,7 +529,7 @@ def recover_gateway_pending(runner) -> int:
             continue
         token = set_hermes_home_override(str(home))
         try:
-            count, held_back = recover_pending_spool(session_resolver=resolve)
+            count, held_back = recover_pending_spool(session_resolver=resolve, source_key=source_key)
         except Exception:  # one profile's unreadable spool must not strand the others'
             logger.warning("Pending-message recovery failed for profile %s", name, exc_info=True)
             continue

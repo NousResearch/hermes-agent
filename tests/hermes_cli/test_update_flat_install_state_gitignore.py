@@ -30,7 +30,7 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "state.db-journal",
     "state.db.retired-wal-20260914T000000Z-1234/manifest.json",
     # Dot-suffixed `<db>.db.*` runtime artifacts (#112974): cross-process lock
-    # files from hermes_state_dbfile / hermes_state_repair / hermes_state_common /
+    # files from the store's dbfile / repair / common modules (persistence/sqlite/_state/) /
     # hermes_cli/kanban_db_*, the repair-attempts ledger and malformed backups.
     "state.db.quarantine.lock",
     "state.db.repair.lock",
@@ -72,6 +72,7 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "hooks/on_session_end.sh",
     "cache/banner_snapshot.json",
     "checkpoints/abcd123d/0001.json",
+    "sandboxes/docker/default/workspace/notes.md",
     "pending_messages/telegram.json",
     "plugin-data/example/state.json",
     "kanban/boards/x",

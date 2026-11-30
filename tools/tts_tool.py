@@ -24,7 +24,7 @@ from typing import Callable, Dict, Any, List, Optional
 
 import copy
 
-from hermes_constants import display_hermes_home
+from hermes_constants import display_hermes_home, get_hermes_dir
 
 logger = logging.getLogger(__name__)
 
@@ -35,24 +35,31 @@ def _resolve_provider_key(env_var: str, provider_id: str) -> str:
     return resolve_provider_secret(env_var, provider_id)
 
 
-from tools.tts_command_provider import (
+from speech.command_provider import (
     BUILTIN_TTS_PROVIDERS, _configured_command_tts_output_path, _generate_command_tts,
     _get_command_tts_output_format, _is_command_tts_voice_compatible, _resolve_command_provider_config)
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
-from tools.tts_tool_delivery import (
+from speech.synthesis.delivery import (
     _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
-from tools.tts_tool_providers import (
+from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
     _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime)
-from tools.tts_tool_local import _generate_kittentts, _generate_neutts, _generate_piper_tts
-from tools.tts_tool_plugins import (
+from speech.synthesis.local import _generate_kittentts, _generate_neutts, _generate_piper_tts
+from speech.synthesis.plugins import (
     _dispatch_to_plugin_provider, _plugin_provider_is_available,
     _plugin_provider_is_voice_compatible)
-from tools.tts_tool_openai import _generate_deepinfra_tts, _generate_openai_tts, _has_openai_audio_backend
+from speech.synthesis.openai_compatible import _generate_deepinfra_tts, _generate_openai_tts, _has_openai_audio_backend
 
 
-_PM_FEATURE_ALIASES = {"tts.edge": "edge-tts", "tts.elevenlabs": "tts-premium", "tts.mistral": "mistral"}
+# Providers whose SDK pm installs on first use: provider -> (pm extra, the credential it needs
+# REGARDLESS of the install; an install cannot conjure a key; None = none). The install belongs to
+# synthesis (``_select_builtin_engine`` and the command/streaming paths), never to a requirement
+# check, so a missing-but-installable SDK counts as READY there.
+_SDK_ON_DEMAND: dict[str, tuple[str, Optional[str]]] = {
+    "edge": ("edge-tts", None),
+    "elevenlabs": ("tts-premium", "ELEVENLABS_API_KEY"),
+    "mistral": ("mistral", "MISTRAL_API_KEY")}
 
 # --- Lazy SDK importers -- providers import only when used (headless boxes lack PortAudio etc.) ---
 def _sdk_importer(module: str, attr: Optional[str] = None, feature: Optional[str] = None) -> Callable[[], Any]:
@@ -65,17 +72,17 @@ def _sdk_importer(module: str, attr: Optional[str] = None, feature: Optional[str
         if feature:
             with contextlib.suppress(Exception):
                 from pm import ensure_import as _pm_ensure
-                _pm_ensure(_PM_FEATURE_ALIASES.get(feature, feature))
+                _pm_ensure(feature)
         mod = importlib.import_module(module)
         return getattr(mod, attr) if attr else mod
     _import.__name__ = f"_import_{module.split('.')[0]}"
     return _import
 
 
-_import_edge_tts = _sdk_importer("edge_tts", feature="tts.edge")
-_import_elevenlabs = _sdk_importer("elevenlabs.client", "ElevenLabs", feature="tts.elevenlabs")
+_import_edge_tts = _sdk_importer("edge_tts", feature=_SDK_ON_DEMAND["edge"][0])
+_import_elevenlabs = _sdk_importer("elevenlabs.client", "ElevenLabs", feature=_SDK_ON_DEMAND["elevenlabs"][0])
 _import_openai_client = _sdk_importer("openai", "OpenAI")
-_import_mistral_client = _sdk_importer("mistralai.client", "Mistral", feature="tts.mistral")
+_import_mistral_client = _sdk_importer("mistralai.client", "Mistral", feature=_SDK_ON_DEMAND["mistral"][0])
 _import_sounddevice = _sdk_importer("sounddevice")
 _import_kittentts = _sdk_importer("kittentts", "KittenTTS")
 _import_piper = _sdk_importer("piper", "PiperVoice")  # piper-tts wheels embed espeak-ng
@@ -105,29 +112,12 @@ def _check_piper_available() -> bool: return _package_installed("piper")
 DEFAULT_PROVIDER = "edge"
 
 
-def _get_default_output_dir() -> str:
-    from hermes_constants import get_hermes_dir
-    return str(get_hermes_dir("cache/audio", "audio_cache"))
-
-
-DEFAULT_OUTPUT_DIR = _DEFAULT_OUTPUT_DIR_AT_IMPORT = _get_default_output_dir()
-
-
 def _default_output_dir() -> str:
-    """The active profile's audio output dir at call time (long-lived runtimes switch profiles
-    after import); a monkeypatched ``DEFAULT_OUTPUT_DIR`` wins.
-
-    Same bug class as skills_tool (f8723c478) and skills_sync (#65828): long-lived multi-profile runtimes
-    (dashboard console, TUI/Desktop backend, cron, kanban workers) import this module once under the launch
-    HERMES_HOME and later scope requests to a different profile via
-    ``hermes_constants.set_hermes_home_override()`` — a frozen module constant keeps writing synthesized
-    audio into the launch profile's cache instead of the active profile's (#98749). Keep the legacy
-    ``DEFAULT_OUTPUT_DIR`` module attribute for tests and external patchers; when it has not been patched,
-    re-resolve from the live profile-scoped HERMES_HOME on every call.
-    """
-    if DEFAULT_OUTPUT_DIR != _DEFAULT_OUTPUT_DIR_AT_IMPORT:
-        return DEFAULT_OUTPUT_DIR
-    return _get_default_output_dir()
+    """The active profile's audio output dir, resolved per call: long-lived multi-profile runtimes
+    (dashboard console, TUI/Desktop backend, cron, kanban workers) import this module once under the
+    launch HERMES_HOME and later scope requests to another profile via
+    ``hermes_constants.set_hermes_home_override()`` (#98749)."""
+    return str(get_hermes_dir("cache/audio", "audio_cache"))
 
 
 def _load_tts_config() -> dict[str, Any]:
@@ -150,7 +140,15 @@ def _get_provider(tts_config: dict[str, Any]) -> str:
 
 
 # Platforms whose native voice-bubble delivery requires Ogg/Opus (MP3 renders broken there).
-OPUS_VOICE_PLATFORMS = frozenset({"telegram", "matrix", "feishu", "whatsapp", "signal"})
+OPUS_VOICE_PLATFORMS = frozenset({"telegram", "matrix", "whatsapp", "signal"})
+
+
+def wants_opus_voice(platform: str) -> bool:
+    """Native voice bubbles on *platform* need Ogg/Opus: core's set, or a plugin entry declaring ``opus_voice``."""
+    if platform in OPUS_VOICE_PLATFORMS:
+        return True
+    from gateway.platform_registry import registered_trait
+    return bool(registered_trait(platform, "opus_voice", False))
 
 # MEDIA:<path> is a line-level gateway protocol. A filename containing an anchored media
 # directive forges a second attachment whenever the path is echoed into the tool result
@@ -267,42 +265,14 @@ def _finalize_voice_delivery(
 
 
 # --- Main tool function ---
-_once_warnings: set = set()
-
-
-def _warn_ignored_tts_provider_override(requested: str, configured: str) -> None:
-    """Once-per-process (per distinct requested value) warning for ignored per-call provider
-    overrides — a stale session whose cached tool schema still advertises the param would
-    otherwise repeat it every call; and callers with no tts config at all are silent (nothing
-    to disagree WITH — default resolution just runs). See #90109."""
-    if not configured:
-        return
-    key = ("tts_provider_override", requested)
-    if key in _once_warnings:
-        return
-    _once_warnings.add(key)
-    logger.warning(
-        "Ignoring per-call TTS provider override %r; tts.provider is %r",
-        requested,
-        configured,
-    )
-
-
-def _apply_call_overrides(tts_config: dict[str, Any], speed: Optional[float], provider: Optional[str]):
+def _apply_call_overrides(tts_config: dict[str, Any], speed: Optional[float]):
     """Apply per-call ``speed`` (clamped, on a shallow copy so the cached config isn't mutated) and
-    resolve the provider name. ``tts.provider`` in config.yaml is the authoritative backend
-    selector (#90109): the per-call argument stays for internal/test callers, but a value that
-    disagrees with the configured provider is ignored — the model-facing schema no longer
-    advertises the override, and a leaked platform hint passing one anyway must not reroute
-    speech to another vendor behind the operator's back."""
+    resolve the provider name. ``tts.provider`` in config.yaml is the only backend selector
+    (#90109): there is no per-call override, so a leaked platform hint cannot reroute speech to
+    another vendor behind the operator's back."""
     if speed is not None:
         tts_config = {**tts_config, "speed": max(0.25, min(4.0, float(speed)))}
-    configured_provider = _get_provider(tts_config)
-    if provider:
-        requested = provider.lower().strip()
-        if requested and requested != configured_provider:
-            _warn_ignored_tts_provider_override(requested, configured_provider)
-    return tts_config, configured_provider
+    return tts_config, _get_provider(tts_config)
 
 
 # ElevenLabs voice ids are short alphanumeric tokens; anything else never reaches the URL path.
@@ -354,7 +324,7 @@ def _session_platform() -> tuple:
     """``(platform, wants_opus)`` — platforms delivering voice bubbles only as Ogg/Opus want Opus."""
     from gateway.session_context import get_session_env
     platform = get_session_env("HERMES_SESSION_PLATFORM", "").lower()
-    return platform, platform in OPUS_VOICE_PLATFORMS
+    return platform, wants_opus_voice(platform)
 
 
 def _resolve_output_base(
@@ -501,7 +471,7 @@ def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: 
 
 def text_to_speech_tool(
     text: str, output_path: Optional[str] = None, speed: Optional[float] = None,
-    instructions: Optional[str] = None, provider: Optional[str] = None,
+    instructions: Optional[str] = None,
     voice_id: Optional[str] = None, find_voices: Optional[dict[str, Any]] = None) -> str:
     """Convert text to speech with long-form chunking; returns the JSON result envelope.
 
@@ -514,13 +484,13 @@ def text_to_speech_tool(
     if not text or not text.strip():
         return tool_error("Text is required", success=False)
     try:  # shared cleaner: markdown, emoji, think blocks, verifier footer, units, newlines
-        from tools.tts_text_normalize import prepare_spoken_text
+        from speech.synthesis.text_normalize import prepare_spoken_text
         text = prepare_spoken_text(text, max_chars=None)
     except Exception:
         text = text.strip()
     if not text:
         return tool_error("Text is empty after TTS cleanup", success=False)
-    tts_config, provider = _apply_call_overrides(_load_tts_config(), speed, provider)
+    tts_config, provider = _apply_call_overrides(_load_tts_config(), speed)
     tts_config, error = _apply_voice_override(tts_config, provider, voice_id)
     if error:
         return error
@@ -585,7 +555,7 @@ def _minimax_requirements() -> bool:
 
 def _xai_requirements() -> bool:
     try:
-        from tools.xai_http import resolve_xai_http_credentials
+        from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- inside the try: an auth failure reads as xAI unavailable
         # Same ordering as _generate_xai_tts / XAIStreamer: an explicit key wins over the
         # subscription OAuth bearer (which 403s on metered /v1/tts) — never touch the OAuth
         # pool for an availability probe when a key is configured. See #87045, #113727.
@@ -603,14 +573,14 @@ def _xai_requirements() -> bool:
 # — the ``text_to_speech`` tool's ``check_fn`` — into an installer that ran during every tool
 # listing.
 _BUILTIN_REQUIREMENTS: dict[str, Callable[[], bool]] = {
-    "edge": lambda: _pm_extra_available("edge-tts") or _check_neutts_available(),
-    "elevenlabs": lambda: _pm_extra_available("tts-premium") and bool(_resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")),
+    "edge": lambda: _pm_extra_available(_SDK_ON_DEMAND["edge"][0]) or _check_neutts_available(),
+    "elevenlabs": lambda: _pm_extra_available(_SDK_ON_DEMAND["elevenlabs"][0]) and bool(_resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")),
     "openai": lambda: _package_installed("openai") and _has_openai_audio_backend(),
     "deepinfra": lambda: _package_installed("openai") and bool(_resolve_provider_key("DEEPINFRA_API_KEY", "deepinfra")),
     "minimax": _minimax_requirements,
     "xai": _xai_requirements,
     "gemini": lambda: bool(_resolve_provider_key("GEMINI_API_KEY", "gemini") or _resolve_provider_key("GOOGLE_API_KEY", "gemini")),
-    "mistral": lambda: _pm_extra_available("mistral") and bool(_resolve_provider_key("MISTRAL_API_KEY", "mistral")),
+    "mistral": lambda: _pm_extra_available(_SDK_ON_DEMAND["mistral"][0]) and bool(_resolve_provider_key("MISTRAL_API_KEY", "mistral")),
     "neutts": lambda: _check_neutts_available(),
     "kittentts": lambda: _check_kittentts_available(),
     "piper": lambda: _check_piper_available()}
@@ -629,16 +599,6 @@ def _pm_extra_available(extra: str) -> bool:
         return False
     return bool(available(extra))
 
-# Providers whose SDK pm installs on first use: provider -> the credential it needs REGARDLESS of
-# the install (an install cannot conjure a key; None = none). Extra names come from
-# ``_PM_FEATURE_ALIASES`` (upstream's ``tts.<provider>`` ids), so that table stays their one
-# source. The install belongs to synthesis (``_select_builtin_engine`` and the command/streaming
-# paths), never to a requirement check — so a missing-but-installable SDK counts as READY here.
-_SDK_ON_DEMAND: dict[str, Optional[str]] = {
-    "edge": None,
-    "elevenlabs": "ELEVENLABS_API_KEY",
-    "mistral": "MISTRAL_API_KEY"}
-
 
 def _ready_after_first_use_install(provider: str) -> bool:
     """True when the SDK is absent but pm may install it at first synthesis AND this machine
@@ -646,10 +606,7 @@ def _ready_after_first_use_install(provider: str) -> bool:
     Installs nothing itself."""
     if provider not in _SDK_ON_DEMAND:
         return False
-    feature = _PM_FEATURE_ALIASES.get(f"tts.{provider}")
-    if feature is None:
-        return False
-    key_env = _SDK_ON_DEMAND[provider]
+    feature, key_env = _SDK_ON_DEMAND[provider]
     if key_env and not _resolve_provider_key(key_env, provider):
         return False
     try:

@@ -240,6 +240,7 @@ docs/superpowers/*
 /hooks/
 /cache/
 /checkpoints/
+/sandboxes/
 /pending_messages/
 /plugin-data/
 /kanban/

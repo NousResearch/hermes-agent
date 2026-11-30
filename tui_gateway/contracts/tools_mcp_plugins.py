@@ -249,7 +249,7 @@ class SkillsReloadResult(Result):
 
 
 method("skills.reload", params=SkillsReloadParams, result=SkillsReloadResult,
-       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints.")
+       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints.")
 
 
 # ── learning graph (/journey) ─────────────────────────────────────────────────────────────────
@@ -415,7 +415,7 @@ class McpRuntimeStatus(WireEnum):
 
 
 class McpServerRuntimeRow(Result):
-    """Safe projection of ``tools.mcp_tool_discovery.get_mcp_status`` rows."""
+    """Safe projection of ``tools.mcp.discovery.get_mcp_status`` rows."""
 
     name: str
     transport: str
@@ -601,6 +601,8 @@ class PluginToolsetRow(Result):
     key: str
     label: str
     description: str
+    # Platforms the toolset defaults on for (``register_tool(default_platforms=...)``); empty = every platform.
+    default_platforms: list[str] | None = None
 
 
 class PluginsListResult(Result):
@@ -809,7 +811,7 @@ class CatalogPluginPresence(Result):
 
 
 class PluginScanFinding(Result):
-    """One security-scan finding (``tools.plugin_guard``) on a plugin tree the scan blocked."""
+    """One security-scan finding (``hermes_cli.plugins_install_scan``) on a plugin tree the scan blocked."""
 
     pattern_id: str
     severity: str

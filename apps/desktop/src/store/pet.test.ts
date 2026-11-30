@@ -242,3 +242,20 @@ describe('$petSpriteTarget: handling states and plugin reactions over the live s
     expect(pose()).toBe('waiting')
   })
 })
+
+describe('setPetActivity publishing', () => {
+  afterEach(() => $petActivity.set({}))
+
+  it('does not notify subscribers when the requested flags are already set', () => {
+    $petActivity.set({})
+    let notifications = 0
+    const stop = $petActivity.listen(() => (notifications += 1))
+
+    setPetActivity({ reasoning: true })
+    setPetActivity({ reasoning: true })
+    setPetActivity({ reasoning: true, toolRunning: false })
+
+    stop()
+    expect(notifications).toBe(2)
+  })
+})

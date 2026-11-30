@@ -1078,7 +1078,7 @@ function of your plugin that returns plain data. Treat a definite refusal as "no
 fall back on an uncertain result as described below.
 Under `plugins.isolation: host` a third-party plugin's `ctx.post_card` and `ctx.apost_card` exist but
 raise `PluginHostUnsupported` (a `RuntimeError`), as `post_message` and `fork_session` do: the card is
-admitted on the gateway's event loop into a session the Hermes process owns.
+admitted in the Hermes process that owns the session.
 :::
 
 A plugin can put a card into a conversation from anywhere, including a timer or its own background
@@ -1104,7 +1104,7 @@ result = ctx.post_card(
 ```
 
 **Signature:** `ctx.post_card(card: dict, *, session_key: str | None = None, origin: Mapping | None = None) -> dict`,
-and `await ctx.apost_card(...)` on the gateway's event loop. It never raises.
+and `await ctx.apost_card(...)` on the gateway or standalone backend event loop. It never raises.
 
 - `text` (1 to 2,000 characters) is required. It is what every surface without the plugin's card shows.
   It is never shown to the model.
@@ -1116,7 +1116,9 @@ and `await ctx.apost_card(...)` on the gateway's event loop. It never raises.
   Posting it with a different card is refused (`card_conflict`). A card is never edited: the plugin's
   component shows the current state for its `id`.
 
-**Which conversation.** `session_key` names an existing session, and `origin` resolves an existing private-chat
+**Which conversation.** A plugin running in a standalone `hermes serve` or TUI backend can use the
+stored `session_key` of a live Desktop or TUI conversation in its profile. On the messaging gateway,
+`session_key` names an existing session, and `origin` resolves an existing private-chat
 session of the plugin's own profile. Unlike [`inject_message`](#injecting-messages), a card does not create a
 new messaging session: there is no committed conversation to record it in yet. Without either target, the
 session bound in the calling context is used. With no bound session either, the call is refused with

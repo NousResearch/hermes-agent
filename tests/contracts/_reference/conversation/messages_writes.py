@@ -233,6 +233,51 @@ class MessageWritesMixin(MessageBase):
         return self._append_detached(scope, session_id, content, display_kind, {**metadata, "completion_admission": admission_id},
                                      lambda message: (message.display_metadata or {}).get("completion_admission") == admission_id)
 
+    def record_plugin_card(self, session_id: SessionId, model_text: str, text: str, card: Mapping[str, JsonValue], *,
+                           existing_only: bool = False, wait_for: Optional[tuple[str, ...]] = None) -> str:
+        scope = self._backend.scope
+        for _, row in rows_of(self._backend, scope, compression_ancestors(self._backend, scope, str(session_id))):
+            meta = row.message.display_metadata or {}
+            stored = meta.get('plugin_card') or {}
+            if row.message.display_kind == 'plugin_card' and all(stored.get(k) == card[k] for k in ('plugin_id', 'card_id')):
+                return 'duplicate' if meta.get('display_text') == text and stored == card else 'conflict'
+        pending = self._ns(scope).setdefault('pending_plugin_cards', [])
+        lineage = compression_ancestors(self._backend, scope, str(session_id))
+        for sid, _, saved_text, saved, _ in pending:
+            if sid in lineage and all(saved[k] == card[k] for k in ('plugin_id', 'card_id')):
+                return 'duplicate' if saved_text == text and saved == card else 'conflict'
+        if existing_only:
+            return 'missing'
+        if wait_for is not None:
+            self._write_guards(scope, session_id)
+            pending.append((session_id, model_text, text, dict(card), wait_for))
+            return 'pending'
+        self._append_detached(scope, session_id, model_text, 'plugin_card', {'display_text': text, 'plugin_card': card}, lambda _: False)
+        return 'created'
+
+    def has_pending_plugin_cards(self, session_id: SessionId) -> bool:
+        scope = self._backend.scope
+        lineage = compression_ancestors(self._backend, scope, str(session_id))
+        return any(entry[0] in lineage for entry in self._ns(scope).get('pending_plugin_cards', []))
+
+    def drain_plugin_cards(self, session_id: SessionId, waiting: frozenset[str] = frozenset()) -> tuple[tuple[dict, ...], bool]:
+        scope = self._backend.scope
+        lineage = compression_ancestors(self._backend, scope, str(session_id))
+        events = []
+        with self._write_transaction(scope):
+            pending = self._ns(scope).get('pending_plugin_cards', [])
+            for item in list(pending):
+                sid, model_text, text, card, wait_for = item
+                if sid not in lineage:
+                    continue
+                if waiting.intersection(wait_for):
+                    return tuple(events), True
+                self._append_detached(scope, session_id, model_text, 'plugin_card', {'display_text': text, 'plugin_card': card}, lambda _: False)
+                # _append_detached commits a fresh snapshot of the reference backend.
+                self._ns(scope)['pending_plugin_cards'].remove(item)
+                events.append({**card, 'text': text})
+        return tuple(events), False
+
     def replace_transcript(self, session_id: SessionId, messages: Sequence[NewMessage], mode: ReplaceMode, *,
                            reject_active_turn_lease: bool = False) -> ReplaceResult:
         scope = self._backend.scope

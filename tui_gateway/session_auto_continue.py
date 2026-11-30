@@ -166,7 +166,7 @@ def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[
     existing = session.get("queued_prompt")
     if (existing and text_only and not turn_author and isinstance(existing.get("text"), str)
             and not existing.get("image_paths") and not existing.get("turn_author")
-            and not session.get("queued_prompts")):
+            and not session.get("queued_prompts") and not existing.get("_plugin_card_barrier")):
         prev = existing["text"]
         existing["text"] = f"{prev}\n\n{text}" if prev and text else (prev or text)
         return existing

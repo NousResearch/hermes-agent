@@ -114,10 +114,10 @@ async def _open_rfb(profile_home: Path):
     """``(reader, writer, relay)`` for THIS profile's Xvnc. Gateway-hosted screen: its unix socket. Screen inside
     the terminal backend: a ``docker exec`` / ``ssh`` relay whose stdio IS the RFB stream (``relay`` is that
     Popen; None for a socket). Raises OSError when nothing is running."""
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from agent.runtime_scope import bind_profile_scope
     from tools.bot_desktop import runtime as _bd_runtime
-    token = set_hermes_home_override(profile_home)
-    try:
+    # Resolve the relay with the ticket's terminal policy, not the launch profile's.
+    with bind_profile_scope(profile_home, hydrate_secrets=False):
         if _bd_runtime.sandbox_screen_running():
             relay = _bd_runtime.open_rfb_stream()
         else:
@@ -126,8 +126,6 @@ async def _open_rfb(profile_home: Path):
                 raise OSError("rfb.sock missing")
             reader, writer = await asyncio.open_unix_connection(str(sock))
             return reader, writer, None
-    finally:
-        reset_hermes_home_override(token)
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), relay.stdout)
@@ -144,13 +142,14 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     from hermes_constants import hermes_home_key
     from tools.bot_desktop import lease as _lease
     from tools.bot_desktop.rfb_filter import RfbClientFilter
+    from tools.terminal_scope import TerminalPolicyUnavailable
 
     profile_home = str(info["hermes_home"])
     profile_key = hermes_home_key(profile_home)
     viewer_id = str(info.get("viewer_id") or info.get("user_id") or "viewer")
     try:
         reader, writer, relay = await _open_rfb(Path(profile_home))
-    except OSError as exc:
+    except (OSError, TerminalPolicyUnavailable) as exc:
         _log.warning("display ws: cannot reach RFB endpoint for %s: %s", profile_home, exc)
         await ws.close(code=_CLOSE_DESKTOP_GONE, reason="Bot Desktop is not running")
         return

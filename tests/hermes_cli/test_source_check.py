@@ -709,35 +709,48 @@ def test_an_unfetched_release_is_judged_from_github(installation, tmp_path, monk
 def test_an_unfetched_release_costs_no_missing_object_lookup(installation, tmp_path, monkeypatch):
     """On a partial clone git 2.39-2.43 spends ~30 s walking every promisor pack before it reports
     an object missing, lazy fetch disabled or not (#148759), so `hermes --version` took 40 s. The
-    git here behaves that way for the unfetched release; the check still holds it, promptly."""
+    git here behaves that way for the unfetched release; the check, real release resolver included,
+    still holds it, promptly."""
     from hermes_cli.source_check import check_for_updates
-    from hermes_cli.source_releases import SourceTarget
     from tests.hermes_cli.test_update_downgrade_guard import _ledgered_store
 
-    root, _linked, home, _base, _head, responses, _requests, _git = installation
+    root, _linked, home, base, _head, responses, _requests, git = installation
     monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h: [])
-    release = "5" * 40  # published upstream, never fetched here
+    # An unconfigured official checkout rides stable, forward-only (the resolver probes ancestry).
+    monkeypatch.setattr("hermes_cli.update_channel.default_channel", lambda root=None: "stable")
+    # The release lives on origin only: cut in a scratch clone, pushed there, never fetched here.
+    bare, cut = tmp_path / "origin.git", tmp_path / "cut"
+    git("clone", "-q", "--bare", str(root), str(bare), cwd=tmp_path)
+    git("clone", "-q", "--no-local", str(bare), str(cut), cwd=tmp_path)
+    git("checkout", "-q", "-b", "release-line", base, cwd=cut)
+    git("commit", "-q", "--allow-empty", "-m", "release from the older line", cwd=cut)
+    release = git("rev-parse", "HEAD", cwd=cut)
+    git("tag", "v1.2.3", release, cwd=cut)
+    git("push", "-q", "origin", "v1.2.3", cwd=cut)
+    git("remote", "set-url", "origin", str(bare))
     walking_git = tmp_path / "git"
     walking_git.write_text(
         "#!/bin/sh\n"
         f'case " $* " in *{release}*) case " $* " in *" --missing=print "*) ;; *) sleep 60;; esac;; esac\n'
         'exec git "$@"\n', encoding="utf-8")
     walking_git.chmod(0o755)
-    # The release is resolved as published (its resolution is not the subject); every git probe is real.
-    monkeypatch.setattr("hermes_cli.source_check.resolve_source_target", lambda channel, *a, **k: SourceTarget(
-        channel, channel, "fixture/fork", commit=release))
-    responses[f"/repos/fixture/fork/git/trees/{release}"] = (200, {"truncated": False, "tree": [
+    api = "/repos/NousResearch/hermes-agent"
+    responses[f"{api}/releases/latest"] = (200, {"draft": False, "prerelease": False, "tag_name": "v1.2.3"})
+    responses[f"{api}/commits/v1.2.3"] = (200, {"sha": release})
+    # Beside this checkout's history: the default channel's forward-only pin offers it, not HEAD.
+    responses[f"{api}/compare/{release}...{git('rev-parse', 'HEAD')}"] = (200, {"status": "diverged"})
+    responses[f"{api}/git/trees/{release}"] = (200, {"truncated": False, "tree": [
         {"path": "hermes_state.py", "type": "blob"}]})
-    responses[f"/fixture/fork/{release}/hermes_state.py"] = (
+    responses[f"/NousResearch/hermes-agent/{release}/hermes_state.py"] = (
         200, "SCHEMA_SQL = 'CREATE TABLE IF NOT EXISTS sessions (id)'\n")
     _ledgered_store(home)
 
     for force in (True, False):  # a fresh check, then a status-cache hit (which re-runs the guard)
         started = time.monotonic()
-        status = check_for_updates(install_root=root, home=home, channel="stable", force=force,
-                                   git=str(walking_git))
-        assert time.monotonic() - started < 4.5
+        status = check_for_updates(install_root=root, home=home, force=force, git=str(walking_git))
+        elapsed = time.monotonic() - started
         assert status.get("targetSha") == release and status.get("held") == "downgrade", status
+        assert elapsed < 4.5
 
 
 @pytest.mark.parametrize("blocked", ["tree", "modules"])

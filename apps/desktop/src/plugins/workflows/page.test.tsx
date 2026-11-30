@@ -202,15 +202,24 @@ it('configures triggers from their nodes and starts a test at the requested entr
 })
 
 
-it('shows a known step completion in the history of a cancelled run', async () => {
+it('distinguishes the archived and cancelled items of a loop in run history', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const graph: Workflow = { id: 'intake', name: 'Intake', scenario: { version: 1, steps: [
     { id: 'trigger', kind: 'trigger', config: {} },
-    { id: 'agent', kind: 'agent', config: { title: 'Check request', profile: 'career', prompt: 'Check this request' } }
-  ], edges: [{ source: 'trigger', target: 'agent', sourceHandle: 'out' }] } }
+    { id: 'each', kind: 'loop', config: { path: 'payload.items' } },
+    { id: 'agent', kind: 'agent', config: { title: 'Check request', profile: 'career', prompt: 'Check this request' } },
+    { id: 'summary', kind: 'wait', config: { title: 'Publish summary', seconds: 1 } }
+  ], edges: [
+    { source: 'trigger', target: 'each', sourceHandle: 'out' },
+    { source: 'each', target: 'agent', sourceHandle: 'item' },
+    { source: 'each', target: 'summary', sourceHandle: 'done' }
+  ] } }
   const run: Run = { id: 'cancelled-run', status: 'cancelled', source: 'manual', definition: graph, created: 1,
     payload: {}, nodes: { agent: { status: 'cancelled', execution_outcome: 'completed_before_settlement',
-      session_id: 'agent-session', profile: 'career' } } }
+      iteration: 1, session_id: 'second-session', profile: 'career' } },
+    loops: { each: { iterations: [{ input: { item: 'First request', index: 0, count: 3 }, nodes: {
+      agent: { status: 'done', iteration: 0, session_id: 'first-session', profile: 'career', output: { response: 'First result' } }
+    } }] } } }
   request.mockImplementation(async ({ path }) => {
     const route = path.split('?')[0]
     if (route === '/api/workflows') return [graph]
@@ -222,9 +231,16 @@ it('shows a known step completion in the history of a cancelled run', async () =
     fireEvent.click(screen.getByRole('button', { name: 'Run history' }))
     const history = within(screen.getByRole('region', { name: 'Run history' }))
     await chooseOption('Run to inspect', /cancelled/)
-    expect(await history.findByText('Cancelled · execution completed')).toBeTruthy()
-    expect(history.getByRole('button', { name: 'Open session' })).toBeTruthy()
-    expect(history.queryByText('Output', { exact: true })).toBeNull()
+    const current = (await history.findByText('Cancelled · execution completed')).closest('li')!
+    expect(within(current).getByText('Item 2')).toBeTruthy()
+    expect(within(current).getByRole('button', { name: 'Open session' })).toBeTruthy()
+    expect(within(current).queryByText('Output', { exact: true })).toBeNull()
+    fireEvent.click(history.getByText('Completed items (1)'))
+    const archived = history.getByText('Succeeded').closest('li')!
+    expect(within(archived).getByText('Item 1')).toBeTruthy()
+    expect(within(archived).getByRole('button', { name: 'Open session' })).toBeTruthy()
+    expect(within(archived).getByText(/First result/)).toBeTruthy()
+    expect(history.queryByText('Item 3', { exact: true })).toBeNull()
   } finally {
     view.unmount()
     query.clear()

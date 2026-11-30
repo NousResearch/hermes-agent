@@ -436,6 +436,53 @@ def test_loop_runs_inline_script_for_each_item_in_order(tmp_path):
     assert "items" not in result["loops"]["each"]
 
 
+@pytest.mark.parametrize("settlement", ["cancelled", "interrupted"])
+def test_loop_cancel_preserves_completed_item_and_current_agent_session(tmp_path, monkeypatch, settlement):
+    """Distinguish a known completion from an interrupted agent after a loop item is archived."""
+    from hermes_cli.workflows.steps import StepInterrupted
+
+    store = Store(tmp_path)
+    graph = loop_document(step("review", "agent", profile="default", prompt="Review the current item"))
+    store.save(graph)
+    run, _ = store.admit(graph["id"], {"items": ["first", "second", "third"]}, "manual")
+    calls = []
+
+    def agent(home, config, data, identity, cancelled, checkpoint):
+        item = data["outputs"]["each"]["item"]
+        calls.append((item, identity))
+        checkpoint(session_id=f"{item}-session", profile="default", admission=f"{item}-admission")
+        if item == "second":
+            store.request(run["id"], "cancel")
+            if settlement == "interrupted":
+                raise StepInterrupted("The terminal receipt is unknown")
+        return {"response": item}
+
+    monkeypatch.setattr("hermes_cli.workflows.steps.agent", agent)
+    assert advance(tmp_path, run["id"])
+    reopened = Store(tmp_path)
+    assert advance(tmp_path, run["id"])
+    result = reopened.read(run["id"])
+    assert result["status"] == settlement and result["control"] is None
+    assert [item for item, _ in calls] == ["first", "second"]
+    assert calls[0][1] != calls[1][1]
+    assert "summary" not in result["nodes"]
+    archived, = result["loops"]["each"]["iterations"]
+    assert archived["input"]["index"] == 0
+    first = archived["nodes"]["review"]
+    assert (first["status"], first["session_id"], first["admission"]) == ("done", "first-session", "first-admission")
+    assert first["output"] == {"response": "first"}
+    current = result["nodes"]["review"]
+    assert (current["status"], current["iteration"], current["session_id"], current["profile"], current["admission"]) == (
+        settlement, 1, "second-session", "default", "second-admission",
+    )
+    assert "output" not in current and "port" not in current
+    if settlement == "cancelled":
+        assert current["execution_outcome"] == "completed_before_settlement"
+    else:
+        assert "execution_outcome" not in current
+        assert current["error"] == "The terminal receipt is unknown"
+
+
 def test_loop_approval_is_scoped_to_its_iteration_and_survives_restart(tmp_path):
     store = Store(tmp_path)
     graph = loop_document(step("review", "approval", message="Review current item?"))

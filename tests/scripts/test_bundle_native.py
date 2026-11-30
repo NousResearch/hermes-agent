@@ -991,3 +991,63 @@ def test_repacking_replaces_a_link_left_at_the_staging_name_without_writing_thro
 
     assert outside.read_bytes() == b"not the payload's\n"
     assert [entry.name for entry in out.iterdir()] == ["uv-cache.hpkg"]
+
+
+def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_runtime_and_licenses(tmp_path):
+    """PortableGit trimming removes only audited non-license files under usr/share/vim and
+    ucrt64/share/doc/git-doc, keeping bash.exe, git.exe, coreutils, zoneinfo, and all licenses."""
+    from pm.lock import Facts
+    from pm.store import tree_digest
+
+    store = tmp_path / "tools"
+    git_dir = store / "git-2.56.1+1-win32-x64"
+    keep_files = [
+        "cmd/git.exe",
+        "usr/bin/bash.exe",
+        "usr/bin/sh.exe",
+        "usr/bin/ssh.exe",
+        "ucrt64/libexec/git-core/git-remote-https.exe",
+        "usr/share/licenses/git/COPYING",
+        "ucrt64/share/doc/xz/COPYING",
+        "ucrt64/share/doc/xz/COPYING.GPLv2",
+        "usr/share/vim/vim92/LICENSE",
+        "ucrt64/share/zoneinfo/UTC",
+    ]
+    drop_files = [
+        "usr/share/vim/vim92/doc/help.txt",
+        "usr/share/vim/vim92/syntax/python.vim",
+        "ucrt64/share/doc/git-doc/git-commit.adoc",
+        "ucrt64/share/doc/git-doc/RelNotes/2.56.0.adoc",
+    ]
+    for rel in keep_files + drop_files:
+        p = git_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(rel, encoding="utf-8")
+
+    facts_path = store / "facts.json"
+    facts_path.write_text(json.dumps({
+        "schema": 1,
+        "packages": {
+            "git": {
+                "entry": git_dir.name,
+                "version": "2.56.1+1",
+                "target": "win32-x64",
+                "artifacts": ["a" * 64],
+                "digest": tree_digest(git_dir),
+            }
+        },
+    }), encoding="utf-8")
+
+    removed = native.trim_portable_git(git_dir)
+    assert removed == len(drop_files)
+    for rel in drop_files:
+        assert not (git_dir / rel).exists(), f"should have been trimmed: {rel}"
+    for rel in keep_files:
+        assert (git_dir / rel).is_file(), f"must be preserved: {rel}"
+    # Empty trimmed subdirectory pruned cleanly.
+    assert not (git_dir / "ucrt64/share/doc/git-doc").exists()
+
+    # Refreshing facts.json records the exact post-trim tree digest.
+    facts = Facts(facts_path, strict=True)
+    facts.refresh_digests(store)
+    assert facts.get("git")["digest"] == tree_digest(git_dir)

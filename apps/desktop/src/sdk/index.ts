@@ -1847,21 +1847,6 @@ export { captureGatewayFileDownload } from '@/lib/media'
 /** True when a saved provider id names this `model.options` row: its slug,
  *  display name, or a custom-provider alias (`custom:<key>` vs the bare key). */
 export { catalogProviderMatches } from '@/lib/model-options'
-/** Orbs as a contribution area: register `ORB_RENDERER_AREA` with `data: { mount(el, init) }`
- *  and the app draws your orb wherever it shows listening / thinking / speaking / tool
- *  activity. `lanesKitOrb(mountVoiceOrb, { orb })` adapts any lanes-kit orb in one line;
- *  `setActiveOrb(id)` picks one (`'default'` restores the built-in indicator). */
-export { LANES_KIT_STATE, type LanesKitMountVoiceOrb, lanesKitOrb, type LanesKitOrbOptions } from '@/lib/orb-lanes-kit'
-export {
-  DEFAULT_ORB_ID,
-  ORB_RENDERER_AREA,
-  type OrbMountInit,
-  type OrbRenderer,
-  type OrbRendererContribution,
-  type OrbState,
-  setActiveOrb
-} from '@/lib/orb-renderers'
-
 /** The app's deterministic identity color for a name (profiles, assignees,
  *  authors), its translucent tag fill, and the curated picker swatches — so
  *  plugin-rendered identities read the same hue as everywhere else. The
@@ -1869,14 +1854,15 @@ export {
  *  hand-picked color still sits with the generated ones; reach for them
  *  instead of literal hex, which can't follow the theme. */
 export { PROFILE_SWATCHES, profileColor, profileColorSoft } from '@/lib/profile-color'
-
 /** The shared client itself, for invalidation OUTSIDE React (e.g. a
  *  `ctx.socket` frame invalidating a query). Inside components keep using
  *  `useQueryClient`. */
 export { queryClient } from '@/lib/query-client'
+
 /** Compact labels for the reasoning levels exported from @hermes/shared, so a
  *  plugin surfacing a thinking depth uses the same spelling as the app. */
 export { reasoningEffortLabel } from '@/lib/reasoning-effort'
+
 /** The app's own gateway-readiness evaluation (setup.status +
  *  setup.runtime_check, reconciled) — pass `host.request`. Don't hand-roll
  *  readiness from raw RPC shapes. */
@@ -1885,7 +1871,6 @@ export { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/run
  *  `SESSION_ROW_AREAS.leading` / `.trailing` to decorate sidebar session rows
  *  (the props carry the row's stored session id). */
 export { SESSION_ROW_AREAS, type SessionRowSlotContribution, type SessionRowSlotProps } from '@/lib/session-row-slots'
-
 /** A sibling WebSocket beside the route's `/api/ws` (voice PCM, Bot Screen RFB):
  *  same origin, same auth resolution as chat. */
 export { resolveSiblingWsUrl, type SiblingWsRoute } from '@/lib/sibling-ws-url'
@@ -1896,7 +1881,6 @@ export { resolveSiblingWsUrl, type SiblingWsRoute } from '@/lib/sibling-ws-url'
  *  suffix. `relativeTime` is the bidirectional Intl form ("in 14 hr") — use it
  *  for a scheduled next-run, not for an age. */
 export { type AgoLabels, coarseElapsed, fmtDateTime, fmtDayTime, formatAgo, relativeTime } from '@/lib/time'
-
 /** The transcript as a contribution area: register a named `::directive{...}`
  *  and the model can render your component inline in assistant messages. */
 export {

@@ -39,3 +39,17 @@ export {
   type ToolMediaRendererContribution,
   type ToolMediaRendererProps
 } from '@/lib/tool-media-renderers'
+/** Orbs as a contribution area: register `ORB_RENDERER_AREA` with `data: { mount(el, init) }`
+ *  and the app draws your orb wherever it shows listening / thinking / speaking / tool
+ *  activity. `lanesKitOrb(mountVoiceOrb, { orb })` adapts any lanes-kit orb in one line;
+ *  `setActiveOrb(id)` picks one (`'default'` restores the built-in indicator). */
+export { LANES_KIT_STATE, type LanesKitMountVoiceOrb, lanesKitOrb, type LanesKitOrbOptions } from '@/lib/orb-lanes-kit'
+export {
+  DEFAULT_ORB_ID,
+  ORB_RENDERER_AREA,
+  type OrbMountInit,
+  type OrbRenderer,
+  type OrbRendererContribution,
+  type OrbState,
+  setActiveOrb
+} from '@/lib/orb-renderers'

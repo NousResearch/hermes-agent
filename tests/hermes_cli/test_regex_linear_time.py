@@ -15,7 +15,7 @@ from gateway.response_filters import _strip_bracket_padding
 from hermes_cli.doctor_platform import _REDIRECTION
 from hermes_cli.gateway_migrate_backends_host import _ENV_FILE_ENTRY
 from hermes_cli.gateway_migrate_backends_plan import _URL_USERINFO
-from hermes_cli.gateway_migrate_backends_windows import _TASK_HEADER
+from hermes_cli.gateway_migrate_backends_windows import _split_task_headers
 from hermes_cli.plugins_settings.cli import humanize_key
 
 N = 40_000
@@ -63,11 +63,20 @@ def test_url_userinfo_long_word() -> None:
     assert _URL_USERINFO.sub(r"\1<redacted>@", "no userinfo https://host/x") == "no userinfo https://host/x"
 
 
-def test_task_header_long_blank_run() -> None:
-    _fast(lambda: _TASK_HEADER.search("<!--\\" + " " * N))
-    parts = _TASK_HEADER.split("a<!--  \\Folder\\Task \t-->b")
-    assert parts == ["a", "\\Folder\\Task", "b"]
-    assert _TASK_HEADER.split("<!-- not a header -->") == ["<!-- not a header -->"]
+def test_task_header_hostile_inputs_stay_linear() -> None:
+    _fast(lambda: _split_task_headers("<!--\\" + " " * N))
+    _fast(lambda: _split_task_headers("<!--\\" * (N // 5)))
+    _fast(lambda: _split_task_headers("<!--\\ a" * (N // 7) + ">"))
+    _fast(lambda: _split_task_headers("<!--" + " " * N))
+
+
+def test_task_header_split_shape() -> None:
+    assert _split_task_headers("a<!--  \\Folder\\Task \t-->b") == ["a", "\\Folder\\Task", "b"]
+    assert _split_task_headers("<!-- not a header -->") == ["<!-- not a header -->"]
+    assert _split_task_headers("") == [""]
+    two = "x<!--\\A-->1<!-- \\B C -->2"
+    assert _split_task_headers(two) == ["x", "\\A", "1", "\\B C", "2"]
+    assert _split_task_headers("<!--\\A-- >z-->") == ["<!--\\A-- >z-->"]
 
 
 def test_humanize_key_long_capital_run() -> None:

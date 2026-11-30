@@ -50,6 +50,7 @@ def test_repetition_dominated_partial_is_not_kept_as_the_interrupted_row():
     assert messages[-1]["content"] == ""
     assert messages[-1]["display_kind"] == "hidden"
     assert messages[-1]["api_content"] == _INTERRUPTED_PLACEHOLDER
+    assert messages[-1]["finish_reason"] == "interrupted"
     assert verdict.final_response == REPETITION_LOOP_INTERRUPTED
     assert "I. I. I." not in verdict.final_response
 

@@ -18,7 +18,7 @@ const row = {
 }
 
 const handlers = { onOpen: vi.fn(), onCategory: vi.fn(), onTag: vi.fn(), onSearch: vi.fn() }
-const surfaces = ['card', 'hero', 'list', 'detail'] as const
+const surfaces = ['card', 'hero', 'compact', 'showcase', 'list', 'detail'] as const
 
 function mount(surface: typeof surfaces[number], entry: CatalogEntry) {
   if (surface === 'list') {
@@ -29,7 +29,7 @@ function mount(surface: typeof surfaces[number], entry: CatalogEntry) {
     return render(<CatalogDetail dialog={false} entry={entry} kind="skills" related={[]} />)
   }
 
-  return render(<CatalogCard {...handlers} accentIndex={0} action={null} entry={entry} variant={surface === 'hero' ? 'hero' : 'default'} />)
+  return render(<CatalogCard {...handlers} accentIndex={0} action={null} entry={entry} variant={surface === 'card' ? 'default' : surface} />)
 }
 
 afterEach(cleanup)

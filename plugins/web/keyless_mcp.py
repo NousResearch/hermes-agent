@@ -1,13 +1,13 @@
 """Keyless web search/extract via public free-tier endpoints (Exa, Parallel, Firecrawl, Keenable).
 Resolved strictly LAST — after every keyed backend, the managed gateway, ddgs and custom plugin
-providers — so it never pre-empts a deliberate setup. Privacy: no user identifiers are sent;
-Keenable gets the Hermes conversation id as ``session_id``; Parallel gets a random per-process
-``session_id`` (rate limiting only), with its optional ``model_name`` analytics field omitted. Disable with ``web.keyless_fallback: false``.
+providers — so it never pre-empts a deliberate setup. Privacy: by default no user or chat identifiers
+are sent; with ``web.share_conversation_id`` on, Keenable gets a sha256 of the conversation id as
+``session_id``. Parallel gets a random per-process ``session_id`` (rate limiting only), with its optional
+``model_name`` analytics field omitted. Disable with ``web.keyless_fallback: false``.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import re
@@ -15,7 +15,7 @@ import threading
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-from agent.web_search_provider import web_conversation_id
+from agent.web_search_provider import shared_web_conversation_id, web_conversation_id
 from plugins.web._common import (
     document as _page, exa_crawl_status, is_origin_http_error, keenable_origin_error, origin_http_error, page_error as _page_error, search_fail,
     search_ok, vendor_error_entry, web_hit as _row,
@@ -326,8 +326,8 @@ def _keenable_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
     """Call a Keenable public endpoint with the mandatory X-Keenable-Title app id."""
     import requests
     headers = {"X-Keenable-Title": _KEENABLE_TITLE}
-    if conversation_id := web_conversation_id():
-        headers["X-Keenable-Session-Id"] = conversation_id
+    if session_id := shared_web_conversation_id():
+        headers["X-Keenable-Session-Id"] = session_id
     if method == "post":
         headers["Content-Type"] = "application/json"
     response = getattr(requests, method)(f"{KEENABLE_API_URL}{path}", headers=headers, timeout=_TIMEOUT_SECONDS, **kwargs)
@@ -391,7 +391,7 @@ def _ring_start(*, advance: bool = False) -> int:
     global _ring_cursor
     conversation_id = web_conversation_id()
     if conversation_id:
-        return int.from_bytes(hashlib.sha256(conversation_id.encode()).digest(), "big") % len(_KEYLESS_RING)
+        return int(conversation_id, 16) % len(_KEYLESS_RING)
     with _ring_lock:
         start = _ring_cursor
         if advance:

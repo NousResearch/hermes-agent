@@ -161,23 +161,28 @@ Providers can advertise multiple capabilities from a single class — Firecrawl,
 
 ## Conversation identity
 
-Providers can read the current conversation ID without changing their method signatures:
+Providers can read a key for the current conversation without changing their method signatures:
 
 ```python
-from agent.web_search_provider import web_conversation_id
+from agent.web_search_provider import shared_web_conversation_id, web_conversation_id
 
-conversation_id = web_conversation_id()
+ring_key = web_conversation_id()           # for local choices, such as a stable first provider
+session_id = shared_web_conversation_id()  # for an outbound request; "" unless the user opts in
 ```
 
-The tool dispatcher binds this value for both search and extract calls. It stays local to the current
-thread or async task and reaches sync extract workers through `asyncio.to_thread`. It returns `""`
-for calls without a conversation ID. `web_request_context(conversation_id)` lets other callers bind
-and restore the same context around provider calls.
+Both return a SHA-256 hex digest of the conversation ID, never the raw ID, so the value is safe in an
+HTTP header. They return `""` for calls without a conversation ID. `shared_web_conversation_id()` also
+returns `""` unless `web.share_conversation_id` is `true`; send only that one to a provider.
+
+The tool dispatcher binds the ID for the agent's search and extract calls. It stays local to the current
+thread or async task and reaches sync extract workers through `asyncio.to_thread`. Other callers bind it
+with `web_request_context(conversation_id)`, or pass `conversation_id=` to `ctx.dispatch_tool`; a dispatch
+without one keeps the outer binding.
 
 The ID stays the same across turns and compression. `/new` and `/branch` start a new ID; delegated
 children inherit their parent's ID. The free-tier ring uses it to select a stable first provider.
-Keenable sends it as `session_id` through the `X-Keenable-Session-Id` header for both search and fetch,
-on free and paid paths. No ID means no Keenable session header; the ring then keeps its per-request rotation.
+Keenable sends the shared value as `session_id` through the `X-Keenable-Session-Id` header for search
+and fetch, on free and paid paths.
 
 ## Response shape
 

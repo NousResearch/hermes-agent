@@ -3039,6 +3039,11 @@ web:
   # Firecrawl/Keenable free tiers. Set false to disable.
   keyless_fallback: true
 
+  # Send a SHA-256 hash of the conversation id to providers that group a
+  # conversation's requests (Keenable's session_id). Default: false, so no
+  # chat identifier leaves the machine.
+  share_conversation_id: false
+
   # One-shot keyless rescue (default: true). When the chosen/keyed backend
   # fails a call, that single call retries on the keyless ring; the next
   # call attempts the chosen backend again (never sticky).

@@ -15,6 +15,7 @@ Response shapes (legacy contract, the tool wrapper does not translate)::
 from __future__ import annotations
 
 import abc
+import hashlib
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -28,14 +29,29 @@ _web_conversation_id: ContextVar[str] = ContextVar("web_conversation_id", defaul
 
 
 def web_conversation_id() -> str:
-    """Conversation owning this web request, or an empty string for calls without one."""
+    """sha256 hex of the conversation owning this web request, or ``""`` for calls without one."""
     return _web_conversation_id.get()
+
+
+def shared_web_conversation_id() -> str:
+    """``web_conversation_id()`` when ``web.share_conversation_id`` opts in to sending it to a provider, else ``""``."""
+    conversation_id = web_conversation_id()
+    if not conversation_id:
+        return ""
+    from hermes_cli.config import load_config_readonly
+    return conversation_id if (load_config_readonly().get("web") or {}).get("share_conversation_id") is True else ""
 
 
 @contextmanager
 def web_request_context(conversation_id: str | None) -> Iterator[None]:
-    """Bind conversation identity without changing existing provider method signatures."""
-    token = _web_conversation_id.set(conversation_id or "")
+    """Bind a conversation for web calls; without an id the outer binding stays.
+
+    Only the hash is bound: the raw id can carry user data and need not be ASCII, so it never
+    reaches a provider or an HTTP header."""
+    if not conversation_id:
+        yield
+        return
+    token = _web_conversation_id.set(hashlib.sha256(conversation_id.encode("utf-8", "surrogatepass")).hexdigest())
     try:
         yield
     finally:

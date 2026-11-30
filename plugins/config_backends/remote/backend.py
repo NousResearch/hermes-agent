@@ -923,7 +923,7 @@ class RemoteBackend:
             logger.info("Remote Config: profile %r changed (profile level v%d)", st.profile, st.profile_version)
             with st.lock:
                 after = _start_only_sections(st.doc)
-            moved = [name for name in _START_ONLY_SECTIONS if before.get(name) != after.get(name)]
+            moved = _moved_start_only_sections(before, after)
             if moved:
                 _request_restart_for(st.profile, moved)
         return changed
@@ -938,7 +938,18 @@ class RemoteBackend:
 _START_ONLY_SECTIONS = {
     "telemetry.otlp": ("telemetry", "otlp"),
     "monitoring.export.otlp": ("monitoring", "export", "otlp"),
+    "telemetry.shared_metrics": ("telemetry", "shared_metrics"),
 }
+# Read at start only by the BYO trace export (its process-wide content fence is refused while shared
+# metrics are on), so a change restarts only while telemetry.otlp is enabled before or after it.
+_OTLP_GATED_SECTIONS = frozenset({"telemetry.shared_metrics"})
+
+
+def _moved_start_only_sections(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    otlp_on = any(isinstance(snap.get("telemetry.otlp"), dict) and snap["telemetry.otlp"].get("enabled") is True
+                  for snap in (before, after))
+    return [name for name in _START_ONLY_SECTIONS
+            if before.get(name) != after.get(name) and (otlp_on or name not in _OTLP_GATED_SECTIONS)]
 
 
 def _start_only_sections(doc: Any) -> dict[str, Any]:

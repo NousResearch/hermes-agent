@@ -322,3 +322,92 @@ def test_fence_registration_is_idempotent():
     otlp.ensure_fence_registered(relay)
     otlp.ensure_fence_registered(relay)
     assert otlp.FENCE_PLUGIN_KIND in relay.plugin.list_kinds()
+
+
+# --- the fence keeps identifiers, never free text ------------------------------------------------
+
+CANARY = "CANARY_7f3a_DO_NOT_EXPORT"
+
+
+@pytest.mark.parametrize("model", [f"gpt-4o {CANARY}", f"prompt: {CANARY}", f"m\n{CANARY}", "x" * 129, "", 7])
+def test_fence_drops_a_model_that_is_not_a_model_identifier(model):
+    assert otlp._sanitize_llm_request({"model": model}, None) is None
+    assert otlp._sanitize_llm_response({"model": model}, None) is None
+    assert otlp._sanitize_scope_fields({"data": {"model": model}})["data"] is None
+
+
+@pytest.mark.parametrize("model", ["anthropic/claude-opus-4.5", "gpt-4o-2024-08-06", "test/main-model",
+                                   "meta-llama/Llama-3.1-8B-Instruct:free", "model@rev_2"])
+def test_fence_keeps_a_model_identifier(model):
+    assert otlp._sanitize_llm_request({"model": model}, None) == {"model": model}
+
+
+@pytest.mark.parametrize("key,value", [
+    ("api_mode", CANARY), ("api_mode", f"chat_completions {CANARY}"), ("hermes.provider", f"openrouter {CANARY}"),
+    ("hermes.provider", CANARY), ("otel.status_code", CANARY), ("hermes.execution_surface", f"cli/{CANARY}"),
+    ("hermes.call_role", CANARY), ("hermes.relay.schema_version", CANARY),
+])
+def test_fence_drops_metadata_values_outside_their_closed_shape(key, value):
+    assert otlp._sanitize_scope_fields({"metadata": {key: value}})["metadata"] is None
+
+
+def test_fence_keeps_closed_metadata_values():
+    meta = {"api_mode": "chat_completions", "hermes.provider": "openrouter", "otel.status_code": "ERROR",
+            "hermes.execution_surface": "telegram", "hermes.call_role": "primary", "hermes.scope_role": "subagent",
+            "hermes.relay.schema_version": "hermes.relay.runtime.v1", "note": CANARY}
+    kept = otlp._sanitize_scope_fields({"metadata": meta})["metadata"]
+    assert kept == {k: v for k, v in meta.items() if k != "note"}
+
+
+def test_fence_api_modes_match_hermes_api_modes():
+    from hermes_cli.runtime_provider import _VALID_API_MODES
+
+    assert otlp._API_MODES == frozenset(_VALID_API_MODES)
+
+
+def test_fence_keeps_only_known_usage_detail_subkeys():
+    usage = {"prompt_tokens": 11, "prompt_tokens_details": {"cached_tokens": 3, CANARY: 9, "audio_tokens": 1},
+             "completion_tokens_details": {"reasoning_tokens": 4, "accepted_prediction_tokens": 2,
+                                           f"x {CANARY}": 1}}
+    out = otlp._sanitize_llm_response({"model": "m", "usage": usage}, None)
+    assert out["usage"] == {"prompt_tokens": 11, "prompt_tokens_details": {"cached_tokens": 3, "audio_tokens": 1},
+                            "completion_tokens_details": {"reasoning_tokens": 4, "accepted_prediction_tokens": 2}}
+    assert CANARY not in repr(out)
+
+
+# --- status never prints a pasted secret ------------------------------------------------------------
+
+def test_status_redacts_a_value_pasted_where_an_env_name_belongs():
+    cfg = {"telemetry": {"otlp": {"enabled": True, "endpoint": "https://otel.example:4318/v1/traces?k=QUERYSECRET",
+                                  "headers_env": {"Authorization": "Bearer sk-pasted-VALUE-1", "x-ok": "BYO_TOKEN",
+                                                  "bad header": "BYO_TOKEN", "x-lower": "sk_live_abc123"}}},
+           "monitoring": {"export": {"otlp": {"enabled": True, "endpoint": "https://c.example/x",
+                                              "headers_env": {"x-api-key": "pasted-key-VALUE-2"}}}}}
+    rows = otlp.egress_status_lines(otlp.egress_status(cfg, environ={"BYO_TOKEN": "set"}))
+    blob = "\n".join(text for _, text in rows)
+    for leak in ("sk-pasted-VALUE-1", "pasted-key-VALUE-2", "sk_live_abc123", "QUERYSECRET", "bad header"):
+        assert leak not in blob
+    assert "header x-ok <- BYO_TOKEN: set" in blob
+    assert blob.count("<invalid env var name (redacted)>") == 3
+    assert "<invalid header name (redacted)> #3 <- BYO_TOKEN" in blob
+
+
+# --- an explicit Relay plugins file overrides the BYO export ---------------------------------------
+
+def test_status_warns_when_the_explicit_plugins_file_overrides_the_export():
+    from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV
+
+    rows = otlp.egress_status_lines(otlp.egress_status(_cfg(), environ={RELAY_PLUGINS_CONFIG_ENV: "/x/relay.toml"}))
+    assert ("warn", "Relay traces (telemetry.otlp): enabled") in rows
+    assert any(level == "warn" and RELAY_PLUGINS_CONFIG_ENV in text and "ignored" in text for level, text in rows)
+    plain = otlp.egress_status_lines(otlp.egress_status(_cfg(), environ={}))
+    assert ("ok", "Relay traces (telemetry.otlp): enabled") in plain and not any("ignored" in t for _, t in plain)
+
+
+def test_override_warning_only_for_an_enabled_export():
+    from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV
+
+    env = {RELAY_PLUGINS_CONFIG_ENV: "/x/relay.toml"}
+    assert RELAY_PLUGINS_CONFIG_ENV in otlp.explicit_plugins_override_warning(env, _cfg())
+    assert otlp.explicit_plugins_override_warning(env, _cfg(enabled=False)) is None
+    assert otlp.explicit_plugins_override_warning({}, _cfg()) is None

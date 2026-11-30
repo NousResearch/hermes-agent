@@ -82,7 +82,10 @@ A second, opt-in plane exports this agent's NeMo Relay spans to an operator
 collector. It is independent of the health plane above and of anonymous shared
 metrics (enabling it never enables or sends `telemetry.shared_metrics`). It is
 read once when the process starts Relay; a Remote Config change restarts the
-gateway when idle.
+gateway when idle (so does a `telemetry.shared_metrics` change while this plane
+is enabled: the content fence is refused beside shared-metrics collection). An
+explicit `HERMES_NEMO_RELAY_PLUGINS_TOML` file replaces the generated one: Hermes
+logs a warning and `hermes doctor` reports the export as not active.
 
 ```yaml
 telemetry:
@@ -113,11 +116,16 @@ through per-header `HERMES_OTLP_HEADER_<n>` variable names (the generated
 headers. A configured `headers_env` always wins. A malformed value disables the
 Relay export with one warning that never quotes the value.
 
+Once either plane is enabled (or Hermes has adopted the standard variable),
 `OTEL_EXPORTER_OTLP_HEADERS`, `HERMES_OTLP_HEADER_<n>`, `HERMES_OTEL_AUTH_HEADER`
 and every `headers_env` variable are stripped from terminal, cron, skill and other
 subprocess environments, even with `inherit_credentials` or an env passthrough.
+With both planes off, `OTEL_EXPORTER_OTLP_HEADERS` and `HERMES_OTEL_AUTH_HEADER`
+are the user's own and reach children unchanged. Relay teardown removes the
+`HERMES_OTLP_HEADER_<n>` copies from the process environment.
 `hermes doctor` and `hermes monitoring status` report whether each one is set,
-never its value.
+never its value; a `headers_env` entry that is not an env var NAME is shown as
+`<invalid env var name (redacted)>`.
 
 ## Collecting into DataDog
 

@@ -16,7 +16,8 @@ Plane stores the collector credential there) supplies the headers; see :func:`ad
 - ``fenced_metadata`` (default): ``enable_full_payloads = false`` plus the ``hermes.otlp_fence``
   plugin, whose Relay sanitize guardrails remove LLM request/response payloads, tool args/results,
   scope inputs/outputs and every event's data and metadata before any Relay subscriber sees the
-  event. Span names, structure, timings and mark names remain. With
+  event. Span names, structure, timings and mark names remain, plus model identifiers, numeric token
+  usage (fixed sub-keys) and closed operational metadata values (enums / identifier shapes). With
   ``include_shared_metrics_marks`` the shared-metrics approval / skill marks keep their data, but
   only when it matches the closed shared-metrics contract. The guardrails only shape emitted
   events; the provider and the tool still receive the real request.
@@ -48,6 +49,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from hermes_cli.config_secret_refs import OTEL_RELAY_HEADER_ENV_PREFIX, OTEL_STANDARD_HEADERS_ENV
+from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV
 
 logger = logging.getLogger(__name__)
 
@@ -65,12 +67,18 @@ SHARED_METRICS_MARKS = ("hermes.skill.lifecycle", "hermes.skill.load", "hermes.t
 _MARK_EXCLUDE_NAMES = ("llm.chunk",)
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# What status output prints of a ``headers_env`` value: an UPPER_SNAKE env NAME, never anything else
+# (a secret pasted where a name belongs is shown as redacted).
+_SHOWN_ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
+_REDACTED_ENV_NAME = "<invalid env var name (redacted)>"
+_REDACTED_HEADER_NAME = "<invalid header name (redacted)>"
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _SCHEMES = frozenset({"http", "https"})
 
 #: The standard OTel exporter header variable (``Name=url-encoded-value,...``; Portal's Secrets
 #: Plane stores the collector credential under it) and the per-header env names Relay reads the
-#: adopted values from. Both are stripped from every child (tools/environments/local_env_policy.py).
+#: adopted values from. Once a plane is enabled (or headers were adopted) both are stripped from every
+#: child (tools/environments/local_env_policy.py); Relay teardown withdraws the per-header copies.
 STANDARD_HEADERS_ENV = OTEL_STANDARD_HEADERS_ENV
 RELAY_HEADER_ENV_PREFIX = OTEL_RELAY_HEADER_ENV_PREFIX
 _PERCENT_ESCAPE_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
@@ -245,12 +253,17 @@ def _publish_relay_header_env(headers: Mapping[str, str]) -> dict[str, str]:
         return mapping
 
 
-def forget_standard_headers() -> None:
-    """Drop adopted headers and the Relay env names published for them (process teardown, tests)."""
+def forget_standard_headers(*, keep_adopted: bool = False) -> None:
+    """Withdraw the ``HERMES_OTLP_HEADER_<n>`` env names published for Relay from ``os.environ`` and,
+    unless ``keep_adopted``, drop the adopted headers too (tests). Relay teardown keeps them adopted:
+    the variable left ``os.environ`` at adoption, and a later Relay activation or the Gateway Health
+    exporter in this process still needs them."""
     with _STANDARD_LOCK:
         for stale in _STANDARD["relay_env"]:
             os.environ.pop(stale, None)
-        _STANDARD.update(headers={}, problem=None, relay_env=())
+        _STANDARD["relay_env"] = ()
+        if not keep_adopted:
+            _STANDARD.update(headers={}, problem=None)
 
 
 def _resource_attributes(value: Any) -> dict[str, str]:
@@ -396,12 +409,20 @@ _SAFE_USAGE_DETAIL_KEYS = frozenset({
     "prompt_tokens_details", "completion_tokens_details",
     "input_tokens_details", "output_tokens_details",
 })
+# The only sub-keys a usage detail object may carry through the fence (all integer token counts).
+_SAFE_USAGE_DETAIL_SUBKEYS = frozenset({
+    "cached_tokens", "reasoning_tokens", "audio_tokens",
+    "accepted_prediction_tokens", "rejected_prediction_tokens",
+    "cache_read_input_tokens", "cache_creation_input_tokens",
+})
+# A model identifier (``vendor/model-name:tag@rev``), never free text.
+_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,128}$")
 
 
 def _bounded_model_name(value: Any) -> str | None:
     if isinstance(value, str):
         text = value.strip()
-        if 0 < len(text) <= 128 and "\n" not in text and "\r" not in text:
+        if _MODEL_NAME_RE.match(text):
             return text
     return None
 
@@ -415,8 +436,8 @@ def _sanitize_usage(usage: Any) -> dict[str, Any] | None:
             out[key] = val
         elif key in _SAFE_USAGE_DETAIL_KEYS and isinstance(val, Mapping):
             sub = {
-                str(sk): sv for sk, sv in val.items()
-                if isinstance(sk, str) and len(sk) <= 64 and isinstance(sv, int) and not isinstance(sv, bool) and sv >= 0
+                sk: sv for sk, sv in val.items()
+                if sk in _SAFE_USAGE_DETAIL_SUBKEYS and isinstance(sv, int) and not isinstance(sv, bool) and sv >= 0
             }
             if sub:
                 out[key] = sub
@@ -444,15 +465,27 @@ def _sanitize_llm_response(response: Any, _context: Any) -> Any:
 
 
 _SAFE_SCOPE_OUTCOMES = frozenset({"success", "error", "cancelled", "aborted", "timeout", "interrupted"})
-_SAFE_SCOPE_META_KEYS = frozenset({
-    "api_mode",
-    "hermes.provider",
-    "otel.status_code",
-    "hermes.execution_surface",
-    "hermes.scope_role",
-    "hermes.call_role",
-    "hermes.relay.schema_version",
-})
+# Each kept metadata key -> the only string values it may carry: a closed enum, or an identifier shape
+# (never free text). ints and bools pass as they are.
+_IDENTIFIER_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
+_SURFACE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_API_MODES = frozenset({"chat_completions", "codex_responses", "anthropic_messages", "bedrock_converse",
+                        "codex_app_server"})  # hermes_cli.runtime_provider._VALID_API_MODES
+_SAFE_SCOPE_META_VALUES: dict[str, Any] = {
+    "api_mode": _API_MODES,
+    "hermes.provider": _IDENTIFIER_RE,
+    "otel.status_code": frozenset({"OK", "ERROR", "UNSET"}),
+    "hermes.execution_surface": _SURFACE_RE,
+    "hermes.scope_role": _SURFACE_RE,
+    "hermes.call_role": _SURFACE_RE,
+    "hermes.relay.schema_version": re.compile(r"^hermes\.relay\.[a-z0-9_.]{1,48}$"),
+}
+_SAFE_SCOPE_META_KEYS = frozenset(_SAFE_SCOPE_META_VALUES)
+
+
+def _safe_meta_value(key: str, value: str) -> bool:
+    allowed = _SAFE_SCOPE_META_VALUES[key]
+    return value in allowed if isinstance(allowed, frozenset) else bool(allowed.match(value))
 
 
 def _sanitize_scope_fields(fields: Any) -> dict[str, Any]:
@@ -485,7 +518,7 @@ def _sanitize_scope_fields(fields: Any) -> dict[str, Any]:
                 continue
             if isinstance(val, str):
                 text = val.strip()
-                if 0 < len(text) <= 64 and "\n" not in text and "\r" not in text:
+                if _safe_meta_value(key, text):
                     kept_meta[key] = text
             elif isinstance(val, (int, bool)):
                 kept_meta[key] = val
@@ -623,6 +656,37 @@ def active_settings() -> OtlpSettings | None:
 
 # --- status (doctor / monitoring) ----------------------------------------------------------------
 
+def _shown_headers_env(headers: Mapping[str, Any], environ: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    """``headers_env`` for status output: header -> env NAME and its presence. A value that is not an
+    UPPER_SNAKE env NAME (a pasted token) and an invalid header name are shown redacted, never as written."""
+    shown: dict[str, dict[str, Any]] = {}
+    for index, (header, env_name) in enumerate(headers.items(), start=1):
+        name = env_name.strip() if isinstance(env_name, str) else ""
+        valid = bool(_ENV_NAME_RE.match(name))
+        label = header if isinstance(header, str) and _HEADER_NAME_RE.match(header) else f"{_REDACTED_HEADER_NAME} #{index}"
+        shown[label] = {"env": name if _SHOWN_ENV_NAME_RE.match(name) else _REDACTED_ENV_NAME,
+                        "present": valid and bool(environ.get(name))}
+    return shown
+
+
+def explicit_plugins_override_warning(environ: Mapping[str, str] | None = None, cfg: Any = None) -> str | None:
+    """The warning for an enabled ``telemetry.otlp`` that ``HERMES_NEMO_RELAY_PLUGINS_TOML`` overrides
+    (Relay then loads that file and the BYO export is never synthesized), or None."""
+    environ = os.environ if environ is None else environ
+    if not str(environ.get(RELAY_PLUGINS_CONFIG_ENV) or "").strip():
+        return None
+    try:
+        cfg = _load_effective_config() if cfg is None else cfg
+    except (OSError, ValueError, RuntimeError):  # a warning's config read must never stop Relay startup
+        logger.debug("telemetry.otlp override check could not read the config", exc_info=True)
+        return None
+    if otlp_section(cfg).get("enabled") is not True:
+        return None
+    return (f"telemetry.otlp is enabled but {RELAY_PLUGINS_CONFIG_ENV} selects a Relay plugins file; that file "
+            "configures Relay and telemetry.otlp is ignored (BYO OTel export is not active). Add an "
+            "opentelemetry endpoint there, or unset it.")
+
+
 def egress_status(cfg: Any, environ: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Enabled planes, sanitized endpoints, content mode and header-variable PRESENCE (never values)."""
     environ = os.environ if environ is None else environ
@@ -634,7 +698,7 @@ def egress_status(cfg: Any, environ: Mapping[str, str] | None = None) -> dict[st
         return {
             "enabled": section.get("enabled") is True,
             "endpoint": sanitized_endpoint(section.get("endpoint")),
-            "headers_env": {str(h): {"env": str(v), "present": bool(environ.get(str(v)))} for h, v in headers.items()},
+            "headers_env": _shown_headers_env(headers, environ),
             "standard_headers": {"env": STANDARD_HEADERS_ENV, "present": present,
                                  "used": present and not headers, "problem": standard_headers_problem(environ)},
         }
@@ -642,6 +706,8 @@ def egress_status(cfg: Any, environ: Mapping[str, str] | None = None) -> dict[st
     traces = plane(otlp_section(cfg))
     section = otlp_section(cfg)
     traces["content_mode"] = section.get("content_mode", FENCED)
+    # An explicit Relay plugins file replaces the synthesized one (agent/relay_runtime.py).
+    traces["overridden_by"] = RELAY_PLUGINS_CONFIG_ENV if str(environ.get(RELAY_PLUGINS_CONFIG_ENV) or "").strip() else None
     traces["include_shared_metrics_marks"] = section.get("include_shared_metrics_marks") is True
     try:
         resolve_settings(cfg)
@@ -684,8 +750,12 @@ def egress_status_lines(status: Mapping[str, Any]) -> list[tuple[str, str]]:
             rows.append(("info", f"{standard['env']}: unset"))
 
     traces = status["relay_traces"]
+    overridden = traces.get("overridden_by")
     if traces["enabled"]:
-        rows.append(("warn" if traces["problem"] else "ok", "Relay traces (telemetry.otlp): enabled"))
+        rows.append(("warn" if traces["problem"] or overridden else "ok", "Relay traces (telemetry.otlp): enabled"))
+        if overridden:
+            rows.append(("warn", f"not exported: {overridden} is set; that Relay plugins file configures Relay "
+                                 "and telemetry.otlp is ignored"))
         rows.append(("info", f"endpoint: {traces['endpoint'] or '(none)'}"))
         rows.append(("info", f"content_mode: {traces['content_mode']}"))
         rows.append(("info", f"shared-metrics marks: {'on' if traces['include_shared_metrics_marks'] else 'off'}"))

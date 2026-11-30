@@ -8,7 +8,7 @@ import re
 from typing import Any, Iterable, Optional
 
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
-from hermes_cli.config_secret_refs import OTEL_RELAY_HEADER_ENV_PREFIX
+from hermes_cli.config_secret_refs import OTEL_CONVENTIONAL_HEADER_ENVS, OTEL_RELAY_HEADER_ENV_PREFIX
 
 # Prefix a caller uses in ``extra_env`` to force a blocklisted var through.
 _HERMES_PROVIDER_ENV_FORCE_PREFIX = "_HERMES_FORCE_"
@@ -234,12 +234,23 @@ _OTEL_HEADER_ENV_CACHE: dict[str, tuple] = {}
 def _otel_header_env() -> frozenset:
     """Upper-folded env names holding a BYO OTel collector credential for the bound profile:
     ``telemetry.otlp.headers_env`` / ``monitoring.export.otlp.headers_env`` values in its config
-    (and the managed overlay) plus ``HERMES_OTEL_AUTH_HEADER`` and ``OTEL_EXPORTER_OTLP_HEADERS``
-    (:func:`hermes_cli.config_secret_refs.otel_header_env_names`). Recomputed when the read-only
-    raw reader or the managed reader hands back a new object; an unreadable file falls back to the
-    newest ``good`` backup and keeps the names this home already denied."""
+    (and the managed overlay), plus ``HERMES_OTEL_AUTH_HEADER`` and ``OTEL_EXPORTER_OTLP_HEADERS``
+    once either plane is enabled or Relay has adopted the standard headers (a
+    ``HERMES_OTLP_HEADER_<n>`` is in this process's environment). On an unconfigured profile those two
+    are the user's own variables and reach children unchanged, exactly as without Hermes' OTel export."""
+    names = _otel_config_header_env()
+    if any(key.upper().startswith(OTEL_RELAY_HEADER_ENV_PREFIX) for key in list(os.environ)):
+        names |= OTEL_CONVENTIONAL_HEADER_ENVS
+    return names
+
+
+def _otel_config_header_env() -> frozenset:
+    """:func:`_otel_header_env`'s config part (:func:`hermes_cli.config_secret_refs.otel_header_env_names`
+    over the config and the managed overlay). Recomputed when the read-only raw reader or the managed
+    reader hands back a new object; an unreadable file falls back to the newest ``good`` backup and keeps
+    the names this home already denied; a failed read strips the conventional names (fail closed)."""
     from hermes_cli.config import FailedConfigRead, get_config_path, read_raw_config_readonly
-    from hermes_cli.config_secret_refs import OTEL_CONVENTIONAL_HEADER_ENVS, otel_header_env_names
+    from hermes_cli.config_secret_refs import otel_header_env_names
     from hermes_constants import hermes_home_key
 
     try:
@@ -248,7 +259,7 @@ def _otel_header_env() -> frozenset:
         from hermes_cli.managed_scope import load_managed_config
 
         managed = load_managed_config()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- a spawn never fails on a config read; strip the conventional names (fail closed)
         return OTEL_CONVENTIONAL_HEADER_ENVS
     cached = _OTEL_HEADER_ENV_CACHE.get(key)
     if cached is not None and cached[0] is raw and cached[1] is managed:

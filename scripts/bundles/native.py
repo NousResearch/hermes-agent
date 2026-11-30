@@ -87,7 +87,15 @@ def _arch_guard(store_dir: Path) -> list[str]:
 
 from pm.uv_cache_prune import lock_package_names, prune_uv_cache_to_lock
 
-__all__ = ["UV_CACHE_ARCHIVE_NAME", "lock_package_names", "pack_uv_cache_archive", "prune_uv_cache_to_lock", "stage_uv_cache"]
+__all__ = [
+    "PORTABLE_GIT_TRIM_SUBDIRS",
+    "UV_CACHE_ARCHIVE_NAME",
+    "lock_package_names",
+    "pack_uv_cache_archive",
+    "prune_uv_cache_to_lock",
+    "stage_uv_cache",
+    "trim_portable_git",
+]
 
 
 def _raise_walk_error(error: OSError) -> None:
@@ -144,6 +152,40 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     finally:
         staging_path.unlink(missing_ok=True)
     return len(entries)
+
+
+# Audited non-runtime PortableGit trees to trim on Windows payloads:
+#   - usr/share/vim (2,362 Vim runtime/syntax/doc files)
+#   - ucrt64/share/doc/git-doc (1,162 Git .adoc/.html manpages & RelNotes)
+# Never touches bash.exe, git.exe, sh.exe, ssh.exe, coreutils, zoneinfo, or
+# license files (ucrt64/share/doc/xz/COPYING*, usr/share/licenses/**).
+PORTABLE_GIT_TRIM_SUBDIRS = ("usr/share/vim", "ucrt64/share/doc/git-doc")
+_LICENSE_NAME_TOKENS = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")
+
+
+def trim_portable_git(git_dir: Path) -> int:
+    """Remove audited non-license Vim runtime and git-doc files from a staged PortableGit tree."""
+    from pm.filesystem import long_root
+
+    root = long_root(git_dir)
+    if not root.is_dir():
+        return 0
+    removed = 0
+    for rel_dir in PORTABLE_GIT_TRIM_SUBDIRS:
+        target = root / rel_dir
+        if not target.is_dir() or target.is_symlink():
+            continue
+        for dirpath, dirnames, filenames in os.walk(target, topdown=False):
+            current = Path(dirpath)
+            for name in filenames:
+                upper = name.upper()
+                if any(token in upper for token in _LICENSE_NAME_TOKENS):
+                    continue
+                (current / name).unlink()
+                removed += 1
+            if not any(current.iterdir()):
+                current.rmdir()
+    return removed
 
 
 def stage_uv_cache(source: Path, destination: Path) -> None:
@@ -403,6 +445,12 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         packed = pack_uv_cache_archive(payload_cache, archive_path)
         shutil.rmtree(long_root(payload_cache))
         print(f"✓ uv-cache: packed {packed} entries into {UV_CACHE_ARCHIVE_NAME} (ZIP_STORED)", flush=True)
+        git_fact = facts.get("git")
+        if git_fact and git_fact.get("entry"):
+            trimmed = trim_portable_git(store_dir / git_fact["entry"])
+            if trimmed:
+                facts.refresh_digests(store_dir)
+                print(f"✓ git: trimmed {trimmed} unused Vim/git-doc files from staged PortableGit")
 
     bad = _arch_guard(store_dir)
     for line in bad:

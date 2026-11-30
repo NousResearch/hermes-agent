@@ -21,6 +21,7 @@ import {
   type PetInfo,
   type PetInfoMeta,
   petInteract,
+  petLoopMs,
   petMaps,
   petProfile,
   setPetHandling,
@@ -61,11 +62,11 @@ function clampPoint(x: number, y: number, w: number, h: number): Point {
   }
 }
 
-// At rest the pet looks inward, toward the content: right from the left half of
-// the window, left from the right half, mirrored from the art's own `facing`.
-function facing(leftX: number, petW: number, art?: PetFacing): string {
-  return mirrorToFace(leftX + petW / 2 < (window.innerWidth || 800) / 2 ? 1 : -1, art) ? 'scaleX(-1)' : 'none'
-}
+// At rest the pet looks inward, toward the content.
+const restMirror = (leftX: number, petW: number, art?: PetFacing): boolean =>
+  mirrorToFace(leftX + petW / 2 < (window.innerWidth || 800) / 2 ? 1 : -1, art)
+
+const mirrorTransform = (mirror: boolean) => (mirror ? 'scaleX(-1)' : 'none')
 
 function loadPosition(): Point {
   try {
@@ -86,7 +87,7 @@ function loadPosition(): Point {
   return clampPoint(24, (window.innerHeight || 600) - 220, NOMINAL_PET_PX, NOMINAL_PET_PX)
 }
 
-// The travel facing of what the sprite draws (undefined at rest); a primitive, so it re-renders only on a flip.
+// A primitive, so the pet re-renders only on a flip.
 const $travelMirror = computed($petSpriteTarget, target => target.mirror)
 
 /**
@@ -138,11 +139,8 @@ export function FloatingPet() {
   const shadowH = Math.max(3, Math.round(shadowW * 0.28))
   const shadowAlpha = resolvedMode === 'light' ? 0.2 : 0.55
 
-  // Live press: pointer → element top-left offset, the press point, and the
-  // position to commit. Drag updates the DOM directly to avoid a React
-  // re-render (and canvas reflow) per pointermove — state is only committed on
-  // release. `carried` flips once the pointer passes the drag threshold; until
-  // then the press is a poke.
+  // The drag drives the DOM directly (no re-render or canvas reflow per move)
+  // and commits on release; until `carried`, the press is a poke.
   const dragRef = useRef<{
     carried: boolean
     dx: number
@@ -155,7 +153,7 @@ export function FloatingPet() {
 
   // Cancels the in-flight drop fall (caught mid-air, unmount).
   const dropRef = useRef<(() => void) | null>(null)
-  const loopMs = info.loopMs ?? 1100
+  const loopMs = petLoopMs(info)
 
   // Keep the *whole* pet on-screen at its current size, so growing it near an
   // edge can't leave the window cropping it. Shared by drag + the reclamp effect.
@@ -364,10 +362,8 @@ export function FloatingPet() {
     return () => window.removeEventListener('resize', reclamp)
   }, [clamp])
 
-  // Commit a position the DOM was driven to imperatively (drag release, a
-  // landing, the wander settling) back to React state + storage, so the inline
-  // style matches. Stable identity keeps the roam effect from restarting every
-  // render.
+  // Sync a position driven imperatively (drop, landing, wander) back to state so
+  // the inline style matches; stable so the roam effect doesn't restart.
   const commitPosition = useCallback((point: Point) => {
     setPosition(point)
     persistString(POSITION_KEY, JSON.stringify(point))
@@ -453,7 +449,7 @@ export function FloatingPet() {
       el.style.top = `${next.y}px`
 
       if (spriteWrapRef.current) {
-        spriteWrapRef.current.style.transform = facing(next.x, petW, artFacing)
+        spriteWrapRef.current.style.transform = mirrorTransform(restMirror(next.x, petW, artFacing))
       }
     },
     [clamp, petW, artFacing]
@@ -477,11 +473,9 @@ export function FloatingPet() {
       // A press that never left the threshold is a click on the pet, not a drop;
       // a cancelled one (OS gesture, capture lost) is neither.
       if (!drag.carried) {
-        if (e.type === 'pointercancel') {
-          return
+        if (e.type !== 'pointercancel') {
+          petInteract('poke')
         }
-
-        petInteract('poke')
 
         return
       }
@@ -494,9 +488,10 @@ export function FloatingPet() {
         ? dropTarget(walkableLedges(petW, petH, routeOverlayOpen), dropped.x, dropped.y, petH)
         : null
 
-      petInteract('drop', ground === null ? null : 'fall')
+      petInteract('drop')
 
       if (ground !== null) {
+        setPetHandling('fall')
         dropRef.current = animateDrop(el, dropped.y, ground, () => {
           dropRef.current = null
           commitPosition({ x: dropped.x, y: ground })
@@ -593,8 +588,7 @@ export function FloatingPet() {
         style={{
           lineHeight: 0,
           position: 'relative',
-          // Travelling, the resolved target says which way the drawn row faces; at rest it faces inward.
-          transform: travelMirror === undefined ? facing(position.x, petW, artFacing) : travelMirror ? 'scaleX(-1)' : 'none',
+          transform: mirrorTransform(travelMirror ?? restMirror(position.x, petW, artFacing)),
           zIndex: 1
         }}
       >

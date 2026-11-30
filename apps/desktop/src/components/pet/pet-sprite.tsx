@@ -3,12 +3,11 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { $petSpriteTarget, type PetInfo, type PetSpriteTarget, type PetState } from '@/store/pet'
 
-import { DEFAULT_STATE_ROWS } from './pet-rows'
+import { DEFAULT_LOOP_MS, DEFAULT_STATE_ROWS, ROW_TO_STATE, STATE_ALIASES } from './pet-rows'
 
 const DEFAULT_FRAME_W = 192
 const DEFAULT_FRAME_H = 208
 const DEFAULT_FRAMES = 6
-const DEFAULT_LOOP_MS = 1100
 // Mirrors agent.pet.constants.DEFAULT_SCALE — fallback only; the gateway sends
 // the configured scale.
 const DEFAULT_SCALE = 0.33
@@ -56,33 +55,6 @@ function useDevicePixelRatio(): number {
 
 /** Default hold for each row of a state that cycles several (pet.json `holdSeconds`). */
 export const ROW_HOLD_MS = 30_000
-
-const STATE_ALIASES: Partial<Record<PetState, string[]>> = {
-  idle: ['idle'],
-  wave: ['wave', 'waving'],
-  jump: ['jump', 'jumping'],
-  run: ['run', 'running'],
-  failed: ['failed'],
-  review: ['review'],
-  waiting: ['waiting'],
-  // Opt-in (pet.json `behaviors.sleep`); without it the idle row shows.
-  sleep: ['sleep', 'idle']
-}
-
-const ROW_TO_STATE: Record<string, PetState> = {
-  idle: 'idle',
-  wave: 'wave',
-  waving: 'wave',
-  jump: 'jump',
-  jumping: 'jump',
-  run: 'run',
-  running: 'run',
-  'running-right': 'run',
-  'running-left': 'run',
-  failed: 'failed',
-  review: 'review',
-  waiting: 'waiting'
-}
 
 interface PetSpriteProps {
   info: PetInfo
@@ -140,8 +112,7 @@ function PetSpriteImpl({ info, zoom = 1, stateOverride, rowOverride, pauseWhenUn
   const loopMs = info.loopMs ?? DEFAULT_LOOP_MS
   const scale = (info.scale ?? DEFAULT_SCALE) * zoom
   const rows = info.stateRows ?? DEFAULT_STATE_ROWS
-  const rowOverrides = info.behaviors?.rows
-  const rowHolds = info.behaviors?.holdSeconds
+  const behaviors = info.behaviors
   const pixelRatio = useDevicePixelRatio()
 
   const drawW = Math.round(frameW * scale)
@@ -251,9 +222,12 @@ function PetSpriteImpl({ info, zoom = 1, stateOverride, rowOverride, pauseWhenUn
 
     // pet.json `behaviors`: the rows each state cycles through (only ones the sheet has), and their hold.
     const cycles = new Map(
-      Object.entries(rowOverrides ?? {}).map(([s, names]) => [
+      Object.entries(behaviors?.rows ?? {}).map(([s, names]) => [
         s,
-        { holdMs: (rowHolds?.[s as PetState] ?? 0) * 1000 || ROW_HOLD_MS, names: names.filter(n => rows.includes(n)) }
+        {
+          holdMs: (behaviors?.holdSeconds?.[s as PetState] ?? 0) * 1000 || ROW_HOLD_MS,
+          names: names.filter(n => rows.includes(n))
+        }
       ])
     )
 
@@ -388,8 +362,7 @@ function PetSpriteImpl({ info, zoom = 1, stateOverride, rowOverride, pauseWhenUn
     backingW,
     backingH,
     rows,
-    rowOverrides,
-    rowHolds,
+    behaviors,
     pauseWhenUnfocused
   ])
 

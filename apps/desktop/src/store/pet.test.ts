@@ -5,7 +5,9 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import {
   $petActivity,
   $petAtRest,
+  $petHandling,
   $petMotion,
+  $petRoamDir,
   $petSpriteTarget,
   $petState,
   clearPetReaction,
@@ -13,11 +15,16 @@ import {
   flashPetActivity,
   hasPetSpriteForMeta,
   mergePetInfoMeta,
+  onPetInteract,
+  type PetBehaviors,
+  petInteract,
+  type PetInteraction,
   reactPet,
   setPetActivity,
   setPetHandling,
   setPetInfo
 } from './pet'
+import { startPetNap } from './pet-nap'
 import { $activeSessionId, $busy } from './session'
 import { clearAllSessionStates, publishSessionState } from './session-states'
 
@@ -174,6 +181,22 @@ describe('sleepy (pet.json behaviors.sleep)', () => {
   })
 })
 
+describe('roaming a sheet without directional rows', () => {
+  afterEach(() => {
+    $petMotion.set(null)
+    $petRoamDir.set(0)
+    setPetInfo({ enabled: false })
+  })
+
+  it('walks on its own run row even when pet.json remaps `run` to a stationary one', () => {
+    setPetInfo({ enabled: true, behaviors: { rows: { run: ['laptop'] } }, stateRows: ['idle', 'laptop', 'running'] })
+    $petMotion.set('run')
+    $petRoamDir.set(1)
+
+    expect($petSpriteTarget.get()).toEqual({ mirror: true, row: 'running', state: 'run' })
+  })
+})
+
 describe('$petSpriteTarget: handling states and plugin reactions over the live state', () => {
   const pose = () => $petSpriteTarget.get().state
 
@@ -210,6 +233,41 @@ describe('$petSpriteTarget: handling states and plugin reactions over the live s
       reactPet('a', 'jump', 500)
       expect(pose()).toBe(state)
     }
+  })
+
+  // `ms` comes from untyped plugin code.
+  it.each([
+    [Number.NaN, 1000],
+    [-5, 0],
+    [1e9, 10_000]
+  ])('clamps a %s ms reaction to %s ms', (ms, lasts) => {
+    vi.useFakeTimers()
+    setPetInfo({ enabled: true, loopMs: 1000 })
+
+    reactPet('a', 'wave', ms)
+    vi.advanceTimersByTime(Math.max(0, lasts - 1))
+    expect(pose()).toBe(lasts ? 'wave' : 'idle')
+    vi.advanceTimersByTime(1)
+    expect(pose()).toBe('idle')
+  })
+
+  // The real wiring wakes the pet on any touch, so `asleep` and the row are read before it.
+  it.each<[PetInteraction, PetBehaviors['rows'], string]>([
+    ['poke', { poke: ['giggle'], wake: ['yawn'] }, 'wake'],
+    ['poke', { poke: ['giggle'] }, 'poke'],
+    ['pickup', { held: ['dangle'], wake: ['yawn'] }, 'held']
+  ])('a sleeping pet touched by %s with rows %o plays %s and tells plugins it was asleep', (kind, rows, played) => {
+    setPetInfo({ enabled: true, behaviors: { rows, sleepAfterSeconds: 60 } })
+    const stopNap = startPetNap()
+    $petActivity.set({ sleepy: true })
+    const asleep: boolean[] = []
+    const off = onPetInteract((_kind, info) => void asleep.push(info.asleep))
+
+    petInteract(kind)
+    off()
+    stopNap()
+
+    expect([$petHandling.get(), asleep, $petActivity.get().sleepy]).toEqual([played, [true], false])
   })
 
   it("cancels early, and an unload clears only that plugin's reaction", () => {

@@ -1,8 +1,9 @@
 import { atom, computed } from 'nanostores'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
-import { mirrorToFace, type PetFacing, roamHopRow, roamWalkRow } from '@/components/pet/pet-rows'
+import { DEFAULT_LOOP_MS, mirrorToFace, type PetFacing, roamHopRow, roamWalkRow } from '@/components/pet/pet-rows'
 import { persistBoolean, storedBoolean } from '@/lib/storage'
+import { clampTtl } from '@/store/pet-plugin-messages'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 
 /**
@@ -14,8 +15,6 @@ import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
  * `agent/pet/state.py` so the Python and TS surfaces never drift.
  */
 
-// The user handling the in-window pet: a click (`poke`, or `wake` on a sleeping
-// pet), carrying it (`held`), dropping from height (`fall`), touchdown (`land`).
 const HANDLING_STATES = ['poke', 'wake', 'held', 'fall', 'land'] as const
 export type PetHandlingState = (typeof HANDLING_STATES)[number]
 
@@ -23,8 +22,22 @@ export type PetHandlingState = (typeof HANDLING_STATES)[number]
 const PET_STATES = ['idle', 'wave', 'run', 'failed', 'review', 'jump', 'waiting', 'sleep', ...HANDLING_STATES] as const
 export type PetState = (typeof PET_STATES)[number]
 
+interface InteractRule {
+  oneShot?: boolean
+  state: PetHandlingState | null
+}
+
+// One-shots play a single loop; `wake` (sleeping poke) and `fall` (a drop with
+// gravity) are chosen at the call site.
+const INTERACT_STATES = {
+  poke: { state: 'poke', oneShot: true },
+  pickup: { state: 'held' },
+  drop: { state: null },
+  land: { state: 'land', oneShot: true }
+} satisfies Record<string, InteractRule>
+
 /** What a plugin hears through `ctx.pet.onInteract`. */
-export type PetInteraction = 'poke' | 'pickup' | 'drop' | 'land'
+export type PetInteraction = keyof typeof INTERACT_STATES
 
 /** Context passed with each `ctx.pet.onInteract` event. */
 export interface PetInteractInfo {
@@ -231,6 +244,8 @@ export const flashPetActivity = (next: Partial<PetActivity>, ms = 1600) => {
 
 export const setPetInfo = (info: PetInfo) => $petInfo.set(info)
 
+export const petLoopMs = (info = $petInfo.get()): number => info.loopMs ?? DEFAULT_LOOP_MS
+
 /**
  * Resolve the live activity state from the dedicated activity atom, falling back
  * to the primary session view's turn-busy so the pet reacts out of the box.
@@ -334,27 +349,16 @@ export function onPetInteract(listener: PetInteractListener): () => void {
 export const petMaps = (state: PetState, info = $petInfo.get()): boolean =>
   Boolean(info.behaviors?.rows?.[state]?.length)
 
-const INTERACT_STATES: Record<PetInteraction, PetHandlingState | null> = {
-  poke: 'poke',
-  pickup: 'held',
-  drop: null,
-  land: 'land'
-}
-
 /**
- * The user touched the floating pet: record the phase's handling state (`state`
- * overrides the table, e.g. `fall` for a drop that falls; a poke on a sleeping
- * pet that maps `wake` plays that) and tell plugins whether it was asleep. A
- * throwing plugin listener can't break the drag.
+ * The user touched the floating pet: play its handling row (a sleeping pet that
+ * maps `wake` plays that for a poke) and tell plugins whether it was asleep —
+ * read first, since listeners wake it. A throwing listener can't break the drag.
  */
-export function petInteract(kind: PetInteraction, state = INTERACT_STATES[kind]): void {
+export function petInteract(kind: PetInteraction): void {
   const asleep = $petState.get() === 'sleep'
-  const oneShot = kind === 'poke' || kind === 'land'
+  const { oneShot, state }: InteractRule = INTERACT_STATES[kind]
 
-  setPetHandling(
-    kind === 'poke' && asleep && petMaps('wake') ? 'wake' : state,
-    oneShot ? ($petInfo.get().loopMs ?? 1100) : undefined
-  )
+  setPetHandling(kind === 'poke' && asleep && petMaps('wake') ? 'wake' : state, oneShot ? petLoopMs() : undefined)
 
   for (const listener of [...interactListeners]) {
     try {
@@ -396,7 +400,8 @@ export function reactPet(owner: string, state: PetState, ms?: number): () => voi
 
   clearTimeout(reactionTimer)
   $petPluginReaction.set(reaction)
-  reactionTimer = setTimeout(end, Math.min(PET_REACT_MAX_MS, ms ?? $petInfo.get().loopMs ?? 1100))
+  // `ms` comes from untyped plugin code.
+  reactionTimer = setTimeout(end, clampTtl(ms, petLoopMs(), 0, PET_REACT_MAX_MS))
 
   return end
 }

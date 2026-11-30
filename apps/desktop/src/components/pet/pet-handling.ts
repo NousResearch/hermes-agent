@@ -1,16 +1,12 @@
-/**
- * The user handling the floating pet — the pure decisions behind poke / carry /
- * drop, plus the drop's fall. `floating-pet.tsx` owns the pointer events; the
- * surfaces come from `roam-geometry`, so a dropped pet lands on the same floor
- * and ledges the wander walks on.
- */
+// Pure poke / carry / drop decisions. Surfaces come from `roam-geometry`, so a
+// dropped pet lands on the same floor and ledges the wander walks on.
 
 import { prefersReducedMotion } from '@/hooks/use-media-query'
 
 import { FEET_DROP_PX, GRAVITY_PX_S2, GROUND_EPS, groundTop, type Ledge, MAX_DT_S, resolveLedge } from './roam-geometry'
 
 /** Pointer travel (px) before a press becomes a carry; less is a poke, so click jitter never drags. */
-export const DRAG_THRESHOLD_PX = 4
+const DRAG_THRESHOLD_PX = 4
 
 export const isDragMove = (dx: number, dy: number): boolean => Math.hypot(dx, dy) > DRAG_THRESHOLD_PX
 

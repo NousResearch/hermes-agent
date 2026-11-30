@@ -241,8 +241,8 @@ optional; without them a pet renders exactly as before.
 - **`facing`** (optional, top level): `"left"` (default, the petdex
   convention) or `"right"`, the way the sheet's art looks. The desktop mirrors
   relative to it, so a right-facing pet still faces inward at rest and toward
-  its travel in poses. The `running-left` / `running-right` rows always keep
-  their own direction.
+  its travel in poses; the `running-left` / `running-right` rows keep their
+  own direction.
 - **Handling** (desktop app, in-window pet): map any of these to make the pet
   react when you touch it.
 
@@ -257,8 +257,9 @@ optional; without them a pet renders exactly as before.
   These outrank agent activity on the sprite while they last, but never hide
   an approval or clarify prompt. With reduced motion on, a drop snaps to the
   ground instead of falling.
-- Roaming always uses the `running-left` / `running-right` rows, so a pet whose
-  `run` points at stationary rows only runs while it moves.
+- Roaming always walks on the sheet's own running rows (`running-left` /
+  `running-right`, else `running`), never on rows `run` is remapped to, so a
+  pet never slides across the window on a stationary row.
 
 ## Troubleshooting
 

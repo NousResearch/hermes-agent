@@ -118,7 +118,7 @@ gateway reports `No WhatsApp bridge token`. A bridge launched by hand without
 ## Prerequisites
 
 - **Node.js v20+** and **npm** — the WhatsApp bridge runs as a Node.js process
-- **A phone with WhatsApp** installed (for scanning the QR code)
+- **A phone with WhatsApp** installed (to scan the QR code, or to enter a pairing code)
 
 Ordinary QR pairing does not need a browser. Accounts that require passkey verification
 also need an installed Chrome or Edge browser with access to that account's passkey.
@@ -146,6 +146,22 @@ The wizard will:
 4. Point your camera at the terminal QR code
 
 Once paired, the wizard confirms the connection and exits. Your session is saved automatically.
+
+### Pair with a phone number instead of a QR code
+
+If you cannot scan a QR code — over SSH, on a headless server, or with a screen
+reader — pass the WhatsApp number to link, in international format:
+
+```bash
+hermes whatsapp --pair-with-number +15551234567
+```
+
+Setup prints an 8-character code such as `ABCD-EFGH`. On the phone, open
+**Settings → Linked Devices → Link a Device**, tap **Link with phone number
+instead**, and type the code. Enter it straight away: a code lasts about two
+minutes. When one expires, setup prints a new one, up to five codes, then stops.
+Spaces, dashes and brackets in the number are fine; a number without its
+country code (for example one starting with `0`) is refused.
 
 ### Accounts requiring a passkey
 

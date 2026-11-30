@@ -17,6 +17,8 @@
  *
  * Usage:
  *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
+ *   node bridge.js --pair-only --session ~/.hermes/whatsapp/session
+ *   node bridge.js --pair-with-number +15551234567 --session ~/.hermes/whatsapp/session
  */
 
 import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
@@ -36,6 +38,7 @@ import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, 
 import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
+import { formatPairingCode, normalizePairingPhone } from './pairing_code.js';
 import {
   addMentions,
   buildPollPayload,
@@ -127,7 +130,21 @@ try {
   }
   SCRIPT_HASH = digest.digest('hex').slice(0, 16);
 } catch {}
-const PAIR_ONLY = args.includes('--pair-only');
+// --pair-with-number links with an 8-character code typed on the phone instead of a QR scan.
+// It is a form of --pair-only: the bridge exits once the pairing completes.
+let PAIR_PHONE_DIGITS = '';
+if (args.includes('--pair-with-number')) {
+  const phone = normalizePairingPhone(getArg('pair-with-number', ''));
+  if (phone.error) {
+    console.error(phone.error);
+    process.exit(1);
+  }
+  PAIR_PHONE_DIGITS = phone.digits;
+}
+// The server rotates a code with its QR refs (about two minutes); after this many the attempt ends.
+const MAX_PAIRING_CODES = 5;
+let pairingCodesShown = 0;
+const PAIR_ONLY = args.includes('--pair-only') || Boolean(PAIR_PHONE_DIGITS);
 // Exit status the gateway adapter reads as a non-retryable "pair with a passkey first" (PASSKEY_REQUIRED_EXIT in adapter.py).
 const PASSKEY_REQUIRED_EXIT = 78;
 const PAIR_JSON = args.includes('--pair-json');
@@ -437,9 +454,43 @@ async function confirmPasskeyCode(code, signal) {
   }
 }
 
+async function showPairingCode(socket) {
+  // Expiry stops at the close (408) handler; this bounds reconnects for any other reason.
+  if (pairingCodesShown >= MAX_PAIRING_CODES) {
+    emitPairEvent({ event: 'error', error: 'pairing_code_expired' });
+    console.error(`No pairing code was entered after ${MAX_PAIRING_CODES} codes. Run the pairing again when your phone is at hand.`);
+    process.exit(1);
+  }
+  pairingCodesShown += 1;
+  let code;
+  try {
+    code = formatPairingCode(await socket.requestPairingCode(PAIR_PHONE_DIGITS));
+  } catch (err) {
+    emitPairEvent({ event: 'error', error: err?.message || String(err) });
+    console.error(`Could not request a WhatsApp pairing code: ${err?.message || err}`);
+    process.exit(1);
+  }
+  if (PAIR_JSON) {
+    emitPairEvent({ event: 'pairing_code', code });
+    return;
+  }
+  console.log(`\n🔢 Pairing code: ${code}\n`);
+  console.log('On your phone: WhatsApp → Settings → Linked Devices → Link a Device →');
+  console.log(`"Link with phone number instead", then enter ${code}.`);
+  console.log('Enter it now: it expires in about two minutes, and a new code is shown if it does.\n');
+}
+
 async function startSocket() {
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
   const version = await getWAVersion();
+  // requestPairingCode() sets a placeholder `me` before the phone confirms; WhatsApp adds `account`
+  // only when pairing succeeds. With `me` alone Baileys logs in instead of registering, and the
+  // server answers 401, so an unfinished code attempt is neither reused nor saved.
+  const unfinishedPhonePairing = () => Boolean(PAIR_PHONE_DIGITS && state.creds.me && !state.creds.account);
+  // A 408 means a code expired only while no account exists; after linking it is a login timeout.
+  const phoneCodeExpired = reason => Boolean(PAIR_PHONE_DIGITS && reason === DisconnectReason.timedOut && !state.creds.account);
+  if (unfinishedPhonePairing()) delete state.creds.me;
+  let pairingCodeRequested = false;
 
   sock = makeWASocket({
     ...(version ? { version } : {}),
@@ -458,7 +509,10 @@ async function startSocket() {
     },
   });
 
-  sock.ev.on('creds.update', () => { saveCreds(); lidToPhone = buildLidMap(); });
+  sock.ev.on('creds.update', () => {
+    if (!unfinishedPhonePairing()) saveCreds();
+    lidToPhone = buildLidMap();
+  });
 
   attachPasskeyFlow(sock, { logger, signAssertion: passkeySigner, confirmCode: confirmPasskeyCode });
   sock.ev.on('connection.update', (update) => {
@@ -485,7 +539,13 @@ async function startSocket() {
     }
     const { connection, lastDisconnect, qr } = update;
 
-    if (qr) {
+    if (qr && PAIR_PHONE_DIGITS) {
+      // One code per socket: the server keeps rotating QR refs, and the code lives as long as they do.
+      if (!pairingCodeRequested) {
+        pairingCodeRequested = true;
+        void showPairingCode(sock);
+      }
+    } else if (qr) {
       if (PAIR_JSON) {
         emitPairEvent({ event: 'qr', qr });
       } else {
@@ -506,12 +566,19 @@ async function startSocket() {
           console.log('❌ Logged out. Delete session and restart to re-authenticate.');
         }
         process.exit(1);
+      } else if (phoneCodeExpired(reason) && pairingCodesShown >= MAX_PAIRING_CODES) {
+        // The last code expired: end here instead of reconnecting for a code that will not come.
+        emitPairEvent({ event: 'error', error: 'pairing_code_expired' });
+        console.error(`No pairing code was entered after ${MAX_PAIRING_CODES} codes. Run the pairing again when your phone is at hand.`);
+        process.exit(1);
       } else {
         // 515 = restart requested (common after pairing). Always reconnect.
         emitPairEvent({ event: 'disconnected', reason });
         if (!PAIR_JSON) {
           if (reason === 515) {
             console.log('↻ WhatsApp requested restart (code 515). Reconnecting...');
+          } else if (phoneCodeExpired(reason)) {
+            console.log('⌛ The pairing code expired. Requesting a new one...');
           } else {
             console.log(`⚠️  Connection closed (reason: ${reason}). Reconnecting in 3s...`);
           }

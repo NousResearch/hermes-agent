@@ -86,6 +86,47 @@ _RESPAWN_GUARD_PR_URL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Only a comment that REPORTS opening/creating/filing/pushing/submitting a PR
+# arms ``active_pr`` — reference citations (review-verdict html_url,
+# gate-verdict venue/evidence links, read/inline/nudge/watch contexts) must not
+# (#111910 duplicate-PR protection).
+_RESPAWN_GUARD_PR_OPEN_RE = re.compile(
+    r"\b(opened|opening|open|created|creating|create|filed|filing|file|pushed|pushing|push|submitted|submitting|submit|published|publishing|publish)\b",
+    re.IGNORECASE,
+)
+
+# Negated open-verbs are reference context (e.g. "hasn't opened the comment"),
+# not open-reports — exclude lines where the verb is immediately preceded by
+# a negation. Checked on the ~30 chars before each verb match.
+_RESPAWN_GUARD_PR_NEG_RE = re.compile(
+    r"(?:n't|not\b|never\b|without\b)\s*\w*\s*$",
+    re.IGNORECASE,
+)
+
+
+def _pr_url_is_open_report(body: str | None) -> bool:
+    """True if a PR URL in *body* is on a line that reports opening a PR.
+
+    The guard arms only when the URL line carries non-negated open-verb
+    language (per-line proximity), so reference citations on their own lines
+    — including negated participles like "hasn't opened the comment" — do
+    not arm.
+    """
+
+    def _line_has_open_verb(line: str) -> bool:
+        for m in _RESPAWN_GUARD_PR_OPEN_RE.finditer(line):
+            ctx = line[: m.start()][-30:]
+            if _RESPAWN_GUARD_PR_NEG_RE.search(ctx):
+                continue
+            return True
+        return False
+
+    text = _kb._lossy_text(body) or ""
+    for line in text.splitlines():
+        if _RESPAWN_GUARD_PR_URL_RE.search(line) and _line_has_open_verb(line):
+            return True
+    return False
+
 
 @dataclass
 class DispatchResult:
@@ -1647,7 +1688,7 @@ def check_respawn_guard(
     #    so the worker that opened the PR is still not re-spawned against it.
     pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
                                           cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
-                if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
+                if _pr_url_is_open_report(c["body"])]
     if pr_times:
         # Strictly after: a same-second tie stays guarded (fail closed).
         if any(_is_handoff_event(e["kind"], e["payload"]) for _, e in _rows_since(

@@ -2,7 +2,7 @@ name: blueline
 title: Blueline
 repo: https://github.com/miffyblueboo/Blueline
 sha: d43dd2d01df42609af9da5af73953456d69bcaad
-description: "Comic-paper themes, model controls, and an animated companion for Hermes Desktop. Optional quota panel reads Hermes usage, local Magpie quota data, and official provider balance APIs."
+description: "Comic-paper themes, model controls, and an animated companion for Hermes Desktop. Optional quota panel reads Hermes usage, local Magpie quota data, and official provider balance APIs. Disclosure — Desktop theme and companion built only on the plugin SDK (its theme CSS restyles the chat bubbles, composer and sidebar but hides nothing); its model and reasoning-effort menus change the current session's model or effort through Hermes's own config commands, exactly like /model and /reasoning; the optional quota panel reads Hermes's own read-only account usage, reads Magpie's local ~/.config/magpie files and loopback API when Magpie is installed, and, for DeepSeek, Moonshot or SiliconFlow keys already set in Hermes, sends read-only balance requests (no redirects) to those vendors' official APIs; the two CLI skins are copied in manually."
 maintainer: miffyblueboo
 tier: community
 category: desktop

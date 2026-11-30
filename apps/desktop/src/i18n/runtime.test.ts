@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fieldCopyForSchemaKey } from '@/app/settings/field-copy'
 
 import { TRANSLATIONS } from './catalog'
-import { setRuntimeI18nLocale, translateNow } from './runtime'
+import { setRuntimeI18nLocale, translateFrom, translateNow } from './runtime'
 import { zh } from './zh'
 
 describe('desktop i18n runtime translator', () => {
@@ -31,6 +31,12 @@ describe('desktop i18n runtime translator', () => {
       TRANSLATIONS.en.notifications.updateReadyMessage(2)
     )
     expect(translateNow('notifications.updateReadyMessage', 2)).toContain('2')
+  })
+
+  it('resolves dotted keys within a translation tree', () => {
+    const catalog = { actions: { 'session.new': { label: 'New session' } } }
+
+    expect(translateFrom(() => catalog, 'en', 'actions.session.new.label', [])).toBe('New session')
   })
 
   it('keeps translated settings field copy addressable from schema keys', () => {

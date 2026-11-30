@@ -1,13 +1,8 @@
-"""Bot Mode agent-to-agent DM tool — ``message_agent``.
+"""Bot Mode agent-to-agent DM delivery for the ``message_agent`` tool (``tools/message_agent_tool.py``).
 
-Lets a Bot Mode agent message a teammate (a profile on this install, an agent on
-a registered peer gateway, or one on another Desktop-connected machine): the
-target is validated against the live roster, the attribution prefix is applied
-server-side, and the reply arrives later via the background-process completion
-notification (fire-and-forget). Containment: the schema is injected ONLY into a
-bot's canonical "Bot Chat" session on a Bot-Mode-managed install (same gate as
-``tools/bot_mode_probe.py``; never in the registry or any toolset), and dispatch
-re-checks that gate so a forged call returns a structured error. Transports:
+Resolves each target (a profile on this install, an agent on a registered peer gateway, or one
+on another Desktop-connected machine), writes the DM file and starts the background runner whose
+completion notification carries the reply. Transports:
 local → ``hermes -p <name> chat --in ~ -c "Bot Chat" --create-if-missing -Q
 --query-file <tmp>``; peer → ``hermes peer dm <peer>[/<name>] < <tmp>``; both via
 ``terminal_tool(background=True, notify_on_complete=True)``.
@@ -37,8 +32,6 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-MESSAGE_AGENT_TOOL_NAME = "message_agent"
-
 # Message body cap — generous for real work, small enough that a runaway paste can't
 # turn one DM into a context bomb on the recipient.
 MESSAGE_MAX_CHARS = 16000
@@ -58,117 +51,11 @@ _LIVE_WAIT_MAX_SECONDS = 30 * 60
 _PEER_TARGET_RE = re.compile(r"^([a-z0-9][a-z0-9_-]{0,63})/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})$")
 # Same shape as ``tools.bot_relay._HANDLE_RE`` (kept local: see import note above).
 _LOCAL_TARGET_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
-# Fan-out bound: one combined runner holds one sub-runner per target.
-FAN_OUT_MAX = 8
 
 
 def _default_home() -> str:
     from hermes_constants import get_process_hermes_home
     return str(get_process_hermes_home())
-
-
-def message_agent_tool_schema() -> dict:
-    """OpenAI-format schema for ``message_agent`` (injected, not registered)."""
-    return {
-        "type": "function",
-        "function": {
-            "name": MESSAGE_AGENT_TOOL_NAME,
-            "description": (
-                "Send a message to ANOTHER agent (teammate) on this install, a registered peer gateway, or "
-                "another connected machine. FIRE-AND-FORGET: it validates the target against the live roster, "
-                "delivers into that agent's Bot Chat with your attribution prefixed, and returns a dispatch "
-                "ack at once (status queued + delivery_id: a hand-off, not a receipt). It never returns the "
-                "reply: finish your turn; the completion notification wakes you with the outcome (its "
-                "`outcome` line says who answered or why not) — unless the ack says reply_delivery=\"poll\": "
-                "then follow its process(action=\"wait\") instruction first. COMPOSE the message yourself "
-                "(lead with the point and the concrete ask); never paste the user's words verbatim or share "
-                "private 1:1 content. Targets: a roster name ('researcher'), '<peer>/<agent>' or '<peer>' for "
-                "a peer gateway, '<handle>@<connection>' when a handle exists on several machines."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": (f"Who to message ('hermes' is the default agent). Up to {FAN_OUT_MAX} "
-                                        "comma-separated names fan out: one combined reply."),
-                    },
-                    "message": {
-                        "type": "string",
-                        "description": (
-                            "The message YOU composed for that agent (max "
-                            f"{MESSAGE_MAX_CHARS} chars). Do not include the "
-                            "'Message from …' prefix — it is added automatically."
-                        ),
-                    },
-                    "constraints": {
-                        "type": "string",
-                        "description": "Limits their answer must respect (scope, length, format).",
-                    },
-                    "expecting": {
-                        "type": "string",
-                        "description": "What you need back from them; shown to them as the reply they owe you.",
-                    },
-                    "expects_reply": {
-                        "type": "boolean",
-                        "description": "false: notify only — no reply comes back and nothing wakes you.",
-                    },
-                    "cancel": {
-                        "type": "string",
-                        "description": "A delivery_id from your own ack: withdraw that queued request or stop the turn it started.",
-                    },
-                },
-                "required": ["target"],
-            },
-        },
-    }
-
-
-def message_agent_authorized(agent: Any) -> bool:
-    """The ``message_agent`` gate: a protocol-enabled agent whose session is a managed
-    Bot-Mode canonical Bot Chat. Session-stable, so it is prompt-cache safe to re-evaluate
-    on every tool-snapshot rebuild. Never raises."""
-    try:
-        if not getattr(agent, "_bot_mode_protocol", True):
-            return False
-        from tools.bot_mode_probe import BOT_CHAT_TITLE, is_bot_mode_managed
-
-        # Managed-install check, NOT section non-emptiness: a SOUL.md carrying the
-        # legacy protocol text gets an empty section but must still get the tool.
-        return _session_title(agent) == BOT_CHAT_TITLE and is_bot_mode_managed(_agent_home(agent))
-    except Exception:  # pragma: no cover — must never break a turn
-        logger.debug("message_agent_authorized failed", exc_info=True)
-        return False
-
-
-def ensure_message_agent_tool(agent: Any) -> bool:
-    """Inject the ``message_agent`` schema into a Bot Chat agent's tool list (once per turn).
-    Idempotent and deterministic for the session's life (the gate is stable from the
-    first turn), so the tool list is byte-identical across turns — prompt-cache safe. Never raises."""
-    try:
-        if not getattr(agent, "_bot_mode_protocol", True):
-            return False
-        tools = getattr(agent, "tools", None)
-        present = bool(tools) and any(
-            isinstance(t, dict) and t.get("function", {}).get("name") == MESSAGE_AGENT_TOOL_NAME
-            for t in tools
-        )
-        if not present:
-            if not message_agent_authorized(agent):
-                return False
-            if agent.tools is None:
-                agent.tools = []
-            agent.tools.append(message_agent_tool_schema())
-        # Success means BOTH halves hold: a tool-surface rebuild (compaction, MCP refresh)
-        # can keep the schema while valid_tool_names is republished without it, and an
-        # advertised-but-nondispatchable tool sends the model hunting for shellouts (#96105).
-        valid = getattr(agent, "valid_tool_names", None)
-        if isinstance(valid, set):
-            valid.add(MESSAGE_AGENT_TOOL_NAME)
-        return True
-    except Exception:  # pragma: no cover — must never break a turn
-        logger.debug("ensure_message_agent_tool failed", exc_info=True)
-        return False
 
 
 def _resolve_local_name(target: str, roster: list[str], root: Path | None = None) -> Optional[str]:
@@ -191,6 +78,20 @@ def _resolve_local_name(target: str, roster: list[str], root: Path | None = None
     aliases = local_alias_map(root)
     hits = set().union(*(aliases.get(form, set()) for form in alias_forms(want) | {want}))
     return next(iter(hits)) if len(hits) == 1 else None
+
+
+def _local_claims(target: str, roster: list[str], root: Path) -> set[str]:
+    """Every local folder id ``target`` could name: its exact folder id, or every bot whose
+    friendly name forms match. Unlike ``_resolve_local_name`` an ambiguous friendly name still
+    counts, so two bots titled like a peer cannot hand the bare name to the peer route."""
+    exact = _resolve_local_name(target, roster)  # no root: folder ids only, so aliases are read once
+    if exact is not None:
+        return {exact}
+    from tools.bot_mode_probe import alias_forms, local_alias_map
+
+    want = target.strip().lower()
+    aliases = local_alias_map(root)
+    return set().union(*(aliases.get(form, set()) for form in alias_forms(want) | {want}))
 
 
 def _err(message: str, *, roster: list[str] | None = None, peers: list[str] | None = None) -> str:
@@ -223,76 +124,6 @@ class Sender:
         return _err(msg, roster=self.teammates, peers=self.peers)
 
 
-def _envelope(message: Any, constraints: Any, expecting: Any) -> str:
-    """The request as the teammate reads it: the message, then its typed constraints and the reply
-    the sender needs back, each on its own labelled line."""
-    typed = [f"{label}: {str(value).strip()}" for label, value in (("Constraints", constraints),
-                                                                  ("Reply needed", expecting)) if str(value or "").strip()]
-    return "\n\n".join([str(message or "").strip(), *(["\n".join(typed)] if typed else [])])
-
-
-def _wants_reply(value: Any) -> bool:
-    """``expects_reply`` as models send it: a bool, or its string spelling."""
-    return str(value).strip().lower() not in ("false", "0", "no")
-
-
-def message_agent_tool(target: str = "", message: str = "", task_id: Optional[str] = None, agent: Any = None,
-                       expects_reply: Any = True, cancel: str = "", constraints: str = "", expecting: str = "") -> str:
-    """Deliver ``message`` to ``target``'s Bot Chat (several comma-separated targets fan out),
-    or withdraw the caller's own request ``cancel``. Returns a JSON ack/error.
-    ``agent`` is the calling AIAgent — used for the Bot Chat gate and sender identity."""
-    home = _agent_home(agent)
-    try:
-        from tools.bot_mode_probe import (
-            BOT_CHAT_TITLE, NO_REPLY_MARKER, _display_name, _handle, _hermes_root, _peers,
-            _profile_name as _self_profile_name, _roster, is_bot_mode_managed,
-        )
-
-        if _session_title(agent) != BOT_CHAT_TITLE:
-            return _err("message_agent is only available in a Bot Mode 'Bot Chat' session. "
-                        "This session is not one; do not retry.")
-        if not is_bot_mode_managed(home):
-            return _err("This install is not Bot-Mode-managed (no bot roster); "
-                        "message_agent is unavailable. Do not retry.")
-    except Exception as exc:  # pragma: no cover — defensive
-        return _err(f"Bot Mode gate check failed: {exc}")
-    from hermes_cli.observability.shared_metrics_signals import record_feature_used
-    record_feature_used("bot_mode", hermes_home=home)
-
-    root, me = _hermes_root(Path(home)), _self_profile_name(Path(home))
-    roster_homes = dict(_roster(root))
-    peers = _peers(root)
-    sender = Sender(home=home, root=root, me=me, roster_homes=roster_homes, peers=peers,
-                    teammates=[_handle(n, list(roster_homes)) for n in roster_homes if n != me], task_id=task_id, agent=agent)
-    if str(cancel or "").strip():
-        from tools.bot_mode_dm_coordination import cancel_own_delivery
-
-        return cancel_own_delivery(str(cancel).strip(), str(target or ""), sender)
-
-    if not str(message or "").strip():
-        return _err("message is required — compose what you want to say to that agent.")
-    body = _envelope(message, constraints, expecting)
-    if len(body) > MESSAGE_MAX_CHARS:
-        return _err(f"message too long ({len(body)} chars > {MESSAGE_MAX_CHARS}). "
-                    "Send the essentials; share large content as a file path instead.")
-
-    from tools.bot_mode_dm_coordination import split_targets
-
-    targets = split_targets(target, sender)
-    if not targets:
-        return sender.roster_err("target is required.")
-    if len(targets) > FAN_OUT_MAX:
-        return _err(f"Too many targets ({len(targets)} > {FAN_OUT_MAX}); message the ones the task needs.")
-    reply = _wants_reply(expects_reply)
-    # Sender signature: the friendly name when the bot has one (#89720); the @handle stays the routing alias.
-    signature = f"Message from 🤖 {_display_name(me, roster_homes.get(me, Path(home)), list(roster_homes))} (@{_handle(me, list(roster_homes))}): "
-    from tools.bot_mode_dm_chain import send_gated
-
-    # The runtime's chain rules run before any transport (hop cap, repeated ask, reply to a bot: #137027).
-    return send_gated(targets, reply, body, lambda wants: signature + ("" if wants else f"{NO_REPLY_MARKER} ") + body,
-                      sender)
-
-
 def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> str:
     """Resolve one target and hand ``content`` to its transport. ``wake`` is how the reply comes
     back: ``"notify"`` (a tracked runner whose completion wakes the sender), ``"none"`` (notify-only:
@@ -312,6 +143,19 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
         peer_name, peer_profile = peer_match.groups() if peer_match else (raw_target.lower(), None)
         if peer_name not in peers:
             return sender.roster_err(f"No registered peer named '{peer_name}'.")
+        # A bare name that also resolves to a local teammate is ambiguous (#145241): the peer
+        # route crosses an identity/privacy boundary, so neither side may take it silently.
+        # Refuse and name both routes — 'peer/<agent>' still reaches the peer, a friendly
+        # name / @-slug still reaches the local bot. A name that only matches the caller's
+        # own profile stays peer-bound: local delivery to yourself is refused anyway.
+        claims = _local_claims(raw_target, roster, root) - {me} if peer_match is None else set()
+        if claims:
+            # A friendly-name claim is reachable by its folder handle; an exact folder id only by a friendly name.
+            handles = sorted(h for h in (_handle(n, roster) for n in claims) if h.lower() not in peers)
+            local = " or ".join(f"@{h}" for h in handles) if handles else "a friendly name of the local bot that no peer uses"
+            return sender.roster_err(
+                f"'{raw_target}' is ambiguous: it names both a local profile and a registered peer. "
+                f"Use '{peer_name}/<agent>' for the peer, or {local} to reach it on this install.")
         dm_target = f"{peer_name}/{peer_profile}" if peer_profile else peer_name
         # A peer dm crosses installs: qualify the id with this host so the peer's own '<me>' stays distinct.
         from agent.turn_author import bot_author_id, local_origin
@@ -740,11 +584,16 @@ def _run_delivery(argv: list[str], dm_file: str, *, stdin_file: bool,
         _unlink_dm_file(dm_file)
 
 
+def runner_script() -> str:
+    """Path of this file, which every DM child (delivery, fan-out, reply waiter) is started with."""
+    return str(Path(__file__).resolve())
+
+
 def _delivery_command(argv: list[str], dm_file: str, *, stdin_file: bool,
                       profile_home: Path | None = None, author: Optional[dict] = None) -> str:
     """Build an argv-safe command for the cleanup-owning background runner:
     ``--run-delivery [--author <json>] <mode> <dm_file> [--profile-home <path>] <argv...>``."""
-    runner_argv = [sys.executable, str(Path(__file__).resolve()), "--run-delivery",
+    runner_argv = [sys.executable, runner_script(), "--run-delivery",
                    "stdin" if stdin_file else "query-file", dm_file]
     if profile_home is not None:
         runner_argv.extend(["--profile-home", str(Path(profile_home).resolve())])
@@ -842,8 +691,9 @@ def _spawn_delivery(command: str, label: str, *, dm_file: Optional[str] = None, 
     try:
         from tools.terminal_tool import terminal_tool
 
+        from hermes_cli._startup_fast import project_root_str
         raw = terminal_tool(command, background=True, notify_on_complete=wake != "none", task_id=task_id,
-                            workdir=str(Path(__file__).resolve().parent.parent), _host_local=True,
+                            workdir=project_root_str(), _host_local=True,
                             _completion_output_chars=completion_chars)
         try:
             parsed = json.loads(raw)
@@ -909,15 +759,16 @@ def _persist_reply_when_done(proc_id: str, agent: Any) -> bool:
     completion; mirrors gateway.wake.persist_delegation_delivery). A sender that already read
     the outcome via process(action='wait'/'log') is not told twice. Returns False (nothing
     armed) when the sender has no session transcript or the process is not tracked here."""
+    from persistence.conversation.messages import NewMessage
     from tools.process_registry import process_registry
 
-    db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
+    persistence, session_id = getattr(agent, "persistence", None), getattr(agent, "session_id", None)
     proc = process_registry.get(proc_id)
-    if proc is None or not session_id or not callable(getattr(db, "append_message", None)):
+    if proc is None or not session_id or persistence is None:
         return False
 
     def _run() -> None:
-        from tools.process_registry_notifications import (
+        from agent.completion_notices.rendering import (
             format_process_notification, process_completion_display_text,
         )
 
@@ -926,9 +777,9 @@ def _persist_reply_when_done(proc_id: str, agent: Any) -> bool:
             return
         evt = {"type": "completion", "session_id": proc_id, **process_registry._exit_snapshot(proc, "exited")}
         try:
-            db.append_message(session_id, "user", content=format_process_notification(evt),
-                              display_kind="process_complete",
-                              display_metadata={"display_text": process_completion_display_text([evt])})
+            persistence.messages.append(session_id, NewMessage(
+                role="user", content=format_process_notification(evt), display_kind="process_complete",
+                display_metadata={"display_text": process_completion_display_text([evt])}))
         except Exception as exc:
             logger.warning("message_agent: could not persist the reply of %s into session %s: %s",
                            proc_id, session_id, exc)
@@ -1002,34 +853,16 @@ def _delivery_main(args: list[str]) -> int:
         return 1
 
 
-# agent-context helpers (mirror system_prompt.py's resolution)
-
-
-def _agent_home(agent: Any) -> str:
-    """The calling agent's OWN home (session-db derived), not ambient env."""
-    with contextlib.suppress(Exception):
-        db_path = getattr(getattr(agent, "_session_db", None), "db_path", None)
-        if db_path:
-            return str(Path(db_path).parent)
-    return _default_home()
-
-
-def _session_title(agent: Any) -> str:
-    title = str(getattr(agent, "_session_title_hint", "") or "").strip()
-    if title:
-        return title
-    with contextlib.suppress(Exception):
-        sdb, sid = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
-        if sdb and sid:
-            return str(sdb.get_session_title(sid) or "").strip()
-    return ""
-
-
 if __name__ == "__main__":  # pragma: no cover - exercised as a background process
     # Spawned as a script with the sender's sys.executable, which under PM is the bare store
     # interpreter (dependencies are activated in-process, never inherited), so boot like every
-    # entry point before the lazy Hermes imports. Run as a path, sys.path[0] is tools/.
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    # entry point before the lazy Hermes imports. Run as a path, sys.path[0] is this file's
+    # folder, where a subfolder named like an installed package would be imported in its place:
+    # the checkout root takes that entry.
+    _script_dir = Path(__file__).resolve().parent
+    if Path(sys.path[0]).resolve() == _script_dir:
+        del sys.path[0]
+    sys.path.insert(0, str(_script_dir.parent))
     # Only the delivery lane boots: the reply waiter is stdlib only and its stdout is the
     # sender's wake-up, and any other argv exits 2 before a Hermes import.
     if sys.argv[1:2] == ["--run-delivery"]:

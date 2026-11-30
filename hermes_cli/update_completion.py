@@ -185,7 +185,8 @@ def _running_record(request: dict) -> dict | None:
     found = read_run_record(request["receipt"]["update_id"])
     if found is None or found[1].get("outcome") != "running":
         return None
-    found[1].pop("writer_pid", None)
+    for key in ("writer_pid", "writer_create_time", "writer_boot_start"):
+        found[1].pop(key, None)
     return found[1]
 
 
@@ -460,6 +461,10 @@ def _complete_selected(request: dict) -> bool:
         record_stage("restart", "skipped")
         print(f"  ✓ Gateway restart skipped: {skip}.")
         return complete
+    # This is a fresh interpreter: the gateways the pause left running with their restart pending ride
+    # the request's token, so the fleet restart does not wait the full drain on them a second time.
+    from hermes_cli.update_cmd_posix_pause import adopt_left_pending
+    adopt_left_pending(request["windows_resume"])
     restart = update_cmd._restart_gateway_fleet_after_update(plan, request["gateway_mode"])
     record_stage("restart", "failed" if getattr(restart, "incomplete", False) else "success")
     update_cmd._resume_windows_gateways_and_merge_outcome(restart, request["windows_resume"], request["gateway_mode"])
@@ -572,6 +577,9 @@ def main() -> int:
         raise ValueError("completion checkout does not match request")
     # -I deliberately ignores inherited PYTHONPATH during PM preparation.
     sys.path.insert(0, str(root))
+    from hermes_agent.compat import install
+
+    install()
     sys.stdout = _ForwardedOutput(sys.stdout, request.get("stdout_isatty", False))
     if "--prepared" in sys.argv[3:]:
         # Claim the selected generation's lease and process its .pth files only

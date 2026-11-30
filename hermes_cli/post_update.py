@@ -45,6 +45,9 @@ def _backup_existing(paths: Iterable[Path]) -> dict:
             continue
         dest = _backup_path(path, stamp)
         shutil.copy2(path, dest)
+        from hermes_cli.config import _secure_file  # copy2 keeps the source's (possibly 0644) mode
+
+        _secure_file(dest)
         backups[path] = dest
     return backups
 
@@ -175,6 +178,8 @@ def step_state_db_guard() -> dict:
     result = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
     if result.get("valid"):
         return {"ok": True}
+    if result.get("valid") is None:  # locked or held right now; not evidence of corruption (#147938)
+        return {"ok": True, "skipped": "integrity-indeterminate"}
     message = result.get("message", "unknown error")
     logger.error(
         "state.db failed integrity check after a code update: %s — "

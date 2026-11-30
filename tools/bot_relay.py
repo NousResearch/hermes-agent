@@ -471,8 +471,10 @@ def waiter_command(root: Path | str, envelope: dict) -> str:
     """
     reply_path = str(relay_root(root) / REPLIES_DIR / f"{envelope['id']}.json")
     label = f"@{envelope.get('target_handle', '')} on {envelope.get('target_connection', '')}"
-    runner = str(Path(__file__).resolve().with_name("bot_mode_dm.py"))
-    argv = [sys.executable or "python3", runner, "--wait-reply", reply_path, label, str(REPLY_WAIT_SECONDS)]
+    # health: allow PLC0415 -- the DM lane is this function's only caller and is loaded by then
+    from tools.bot_mode_dm import runner_script
+
+    argv = [sys.executable or "python3", runner_script(), "--wait-reply", reply_path, label, str(REPLY_WAIT_SECONDS)]
     if sys.platform == "win32":
         # Same rewrite as the delivery runner: the tracked local backend uses Git Bash on native
         # Windows, where forward-slash drive paths run and backslash paths parse as command names.
@@ -491,7 +493,8 @@ def _hermes_cli() -> str:
     # Do not select batch shims: cmd.exe reinterprets otherwise literal argv
     # (for example an ampersand in a query-file path), even with shell=False.
     name = "hermes.exe" if sys.platform == "win32" else "hermes"
-    published = Path(__file__).resolve().parents[1] / ".hermes" / "bin" / name
+    from hermes_cli._startup_fast import project_root_str
+    published = Path(project_root_str()) / ".hermes" / "bin" / name
     if published.is_file():
         return str(published)
     sibling = Path(sys.executable or "").parent / name

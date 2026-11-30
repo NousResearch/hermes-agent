@@ -16,7 +16,25 @@ export const $requestedLocale = atom<null | string>(null)
 
 /** Walk a dot-path (`a.b.c`) into a nested message tree. */
 function resolvePath(source: unknown, key: string): unknown {
-  return key.split('.').reduce<unknown>((current, part) => (isRecord(current) ? current[part] : undefined), source)
+  const parts = key.split('.')
+
+  function walk(current: unknown, start: number): unknown {
+    if (!isRecord(current)) {
+      return undefined
+    }
+
+    for (let end = start + 1; end <= parts.length; end++) {
+      const value = current[parts.slice(start, end).join('.')]
+      const resolved = end === parts.length ? value : walk(value, end)
+      if (resolved !== undefined) {
+        return resolved
+      }
+    }
+
+    return undefined
+  }
+
+  return walk(source, 0)
 }
 
 /** A string is returned as-is, a function is called with `args`, else `null`. */

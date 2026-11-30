@@ -768,7 +768,7 @@ def _persist_reply_when_done(proc_id: str, agent: Any) -> bool:
         return False
 
     def _run() -> None:
-        from tools.process_registry_notifications import (
+        from agent.completion_notices.rendering import (
             format_process_notification, process_completion_display_text,
         )
 

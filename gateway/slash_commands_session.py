@@ -318,7 +318,7 @@ class GatewaySessionCommandsMixin:
         # In-flight async delegations end WITH the conversation: once the id rotates their
         # completions have no live owner. Expire by durable id, routing key as legacy fallback.
         with contextlib.suppress(Exception):
-            from tools.async_delegation import interrupt_for_session
+            from agent.subagents.background import interrupt_for_session
             interrupt_for_session(session_key=session_key, reason="session_reset",
                                   parent_session_id=str(getattr(old_entry, "session_id", "") or ""))
         _reset_process_scoped_tool_state()

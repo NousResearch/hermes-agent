@@ -1284,7 +1284,7 @@ class _CodexStreamGuard:
                 self._close_client_on_timeout()
             raise TimeoutError(self.timeout_message())
         try:
-            from tools.interrupt import is_interrupted
+            from tools.context import is_interrupted
             # Protected atomic aux tasks (compression) must not abort on a mid-flight gateway
             # interrupt (degraded fallback marker); explicit host cancel has its own exception.
             if _aux_interrupt_cancel_requested():

@@ -26,7 +26,7 @@ def probe(surface, scenario, directory):
     from cli import HermesCLI
     from persistence_assembly import open_persistence_reader
     from tools import process_registry as pr
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
     from tui_gateway import server
 
     directory = Path(directory)
@@ -102,7 +102,7 @@ def probe(surface, scenario, directory):
             raw = list(registry.completion_queue.queue)
             delegation = None
             if scenario == 'mixed':
-                from tools import async_delegation as ad
+                from agent.subagents import background as ad
                 delegation = {'type': 'async_delegation', 'delegation_id': f'deleg-{surface}',
                               'session_key': 'backlog-owner', 'goal': 'Fixture delegation',
                               'status': 'completed', 'summary': 'DELEGATION_RESULT',

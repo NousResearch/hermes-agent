@@ -32,7 +32,11 @@ from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.conversation_compression_deadline import resolve_context_compression_timeouts
-from agent.conversation_compression_scaffolding import _SYNTHETIC_USER_FLAGS, _message_text, is_user_role_scaffolding
+from agent.conversation_compression_scaffolding import (
+    _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
+    _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
+    strip_stale_todo_snapshot_from_merge_prefix,
+)
 from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
@@ -1164,7 +1168,7 @@ def run_compress_context_with_progress_timeout(
     )
     # Sync mirror of gateway hygiene's run_in_executor + wait_for loop: offload,
     # poll idle budget + ceiling, fence-cancel on timeout so no late commit lands.
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     executor = _get_compress_timeout_executor()
     # Refuse rather than queue when the pool is full: a queued job would wait out
     # its budget unstarted and run stale later. Skip compression this cycle.
@@ -2167,41 +2171,6 @@ def _compressed_has_busy_steer(messages: list) -> bool:
     )
 
 
-def _strip_stale_todo_snapshot(content: Any) -> Any:
-    """Remove a previously merged todo-snapshot block from message content.
-    Snapshots are appended to the trailing user turn, so a surviving header is stale; stripping before
-    re-injection prevents accumulation across boundaries."""
-    from tools.todo_tool import TODO_INJECTION_HEADER
-    if isinstance(content, str):
-        idx = content.find(TODO_INJECTION_HEADER)
-        if idx == -1:
-            return content
-        return content[:idx].rstrip()
-    if isinstance(content, list):
-        cleaned = []
-        for part in content:
-            text = str(part.get("text") or "") if isinstance(part, dict) and part.get("type") == "text" else ""
-            idx = text.find(TODO_INJECTION_HEADER) if text else -1
-            if idx == -1:
-                cleaned.append(part)
-            elif stripped := text[:idx].rstrip():
-                cleaned.append({**part, "text": stripped})
-        return cleaned
-    return content
-
-
-def _todo_snapshot_is_only_content(content: Any, stripped: Any) -> bool:
-    """Return whether stripping the snapshot leaves no structured content.
-    Text snapshots trail a string; structured ones occupy their own text part, so only an empty remainder
-    proves the row was scaffolding alone. Text extraction is deliberately not used: image, audio and other
-    non-text parts must survive."""
-    if isinstance(content, str) and isinstance(stripped, str):
-        return not stripped.strip()
-    if isinstance(content, list) and isinstance(stripped, list):
-        return not stripped
-    return False
-
-
 def _replace_message_content(message: dict, content: Any) -> None:
     """Rewrite message content without allowing an old API sidecar to replay."""
     from session_rules.turns import drop_stale_api_content
@@ -2964,7 +2933,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             if not isinstance(_todo_message, dict) or _todo_message.get("role") != "user":
                 continue
             _todo_content = _todo_message.get("content")
-            _todo_stripped = _strip_stale_todo_snapshot(_todo_content)
+            _todo_stripped = _strip_stale_todo_snapshot_from_row(_todo_message)
             if _todo_stripped == _todo_content:
                 continue
             if _todo_message.get("_todo_snapshot_synthetic") and _todo_snapshot_is_only_content(
@@ -2976,6 +2945,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                     # assistant rows, so use the normal replay repair to keep metadata consistent.
                     agent._repair_message_sequence(compressed)
             else:
+                strip_stale_todo_snapshot_from_merge_prefix(_todo_message)
                 _replace_message_content(_todo_message, _todo_stripped)
                 # No longer todo-only scaffolding; other synthetic flags stay authoritative and
                 # _is_real_user_message() recomputes provenance from content + flags.
@@ -2991,6 +2961,8 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
         _reload_notice = _pruned_skill_reload_notice(compressed)
         if _reload_notice:
             todo_snapshot = f"{todo_snapshot}\n\n{_reload_notice}"
+        # Closes the block, so the next strip keeps a user turn merged after it (#137652).
+        todo_snapshot = close_todo_snapshot(todo_snapshot)
         # Fold the snapshot into a trailing REAL user msg (no synthetic user/user pair);
         # strip old snapshots first. Scaffolding tails must not absorb it (provenance).
         # Any snapshot merged at an earlier boundary is stripped first so repeated compactions refresh

@@ -4932,7 +4932,7 @@
       },
       "ActiveSubagent": {
         "additionalProperties": true,
-        "description": "One live child from ``tools/delegate_tool_registry.py::list_active_subagents`` (the record\nis extended by the child runner \u2014 ``missed_steer`` etc. \u2014 so it stays open).",
+        "description": "One live child from ``agent/subagents/registry.py::list_active_subagents`` (the record\nis extended by the child runner \u2014 ``missed_steer`` etc. \u2014 so it stays open).",
         "properties": {
           "subagent_id": {
             "title": "Subagent Id",
@@ -19059,7 +19059,7 @@
       },
       "FailedDelegation": {
         "additionalProperties": false,
-        "description": "``async_delegation.failed_delegations_for_session`` row: one failed task of an async delegation.",
+        "description": "``agent.subagents.background.failed_delegations_for_session`` row: one failed task of an async delegation.",
         "properties": {
           "delegation_id": {
             "title": "Delegation Id",
@@ -45671,7 +45671,7 @@
       },
       "SubagentOutputTailEntry": {
         "additionalProperties": false,
-        "description": "``tools/delegate_tool_results.py::_extract_output_tail`` row.",
+        "description": "``agent/subagents/results.py::_extract_output_tail`` row.",
         "properties": {
           "tool": {
             "title": "Tool",
@@ -45879,7 +45879,7 @@
         "type": "object"
       },
       "SubagentStatus": {
-        "description": "Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` /\n``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal.",
+        "description": "Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` /\n``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal.",
         "enum": [
           "queued",
           "running",
@@ -47410,7 +47410,7 @@
       },
       "ToolProgressPayload": {
         "additionalProperties": false,
-        "description": "``agent.tool_progress_relay.tool_progress_payload`` \u2014 an MCP server's\n``notifications/progress`` for a running call, throttled to one per 500 ms per call.",
+        "description": "``tools.context.tool_progress_payload`` \u2014 an MCP server's\n``notifications/progress`` for a running call, throttled to one per 500 ms per call.",
         "properties": {
           "tool_id": {
             "title": "Tool Id",

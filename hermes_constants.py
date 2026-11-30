@@ -724,11 +724,19 @@ def display_hermes_home(home: Path | None = None) -> str:
 
 def profile_cli_selector() -> str:
     """``-p <name> `` (trailing space) pinning copy-pasteable ``hermes ...`` guidance to the
-    active NAMED profile, else ``""``: a bare ``hermes`` follows the sticky ``active_profile``
-    file, which can name a different database than the one that failed (#105887). A custom
-    home outside the profile tree has no selector (only HERMES_HOME names it)."""
+    active profile: a bare ``hermes`` follows the sticky ``active_profile`` file, which can name a
+    different database than the one that failed (#105887). A named profile gets ``-p <name> ``;
+    the root home (``default``, including a custom HERMES_HOME root) gets ``-p default `` only
+    while another profile is sticky, else ``""``. A home outside any root's profile tree gets
+    ``""`` (only HERMES_HOME names it)."""
     name = profile_name_for_home(get_hermes_home())
-    return f"-p {name} " if name and name != "default" else ""
+    if name != "default":
+        return f"-p {name} " if name else ""
+    try:  # the file the CLI's own -p pre-parse reads (hermes_cli.main._apply_profile_override)
+        sticky = (get_default_hermes_root() / "active_profile").read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        sticky = ""
+    return "-p default " if sticky and sticky != "default" else ""
 
 
 def secure_parent_dir(path: Path) -> None:

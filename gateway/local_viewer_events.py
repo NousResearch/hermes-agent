@@ -92,7 +92,7 @@ def _is_active_session_subagent(turn, payload: dict, event_type: str = "") -> bo
     if not isinstance(subagent_id, str) or not subagent_id:
         return False
     import sys
-    registry = sys.modules.get("tools.delegate_tool_registry")
+    registry = sys.modules.get("agent.subagents.registry")
     holder = getattr(getattr(turn, "_ctx", None), "agent_holder", None)
     turn_agent = holder[0] if isinstance(holder, list) and holder else None
     if registry is None or turn_agent is None:
@@ -136,7 +136,7 @@ def publish_progress(turn, event_type, name, preview, kwargs) -> None:
             event_type, name, preview, kwargs, show_reasoning=show_reasoning(turn)))
         return
     if event_type == "tool.progress":
-        from agent.tool_progress_relay import tool_progress_payload
+        from tools.context import tool_progress_payload
         turn._publish_execution(event_type, tool_progress_payload(name, preview, kwargs))
         return
     if event_type != "reasoning.available" and event_type not in _MOA_KEYS:

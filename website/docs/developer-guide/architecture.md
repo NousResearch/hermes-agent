@@ -102,7 +102,7 @@ hermes-agent/
 │   ├── web_tools.py          # web_search, web_extract
 │   ├── browser_use_cli.py    # browser_exec — Python over CDP (browser-harness)
 │   ├── code_execution_tool.py # execute_code sandbox
-│   ├── delegate_tool.py      # Subagent delegation
+│   ├── delegate_task_tool.py # The delegate_task tool (runtime: agent/subagents/)
 │   ├── mcp/                  # MCP client package (client.py + sibling modules)
 │   ├── credential_files.py   # File-based credential passthrough
 │   ├── env_passthrough.py    # Env var passthrough for sandboxes
@@ -285,4 +285,4 @@ model_tools.py  (imports tools/registry + triggers tool discovery)
 run_agent.py, cli.py, batch_runner.py, environments/
 ```
 
-This chain means tool registration happens at import time, before any agent instance is created. Any `tools/*.py` file with a top-level `registry.register()` call is auto-discovered — no manual import list needed.
+This chain means tool registration happens at import time, before any agent instance is created. `discover_builtin_tools()` imports the tool modules named in `_TOOL_MODULES` in `tools/registry.py`; `just check` fails when a file that registers a tool is missing from that list.

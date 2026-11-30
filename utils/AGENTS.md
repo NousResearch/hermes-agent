@@ -11,6 +11,8 @@ and it is never the fix for an import cycle.
 | `files.py` | files on disk: atomic writes and replaces, temp files, file mode and owner, signatures and digests for caches, JSON and YAML file helpers |
 | `urls.py` | base URL hostname, path, origin, host matching |
 | `env.py` | truthy values, numeric env vars, proxy env vars |
+| `git.py` | one git command run and returned: output as UTF-8 text, stdin closed; the caller passes argv, environment and timeout |
+| `url_safety.py` | the SSRF guard: which URLs Hermes may fetch, and httpx clients that check again at connect; the stated exception to test 3, since it reads the `security.*` URL policy keys |
 
 ## Before adding anything: three tests, all must pass
 
@@ -48,8 +50,9 @@ first-party module: not at module top, not inside a function, not under `TYPE_CH
 Take the value or a callable as a parameter instead, or keep the helper in the package that owns
 the knowledge.
 
-A real exception carries `# health: allow HX018 -- <why>` on the line above. Today there are two,
-both in the config writer's round-trip YAML functions in `files.py`.
+A real exception carries `# health: allow HX018 -- <why>` on the line above. Today there are six:
+two in the config writer's round-trip YAML functions in `files.py`, and four in `url_safety.py`,
+which reads its policy keys from config with the managed scope laid on top.
 
 "A and B import each other" is not a reason to move code here. Move it to the lower of the two
 packages, or pass the value in.

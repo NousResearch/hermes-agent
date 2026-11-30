@@ -12,7 +12,7 @@ the path that carries the privilege (``sudo -n``) a system unit needs. A bare ga
 force contract (``pause-for-update {"force": true}``) when it answers it, else the planned-stop
 marker + SIGTERM. Either way the gateway enters ``stop()`` at once: running turns are interrupted,
 tool and background processes killed (``process_registry.kill_all``) and background delegations
-interrupted as resumable (``async_delegation.interrupt_all``). Gateways are stopped concurrently,
+interrupted as resumable (``agent.subagents.background.interrupt_all``). Gateways are stopped concurrently,
 each against its own deadline measured from its own stop request.
 
 A gateway that had to be killed never ran that ``kill_all``: its background processes live in

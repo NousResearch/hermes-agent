@@ -319,7 +319,7 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         # walking the whole provider fallback chain and gives it an error it can act on.
         return tool_error("web_search needs a non-empty 'query' string.", success=False)
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         # Sync only — every provider's search() is sync.

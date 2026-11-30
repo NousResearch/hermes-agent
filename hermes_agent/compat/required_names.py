@@ -141,12 +141,21 @@ REQUIRED_NAMES: dict[str, str] = {
     "tools.env_passthrough": "module",  # v0.22.7..v0.23.0: tools/environments/local.py:322@v0.23.0
     "tools.environments": "module",  # v0.22.7..v0.23.0: tools/environments/local_pythonpath.py:24@v0.23.0
     "tools.environments.local": "module",  # v0.21.6..v0.23.0: hermes_cli/update_cmd_posix_pause.py:527@v0.23.0
+    # A TUI, CLI or ACP process that outlives the update and built no agent before it has these callers
+    # loaded: it imports the first when it builds a system prompt, the second when it compresses.
+    "tools.hosted_tool_policy": "module",  # v0.23.2..v0.23.5: agent/prompt_builder.py:887@v0.23.5
     # A process that outlives the update and had no MCP server and no tool call before it (an editor's
     # idle ACP server) imports these lazily on its next session and on its next tool call.
     "tools.mcp_elicitation_form": "module",  # v0.23.2..v0.23.5: agent/tool_executor.py:761@v0.23.5
     "tools.mcp_oauth": "module",  # v0.21.6..v0.23.5: hermes_cli/mcp_startup.py:201@v0.23.5
     "tools.mcp_tool_discovery": "module",  # v0.21.6..v0.23.5: acp_adapter/server.py:477@v0.23.5
     "tools.plugin_guard": "module",  # v0.21.6..v0.23.1: hermes_cli/plugins_cmd.py:209@v0.23.1
+    "tools.process_registry_awaiting": "module",  # v0.22.3..v0.23.5: tools/process_registry.py:2536@v0.23.5
+    "tools.thread_context": "module",  # v0.21.6..v0.23.5: agent/conversation_compression.py:1167@v0.23.5
+    # A process that outlives the update and read no file and ran no command before it has these callers
+    # loaded: its next read_file or terminal call imports the limits, its next file read the archive names.
+    "tools.tool_output_limits": "module",  # v0.21.6..v0.23.5: tools/file_operations.py:515@v0.23.5
+    "tools.tool_result_storage": "module",  # v0.21.6..v0.23.5: tools/file_tools.py:437@v0.23.5
     "tools.tts_streaming": "module",  # v0.21.6..v0.23.5: tui_gateway/prompt_turn.py:747@v0.23.5
     "tools.url_safety": "module",  # plugins: hermes_cli/data/plugin_api.json:170
     "toolsets": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10

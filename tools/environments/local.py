@@ -202,6 +202,31 @@ def _quote_bash_path(path: str) -> str:
     return shlex.quote(_bash_safe_path(path))
 
 
+_STAGED_COMMAND_VAR = "__hermes_staged_command"
+
+
+def _stage_bash_command(cmd_string: str, temp_dir: str) -> tuple[str, str]:
+    """Write *cmd_string* to a file in *temp_dir*; return ``(path, wrapper)`` where the short
+    ``bash -c`` *wrapper* runs it with stdin, positional parameters and status intact.
+    The file unlinks itself before user code runs. A file bash cannot read fails the command
+    with 126 and says so: a bare ``eval "$(< file)"`` evaluated nothing and returned 0."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", delete=False,
+        dir=temp_dir, prefix="hermes-command-", suffix=".sh",
+    ) as script:
+        try:
+            quoted = _quote_bash_path(script.name)
+            script.write(f"unset {_STAGED_COMMAND_VAR}; command rm -f -- {quoted}\n{cmd_string}")
+        except BaseException:
+            script.close()
+            os.unlink(script.name)
+            raise
+    unreadable = shlex.quote(f"hermes: staged command {script.name} is missing or unreadable")
+    wrapper = (f'if {_STAGED_COMMAND_VAR}="$(< {quoted})"; then eval "${_STAGED_COMMAND_VAR}"; '
+               f"else printf '%s\\n' {unreadable} >&2; (exit 126); fi")
+    return script.name, wrapper
+
+
 def _cwd_usable(path: str) -> bool:
     """True when *path* is a directory this process can actually chdir into
     (``isdir`` alone passes ``/root`` for a non-root user; ``Popen(cwd=)`` then dies)."""
@@ -1428,14 +1453,19 @@ class LocalEnvironment(BaseEnvironment):
         if login:
             cmd_string = _append_dropped_path_entries(cmd_string, run_env.get("PATH", ""))
             cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files())
-        args = [bash, *(["-l"] if login else []), "-c", cmd_string]
-        # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
-        # its group to the owner-death supervisor and _wait_for_process releases it.
-        # Foreground parity with the background scope: an OOM/limit breach inside the
-        # command must not take the gateway cgroup (and the messaging control plane)
-        # down with it. See #70716.
-        scoped_args, scope_unit, run_env = _foreground_scope_argv(args, run_env)
+        command_file = None
         try:
+            # Git Bash can silently truncate -c at 8,186 Unicode code points.
+            # Leave some headroom and count the complete script, including login init.
+            if _IS_WINDOWS and len(cmd_string) > 8_000:
+                command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
+            args = [bash, *(["-l"] if login else []), "-c", cmd_string]
+            # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
+            # its group to the owner-death supervisor and _wait_for_process releases it.
+            # Foreground parity with the background scope: an OOM/limit breach inside the
+            # command must not take the gateway cgroup (and the messaging control plane)
+            # down with it. See #70716.
+            scoped_args, scope_unit, run_env = _foreground_scope_argv(args, run_env)
             proc = subprocess.Popen(
                 scoped_args, text=True, env=run_env, encoding="utf-8", errors="replace",
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1444,10 +1474,16 @@ class LocalEnvironment(BaseEnvironment):
                 start_new_session=True, cwd=self._spawn_cwd(),
                 pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
                 creationflags=windows_hide_flags() if _IS_WINDOWS else 0)
+        except BaseException:  # a ValueError/KeyboardInterrupt from Popen strands the file too
+            if command_file is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(command_file)
+            raise
         finally:
             for fd in (secret_fd, source_fd, restore_fd):
                 if fd >= 0:
                     os.close(fd)  # the child holds its copy; the reader sees EOF once it is gone
+        proc._hermes_command_file = command_file
         proc._hermes_secret_reader = secret_reader
         if not _IS_WINDOWS:
             # The command dies with this process however it dies: a SIGKILLed / OOM-killed host left a
@@ -1477,6 +1513,11 @@ class LocalEnvironment(BaseEnvironment):
         try:
             return super()._wait_for_process(proc, *args, **kwargs)
         finally:
+            # A failed shell startup may never have evaluated its unlink prefix.
+            command_file = getattr(proc, "_hermes_command_file", None)
+            if command_file is not None and proc.poll() is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(command_file)
             if (reader := getattr(proc, "_hermes_secret_reader", None)) is not None:
                 reader.join(timeout=2)
             if (owned_pgid := getattr(proc, "_hermes_owned_pgid", None)) is not None:

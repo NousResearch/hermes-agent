@@ -49,7 +49,7 @@ def test_checkpoint_and_snapshot_paths_follow_active_profile(two_profiles):
 def test_config_caches_are_keyed_by_profile(two_profiles):
     import browser.session_cloud as bsc
     import tools.file_tools as ft
-    import tools.tool_output_limits as tol
+    import tools.results as tol
     from browser.session_lifecycle import cleanup_all_browsers
 
     prof_a, prof_b = two_profiles

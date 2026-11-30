@@ -58,7 +58,7 @@ from session_rules import turns as _turns
 from session_rules.turns import drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
-from tools.tool_result_storage import strip_archive_list
+from tools.results import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, user_originated_turn_view
 from session_rules.turns import (
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
@@ -4443,12 +4443,12 @@ Write only the summary body. Do not include any preamble or prefix."""
             first = next(i for i, msg in enumerate(compressed) if msg.get("role") != "system")
             if len(compressed) != before and compressed[first].get("role") != "user":
                 if _template_visible_role(carrier) is None:
-                    # Carrier merged into a tail assistant(tool_calls) row:
-                    # moving it would split it from its tool results. Keep
-                    # the head row this cycle (pre-dedup layout).
+                    # Carrier merged into a tail assistant(tool_calls) row: moving it would split it from its
+                    # tool results. Keep the head row and append no replay: the tool results after the
+                    # summary keep the turn in flight, and one row holds the uid (#131104).
                     compressed[:] = kept
-                else:
-                    compressed.insert(first, compressed.pop(compressed.index(carrier)))
+                    return compressed
+                compressed.insert(first, compressed.pop(compressed.index(carrier)))
             # The summary role was picked against a head that ended on the row
             # just removed: an assistant carrier would now open the visible
             # sequence (or follow an assistant). Use the _force_user_leading

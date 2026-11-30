@@ -38,7 +38,7 @@ def _clean_queue_and_context(monkeypatch):
 
 def _built(inline: bool):
     from agent.agent_init import _load_tools
-    from tools.delegate_tool_config import gateway_delegation_inline_scope
+    from agent.subagents.config import gateway_delegation_inline_scope
 
     agent = SimpleNamespace(platform="whatsapp", quiet_mode=True)
     with gateway_delegation_inline_scope(inline):
@@ -129,7 +129,7 @@ def _parent(tools, depth=0):
 
 @pytest.fixture
 def fast_children(monkeypatch):
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
 
     def build_child(**kw):
         child = MagicMock()
@@ -143,13 +143,13 @@ def fast_children(monkeypatch):
     creds = dict.fromkeys(("provider", "base_url", "api_key", "api_mode", "command", "args"), None)
     monkeypatch.setattr(dt, "_build_child_agent", build_child)
     monkeypatch.setattr(dt, "_run_single_child", run_child)
-    monkeypatch.setattr("tools.delegate_tool_routes._resolve_delegation_credentials", lambda *a, **k: {**creds, "model": "m"})
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: {**creds, "model": "m"})
     set_session_vars(platform="whatsapp", chat_id="c1", session_key="agent:main:whatsapp:dm:c1", session_id="sess")
     return dt
 
 
 def test_dispatch_follows_the_schema_the_session_carries(fast_children, monkeypatch):
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     dispatched = []
     monkeypatch.setattr(async_delegation, "dispatch_async_delegation_batch",

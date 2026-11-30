@@ -72,7 +72,7 @@ def _skills_off() -> bool:
     """Skills read this host's profile skill files: off for a safe worker and in a hosted scope
     (where they are not the agent's), so nothing below discovers, reads or renders one."""
     from agent.safe_worker_policy import safe_worker_enabled
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     return safe_worker_enabled() or not host_feature_enabled("skills")
 
 

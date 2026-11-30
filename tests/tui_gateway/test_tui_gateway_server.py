@@ -26,7 +26,7 @@ from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
-from tools import async_delegation as ad
+from agent.subagents import background as ad
 from tui_gateway import server
 from tui_gateway.transport import bind_transport, reset_transport
 
@@ -5301,7 +5301,7 @@ def test_ws_orphan_reap_reschedules_while_mid_turn_then_reaps(monkeypatch):
 
 
 def test_ws_orphan_reap_waits_for_active_delegation_then_reaps(monkeypatch):
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     callbacks = []
     torn_down = []
@@ -5356,7 +5356,7 @@ def test_ws_orphan_reap_waits_for_active_delegation_then_reaps(monkeypatch):
 
 
 def test_ws_orphan_reap_retries_when_delegation_lookup_fails(monkeypatch):
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     callbacks = []
     torn_down = []
@@ -7686,7 +7686,7 @@ def test_run_prompt_submit_binds_exact_steer_authority_and_resets_contextvars(
     monkeypatch, tmp_path
 ):
     """The turn thread commissions children with this session generation only."""
-    from tools.delegate_tool import _capture_gateway_steer_authority
+    from agent.subagents.spawn import _capture_gateway_steer_authority
     from tui_gateway.transport import (
         bind_transport,
         current_transport,
@@ -19112,7 +19112,7 @@ def test_reap_idle_sessions_logs_trim_failure(monkeypatch, caplog):
 
 
 def test_ttl_reaper_spares_session_with_active_delegation(monkeypatch):
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     closed = []
     delegation_id = "deleg_ttl_reaper_test"
@@ -19143,7 +19143,7 @@ def test_ttl_reaper_spares_session_with_active_delegation(monkeypatch):
 
 
 def test_lru_reaper_spares_active_delegation_and_evicts_idle_peer(monkeypatch):
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     closed = []
     delegation_id = "deleg_lru_reaper_test"
@@ -19621,7 +19621,7 @@ def test_subscription_upgrade_requires_action_surfaces_recovery(monkeypatch):
     assert res["idempotency_key"]  # minted when the caller omits one
 # ── _get_usage active_subagents (TUI status-bar ⛓ indicator) ──────────────
 # Mirrors the classic CLI status bar: _get_usage embeds a live count of
-# background/async subagents from tools.async_delegation.active_count() so the
+# background/async subagents from agent.subagents.background.active_count() so the
 # Ink status bar can render ⛓ N. Source of truth is the same registry the CLI
 # reads; the field rides the existing per-update `usage` payload.
 
@@ -19679,7 +19679,7 @@ def test_get_usage_perf_readouts_guard_negative_latency():
 
 
 def test_get_usage_includes_active_subagents(monkeypatch):
-    import tools.async_delegation as ad_mod
+    import agent.subagents.background as ad_mod
     monkeypatch.setattr(ad_mod, "active_count", lambda: 4)
     usage = server._get_usage(_BareAgent())
     assert usage["active_subagents"] == 4
@@ -19687,7 +19687,7 @@ def test_get_usage_includes_active_subagents(monkeypatch):
 
 def test_get_usage_safe_when_active_count_raises(monkeypatch):
     """A raising active_count() must not break the usage payload."""
-    import tools.async_delegation as ad_mod
+    import agent.subagents.background as ad_mod
 
     def _boom():
         raise RuntimeError("boom")

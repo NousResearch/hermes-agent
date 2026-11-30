@@ -8,6 +8,7 @@ import { toolPresentVerb } from '@/components/assistant-ui/tool/run-summary'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
+import { OrbSlot } from '@/components/orb/orb-slot'
 import { Codicon } from '@/components/ui/codicon'
 import { Loader } from '@/components/ui/loader'
 import { StatusPulse } from '@/components/ui/status-pulse'
@@ -258,10 +259,15 @@ export const ResponseLoadingIndicator: FC = () => {
 
   return (
     <StatusRow data-slot="aui_response-loading" label={hint || t.assistant.thread.loadingResponse}>
-      <StatusPulse
-        aria-hidden="true"
-        className="dither inline-block size-3 rounded-[2px] text-midground/80"
-        kind="opacity"
+      <OrbSlot
+        fallback={
+          <StatusPulse
+            aria-hidden="true"
+            className="dither inline-block size-3 rounded-[2px] text-midground/80"
+            kind="opacity"
+          />
+        }
+        state="thinking"
       />
       {hint ? (
         <WaitHint hint={hint} />
@@ -334,10 +340,15 @@ const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, loca
     >
       {active && (
         <>
-          <StatusPulse
-            aria-hidden="true"
-            className="dither inline-block size-3 rounded-[2px] text-midground/80"
-            kind="opacity"
+          <OrbSlot
+            fallback={
+              <StatusPulse
+                aria-hidden="true"
+                className="dither inline-block size-3 rounded-[2px] text-midground/80"
+                kind="opacity"
+              />
+            }
+            state="thinking"
           />
           {hint ? (
             <WaitHint hint={hint} />

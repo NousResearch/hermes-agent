@@ -1097,6 +1097,50 @@ Migration for **rss-reader** (#115972): replace the stubbed `/preview` → 501 �
 chain with `<SandboxedFrame src={article.url} title={article.title} />` inside
 the workspace page; drop the leftover `.rss-browser-frame-host webview` CSS.
 
+### Orbs — any orb animation for listening, thinking and speaking
+
+The app marks "Hermes is thinking" (the transcript status row) and "voice is
+active" (the composer's recording and playback bars) with a small built-in
+indicator. `ORB_RENDERER_AREA` lets a plugin draw its own orb in those spots.
+With no orb registered nothing changes.
+
+```javascript
+import { ORB_RENDERER_AREA } from '@hermes/plugin-sdk'
+
+ctx.register({
+  id: 'my-orb',
+  area: ORB_RENDERER_AREA,
+  data: {
+    label: 'My orb',
+    // el is empty and already sized (init.size px square). Throwing falls back
+    // to the built-in indicator.
+    mount(el, { state, level, size }) {
+      const orb = startMyOrb(el, size, state)
+      return {
+        setState: s => orb.setMode(s), // 'idle' | 'listening' | 'thinking' | 'speaking' | 'tool'
+        setLevel: v => orb.setAmplitude(v), // 0..1, optional
+        destroy: () => orb.stop()
+      }
+    }
+  }
+})
+```
+
+The first registered orb is drawn. `setActiveOrb(id)` picks another (it is
+remembered per desktop); `setActiveOrb('default')` restores the built-in
+indicator.
+
+[lanes-kit](https://github.com/kvnloo/lanes-kit) already wraps several orb
+libraries (thinking-orbs, ice-orb, jarvis-orb) behind one mount, and
+`lanesKitOrb` adapts it, so any orb registered with lanes-kit is one line:
+
+```javascript
+import { ORB_RENDERER_AREA, lanesKitOrb } from '@hermes/plugin-sdk'
+import { mountVoiceOrb } from './lanes-kit.js' // bundle it into your plugin file
+
+ctx.register({ id: 'jarvis', area: ORB_RENDERER_AREA, data: lanesKitOrb(mountVoiceOrb, { orb: 'jarvis-orb' }) })
+```
+
 ### Transcript directives — inline components the model addresses
 
 `TRANSCRIPT_DIRECTIVE_AREA` makes the transcript itself a contribution area.

@@ -117,7 +117,7 @@ def test_gateway_run_settles_quietly_when_its_worker_finds_the_claim_retaken(
     from cron.incidents import list_incidents
     from cron.jobs import create_job, get_job, load_jobs, save_jobs
     from hermes_time import now as hermes_now
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
 
     job = create_job(prompt="x", schedule="every 5m", name="retaken")
     retaken = {"at": hermes_now().isoformat(), "by": "other-gateway:1:tok"}
@@ -156,7 +156,7 @@ def test_gateway_run_settles_quietly_when_its_worker_finds_the_claim_retaken(
             return self.returncode
 
     monkeypatch.setattr(
-        "tools.process_registry.restart_safe_gateway_child_argv",
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
         lambda command, **_kw: GatewayChildDispatch("scoped", list(command)))
     monkeypatch.setattr(scheduler.subprocess, "Popen", lambda command, **_kw: WorkerProcess(command))
     monkeypatch.setattr(scheduler, "_run_one_job_body", lambda *_a, **_k: pytest.fail("must not run"))

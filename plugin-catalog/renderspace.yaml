@@ -12,7 +12,7 @@
 name: renderspace
 repo: https://github.com/guju9898/hermes-renderspace
 sha: 5f2a49bc2ec2cb711a6dc59ce508afad57b03f89
-description: Turn a job-site photo into a photorealistic design concept render in about 30 seconds via the Renderspace API.
+description: "Turn a job-site photo into a photorealistic design concept render in about 30 seconds via the Renderspace API. Disclosure — every tool call goes to www.renderspace.ai with the user's own Renderspace API key; the photo URL, instructions and prompts are sent to Renderspace, and each successful render charges 2 credits to the user's Renderspace account."
 maintainer: guju9898
 tier: community
 category: tools

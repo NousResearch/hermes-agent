@@ -30,8 +30,8 @@ export function windowTitlebarHeight({ kind, portal }: { kind: WindowChromeKind;
 }
 
 /** Traffic lights vertically centred in the band, and horizontally centred
- *  inside the 74px global rail (52px cluster -> x = 11) so the green button
- *  stays clear of the sidebar beside the rail. */
+ *  inside the 80px global rail (58px macOS cluster at x = 11 leaves 11px on
+ *  both sides, aligned with the 48px rail buttons centred at x = 40). */
 export function windowButtonPosition(titlebarHeight: number): { x: number; y: number } {
   return {
     x: titlebarHeight === PORTAL_TITLEBAR_HEIGHT ? 11 : 12,

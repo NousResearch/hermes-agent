@@ -109,7 +109,7 @@
   margin-bottom: 0.75rem;
   padding: 0.25rem 0.25rem 0.25rem 0.75rem;
   border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
+  border-radius: var(--portal-radius-surface);
   background: color-mix(in srgb, var(--portal-status-online) 14%, transparent);
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -224,10 +224,10 @@
   display: flex;
   align-items: center;
   gap: 1.5rem;
-  padding: 1rem 2rem;
+  padding: 1rem 1.5rem;
   border: 1px solid var(--portal-stroke-danger);
-  border-radius: var(--portal-radius-frame);
-  background: var(--portal-settings-card);
+  border-radius: var(--portal-radius-surface);
+  background: var(--portal-surface-card);
 }
 .routines-banner-text {
   display: grid;
@@ -287,8 +287,9 @@
   grid-template-columns: minmax(0, 1fr) minmax(13rem, 16.5rem);
   gap: 1.5rem 3rem;
   padding: 1.5rem 2rem;
-  border-radius: var(--portal-radius-frame);
-  background: var(--portal-settings-card);
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-surface);
+  background: var(--portal-surface-card);
 }
 .routines-summary-instruction {
   display: grid;
@@ -361,8 +362,9 @@
   border-collapse: separate;
   border-spacing: 0;
   overflow: hidden;
-  border-radius: var(--portal-radius-frame);
-  background: var(--portal-settings-card);
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-surface);
+  background: var(--portal-surface-card);
 }
 .routines-runs-table th {
   padding: 1rem 1rem 0.75rem;
@@ -460,8 +462,9 @@
 
 .routines-runs-empty {
   padding: 1.25rem 2rem;
-  border-radius: var(--portal-radius-frame);
-  background: var(--portal-settings-card);
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-surface);
+  background: var(--portal-surface-card);
 }
 .routines-runs-note {
   padding-top: 0.75rem;
@@ -471,7 +474,7 @@
 .routines-runs-skeleton {
   display: grid;
   border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
+  border-radius: var(--portal-radius-surface);
   background: var(--portal-surface-card);
 }
 

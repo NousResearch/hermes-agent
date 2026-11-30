@@ -6,7 +6,7 @@
      band's trailing cluster keeps from the window. Figma draws 60 (1036:7202); the owner asked for
      less canvas around the rails, then for a larger hit target around the rail's glyphs. app/shell/titlebar.ts
      mirrors the number for the band's lead. */
-  --portal-rail-width: 4.625rem;
+  --portal-rail-width: 5rem;
   /* What the rail takes from the layout: its width, none on compact, where it rides the sheet. */
   --portal-rail-reserve: var(--portal-rail-width);
   /* The global rail ("Prod - Desktop" rail 16292:15233): no brand badge (its layer is hidden in every
@@ -19,8 +19,8 @@
      seats at the top of the rail's own column. The workspace frame is no longer held down by a band,
      so this inset alone keeps the lights out of the rail's buttons. */
   --portal-rail-top: 4.9375rem;
-  --portal-rail-button: 2.75rem;
-  --portal-rail-glyph: 1.5rem;
+  --portal-rail-button: 3rem;
+  --portal-rail-glyph: 1.625rem;
   --portal-rail-gap: 0.5rem;
   --portal-rail-bottom: 2.5rem;
   /* The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations

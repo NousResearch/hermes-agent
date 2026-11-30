@@ -135,7 +135,7 @@ gateway:
     branched_thread_many: "⑂ Ramificado para **{title}** em um novo tópico ({count} mensagens copiadas)\nTópico: {thread}\nOriginal: `{parent}` — este chat permanece nele\nRamo: `{new}`\nUse `/branch --here` para ramificar neste chat."
     thread_fallback: "Não foi possível criar um tópico aqui, então o ramo substituiu a sessão deste chat."
   commands:
-    usage: "Uso: `/commands [page]`"
+    usage: "Uso: `/help [page]`"
     skill_header: "⚡ **Comandos de skill**:"
     default_desc: "Comando de skill"
     none: "Não há comandos disponíveis."
@@ -841,7 +841,7 @@ gateway:
     no_command: "O comando rápido '/{command}' não tem comando definido."
     unsupported_type: "O comando rápido '/{command}' tem um tipo não suportado (suportados: 'exec', 'alias')."
     no_target: "O comando rápido '/{command}' não tem destino definido."
-  unknown_command: "Comando desconhecido `/{command}`. Digite /commands para ver os disponíveis ou reenvie sem a barra inicial para mandar como mensagem comum."
+  unknown_command: "Comando desconhecido `/{command}`. Digite /help para ver os disponíveis ou reenvie sem a barra inicial para mandar como mensagem comum."
   session:
     auto_reset_notice: "◐ Sessão reiniciada após ser interrompida. Histórico da conversa limpo.\nUse /resume para navegar e restaurar uma sessão anterior.\n"
     auto_reset_context_exhausted: "\n\n🔄 Sessão reiniciada automaticamente — a conversa excedeu o tamanho máximo de contexto e não pôde ser comprimida mais. Sua próxima mensagem iniciará uma nova sessão."
@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "Subcomando /memory desconhecido. Use: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Somente administradores do gateway podem alterar o modo de aprovação persistente."
-  heartbeat:
-    unavailable: "Heartbeats indisponíveis (sem sessão)."
-    paused: "⏸ Heartbeat pausado: {prompt}"
-    none_set: "Nenhum heartbeat definido."
-    no_resume: "Nenhum heartbeat para retomar."
-    resumed: "▶ Heartbeat retomado (a cada {interval}): {prompt}"
-    cleared: "✓ Heartbeat removido."
-    usage: "Uso: /heartbeat every <intervalo> <prompt>  (ex.: /heartbeat every 10m Verificar CI)\nTambém: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Intervalo muito pequeno — o mínimo é {min_seconds}s."
-    prompt_required: "Uso: /heartbeat every <intervalo> <prompt> — o prompt é obrigatório."
-    invalid_prefix: "Heartbeat inválido"
-    set: "♥ Heartbeat definido (a cada {interval}): {prompt}\nDispara como um turno normal sempre que esta sessão estiver ociosa e o intervalo tiver passado. Dura enquanto o gateway estiver em execução — use `hermes cron` para agendamentos duráveis."
   refine:
     unavailable: "Refinamento indisponível (sem sessão)."
     nothing_yet: "Nada para refinar ainda — envie uma mensagem primeiro."
@@ -962,8 +950,8 @@ gateway:
     start_failed: "Falha ao iniciar /review: {error}"
   subgoal:
     no_goal: "Nenhum objetivo ativo. Defina um com /goal <texto>."
-    usage_remove: "Uso: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n> deve ser um inteiro (índice a partir de 1)."
+    usage_remove: "Uso: /goal remove <n>"
+    remove_not_int: "/goal remove: <n> deve ser um inteiro (índice a partir de 1)."
     removed: "✓ Subobjetivo {index} removido: {text}"
     cleared_one: "✓ {count} subobjetivo limpo."
     cleared_other: "✓ {count} subobjetivos limpos."
@@ -1497,6 +1485,11 @@ platform:
     prompt_other: "✏️ Outro (digitar resposta)"
     prompt_expired: ⌛ Essa solicitação não está mais aguardando resposta. Envie sua resposta como uma mensagem normal.
 slash:
+  folded:
+    goal-add: "Adicionar ou gerenciar critérios extras no objetivo ativo"
+    model-runtime: "Alternar o runtime codex app-server para modelos OpenAI/Codex"
+    status-egress: "Mostrar o status do proxy de saída do Docker"
+    help-pages: "Navegar por todos os comandos e skills (paginado)"
   rewind:
     description: "Retroceder a um prompt anterior para editá-lo e reenviá-lo, ou bifurcar a partir dali (Esc Esc)"
   approve:
@@ -1583,8 +1576,6 @@ slash:
     description: "Injetar uma mensagem após a próxima chamada de ferramenta sem interromper"
   goal:
     description: "Definir um objetivo permanente no qual o Hermes trabalha ao longo dos turnos até alcançá-lo"
-  heartbeat:
-    description: "Definir um prompt recorrente que reentra nesta sessão quando ociosa"
   refine:
     description: "Revisar esta conversa agora e salvar lições na memória/skills"
   review:
@@ -1595,12 +1586,8 @@ slash:
     description: "Escrever um plano de implementação em markdown em .hermes/plans/ sem executar nada"
   moa:
     description: "Executar um prompt com a predefinição padrão de Mixture of Agents e depois restaurar seu modelo"
-  subgoal:
-    description: "Adicionar ou gerenciar critérios extras no objetivo ativo"
   status:
     description: "Mostrar informações de sessão, modelo, tokens e contexto"
-  egress:
-    description: "Mostrar o status do proxy de saída do Docker"
   context:
     description: "Mostrar visão detalhada da janela de contexto com medidor de uso, divisão por categoria, estatísticas de compressão e vazão"
   whoami:
@@ -1613,22 +1600,16 @@ slash:
     description: "Mostrar a configuração atual"
   model:
     description: "Trocar de modelo (escopo da sessão; --global para persistir)"
-  codex-runtime:
-    description: "Alternar o runtime codex app-server para modelos OpenAI/Codex"
   personality:
     description: "Definir uma personalidade predefinida"
   statusbar:
     description: "Alternar a barra de status de contexto/modelo"
-  battery:
-    description: "Alternar um indicador de bateria colorido na barra de status"
   timestamps:
     description: "Alternar carimbos de hora [HH:MM] nas mensagens e no /history"
   diff:
     description: "Mostrar alterações do git no diretório de trabalho"
   verbose:
     description: "Alternar a exibição do progresso das ferramentas: off -> new -> all -> verbose"
-  focus:
-    description: "Alternar a visão focada — mostrar apenas seu prompt e a resposta final"
   footer:
     description: "Alternar o rodapé de metadados de runtime do gateway nas respostas finais"
   yolo:
@@ -1641,8 +1622,6 @@ slash:
     description: "Modo rápido — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Mostrar ou alterar a skin/tema de exibição"
-  indicator:
-    description: "Escolher o estilo do indicador de ocupado da TUI"
   voice:
     description: "Alternar o modo de voz"
   wake:
@@ -1661,8 +1640,6 @@ slash:
     description: "Listar pacotes de skills (aliases /<nome> para várias skills)"
   pet:
     description: "Alternar ou adotar um mascote do petdex (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Gerar um novo pet do petdex a partir de uma descrição"
   learn:
     description: "Aprender uma skill reutilizável a partir de qualquer coisa que você descrever (diretórios, URLs, este chat, notas)"
   init:
@@ -1683,8 +1660,6 @@ slash:
     description: "Conectar as ferramentas de navegador ao seu navegador da família Chromium via CDP"
   plugins:
     description: "Listar os plugins instalados e seu status"
-  commands:
-    description: "Navegar por todos os comandos e skills (paginado)"
   help:
     description: "Mostrar os comandos disponíveis (/help skills lista comandos de skills, /help <texto> filtra)"
   palette:
@@ -1693,12 +1668,8 @@ slash:
     description: "Reiniciar o gateway de forma controlada após concluir as execuções ativas"
   usage:
     description: "Mostrar uso de tokens e limites de taxa; `reset` resgata um reset de limite do Codex acumulado"
-  subscription:
-    description: "Ver seu plano Nous e alterá-lo no navegador"
   login:
     description: "Entrar com uma conta Nous (mantém seus conectores)"
-  topup:
-    description: "Mostrar seu saldo Nous e gerenciar a cobrança no portal"
   backup:
     description: "Snapshots de estado e arquivos de perfil compartilháveis (snapshot, export, import)"
   billing:
@@ -2636,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "nenhuma bateria detectada, então nada será exibido aqui"
     battery_currently: " — atualmente {reading}"
     battery_state: "Indicador de bateria {state}{detail}"
-    battery_usage: "Uso: /battery [on|off|status]"
+    battery_usage: "Uso: /statusbar battery [on|off|status]"
     battery_on: "Indicador de bateria ativado{detail}"
     battery_off: "Indicador de bateria desativado"
     latency_label: "{value}s"
@@ -2741,7 +2712,7 @@ cli:
       valid_scope: "Escopo:       por sessão por padrão, --global para persistir"
       effort_set: "✓ Esforço de raciocínio definido como '{effort}' {scope}"
     indicator:
-      usage: "Uso: /indicator [{styles}]"
+      usage: "Uso: /statusbar indicator [{styles}]"
       status: "Estilo do indicador de ocupado: {style}"
       unknown_style: "(._.) Estilo de indicador desconhecido: {arg}"
       label: "Estilo do indicador de ocupado"
@@ -2761,7 +2732,7 @@ cli:
       progress_save: "┊ salvando…"
       progress_drawing: "┊ desenhando {state}…"
       describe_prompt: "(o_o) Descreva seu pet: "
-      usage: "(o_o) Uso: /hatch <descrição>  (ex.: /hatch uma raposa cibernética minúscula)"
+      usage: "(o_o) Uso: /pet hatch <descrição>  (ex.: /pet hatch uma raposa cibernética minúscula)"
       default_name: "Pet"
       designing: "(o_o) Projetando '{concept}'… (um minuto de chamadas ao modelo de imagem)"
       base_failed: "(x_x) Não foi possível gerar uma aparência base: {error}"
@@ -3089,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect e /browser disconnect gerenciam um navegador Chromium no host do gateway — disponível apenas com um gateway local."
       checking: "Verificando a depuração remota do navegador Chromium em {url}..."
       status_gateway_default: "🌐 Navegador: backend de navegador padrão do gateway (sem conexão CDP ao vivo)"
-    heartbeat:
-      label: "Heartbeats"
-      paused: "⏸ Heartbeat pausado: {prompt}"
-      none_set: "Nenhum heartbeat definido."
-      none_to_resume: "Nenhum heartbeat para retomar."
-      resumed: "▶ Heartbeat retomado (a cada {interval}): {prompt}"
-      cleared: "✓ Heartbeat removido."
-      usage: "Uso: /heartbeat every <intervalo> <prompt>   (ex.: /heartbeat every 10m Verificar CI)"
-      usage_also: "Também: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Intervalo muito pequeno — o mínimo é {min_seconds}s."
-      prompt_required: "Uso: /heartbeat every <intervalo> <prompt> — o prompt é obrigatório."
-      invalid_label: "Heartbeat inválido"
-      set: "♥ Heartbeat definido (a cada {interval}): {prompt}"
-      set_note: "Dispara como um turno normal sempre que a sessão estiver ociosa e o intervalo tiver passado. /heartbeat pause | resume | clear para gerenciar; existe apenas enquanto este processo do Hermes estiver em execução — use `hermes cron` para agendamentos duráveis."
     refine:
       nothing_yet: "Nada para refinar ainda — envie uma mensagem primeiro."
       empty: "Nada para refinar ainda — a conversa está vazia."
@@ -3121,8 +3078,8 @@ cli:
       goal_defers_note: "Observação: um /goal ativo está conduzindo esta sessão — os despertares do loop ficam adiados até o objetivo concluir, pausar ou ser estacionado."
     subgoal:
       no_goal: "Nenhum objetivo ativo. Defina um com /goal <texto>."
-      usage_remove: "Uso: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n> deve ser um inteiro (índice a partir de 1)."
+      usage_remove: "Uso: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n> deve ser um inteiro (índice a partir de 1)."
       removed: "✓ Subobjetivo {index} removido: {text}"
       cleared_one: "✓ {count} subobjetivo removido."
       cleared_other: "✓ {count} subobjetivos removidos."
@@ -3145,7 +3102,7 @@ cli:
       editor_failed: "(>_<) Não foi possível abrir o editor: {error}"
       empty: "(._.) Prompt vazio — nada enviado."
     focus:
-      usage: "Uso: /focus [on|off|status]"
+      usage: "Uso: /verbose focus [on|off|status]"
     toggle:
       save_failed: "Falha ao salvar a configuração {setting} em config.yaml"
     footer:
@@ -3930,11 +3887,11 @@ tips:
   t338: "/status mostra as informações da sessão de uma olhada: ID, título, modelo, uso de tokens e tempo decorrido."
   t339: "/image <path> anexa um arquivo de imagem local ao seu próximo prompt sem colar nem arrastar e soltar."
   t340: "/platforms mostra o status de conexão do gateway e das plataformas de mensagens direto de dentro do chat."
-  t341: "/commands pagina a lista completa de comandos slash + skills instaladas — útil em plataformas sem autocompletar por Tab."
+  t341: "/help pagina a lista completa de comandos slash + skills instaladas — útil em plataformas sem autocompletar por Tab."
   t342: "/toolsets lista todos os conjuntos de ferramentas disponíveis para você saber o que -t/--toolsets aceita."
   t343: "/voice tts alterna o modo somente TTS — o agente responde em voz alta, mas você continua digitando seus prompts."
   t344: "/reload skills verifica novamente ~/.hermes/skills/ para que skills adicionadas apareçam sem reiniciar a sessão."
-  t345: "/indicator kaomoji|emoji|unicode|ascii escolhe o estilo do indicador de ocupado da TUI mostrado durante as execuções do agente."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii escolhe o estilo do indicador de ocupado da TUI mostrado durante as execuções do agente."
   t346: "/debug upload envia um resumo (versões, chaves de configuração, contagens de erros; sem texto de logs) e retorna um link compartilhável — funciona no chat também."
   t347: "hermes -z \"<prompt>\" é o modo one-shot mais puro: só a resposta final no stdout, nada mais — ideal para pipes em scripts."
   t348: "hermes chat --pass-session-id injeta o ID da sessão no prompt do sistema para que o agente possa referenciá-lo."

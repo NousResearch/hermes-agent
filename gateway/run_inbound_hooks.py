@@ -317,6 +317,24 @@ class GatewayInboundHooksMixin:
             return False, None, command
         return await self._hm_dispatch_plugin_command(event, source, command)
 
+    async def _hm_busy_plugin_command(
+        self, event: MessageEvent, source: SessionSource, command: Optional[str]
+    ) -> tuple[bool, Optional[str]]:
+        """A plugin command registered with ``busy_policy="dispatch"`` while the chat's turn runs →
+        ``(handled, result)``: run now, never queued behind the turn or read as an interrupt. The owner
+        of the typed name is resolved once with idle dispatch's precedence: a quick command first (it
+        shadows a plugin command of the same name and never dispatches mid-turn), then
+        :func:`registered_plugin_command`, whose registered name decides the policy and, in
+        :meth:`_hm_dispatch_plugin_command`, the access gate. Any other input → ``(False, None)``."""
+        from hermes_cli.plugins import plugin_command_runs_mid_turn, registered_plugin_command
+        if not command or self._hm_quick_command(command)[1] is not None:
+            return False, None
+        registered = registered_plugin_command(command)
+        if not plugin_command_runs_mid_turn(registered):
+            return False, None
+        handled, result, _command = await self._hm_dispatch_plugin_command(event, source, registered)
+        return handled, result
+
     async def _hm_dispatch_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: str
     ) -> tuple[bool, Optional[str], Optional[str]]:
@@ -364,10 +382,15 @@ class GatewayInboundHooksMixin:
         from hermes_cli.plugin_command_dispatch import invoke_plugin_command
         from gateway.plugin_messages import bind_live_source
         from gateway.plugin_command_choice import chat_choices
+        from gateway.session_detached import running_key
+        session_key = _plugin_context.session_key or ""
         call = functools.partial(
             invoke_plugin_command, plugin_handler, user_args, source=source,
-            session_id=_plugin_context.session_id or "", session_key=_plugin_context.session_key or "",
-            platform=source.platform.value)
+            session_id=_plugin_context.session_id or "", session_key=session_key,
+            platform=source.platform.value,
+            # The chat's live agent, if any, backs a handler's side_question_token.
+            session_agent=self._resident_agent_for(
+                running_key(self, session_key, _plugin_context.session_id)) if session_key else None)
         # ctx.post_message from the handler reaches this chat even before its session is stored;
         # ctx.ask_choice asks it with the clarify prompt.
         with (self._session_env_scope(_plugin_context), bind_live_source(source),

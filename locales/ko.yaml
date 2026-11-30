@@ -135,7 +135,7 @@ gateway:
     branched_thread_many: "⑂ 새 스레드에서 **{title}**(으)로 분기했습니다 ({count}개 메시지 복사)\n스레드: {thread}\n원본: `{parent}` — 이 채팅은 원본에 남습니다\n분기: `{new}`\n이 채팅에서 분기하려면 `/branch --here`를 사용하세요."
     thread_fallback: "여기서는 스레드를 만들 수 없어 분기가 이 채팅의 세션을 대체했습니다."
   commands:
-    usage: "사용법: `/commands [page]`"
+    usage: "사용법: `/help [page]`"
     skill_header: "⚡ **스킬 명령**:"
     default_desc: "스킬 명령"
     none: "사용 가능한 명령이 없습니다."
@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "알 수 없는 /memory 하위 명령이에요. 사용 가능: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "영구 승인 모드는 게이트웨이 관리자만 변경할 수 있어요."
-  heartbeat:
-    unavailable: "하트비트를 사용할 수 없어요 (세션 없음)."
-    paused: "⏸ 하트비트 일시 중지됨: {prompt}"
-    none_set: "설정된 하트비트가 없어요."
-    no_resume: "재개할 하트비트가 없어요."
-    resumed: "▶ 하트비트 재개됨 ({interval}마다): {prompt}"
-    cleared: "✓ 하트비트를 지웠어요."
-    usage: "사용법: /heartbeat every <interval> <prompt>  (예: /heartbeat every 10m Check CI)\n기타: /heartbeat status | pause | resume | clear"
-    interval_too_small: "간격이 너무 짧아요 — 최소 {min_seconds}초예요."
-    prompt_required: "사용법: /heartbeat every <interval> <prompt> — 프롬프트는 필수예요."
-    invalid_prefix: "잘못된 하트비트"
-    set: "♥ 하트비트 설정됨 ({interval}마다): {prompt}\n이 세션이 유휴 상태이고 간격이 지나면 일반 턴으로 실행돼요. 게이트웨이가 실행되는 동안만 유지돼요 — 영구적인 예약은 `hermes cron`을 사용하세요."
   refine:
     unavailable: "다듬기를 사용할 수 없어요 (세션 없음)."
     nothing_yet: "아직 다듬을 내용이 없어요 — 먼저 메시지를 보내 주세요."
@@ -962,8 +950,8 @@ gateway:
     start_failed: "/review 시작 실패: {error}"
   subgoal:
     no_goal: "활성 목표가 없어요. /goal <text>로 설정하세요."
-    usage_remove: "사용법: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n>은(는) 정수여야 해요 (1부터 시작하는 번호)."
+    usage_remove: "사용법: /goal remove <n>"
+    remove_not_int: "/goal remove: <n>은(는) 정수여야 해요 (1부터 시작하는 번호)."
     removed: "✓ 하위 목표 {index} 제거됨: {text}"
     cleared_one: "✓ 하위 목표 {count}개를 지웠어요."
     cleared_other: "✓ 하위 목표 {count}개를 지웠어요."
@@ -1497,6 +1485,11 @@ platform:
     prompt_other: "✏️ 기타 (직접 입력)"
     prompt_expired: ⌛ 이 프롬프트는 더 이상 답변을 기다리지 않아요. 일반 메시지로 답변을 보내 주세요.
 slash:
+  folded:
+    goal-add: "활성 목표에 추가 기준 추가 또는 관리"
+    model-runtime: "OpenAI/Codex 모델용 codex app-server 런타임 전환"
+    status-egress: "Docker 이그레스 프록시 상태 표시"
+    help-pages: "모든 명령과 스킬 탐색 (페이지 단위)"
   rewind:
     description: "이전 프롬프트로 되감아 편집 후 다시 보내거나, 그 지점에서 분기 (Esc Esc)"
   approve:
@@ -1583,8 +1576,6 @@ slash:
     description: "중단 없이 다음 도구 호출 뒤에 메시지 삽입"
   goal:
     description: "달성할 때까지 Hermes가 여러 턴에 걸쳐 수행할 상시 목표 설정"
-  heartbeat:
-    description: "유휴 상태일 때 이 세션에 다시 들어오는 반복 프롬프트 설정"
   refine:
     description: "지금 이 대화를 리뷰하고 교훈을 메모리/스킬에 저장"
   review:
@@ -1595,12 +1586,8 @@ slash:
     description: "실행 없이 마크다운 구현 계획을 .hermes/plans/에 작성"
   moa:
     description: "기본 Mixture of Agents 프리셋으로 프롬프트 하나를 실행한 뒤 원래 모델 복원"
-  subgoal:
-    description: "활성 목표에 추가 기준 추가 또는 관리"
   status:
     description: "세션, 모델, 토큰, 컨텍스트 정보 표시"
-  egress:
-    description: "Docker 이그레스 프록시 상태 표시"
   context:
     description: "사용량 게이지, 카테고리별 분석, 압축 통계, 처리량을 포함한 상세 컨텍스트 창 보기"
   whoami:
@@ -1613,22 +1600,16 @@ slash:
     description: "현재 설정 표시"
   model:
     description: "모델 전환 (세션 범위; --global로 영구 적용)"
-  codex-runtime:
-    description: "OpenAI/Codex 모델용 codex app-server 런타임 전환"
   personality:
     description: "미리 정의된 성격 설정"
   statusbar:
     description: "컨텍스트/모델 상태 표시줄 전환"
-  battery:
-    description: "상태 표시줄의 색상 배터리 표시기 전환"
   timestamps:
     description: "메시지와 /history의 [HH:MM] 타임스탬프 전환"
   diff:
     description: "작업 디렉터리의 git 변경 사항 표시"
   verbose:
     description: "도구 진행 표시 순환: off -> new -> all -> verbose"
-  focus:
-    description: "포커스 보기 전환 — 내 프롬프트와 최종 응답만 표시"
   footer:
     description: "최종 답변의 게이트웨이 런타임 메타데이터 푸터 전환"
   yolo:
@@ -1641,8 +1622,6 @@ slash:
     description: "빠른 모드 — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "화면 스킨/테마 표시 또는 변경"
-  indicator:
-    description: "TUI 작업 중 표시기 스타일 선택"
   voice:
     description: "음성 모드 전환"
   wake:
@@ -1661,8 +1640,6 @@ slash:
     description: "스킬 번들 목록 (여러 스킬을 묶은 /<name> 별칭)"
   pet:
     description: "petdex 마스코트 전환 또는 입양 (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "설명을 바탕으로 새 petdex 펫 생성"
   learn:
     description: "설명한 내용(디렉터리, URL, 이 채팅, 메모)에서 재사용 가능한 스킬 학습"
   init:
@@ -1683,8 +1660,6 @@ slash:
     description: "CDP로 브라우저 도구를 실행 중인 Chromium 계열 브라우저에 연결"
   plugins:
     description: "설치된 플러그인과 상태 목록"
-  commands:
-    description: "모든 명령과 스킬 탐색 (페이지 단위)"
   help:
     description: "사용 가능한 명령 표시 (/help skills는 스킬 명령 목록, /help <text>는 필터)"
   palette:
@@ -1693,12 +1668,8 @@ slash:
     description: "활성 실행을 마무리한 뒤 게이트웨이를 안전하게 재시작"
   usage:
     description: "토큰 사용량과 요청 제한 표시; `reset`은 적립된 Codex 한도 초기화 사용"
-  subscription:
-    description: "Nous 요금제 확인 및 브라우저에서 변경"
   login:
     description: "Nous 계정으로 로그인 (커넥터 유지)"
-  topup:
-    description: "Nous 잔액 표시 및 포털에서 결제 관리"
   backup:
     description: "상태 스냅샷과 공유 가능한 프로필 아카이브 (snapshot, export, import)"
   billing:
@@ -2636,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "배터리가 감지되지 않아 여기에는 아무것도 표시되지 않아요"
     battery_currently: " — 현재 {reading}"
     battery_state: "배터리 표시기 {state}{detail}"
-    battery_usage: "사용법: /battery [on|off|status]"
+    battery_usage: "사용법: /statusbar battery [on|off|status]"
     battery_on: "배터리 표시기 켜짐{detail}"
     battery_off: "배터리 표시기 꺼짐"
     latency_label: "{value}초"
@@ -2741,7 +2712,7 @@ cli:
       valid_scope: "범위:      기본은 세션 범위, 계속 유지하려면 --global"
       effort_set: "✓ 추론 강도를 '{effort}'(으)로 설정했어요 {scope}"
     indicator:
-      usage: "사용법: /indicator [{styles}]"
+      usage: "사용법: /statusbar indicator [{styles}]"
       status: "작업 중 표시기 스타일: {style}"
       unknown_style: "(._.) 알 수 없는 표시기 스타일: {arg}"
       label: "작업 중 표시기 스타일"
@@ -2761,7 +2732,7 @@ cli:
       progress_save: "┊ 저장 중…"
       progress_drawing: "┊ {state} 그리는 중…"
       describe_prompt: "(o_o) 펫을 설명해 주세요: "
-      usage: "(o_o) 사용법: /hatch <설명>  (예: /hatch a tiny cyber fox)"
+      usage: "(o_o) 사용법: /pet hatch <설명>  (예: /pet hatch a tiny cyber fox)"
       default_name: "펫"
       designing: "(o_o) '{concept}' 디자인 중… (이미지 모델 호출에 1분 정도 걸려요)"
       base_failed: "(x_x) 기본 모습을 생성하지 못했어요: {error}"
@@ -3089,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect 및 /browser disconnect는 게이트웨이 호스트의 Chromium 계열 브라우저를 관리합니다 — 로컬 게이트웨이에 연결된 경우에만 사용할 수 있습니다."
       checking: "{url}에서 Chromium 계열 브라우저 원격 디버깅을 확인하는 중..."
       status_gateway_default: "🌐 브라우저: 게이트웨이 기본 브라우저 백엔드 (실시간 CDP 연결 없음)"
-    heartbeat:
-      label: "하트비트"
-      paused: "⏸ 하트비트 일시 중지됨: {prompt}"
-      none_set: "설정된 하트비트가 없어요."
-      none_to_resume: "재개할 하트비트가 없어요."
-      resumed: "▶ 하트비트 재개됨 ({interval}마다): {prompt}"
-      cleared: "✓ 하트비트를 삭제했어요."
-      usage: "사용법: /heartbeat every <interval> <prompt>   (예: /heartbeat every 10m CI 확인해줘)"
-      usage_also: "그 외: /heartbeat status | pause | resume | clear"
-      interval_too_small: "간격이 너무 짧아요 — 최소 {min_seconds}초예요."
-      prompt_required: "사용법: /heartbeat every <interval> <prompt> — 프롬프트는 필수예요."
-      invalid_label: "잘못된 하트비트"
-      set: "♥ 하트비트 설정됨 ({interval}마다): {prompt}"
-      set_note: "세션이 유휴 상태이고 간격이 지날 때마다 일반 턴으로 실행돼요. /heartbeat pause | resume | clear로 관리할 수 있어요. 이 Hermes 프로세스가 실행되는 동안만 유지되니, 영구적인 예약은 `hermes cron`을 사용하세요."
     refine:
       nothing_yet: "아직 다듬을 내용이 없어요 — 먼저 메시지를 보내세요."
       empty: "아직 다듬을 내용이 없어요 — 대화가 비어 있어요."
@@ -3121,8 +3078,8 @@ cli:
       goal_defers_note: "참고: 활성 /goal이 이 세션을 이끌고 있어요 — 목표가 완료되거나 일시 중지되거나 보류될 때까지 루프 깨우기는 미뤄져요."
     subgoal:
       no_goal: "활성 목표가 없어요. /goal <text>로 설정하세요."
-      usage_remove: "사용법: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n>은(는) 정수여야 해요 (1부터 시작하는 번호)."
+      usage_remove: "사용법: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n>은(는) 정수여야 해요 (1부터 시작하는 번호)."
       removed: "✓ 하위 목표 {index}을(를) 제거했어요: {text}"
       cleared_one: "✓ 하위 목표 {count}개를 삭제했어요."
       cleared_other: "✓ 하위 목표 {count}개를 삭제했어요."
@@ -3145,7 +3102,7 @@ cli:
       editor_failed: "(>_<) 편집기를 열 수 없었어요: {error}"
       empty: "(._.) 프롬프트가 비어 있어요 — 아무것도 보내지 않았어요."
     focus:
-      usage: "사용법: /focus [on|off|status]"
+      usage: "사용법: /verbose focus [on|off|status]"
     toggle:
       save_failed: "{setting} 설정을 config.yaml에 저장하지 못했어요"
     footer:
@@ -3934,7 +3891,7 @@ tips:
   t342: "/toolsets는 사용 가능한 모든 도구 세트를 나열해서 -t/--toolsets에 무엇을 넘길 수 있는지 알려줘요."
   t343: "/voice tts는 음성 합성 전용 모드를 전환해요 — 에이전트는 소리로 답하지만 프롬프트는 계속 타이핑해요."
   t344: "/reload skills는 ~/.hermes/skills/를 다시 스캔해서 세션을 재시작하지 않고도 드롭인 스킬이 나타나게 해요."
-  t345: "/indicator kaomoji|emoji|unicode|ascii는 에이전트가 실행 중일 때 표시되는 TUI 작업 표시기 스타일을 골라요."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii는 에이전트가 실행 중일 때 표시되는 TUI 작업 표시기 스타일을 골라요."
   t346: "/debug upload는 요약(버전, 설정 키 이름, 오류 개수; 로그 텍스트 없음)을 업로드하고 공유 가능한 링크를 돌려줘요 — 채팅에서도 동작해요."
   t347: "hermes -z \"<prompt>\"는 가장 순수한 일회성 실행이에요: stdout에 최종 답변만 출력하고 다른 건 없어요 — 스크립트 파이프에 이상적이에요."
   t348: "hermes chat --pass-session-id는 세션 ID를 시스템 프롬프트에 주입해서 에이전트가 자기 세션을 참조할 수 있게 해요."

@@ -135,7 +135,7 @@ gateway:
     branched_thread_many: "⑂ **{title}** yeni bir konuya dallandı ({count} mesaj kopyalandı)\nKonu: {thread}\nOrijinal: `{parent}` — bu sohbet onda kalır\nDal: `{new}`\nBu sohbette dallanmak için `/branch --here` kullanın."
     thread_fallback: "Burada konu oluşturulamadı, bu yüzden dal bu sohbetin oturumunun yerini aldı."
   commands:
-    usage: "Kullanım: `/commands [page]`"
+    usage: "Kullanım: `/help [page]`"
     skill_header: "⚡ **Skill Komutları**:"
     default_desc: "Skill komutu"
     none: "Kullanılabilir komut yok."
@@ -841,7 +841,7 @@ gateway:
     no_command: "'/{command}' hızlı komutunun tanımlı bir komutu yok."
     unsupported_type: "'/{command}' hızlı komutunun türü desteklenmiyor (desteklenenler: 'exec', 'alias')."
     no_target: "'/{command}' hızlı komutunun tanımlı bir hedefi yok."
-  unknown_command: "Bilinmeyen komut `/{command}`. Kullanılabilir komutları görmek için /commands yazın veya normal mesaj olarak göndermek için baştaki eğik çizgi olmadan yeniden gönderin."
+  unknown_command: "Bilinmeyen komut `/{command}`. Kullanılabilir komutları görmek için /help yazın veya normal mesaj olarak göndermek için baştaki eğik çizgi olmadan yeniden gönderin."
   session:
     auto_reset_notice: "◐ Oturum durdurulduktan sonra sıfırlandı. Konuşma geçmişi temizlendi.\nÖnceki bir oturuma göz atıp geri yüklemek için /resume kullanın.\n"
     auto_reset_context_exhausted: "\n\n🔄 Oturum otomatik sıfırlandı — konuşma en büyük bağlam boyutunu aştı ve daha fazla sıkıştırılamadı. Bir sonraki mesajınız yeni bir oturum başlatacak."
@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "Bilinmeyen /memory alt komutu. Kullanın: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Kalıcı onay modunu yalnızca gateway yöneticileri değiştirebilir."
-  heartbeat:
-    unavailable: "Heartbeat kullanılamıyor (oturum yok)."
-    paused: "⏸ Heartbeat duraklatıldı: {prompt}"
-    none_set: "Ayarlı heartbeat yok."
-    no_resume: "Sürdürülecek heartbeat yok."
-    resumed: "▶ Heartbeat sürdürüldü (her {interval}): {prompt}"
-    cleared: "✓ Heartbeat temizlendi."
-    usage: "Kullanım: /heartbeat every <interval> <prompt>  (örn. /heartbeat every 10m CI'ı kontrol et)\nAyrıca: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Aralık çok küçük — en az {min_seconds} sn olmalı."
-    prompt_required: "Kullanım: /heartbeat every <interval> <prompt> — istem zorunludur."
-    invalid_prefix: "Geçersiz heartbeat"
-    set: "♥ Heartbeat ayarlandı (her {interval}): {prompt}\nBu oturum boştayken ve aralık dolduğunda normal bir tur olarak tetiklenir. Gateway çalıştığı sürece yaşar — kalıcı zamanlamalar için `hermes cron` kullanın."
   refine:
     unavailable: "Refine kullanılamıyor (oturum yok)."
     nothing_yet: "Henüz iyileştirilecek bir şey yok — önce bir mesaj gönderin."
@@ -962,8 +950,8 @@ gateway:
     start_failed: "/review başlatılamadı: {error}"
   subgoal:
     no_goal: "Aktif hedef yok. /goal <text> ile bir hedef belirleyin."
-    usage_remove: "Kullanım: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n> bir tam sayı olmalı (1'den başlayan dizin)."
+    usage_remove: "Kullanım: /goal remove <n>"
+    remove_not_int: "/goal remove: <n> bir tam sayı olmalı (1'den başlayan dizin)."
     removed: "✓ {index}. alt hedef kaldırıldı: {text}"
     cleared_one: "✓ {count} alt hedef temizlendi."
     cleared_other: "✓ {count} alt hedef temizlendi."
@@ -1497,6 +1485,11 @@ platform:
     prompt_other: "✏️ Diğer (yanıt yazın)"
     prompt_expired: ⌛ Bu istem artık yanıt beklemiyor. Yanıtınızı normal bir mesaj olarak gönderin.
 slash:
+  folded:
+    goal-add: "Aktif hedefe ek ölçütler ekle veya yönet"
+    model-runtime: "OpenAI/Codex modelleri için codex app-server çalışma zamanını aç/kapat"
+    status-egress: "Docker çıkış proxy durumunu göster"
+    help-pages: "Tüm komutlara ve skill'lere göz at (sayfalı)"
   rewind:
     description: "Düzenleyip yeniden göndermek için önceki bir isteme geri sar veya oradan çatalla (Esc Esc)"
   approve:
@@ -1583,8 +1576,6 @@ slash:
     description: "Sonraki araç çağrısından sonra kesintisiz bir mesaj ekle"
   goal:
     description: "Hermes'in ulaşılana dek turlar boyunca çalışacağı kalıcı bir hedef belirle"
-  heartbeat:
-    description: "Boşta kalınca bu oturuma yeniden giren yinelenen bir istem ayarla"
   refine:
     description: "Bu konuşmayı şimdi incele ve dersleri bellek/skill'lere kaydet"
   review:
@@ -1595,12 +1586,8 @@ slash:
     description: ".hermes/plans/ altına hiçbir şey çalıştırmadan markdown uygulama planı yaz"
   moa:
     description: "Bir istemi varsayılan Mixture of Agents ön ayarıyla çalıştır, sonra modelinize geri dön"
-  subgoal:
-    description: "Aktif hedefe ek ölçütler ekle veya yönet"
   status:
     description: "Oturum, model, token ve bağlam bilgilerini göster"
-  egress:
-    description: "Docker çıkış proxy durumunu göster"
   context:
     description: "Kullanım göstergesi, kategori dağılımı, sıkıştırma istatistikleri ve aktarım hızıyla ayrıntılı bağlam penceresi görünümünü göster"
   whoami:
@@ -1613,22 +1600,16 @@ slash:
     description: "Geçerli yapılandırmayı göster"
   model:
     description: "Modeli değiştir (oturuma özel; kalıcı yapmak için --global)"
-  codex-runtime:
-    description: "OpenAI/Codex modelleri için codex app-server çalışma zamanını aç/kapat"
   personality:
     description: "Önceden tanımlı bir kişilik ayarla"
   statusbar:
     description: "Bağlam/model durum çubuğunu aç/kapat"
-  battery:
-    description: "Durum çubuğunda renk kodlu pil göstergesini aç/kapat"
   timestamps:
     description: "Mesajlarda ve /history içinde [HH:MM] zaman damgalarını aç/kapat"
   diff:
     description: "Çalışma dizinindeki git değişikliklerini göster"
   verbose:
     description: "Araç ilerleme gösterimini değiştir: off -> new -> all -> verbose"
-  focus:
-    description: "Odak görünümünü aç/kapat — yalnızca isteminizi ve son yanıtı göster"
   footer:
     description: "Son yanıtlarda gateway çalışma zamanı meta veri altbilgisini aç/kapat"
   yolo:
@@ -1641,8 +1622,6 @@ slash:
     description: "Hızlı mod — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Görüntü görünümünü/temasını göster veya değiştir"
-  indicator:
-    description: "TUI meşgul göstergesi stilini seç"
   voice:
     description: "Ses modunu aç/kapat"
   wake:
@@ -1661,8 +1640,6 @@ slash:
     description: "Skill paketlerini listele (birden çok skill için /<name> takma adları)"
   pet:
     description: "Bir petdex maskotu aç/kapat veya sahiplen (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Bir açıklamadan yeni bir petdex evcil hayvanı oluştur"
   learn:
     description: "Tarif ettiğiniz her şeyden (dizinler, URL'ler, bu sohbet, notlar) yeniden kullanılabilir bir skill öğren"
   init:
@@ -1683,8 +1660,6 @@ slash:
     description: "Tarayıcı araçlarını CDP ile canlı Chromium tabanlı tarayıcınıza bağla"
   plugins:
     description: "Kurulu eklentileri ve durumlarını listele"
-  commands:
-    description: "Tüm komutlara ve skill'lere göz at (sayfalı)"
   help:
     description: "Kullanılabilir komutları göster (/help skills skill komutlarını listeler, /help <text> filtreler)"
   palette:
@@ -1693,12 +1668,8 @@ slash:
     description: "Aktif çalışmalar bitince gateway'i düzgün biçimde yeniden başlat"
   usage:
     description: "Token kullanımını ve hız sınırlarını göster; `reset` biriktirilmiş Codex sınır sıfırlamasını kullanır"
-  subscription:
-    description: "Nous planınızı görüntüleyin ve tarayıcıda değiştirin"
   login:
     description: "Nous hesabıyla giriş yap (bağlayıcılarınız korunur)"
-  topup:
-    description: "Nous bakiyenizi göster ve faturalandırmayı portalda yönet"
   backup:
     description: "Durum anlık görüntüleri ve paylaşılabilir profil arşivleri (snapshot, export, import)"
   billing:
@@ -2636,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "pil algılanmadı, bu yüzden burada bir şey gösterilmeyecek"
     battery_currently: " — şu an {reading}"
     battery_state: "Pil göstergesi {state}{detail}"
-    battery_usage: "Kullanım: /battery [on|off|status]"
+    battery_usage: "Kullanım: /statusbar battery [on|off|status]"
     battery_on: "Pil göstergesi açık{detail}"
     battery_off: "Pil göstergesi kapalı"
     latency_label: "{value}s"
@@ -2741,7 +2712,7 @@ cli:
       valid_scope: "Kapsam:       varsayılan olarak oturuma özel, kalıcı yapmak için --global"
       effort_set: "✓ Akıl yürütme düzeyi '{effort}' olarak ayarlandı {scope}"
     indicator:
-      usage: "Kullanım: /indicator [{styles}]"
+      usage: "Kullanım: /statusbar indicator [{styles}]"
       status: "Meşgul göstergesi stili: {style}"
       unknown_style: "(._.) Bilinmeyen gösterge stili: {arg}"
       label: "Meşgul göstergesi stili"
@@ -2761,7 +2732,7 @@ cli:
       progress_save: "┊ kaydediliyor…"
       progress_drawing: "┊ {state} çiziliyor…"
       describe_prompt: "(o_o) Evcil hayvanınızı tanımlayın: "
-      usage: "(o_o) Kullanım: /hatch <açıklama>  (örn. /hatch minik bir siber tilki)"
+      usage: "(o_o) Kullanım: /pet hatch <açıklama>  (örn. /pet hatch minik bir siber tilki)"
       default_name: "Evcil hayvan"
       designing: "(o_o) '{concept}' tasarlanıyor… (bir dakikalık görüntü modeli çağrıları)"
       base_failed: "(x_x) Temel görünüm oluşturulamadı: {error}"
@@ -3089,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect ve /browser disconnect ağ geçidi ana makinesindeki bir Chromium tarayıcısını yönetir — yalnızca yerel ağ geçidine bağlıyken kullanılabilir."
       checking: "{url} adresinde Chromium tarayıcısı uzaktan hata ayıklaması denetleniyor..."
       status_gateway_default: "🌐 Tarayıcı: ağ geçidinin varsayılan tarayıcı arka ucu (canlı CDP bağlantısı yok)"
-    heartbeat:
-      label: "Heartbeat'ler"
-      paused: "⏸ Heartbeat duraklatıldı: {prompt}"
-      none_set: "Ayarlı heartbeat yok."
-      none_to_resume: "Sürdürülecek heartbeat yok."
-      resumed: "▶ Heartbeat sürdürüldü (her {interval}): {prompt}"
-      cleared: "✓ Heartbeat temizlendi."
-      usage: "Kullanım: /heartbeat every <interval> <prompt>   (örn. /heartbeat every 10m CI'ı kontrol et)"
-      usage_also: "Ayrıca: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Aralık çok küçük — en az {min_seconds}s olmalıdır."
-      prompt_required: "Kullanım: /heartbeat every <interval> <prompt> — istem zorunludur."
-      invalid_label: "Geçersiz heartbeat"
-      set: "♥ Heartbeat ayarlandı (her {interval}): {prompt}"
-      set_note: "Oturum boşta olduğunda ve aralık dolduğunda normal bir tur olarak tetiklenir. Yönetmek için /heartbeat pause | resume | clear; yalnızca bu Hermes süreci çalıştığı sürece geçerlidir — kalıcı zamanlamalar için `hermes cron` kullanın."
     refine:
       nothing_yet: "Henüz iyileştirilecek bir şey yok — önce bir mesaj gönderin."
       empty: "Henüz iyileştirilecek bir şey yok — konuşma boş."
@@ -3121,8 +3078,8 @@ cli:
       goal_defers_note: "Not: bu oturumu etkin bir /goal yönetiyor — döngü uyandırmaları hedef bitene, duraklatılana veya park edilene kadar ertelenir."
     subgoal:
       no_goal: "Etkin hedef yok. /goal <text> ile bir tane belirleyin."
-      usage_remove: "Kullanım: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n> bir tam sayı olmalıdır (1'den başlayan dizin)."
+      usage_remove: "Kullanım: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n> bir tam sayı olmalıdır (1'den başlayan dizin)."
       removed: "✓ {index} numaralı alt hedef kaldırıldı: {text}"
       cleared_one: "✓ {count} alt hedef temizlendi."
       cleared_other: "✓ {count} alt hedef temizlendi."
@@ -3145,7 +3102,7 @@ cli:
       editor_failed: "(>_<) Düzenleyici açılamadı: {error}"
       empty: "(._.) Boş istem — hiçbir şey gönderilmedi."
     focus:
-      usage: "Kullanım: /focus [on|off|status]"
+      usage: "Kullanım: /verbose focus [on|off|status]"
     toggle:
       save_failed: "{setting} ayarı config.yaml dosyasına kaydedilemedi"
     footer:
@@ -3930,11 +3887,11 @@ tips:
   t338: "/status, oturum bilgilerini tek bakışta gösterir: kimlik, başlık, model, token kullanımı ve geçen süre."
   t339: "/image <path>, yapıştırma veya sürükle-bırak olmadan sonraki isteminize yerel bir görüntü dosyası ekler."
   t340: "/platforms, gateway ve mesajlaşma platformu bağlantı durumunu doğrudan sohbet içinden gösterir."
-  t341: "/commands, tüm slash komutu + kurulu skill listesini sayfalar halinde gösterir — tab tamamlaması olmayan platformlarda işe yarar."
+  t341: "/help, tüm slash komutu + kurulu skill listesini sayfalar halinde gösterir — tab tamamlaması olmayan platformlarda işe yarar."
   t342: "/toolsets, -t/--toolsets seçeneğinin neleri kabul ettiğini bilmeniz için mevcut tüm araç setlerini listeler."
   t343: "/voice tts, yalnızca TTS modunu açıp kapatır — ajan yanıtlarını sesli okur ama istemlerinizi yine siz yazarsınız."
   t344: "/reload skills, ~/.hermes/skills/ dizinini yeniden tarar; böylece eklenen skill'ler oturumu yeniden başlatmadan görünür."
-  t345: "/indicator kaomoji|emoji|unicode|ascii, ajan çalışırken TUI'de gösterilen meşgul göstergesi stilini seçer."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii, ajan çalışırken TUI'de gösterilen meşgul göstergesi stilini seçer."
   t346: "/debug upload bir özet (sürümler, yapılandırma anahtarları, hata sayıları; günlük metni yok) yükler ve paylaşılabilir bir bağlantı döndürür — sohbette de çalışır."
   t347: "hermes -z \"<prompt>\" en saf tek seferlik kullanımdır: stdout'a yalnızca nihai yanıt, başka hiçbir şey yok — betiklerde borulamak için idealdir."
   t348: "hermes chat --pass-session-id, oturum kimliğini sistem istemine ekler; böylece ajan kendi oturumuna atıfta bulunabilir."

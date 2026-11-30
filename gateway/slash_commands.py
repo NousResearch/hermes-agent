@@ -333,7 +333,7 @@ class GatewaySlashCommandsMixin(
 
     async def _handle_whoami_command(self, event: MessageEvent) -> str:
         """Handle /whoami — platform, DM-vs-group scope, tier and runnable commands (always allowed)."""
-        from gateway.slash_access import policy_for_runner_source
+        from gateway.slash_access import display_command, policy_for_runner_source
         source = event.source
         policy = policy_for_runner_source(self, source)
         platform = source.platform.value if source and source.platform else "?"
@@ -348,7 +348,7 @@ class GatewaySlashCommandsMixin(
         # Non-admin: floor first (mirrors slash_access._ALWAYS_ALLOWED_FOR_USERS), then operator
         # additions, deduped in order.
         runnable = list(dict.fromkeys(["help", "whoami"] + sorted(policy.user_runnable_commands)))
-        runnable_str = ", ".join(f"/{c}" for c in runnable) if runnable else t("gateway.shared.none_marker")
+        runnable_str = ", ".join(map(display_command, runnable)) if runnable else t("gateway.shared.none_marker")
         return head + t("gateway.whoami.tier_user", commands=runnable_str)
 
     async def _handle_kanban_command(self, event: MessageEvent) -> str:
@@ -662,19 +662,12 @@ class GatewaySlashCommandsMixin(
     async def _handle_help_command(self, event: MessageEvent) -> str:
         """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
         args = event.get_command_args().strip()
-        # A page is /commands' listing; a caller /commands is closed to keeps the one-page help.
-        if args.isdigit() and not self._check_slash_access(event.source, "commands"):
-            return await self._handle_commands_command(event, command="help")
+        # A page is the full listing, its own ``help-pages`` permission; without it the one-page help.
+        paged = args.isdigit() and not self._check_slash_access(event.source, "help-pages")
+        page_size = 15 if event.source.platform == Platform.TELEGRAM else 20  # Telegram messages are shorter
+        options = {"page_size": page_size, **self._catalog_options(event)}
         return self._telegramized_command_reply(
-            event, _execute("help", options=self._catalog_options(event)).text)
-
-    async def _handle_commands_command(self, event: MessageEvent, command: str = "commands") -> str:
-        # Page size is a surface parameter (Telegram messages are shorter); ``command`` names the
-        # word the page links use, so /help pages point at /help N.
-        page_size = 15 if event.source.platform == Platform.TELEGRAM else 20
-        options = {"page_size": page_size, "command": command, **self._catalog_options(event)}
-        reply = _execute("commands", args=event.get_command_args(), options=options)
-        return self._telegramized_command_reply(event, reply.text)
+            event, _execute("help", args=args if paged else "", options=options).text)
 
     async def _handle_set_home_command(self, event: MessageEvent) -> str:
         """Handle /sethome command -- set the current chat as the platform's home channel."""

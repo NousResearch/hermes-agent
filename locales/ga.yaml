@@ -135,7 +135,7 @@ gateway:
     branched_thread_many: "⑂ Brainseáilte go **{title}** i snáithe nua ({count} teachtaireacht cóipeáilte)\nSnáithe: {thread}\nBunleagan: `{parent}` — fanann an comhrá seo air\nBrainse: `{new}`\nÚsáid `/branch --here` le brainseáil sa chomhrá seo."
     thread_fallback: "Níorbh fhéidir snáithe a chruthú anseo, mar sin ghlac an brainse ionad sheisiún an chomhrá seo."
   commands:
-    usage: "Úsáid: `/commands [page]`"
+    usage: "Úsáid: `/help [page]`"
     skill_header: "⚡ **Orduithe Scileanna**:"
     default_desc: "Ordú scile"
     none: "Níl aon ordú ar fáil."
@@ -841,7 +841,7 @@ gateway:
     no_command: "Níl aon ordú sainithe don mhear-ordú '/{command}'."
     unsupported_type: "Tá cineál nach dtacaítear leis ag an mear-ordú '/{command}' (tacaítear le: 'exec', 'alias')."
     no_target: "Níl aon sprioc sainithe don mhear-ordú '/{command}'."
-  unknown_command: "Ordú anaithnid `/{command}`. Clóscríobh /commands chun a fheiceáil cad atá ar fáil, nó seol arís gan an slais tosaigh chun é a sheoladh mar ghnáth-theachtaireacht."
+  unknown_command: "Ordú anaithnid `/{command}`. Clóscríobh /help chun a fheiceáil cad atá ar fáil, nó seol arís gan an slais tosaigh chun é a sheoladh mar ghnáth-theachtaireacht."
   session:
     auto_reset_notice: "◐ Athshocraíodh an seisiún tar éis é a stopadh. Glanadh stair an chomhrá.\nÚsáid /resume chun seisiún roimhe seo a bhrabhsáil agus a athchóiriú.\n"
     auto_reset_context_exhausted: "\n\n🔄 Seisiún athshocraithe go huathoibríoch — chuaigh an comhrá thar an uasmhéid comhthéacs agus níorbh fhéidir é a dhlúthú a thuilleadh. Tosóidh do chéad teachtaireacht eile seisiún úr."
@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "Fo-ordú /memory anaithnid. Úsáid: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Ní féidir ach le riarthóirí gateway an mód ceadaithe buan a athrú."
-  heartbeat:
-    unavailable: "Níl buillí croí ar fáil (gan seisiún)."
-    paused: "⏸ Buille croí ar sos: {prompt}"
-    none_set: "Níl aon bhuille croí socraithe."
-    no_resume: "Níl aon bhuille croí le hatosú."
-    resumed: "▶ Buille croí atosaithe (gach {interval}): {prompt}"
-    cleared: "✓ Buille croí glanta."
-    usage: "Úsáid: /heartbeat every <interval> <leid>  (m.sh. /heartbeat every 10m Seiceáil CI)\nChomh maith: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Eatramh róbheag — is é {min_seconds}s an t-íosmhéid."
-    prompt_required: "Úsáid: /heartbeat every <interval> <leid> — tá an leid riachtanach."
-    invalid_prefix: "Buille croí neamhbhailí"
-    set: "♥ Buille croí socraithe (gach {interval}): {prompt}\nLasann sé mar ghnáthsheal aon uair a bhíonn an seisiún seo díomhaoin agus an t-eatramh caite. Maireann sé fad a ritheann an gateway — úsáid `hermes cron` le haghaidh sceideal buan."
   refine:
     unavailable: "Níl mínchóiriú ar fáil (gan seisiún)."
     nothing_yet: "Níl aon rud le mínchóiriú fós — seol teachtaireacht ar dtús."
@@ -962,8 +950,8 @@ gateway:
     start_failed: "Theip ar /review tosú: {error}"
   subgoal:
     no_goal: "Níl aon sprioc ghníomhach ann. Socraigh ceann le /goal <text>."
-    usage_remove: "Úsáid: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: caithfidh <n> a bheith ina shlánuimhir (innéacs ag tosú ó 1)."
+    usage_remove: "Úsáid: /goal remove <n>"
+    remove_not_int: "/goal remove: caithfidh <n> a bheith ina shlánuimhir (innéacs ag tosú ó 1)."
     removed: "✓ Baineadh fosprioc {index}: {text}"
     cleared_one: "✓ Glanadh {count} fhosprioc."
     cleared_other: "✓ Glanadh {count} fosprioc."
@@ -1497,6 +1485,11 @@ platform:
     prompt_other: "✏️ Eile (clóscríobh freagra)"
     prompt_expired: ⌛ Níl an leid sin ag fanacht le freagra a thuilleadh. Seol do fhreagra mar ghnáth-theachtaireacht.
 slash:
+  folded:
+    goal-add: "Cuir critéir bhreise leis an sprioc ghníomhach nó bainistigh iad"
+    model-runtime: "Scoránaigh am rite codex app-server do shamhlacha OpenAI/Codex"
+    status-egress: "Taispeáin stádas seachfhreastalaí asraoin Docker"
+    help-pages: "Brabhsáil gach ordú agus scil (ar leathanaigh)"
   rewind:
     description: "Athchas go leid níos luaithe chun í a chur in eagar & a athsheoladh, nó gabhlaigh as sin (Esc Esc)"
   approve:
@@ -1583,8 +1576,6 @@ slash:
     description: "Instealladh teachtaireacht tar éis an chéad ghlao uirlise eile gan cur isteach"
   goal:
     description: "Socraigh sprioc sheasta a n-oibríonn Hermes uirthi thar shealanna go dtí go mbaintear amach í"
-  heartbeat:
-    description: "Socraigh leid athfhillteach a thagann isteach sa seisiún seo arís nuair atá sé díomhaoin"
   refine:
     description: "Athbhreithnigh an comhrá seo anois agus sábháil ceachtanna sa chuimhne/sna scileanna"
   review:
@@ -1595,12 +1586,8 @@ slash:
     description: "Scríobh plean cur i bhfeidhm markdown go .hermes/plans/ gan aon rud a rith"
   moa:
     description: "Rith leid amháin tríd an réamhshocrú Mixture of Agents, ansin aischuir do shamhail"
-  subgoal:
-    description: "Cuir critéir bhreise leis an sprioc ghníomhach nó bainistigh iad"
   status:
     description: "Taispeáin eolas faoin seisiún, an tsamhail, comharthaí agus comhthéacs"
-  egress:
-    description: "Taispeáin stádas seachfhreastalaí asraoin Docker"
   context:
     description: "Taispeáin amharc mionsonraithe ar fhuinneog an chomhthéacs le tomhsaire úsáide, miondealú catagóirí, staitisticí dlúthaithe agus tréchur"
   whoami:
@@ -1613,22 +1600,16 @@ slash:
     description: "Taispeáin an chumraíocht reatha"
   model:
     description: "Athraigh an tsamhail (scóip an tseisiúin; --global chun coinneáil)"
-  codex-runtime:
-    description: "Scoránaigh am rite codex app-server do shamhlacha OpenAI/Codex"
   personality:
     description: "Socraigh pearsantacht réamhshainithe"
   statusbar:
     description: "Scoránaigh barra stádais an chomhthéacs/na samhla"
-  battery:
-    description: "Scoránaigh táscaire ceallra dathchódaithe sa bharra stádais"
   timestamps:
     description: "Scoránaigh stampaí ama [HH:MM] ar theachtaireachtaí agus /history"
   diff:
     description: "Taispeáin athruithe git san eolaire oibre"
   verbose:
     description: "Rothlaigh taispeáint dul chun cinn uirlisí: off -> new -> all -> verbose"
-  focus:
-    description: "Scoránaigh amharc fócais — taispeáin do leid agus an freagra deiridh amháin"
   footer:
     description: "Scoránaigh buntásc meiteashonraí am rite an gateway ar fhreagraí deiridh"
   yolo:
@@ -1641,8 +1622,6 @@ slash:
     description: "Mód tapa — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Taispeáin nó athraigh craiceann/téama na taispeána"
-  indicator:
-    description: "Roghnaigh stíl an táscaire gnóthach TUI"
   voice:
     description: "Scoránaigh mód gutha"
   wake:
@@ -1661,8 +1640,6 @@ slash:
     description: "Liostáil cuachta scileanna (ailiasanna /<name> do scileanna iomadúla)"
   pet:
     description: "Scoránaigh nó uchtaigh mascóid petdex (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Gin peata petdex nua ó chur síos"
   learn:
     description: "Foghlaim scil in-athúsáidte ó rud ar bith a chuireann tú síos (eolairí, URLanna, an comhrá seo, nótaí)"
   init:
@@ -1683,8 +1660,6 @@ slash:
     description: "Ceangail uirlisí brabhsálaí le do bhrabhsálaí beo den teaghlach Chromium trí CDP"
   plugins:
     description: "Liostáil breiseáin suiteáilte agus a stádas"
-  commands:
-    description: "Brabhsáil gach ordú agus scil (ar leathanaigh)"
   help:
     description: "Taispeáin na horduithe atá ar fáil (liostálann /help skills orduithe scileanna, scagann /help <text>)"
   palette:
@@ -1693,12 +1668,8 @@ slash:
     description: "Atosaigh an gateway go réidh tar éis rití gníomhacha a dhraenáil"
   usage:
     description: "Taispeáin úsáid comharthaí agus teorainneacha ráta; fuasclaíonn `reset` athshocrú teorann Codex bainc"
-  subscription:
-    description: "Féach ar do phlean Nous agus athraigh é sa bhrabhsálaí"
   login:
     description: "Sínigh isteach le cuntas Nous (coinníonn sé do nascóirí)"
-  topup:
-    description: "Taispeáin d'iarmhéid Nous agus bainistigh billeáil ar an bportal"
   backup:
     description: "Pictiúir staide agus cartlanna próifíle inroinnte (snapshot, export, import)"
   billing:
@@ -2636,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "níor braitheadh aon chadhnra, mar sin ní thaispeánfar rud ar bith anseo"
     battery_currently: " — {reading} faoi láthair"
     battery_state: "Táscaire cadhnra {state}{detail}"
-    battery_usage: "Úsáid: /battery [on|off|status]"
+    battery_usage: "Úsáid: /statusbar battery [on|off|status]"
     battery_on: "Táscaire cadhnra ar{detail}"
     battery_off: "Táscaire cadhnra as"
     latency_label: "{value}s"
@@ -2741,7 +2712,7 @@ cli:
       valid_scope: "Scóip:        seisiún amháin de réir réamhshocraithe, --global chun coinneáil"
       effort_set: "✓ Iarracht réasúnaíochta socraithe go '{effort}' {scope}"
     indicator:
-      usage: "Úsáid: /indicator [{styles}]"
+      usage: "Úsáid: /statusbar indicator [{styles}]"
       status: "Stíl an táscaire gnóthach: {style}"
       unknown_style: "(._.) Stíl táscaire anaithnid: {arg}"
       label: "Stíl an táscaire gnóthach"
@@ -2761,12 +2732,12 @@ cli:
       progress_save: "┊ ag sábháil…"
       progress_drawing: "┊ ag tarraingt {state}…"
       describe_prompt: "(o_o) Déan cur síos ar do pheata: "
-      usage: "(o_o) Úsáid: /hatch <description>  (m.sh. /hatch sionnach cibear bídeach)"
+      usage: "(o_o) Úsáid: /pet hatch <description>  (m.sh. /pet hatch sionnach cibear bídeach)"
       default_name: "Peata"
       designing: "(o_o) Ag dearadh '{concept}'… (nóiméad de ghlaonna ar an tsamhail íomhá)"
       base_failed: "(x_x) Níorbh fhéidir buncuma a ghiniúint: {error}"
       no_base_draft: "(x_x) Níor tháinig aon bhundréacht ar ais — bain triail eile as."
-      failed: "(x_x) Theip ar /hatch: {error}"
+      failed: "(x_x) Theip ar /pet hatch: {error}"
       hatched: "(^_^)b Tá {name} gortha agus uchtaithe — léimfidh sé isteach ar ball beag!"
     pet:
       is_out: "(^_^)b Tá {name} amuigh — léimfidh sé isteach ar ball beag."
@@ -3089,20 +3060,6 @@ cli:
       remote_gateway: "Bainistíonn /browser connect agus /browser disconnect brabhsálaí Chromium ar óstach an gheata — ar fáil ach amháin le geata áitiúil."
       checking: "Ag seiceáil dífhabhtú cianda an bhrabhsálaí Chromium ag {url}..."
       status_gateway_default: "🌐 Brabhsálaí: inneall réamhshocraithe brabhsálaí an gheata (gan nasc beo CDP)"
-    heartbeat:
-      label: "Buillí croí"
-      paused: "⏸ Buille croí curtha ar sos: {prompt}"
-      none_set: "Níl aon bhuille croí socraithe."
-      none_to_resume: "Níl aon bhuille croí le hatosú."
-      resumed: "▶ Buille croí atosaithe (gach {interval}): {prompt}"
-      cleared: "✓ Buille croí glanta."
-      usage: "Úsáid: /heartbeat every <interval> <prompt>   (m.sh. /heartbeat every 10m Seiceáil CI)"
-      usage_also: "Chomh maith: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Eatramh róbheag — is é {min_seconds}s an t-íosmhéid."
-      prompt_required: "Úsáid: /heartbeat every <interval> <prompt> — tá an leid riachtanach."
-      invalid_label: "Buille croí neamhbhailí"
-      set: "♥ Buille croí socraithe (gach {interval}): {prompt}"
-      set_note: "Lasann sé mar ghnáthsheal aon uair a bhíonn an seisiún díomhaoin agus an t-eatramh caite. /heartbeat pause | resume | clear le bainistiú; ní mhaireann sé ach fad a bhíonn an próiseas Hermes seo ag rith — úsáid `hermes cron` le haghaidh sceideal buan."
     refine:
       nothing_yet: "Níl aon rud le mionchoigeartú fós — seol teachtaireacht ar dtús."
       empty: "Níl aon rud le mionchoigeartú fós — tá an comhrá folamh."
@@ -3121,8 +3078,8 @@ cli:
       goal_defers_note: "Nóta: tá /goal gníomhach ag stiúradh an tseisiúin seo — cuirtear múscailtí lúibe siar go gcríochnóidh an sprioc, go gcuirfear ar sos í, nó go bpáirceálfar í."
     subgoal:
       no_goal: "Níl aon sprioc ghníomhach ann. Socraigh ceann le /goal <text>."
-      usage_remove: "Úsáid: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: caithfidh <n> a bheith ina shlánuimhir (innéacs ó 1)."
+      usage_remove: "Úsáid: /goal remove <n>"
+      remove_needs_int: "/goal remove: caithfidh <n> a bheith ina shlánuimhir (innéacs ó 1)."
       removed: "✓ Baineadh fosprioc {index}: {text}"
       cleared_one: "✓ Glanadh {count} fhosprioc."
       cleared_other: "✓ Glanadh {count} fosprioc."
@@ -3145,7 +3102,7 @@ cli:
       editor_failed: "(>_<) Níorbh fhéidir an t-eagarthóir a oscailt: {error}"
       empty: "(._.) Leid fholamh — níor seoladh aon rud."
     focus:
-      usage: "Úsáid: /focus [on|off|status]"
+      usage: "Úsáid: /verbose focus [on|off|status]"
     toggle:
       save_failed: "Theip ar shocrú {setting} a shábháil i config.yaml"
     footer:
@@ -3930,11 +3887,11 @@ tips:
   t338: "Taispeánann /status eolas an tseisiúin ar aon amharc: ID, teideal, samhail, úsáid comharthaí, agus am caite."
   t339: "Ceanglaíonn /image <path> comhad íomhá áitiúil le do chéad leid eile gan greamú ná tarraingt-agus-scaoileadh."
   t340: "Taispeánann /platforms stádas ceangail an gateway agus na n-ardán teachtaireachtaí ó laistigh den chomhrá."
-  t341: "Leathanaíonn /commands an liosta iomlán d'orduithe slaise + scileanna suiteáilte — úsáideach ar ardáin gan comhlánú táib."
+  t341: "Leathanaíonn /help an liosta iomlán d'orduithe slaise + scileanna suiteáilte — úsáideach ar ardáin gan comhlánú táib."
   t342: "Liostaíonn /toolsets gach tacar uirlisí atá ar fáil ionas go mbeidh a fhios agat cad a ghlacann -t/--toolsets leis."
   t343: "Scoránaíonn /voice tts mód TTS amháin — freagraíonn an gníomhaire os ard ach clóscríobhann tú do leideanna fós."
   t344: "Athscanann /reload skills ~/.hermes/skills/ ionas go dtagann scileanna drop-in chun cinn gan an seisiún a atosú."
-  t345: "Roghnaíonn /indicator kaomoji|emoji|unicode|ascii stíl an táscaire gnóthach TUI a thaispeántar le linn rití gníomhaire."
+  t345: "Roghnaíonn /statusbar indicator kaomoji|emoji|unicode|ascii stíl an táscaire gnóthach TUI a thaispeántar le linn rití gníomhaire."
   t346: "Uaslódálann /debug upload achoimre (leaganacha, eochracha cumraíochta, comhaireamh earráidí; gan téacs loga) agus filleann nasc inroinnte — oibríonn sé sa chomhrá freisin."
   t347: "Is é hermes -z \"<prompt>\" an aon-uaire is glaine: an freagra deiridh ar stdout, gan aon rud eile — foirfe le haghaidh píopála i scripteanna."
   t348: "Instealann hermes chat --pass-session-id ID an tseisiúin i leid an chórais ionas gur féidir leis an ngníomhaire tagairt dó féin."

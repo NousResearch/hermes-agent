@@ -22,7 +22,7 @@ We value contributions in this order:
 
 ## Contribution rubric
 
-The project's intent layer, summarised in the root `AGENTS.md`; this is the long form with the
+The project's intent layer, summarised in `CONTRIBUTING.md`; this is the long form with the
 examples. Hermes ships a lot: most merges are bug fixes and the product surface (platforms,
 providers, models, desktop/TUI features) expands on purpose. The restraint targets the core agent
 and the model tool schema, where every addition is paid for on every API call: expansive at the

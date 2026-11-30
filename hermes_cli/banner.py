@@ -198,7 +198,11 @@ def get_latest_release_tag(repo_dir: Optional[Path] = None) -> Optional[tuple]:
     """
     def _compute():
         rd = repo_dir or _resolve_repo_dir()
-        tag = source_check._git_stdout(["describe", "--tags", "--abbrev=0"], cwd=rd, timeout=3) if rd else None
+        # Canary tags (v1.2.3+canary.<stamp>) mark CI builds, not releases: describe prefers
+        # the nearest tag, so a checkout just past a canary reports one and the banner builds
+        # a release URL that 404s. Exclude them so the label names a real release.
+        tag = source_check._git_stdout(
+            ["describe", "--tags", "--abbrev=0", "--exclude", "*+*"], cwd=rd, timeout=3) if rd else None
         return (tag, f"{_RELEASE_URL_BASE}/{tag}") if tag else None
     return _memo("_latest_release_cache", _compute)
 

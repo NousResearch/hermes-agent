@@ -13,6 +13,7 @@ import { FloatBox } from './appChrome.js'
 import { BillingOverlay } from './billingOverlay.js'
 import { ConnectionSetupOverlay } from './connectionSetupOverlay.js'
 import { ConnectorsOverlay } from './connectorsOverlay.js'
+import { GoalModal } from './goalModal.js'
 import { SecretPrompt, SudoPrompt, VaultCodePrompt, VaultSaveLoginPrompt, VaultUnlockPrompt } from './maskedPrompt.js'
 import { ModelPicker } from './modelPicker.js'
 import { OverlayHint } from './overlayControls.js'
@@ -364,6 +365,17 @@ export function FloatingOverlays({
       render: width => (
         <FloatBox color={theme.color.border}>
           <PetPicker gw={gw} maxWidth={width} onClose={() => patchOverlayState({ petPicker: false })} t={theme} />
+        </FloatBox>
+      )
+    })
+  }
+
+  if (overlay.goals) {
+    widgets.push({
+      id: 'goals',
+      render: width => (
+        <FloatBox color={theme.color.border}>
+          <GoalModal cols={width} gw={gw} maxWidth={width} onClose={() => patchOverlayState({ goals: false })} sessionId={sid} t={theme} />
         </FloatBox>
       )
     })

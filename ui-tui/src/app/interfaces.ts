@@ -287,6 +287,8 @@ export interface OverlayState {
   confirm: ConfirmReq | null
   connection: ConnectionOverlayState | null
   connectors: boolean
+  /** The /goal management overlay (F8): contract, criteria, gates, wait barrier. */
+  goals: boolean
   /** Ambient widget apps — glanceable dock, non-blocking (never in $isBlocked). */
   ambient: ActiveWidget[]
   /** Modal widget app — owns input, blocks the composer. */

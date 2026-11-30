@@ -16,9 +16,9 @@ import types
 import unittest
 from unittest.mock import MagicMock, patch
 
+from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
 from tools.delegate_tool import (
     DELEGATE_BLOCKED_TOOLS,
-    DELEGATE_TASK_SCHEMA,
     _get_max_concurrent_children,
     delegate_task,
     _build_child_agent,

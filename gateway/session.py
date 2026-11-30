@@ -231,7 +231,7 @@ def _slack_tools_loaded() -> bool:
     intentionally not per-session). False on any error so a bad config never promises tools.
     """
     try:
-        from tools.mcp_tool_discovery import get_registered_mcp_server_names
+        from tools.mcp.discovery import get_registered_mcp_server_names
         if any("slack" in name.lower() for name in get_registered_mcp_server_names()):
             return True
     except Exception:
@@ -1167,9 +1167,11 @@ class SessionStore(
         ``updated_at``: a background write must not make an idle session look fresh.
 
         Internal bookkeeping must not advance the user-activity clock used by housekeeping
-        and restart recovery.
+        and restart recovery. Turns (a room's silence decision) and every Slack thread reply (its
+        watermark) write these, so they save only the row (a full rewrite only as fallback; #133891,
+        #158204).
         """
-        return self._update_entry(session_key, lambda e: e.metadata.__setitem__(key, value))
+        return self._update_entry_metadata(session_key, lambda e: e.metadata.__setitem__(key, value))
 
     def set_model_override(self, session_key: str, override: Optional[dict[str, Any]]) -> None:
         """Persist (or clear, with ``None``) the /model override; non-secret keys only."""

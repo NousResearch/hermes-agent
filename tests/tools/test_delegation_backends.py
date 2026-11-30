@@ -77,6 +77,7 @@ def _home(tmp_path, monkeypatch, delegation: dict, plugins=("probe-options",), d
 
 
 def _definition():
+    import tools.delegate_task_tool  # registers delegate_task
     from tools.registry import registry
     return registry.get_definitions({"delegate_task"})[0]["function"]
 

@@ -52,7 +52,7 @@ def _delegate(agent) -> dict:
 
 def test_the_build_scope_picks_the_schema_and_the_agent_keeps_it():
     import model_tools
-    from tools.delegate_tool import oneshot_delegate_function
+    from tools.delegate_task_tool import oneshot_delegate_function
     from tools.mcp_tool_agent import refresh_agent_mcp_tools
 
     background = _built(inline=False)
@@ -76,7 +76,7 @@ def test_a_session_keeps_its_mode_until_a_new_session():
     """Operator flips interim back on mid-session, then the cached agent is evicted: the fresh agent is built
     for background, but the session pin restores the joined schema the model has been seeing, and dispatch
     follows the pin. A new session (no pin) takes the new setting."""
-    from tools.delegate_tool import session_joins_delegation
+    from tools.delegate_task_tool import session_joins_delegation
     from tools.mcp_tool_agent import restore_agent_tool_prefix, tool_pin_version
 
     first = _built(inline=True)
@@ -102,7 +102,7 @@ def test_a_restored_mode_survives_a_later_tools_refresh(refresh, pinned_inline):
     """The pin is authoritative: a fresh agent built for the other mode restores the session's variant, and a later
     rebuild from fresh definitions (which reads the agent's frozen decision) keeps it instead of flipping the chat
     mid-conversation to whatever the current config says."""
-    from tools.delegate_tool import session_joins_delegation
+    from tools.delegate_task_tool import session_joins_delegation
     from tools.mcp_tool_agent import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
 
     first = _built(inline=pinned_inline)

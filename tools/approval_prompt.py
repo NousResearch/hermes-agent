@@ -12,7 +12,7 @@ import sys
 import threading
 from tools import approval_context as _ctx, approval_gateway_wait as _gw
 from tools.approval_human_wait import activity_heartbeat, human_wait_window
-from tools.interrupt import is_interrupted
+from tools.context import is_interrupted
 
 logger = logging.getLogger("tools.approval")
 

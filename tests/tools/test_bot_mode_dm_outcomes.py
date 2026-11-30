@@ -9,7 +9,8 @@ from gateway.session_authority import admission_row
 from gateway.session_bot import _result
 from gateway.session_results import retain_result
 from persistence_assembly import open_persistence, profile_scope
-from tools import bot_mode_dm, bot_mode_dm_outcome
+from tools import bot_mode_dm_outcome
+from tools.message_agent_tool import message_agent_tool
 from tests.fixtures.storage_seed import seed_session
 
 from tests.tools.test_bot_mode_dm import _FakeAgent, _canonical_target, _capture_spawn, _fresh_probe_cache, _managed_home
@@ -22,7 +23,7 @@ def test_constraints_and_expecting_reach_the_teammate_as_labelled_lines(tmp_path
     authority = _canonical_target(monkeypatch, home / "profiles" / "researcher")
     _capture_spawn(monkeypatch)
 
-    bot_mode_dm.message_agent_tool("researcher", "Summarize the Q3 report.", agent=_FakeAgent(home),
+    message_agent_tool("researcher", "Summarize the Q3 report.", agent=_FakeAgent(home),
                                    constraints="under 20 words, no lists", expecting="a one-line summary")
 
     assert authority.calls[0][1]["message"].endswith(

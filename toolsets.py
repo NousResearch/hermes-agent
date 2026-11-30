@@ -2,6 +2,8 @@
 
 from typing import Dict, List, Any, Set, Optional, Tuple
 
+from tools.registry import registry as tool_registry
+
 
 # Shared tool list for CLI and all messaging platform toolsets (edit once, all
 # platforms follow). Desktop GUI affordances are deliberately NOT here: they live
@@ -34,6 +36,9 @@ _HERMES_CORE_TOOLS = [
     # Service-gated connector account status and authorization links.
     "manage_connections",
 ]
+# An assignment and not a method call: a process that started on a release up to v0.23.5 keeps its
+# loaded registry after an update and imports this file against it.
+tool_registry.core_tool_names = frozenset(_HERMES_CORE_TOOLS)
 
 # Webhook payloads are untrusted third-party content: no file/system execution.
 _HERMES_WEBHOOK_SAFE_TOOLS = ["web_search", "web_extract", "vision_analyze", "clarify"]

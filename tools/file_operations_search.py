@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
-from tools import interrupt as tool_interrupt
+from tools import context as tool_interrupt
 from tools.file_operations_common import ExecuteResult, SearchMatch, SearchResult
 
 _MACOS_TCC_PROTECTED_HOME_DIRS = (

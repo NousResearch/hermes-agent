@@ -136,7 +136,7 @@ def publish_progress(turn, event_type, name, preview, kwargs) -> None:
             event_type, name, preview, kwargs, show_reasoning=show_reasoning(turn)))
         return
     if event_type == "tool.progress":
-        from agent.tool_progress_relay import tool_progress_payload
+        from tools.context import tool_progress_payload
         turn._publish_execution(event_type, tool_progress_payload(name, preview, kwargs))
         return
     if event_type != "reasoning.available" and event_type not in _MOA_KEYS:

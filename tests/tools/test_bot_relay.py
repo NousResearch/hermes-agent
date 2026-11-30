@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools import bot_relay
-from tools.bot_mode_dm import (
+from tools.message_agent_tool import (
     MESSAGE_AGENT_TOOL_NAME,
     ensure_message_agent_tool,
     message_agent_tool,
@@ -186,13 +186,14 @@ def test_waiter_is_a_runner_entrypoint_the_approval_gate_lets_through(root):
     import shlex
 
     from tools.approval import detect_dangerous_command
+    from tools.bot_mode_dm import runner_script
 
     env = {"id": "b" * 32, "target_handle": "researcher", "target_connection": "ssh-vps"}
     cmd = bot_relay.waiter_command(root, env)
     parts = shlex.split(cmd)
 
     assert detect_dangerous_command(cmd)[0] is False, cmd
-    assert parts[1].endswith("bot_mode_dm.py") and parts[2] == "--wait-reply"
+    assert parts[1].endswith(Path(runner_script()).name) and parts[2] == "--wait-reply"
     assert parts[3] == str(bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{'b' * 32}.json")
     assert parts[4:] == ["@researcher on ssh-vps", str(bot_relay.REPLY_WAIT_SECONDS)]
 

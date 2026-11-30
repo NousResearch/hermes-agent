@@ -105,7 +105,7 @@ def test_author_replies_with_the_code_it_is_deleted_and_never_a_turn_or_a_log_li
 
 def test_another_member_or_an_unrelated_group_message_is_not_taken_as_the_code(loop, monkeypatch):
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     monkeypatch.setattr("gateway.session_vault_prompt.CODE_TIMEOUT_S", 2)
     adapter = _adapter()
     out = {}
@@ -128,7 +128,7 @@ def test_a_late_reply_to_an_ended_card_is_still_deleted_and_never_a_turn(loop, m
     """After the request times out the card is forgotten as a request, not as a code card: a late reply
     carrying the code must not fall through to the agent as chat text."""
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     monkeypatch.setattr("gateway.session_vault_prompt.CODE_TIMEOUT_S", 1)
     adapter = _adapter()
     out = {}

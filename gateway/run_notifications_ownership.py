@@ -152,12 +152,18 @@ class GatewayNotificationOwnershipMixin:
             if row.ended_at and row.end_reason in _USER_BOUNDARY_END_REASONS:
                 return "terminal", session_id, row
             config = row.model_config
-            # A route still naming a subagent row no chat owns is a stale capture: the turn's route self-heal
-            # (is_delegate_child_row) moves off it before resolving, so judge it as the turn will, by the walk
-            # below (a marker climbs to a parent that must exist and be open; markerless rows are terminal).
-            if session_id == current_session_id and not is_delegate_child_row(
-                    {"model_config": config, "created_source": row.created_source}):
-                return "deliver", session_id, row
+            if session_id == current_session_id:
+                if not is_delegate_child_row({"model_config": config, "created_source": row.created_source}):
+                    return "deliver", session_id, row
+                # A route still naming a subagent row no chat owns is a stale capture: the turn's route
+                # self-heal moves off it and walks its marker to the parent, so a markerless row is dropped
+                # and a marked one is deliverable only while that parent is. Admission still checks the route
+                # as saved, so a deliverable completion keeps the row it names as its target.
+                parent = _delegate_parent(config)
+                if not parent:
+                    return "terminal", session_id, row
+                verdict, _owner, _target = await self._lookup_completion_owner(parent)
+                return verdict, session_id, (row if verdict != "retry" else None)
             # A hop compressed into the current route is its conversation (a resumed delegate run), as
             # admission rules: climbing past it would reach the parent the run was spawned from.
             if current_session_id and row.end_reason == "compression":

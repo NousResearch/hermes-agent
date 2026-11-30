@@ -615,9 +615,10 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         with store._lock:  # the capture: the route names the worker, written without switch_session
             store._entries[entry.session_key] = replace(entry, session_id="worker")
             store._save()
-        resolved = []
+        resolved, admitted = [], []
 
         async def accept(event):  # the turn path: get_or_create_session heals the route, then resolution
+            admitted.append(event.metadata["gateway_session_id"])
             current = await runner.async_session_store.get_or_create_session(source)
             result = await runner._resolve_async_delegation_session(current, event.metadata["gateway_session_id"])
             resolved.append(result.session_id if result else None)
@@ -635,3 +636,5 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         assert row is not None
         target = {"worker": "worker", "parent": parent}.get(delivered_to)
         assert (row["delivery_state"], resolved) == (("delivered", [target]) if target else ("dropped", []))
+        # Admission checks the route as saved, before the turn heals it: a deliverable completion names that row.
+        assert admitted == (["worker"] if target else [])

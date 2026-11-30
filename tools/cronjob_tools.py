@@ -64,7 +64,7 @@ from cron.job_args import (
     _validate_cron_script_path)
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
-from tools.delegate_tool_config import _get_max_async_children
+from agent.subagents.config import _get_max_async_children
 from tools.registry import registry, tool_error
 
 
@@ -616,7 +616,7 @@ def _try_dispatch_background_run(
         pass
 
     try:
-        from tools.async_delegation import _current_origin_session_id, dispatch_async_delegation
+        from agent.subagents.background import _current_origin_session_id, dispatch_async_delegation
         origin_session_id = _current_origin_session_id()
     except Exception as e:
         logger.warning(

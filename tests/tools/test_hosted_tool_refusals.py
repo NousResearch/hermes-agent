@@ -135,7 +135,7 @@ def test_transcription_reads_no_host_audio(tmp_path, no_spawn):
 
 
 def test_delegation_spawns_no_child_agent():
-    from tools.delegate_tool import delegate_task
+    from agent.subagents.spawn import delegate_task
 
     class Parent:
         def __getattr__(self, name):

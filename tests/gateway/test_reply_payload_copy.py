@@ -13,7 +13,7 @@ from hermes_cli.active_sessions import ActiveSessionRefusal
 from hermes_cli.cli_backtrack import BacktrackResend
 from hermes_cli.plugins_cmd_install import _ConsentRefusal
 from persistence.sqlite._state.repair import _ProbeFailure
-from tools.process_registry_notifications import TimelineNotification
+from agent.completion_notices.rendering import TimelineNotification
 
 _db_error = sqlite3.OperationalError("disk I/O error")
 _db_error.sqlite_errorcode = 778

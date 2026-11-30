@@ -131,7 +131,7 @@ def _stop_cli_wake_word() -> None:
 
 
 def _interrupt_async_delegations() -> None:
-    from tools.async_delegation import interrupt_all
+    from agent.subagents.background import interrupt_all
     interrupt_all(reason="CLI shutdown")
 
 

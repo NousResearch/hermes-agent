@@ -1,17 +1,19 @@
-"""Behavior contracts for Windows MSIX uap13:AutoUpdate inspection in release_artifacts (PR 8a).
+"""Behavior contracts for Windows MSIX uap13:AutoUpdate inspection (PR 8a).
 
 Verifies:
-- bundle_carries_sideload_autoupdate() validates exact uap13 XML namespace
+- msix_autoupdate.read() reports, and carries() checks, the exact uap13 XML namespace
   (http://schemas.microsoft.com/appx/manifest/uap/windows10/13), whitespace-delimited
   IgnorableNamespaces membership for the bound prefix, exact channel feed URI,
   expected universal MainBundle/@Uri, identity, publisher, version, architecture,
   and <UpdateSettings><OnLaunch> inside each single-arch .msixbundle's nested .msix.
 - Wrong XML namespaces, missing or substring-only IgnorableNamespaces tokens (e.g. uap130),
   wrong MainBundle/@Uri, cross-channel feed URIs, missing OnLaunch, unbound bundles, and
-  corrupt ZIPs fail closed (return False).
-- assemble() records digest-bound windowsAutoUpdate in release-candidates.json when both
-  x64 and arm64 single-arch .msixbundles pass inspection, omits it when either arch fails,
-  and leaves downloads_page labels and stable promotion aliases untouched.
+  corrupt ZIPs fail closed.
+- The Windows bundle job stages those facts as a digest-bound verdict, and a real
+  candidate-manifest run (metadata only, no package bytes) records windowsAutoUpdate in
+  release-candidates.json when both x64 and arm64 bundles pass, omits it when either arch
+  fails or the verdict's digests are not the receipted bundles', and leaves downloads_page
+  labels and stable promotion aliases untouched.
 """
 from __future__ import annotations
 
@@ -24,7 +26,22 @@ from pathlib import Path
 
 import pytest
 
+from tests.ci.desktop_release_roles import stage_step, universal_assembler
+from tests.ci.test_commit_build_staging import shell_step
+from tests.ci.test_desktop_release_tag_admission import _workflow
+from tests.scripts.test_release_r2 import r2_server
+from tests.scripts.test_stable_release import (
+    ATTEMPT, RECEIPT_COMMIT, WINDOWS_VERSION, _calls, _fake_stable_context, _receipt_env, _stage_darwin_handoff,
+    _stage_windows_handoff, https_origin,
+)
+
 UAP13_NS = "http://schemas.microsoft.com/appx/manifest/uap/windows10/13"
+
+
+def _carries(bundle: Path, **expected: str) -> bool:
+    from scripts.bundles.msix_autoupdate import carries, read
+
+    return carries(read(bundle), **expected)
 
 
 def _build_nested_arch_bundle(
@@ -87,9 +104,7 @@ def _build_nested_arch_bundle(
     return dest.read_bytes()
 
 
-def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_checks(tmp_path: Path):
-    from scripts.bundles.release_artifacts import bundle_carries_sideload_autoupdate
-
+def test_sideload_autoupdate_inspection_strict_namespace_ignorable_and_uri_checks(tmp_path: Path):
     stable_feed = "https://cdn.example/releases/win32/stable/stable.appinstaller"
     stable_bundle_uri = "https://cdn.example/releases/tag/rc.1-v1.2.4/HermesBundled-2026.7988.2224.0-win.msixbundle"
     canary_feed = "https://cdn.example/releases/win32/canary/canary.appinstaller"
@@ -112,7 +127,7 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
     # Valid stable bundle (default prefix uap13) passes.
     good = tmp_path / "good-stable-x64.msixbundle"
     _build_nested_arch_bundle(good, **common, feed_uri=stable_feed, bundle_uri=stable_bundle_uri)
-    assert bundle_carries_sideload_autoupdate(good, **check_kwargs) is True
+    assert _carries(good, **check_kwargs) is True
 
     # Valid bundle using an alternate XML prefix bound to the exact uap13 namespace & listed in IgnorableNamespaces passes.
     alt_prefix = tmp_path / "alt-prefix.msixbundle"
@@ -124,7 +139,7 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
         uap13_prefix="au13",
         ignorable_namespaces="uap5 au13",
     )
-    assert bundle_carries_sideload_autoupdate(alt_prefix, **check_kwargs) is True
+    assert _carries(alt_prefix, **check_kwargs) is True
 
     # Valid canary bundle with MakeAppx OPC percent-encoded '+' (%2B) in ZIP member name passes.
     good_canary = tmp_path / "good-canary-arm64.msixbundle"
@@ -139,7 +154,7 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
         inner_manifest_filename="HermesBundled-0.23.5+canary.20261130T140414Z-win-arm64.msix",
         inner_zip_member="HermesBundled-0.23.5%2Bcanary.20261130T140414Z-win-arm64.msix",
     )
-    assert bundle_carries_sideload_autoupdate(
+    assert _carries(
         good_canary,
         expected_feed_uri=canary_feed,
         expected_bundle_uri=canary_bundle_uri,
@@ -158,7 +173,7 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
         bundle_uri=stable_bundle_uri,
         uap13_xmlns="http://schemas.microsoft.com/appx/manifest/uap/windows10/12",
     )
-    assert bundle_carries_sideload_autoupdate(wrong_ns, **check_kwargs) is False
+    assert _carries(wrong_ns, **check_kwargs) is False
 
     # Missing IgnorableNamespaces token (or substring-only decoy like uap130) MUST be rejected.
     missing_ign = tmp_path / "missing-ignorable.msixbundle"
@@ -169,7 +184,7 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
         bundle_uri=stable_bundle_uri,
         ignorable_namespaces="uap5 uap10 desktop4 desktop6",
     )
-    assert bundle_carries_sideload_autoupdate(missing_ign, **check_kwargs) is False
+    assert _carries(missing_ign, **check_kwargs) is False
 
     decoy_ign = tmp_path / "decoy-ignorable.msixbundle"
     _build_nested_arch_bundle(
@@ -179,7 +194,7 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
         bundle_uri=stable_bundle_uri,
         ignorable_namespaces="uap5 uap130",
     )
-    assert bundle_carries_sideload_autoupdate(decoy_ign, **check_kwargs) is False
+    assert _carries(decoy_ign, **check_kwargs) is False
 
     # Wrong MainBundle/@Uri (e.g. canary path inside stable) MUST be rejected.
     wrong_bundle_uri = tmp_path / "wrong-bundle-uri.msixbundle"
@@ -189,24 +204,24 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
         feed_uri=stable_feed,
         bundle_uri="https://cdn.example/releases/win32/canary/HermesBundled-2026.7988.2224.0-win.msixbundle",
     )
-    assert bundle_carries_sideload_autoupdate(wrong_bundle_uri, **check_kwargs) is False
+    assert _carries(wrong_bundle_uri, **check_kwargs) is False
 
     # Cross-channel feed URI, missing OnLaunch, unbound bundle, and corrupt ZIP fail closed.
     wrong_feed = tmp_path / "wrong-feed.msixbundle"
     _build_nested_arch_bundle(wrong_feed, **common, feed_uri=canary_feed, bundle_uri=stable_bundle_uri)
-    assert bundle_carries_sideload_autoupdate(wrong_feed, **check_kwargs) is False
+    assert _carries(wrong_feed, **check_kwargs) is False
 
     no_onlaunch = tmp_path / "no-onlaunch.msixbundle"
     _build_nested_arch_bundle(no_onlaunch, **common, feed_uri=stable_feed, bundle_uri=stable_bundle_uri, include_on_launch=False)
-    assert bundle_carries_sideload_autoupdate(no_onlaunch, **check_kwargs) is False
+    assert _carries(no_onlaunch, **check_kwargs) is False
 
     unbound = tmp_path / "unbound.msixbundle"
     _build_nested_arch_bundle(unbound, **common, feed_uri=None)
-    assert bundle_carries_sideload_autoupdate(unbound, **check_kwargs) is False
+    assert _carries(unbound, **check_kwargs) is False
 
     corrupt = tmp_path / "corrupt.msixbundle"
     corrupt.write_bytes(b"not-a-zip")
-    assert bundle_carries_sideload_autoupdate(corrupt, **check_kwargs) is False
+    assert _carries(corrupt, **check_kwargs) is False
 
 
 _MANIFEST = (
@@ -268,34 +283,45 @@ def _non_utf8_member_name() -> bytearray:
     pytest.param(lambda: _corrupt_lzma("AppxManifest.xml"), id="lzma-part"),
 ])
 def test_a_malformed_nested_package_is_a_false_verdict_not_an_exception(tmp_path: Path, package):
-    """Inspection is advisory: a package it cannot read omits the record instead of aborting assembly."""
-    from scripts.bundles.release_artifacts import bundle_carries_sideload_autoupdate
-
+    """Inspection is advisory: a package it cannot read omits the record instead of aborting the bundle job."""
     bundle = tmp_path / "malformed.msixbundle"
     with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_STORED) as outer:
         outer.writestr("AppxMetadata/AppxBundleManifest.xml",
                        '<Bundle><Identity Name="N" Publisher="P" Version="1.0.0.0"/>'
                        '<Packages><Package Type="application" Architecture="x64" FileName="a.msix"/></Packages></Bundle>')
         outer.writestr("a.msix", bytes(package()))
-    assert bundle_carries_sideload_autoupdate(
+    assert _carries(
         bundle, expected_feed_uri="f", expected_bundle_uri="b", expected_identity="N",
         expected_publisher="P", expected_version="1.0.0.0", expected_arch="x64") is False
 
 
 def test_a_bundle_part_in_a_codec_makeappx_never_uses_is_a_false_verdict(tmp_path: Path):
-    from scripts.bundles.release_artifacts import bundle_carries_sideload_autoupdate
-
     bundle = tmp_path / "lzma-bundle.msixbundle"
     bundle.write_bytes(bytes(_corrupt_lzma("AppxMetadata/AppxBundleManifest.xml")))
-    assert bundle_carries_sideload_autoupdate(
+    assert _carries(
         bundle, expected_feed_uri="f", expected_bundle_uri="b", expected_identity="N",
         expected_publisher="P", expected_version="1.0.0.0", expected_arch="x64") is False
 
 
+@pytest.mark.parametrize("present", [(), ("x64",), ("x64", "x64-again", "arm64")])
+def test_the_bundle_job_stages_no_verdict_without_exactly_one_bundle_per_arch(tmp_path: Path, present):
+    """A universal-only or Store-only build has no per-arch pair; the staging step then includes
+    only the bundles, so recording must write nothing rather than fail the job."""
+    from scripts.bundles.msix_autoupdate import VERDICT_NAME, record
+
+    (tmp_path / "Product-1.2.3-win.msixbundle").write_bytes(b"universal")
+    (tmp_path / "Store-Product-1.2.3-win.msixbundle").write_bytes(b"store")
+    for name in present:
+        (tmp_path / f"Product-{name}-win-{name.split('-')[0]}.msixbundle").write_bytes(b"bundle")
+    assert record(tmp_path) is None
+    assert not (tmp_path / VERDICT_NAME).exists()
+
+
 def _run_assemble(case_dir: Path, *, tag: str, archive: str, win_ver: str, feed_uri: str,
-                  bundle_uri: str, arm64_bound: bool = True) -> dict:
-    """Stage a windows-only candidate (universal + both per-arch bundles) and assemble it."""
-    from scripts.bundles import release_artifacts as artifacts
+                  bundle_uri: str, arm64_bound: bool = True, edit_verdict=None) -> dict:
+    """Stage a windows-only candidate (universal + both per-arch bundles + the bundle job's
+    verdict) and assemble it."""
+    from scripts.bundles import msix_autoupdate, release_artifacts as artifacts
     from scripts.releases import handoff
 
     commit = "a" * 40
@@ -344,6 +370,13 @@ def _run_assemble(case_dir: Path, *, tag: str, archive: str, win_ver: str, feed_
         }
         (case_dir / handoff.receipt_name(f"win32-{arch}")).write_text(json.dumps(leg_receipt), encoding="utf-8")
 
+    verdict = msix_autoupdate.record(case_dir)
+    if edit_verdict is not None:
+        edit_verdict(verdict)
+    verdict_file = case_dir / msix_autoupdate.VERDICT_NAME
+    verdict_file.write_text(json.dumps(verdict), encoding="utf-8")
+    win_files.append({"path": verdict_file.name, "size": verdict_file.stat().st_size,
+                      "sha256": hashlib.sha256(verdict_file.read_bytes()).hexdigest()})
     uni_receipt = {
         "schema": 1,
         "tag": archive,
@@ -391,6 +424,7 @@ def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_
     # Both arches bound -> windowsAutoUpdate records exact per-arch digests, while downloads_page keeps manual label.
     manifest_bound = _run_assemble(tmp_path / "both-bound", **stable)
     by_name = {item["path"]: item for item in manifest_bound["files"]}
+    assert "windows-autoupdate.json" not in by_name  # Read by assembly, never published.
     assert manifest_bound["windowsAutoUpdate"] == {
         "channel": "stable",
         "version": win_ver,
@@ -405,6 +439,28 @@ def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_
     # Missing binding on arm64 -> windowsAutoUpdate omitted completely (all-or-nothing).
     manifest_partial = _run_assemble(tmp_path / "arm64-unbound", **stable, arm64_bound=False)
     assert "windowsAutoUpdate" not in manifest_partial
+
+
+@pytest.mark.parametrize("edit", [
+    pytest.param(lambda verdict: verdict["bundles"]["arm64"].update(sha256="0" * 64), id="other-arm64-bytes"),
+    pytest.param(lambda verdict: verdict["bundles"]["x64"].update(facts=verdict["bundles"]["arm64"]["facts"]),
+                 id="arm64-facts-as-x64"),
+    pytest.param(lambda verdict: verdict.update(schema=2), id="unknown-schema"),
+])
+def test_assemble_trusts_verdict_facts_only_for_the_receipted_bundle_bytes(tmp_path: Path, monkeypatch, edit):
+    """The verdict is receipt-bound, but its facts count only for the per-arch bundle whose
+    digest the same receipt binds: facts about other bytes or another arch record nothing."""
+    from scripts.releases import r2
+
+    monkeypatch.setattr(r2, "put", lambda *, tag, key, file, **kwargs: None)
+    archive, win_ver = "rc.1-v1.2.4", "2026.7937.1200.0"
+    manifest = _run_assemble(
+        tmp_path / "case", tag="v1.2.4", archive=archive, win_ver=win_ver,
+        feed_uri="https://cdn.example/releases/win32/stable/stable.appinstaller",
+        bundle_uri=f"https://cdn.example/releases/tag/{archive}/HermesBundled-{win_ver}-win.msixbundle",
+        edit_verdict=edit,
+    )
+    assert "windowsAutoUpdate" not in manifest
 
 
 @pytest.mark.parametrize("bound_to", ["stable", "canary"])
@@ -431,3 +487,44 @@ def test_assemble_gives_a_commit_claim_no_windows_autoupdate_record(tmp_path: Pa
     )
     assert {row["platform"] for row in manifest["packages"]} == {"windows"}
     assert "windowsAutoUpdate" not in manifest
+
+
+def test_a_real_candidate_records_windows_autoupdate_from_the_bundle_jobs_verdict(
+        tmp_path: Path, r2_server, https_origin, monkeypatch):  # health: allow F811 -- pytest injects the imported r2_server and https_origin fixtures by parameter name
+    """The candidate-manifest job downloads metadata only, never the multi-GB per-arch bundles, so
+    the record comes from what the Windows bundle job's own staging step inspected and staged."""
+    from scripts.releases import lanes as lane_set, stable
+
+    https_origin.store = r2_server.store
+    base = https_origin.base
+    built = tmp_path / "built"
+    built.mkdir()
+    _stage_darwin_handoff(built, "arm64")
+    _stage_windows_handoff(built, "x64")
+    _stage_windows_handoff(built, "arm64")
+    release = tmp_path / "apps/desktop/release"
+    release.mkdir(parents=True)
+    universal = "Product-1.2.3-win.msixbundle"
+    (release / universal).write_bytes(b"universal bundle transport fixture")
+    (release / f"Store-{universal}").write_bytes(b"Store bundle transport fixture")
+    for arch in ("x64", "arm64"):
+        _build_nested_arch_bundle(
+            release / f"Product-1.2.3-win-{arch}.msixbundle", identity="test.application", publisher="CN=Test",
+            version=WINDOWS_VERSION, arch=arch, feed_uri=f"{base}/releases/win32/stable/stable.appinstaller",
+            bundle_uri=f"{base}/releases/tag/{ATTEMPT}/{universal}")
+    jobs = _workflow()["jobs"]
+    staged = shell_step(tmp_path, r2_server, "", "", dict(
+        HERMES_BUILD_COMMIT="", HERMES_PAYLOAD_TAG="v1.2.3", HERMES_ARCHIVE_TAG=ATTEMPT,
+        RELEASE_COMMIT=RECEIPT_COMMIT, CLOUDFLARE_R2_PUBLIC_URL=base,
+    ), script=stage_step(jobs[universal_assembler(jobs)])["run"])
+    assert staged.returncode == 0, staged.stdout + staged.stderr
+
+    monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lane_set.DEFAULT))
+    stable.main(["candidate-manifest"],
+                {**_receipt_env(tmp_path, base), "RELEASE_NEEDS": json.dumps(_calls(lane_set.DEFAULT))})
+    manifest = json.loads(r2_server.store[f"releases/tag/{ATTEMPT}/release-candidates.json"][0])
+    files = {item["path"]: item for item in manifest["files"]}
+    assert manifest["windowsAutoUpdate"] == {
+        "channel": "stable", "version": WINDOWS_VERSION,
+        "digests": {arch: files[f"Product-1.2.3-win-{arch}.msixbundle"]["sha256"] for arch in ("x64", "arm64")},
+    }

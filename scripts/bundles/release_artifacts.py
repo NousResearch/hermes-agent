@@ -23,6 +23,7 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable
 from urllib.parse import unquote
 
+from scripts.bundles.msix_autoupdate import VERDICT_NAME as AUTOUPDATE_VERDICT, attested as autoupdate_attested
 from scripts.releases import lanes as lane_set
 from scripts.releases.stable import read_admitted_candidate, accepted_smoke_results, is_commit_claim, validate_candidates
 from scripts.termux.deb_version import deb_version_for_tag
@@ -459,121 +460,6 @@ def validate_windows_arch_bundle(bundle: Path, row: dict) -> None:
         )
 
 
-UAP13_XMLNS = "http://schemas.microsoft.com/appx/manifest/uap/windows10/13"
-APPINSTALLER_XMLNS = "http://schemas.microsoft.com/appx/appinstaller/2017/2"
-
-
-def _inner_msix_name(bundle_manifest: ET.Element, expected_arch: str) -> str | None:
-    pkgs = [
-        p for p in bundle_manifest.findall("{*}Packages/{*}Package")
-        if p.get("Type") == "application"
-    ]
-    if len(pkgs) != 1 or pkgs[0].get("Architecture") != expected_arch:
-        return None
-    return pkgs[0].get("FileName")
-
-
-def _extract_uap13_appinstaller_path(appx_bytes: bytes) -> str | None:
-    """Return the embedded AppInstaller ``File`` path from an MSIX ``AppxManifest.xml``
-    only when ``uap13`` uses the exact Windows 10/13 XML namespace AND its declared XML
-    prefix appears as a whitespace-delimited token in ``<Package IgnorableNamespaces=...>``."""
-    root_ns_prefixes: list[str] = []
-    root: ET.Element | None = None
-    for event, elem in ET.iterparse(io.BytesIO(appx_bytes), events=("start-ns", "start")):
-        if event == "start-ns":
-            prefix, uri = elem
-            if root is None and uri == UAP13_XMLNS and prefix:
-                root_ns_prefixes.append(prefix)
-        elif root is None:
-            root = elem
-    if root is None or not root_ns_prefixes:
-        return None
-    ignorable_tokens = set((root.get("IgnorableNamespaces") or "").split())
-    if not any(prefix in ignorable_tokens for prefix in root_ns_prefixes):
-        return None
-    auto = root.find(f"{{*}}Properties/{{{UAP13_XMLNS}}}AutoUpdate/{{{UAP13_XMLNS}}}AppInstaller")
-    rel_file = auto.get("File", "") if auto is not None else ""
-    return rel_file.replace("\\", "/").lstrip("/") if rel_file else None
-
-
-def _find_opc_zip_member(archive: zipfile.ZipFile, logical_name: str) -> str | None:
-    """Resolve a manifest-declared OPC part name inside an MSIX / MSIXBundle ZIP.
-
-    MakeAppx percent-encodes characters such as ``+`` (``%2B``) and spaces (``%20``)
-    in ZIP member names while keeping literal characters in ``AppxBundleManifest.xml``
-    and ``AppxManifest.xml``.
-    """
-    target = logical_name.replace("\\", "/").lstrip("/")
-    matches = [
-        name for name in archive.namelist()
-        if unquote(name.replace("\\", "/")).lstrip("/").casefold() == target.casefold()
-    ]
-    return matches[0] if len(matches) == 1 else None
-
-
-def _makeappx_codecs_only(archive: zipfile.ZipFile) -> bool:
-    """MakeAppx stores or deflates every part, so a part in any other codec is malformed, not one to decode."""
-    return all(info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) for info in archive.infolist())
-
-
-def bundle_carries_sideload_autoupdate(
-    bundle: Path,
-    *,
-    expected_feed_uri: str,
-    expected_bundle_uri: str,
-    expected_identity: str,
-    expected_publisher: str,
-    expected_version: str,
-    expected_arch: str,
-) -> bool:
-    """Return True iff *bundle* is a single-arch ``.msixbundle`` whose nested ``.msix`` embeds
-    an ignorable ``uap13:AutoUpdate`` ``AppInstaller`` descriptor matching *expected_feed_uri*,
-    *expected_bundle_uri*, identity, publisher, version, and ``<OnLaunch>`` settings."""
-    try:
-        with zipfile.ZipFile(bundle, "r") as outer:
-            if not _makeappx_codecs_only(outer):
-                return False
-            bmanifest = ET.fromstring(outer.read("AppxMetadata/AppxBundleManifest.xml"))
-            b_id = bmanifest.find("{*}Identity")
-            if b_id is None or (
-                b_id.get("Name") != expected_identity
-                or b_id.get("Publisher") != expected_publisher
-                or b_id.get("Version") != expected_version
-            ):
-                return False
-            inner_logical = _inner_msix_name(bmanifest, expected_arch)
-            inner_name = _find_opc_zip_member(outer, inner_logical) if inner_logical else None
-            if not inner_name:
-                return False
-            with outer.open(inner_name, "r") as raw_inner, zipfile.ZipFile(raw_inner, "r") as inner:
-                if not _makeappx_codecs_only(inner):
-                    return False
-                ai_logical = _extract_uap13_appinstaller_path(inner.read("AppxManifest.xml"))
-                ai_member = _find_opc_zip_member(inner, ai_logical) if ai_logical else None
-                if not ai_member:
-                    return False
-                ai = ET.fromstring(inner.read(ai_member))
-    # Unreadable bytes are a False verdict, not an aborted assembly: besides a bad archive or CRC, a
-    # member can carry a corrupt deflate stream (zlib.error), an encryption flag (RuntimeError), a
-    # non-UTF-8 name (ValueError) or an XML encoding expat lacks (LookupError, ValueError).
-    except (OSError, LookupError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error, ET.ParseError):
-        return False
-
-    main_bundle = ai.find(f"{{{APPINSTALLER_XMLNS}}}MainBundle")
-    on_launch = ai.find(f"{{{APPINSTALLER_XMLNS}}}UpdateSettings/{{{APPINSTALLER_XMLNS}}}OnLaunch")
-    return (
-        ai.tag == f"{{{APPINSTALLER_XMLNS}}}AppInstaller"
-        and ai.get("Uri") == expected_feed_uri
-        and ai.get("Version") == expected_version
-        and main_bundle is not None
-        and main_bundle.get("Name") == expected_identity
-        and main_bundle.get("Publisher") == expected_publisher
-        and main_bundle.get("Version") == expected_version
-        and main_bundle.get("Uri") == expected_bundle_uri
-        and on_launch is not None
-    )
-
-
 def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
     if sorted(row["arch"] for row in windows) != ["arm64", "x64"]:
         raise ValueError("Windows metadata must include both architectures")
@@ -592,6 +478,11 @@ def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
 
 
 ALL_HANDOFFS = ("win32-x64", "win32-arm64", "darwin-arm64", "termux", "windows-universal")
+
+
+def _is_candidate_metadata(name: str) -> bool:
+    """Handoff rows the candidate job downloads and reads; every other row is a published file."""
+    return name.startswith("metadata-") or name == AUTOUPDATE_VERDICT
 
 
 def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
@@ -629,12 +520,17 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
     # Package bytes stay bound by their receipt digests; publish() downloads and
     # checks them, and the universal bundle's identity, before anything goes live.
     rows = []
+    autoupdate_verdict = None
     for name, receipt in sorted(by_name.items()):
-        if name.startswith("metadata-"):
+        if _is_candidate_metadata(name):
             file = root / name
             if not file.is_file() or sha256_file(file) != receipt["sha256"]:
                 raise ValueError(f"Candidate local digest mismatch: {name}")
-            rows.append(json.loads(file.read_text(encoding="utf-8-sig")))
+            parsed = json.loads(file.read_text(encoding="utf-8-sig"))
+            if name == AUTOUPDATE_VERDICT:
+                autoupdate_verdict = parsed
+            else:
+                rows.append(parsed)
     universal_name = None
     per_arch_bundles: dict[str, str] = {}
     if "windows" in lanes:
@@ -645,7 +541,7 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
     if len(stores) != ("windows-store" in lanes):
         raise ValueError("Candidate Store bundle differs from the claim's windows-store lane")
     files = [{**row, "url": f"{public_base.rstrip('/')}/{staging_key_for(archive, name)}"}
-             for name, row in sorted(by_name.items()) if not name.startswith("metadata-")]
+             for name, row in sorted(by_name.items()) if not _is_candidate_metadata(name)]
     by_name = {item["path"]: item for item in files}
     packages = []
     for row in rows:
@@ -669,16 +565,17 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
             if win_channel == "canary"
             else f"{base}/releases/tag/{archive}/{universal_name}"
         )
+        # The bundle job inspected the signed bytes; their receipt digests bind its facts to them.
         if all(
-            (root / per_arch_bundles[row["arch"]]).is_file()
-            and bundle_carries_sideload_autoupdate(
-                root / per_arch_bundles[row["arch"]],
+            autoupdate_attested(
+                autoupdate_verdict,
+                arch=row["arch"],
+                sha256=by_name[per_arch_bundles[row["arch"]]]["sha256"],
                 expected_feed_uri=feed_uri,
                 expected_bundle_uri=bundle_uri,
                 expected_identity=row["identity"],
                 expected_publisher=row["publisher"],
                 expected_version=row["version"],
-                expected_arch=row["arch"],
             )
             for row in win_rows
         ):

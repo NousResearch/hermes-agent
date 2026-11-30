@@ -21,6 +21,9 @@ from tools.results import (
 IDEMPOTENT_TOOL_NAMES = frozenset({
     "read_file", "search_files", "web_search", "web_extract", "session_search", "skill_view", "skills_list",
     "browser_snapshot", "browser_console", "browser_get_images",
+    # Deferred-tool bridge lookups: a deterministic catalog query that always "succeeds", so only
+    # the no-progress detector can see a search re-issued for a capability the catalog lacks.
+    "tool_search", "tool_describe",
 })
 
 # Pollers: legitimately re-invoked with identical args; the identical-call NOTICE never fires.
@@ -55,6 +58,13 @@ PROGRESS_RESET_TOOL_NAMES = frozenset({
     "write_file", "patch", "terminal", "execute_code", "browser_click", "browser_type", "browser_press",
     "browser_navigate", "process_manage", "process", "delegate_task", "send_message", "cronjob",
     "cronjob_manage", "todo", "todo_list", "memory", "skill_manage",
+})
+
+# ``action`` values that only read state: an identical-args call that succeeds with a changing
+# result is observation (``delegate_task(action="list")``, ``cronjob(action="status")``), not a
+# replayed side effect, so the successful-replay detector leaves it alone.
+_READ_ONLY_ACTIONS = frozenset({
+    "list", "status", "get", "show", "read", "view", "search", "poll", "wait", "log", "logs", "info", "describe",
 })
 
 _BOOL_FIELDS = ("warnings_enabled", "hard_stop_enabled", "non_interactive_hard_stop_enabled")
@@ -322,6 +332,9 @@ class ToolCallGuardrailController:
         # signature -> a mutating call succeeded since its last failure
         self._progress_since_failure: dict[ToolCallSignature, bool] = {}
         self._no_progress: dict[ToolCallSignature, tuple[str, int]] = {}
+        # Successful-replay streak (#137170): CONSECUTIVE identical (tool, args) calls that each
+        # succeeded, whatever they returned. A state-changing tool re-run returns a fresh id each
+        # time ({"ok": true, "comment_id": N}), so the result-identical streak below never forms.
         self._successful_streak_sig: ToolCallSignature | None = None
         self._successful_streak_count = 0
         self._halt_decision: ToolGuardrailDecision | None = None
@@ -329,20 +342,11 @@ class ToolCallGuardrailController:
         # result resets it, so re-reads after edits and varied polling are never flagged.
         # Identical-call loop-breaker state (agent.stall_guards): tracks the CONSECUTIVE streak of identical
         # (tool, canonical args) calls whose results were also identical. Per-turn, like everything else
-        # here. NOTE: open PR #85352 (patrykkopycinski) tracks no-progress loops ACROSS turns via a
-        # detection window — a different mechanism from this per-turn consecutive streak. Coordinate future
-        # work there.
+        # here.
         self._identical_streak_sig: ToolCallSignature | None = None
         self._identical_streak_result_hash: str = ""
         self._identical_streak_count: int = 0
         self._identical_streak_first_call_id: str = ""
-        # Success-loop breaker (#137170): consecutive identical (tool, args) calls that each
-        # SUCCEED with a FRESH result — a mutating tool appending again returns
-        # {"ok": true, "comment_id": N} with N incrementing, so the result-identical streak
-        # above resets on every call and the replay runs unflagged. Tracks the signature
-        # alone over successful calls; a failure or different args restarts it.
-        self._success_loop_sig: ToolCallSignature | None = None
-        self._success_loop_count: int = 0
         # Batch-cycle loop breaker (port of can1357/oh-my-pi#10521): sequence of
         # (signature, result_hash, repeatable) for every observed call this turn, so a repeating
         # multi-call cycle (A,B,A,B,...) is caught even though it resets the consecutive streak above.
@@ -376,13 +380,10 @@ class ToolCallGuardrailController:
         if signature != self._successful_streak_sig:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
-        # Argument-only replay protection covers non-idempotent successes even when
-        # resource IDs change. Execution/navigation tools need identical-result evidence.
+        # Argument-only replay protection: the (block_after+1)-th identical successful call never runs.
         elif (
             self.config.hard_stop_enabled
-            and not self._is_idempotent(tool_name)
-            and tool_name not in FAILURE_TOLERANT_TOOL_NAMES
-            and not is_stall_guard_repeatable(tool_name)
+            and self._tracks_successful_replay(tool_name, args)
             and self._successful_streak_count >= self.config.no_progress_block_after
         ):
             return self._decide(
@@ -459,7 +460,7 @@ class ToolCallGuardrailController:
         if tool_name in PROGRESS_RESET_TOOL_NAMES or file_mutation_result_landed(tool_name, result):
             self._progress_since_failure.update(dict.fromkeys(self._exact_failure_counts, True))
             self._same_tool_failure_counts.clear()
-        if self._is_idempotent(tool_name):
+        if not self._tracks_successful_replay(tool_name, args):
             self._successful_streak_sig = None
             self._successful_streak_count = 0
         elif signature == self._successful_streak_sig:
@@ -481,6 +482,21 @@ class ToolCallGuardrailController:
 
     def _is_idempotent(self, tool_name: str) -> bool:
         return tool_name in self.config.idempotent_tools
+
+    def _tracks_successful_replay(self, tool_name: str, args: Mapping[str, Any]) -> bool:
+        """Whether an identical-args success counts toward the successful-replay streak.
+
+        Read-only tools have the result-based no-progress detector; execution/navigation tools,
+        pollers and read-only ``action`` calls legitimately re-run while their subject moves, so
+        only identical-result evidence may stop them.
+        """
+        action = args.get("action")
+        return not (
+            self._is_idempotent(tool_name)
+            or tool_name in FAILURE_TOLERANT_TOOL_NAMES
+            or is_stall_guard_repeatable(tool_name)
+            or (isinstance(action, str) and action.strip().lower() in _READ_ONLY_ACTIONS)
+        )
 
     def observe_call(
         self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,
@@ -507,16 +523,6 @@ class ToolCallGuardrailController:
             self._identical_streak_first_call_id = tool_call_id or ""
         count = self._identical_streak_count
 
-        # Success loop: identical (tool, args) succeeding with a fresh result each time
-        # (a side effect lands again and its id increments), which resets the streak above
-        # on every call. Failure restarts the count — only unbroken successful replays grow it.
-        if failed:
-            self._success_loop_sig, self._success_loop_count = None, 0
-        elif signature == self._success_loop_sig:
-            self._success_loop_count += 1
-        else:
-            self._success_loop_sig, self._success_loop_count = signature, 1
-
         notice = kind = None
         if not is_stall_guard_repeatable(tool_name) and count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
             notice, kind = _IDENTICAL_CALL_NOTICE.format(ordinal=_ordinal(count), tool_name=tool_name), "identical_call_streak"
@@ -540,23 +546,12 @@ class ToolCallGuardrailController:
                 if self.config.hard_stop_enabled and laps >= self.config.no_progress_block_after and self._halt_decision is None:
                     self._decide("halt", "identical_cycle_halt", tool_name, laps, signature, period=period)
 
-        # Notice-only, and never for pollers or output-style tools (terminal, execute_code,
-        # web_extract...): a mutating tool re-succeeded with identical args only duplicates
-        # its effect — the fresh result IS the duplication, not progress — but an output-style
-        # tool re-run while its subject moves (a re-run `date`, a `poll-status`) may be
-        # legitimate observation, so those keep the existing result-identical detectors only.
-        if (
-            notice is None and not failed
-            and tool_name not in FAILURE_TOLERANT_TOOL_NAMES
-            and not is_stall_guard_repeatable(tool_name)
-            and self._success_loop_count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD
-        ):
-            notice, kind = (
-                _IDENTICAL_SUCCESS_NOTICE.format(
-                    ordinal=_ordinal(self._success_loop_count), tool_name=tool_name,
-                ),
-                "identical_success_streak",
-            )
+        # Successful replay (streak kept by after_call, which runs first): the fresh result IS the
+        # duplicated effect, not progress. The block itself lives in before_call (hard stops only).
+        success_count = self._successful_streak_count if signature == self._successful_streak_sig else 0
+        if notice is None and not failed and success_count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
+            notice = _IDENTICAL_SUCCESS_NOTICE.format(ordinal=_ordinal(success_count), tool_name=tool_name)
+            kind = "identical_success_streak"
 
         stub = None
         if is_plain_str and count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:

@@ -451,7 +451,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     if 'api_key' in params and (not isinstance(params['api_key'], str) or not params['api_key'].strip()):
         _refuse('api_key', 'must be a non-empty string')
     model = params.get('model')
-    if 'model' in params and (not isinstance(model, str) or not model.strip()):
+    if 'model' in params and not _valid_model(model):
         _refuse('model', 'must be a non-empty string')
     cwd = params.get('cwd', str(resolve_agent_cwd()))
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
@@ -1035,7 +1035,7 @@ def restore_policy(data):
         if ((not is_forward_policy(policy) and
              (policy.source not in surfaces or policy.platform != surfaces[policy.source]))
                 or not isinstance(policy.cwd, str) or not Path(policy.cwd).is_absolute()
-                or not isinstance(policy.model, str) or not policy.model.strip()
+                or not _valid_model(policy.model)
                 or not isinstance(policy.toolsets, (list, tuple))
                 or any(not isinstance(name, str) for name in policy.toolsets)
                 or type(policy.safe_mode) is not bool or type(policy.ignore_user_config) is not bool
@@ -1057,6 +1057,19 @@ def restore_policy(data):
         return replace(policy, toolsets=tuple(policy.toolsets))
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeStoreError('storage_unavailable') from exc
+
+
+def _valid_model(value) -> bool:
+    """A model pick, in the one shape create writes and restore reads.
+
+    Absent means the client picked no route and the profile's current model applies (``picked_route``
+    records only explicit picks), so ``None`` is a complete answer, not a missing one. A client that
+    does send a model must send a real one: blank is refused on both sides so a create that would be
+    refused is never stored and a stored blank is never served. Create and restore share this
+    predicate because they drifted once already: an ACP client that omits ``model`` wrote a receipt
+    that ``restore_policy`` then refused as ``storage_unavailable``, so every such session failed to
+    restore and no transcript was kept."""
+    return value is None or (isinstance(value, str) and bool(value.strip()))
 
 
 def _valid_client_env(value, kind: type = str):

@@ -234,9 +234,13 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
         </QueryClientProvider>
       )
     })
-
-    await waitFor(() => expect(getToolsets).toHaveBeenCalled())
-    expect(getToolsets.mock.calls.some(call => JSON.stringify(call).includes('ops'))).toBe(true)
+    if (redesign) {
+      await waitFor(() => expect(screen.getByTestId('connectors-tab').getAttribute('data-profile')).toBe('"ops"'))
+      expect(getToolsets).not.toHaveBeenCalled()
+    } else {
+      await waitFor(() => expect(getToolsets).toHaveBeenCalled())
+      expect(getToolsets.mock.calls.some(call => JSON.stringify(call).includes('ops'))).toBe(true)
+    }
   })
 
   it.each([
@@ -806,7 +810,12 @@ describe('CapabilitiesView toolset management', { timeout: 60_000 }, () => {
       expect(within(selector).getByText('default — This device (current)')).toBeTruthy()
       fireEvent.click(selector)
       fireEvent.click(await screen.findByRole('option', { name: 'inbox-bot — Homelab' }))
-      await waitFor(() => expect(getToolsets).toHaveBeenCalledWith({ connectionId: 'homelab', profile: 'default' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('connectors-tab').getAttribute('data-profile')).toBe(
+          JSON.stringify({ connectionId: 'homelab', profile: 'default' })
+        )
+      )
+      expect(getToolsets).not.toHaveBeenCalled()
       // Connectors are managed on this page, so its tab offers no hand-off to the agent's settings.
       expect(screen.queryByRole('button', { name: TRANSLATIONS.en.skills.openAgentSettings })).toBeNull()
     } finally {

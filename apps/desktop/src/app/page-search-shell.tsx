@@ -286,7 +286,7 @@ export function PageSearchShell({
         (see app-shell.tsx), so window dragging still works here.
       */}
       {singleScroll ? (
-        <div className="page-scroll" data-slot="page-scroll" ref={node => setScrollNode(node)}>
+        <div className="page-scroll" data-slot="page-scroll" ref={setScrollNode}>
           <ShellHeader
             headerless={headerless}
             hideHeader={hideHeader}
@@ -302,9 +302,9 @@ export function PageSearchShell({
           />
           {showStickyBar ? (
             <>
-              <PageHeaderSentinel ref={node => setSentinelNode(node)} />
+              <PageHeaderSentinel ref={setSentinelNode} />
               <PageStickyBar showTitle={titleCollapsed} tabs={tabStrip} title={pageTitle}>
-                <div className="page-sticky-slot" ref={node => setStickySlot(node)} />
+                <div className="page-sticky-slot" ref={setStickySlot} />
                 {search && <div className="page-header-search">{search}</div>}
                 {searchTrailingAction}
                 {filters ? <div className="page-sticky-filters">{filters}</div> : null}

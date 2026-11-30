@@ -320,22 +320,13 @@
 }
 
 /* A new chat's stage and a page body take the lighter veil (02 · Composer, 06 · Settings/Account). */
-:root[data-shell='portal'] [data-tree-group][data-window-top]:is([data-zone-page], :has([data-chat-landing='true'])),
+:root[data-shell='portal'] [data-tree-group][data-window-top][data-zone-page],
+:root[data-shell='portal'] [data-chat-surface][data-chat-landing='true'],
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
   --artwork-veil: var(--portal-surface-stage-veil);
 }
 
-/* The stage panel of every window-top zone but the sidebar's kind (portal-shell.css), a page body,
-   and the docked composer's floor. */
-:root[data-shell='portal']
-  [data-tree-group][data-window-top]:not(
-    [data-zone-pane='sessions'],
-    [data-zone-pane='files'],
-    [data-zone-pane='review'],
-    [data-zone-pane='chat-items'],
-    [data-zone-pane^='preview-tile']
-  )
-  > [data-panel-header]::before,
+/* Page bodies, the docked composer's floor, and the sticky prompt fade carry the veiled artwork. */
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised],
 :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
 :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
@@ -344,17 +335,8 @@
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
-/* A page's nav panel (Settings 16292:19818) and the side tool panes (Files, Review, Items: the sidebar's
-   kind, Brand rev 491:40755) are the sidebar's veil over the full-strength art. */
-:root[data-shell='portal'] [data-page-surface] :is([data-tour='overlay-nav'], .page-sidebar-panel),
-:root[data-shell='portal']
-  [data-tree-group][data-window-top]:is(
-    [data-zone-pane='files'],
-    [data-zone-pane='review'],
-    [data-zone-pane='chat-items'],
-    [data-zone-pane^='preview-tile']
-  )
-  > [data-panel-header]::before {
+/* A page's nav panel (Settings 16292:19818) uses the sidebar's veil over the full-strength art. */
+:root[data-shell='portal'] [data-page-surface] :is([data-tour='overlay-nav'], .page-sidebar-panel) {
   background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-blend-mode: normal, normal, var(--artwork-blend);

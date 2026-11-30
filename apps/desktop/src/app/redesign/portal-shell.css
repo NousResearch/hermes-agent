@@ -258,6 +258,7 @@
   background-color: var(--portal-rail-fill);
   color: var(--portal-rail-ink);
   font-size: var(--portal-rail-glyph);
+  -webkit-app-region: no-drag;
 }
 
 :root[data-shell='portal'] [data-slot='global-nav'] :is(button, a)[data-size][data-variant].portal-chrome-button {
@@ -346,10 +347,10 @@
     scrollbar-width: none;
   }
 
-  /* The destinations rise to the band's foot, still clear of native traffic lights. */
+  /* Keep destinations clear of native macOS traffic lights and the top drag strip even on short windows. */
   :root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
     gap: var(--portal-space-tight);
-    padding-block: var(--titlebar-band-height) var(--portal-space-compact);
+    padding-block: var(--portal-rail-top) var(--portal-space-compact);
   }
 
   :root[data-shell='portal'] .portal-rail-group {
@@ -360,13 +361,12 @@
 }
 
 /* ── Panel reveal (Simple mode, 1061:7816) ─────────────────────────────────────────────────────
-   The way back to a folded chat sidebar or page panel: a floating 44×40 button at the stage's
-   top-leading corner, under the band and clear of its controls, on the floating surface. It sits
-   over the stage, under menus, popovers and dialogs. */
+   The way back to a folded chat sidebar or page panel in Simple mode: sits below the 48px chat bar
+   so it never overlaps the first tab or its drag strip. */
 :root[data-shell='portal'] .portal-panel-reveal {
   position: fixed;
   z-index: var(--portal-layer-stage-overlay);
-  inset-block-start: calc(var(--titlebar-band-height) + var(--portal-panel-reveal-inset));
+  inset-block-start: calc(var(--titlebar-band-height) + var(--portal-chat-bar-height) + var(--portal-panel-reveal-inset));
   inset-inline-start: calc(var(--portal-rail-reserve) + var(--portal-panel-reveal-inset));
   inline-size: var(--portal-panel-reveal-width);
   block-size: var(--portal-panel-reveal-height);
@@ -375,6 +375,7 @@
   background-color: var(--portal-surface-elevated);
   box-shadow: var(--portal-shadow-floating);
   color: var(--ui-text-secondary);
+  -webkit-app-region: no-drag;
 }
 
 :root[data-shell='portal'] .portal-panel-reveal .codicon[class*='codicon-'] {
@@ -860,8 +861,8 @@
    pane's sheet stops at the first as well. */
 @media (min-width: 640px) {
   :root[data-shell='portal'][data-developer-rail] [data-narrow-overlay-side='right'] {
-    inset-inline-end: var(--portal-rail-width);
-    --portal-sheet-end-max-width: calc(100% - 2 * var(--portal-rail-width));
+    inset-inline-end: var(--portal-developer-rail-width);
+    --portal-sheet-end-max-width: calc(100% - var(--portal-rail-width) - var(--portal-developer-rail-width));
   }
 }
 

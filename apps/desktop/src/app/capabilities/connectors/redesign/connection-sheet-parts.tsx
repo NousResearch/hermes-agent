@@ -263,7 +263,7 @@ export function HeaderMenu({
           <Codicon name="ellipsis" size="0.875rem" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" className="z-(--z-modal-popover)">
         {hosted ? (
           <DropdownMenuItem className={dropdownMenuRow} disabled={disabled} onSelect={onReconnect}>
             {copy.card.reconnect}
@@ -485,7 +485,7 @@ function AccountRowView({
             <Codicon name="ellipsis" size="0.875rem" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent align="end" className="z-(--z-modal-popover)">
           <DropdownMenuItem className={dropdownMenuRow} onSelect={onRename}>
             {t.connectorsPage.accounts.rename}
           </DropdownMenuItem>

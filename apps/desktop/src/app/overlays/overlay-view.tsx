@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
+import { ShellSheetScrim } from '@/app/shell/shell-sheet-view'
 import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
@@ -145,6 +146,7 @@ function PortalOverlayChrome({
 
   return (
     <>
+      <ShellSheetScrim />
       <div className="pointer-events-auto absolute start-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center sm:hidden [-webkit-app-region:no-drag]">
         <Button
           aria-expanded={sheetOpen}
@@ -160,7 +162,7 @@ function PortalOverlayChrome({
         </Button>
       </div>
       {(titlebarActions || !hideClose) && (
-        <div className="pointer-events-auto absolute end-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag]">
+        <div className="pointer-events-auto absolute end-[max(var(--portal-space-tight),var(--titlebar-tools-right,0px))] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag]">
           {titlebarActions}
           {!hideClose && (
             <Button

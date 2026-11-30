@@ -342,8 +342,61 @@ function usePortalClusterStyles(portal: boolean): { clusterStyle?: CSSProperties
   return { clusterStyle, leftClusterStyle: { ...clusterStyle, left: 'var(--portal-band-start)' } }
 }
 
-export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }: TitlebarControlsProps) {
+/** Lean Portal shell mount: keeps plugin `titleBar.*` slots, `titleBar.tools` mounts, history mouse
+ *  buttons, and `<BandOverlays>` alive without attaching Classic's global modifier-key listener or
+ *  ~15 unused titlebar store subscriptions. */
+function PortalParkedBand({ leftTools = [], tools = [] }: Pick<TitlebarControlsProps, 'leftTools' | 'tools'>) {
+  const { t } = useI18n()
+  const navigate = useNavigate()
+  const interfaceMode = useStore($interfaceMode)
+  const shown = shownInMode(interfaceMode)
+  const visibleTool = (tool: TitlebarTool) => !tool.hidden && shown(tool)
+  const { pageOwnsTitlebar, posture } = useBandPosture(true)
+
+  useEffect(() => {
+    window.dispatchEvent(new Event(TITLEBAR_CHROME_CHANGED_EVENT))
+  }, [pageOwnsTitlebar, posture])
+
+  useTrackHistoryPosition()
+  useMouseHistoryButtons(true, navigate)
+  const visibleLeftTools = leftTools.filter(visibleTool)
+  const visiblePaneTools = tools.filter(visibleTool)
+
+  return (
+    <>
+      <div aria-label={t.shell.windowControls} data-titlebar-cluster="left" {...PARKED_CLUSTER}>
+        {visibleLeftTools.map(tool => (
+          <TitlebarToolButton key={tool.id} navigate={navigate} portal tool={tool} />
+        ))}
+        <Slot area="titleBar.left" />
+        <Slot area="titleBar.center" />
+      </div>
+      <BandOverlays
+        clusterStyle={undefined}
+        navigate={navigate}
+        paneTools={visiblePaneTools}
+        portal
+        showFloatingReveal={posture !== 'parked'}
+      />
+      <div aria-label={t.shell.appControls} data-titlebar-cluster="right" {...PARKED_CLUSTER}>
+        {visiblePaneTools.map(tool => (
+          <TitlebarToolButton key={tool.id} navigate={navigate} portal tool={tool} />
+        ))}
+        <PortalBandAgentSettings />
+        <Slot area="titleBar.right" />
+      </div>
+    </>
+  )
+}
+
+export function TitlebarControls(props: TitlebarControlsProps) {
   const portal = usePortalShell()
+
+  return portal ? <PortalParkedBand leftTools={props.leftTools} tools={props.tools} /> : <ClassicTitlebarControls {...props} />
+}
+
+function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }: TitlebarControlsProps) {
+  const portal = false
   const { t } = useI18n()
   const navigate = useNavigate()
   const location = useLocation()

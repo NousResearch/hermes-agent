@@ -554,12 +554,12 @@ function AgentSettingsContent({
       {/* The agents list is the page's sidebar on every tab: it is how one moves between agents,
           while the tabs move within one. Settings adds its section list inside the tab itself. */}
       <AgentNavigation connectionId={connectionId} profile={owner.profile} />
-      <div className="agent-page-scroll" data-slot="page-scroll" ref={node => setScrollNode(node)}>
+      <div className="agent-page-scroll" data-slot="page-scroll" ref={setScrollNode}>
         {/* The tide artwork starts the single scroller, so it leaves with the title instead of
             staying pinned behind a header that does. */}
         <PageHero art="tide" />
         <AgentManagementHeader gateway={machine} onOpenChat={openChat} owner={owner} profile={profile} />
-        <PageHeaderSentinel ref={node => setSentinelNode(node)} />
+        <PageHeaderSentinel ref={setSentinelNode} />
         <PageStickyBar
           showTitle={titleCollapsed}
           tabs={

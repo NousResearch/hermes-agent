@@ -77,12 +77,13 @@ export interface HostedConnectorsView {
 
 /** The hosted connector list read, shared by the Connectors page and every count of it, so a count
  *  never fetches what the page already has (and paints from the persisted seed when there is one). */
-export function useConnectorsListQuery(scope: ProfileScope) {
+export function useConnectorsListQuery(scope: ProfileScope, enabled = true) {
   const listSeed = useMemo(() => seedOptions<Awaited<ReturnType<typeof listConnectors>>>(scope, 'list'), [scope])
 
   return useQuery({
     ...read('list'),
     ...listSeed,
+    enabled,
     queryFn: () => listConnectors(scope).catch(reportVersionSkew),
     queryKey: connectorsListQueryKey(scope)
   })

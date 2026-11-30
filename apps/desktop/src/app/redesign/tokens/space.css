@@ -7,6 +7,8 @@
      less canvas around the rails, then for a larger hit target around the rail's glyphs. app/shell/titlebar.ts
      mirrors the number for the band's lead. */
   --portal-rail-width: 5rem;
+  /* The right developer rail holds 30px chrome buttons (no macOS lights): 52px gives 11px each side. */
+  --portal-developer-rail-width: 3.25rem;
   /* What the rail takes from the layout: its width, none on compact, where it rides the sheet. */
   --portal-rail-reserve: var(--portal-rail-width);
   /* The global rail ("Prod - Desktop" rail 16292:15233): no brand badge (its layer is hidden in every

@@ -133,11 +133,12 @@ export function CapabilitiesView({
 
   const { openAgentSettings } = useCapabilityAgentSettings(scope, mode)
 
-  // The two installed lists the tab pills count. They are fetched here, as a
-  // pair, because the counts stay live for the tab the user is NOT on.
-  const { data: skills, isError: skillsFailed, error: skillsError } = useSkillsQuery(scope.profile)
-  const { data: toolsets, isError: toolsetsFailed } = useToolsetsQuery(scope.profile)
-
+  // Only fetch installed Skills / Tools lists when the active surface includes those tabs.
+  const wantsSkills = modes.includes('skills')
+  const wantsToolsets = modes.includes('toolsets')
+  const wantsPlugins = modes.includes('plugins')
+  const { data: skills, isError: skillsFailed, error: skillsError } = useSkillsQuery(scope.profile, wantsSkills)
+  const { data: toolsets, isError: toolsetsFailed } = useToolsetsQuery(scope.profile, wantsToolsets)
   const refreshCapabilities = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: SKILLS_QUERY_KEY }),
@@ -152,9 +153,8 @@ export function CapabilitiesView({
 
   useRefreshHotkey(refreshCapabilities)
 
-  // Plugins is small enough to warm from any tab. Skills (~100k rows) only
-  // loads when asked for: an idle parse of it would still block the page.
-  usePluginCatalogWarmup(mode, presentation.installedPlugins)
+  // Plugins is small enough to warm from a sibling tab when this surface actually carries Plugins.
+  usePluginCatalogWarmup(mode, presentation.installedPlugins || !wantsPlugins)
   useEffect(syncCatalogArcs, [])
 
   // Rotating placeholder nudges from the user's own data — teach that search
@@ -164,8 +164,9 @@ export function CapabilitiesView({
     [t, toolsets]
   )
 
-  const rawMessagingConn = profileScopeConnectionId(scope.profile)
-  const messagingConnectionId = rawMessagingConn && rawMessagingConn !== 'local' ? rawMessagingConn : undefined
+  // Preserve explicit `'local'` pins so selecting a local agent while a remote gateway is active
+  // never falls back to the ambient remote connection (see api/client.ts `capabilityScoped`).
+  const messagingConnectionId = profileScopeConnectionId(scope.profile) ?? undefined
   const messagingProfile = typeof scope.profile === 'string' ? scope.profile : (scope.profile?.profile ?? 'default')
   const messagingOwner = useMemo(
     () => ({ connectionId: messagingConnectionId, profile: messagingProfile }),
@@ -323,11 +324,14 @@ interface CountedCapabilitiesShellProps extends React.ComponentProps<typeof Page
  *  count still loading. Their reads mount with this frame only, so classic and embedded views,
  *  which show no such counts, never fetch them. */
 function CountedCapabilitiesShell({ pluginsReachable, scope, tabs, ...props }: CountedCapabilitiesShellProps) {
-  const plugins = usePluginsCount(scope, pluginsReachable)
-  const connectors = useConnectorsCount(scope)
-  const counts: Partial<Record<string, CapabilityCount>> = { connectors, ...(pluginsReachable && { plugins }) }
-
-  // A count the agent's backend could not answer drops its slot rather than reserving it forever.
+  const hasPluginsTab = Boolean(tabs?.some(tab => tab.id === 'plugins'))
+  const hasConnectorsTab = Boolean(tabs?.some(tab => tab.id === 'connectors'))
+  const plugins = usePluginsCount(scope, pluginsReachable && hasPluginsTab)
+  const connectors = useConnectorsCount(scope, hasConnectorsTab)
+  const counts: Partial<Record<string, CapabilityCount>> = {
+    ...(hasConnectorsTab && { connectors }),
+    ...(pluginsReachable && hasPluginsTab && { plugins })
+  }
   const counted = tabs?.map((tab): PageShellTab => {
     const count = counts[tab.id]
 

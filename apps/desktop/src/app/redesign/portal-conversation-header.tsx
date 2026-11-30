@@ -26,7 +26,7 @@ import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { PortalAgentSettingsButton, useConversationAgent } from './portal-agent-settings'
+import { PortalAgentSettingsAction, useConversationAgent } from './portal-agent-settings'
 
 export function usePortalConversation(paneId: string) {
   const portal = usePortalShell()
@@ -59,7 +59,7 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   const { pathname } = useLocation()
   const advanced = useStore($showsAdvancedChrome)
   const page = useStore($workspaceIsPage)
-  const { chat, label, sessionId } = useConversationAgent(paneId)
+  const { chat, label, open, sessionId } = useConversationAgent(paneId)
   // Route overlays and workspace pages cover the chat but keep its host alive. Covered chrome must
   // leave the tab order without replacing the draft-owning body underneath.
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
@@ -71,7 +71,7 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
       <PortalSidebarToggle />
       {label && <span className="portal-chat-status-pill">{label}</span>}
       {advanced ? <PortalSidePanelToggle /> : <ChatItemsButton chat={chat} sessionId={sessionId} />}
-      <PortalAgentSettingsButton paneId={paneId} />
+      <PortalAgentSettingsAction open={open} />
       <PortalViewMenu />
     </div>
   )

@@ -16,6 +16,10 @@
   z-index: var(--z-modal-backdrop);
 }
 
+/* Keep dropdown menus opened from inside the z-130 drawer above both the scrim and the drawer. */
+:root[data-shell='portal'][data-connection-sheet] [data-browser-portal-host='menu'] {
+  z-index: var(--z-modal-popover);
+}
 :root[data-shell='portal'] .conn-sheet {
   position: fixed;
   z-index: var(--z-modal);

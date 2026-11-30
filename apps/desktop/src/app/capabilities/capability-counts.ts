@@ -30,10 +30,9 @@ export interface CapabilityCount {
 }
 
 /** Connectors that are on for this agent: signed-in hosted apps plus its enabled MCP servers. */
-export function useConnectorsCount(scope: ProfileScope): CapabilityCount {
-  const list = useConnectorsListQuery(scope)
-  const config = useHermesConfigRecord(scope ?? undefined)
-
+export function useConnectorsCount(scope: ProfileScope, enabled = true): CapabilityCount {
+  const list = useConnectorsListQuery(scope, enabled)
+  const config = useHermesConfigRecord(scope ?? undefined, enabled)
   const retry = () => {
     void list.refetch()
     void config.refetch()

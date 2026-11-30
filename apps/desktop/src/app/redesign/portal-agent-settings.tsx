@@ -43,9 +43,8 @@ export function useConversationAgent(paneId: string) {
 /** A conversation's Agent settings as a 30px chrome button whose tooltip names it: the band's
  *  sliders at its trailing end for the main chat (settings-2 16292:15304), and the same button in an
  *  extra tile's own header. */
-export function PortalAgentSettingsButton({ paneId }: { paneId: string }) {
+export function PortalAgentSettingsAction({ open }: { open: (() => void) | null }) {
   const { t } = useI18n()
-  const { open } = useConversationAgent(paneId)
 
   return (
     <Tip label={t.simplifiedAgents.settings} placement="toolbar">
@@ -66,6 +65,11 @@ export function PortalAgentSettingsButton({ paneId }: { paneId: string }) {
   )
 }
 
+export function PortalAgentSettingsButton({ paneId }: { paneId: string }) {
+  const { open } = useConversationAgent(paneId)
+
+  return <PortalAgentSettingsAction open={open} />
+}
 /** The redesign has no top window band (LB-02): Agent settings now lives in the chat bar inside
  *  PortalConversationHeader. Kept as a no-op mount point for TitlebarControls. */
 export function PortalBandAgentSettings() {

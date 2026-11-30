@@ -2,9 +2,10 @@ import type { CSSProperties, PointerEvent } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
+import { PORTAL_CHAT_BAR_HEIGHT, TITLEBAR_HEIGHT } from './titlebar'
 import { useTitlebarHeight } from './use-touch-titlebar'
-
 interface WslgWindowControlsProps {
   isFullscreen: boolean
   isMaximized: boolean
@@ -28,12 +29,13 @@ const stopTitlebarDrag = (event: PointerEvent<HTMLButtonElement>) => event.stopP
 
 export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowControlsProps) {
   const controls = window.hermesDesktop?.windowControls
+  const portal = usePortalShell()
   const titlebarHeight = useTitlebarHeight()
+  const captionHeight = portal ? PORTAL_CHAT_BAR_HEIGHT : Math.max(TITLEBAR_HEIGHT, titlebarHeight)
 
   if (!controls || isFullscreen) {
     return null
   }
-
   // Call the bridge with NO arguments: contextBridge structured-clones every
   // argument into the preload world and a React SyntheticEvent (DOM nodes,
   // nativeEvent, functions) is not cloneable, so `onClick={controls.minimize}`
@@ -45,7 +47,7 @@ export function WslgWindowControls({ isFullscreen, isMaximized }: WslgWindowCont
       className="fixed right-0 top-0 z-80 flex items-stretch overflow-hidden bg-(--ui-chat-surface-background) text-[10px]"
       // Pin the real titlebar height: the shared --titlebar-height var is
       // contextually zeroed inside the contrib shell, so read the band itself.
-      style={{ height: `${titlebarHeight}px` } as CSSProperties}
+      style={{ height: `${captionHeight}px` } as CSSProperties}
     >
       <button
         aria-label="Minimize window"

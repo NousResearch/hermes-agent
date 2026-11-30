@@ -430,3 +430,9 @@
     justify-content: flex-start;
   }
 }
+
+/* OverlayView already renders a compact sheet toggle in PortalOverlayChrome; avoid a duplicate
+   toggle inside PageStickyBar when mounted on Agents/Routines overlays. */
+:where(:root[data-shell='portal']) [data-overlay-surface] [data-slot='page-nav-toggle'] {
+  display: none;
+}

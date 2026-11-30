@@ -15,6 +15,7 @@ import { $rightRailActiveTabId, setFileBrowserOpen } from '@/store/layout'
 import { $visiblePreviewTabs, browserTabFor, toggleBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { toggleReview } from '@/store/review'
+import { $connection } from '@/store/session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { $focusedWorkspaceCwd } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
@@ -24,8 +25,8 @@ import { toggleChatItemsSheet } from '../chat/items/chat-items-pane-id'
 import { hideDeveloperToolPanel, prepareDeveloperToolPanel } from '../redesign/developer-tool-panel'
 import { toggleTerminalPane } from '../right-sidebar/terminal/reveal-focus'
 import { appViewForPath } from '../routes'
+import { PORTAL_CHAT_BAR_HEIGHT } from '../shell/titlebar'
 import { useTitlebarHeight } from '../shell/use-touch-titlebar'
-
 /** Only presentation lives here; the existing pane owners handle reveal and focus. */
 export function DeveloperRail() {
   const redesigned = usePortalShell()
@@ -39,6 +40,9 @@ export function DeveloperRail() {
 function DeveloperTools() {
   const { t } = useI18n()
   const titlebarHeight = useTitlebarHeight()
+  const nativeOverlayWidth = useStore($connection)?.nativeOverlayWidth ?? 0
+  // On Windows/Linux with native caption buttons on the right, push the right rail below them.
+  const railTopInset = nativeOverlayWidth > 0 ? Math.max(titlebarHeight, PORTAL_CHAT_BAR_HEIGHT + 6) : titlebarHeight
 
   useRootAttribute('data-developer-rail', true)
   const narrow = useStore($narrowViewport)
@@ -103,9 +107,9 @@ function DeveloperTools() {
   return (
     <nav
       aria-label={t.rightSidebar.panelsAria}
-      className="portal-rail relative z-40 mt-(--titlebar-height) w-(--global-nav-width) shrink-0"
+      className="portal-rail relative z-40 mt-(--titlebar-height) w-(--portal-developer-rail-width,var(--global-nav-width)) shrink-0"
       data-slot="developer-rail"
-      style={{ '--titlebar-height': `${titlebarHeight}px` } as CSSProperties}
+      style={{ '--titlebar-height': `${railTopInset}px` } as CSSProperties}
     >
       <div className="portal-rail-group min-h-0 overflow-y-auto">
         {tools.map(tool => (

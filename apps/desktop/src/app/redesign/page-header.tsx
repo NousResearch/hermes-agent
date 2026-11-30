@@ -161,6 +161,8 @@ export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLEleme
 
   useEffect(() => {
     if (!root || !sentinel || typeof IntersectionObserver === 'undefined') {
+      setCollapsed(false)
+
       return
     }
 
@@ -171,10 +173,13 @@ export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLEleme
 
     observer.observe(sentinel)
 
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      setCollapsed(false)
+    }
   }, [root, sentinel])
 
-  return collapsed
+  return Boolean(root && sentinel && collapsed)
 }
 
 export interface PageTab {

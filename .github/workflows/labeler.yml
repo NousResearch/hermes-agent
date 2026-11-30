@@ -1,0 +1,31 @@
+name: Labeler
+
+# Adds path-based labels (.github/labeler.yml) to pull requests.
+# Replaces the external label bot that upstream uses; this fork has no such App.
+#
+# pull_request_target runs the workflow and config from the default branch and
+# never checks out or runs PR code. The token can only write labels.
+# sync-labels is off, so labels set by hand are never removed.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: labeler-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: Apply path labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          configuration-path: .github/labeler.yml
+          sync-labels: false

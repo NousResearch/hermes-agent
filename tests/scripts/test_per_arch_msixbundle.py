@@ -161,8 +161,10 @@ def test_stable_receipt_and_release_assemble_accept_three_bundle_handoff(
 
 
 def test_downloads_page_prefers_single_arch_msixbundle_over_bare_msix_regardless_of_order():
-    """Downloads tables advertise signed per-arch .msixbundle as manual installs (using in-app
-    updates) whenever present, while remaining compatible with older bare-.msix releases."""
+    """Downloads tables advertise signed per-arch .msixbundle as manual installs whenever present,
+    while remaining compatible with older bare-.msix releases. The label must not promise in-app
+    updates: tag builds carry no channelBuild, and a direct install registers no App Installer
+    source, so the updater can only send the user to the next release's bundle."""
     from scripts.releases import downloads_page as dp
 
     # Order 1: .msixbundle listed before .msix — .msix must NOT clobber .msixbundle.
@@ -184,7 +186,8 @@ def test_downloads_page_prefers_single_arch_msixbundle_over_bare_msix_regardless
     )
     rows = dict(dp.table_rows(assets))["Hermes Desktop"]
     win_rows = [row for row in rows if row[0] == "Windows"]
-    assert all("MSIXBUNDLE" in row[2] and "in-app updates" in row[2] for row in win_rows)
+    assert win_rows and all("MSIXBUNDLE" in row[2] and "manual" in row[2] for row in win_rows)
+    assert not any("in-app" in row[2] for row in win_rows)
 
     # Historical release with bare .msix only stays intact.
     legacy = dp.parse_assets(dp.filter_names_for_version([

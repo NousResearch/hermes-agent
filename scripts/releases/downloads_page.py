@@ -34,7 +34,7 @@ _ARCH_LABEL = {
 }
 _KIND_LABEL = {
     "dmg": "DMG",
-    "msixbundle": "MSIXBUNDLE (manual; in-app updates)",
+    "msixbundle": "MSIXBUNDLE (manual install and updates)",
     "msix": "MSIX",
     "AppImage": "AppImage",
 }

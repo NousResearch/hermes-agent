@@ -128,8 +128,11 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
                 info = zipfile.ZipInfo(filename=rel, date_time=_DETERMINISTIC_ZIP_TIME)
                 info.compress_type = zipfile.ZIP_STORED
                 info.external_attr = 0o644 << 16
-                with candidate.open("rb") as src, zf.open(info, "w") as dst:
-                    shutil.copyfileobj(src, dst, length=1024 * 1024)
+                with candidate.open("rb") as src:
+                    # zipfile chooses the member's ZIP64 header from this size before writing.
+                    info.file_size = os.fstat(src.fileno()).st_size
+                    with zf.open(info, "w") as dst:
+                        shutil.copyfileobj(src, dst, length=1024 * 1024)
         os.replace(staging_path, archive_path)
     finally:
         staging_path.unlink(missing_ok=True)

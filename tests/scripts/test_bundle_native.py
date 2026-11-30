@@ -893,3 +893,22 @@ def test_pack_uv_cache_archive_rejects_symlinks_and_native_prepared_validates_wi
     (out / "uv-cache.hpkg").write_bytes(b"corrupted")
     with pytest.raises(ValueError, match="prepared bytes changed"):
         native_prepared.load_prepared(prepared)
+
+
+def test_pack_uv_cache_archive_packs_a_member_too_big_for_a_plain_zip_header(tmp_path, monkeypatch):
+    """zipfile picks a member's ZIP64 header from the size it is told before writing, so a cache
+    file past the plain header's 2 GiB limit must be announced up front or the pack aborts."""
+    import zipfile
+
+    source = tmp_path / "uv-cache"
+    bucket = source / "archive-v0" / "bucket"
+    bucket.mkdir(parents=True)
+    (bucket / "big.dll").write_bytes(b"x" * 8192)
+    (bucket / "small.py").write_bytes(b"ok\n")
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 4096)  # stands in for 2 GiB - 1
+
+    archive = tmp_path / "uv-cache.hpkg"
+    assert native.pack_uv_cache_archive(source, archive) == 2
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.read("archive-v0/bucket/big.dll") == b"x" * 8192
+        assert zf.read("archive-v0/bucket/small.py") == b"ok\n"

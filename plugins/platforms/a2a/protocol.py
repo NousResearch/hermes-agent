@@ -588,17 +588,24 @@ def load_task_identity(task_id: str) -> Optional[dict]:
     return entry if isinstance(entry, dict) else None
 
 
+_TASK_IDENTITY_PRUNE_LOCK = threading.Lock()
+
+
 def _prune_task_identities() -> None:
     """Bound the identity dir to the newest ``_MAX_TASK_IDENTITIES``, like the terminal-task cap."""
-    try:
-        directory = get_hermes_home() / "a2a_tasks"
-        files = sorted(directory.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    except Exception:
-        return
-    for stale in files[_MAX_TASK_IDENTITIES:]:
-        if stale.stem in _LIVE_TASK_IDS:
-            continue  # live work is exempt: pruning it would strand an in-flight forward
+    # persist_task_identity() calls this from concurrent request threads. Without a lock two
+    # threads over the cap can each snapshot the same file set and both decide the other's
+    # freshly-written mapping is "stale", unlinking a live in-flight forward's identity.
+    with _TASK_IDENTITY_PRUNE_LOCK:
         try:
-            stale.unlink()
+            directory = get_hermes_home() / "a2a_tasks"
+            files = sorted(directory.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         except Exception:
-            pass
+            return
+        for stale in files[_MAX_TASK_IDENTITIES:]:
+            if stale.stem in _LIVE_TASK_IDS:
+                continue  # live work is exempt: pruning it would strand an in-flight forward
+            try:
+                stale.unlink()
+            except Exception:
+                pass

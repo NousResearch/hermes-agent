@@ -110,6 +110,13 @@ _ASYNC_ACCEPTED_NOTE = (
 # late-finalize callback that the outcome is already recorded, so it is not counted a second time.
 _SWEPT_REPLY = "[task already tombstoned by the A2A sweep]"
 
+# Out-of-band signal from a *blocking* forwarded send whose owner accepted the turn but did not
+# finish inside this request's reply window. This is a reply-slot sentinel, never a task state: the
+# owner's admission ledger — not this thread's clock — owns the task from here on, so the caller
+# parks it owner-backed instead of recording FAILED. NUL-prefixed so it cannot collide with any
+# real final_response.
+_FORWARDED_PENDING = "\x00a2a-forwarded-pending"
+
 # What a poller reads when the owner's admission turns `unknown`: the owner restarted mid-turn and
 # the turn is never replayed. Reporting the loss explicitly is what lets the caller decide to resend;
 # mapping `unknown` to WORKING parks the caller forever, and no sweep ends it — the task is active,
@@ -791,12 +798,27 @@ class A2AAdapter(BasePlatformAdapter):
                 # window never rides on this request thread; tasks/get reads the owner ledger from here.
                 return self._forward_accept(rec, task_id, context_id, peer, agent, framed,
                                             input_id or task_id), None
+            parked_owner_backed = False
             try:
                 reply, state = self._forward_to_profile(agent, peer, context_id, framed, input_id=input_id or task_id)
+                if reply == _FORWARDED_PENDING:
+                    # Owner accepted, job outlived this request's reply window. Park it exactly like
+                    # accept-then-poll: keep it active + WORKING, persist the identity, and let the
+                    # watchdog's ledger refresh record the real result. The blocking caller gets an
+                    # async-accept hint instead of a false FAILED its owner can never answer.
+                    self.tasks.set_state(task_id, protocol.STATE_WORKING)
+                    self.tasks.note(task_id, _ASYNC_ACCEPTED_NOTE)
+                    protocol.persist_task_identity(rec)
+                    parked_owner_backed = True
+                    return protocol.build_task(task_id, context_id, protocol.STATE_WORKING,
+                                               _ASYNC_ACCEPTED_NOTE, created_at=rec["created_iso"]), None
                 self._record_outcome(task_id, context_id, peer, state, reply)
                 return protocol.build_task(task_id, context_id, state, reply, created_at=rec["created_iso"]), None
             finally:
-                self._pop_pending(task_id)
+                # A parked forwarded task must stay in _active_tasks: that set is the exemption from
+                # the short orphan sweep, whose deadline is the owner's ledger, not our clock.
+                if not parked_owner_backed:
+                    self._pop_pending(task_id)
         if self._loop is None or self._message_handler is None:
             return self._end_task(rec, protocol.STATE_FAILED, "Agent gateway not ready to accept A2A tasks.")
         fut = self._add_pending(task_id, context_id)
@@ -828,7 +850,11 @@ class A2AAdapter(BasePlatformAdapter):
                 input_id=input_id or protocol.new_task_id(), text=framed_text,
                 timeout=int(agent.get("timeout") or _reply_timeout())))
         except TimeoutError:
-            return "[profile reply unverified; accepted work was not cancelled]", protocol.STATE_FAILED
+            # a2a.forward (wait=True) timed out: the owner accepted the turn but the job outlived
+            # this request's reply window. Do NOT report FAILED — the work is still live in the
+            # owner's admission ledger. Signal the caller to park it owner-backed (persist identity,
+            # stay WORKING) so the watchdog's ledger refresh lands the eventual result.
+            return _FORWARDED_PENDING, protocol.STATE_WORKING
         except Exception as exc:
             # Boundary for a network peer: the full error stays in the local log, the reply is redacted.
             logger.warning("A2A: dispatch to profile %r unverified", profile, exc_info=True)
@@ -940,6 +966,13 @@ class A2AAdapter(BasePlatformAdapter):
         """
         if self.tasks.complete(task_id, state, reply) is None:
             return
+        # A forwarded task is activated on accept so the short orphan sweep cannot fail work whose
+        # deadline lives in the owner's ledger. Once THAT ledger records the terminal outcome here,
+        # the id is no longer an active exclusion — drop it, or it accumulates for the process life.
+        # (_pop_pending discards it on local/accept paths; this covers ledger refresh, which records
+        # the outcome without popping. Every caller runs outside _pending_lock.)
+        with self._pending_lock:
+            self._active_tasks.discard(task_id)
         # Terminal: the tuple no longer addresses anything live, so a restart must not rebuild a
         # SUBMITTED task from it. Local tasks never had one, so this is a no-op for them.
         protocol.drop_task_identity(task_id)

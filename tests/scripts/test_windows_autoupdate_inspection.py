@@ -18,8 +18,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import struct
 import zipfile
 from pathlib import Path
+
+import pytest
 
 UAP13_NS = "http://schemas.microsoft.com/appx/manifest/uap/windows10/13"
 
@@ -204,6 +207,68 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
     corrupt = tmp_path / "corrupt.msixbundle"
     corrupt.write_bytes(b"not-a-zip")
     assert bundle_carries_sideload_autoupdate(corrupt, **check_kwargs) is False
+
+
+_MANIFEST = (
+    b'<?xml version="1.0" encoding="utf-8"?>\n<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"'
+    b' xmlns:uap13="http://schemas.microsoft.com/appx/manifest/uap/windows10/13" IgnorableNamespaces="uap13">'
+    b'<Properties><uap13:AutoUpdate><uap13:AppInstaller File="Update.appinstaller"/></uap13:AutoUpdate></Properties></Package>'
+)
+
+
+def _package(members: dict[str, bytes], compression: int = zipfile.ZIP_STORED) -> bytearray:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=compression) as package:
+        for name, data in members.items():
+            package.writestr(name, data)
+    return bytearray(buf.getvalue())
+
+
+def _set_both_headers(raw: bytearray, offset: int, value: int) -> bytearray:
+    """Set a 2-byte field of the first local header and the last central-directory entry alike."""
+    struct.pack_into("<H", raw, offset - 2, value)
+    struct.pack_into("<H", raw, raw.rfind(b"PK\x01\x02") + offset, value)
+    return raw
+
+
+def _corrupt_deflate() -> bytearray:
+    raw = _package({"AppxManifest.xml": _MANIFEST * 50}, zipfile.ZIP_DEFLATED)
+    body = 30 + len("AppxManifest.xml")
+    for i in range(body + 4, body + 40):
+        raw[i] ^= 0xFF
+    return raw
+
+
+def _non_utf8_member_name() -> bytearray:
+    raw = _package({"AppxManifest.xml": _MANIFEST, "zzzz": b"x"})
+    entry = raw.rfind(b"PK\x01\x02")
+    struct.pack_into("<H", raw, entry + 8, struct.unpack_from("<H", raw, entry + 8)[0] | 0x800)
+    raw[entry + 46:entry + 50] = b"\xff\xfe\xfd\xfc"
+    return raw
+
+
+@pytest.mark.parametrize("package", [
+    pytest.param(_corrupt_deflate, id="corrupt-deflate-stream"),
+    pytest.param(lambda: _set_both_headers(_package({"AppxManifest.xml": _MANIFEST}), 10, 99), id="unsupported-method"),
+    pytest.param(lambda: _set_both_headers(_package({"AppxManifest.xml": _MANIFEST}), 8, 0x1), id="encrypted-member"),
+    pytest.param(_non_utf8_member_name, id="non-utf8-member-name"),
+    pytest.param(lambda: _package({"AppxManifest.xml": b'<?xml version="1.0" encoding="x-nope"?><Package/>'}), id="unknown-xml-encoding"),
+    pytest.param(lambda: _package({"AppxManifest.xml": b'<?xml version="1.0" encoding="shift_jis"?><Package/>'}), id="multibyte-xml-encoding"),
+    pytest.param(lambda: _package({"AppxManifest.xml": b"<Package"}), id="malformed-xml"),
+])
+def test_a_malformed_nested_package_is_a_false_verdict_not_an_exception(tmp_path: Path, package):
+    """Inspection is advisory: a package it cannot read omits the record instead of aborting assembly."""
+    from scripts.bundles.release_artifacts import bundle_carries_sideload_autoupdate
+
+    bundle = tmp_path / "malformed.msixbundle"
+    with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_STORED) as outer:
+        outer.writestr("AppxMetadata/AppxBundleManifest.xml",
+                       '<Bundle><Identity Name="N" Publisher="P" Version="1.0.0.0"/>'
+                       '<Packages><Package Type="application" Architecture="x64" FileName="a.msix"/></Packages></Bundle>')
+        outer.writestr("a.msix", bytes(package()))
+    assert bundle_carries_sideload_autoupdate(
+        bundle, expected_feed_uri="f", expected_bundle_uri="b", expected_identity="N",
+        expected_publisher="P", expected_version="1.0.0.0", expected_arch="x64") is False
 
 
 def _run_assemble(case_dir: Path, *, tag: str, archive: str, win_ver: str, feed_uri: str,

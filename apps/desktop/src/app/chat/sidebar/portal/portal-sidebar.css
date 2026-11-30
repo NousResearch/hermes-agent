@@ -1234,37 +1234,25 @@ button.portal-section-title:hover {
 }
 
 /* "Show 10 more" / "Show less" row under an agent's most recent chats: a chat row's pitch and
-   title inset, in the caption ink so it never reads as a chat. */
+   title inset, in the caption ink so it never reads as a chat. It sits in the list's own flow,
+   after the chats it reveals: a sticky bottom edge painted it over whichever chat happened to be
+   at the viewport's foot. */
 .portal-session-more-row {
   display: flex;
   align-items: center;
   gap: 0.25rem;
 }
 
-/* Keep Show more + Show less pinned at the bottom edge of the Agents scroll viewport while an
-   agent is expanded so collapsing back never requires scrolling past 10+ revealed chats. Match the
-   panel's own opaque veil/noise/art (never a flat dark slab or downward shadow that clips the next
-   agent card below it). */
 .portal-session-more-row[data-expanded='true'] {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
   border-top: 1px solid var(--portal-sidebar-agent-rule);
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
-  background-color: var(--portal-surface-canvas);
-  background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
-[data-slot='gateway-group'][data-open='true'] .portal-session-more-row[data-expanded='true'] {
-  background:
-    linear-gradient(var(--portal-sidebar-machine-fill), var(--portal-sidebar-machine-fill)),
-    var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
-  background-color: var(--portal-surface-canvas);
-  background-blend-mode: normal, normal, normal, var(--artwork-blend);
-}
 .portal-session-more {
   display: flex;
-  flex: 1;
+  /* A fold row — or the column's own labelled Load more — never grows: in the sidebar's flex
+     column that made pagination a 303px slab and crushed the Agents list. Only the horizontal
+     Show more row lets it fill (below). */
+  flex: none;
   min-width: 0;
   min-height: var(--portal-sidebar-chat-row);
   align-items: center;
@@ -1276,6 +1264,10 @@ button.portal-section-title:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.portal-session-more-row > .portal-session-more {
+  flex: 1;
 }
 
 .portal-session-more.portal-session-less {

@@ -718,6 +718,7 @@ function ReadingWidthRow() {
         />
       }
       description={description}
+      id={settingElementId(ids.readingWidth)}
       title={title}
     />
   )

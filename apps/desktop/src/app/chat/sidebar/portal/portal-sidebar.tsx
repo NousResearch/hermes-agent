@@ -35,6 +35,7 @@ import { SimplifiedAgentList } from '../simplified-agent-list'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
 import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
+import { sessionRowKey } from '../simplified-session-identity'
 import { SimplifiedSessionList } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
 import { agentKey, agentOwner } from '../use-simplified-agents'
@@ -210,6 +211,8 @@ function buildAgentChatLimits(params: {
   compact: boolean
   groupRows: number
   pinnedRows: number
+  /** Chats the Pinned section owns: an agent's resting list, and its cap, leaves them out. */
+  pinnedKeys: ReadonlySet<string>
 }) {
   const machineIds = new Set(params.agents.agents.map(a => a.connectionId))
   const openAgents: { key: string; count: number; showAll: boolean; active: boolean }[] = []
@@ -222,7 +225,10 @@ function buildAgentChatLimits(params: {
     const owner = agentOwner(agent)
     const key = agentSidebarKey(owner)
     const agentProjects = agentPortalProjectsFor(params.allProjects, owner)
-    const agentSessions = params.agents.sessionsByAgent.get(agentKey(agent)) ?? []
+    // Pinned chats live in the Pinned section alone: they never spend an agent's rows or its cap.
+    const agentSessions = (params.agents.sessionsByAgent.get(agentKey(agent)) ?? []).filter(
+      row => !params.pinnedKeys.has(sessionRowKey(row))
+    )
     const resolved = resolveAgentProjectSessions(agentProjects, agentSessions)
     resolvedProjectsByAgent.set(agentKey(agent), resolved.map)
 
@@ -475,6 +481,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       expanded,
       expandedProjects,
       groupRows: groups ? groups.rooms.length + groups.names.length : 0,
+      pinnedKeys: shared.pinnedIds,
       pinnedRows: pinned.length,
       screenChromePx: layoutMetrics.screenChromePx,
       sectionsHeight: layoutMetrics.sectionsHeight
@@ -505,6 +512,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             headerAction={noGroupChats ? <PortalNewGroupChatAction /> : undefined}
             onResumeSession={shared.onResumeSession}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
+            pinnedKeys={shared.pinnedIds}
             query={query}
             renderSessions={(sessions, agent) => {
               const owner = agentOwner(agent)
@@ -512,7 +520,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const extraChats = extraChatsByAgent[key] ?? 0
               const baseLimit = dynamicLimits[key] ?? AGENT_CHAT_CAP
               const agentProjects = agentPortalProjectsFor(allProjects, owner)
-              const ordered = orderAgentChats(sessions, chatOrder[key])
+              // A resting agent list leaves pinned chats to the Pinned section above it, so its
+              // rows and its cap count unpinned chats only; a search still lists every match.
+              const listedSessions = searching
+                ? sessions
+                : sessions.filter(row => !shared.pinnedIds.has(sessionRowKey(row)))
+              const ordered = orderAgentChats(listedSessions, chatOrder[key])
               const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
               const sessionsByProject = new Map<string, typeof ordered>()
               const looseSessions: typeof ordered = []

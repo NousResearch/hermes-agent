@@ -14,7 +14,9 @@ import { OVERLAY_TOP_CLEARANCE } from './overlay-view'
 import { PageSidebarHead, usePageSidebarOpen } from './page-sidebar'
 
 // The wide rail and the narrow dropdown swap at exactly the width where
-// OverlaySplitLayout drops to a single column, so the rail never stacks.
+// OverlaySplitLayout drops to a single column, so the rail never stacks. A route tile does the same
+// swap from its own width (portal-layout.css, @container max-width: 48rem): the rail hides and the
+// bar shows together, so no width leaves the page without its nav.
 const RAIL_HIDDEN = 'max-[47.5rem]:hidden'
 const BAR_HIDDEN = 'hidden max-[47.5rem]:flex'
 

@@ -26,6 +26,8 @@ export function forcedShellFromQuery(): boolean | null {
   }
 }
 
+/** This load's `?shell=…` override; an explicit choice clears it (see setPortalPreferred), so the
+ *  Settings switch is never pinned to the forced shell. */
 const $shellForced = atom(forcedShellFromQuery())
 
 /** The redesign preference this window runs with: a forced `?shell=…` boot shell, else the stored
@@ -57,18 +59,25 @@ export function usePortalShell(): boolean {
 }
 
 export function setPortalPreferred(enabled: boolean): void {
+  const previous = $portalPreferred.get()
+  const stored = $shellChoice.get()
+
   // Compare the stored choice, not this load's forced shell: an explicit choice made while
   // `?shell=…` forces one must still persist.
-  if ($shellChoice.get() === enabled) {
-    return
+  if (stored !== enabled) {
+    $shellChoice.set(enabled)
+    const actions = DESKTOP_BUTTON_ACTIONS
+
+    recordAction(enabled ? actions.sidebarEnableSettings : actions.sidebarDisable, 'click')
+    recordFeatureToggle('simplified_sidebar', previous, enabled)
   }
 
-  const previous = $portalPreferred.get()
-  $shellChoice.set(enabled)
-  const actions = DESKTOP_BUTTON_ACTIONS
-
-  recordAction(enabled ? actions.sidebarEnableSettings : actions.sidebarDisable, 'click')
-  recordFeatureToggle('simplified_sidebar', previous, enabled)
+  // An explicit choice outranks this load's `?shell=…` override. Clear it AFTER the choice, so a
+  // forced classic load never transiently resolves back to the redesign (which would run its boot
+  // installers); the Settings switch then reflects the user's click instead of snapping back.
+  if ($shellForced.get() !== null) {
+    $shellForced.set(null)
+  }
 }
 
 /** Mirrors `$portalShell` onto `<html data-shell>`; called once at boot, before the first render, so

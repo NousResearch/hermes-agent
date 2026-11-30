@@ -480,8 +480,10 @@ export function SimplifiedSessionList({
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
 
-  // An agent's pinned chats lead its list. They are a partition of their own: a row moves only among
-  // its partition, so no drag or Alt+arrow can land somewhere the pinned-first order undoes.
+  // A search lists pinned matches first, then the rest. They are a partition of their own: a row
+  // moves only among its partition, so no drag or Alt+arrow can land somewhere the pinned-first
+  // order undoes. (A resting agent list holds no pinned chats — the Pinned section owns them — so
+  // its first partition is empty and every row can still be dragged onto Pinned.)
   const partition = (rows: SessionInfo[]) =>
     props.showAgent ? [rows] : [rows.filter(isPinned), rows.filter(row => !isPinned(row))]
 

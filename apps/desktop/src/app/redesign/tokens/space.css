@@ -63,6 +63,8 @@
      --portal-sidebar-width), else its default — so switching destinations never moves the panel edge,
      its divider or the stage's content edge. */
   --portal-panel-width: var(--portal-sidebar-width, var(--sessions-pane-width));
+  /* Narrow split route tiles (portal-layout.css <= 48rem): keep list panels readable without crushing detail panes. */
+  --portal-panel-width-compact: clamp(9.5rem, 34cqi, 13rem);
   /* The page-frame contract: a page's content column sits centred in its stage (the frame past the
      page's sidebar panel, where it has one), as the chat column does, and never closer to the
      stage's edges than this inset. Figma left-anchors the column; the owner centres it. */
@@ -245,13 +247,12 @@
 }
 
 /* Compact spacing (Settings › Appearance › Spacing, store/portal-density.ts): shorter rows and
-   nothing else (the sidebar's rows: tokens/sidebar.css). A fine pointer only, so touch keeps its
-   targets (below). */
-@media (hover: hover) and (pointer: fine) {
-  :root[data-shell='portal'][data-portal-density='compact'] {
-    --portal-row-panel: 2rem;
-    --portal-page-tab-height: var(--portal-row-chrome);
-  }
+   nothing else (the sidebar's rows: tokens/sidebar.css). An explicit Compact choice applies on
+   every pointer; the browser host's coarse-pointer block below still raises the chrome buttons
+   (`--portal-row-chrome`) that Compact leaves alone. */
+:root[data-shell='portal'][data-portal-density='compact'] {
+  --portal-row-panel: 2rem;
+  --portal-page-tab-height: var(--portal-row-chrome);
 }
 
 /* A coarse pointer on the browser host: chrome buttons (band, rails, pane headers) and panel rows take

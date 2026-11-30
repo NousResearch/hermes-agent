@@ -11,6 +11,7 @@ import { type AgentPluginRow, isDesktopRelevantPlugin } from '@/store/agent-plug
 import { $activeConnectionId } from '@/store/connections'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
@@ -40,9 +41,9 @@ export interface PluginSearchEntry {
  * contributes the deep, schema-driven targets.
  */
 export function useSettingsSearchCatalog(enabled: boolean) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  const portal = usePortalShell()
   const configQuery = useHermesConfigRecord()
-
   const schemaQuery = useQuery({
     queryKey: ['hermes-config-schema'],
     queryFn: () => getHermesConfigSchema(),
@@ -151,7 +152,7 @@ export function useSettingsSearchCatalog(enabled: boolean) {
 
   // Every hand-built settings row, straight from the manifest that also
   // routes and ids them — the palette cannot drift from the pages.
-  const settingEntries: SettingsSearchEntry[] = settingSearchTargets(t).map(({ id, view, ...entry }) => {
+  const settingEntries: SettingsSearchEntry[] = settingSearchTargets(t, portal, locale).map(({ id, view, ...entry }) => {
     const parent = parentOf(view)
 
     return {

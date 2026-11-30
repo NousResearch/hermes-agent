@@ -92,6 +92,30 @@ it('forces the redesign with ?shell=redesign without overwriting a stored rollba
   expect(localStorage.getItem(shellKey)).toBe('false')
 })
 
+it('lets an explicit Settings flip escape a forced classic instead of snapping back', async () => {
+  localStorage.setItem(shellKey, 'true')
+  const forced = await launch('?shell=classic')
+  expect(forced.$portalPreferred.get()).toBe(false)
+
+  forced.setPortalPreferred(true)
+  expect(forced.$portalPreferred.get()).toBe(true)
+  expect(forced.$portalShell.get()).toBe(true)
+  expect(paintedShell()).toBe('portal')
+  expect(localStorage.getItem(shellKey)).toBe('true')
+})
+
+it('lets an explicit Settings flip turn off a forced redesign', async () => {
+  localStorage.setItem(shellKey, 'false')
+  const forced = await launch('?shell=redesign')
+  expect(forced.$portalPreferred.get()).toBe(true)
+
+  forced.setPortalPreferred(false)
+  expect(forced.$portalPreferred.get()).toBe(false)
+  expect(forced.$portalShell.get()).toBe(false)
+  expect(paintedShell()).toBeNull()
+  expect(localStorage.getItem(shellKey)).toBe('false')
+})
+
 it('renders the redesign in the chromeless HUD window, and classic there once it is rolled back', async () => {
   const hud = await launch('?win=hud')
   expect(hud.$portalShell.get()).toBe(true)

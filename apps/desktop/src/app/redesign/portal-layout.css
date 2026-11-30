@@ -53,24 +53,47 @@
 }
 
 /* A split route tile (Routines, Agents, Settings beside chat) may be narrower than a full window:
-   collapse its internal nav column and drop its panel inset when the tile itself is narrow. */
+   its own width folds the internal nav column, so the rail and its dropdown bar trade places at one
+   threshold instead of the viewport's. A list→detail page's panel (Agents, Routines, Library) is its
+   only navigation and a tile has no band menu to reopen it from, so only the rail swaps. */
 :root[data-shell='portal'] [data-route-tile] {
   container-type: inline-size;
 }
 
 @container (max-width: 48rem) {
-  :root[data-shell='portal'] [data-route-tile] [data-page-surface] :is([data-tour='overlay-nav'], .page-sidebar-panel) {
+  /* Keep list→detail page panels (Agents, Routines, Library) visible in narrow tiles without
+     crushing the detail view behind the 340px full-window sidebar width. */
+  :root[data-shell='portal'] [data-route-tile] [data-page-surface] {
+    --portal-panel-width: var(--portal-panel-width-compact);
+  }
+
+  /* The rail folds exactly where the dropdown bar takes its row — the same swap a full overlay makes
+     at its 47.5rem viewport breakpoint (overlay-split-layout.tsx), so no width hides both. */
+  :root[data-shell='portal'] [data-route-tile] [data-page-surface] [data-tour='overlay-nav'] {
     display: none;
   }
 
-  :root[data-shell='portal']
-    [data-route-tile]
-    [data-page-surface]
-    :is(.management-panel.routines-page, .page-stage):has(> .page-sidebar-panel) {
-    padding-inline-start: 0;
+  :root[data-shell='portal'] [data-route-tile] [data-page-surface] [data-slot='overlay-nav-bar'] {
+    display: flex;
+    /* A tile has no titlebar band (`--titlebar-height` is 0 inside panes), so the row is a compact
+       tab-bar row sized to its trigger, inset by the frame's end rather than a floating close button. */
+    height: auto;
+    min-height: var(--portal-page-tab-height);
+    padding-block: var(--portal-space-tight);
+    padding-inline-end: var(--portal-frame-inset);
+    border-bottom: 1px solid var(--portal-stroke-divider);
   }
 
+  :root[data-shell='portal'] [data-route-tile] [data-page-surface] [data-slot='overlay-split'] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  /* The bar's auto row sits above main, which spans the now single column under it without the
+     tall rail-aligned top offset. */
   :root[data-shell='portal'] [data-route-tile] [data-page-surface] [data-slot='overlay-main'] {
     grid-column: 1 / -1;
+    grid-row: 2;
+    padding-top: var(--portal-page-top);
   }
 }

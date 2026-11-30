@@ -27,6 +27,7 @@ import { useHiddenAgentCopy } from '../hidden-agent-copy'
 import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedGatewayHeader } from '../simplified-gateway-header'
 import { startSimplifiedAgentSession } from '../simplified-new-session-model'
+import { sessionRowKey } from '../simplified-session-identity'
 import { agentKey, agentOwner, type SimplifiedAgent, type useSimplifiedAgents } from '../use-simplified-agents'
 
 import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
@@ -39,6 +40,7 @@ interface PortalAgentGroupsProps {
   agents: ReturnType<typeof useSimplifiedAgents>
   allSessions: SessionInfo[]
   expanded: Record<string, boolean>
+  pinnedKeys?: ReadonlySet<string>
   onToggle: (id: string, open: boolean) => void
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
   query: string
@@ -264,7 +266,10 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                       hidden={isHidden(agent)}
                       key={agent.id}
                       listed={
-                        chatsOf(agent).length > 0 ||
+                        (query
+                          ? chatsOf(agent)
+                          : chatsOf(agent).filter(row => !props.pinnedKeys?.has(sessionRowKey(row)))
+                        ).length > 0 ||
                         agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0
                       }
                       onOpenAgent={props.onOpenAgent}

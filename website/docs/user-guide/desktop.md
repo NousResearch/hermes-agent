@@ -59,8 +59,9 @@ stays visible when sessions are hidden. Sessions appear only in Chats; other glo
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
-Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats also remain under their agents.
-Pinned rows show the profile name; rows under an agent show age and a pin marker when applicable.
+Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
+live in Pinned and are not duplicated under their agents; pinned rows show the profile name, while
+rows under an agent show age.
 Agents are grouped by gateway; clicking an agent's name or avatar opens its Bot Chat.
 Use its separate settings action to configure it. New session lets you choose
 an agent when there is more than one; Start blank uses the current gateway's default agent.
@@ -71,8 +72,9 @@ delete profiles, conversations or pins. For recovery, turn off **Settings → Ap
 Advanced → Redesigned interface** (in classic: **Appearance → Window layout → Redesigned
 interface**) to return to the classic shell; turn it on to restore the redesigned workspace.
 If the redesigned shell fails before Settings loads, use **Switch back to classic** on the crash
-screen, **Start in classic** on the boot-failure screen, launch with `?shell=classic`, or as a
-last resort set `"hermes.desktop.agentShell.v1": "false"` in `~/.hermes/ui-preferences.json`.
+screen, **Start in classic** on the boot-failure screen, open the Webapp with `?shell=classic` (the
+native app has no URL bar), or as a last resort set `"hermes.desktop.agentShell.v1": "false"` in
+`~/.hermes/ui-preferences.json`.
 
 Global **Capabilities** browses available and installed capabilities; agent
 settings controls which ones an agent can use. Agent **Tools** separates On and

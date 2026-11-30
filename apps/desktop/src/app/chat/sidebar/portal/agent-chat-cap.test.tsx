@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
@@ -107,6 +110,22 @@ describe('computeAgentChatLimits', () => {
       pinnedRows: 0
     })
     expect(limits.a).toBeGreaterThan(20)
+  })
+
+  it('water-fills a measured Agents viewport with its unpinned chats', () => {
+    const limits = computeAgentChatLimits({
+      agentsViewportHeight: 520,
+      availableHeight: 0,
+      collapsedAgentCount: 0,
+      groupRows: 0,
+      machineCount: 1,
+      openAgents: [{ key: 'default', count: 40, active: true }],
+      pinnedRows: 4
+    })
+
+    // 520px viewport − (40px machine header + 69px agent card + 8px buffer) leaves 403px of rows:
+    // ten 40px rows. Three chats and the fold row are the baseline, so six spare chats water-fill.
+    expect(limits.default).toBe(9)
   })
 
   it('keeps sibling agents above the fold by accounting for real card chrome and Bot Screen rows', () => {
@@ -285,5 +304,39 @@ describe('agentChatCount', () => {
   it('states a floor that a new chat does not move when more chats exist than are loaded', () => {
     expect(agentChatCount(134, true)).toEqual({ value: 100, more: true })
     expect(agentChatCount(135, true)).toEqual(agentChatCount(134, true))
+  })
+})
+
+const COMPACT_SELECTOR = ":root[data-shell='portal'][data-portal-density='compact']"
+const tokenCss = (name: string) => readFileSync(resolve(process.cwd(), `src/app/redesign/tokens/${name}.css`), 'utf8')
+
+/** Brace depth at the selector: 0 means it sits at the top level, outside every at-rule. */
+function braceDepthBefore(css: string, index: number) {
+  let depth = 0
+
+  for (const ch of css.slice(0, index)) {
+    depth += ch === '{' ? 1 : ch === '}' ? -1 : 0
+  }
+
+  return depth
+}
+
+describe('Compact density', () => {
+  it.each(['sidebar', 'space'])('%s tokens apply an explicit Compact choice on every pointer', name => {
+    const css = tokenCss(name)
+    const index = css.indexOf(COMPACT_SELECTOR)
+
+    expect(index).toBeGreaterThan(-1)
+    expect(braceDepthBefore(css, index)).toBe(0)
+    // A pointer or hover gate would leave Compact out on touch, pen and coarse devices.
+    expect(css).not.toContain('(pointer: fine)')
+    expect(css).not.toContain('(hover: hover)')
+  })
+
+  it('keeps the compact row heights the sidebar reads', () => {
+    const css = tokenCss('sidebar')
+
+    expect(css).toContain('--portal-sidebar-pin-row: 1.875rem')
+    expect(css).toContain('--portal-sidebar-chat-row: 2rem')
   })
 })

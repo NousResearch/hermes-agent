@@ -46,6 +46,9 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
       pendingSetting &&
       pendingSetting !== ids.theme &&
       pendingSetting !== ids.language &&
+      pendingSetting !== ids.tips &&
+      pendingSetting !== ids.tours &&
+      pendingSetting !== ids.artwork &&
       pendingSetting !== ids.chatTextScale &&
       advancedRef.current
     ) {
@@ -121,6 +124,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
             <ToggleRow
               checked={artworkChoice !== NO_ARTWORK}
               description={copy.artworkDescription}
+              id={settingElementId(ids.artwork)}
               label={copy.artwork}
               onChange={setArtworkShown}
             />

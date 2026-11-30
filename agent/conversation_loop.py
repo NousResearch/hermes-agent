@@ -1782,6 +1782,11 @@ def _run_conversation_turn(
 
         early_result = _run_api_retry_loop(agent, s)
         if early_result is not None:
+            _notify_context_engine_turn_complete(
+                agent, early_result["messages"], usage=agent._last_turn_usage, logger=logger,
+                turn_id=s.turn_id, task_id=s.effective_task_id, api_call_count=s.api_call_count,
+                failed=True, interrupted=False, turn_exit_reason=early_result.get("failure_reason"),
+            )
             return early_result
 
         _rs = _run_phase(apply_retry_restarts, agent, s)

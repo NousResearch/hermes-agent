@@ -160,9 +160,10 @@ class ContextEngine(ABC):
         """Observe a finished turn (complement of ``select_context()``) to index/update
         routing state for the next request.
 
-        Best-effort, not guaranteed: fires from the normal finalization seam only; some
-        abnormal early returns (content-policy block, provider terminal failure) skip it.
-        ``messages`` is a read-only shallow copy (return value ignored; never rely on
+        Best-effort, not guaranteed: fires from normal finalization and terminal retry-loop
+        returns (including content-policy blocks and provider failures). Other early exits
+        may skip it. A policy refusal observes the clean returned history, not the refused turn.
+        ``messages`` is a read-only copy (return value ignored; never rely on
         transcript mutation). ``usage`` has the ``update_from_response`` shape and is
         ``None`` when no provider response was reached (interrupt). ``kwargs`` may include
         ``turn_id``, ``task_id``, ``api_call_count``, ``interrupted``, ``failed``, ``turn_exit_reason``.

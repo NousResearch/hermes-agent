@@ -12,7 +12,7 @@ path retained as a compatibility fallback.
 import threading
 import types
 
-import tools.async_delegation as ad
+import agent.subagents.background as ad
 from tui_gateway import server
 
 

@@ -2071,7 +2071,7 @@ def _(rid, params: dict, session: dict) -> dict:
 # ── delegation / spawn trees ─────────────────────────────────────────
 @method("delegation.status")
 def _(rid, params: dict) -> dict:
-    from tools import delegate_tool as dt
+    from agent.subagents import spawn as dt
     return _ok(rid, {"active": dt.list_active_subagents(), "paused": dt.is_spawn_paused(),
                      "max_spawn_depth": dt._get_max_spawn_depth(),
                      "max_concurrent_children": dt._get_max_concurrent_children()})
@@ -2079,7 +2079,7 @@ def _(rid, params: dict) -> dict:
 
 @method("delegation.pause")
 def _(rid, params: dict) -> dict:
-    from tools.delegate_tool import set_spawn_paused
+    from agent.subagents.spawn import set_spawn_paused
     return _ok(rid, {"paused": set_spawn_paused(bool(params.get("paused", True)))})
 
 
@@ -2087,7 +2087,7 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     """Queue steering text into a live delegated child (the in-flight tool call is never cut). "queued"
     is not "delivered": a child past its final tool batch surfaces ``missed_steer`` on the parent entry."""
-    from tools.delegate_tool import steer_subagent
+    from agent.subagents.spawn import steer_subagent
     if not (subagent_id := _str_param(params, "subagent_id")):
         return _err(rid, 4000, "subagent_id required")
     if not (text := (params.get("text") or "").strip()):

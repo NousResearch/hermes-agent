@@ -38,7 +38,7 @@ def queue_admitted_turn(cli, store) -> None:
     """Idle tick: find a gateway-admitted notification turn's ``message.start`` for this session and
     queue main's ``TimelineNotification`` for it. Frames before it are the between-turn leftovers
     ``run_conversation`` would discard anyway; frames after it stay queued for the pump."""
-    from tools.process_registry_notifications import TimelineNotification
+    from agent.completion_notices.rendering import TimelineNotification
     connection, session_id = store.connection, getattr(cli, "session_id", None)
     state = connection.state(session_id)
     if _adoption_waiting(cli, state):

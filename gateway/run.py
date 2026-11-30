@@ -2988,7 +2988,7 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
         return text
 
     if evt_type in ("async_delegation", "heartbeat"):
-        from tools.process_registry_notifications import format_process_notification
+        from agent.completion_notices.rendering import format_process_notification
         return format_process_notification(evt)
 
     return None

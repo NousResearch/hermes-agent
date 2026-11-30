@@ -200,7 +200,7 @@ def test_ssh_child_workspace_skips_the_hermes_home(image_home, tmp_path, monkeyp
     monkeypatch.chdir(image_home)
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     monkeypatch.setenv("TERMINAL_CWD", ".")
-    from tools.delegate_tool_progress import _resolve_workspace_hint
+    from agent.subagents.progress import _resolve_workspace_hint
 
     parent = SimpleNamespace(
         _subdirectory_hints=SimpleNamespace(working_dir=image_home), terminal_cwd=under_sub, cwd=image_home,
@@ -214,7 +214,7 @@ def test_ssh_child_workspace_skips_the_hermes_home(image_home, tmp_path, monkeyp
 def test_local_child_workspace_keeps_the_process_directory(image_home, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", image_home)
-    from tools.delegate_tool_progress import _resolve_workspace_hint
+    from agent.subagents.progress import _resolve_workspace_hint
 
     parent = SimpleNamespace(_subdirectory_hints=None, terminal_cwd=None, cwd=None)
     assert _resolve_workspace_hint(parent) == image_home
@@ -232,7 +232,7 @@ def test_ssh_child_workspace_never_expands_remote_relative_cwd_on_host(
     monkeypatch.setenv("TERMINAL_CWD", remote_cwd)
     monkeypatch.chdir(image_home)
     from agent.subdirectory_hints import SubdirectoryHintTracker
-    from tools.delegate_tool_progress import _resolve_workspace_hint
+    from agent.subagents.progress import _resolve_workspace_hint
 
     # agent_init builds the tracker from the same cwd; it resolves it on this host.
     tracker = SubdirectoryHintTracker(working_dir=remote_cwd)
@@ -246,7 +246,7 @@ def test_ssh_child_workspace_keeps_an_absolute_session_cwd(image_home, tmp_path,
     project.mkdir()
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     monkeypatch.setenv("TERMINAL_CWD", "project")
-    from tools.delegate_tool_progress import _resolve_workspace_hint
+    from agent.subagents.progress import _resolve_workspace_hint
 
     parent = SimpleNamespace(_subdirectory_hints=None, session_cwd=str(project), terminal_cwd=None, cwd=None)
     assert _resolve_workspace_hint(parent) == str(project)

@@ -150,6 +150,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "tools.mcp_oauth": "module",  # v0.21.6..v0.23.5: hermes_cli/mcp_startup.py:201@v0.23.5
     "tools.mcp_tool_discovery": "module",  # v0.21.6..v0.23.5: acp_adapter/server.py:477@v0.23.5
     "tools.plugin_guard": "module",  # v0.21.6..v0.23.1: hermes_cli/plugins_cmd.py:209@v0.23.1
+    "tools.process_registry_awaiting": "module",  # v0.22.3..v0.23.5: tools/process_registry.py:2536@v0.23.5
     "tools.thread_context": "module",  # v0.21.6..v0.23.5: agent/conversation_compression.py:1167@v0.23.5
     # A process that outlives the update and read no file and ran no command before it has these callers
     # loaded: its next read_file or terminal call imports the limits, its next file read the archive names.

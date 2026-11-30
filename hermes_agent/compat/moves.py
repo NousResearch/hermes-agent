@@ -20,6 +20,7 @@ MOVES: dict[str, str] = {
     "tools.mcp_oauth": "tools.mcp.oauth",
     "tools.mcp_tool_discovery": "tools.mcp.discovery",
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
+    "tools.process_registry_awaiting": "agent.completion_notices.awaiting",
     "tools.tts_streaming": "speech.synthesis.streaming",
     "tools.url_safety": "utils.url_safety",
     # tools/context.py holds three old modules; tools.interrupt comes first because path guards judge a
@@ -31,8 +32,13 @@ MOVES: dict[str, str] = {
     "tools.tool_result_storage": "tools.results",
     "tools.tool_output_limits": "tools.results",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
+    "tools.async_delegation": "agent.subagents.background",
     "tools.browser_session_cdp": "browser.session_cdp",
     "tools.browser_session_lifecycle": "browser.session_lifecycle",
+    "tools.delegate_tool": "agent.subagents.spawn",
+    "tools.delegate_tool_config": "agent.subagents.config",
+    "tools.delegate_tool_registry": "agent.subagents.registry",
+    "tools.delegation_live_log": "agent.subagents.live_log",
     "tools.mcp_oauth_manager": "tools.mcp.oauth_manager",
     "tools.mcp_tool": "tools.mcp.client",
     "tools.mcp_tool_common": "tools.mcp.common",

@@ -259,7 +259,7 @@ def test_deleting_a_chat_locks_the_managers_it_unlocked(monkeypatch):
     from gateway import session_local_mcp, session_policy, session_worker_construct
     from gateway.session_mutations import retire_live_sessions
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
     for module, name in ((session_policy, 'release_launch_secrets'), (session_policy, 'release_session_workspaces'),
                          (session_local_mcp, 'release_editor_mcp'),
                          (session_worker_construct, 'release_session_prefill'), (async_delegation, 'allow_for_session')):

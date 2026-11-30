@@ -1252,7 +1252,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # peer blanked mid-write): adopting it would replace a usable credential with nothing.
             if not is_xai and not (stored.access_token or "").strip() and not (stored.refresh_token or "").strip():
                 return entry
-            if stored.access_token != entry.access_token or stored.refresh_token != entry.refresh_token:
+            if (stored.access_token, stored.refresh_token) != (entry.access_token, entry.refresh_token) or (
+                    stored.last_status == STATUS_DEAD != entry.last_status):  # a peer's DEAD verdict, tokens unchanged
                 logger.debug(
                     "Pool entry %s: adopting %s OAuth tokens rotated by another pool instance",
                     entry.id, display,
@@ -1465,31 +1466,29 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # processes adopt the same on-disk token, both POST it, and the loser gets ``refresh_token_reused`` /
         # ``invalid_grant`` (for Anthropic sources other than claude_code there was no recovery path at all).
         # Serialize through the shared cross-process auth-store flock; a waiter's in-lock re-sync picks up the
-        # winner's rotated token and skips the POST unless that token is also due.
+        # winner's rotated token rather than POSTing the grant the winner already spent.
         with _auth_store_lock(timeout_seconds=self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
                 synced = self._sync_entry_from_auth_store(entry)
-                if (self._peer_renewed(synced, entry, failed_key) if failed_key else
-                        synced is not entry and not force and not self._entry_needs_refresh(synced)):
+                if synced is not entry and not force and not self._entry_needs_refresh(synced):
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
             synced = self._sync_entry_from_pool_store(entry)
-            # claude_code rows are NOT profile-owned: their grant lives in one ~/.claude/.credentials.json (or Keychain)
-            # every profile reads, so also take its shared-file lock (inner, per ``_auth_store_lock``'s ordering) and
-            # re-read that file before adopting. An out-of-band ``claude`` CLI rotation: ``_recover_failed_refresh``.
+            # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its lock
+            # (inner, per ``_auth_store_lock``'s ordering) and re-read it before adopting. A ``claude`` CLI rotating it
+            # between this read and the POST is retried by ``_recover_failed_refresh``.
             claude_code = self.provider == "anthropic" and synced.source == "claude_code"
             with self._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
                 if claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                if (self._peer_renewed(synced, entry, failed_key) if failed_key else synced.refresh_token
+                if (self._replaces_failed_key(synced, failed_key) if failed_key else synced.refresh_token
                         != entry.refresh_token or not claude_code and synced.access_token != entry.access_token):
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
 
-    def _peer_renewed(self, synced: PooledCredential, entry: PooledCredential, failed_key: str) -> bool:
-        """A live bearer other than the 401'd one: not empty/DEAD/due, nor the old one a refresh-only sync kept."""
+    def _replaces_failed_key(self, synced: PooledCredential, failed_key: str) -> bool:
+        """``synced`` holds a bearer other than the failed one that is neither DEAD nor due."""
         return (synced.runtime_api_key not in ("", failed_key) and synced.last_status != STATUS_DEAD
-                and (synced.access_token != entry.access_token or synced.refresh_token == entry.refresh_token)
                 and not self._entry_needs_refresh(synced))
 
     def _claude_code_credentials_lock(self):

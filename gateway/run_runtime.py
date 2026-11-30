@@ -378,8 +378,9 @@ def _stop_managed_worker(worker, reason):
     try:
         worker.control({'type': 'stop'})
     except AuthorityRefusal as exc:
-        # A full queue: control() latched worker.stop first, and the owner's read loop escalates on
-        # that latch. Or control() refused because the worker is closed (lost): no Stop latches.
+        # A full queue: control() latched worker.stop first (a registered worker's read loop
+        # escalates on it; an adopted one's turn already ended). Or control() refused because the
+        # worker is closed (lost): no Stop latches.
         logger.debug('managed Stop not queued (%s)', exc.reason)
     return 1
 

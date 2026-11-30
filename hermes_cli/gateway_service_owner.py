@@ -188,6 +188,14 @@ def temp_home_in_service_definition(definition: str) -> str | None:
     return None
 
 
+def refuse_service_write(definition: str, kind: str, *, system: bool = False, run_as_user: str | None = None) -> bool:
+    """Every writer's last gate before it publishes a launcher and writes *definition*: refuse a temp
+    HERMES_HOME, or a launcher that would exit at start (the installed definition is kept)."""
+    from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
+    return (refuse_temp_home_service_write(definition, kind)
+            or refuse_unbootable_launcher_write(kind, system=system, run_as_user=run_as_user))
+
+
 def refuse_temp_home_service_write(definition: str, kind: str) -> bool:
     """Refuse (with guidance) when a service definition carries a temp HERMES_HOME."""
     temp_home = temp_home_in_service_definition(definition)

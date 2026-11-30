@@ -1,0 +1,91 @@
+"""A gateway service definition is never replaced by one whose launcher cannot start (#146481, #125375).
+
+A store-Python install's service runs ``<root>/.hermes/bin/hermes``; with no dependency environment
+committed for that root the launcher exits 1 ("no dependency environment is committed for this
+install") and the supervisor restart-loops it. Every boot, start and restart regenerates the
+definition from the invoking tree, so a checkout or staged workspace with nothing committed used to
+overwrite a working (or hand-fixed) definition with that loop.
+"""
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import gateway as gw
+from hermes_cli._launchers import ENTRY_POINTS
+from hermes_cli import gateway_service_owner
+
+# Literal launcher text: the refresh's own pytest belt refuses any unit naming a pytest tmp path.
+NEW_UNIT = '[Service]\nExecStart="/srv/hermes-agent/.hermes/bin/hermes" "gateway" "run"\n'
+
+
+@pytest.fixture
+def uncommitted_store_tree(tmp_path, monkeypatch):
+    """A tree whose services run the store launcher, with nothing committed for it (real PM read)."""
+    tree = tmp_path / "checkout"
+    (tree / "hermes_cli").mkdir(parents=True)
+    store_python = tmp_path / "store" / "python" / "bin" / "python3"
+    monkeypatch.setattr(gw, "PROJECT_ROOT", tree)
+    monkeypatch.setattr("hermes_cli._launchers.resolve_store_python", lambda root, **_kw: store_python)
+    monkeypatch.setattr(gateway_service_owner, "refuse_temp_home_service_write", lambda *a: False)
+    published = []
+
+    def publish(root, local):
+        published.append(root)
+        return [str(local / name) for name in ENTRY_POINTS]
+
+    monkeypatch.setattr("hermes_cli._launchers.ensure_install_launchers", publish)
+    return tree, published
+
+
+def test_boot_refresh_keeps_the_installed_unit_when_the_new_launcher_cannot_start(
+        uncommitted_store_tree, tmp_path, monkeypatch, capsys):
+    tree, published = uncommitted_store_tree
+    unit = tmp_path / "hermes-gateway.service"
+    hand_fixed = "[Service]\nExecStart=/opt/venv/bin/python -m hermes_cli.main gateway run\n"
+    unit.write_text(hand_fixed, encoding="utf-8")
+    systemctl = []
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+    monkeypatch.setattr(gw, "systemd_unit_is_current", lambda system=False: False)
+    monkeypatch.setattr(gateway_service_owner, "unit_belongs_to_caller", lambda *a, **k: True)
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **kw: NEW_UNIT)
+    monkeypatch.setattr(gw, "_run_systemctl", lambda args, **kw: systemctl.append(args))
+
+    assert gw.refresh_systemd_unit_if_needed(system=False) is False
+    assert unit.read_text(encoding="utf-8-sig") == hand_fixed
+    assert (published, systemctl) == ([], [])
+    assert "no dependency environment is committed" in capsys.readouterr().out
+
+    # Control: once an environment is committed for the tree, the same refresh rewrites the unit.
+    monkeypatch.setattr("pm.environments.committed_venv", lambda root: tmp_path / "generation")
+    assert gw.refresh_systemd_unit_if_needed(system=False) is True
+    assert unit.read_text(encoding="utf-8-sig") == NEW_UNIT
+    assert (published, systemctl) == ([tree], [["daemon-reload"]])
+
+
+def test_launchd_start_keeps_the_working_plist_instead_of_reporting_a_broken_one_started(
+        uncommitted_store_tree, tmp_path, monkeypatch, capsys):
+    _tree, published = uncommitted_store_tree
+    plist = tmp_path / "ai.hermes.gateway.plist"
+    plist.write_text("<working/>", encoding="utf-8")
+    launchctl = []
+    monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: plist)
+    monkeypatch.setattr(gw, "get_launchd_label", lambda: "ai.hermes.gateway")
+    monkeypatch.setattr(gw, "_launchd_domain", lambda: "gui/501")
+    monkeypatch.setattr(gw, "launchd_plist_is_current", lambda: False)
+    monkeypatch.setattr(gw, "generate_launchd_plist", lambda: "<unbootable/>")
+    monkeypatch.setattr(gateway_service_owner, "refuse_foreign_launchd_plist", lambda action: None)
+    monkeypatch.setattr(gateway_service_owner, "definition_belongs_to_home", lambda *a, **k: True)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
+    monkeypatch.setattr(gw, "_retry_launchctl_bootstrap_until_registered", lambda *a, **k: True)
+    monkeypatch.setattr(gw, "_append_launchd_reload_log", lambda msg: None)
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: launchctl.append(argv) or subprocess.CompletedProcess(argv, 0))
+
+    gw.launchd_start()
+
+    assert plist.read_text(encoding="utf-8-sig") == "<working/>"
+    assert published == []
+    verbs = [argv[1] for argv in launchctl]
+    assert "kickstart" in verbs and not {"bootout", "bootstrap"} & set(verbs), launchctl  # the kept job runs
+    out = capsys.readouterr().out
+    assert "Not writing the gateway launchd plist" in out and "would exit at start" in out

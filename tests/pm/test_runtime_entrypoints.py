@@ -44,6 +44,27 @@ def test_unrelated_manifest_beside_a_checkout_does_not_demand_a_packaged_runtime
     assert calls == [["install", "venv"]]
 
 
+def test_stamped_bundle_with_a_damaged_manifest_keeps_its_packaged_runtime(tmp_path, monkeypatch):
+    """Only a stray manifest beside a checkout is ignored: a sealed Desktop bundle (stamp says
+    `payload: bundled`) whose manifest is unreadable still runs its shipped PM runtime, never a
+    mutable bootstrap."""
+    from pm import paths, runtime
+
+    payload = tmp_path / "payload"
+    project = payload / "hermes-agent"
+    project.mkdir(parents=True)
+    (payload / "manifest.json").write_text('{"repo": "hermes-ag', encoding="utf-8")
+    (project / "install-stamp.json").write_text(json.dumps({"payload": "bundled", "distribution": "desktop-app"}))
+    shipped = payload / "pm-runtime"
+    (shipped / "site").mkdir(parents=True)
+    (shipped / "bin").mkdir()
+    (shipped / "bin" / "python").write_text("")
+    (shipped / "pm-runtime.json").write_text(json.dumps({"python": "bin/python", "sitePackages": "site"}))
+    monkeypatch.setattr(paths, "repo_root", lambda: project)
+    monkeypatch.delenv("HERMES_INSTALL_ROOT", raising=False)
+    assert runtime._resident_runtime() == ((shipped / "bin" / "python").resolve(), (shipped / "site").resolve())
+
+
 def test_ci_dependency_phase_uses_isolated_runtime(tmp_path, monkeypatch):
     from pm import client
     from pm import paths

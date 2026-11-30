@@ -79,6 +79,31 @@ def write_catalog_sidecar_record(target: Path, catalog: dict, sha: str) -> None:
         (target / CATALOG_SIDECAR).write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
         logger.warning("Failed to write catalog sidecar in %s: %s", target, exc)
+        return
+    _exclude_sidecar_from_clone(target)
+
+
+def _exclude_sidecar_from_clone(target: Path) -> None:
+    """Keep the sidecar out of the clone's own ``git status``: an untracked ``.hermes-catalog.json`` leaves
+    the plugin checkout permanently dirty, and a parent repository versioning ``HERMES_HOME`` then sees the
+    nested clone as modified forever. Writes the clone-local ``.git/info/exclude`` only (never a tracked
+    ``.gitignore``, never the parent repository), once. A subdirectory install has no ``.git`` of its own
+    and a ``.git`` file (worktree, submodule) is left alone."""
+    git_dir = target / ".git"
+    if not git_dir.is_dir():
+        return
+    exclude = git_dir / "info" / "exclude"
+    line = f"/{CATALOG_SIDECAR}"
+    try:
+        existing = exclude.read_text(encoding="utf-8-sig") if exclude.exists() else ""
+        if line in existing.splitlines():
+            return
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        prefix = "" if not existing or existing.endswith("\n") else "\n"
+        with exclude.open("a", encoding="utf-8") as fh:
+            fh.write(f"{prefix}{line}\n")
+    except OSError as exc:
+        logger.warning("Failed to exclude catalog sidecar in %s: %s", target, exc)
 
 
 def write_catalog_sidecar(target: Path, entry: PluginCatalogEntry, sha: Optional[str] = None) -> None:

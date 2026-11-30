@@ -18,6 +18,8 @@ import tools.environments.ssh as ssh_mod
 def shared_root(tmp_path, monkeypatch):
     root = tmp_path / "shared-tmp"
     root.mkdir()
+    monkeypatch.delenv("HERMES_SSH_CONTROL_DIR", raising=False)
+    monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.setattr(ssh_mod.tempfile, "gettempdir", lambda: str(root))
     monkeypatch.setattr(ssh_mod, "socket_safe_tmpdir", lambda: str(root), raising=False)
@@ -234,3 +236,73 @@ def test_xdg_runtime_dir_owned_by_another_user_is_not_trusted(shared_root, tmp_p
 
     assert not (xdg / "hermes-ssh").exists()
     assert control_dir.parent == shared_root
+
+
+@pytest.mark.platforms("posix")
+def test_explicit_control_dir_env_wins_over_xdg_and_shared_root(shared_root, tmp_path, monkeypatch, make_env):
+    explicit = tmp_path / "explicit-ssh-ctrl"
+    xdg = tmp_path / "run-user"
+    xdg.mkdir(mode=0o700)
+    monkeypatch.setenv("HERMES_SSH_CONTROL_DIR", str(explicit))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(xdg))
+
+    control_dir = make_env().control_dir
+    assert control_dir == explicit
+    assert _mode(control_dir) == 0o700
+
+
+@pytest.mark.platforms("posix")
+def test_scratch_tmpdir_is_skipped_for_control_dir(shared_root, tmp_path, monkeypatch, make_env):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("HERMES_SCRATCH_DIR", str(scratch))
+    monkeypatch.setattr(ssh_mod, "socket_safe_tmpdir", lambda: str(scratch), raising=False)
+
+    control_dir = make_env().control_dir
+    assert control_dir == shared_root / f"hermes-ssh-{os.getuid()}"  # windows-footgun: ok — posix-only test
+    assert not any(scratch.iterdir())
+
+
+@pytest.mark.platforms("posix")
+def test_removed_control_dir_is_recreated_before_ssh(shared_root, tmp_path, monkeypatch, make_env):
+    import shutil
+
+    explicit = tmp_path / "ctrl-recreate"
+    monkeypatch.setenv("HERMES_SSH_CONTROL_DIR", str(explicit))
+    env = make_env()
+    assert env.control_dir == explicit and explicit.is_dir()
+
+    shutil.rmtree(explicit)
+    assert not explicit.exists()
+
+    cmd = env._build_ssh_command()
+    assert explicit.is_dir() and _mode(explicit) == 0o700
+    assert f"ControlPath={env.control_socket}" in cmd
+
+
+@pytest.mark.platforms("posix")
+def test_execute_self_heals_once_on_control_socket_bind_error_and_raises_if_persistent(
+        shared_root, monkeypatch, make_env):
+    from tools.environments.base import BaseEnvironment, EnvironmentConnectionError
+
+    env = make_env()
+    bind_err = f"unix_listener: cannot bind to path {env.control_socket}.abc123: No such file or directory\r\n"
+
+    outcomes = iter([
+        {"output": bind_err, "returncode": 255},
+        {"output": "ok\n", "returncode": 0},
+    ])
+    monkeypatch.setattr(BaseEnvironment, "execute", lambda self, *a, **k: next(outcomes))
+    assert env.execute("echo ok") == {"output": "ok\n", "returncode": 0}
+
+    monkeypatch.setattr(BaseEnvironment, "execute", lambda self, *a, **k: {"output": bind_err, "returncode": 255})
+    with pytest.raises(EnvironmentConnectionError, match="SSH control socket bind failed"):
+        env.execute("echo still-broken")
+
+    calls = []
+    def _normal_255(self, *a, **k):
+        calls.append(1)
+        return {"output": "remote exit 255\n", "returncode": 255}
+    monkeypatch.setattr(BaseEnvironment, "execute", _normal_255)
+    assert env.execute("exit 255")["returncode"] == 255
+    assert len(calls) == 1

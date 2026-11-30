@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { buildDesktopBackendEnv } from './backend-env'
 import { execProbe, isTimeoutError, PROBE_TIMEOUT_MS } from './backend-probes'
-import { resolveInstallationLauncher } from './updater-process'
+import { type InstallationLauncherIdentity, resolveInstallationLauncherIdentity } from './updater-process'
 
 export interface SourceBackend {
   kind: 'command' | 'python'
@@ -51,9 +51,16 @@ export async function resolveSourceInstallationBackend(
   }
 
   const isWindows: boolean = options.isWindows ?? process.platform === 'win32'
-  const launcher: string | null = resolveInstallationLauncher(root, isWindows, options.hermesHome)
+  const identity: InstallationLauncherIdentity = resolveInstallationLauncherIdentity(root, isWindows, options.hermesHome)
+  const launcher: string | null = identity.launcher
 
   if (!launcher) {
+    // The same timeout policy as --version below: a launcher that never answered the
+    // identity probe is unknown, so the boot rung refuses instead of reading "not installed".
+    if (identity.timedOut && options.onProbeTimeout === 'accept') {
+      throw new Error(`Hermes at ${identity.timedOut} did not answer in time. Retry the gateway connection.`)
+    }
+
     return null
   }
 

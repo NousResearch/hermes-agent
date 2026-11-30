@@ -60,16 +60,21 @@ export function createFirstRunSetupGate({
     }
   }
 
+  // A failed probe during reconnect does not undo a successful local boot. Every
+  // installer entry (primary, secondary profiles, gateway restarts) asks this first:
+  // never wait for setup or reuse consent from an earlier first-run install.
+  const refuseReinstallAfterReady = (backend?: FirstRunSetupBackend | null, repairRequested = false) => {
+    if (backend?.kind === 'bootstrap-needed' && localGatewayWasReady && !repairRequested) {
+      throw new Error('Could not verify the existing local Hermes installation. Retry the gateway connection.')
+    }
+  }
+
   const wait = async (backend?: FirstRunSetupBackend | null, repairRequested = false) => {
     if (backend?.kind !== 'bootstrap-needed') {
       return 'continue-local' as const
     }
 
-    // A failed probe during reconnect does not undo a successful local boot.
-    // Do not wait for setup or reuse consent from an earlier first-run install.
-    if (localGatewayWasReady && !repairRequested) {
-      throw new Error('Could not verify the existing local Hermes installation. Retry the gateway connection.')
-    }
+    refuseReinstallAfterReady(backend, repairRequested)
 
     if (localBootstrapConfirmed) {
       return 'continue-local' as const
@@ -153,6 +158,7 @@ export function createFirstRunSetupGate({
     hasWaiter,
     isLocalBootstrapConfirmed,
     markLocalGatewayReady,
+    refuseReinstallAfterReady,
     resetForRepair,
     resetForRetry,
     wait

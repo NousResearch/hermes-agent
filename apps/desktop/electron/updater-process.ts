@@ -39,19 +39,41 @@ export function resolveInstallationLauncher(
   isWindows: boolean = process.platform === 'win32',
   hermesHome: string = process.env.HERMES_HOME ?? ''
 ): string | null {
+  return resolveInstallationLauncherIdentity(updateRoot, isWindows, hermesHome).launcher
+}
+
+export interface InstallationLauncherIdentity {
+  launcher: string | null
+  /** A historical launcher whose identity `--version` timed out: unknown, not absent (#79087). */
+  timedOut: string | null
+}
+
+/** resolveInstallationLauncher, keeping "a candidate did not answer in time" visible. */
+export function resolveInstallationLauncherIdentity(
+  updateRoot: string,
+  isWindows: boolean = process.platform === 'win32',
+  hermesHome: string = process.env.HERMES_HOME ?? ''
+): InstallationLauncherIdentity {
   const staged: string | null = stagedInstallationLauncher(updateRoot, isWindows)
 
   if (staged) {
-    return staged
+    return { launcher: staged, timedOut: null }
   }
 
-  for (const candidate of historicalLauncherCandidates(updateRoot, isWindows, hermesHome)) {
-    if (launcherTargetsInstallation(candidate, updateRoot)) {
-      return candidate
+  const realRoot: string | null = realpathOrNull(updateRoot)
+  let timedOut: string | null = null
+
+  for (const candidate of realRoot ? historicalLauncherCandidates(updateRoot, isWindows, hermesHome) : []) {
+    const probe: LauncherDirectoryProbe = probeLauncherInstallDirectory(candidate, updateRoot)
+
+    if (probe.root === realRoot) {
+      return { launcher: candidate, timedOut: null }
     }
+
+    timedOut ??= probe.timedOut ? candidate : null
   }
 
-  return legacyInstallationLauncher(updateRoot, isWindows)
+  return { launcher: legacyInstallationLauncher(updateRoot, isWindows), timedOut }
 }
 
 /**

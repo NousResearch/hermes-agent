@@ -1,5 +1,5 @@
 name: deepseek-cost
-title: DeepSeek Quota
+title: DeepSeek Cost
 repo: https://github.com/dmrn210/hermes-deepseek-cost
 sha: ea7413077d0b398a92828a0dabfd991ca6a7ee97
 version: "1.2.0"

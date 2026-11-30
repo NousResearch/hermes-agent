@@ -58,11 +58,16 @@ def test_hint_teaches_the_update_and_link_rules():
 
 
 @pytest.mark.parametrize("platform", ["cli", "tui", "telegram", "slack"])
-def test_surfaces_without_local_pages_publish_what_is_worth_keeping(platform):
-    # A surface that can't show a local page publishes keepable work (artifact vs a throwaway ::preview).
+def test_surfaces_without_local_pages_publish_only_when_asked(platform):
+    # A surface that can't show a local page never uploads on the agent's own initiative: it publishes
+    # when the user asks, and may suggest it once, waiting for a yes.
     block = _tool_guidance_block(_agent(ARTIFACT_TOOLS, platform)) or ""
     assert HOSTED_ARTIFACTS_PUBLISH_GUIDANCE in block and HOSTED_ARTIFACTS_DESKTOP_GUIDANCE not in block
-    assert "artifact_create instead of ::preview" in HOSTED_ARTIFACTS_PUBLISH_GUIDANCE
+    text = HOSTED_ARTIFACTS_PUBLISH_GUIDANCE
+    assert "Don't call artifact_create or artifact_update unless the user asks" in text
+    assert "suggest saving it as a page" in text and "once and in one short sentence" in text
+    assert "wait for their yes before calling artifact_create" in text
+    assert "::preview for quick throwaway visuals" in text
 
 
 def test_desktop_keeps_pages_local_and_says_once_they_can_be_shared():
@@ -89,7 +94,8 @@ def test_hint_guards_sharing():
 
 def test_hint_covers_upload_cards_denials_and_scheduled_jobs():
     text = HOSTED_ARTIFACTS_GUIDANCE
-    assert "approval card for every upload" in text and "don't ask for it in chat first" in text
+    assert "approval card for every upload" in text
+    assert "don't ask them to confirm it again in chat" in text
     assert "don't retry or ask again" in text
     assert "scheduled job" in text and '"Always"' in text
 

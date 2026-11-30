@@ -262,11 +262,15 @@ SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skil
 
 # Hosted artifacts (the artifact_* tools): only sessions whose tool list has them get this, and the
 # surface sentences are chosen once per session from its platform, so the prompt stays byte-stable.
-# Surfaces that can't show a local page publish what's worth keeping; the desktop keeps pages local, so
-# the user sees one first and shares it from its card when they choose to.
+# Nothing is uploaded on the agent's own initiative. Surfaces that can't show a local page publish only
+# when the user asks (the agent may suggest it once and waits for a yes); the desktop keeps pages local,
+# so the user sees one first and shares it from its card when they choose to.
 HOSTED_ARTIFACTS_PUBLISH_GUIDANCE = (
-    "For anything the user may want to keep, revisit or share, publish it with artifact_create instead of "
-    "::preview; use ::preview only for quick throwaway visuals. "
+    "Don't call artifact_create or artifact_update unless the user asks you to publish, save or upload "
+    "something as a page, or to change one that is already published. When something you made looks worth "
+    "keeping or sharing, you may suggest saving it as a page they can open and share, once and in one short "
+    "sentence, then wait for their yes before calling artifact_create. Use ::preview for quick throwaway "
+    "visuals. "
 )
 HOSTED_ARTIFACTS_DESKTOP_GUIDANCE = (
     "For a page the user may want to keep or share (anything they call a page, site, app, game, report or "
@@ -283,8 +287,9 @@ HOSTED_ARTIFACTS_GUIDANCE = (
     "To change a hosted artifact, call artifact_update with base_version set to the version you last saw; "
     "on a stale_base error, re-read it with artifact_get and retry from head_version. Give the user an "
     "artifact's viewer_url, never its content_url (a short-lived ticket for the embedded view). "
-    "Hermes shows the user an approval card for every upload (artifact_create, and each new version with "
-    "artifact_update), so don't ask for it in chat first; if they deny it, nothing was sent: don't retry or "
+    "Hermes also shows the user an approval card for every upload (artifact_create, and each new version "
+    "with artifact_update), so once they've asked for one, don't ask them to confirm it again in chat; if "
+    "they deny the card, nothing was sent: don't retry or "
     "ask again unless they bring it up. In a scheduled job an upload runs only if the user chose \"Always\" "
     "on that card, so when you set up a job that publishes artifacts, tell them that. "
     "Artifacts are private by default, and only the user changes who can see one, on its share page. When "

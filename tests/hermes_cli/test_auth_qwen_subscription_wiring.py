@@ -231,6 +231,13 @@ def test_status_render_refresh_free_and_fetches_all_oauth(monkeypatch):
     assert "minimax" in calls  # MiniMax status fetched, not dropped by a positional slice
 
 
+def test_status_expiry_huge_finite_does_not_crash():
+    # A finite-but-huge expiresAt passes the credential gate (year > 9999); the status
+    # formatter must report the raw value, not raise ValueError outside the guarded fetch.
+    from hermes_cli.status_auth import _qwen_expiry
+    assert _qwen_expiry(10 ** 18) == str(10 ** 18)
+
+
 def test_status_render_calls_subscription_getter_refresh_free(monkeypatch):
     # The `hermes status` display block must request the refresh-free snapshot.
     from types import SimpleNamespace

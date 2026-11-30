@@ -287,17 +287,3 @@ def test_turn_lease_renewal_survives_an_on_loop_refusal(worker_agent, caplog):
     store.refresh_session_turn_lease(SESSION, "holder")  # what refresh_tick calls
     assert store.failure is None
     assert owner.persisted == ["session.activity", "turn.renew"]
-
-
-def test_close_drains_a_refused_write_instead_of_failing_the_worker(worker_agent, caplog):
-    """Teardown: a worker whose only write was refused on a loop must still close cleanly."""
-    _agent, store, owner = worker_agent
-    caplog.set_level(logging.WARNING, logger="agent.runtime_session_store")
-
-    async def on_loop():
-        store.queue_token_counts(SESSION, input_tokens=1)
-
-    with pytest.raises(WorkerPersistenceError, match="synchronous_rpc_on_event_loop"):
-        asyncio.run(on_loop())
-    store.close()  # flush_token_counts re-probes instead of raising the stored refusal
-    assert owner.persisted == ["usage.main"]

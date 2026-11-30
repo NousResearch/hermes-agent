@@ -21,11 +21,10 @@ from hermes_dir_acl import make_user_dir
 
 logger = logging.getLogger(__name__)
 
-# One call's wait for the owner's reply, and how long a journal entry keeps being resent after the
-# owner stops answering. The second matches ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client``
-# (the longest the submitter waits on a silent owner); it is repeated here because that module is a
-# bootstrap entry point the agent package must not import.
-RECEIPT_WAIT_S = 20.0
+# How long a journal entry keeps being resent after the owner stops answering. It matches
+# ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client`` (the longest the submitter waits on a silent
+# owner); it is repeated here because that module is a bootstrap entry point the agent package must
+# not import.
 RECEIPT_RECOVERY_S = 180.0
 _RECOVERY_REDIAL_PAUSE_S = 1.0
 
@@ -87,7 +86,7 @@ class WorkerOwnerUnavailable(WorkerPersistenceError):
 
 
 class WorkerReceiptTimeout(TimeoutError):
-    """The owner did not answer a sent request within ``RECEIPT_WAIT_S``: its outcome is unknown.
+    """The owner did not answer a sent request within its receipt wait: its outcome is unknown.
 
     Typically the owner's event loop stalled (memory pressure). Journal entries are idempotent per
     (execution, sequence, digest), so ``RuntimeSessionStore`` resends the same entry on a new connection.
@@ -276,12 +275,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     # The process's async-delegation ledger belongs to the adopted execution, never a reserved child.
     binds_delegation_ledger = True
 
-    def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024,
-                 receipt_recovery_s=RECEIPT_RECOVERY_S, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024):
         self.rpc = rpc
-        self.receipt_recovery_s = receipt_recovery_s
-        self._clock = clock
-        self._sleep = sleep
         self.scope = dict(scope)
         self.max_bytes = max_bytes
         self.lock = threading.RLock()
@@ -378,7 +373,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     def _raise_if_failed(self):
         """Stop every later write on a failure, except one the store can re-derive (see class doc).
 
-        A receipt timeout or journal write has an unknown outcome, so the pending entry must not
+        A receipt timeout that outlasted ``_send_entry``'s resends, or a failed journal write, has
+        an unknown outcome, so the pending entry must not
         be overtaken: that failure stays sticky until ``retry_pending``, ``adopt`` or a successor
         replays the journal. A guard refusal is the calling thread's loop rather than the store's
         fault, and the pending entry is still exactly the next thing that must land, so a later
@@ -433,12 +429,12 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         A receipt timeout leaves the outcome unknown (the owner may have committed it), which is
         exactly what the owner's exact-retry receipt resolves: the same scope, sequence and payload
         return the stored result instead of writing twice. So a stalled owner is redialled and sent the
-        same entry until ``receipt_recovery_s`` has passed since the first send; only then does the
+        same entry until ``RECEIPT_RECOVERY_S`` has passed since the first send; only then does the
         failure stand (and stick). Once the owner has gone silent, a failed redial (its handshake
         stalls too) or a closed connection is part of the same stall and is retried inside the same
         window; an owner refusal or any other error is final at once.
         """
-        started, silent = self._clock(), False
+        started, silent = time.monotonic(), False
         while True:
             try:
                 return self.rpc('worker.persist', **self.scope, **entry)
@@ -447,14 +443,14 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     silent = True
                 elif not (silent and self._owner_unreachable(exc)):
                     raise
-                remaining = self.receipt_recovery_s - (self._clock() - started)
+                remaining = RECEIPT_RECOVERY_S - (time.monotonic() - started)
                 if remaining <= 0:
                     raise
                 logger.warning('worker.persist seq %s: %s; resending on a new connection (%.0fs left)',
                                entry['sequence'], exc, remaining)
                 if not isinstance(exc, WorkerReceiptTimeout):
                     # A receipt timeout already spent its wait; a refused dial returns at once.
-                    self._sleep(min(_RECOVERY_REDIAL_PAUSE_S, remaining))
+                    time.sleep(min(_RECOVERY_REDIAL_PAUSE_S, remaining))
 
     @staticmethod
     def _owner_unreachable(exc):
@@ -547,7 +543,6 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                 'error': row.get('compression_failure_error')}
 
     def get_compression_failure_cooldown(self, session_id):
-        import time
         now = time.time()
         row = self.get_compression_failure_cooldown_row(session_id)
         deadline = row['cooldown_until']

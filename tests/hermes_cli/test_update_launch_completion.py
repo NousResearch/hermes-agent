@@ -607,6 +607,25 @@ def test_a_tail_killed_with_its_launch_still_spends_the_retry_budget(tmp_path, m
     assert "could not be finished automatically" in capsys.readouterr().err
 
 
+def test_a_killed_tail_on_corrected_inputs_starts_a_fresh_retry_budget(tmp_path, monkeypatch):
+    """Failed syncs of other dependency inputs are not this tree's attempts: the tail that
+    runs after a corrected update starts at attempt 1, and one interruption never caps it."""
+    import pm
+    from hermes_cli import _launchers
+
+    root = _self_checkout(tmp_path, monkeypatch)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
+    monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
+    started = _tails_killed_with_their_launch(monkeypatch, root)
+    venv_sync.arm_completion(root)
+    record = venv_sync._completion_attempts_path(root)
+    record.write_text(f"{venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS}\nearlier-inputs\n", encoding="utf-8")
+
+    _relaunch(root, 2)
+
+    assert started == ["1", "2"], "the corrected inputs inherited the earlier inputs' failures"
+
+
 def test_failed_tail_is_charged_once_and_backs_off_from_its_failure(tmp_path, monkeypatch, completion_tail):
     """Charged before the child starts, a tail that exits non-zero is not charged twice, and
     its backoff window runs from the failure, not from the start of a long build."""

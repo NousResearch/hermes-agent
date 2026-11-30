@@ -4,7 +4,8 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { ruApproval } from './ru_approval'
 import { ruBoot } from './ru_boot'
-import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
+import { ruBuiltinToolsets } from './ru_builtin_toolsets'
+import { ruCatalog as ruCatalogCopy, ruSkillDeepLink } from './ru_catalog'
 import { ruClarify } from './ru_clarify'
 import { ruConnectors } from './ru_connectors'
 import { ruCronControl } from './ru_cron_control'
@@ -26,6 +27,8 @@ import { ruProjects } from './ru_projects'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
+
+const ruCatalog = { ...ruCatalogCopy, builtinToolsets: ruBuiltinToolsets }
 
 export const ruOverrides = {
   gatewayGroupOpen: {
@@ -238,6 +241,15 @@ export const ruOverrides = {
       view: 'Вид'
     },
     actions: {
+      'layout.editMode': 'Включить / выключить правку раскладки',
+      'layout.reset': 'Сбросить раскладку',
+      'plugins.reload': 'Перезагрузить плагины приложения',
+      'view.simpleMode': 'Простой режим',
+      'keybinds.panel': 'Горячие клавиши',
+      'profile.export': 'Экспортировать профиль…',
+      'profile.import': 'Импортировать профиль…',
+      'logs.toggle': 'Показать / скрыть журналы',
+      'session.yolo': 'Включить / выключить YOLO',
       'keybinds.openPanel': 'Открыть горячие клавиши',
       'nav.commandPalette': 'Открыть палитру команд',
       'nav.commandCenter': 'Открыть центр команд',
@@ -333,16 +345,7 @@ export const ruOverrides = {
       'composer.slash': 'Палитра slash-команд',
       'composer.help': 'Быстрая справка',
       'composer.history': 'Переключить поповер / историю',
-      'composer.cancel': 'Закрыть поповер · отменить запуск',
-      'layout.editMode': 'Включить / выключить правку раскладки',
-      'layout.reset': 'Сбросить раскладку',
-      'plugins.reload': 'Перезагрузить плагины приложения',
-      'view.simpleMode': 'Простой режим',
-      'keybinds.panel': 'Горячие клавиши',
-      'profile.export': 'Экспортировать профиль…',
-      'profile.import': 'Импортировать профиль…',
-      'logs.toggle': 'Показать / скрыть журналы',
-      'session.yolo': 'Включить / выключить YOLO'
+      'composer.cancel': 'Закрыть поповер · отменить запуск'
     }
   },
   findInPage: {
@@ -653,6 +656,17 @@ export const ruOverrides = {
         turnOffFailed: 'Не удалось выключить питомца.'
       }
     },
+    optionLabels: {
+      'agent.image_input_mode': { auto: 'Авто', native: 'Напрямую', text: 'Текстом' },
+      'agent.service_tier': { normal: 'Обычный', fast: 'Быстрый', auto: 'Авто', cold: 'Холодный старт' },
+      'approvals.mode': { manual: 'Ручной', smart: 'Умный', off: 'Выключен' },
+      'code_execution.mode': { project: 'В пределах проекта', strict: 'Строгий' },
+      'context.engine': { compressor: 'Компрессор', default: 'По умолчанию', custom: 'Свой' },
+      'stt.provider': { local: 'Локальный' },
+      'terminal.backend': { local: 'Локальный' },
+      'updates.non_interactive_local_changes': { stash: 'Сохранять (stash)', discard: 'Выбрасывать (discard)' },
+      'voice.voice_chat_mode': { chained: 'Цепочка (chained)', 'gpt-live': 'GPT-Live' }
+    },
     fieldLabels: defineFieldCopy({
       model: 'Модель по умолчанию',
       modelContextLength:
@@ -715,9 +729,9 @@ export const ruOverrides = {
         maxSnapshots: 'Лимит чекпоинтов'
       },
       voice: {
+        clientDirect: 'Прямое подключение к голосовым провайдерам',
         maxRecordingSeconds: 'Макс. длительность записи',
-        autoTts: 'Зачитывать ответы вслух',
-        clientDirect: 'Прямое подключение к голосовым провайдерам'
+        autoTts: 'Зачитывать ответы вслух'
       },
       stt: {
         enabled: 'Распознавание речи',
@@ -828,6 +842,8 @@ export const ruOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        'Приложение само обращается к провайдерам распознавания и синтеза речи, не передавая звук через шлюз. Провайдеры, которые работают только на машине шлюза (локальный Whisper, Edge TTS, командные провайдеры), всегда идут через шлюз.',
       model: 'Используется для новых чатов, если вы не выберете другую модель в композере.',
       modelContextLength: 'Оставьте 0, чтобы использовать обнаруженное окно контекста выбранной модели.',
       fallbackProviders:
@@ -888,9 +904,7 @@ export const ruOverrides = {
         }
       },
       voice: {
-        autoTts: 'Автоматически зачитывать ответы ассистента.',
-        clientDirect:
-          'Приложение само обращается к провайдерам распознавания и синтеза речи, не передавая звук через шлюз. Провайдеры, которые работают только на машине шлюза (локальный Whisper, Edge TTS, командные провайдеры), всегда идут через шлюз.'
+        autoTts: 'Автоматически зачитывать ответы ассистента.'
       },
       tts: {
         xai: {
@@ -920,17 +934,6 @@ export const ruOverrides = {
           'Когда Hermes обновляет себя из приложения (без запроса в терминале), сохранять локальные правки исходников (stash) или выбрасывать (discard). Обновления из терминала всегда спрашивают.'
       }
     }),
-    optionLabels: {
-      'agent.image_input_mode': { auto: 'Авто', native: 'Напрямую', text: 'Текстом' },
-      'agent.service_tier': { normal: 'Обычный', fast: 'Быстрый', auto: 'Авто', cold: 'Холодный старт' },
-      'approvals.mode': { manual: 'Ручной', smart: 'Умный', off: 'Выключен' },
-      'code_execution.mode': { project: 'В пределах проекта', strict: 'Строгий' },
-      'context.engine': { compressor: 'Компрессор', default: 'По умолчанию', custom: 'Свой' },
-      'stt.provider': { local: 'Локальный' },
-      'terminal.backend': { local: 'Локальный' },
-      'updates.non_interactive_local_changes': { stash: 'Сохранять (stash)', discard: 'Выбрасывать (discard)' },
-      'voice.voice_chat_mode': { chained: 'Цепочка (chained)', 'gpt-live': 'GPT-Live' }
-    },
     about: { updates: 'Обновления', channel: ruUpdateChannel },
     config: {
       minimizeToTrayTitle: 'Сворачивать в трей',
@@ -2799,9 +2802,9 @@ export const ruOverrides = {
     switchingProfileSlow: 'Подключение ещё идёт. Сообщения, отправленные сейчас, дождутся его и уйдут этому агенту.',
     switchProfileFailed: profile => `Не удалось переключиться на ${profile}`,
     willSendTo: profile => `Будет отправлено в ${profile}`,
-    addContext: 'Добавить контекст',
     placeholderStarting: 'Запуск Hermes...',
     placeholderReconnecting: 'Переподключение к Hermes…',
+    addContext: 'Добавить контекст',
     placeholderFollowUp: 'Отправить продолжение',
     newSessionPlaceholders: [
       'Что будем делать?',

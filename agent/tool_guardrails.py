@@ -15,7 +15,8 @@ from typing import Any, Mapping
 
 from utils import safe_json_loads
 from tools.results import (
-    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited)
+    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
+    tool_may_have_side_effect)
 
 
 IDEMPOTENT_TOOL_NAMES = frozenset({
@@ -486,13 +487,15 @@ class ToolCallGuardrailController:
     def _tracks_successful_replay(self, tool_name: str, args: Mapping[str, Any]) -> bool:
         """Whether an identical-args success counts toward the successful-replay streak.
 
-        Read-only tools have the result-based no-progress detector; execution/navigation tools,
+        Read-only tools (the idempotent set, or no side effect such as ``read_terminal``) have the
+        result-based detectors; execution/navigation tools,
         pollers and read-only ``action`` calls legitimately re-run while their subject moves, so
         only identical-result evidence may stop them.
         """
         action = args.get("action")
         return not (
             self._is_idempotent(tool_name)
+            or not tool_may_have_side_effect(tool_name)
             or tool_name in FAILURE_TOLERANT_TOOL_NAMES
             or is_stall_guard_repeatable(tool_name)
             or _drives_live_ui(tool_name)

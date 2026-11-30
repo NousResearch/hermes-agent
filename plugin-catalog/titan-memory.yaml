@@ -4,7 +4,7 @@ repo: https://github.com/kuwosaad/titan-pi-memory
 sha: 824661c1638aae1c633f089663141e4fee94e3b6
 subdir: integrations/hermes_titan_plugin
 version: "0.2.0"
-description: "Save successful Hermes turns as searchable Titan memories with source scenes and a local knowledge graph. Disclosure — On first setup, creates a private Python environment under ~/.titan and installs Titan's dependencies from PyPI. Redacts credentials it recognizes, then sends the prompt and final reply of every successful turn (up to 12,000 characters each) to the local titan-memory MCP server that `hermes titan-connect` configures; Titan then sends that text to its configured extraction provider (OpenCode Go by default) and stores memories locally."
+description: "Save successful Hermes turns as searchable Titan memories with source scenes and a local knowledge graph. Disclosure — Running `hermes titan-connect` adds a titan-memory MCP server to this profile's config.yaml and allows the plugin to call it; on first start, the bundled Titan engine creates a private Python environment under ~/.titan and installs its dependencies (unpinned versions) from PyPI. Redacts credentials it recognizes, then sends the prompt and final reply of every successful turn (up to 12,000 characters each) to that local titan-memory MCP server; Titan then sends that text to its configured extraction provider (OpenCode Go by default) and stores memories locally under ~/.titan in a separate store per profile."
 maintainer: kuwosaad
 tier: community
 category: memory

@@ -442,3 +442,97 @@ def test_live_db_that_could_not_be_stat_is_never_rolled_back(tmp_path, monkeypat
     assert len(verdicts) == 1 and verdicts[0]["valid"] is False and verdicts[0]["size"] is None
     assert state.read_bytes() == before and _row_count(state) == 2, out
     assert "verification deferred" in out and "Auto-restore" not in out
+
+def test_garbage_staged_copy_leaves_the_live_db_intact(
+    live_db_with_hot_wal, snapshot_db, monkeypatch
+):
+    """Regression for #161384 item 3: the unlink+move fallback stages the copy into a
+    sibling temp file — it must verify that staged copy BEFORE publishing, so a copy that
+    came up bad fails closed and the live database is never overwritten. Before this, the
+    garbage was published first and only the post-restore integrity check reported the
+    damage — after the live DB had already been destroyed."""
+    from hermes_cli import backup_restore
+    import hermes_cli.sqlite_safe_read as _ssr
+
+    original_bytes = live_db_with_hot_wal.read_bytes()
+    real_copy2 = shutil.copy2
+    real_connect_tracked = _ssr.connect_tracked
+
+    def _corrupting_copy(src, dst, **kwargs):
+        real_copy2(src, dst, **kwargs)
+        with open(dst, "r+b") as handle:  # corrupt the staged copy after a clean copy
+            handle.write(b"\x00" * 4096)
+
+    def _primary_fails(path, *args, **kwargs):
+        # The snapshot's read-only verification reads still work (uri=True); only the
+        # primary restore path's destination connection fails.
+        if kwargs.get("uri"):
+            return real_connect_tracked(path, *args, **kwargs)
+        raise sqlite3.OperationalError("forced: primary restore path fails")
+
+    # A plain (non-store) destination + a failing primary path: the only route to the
+    # unlink+move fallback, which is what item 3 hardens.
+    monkeypatch.setattr(backup_restore, "_is_store_file", lambda path: False)
+    monkeypatch.setattr(_ssr, "connect_tracked", _primary_fails)
+    monkeypatch.setattr(backup_restore.shutil, "copy2", _corrupting_copy)
+
+    assert _restore_state_db_from_snapshot(live_db_with_hot_wal, snapshot_db) is False
+    assert live_db_with_hot_wal.read_bytes() == original_bytes
+    for suffix in ("-wal", "-shm"):  # the fixture's hot sidecars: a refusal must not touch them
+        assert _sidecar(live_db_with_hot_wal, suffix).exists(), (
+            "the fallback dropped the destination's sidecars even though it refused "
+            "to publish — the live database's hot WAL was destroyed on a refusal"
+        )
+
+
+def test_restore_line_carries_the_snapshot_timestamp(tmp_path, monkeypatch, capsys):
+    """Regression for #161384 item 4: the auto-restore line says how far back it rolled."""
+    from hermes_cli import update_cmd
+
+    home = tmp_path / "stamp-home"
+    home.mkdir()
+    _make_valid_db(home / "state.db", 3)
+    state = home / "state.db"
+    with sqlite3.connect(state) as conn:
+        page = conn.execute("SELECT rootpage FROM sqlite_master WHERE name='sessions'").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    conn.close()
+    with state.open("r+b") as stream:
+        stream.seek((page - 1) * page_size)
+        stream.write(b"\x00")
+
+    _make_valid_snapshot(home, "20261129-121530-pre-update", 25)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
+    update_cmd._verify_and_restore_state_dbs_post_update("20261129-121530-pre-update")
+
+    out = capsys.readouterr().out
+    assert "✓ Auto-restored from snapshot 20261129-121530-pre-update" in out
+    assert "snapshot taken 2026-11-29 12:15:30 UTC" in out
+
+
+def test_oversized_state_db_warns_it_wont_be_auto_restored(tmp_path, capsys):
+    """Regression for #161384 item 2: after #158110 a corrupt state.db that the
+    snapshot skipped for size is left unchanged, not restored — the skip line must
+    say so at snapshot time and point at `hermes backup` for the covered rollback."""
+    import sqlite3
+
+    from hermes_cli.backup import create_quick_snapshot
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("model:\n  provider: openrouter\n")
+    (home / "cron").mkdir()
+    (home / "cron" / "jobs.json").write_text('{"jobs": []}\n')
+    conn = sqlite3.connect(str(home / "state.db"))
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, data TEXT)")
+    conn.execute("INSERT INTO sessions VALUES ('a', ?)", ("x" * 4096,))
+    conn.commit()
+    conn.close()
+
+    snap_id = create_quick_snapshot(
+        label="oversized-warn", hermes_home=home, max_file_size=1024, keep=2
+    )
+    assert snap_id is not None
+    out = capsys.readouterr().out
+    assert "state.db is not in this snapshot" in out
+    assert "`hermes backup`" in out

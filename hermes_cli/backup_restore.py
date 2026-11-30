@@ -316,6 +316,14 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
             with offline_file_access(dst, what="unlink+move restore of"):
                 tmp = dst.parent / f".{dst.name}.snap_restore"
                 shutil.copy2(src, tmp)
+                # Verify the staged copy before publishing: the source check read *src*, not
+                # the bytes that landed in *tmp* — a copy that came up bad used to publish
+                # unverified (#147938 follow-ups).
+                from hermes_cli.backup import verify_sqlite_integrity
+                if not verify_sqlite_integrity(tmp).get("valid"):
+                    tmp.unlink(missing_ok=True)
+                    logger.error("Staged restore copy %s failed integrity; %s left untouched.", tmp, dst)
+                    return False
                 dst.unlink(missing_ok=True)
                 # Drop the destination's sidecars before installing the
                 # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``

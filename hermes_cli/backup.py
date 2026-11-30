@@ -1173,6 +1173,14 @@ def _create_quick_snapshot_locked(
             f"  ⚠ Snapshot: skipping {rel_name} "
             f"({_format_size(size)} exceeds {_format_size(max_file_size)} limit)"
         )
+        if rel_name.endswith("state.db"):
+            # After #158110 a corrupt state.db on such an install is left unchanged, not
+            # restored: say so at snapshot time, with the tool that does cover it (#147938
+            # follow-ups).
+            print(
+                "    state.db is not in this snapshot: a corrupt database will not be "
+                "auto-restored after the update — `hermes backup` covers that rollback."
+            )
         logger.warning(
             "Quick snapshot skipped %s: %d bytes exceeds %d byte limit",
             rel_name,

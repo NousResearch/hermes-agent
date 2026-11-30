@@ -919,15 +919,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     # ── run_sync phases ─────────────────────────────────────────────────────────────────────
 
     def _load_turn_history(self, agent, reused_cached_agent):
-        from gateway.run import (
-            _build_gateway_agent_history, _collect_history_media_paths, _message_timestamps_enabled,
-            _select_cached_agent_history,
-        )
+        from gateway.run import _build_gateway_agent_history, _message_timestamps_enabled, _select_cached_agent_history
+        from gateway.run_media_append import _collect_history_media_paths
         ctx = self._ctx
         from gateway.session_api_turn import api_execution
         api = api_execution.get()
         if api is not None and api['history'] is not None:
-            from gateway.run import _collect_history_media_paths
             history = api['history']
             tail = history[-1] if history else None
             if api.get('resume_unanswered') and isinstance(tail, dict) and tail.get('role') == 'user':
@@ -1292,7 +1289,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         extract_media() delivers each file once. Scoped to THIS turn (slice at len(agent_history)) so
         a stale MEDIA: path from an earlier turn never rides a later reply; the history-path dedup is
         the secondary guard — and the sole one when mid-run compression shrank the list."""
-        from gateway.run import _collect_auto_append_media_tags
+        from gateway.run_media_append import _collect_auto_append_media_tags
         if "MEDIA:" in final_response:
             return final_response
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file

@@ -51,6 +51,10 @@ export interface PluginProbeResult {
   insecure: boolean
   /** The commit that was read; an install of this source is held to it. */
   sha?: string
+  /** The agent manifest's `capabilities:` ids as written (trimmed, deduplicated, sorted); `[]` when it declares
+   *  none. Which of them this host supports is the host's call, not the client's. Absent when no manifest could
+   *  be read. */
+  declaredCapabilities?: string[]
   error?: string
 }
 
@@ -325,6 +329,42 @@ export async function detectPluginComponents(pluginRoot: string): Promise<Plugin
   }
 }
 
+/** The agent manifest's `capabilities:` ids, read the way the gateway's `capability_disclosure` reads them
+ *  (native YAML first, then the portable manifest; a non-list declares nothing). Undefined when no manifest
+ *  can be read, which the install dialog treats as "unknown, ask the host". */
+export async function declaredManifestCapabilities(pluginRoot: string): Promise<string[] | undefined> {
+  const yamlPath = ['plugin.yaml', 'plugin.yml']
+    .map(name => path.join(pluginRoot, name))
+    .find(candidate => pathExistsSync(candidate))
+
+  const jsonPath = path.join(pluginRoot, 'plugin.json')
+
+  try {
+    const manifest: unknown = yamlPath
+      ? parseYaml(await fsp.readFile(yamlPath, 'utf8'))
+      : pathExistsSync(jsonPath)
+        ? JSON.parse(await fsp.readFile(jsonPath, 'utf8'))
+        : undefined
+
+    if (manifest === undefined) {
+      return undefined
+    }
+
+    const raw = (manifest as { capabilities?: unknown } | null)?.capabilities
+
+    const ids = Array.isArray(raw)
+      ? raw
+          .filter((id): id is string => typeof id === 'string')
+          .map(id => id.trim())
+          .filter(Boolean)
+      : []
+
+    return [...new Set(ids)].sort()
+  } catch {
+    return undefined
+  }
+}
+
 function noninteractiveGitEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
@@ -537,6 +577,8 @@ export async function probePluginRepo(
         }
       }
 
+      const declaredCapabilities = detected.agent ? await declaredManifestCapabilities(pluginRoot) : []
+
       return {
         ok: true,
         agent: detected.agent,
@@ -545,7 +587,8 @@ export async function probePluginRepo(
         desktopName: detected.desktop ? desktopPluginFolderName(gitUrl, subdir) : null,
         warnings,
         insecure,
-        sha: await headSha(gitBin, cloneRoot)
+        sha: await headSha(gitBin, cloneRoot),
+        ...(declaredCapabilities ? { declaredCapabilities } : {})
       }
     } finally {
       await fsp.rm(cloneRoot, { recursive: true, force: true }).catch(() => undefined)

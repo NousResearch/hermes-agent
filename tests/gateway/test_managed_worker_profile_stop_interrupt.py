@@ -1,6 +1,5 @@
 """A managed worker's turn stays adopted until settlement, after ``execute_managed`` already dropped it
-from ``_managed_workers``: the profile stop poll must reach it with the registered-worker Stop, not a
-positional-message ``interrupt`` call (the TypeError that aborted the stop mid-drain)."""
+from ``_managed_workers``: the profile stop poll reaches it with the registered-worker Stop."""
 import queue
 from types import SimpleNamespace
 
@@ -57,8 +56,8 @@ def test_profile_stop_treats_an_unqueueable_adopted_managed_worker_as_stopped(ar
 
 @pytest.mark.parametrize('arm', ['pipe_failed', 'stopped_then_pipe_failed', 'stopped_then_full'])
 def test_user_stop_keeps_the_worker_refusal(arm):
-    """``SessionAuthority.interrupt`` reaches ``ManagedWorker.interrupt``: a writer that failed mid-turn
-    (``closed``) or a full queue stays a refusal, also on a second Stop."""
+    """A user's Stop keeps main's refusal for a writer that failed mid-turn (``closed``) or a full
+    queue, also on a second Stop."""
     worker = ManagedWorker(SimpleNamespace())
     if arm != 'pipe_failed':
         worker.interrupt()

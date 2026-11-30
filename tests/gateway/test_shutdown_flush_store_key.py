@@ -78,7 +78,7 @@ def _next_boot(root, routed_key: str):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("routed_key", [STORE_KEY, ADAPTER_KEY], ids=["store-key", "slot-key-only"])
 async def test_adapter_shutdown_flush_replays_into_the_routed_session(home, routed_key):
-    """The store's key wins; a slot key that alone has a session still lands there."""
+    """A slot key the store cannot land falls back to the store's key; one it knows stays put."""
     _runner, adapter, store = _wire(home, routed_key)
     assert adapter._event_session_key(_event("x")) == ADAPTER_KEY
     assert store._generate_session_key(_event("x").source) == STORE_KEY

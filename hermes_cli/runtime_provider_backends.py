@@ -156,10 +156,11 @@ def _resolve_openrouter_runtime(
                 and base_url == (env_openrouter_base_url or "").rstrip("/"))
         )
     )
-    # A bare ``custom`` route to a URL a ``providers:`` entry owns, when that entry declares a credential:
-    # the entry's key replaces the implicit env keys (on its built-in's host those are another account's).
+    # A ``providers:`` entry that owns the resolved URL and declares a credential supplies it: on a bare
+    # ``custom`` route, and on an OpenRouter mirror off openrouter.ai (the built-in key is another account's).
     from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _owning_entry_credential
-    declared, entry_key = _owning_entry_credential(rp, base_url) if requested_norm == "custom" else (False, "")
+    owned_route = requested_norm == "custom" or (is_openrouter_context and not is_openrouter_url)
+    declared, entry_key = _owning_entry_credential(rp, base_url) if owned_route else (False, "")
     if is_openrouter_context:
         # Same read order as the credential pool and _resolve_api_key_provider_secret
         # (.env, then scope-aware os.environ, raw op:// references yielding to the resolved
@@ -276,7 +277,10 @@ def _is_external_process_provider(provider: str) -> bool:
 
 def _resolve_external_process_runtime(provider: str, requested_provider: str) -> dict[str, Any]:
     rp = _rp()
-    creds = rp.resolve_external_process_provider_credentials(provider)
+    # The pool's selection picks the login (credential_pool_strategies apply) and it rides as api_key; the pool, on that
+    # row, rides along so a usage-limit error benches it and rotates to the next login.
+    creds = rp.resolve_external_process_provider_credentials(provider, login="select")
+    pooled = {"credential_pool": creds["credential_pool"]} if creds["credential_pool"] is not None else {}
     return rp._runtime(provider, "chat_completions", creds.get("base_url", "").rstrip("/"), creds.get("api_key", ""),
                        command=creds.get("command", ""), args=list(creds.get("args") or []),
-                       source=creds.get("source", "process"), requested_provider=requested_provider)
+                       source=creds.get("source", "process"), requested_provider=requested_provider, **pooled)

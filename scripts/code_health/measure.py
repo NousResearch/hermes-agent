@@ -11,6 +11,7 @@ import tempfile
 import warnings
 from pathlib import Path
 
+from hermes_agent.compat.paths import original_path
 from scripts.code_health import py_rules, py_structure
 from scripts.code_health.config import RULES, RULES_BY_ID, in_scope, rule_applies
 from scripts.code_health.gitio import read_file
@@ -107,10 +108,11 @@ def _executable_lines(text: str, tree: ast.Module) -> list[str]:
 
 
 class Measurer:
-    def __init__(self, repo: Path, ruff: list[str], known_env: set[str]) -> None:
+    def __init__(self, repo: Path, ruff: list[str], known_env: set[str],
+                 first_party: frozenset[str]) -> None:
         self.repo = repo
         self.ruff = ruff
-        self.ctx = py_rules.Ctx(known_env=known_env)
+        self.ctx = py_rules.Ctx(known_env=known_env, first_party=first_party)
         self.regex_rules = _regex_rules(repo)
 
     def measure(self, tree: str | None, paths: list[str]) -> dict[str, FileMeasure]:
@@ -174,7 +176,7 @@ class Measurer:
         for rule_id, pattern, path_re in self.regex_rules:
             if not rule_applies(RULES_BY_ID[rule_id], fm.path):
                 continue
-            if path_re and not path_re.search(fm.path):
+            if path_re and not path_re.search(original_path(fm.path)):
                 continue
             if code_lines is None:
                 code_lines = _executable_lines(text, tree)

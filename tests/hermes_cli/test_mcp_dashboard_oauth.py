@@ -64,12 +64,11 @@ def test_hosted_callback_bypasses_gated_cookie_auth(monkeypatch):
     from starlette.testclient import TestClient
 
     from hermes_cli import web_server
-    from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+    from tools.mcp.dashboard_oauth import DashboardOAuthFlow
 
     flow = DashboardOAuthFlow(
         flow_id="flow-gated",
         server_name="reports",
-        profile=None,
         hermes_home="/tmp/hermes-test",
         redirect_uri="https://agent.example/api/mcp/oauth/callback/reports",
     )
@@ -91,7 +90,7 @@ def test_hosted_callback_bypasses_gated_cookie_auth(monkeypatch):
 
 def test_hosted_auth_allows_same_server_name_in_different_profiles(tmp_path, monkeypatch):
     from hermes_cli import web_server
-    from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+    from tools.mcp.dashboard_oauth import DashboardOAuthFlow
 
     profile_home = tmp_path / "profiles" / "work"
     profile_home.mkdir(parents=True)
@@ -100,7 +99,6 @@ def test_hosted_auth_allows_same_server_name_in_different_profiles(tmp_path, mon
     existing = DashboardOAuthFlow(
         flow_id="existing-default",
         server_name="reports",
-        profile=None,
         hermes_home=str(tmp_path / "default"),
         redirect_uri="https://agent.example/callback/existing",
     )
@@ -122,12 +120,11 @@ def test_hosted_auth_allows_same_server_name_in_different_profiles(tmp_path, mon
 
 def test_flow_status_does_not_expose_authorization_code():
     from hermes_cli import web_server
-    from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+    from tools.mcp.dashboard_oauth import DashboardOAuthFlow
 
     flow = DashboardOAuthFlow(
         flow_id="flow-status",
         server_name="reports",
-        profile=None,
         hermes_home="/tmp/hermes-test",
         redirect_uri="https://agent.example/api/mcp/oauth/callback/flow-status",
     )
@@ -147,12 +144,11 @@ def test_flow_status_does_not_expose_authorization_code():
 def test_cancel_marks_the_flow_terminal_for_a_retrying_worker():
     """DELETE /flows/{id} is a user cancellation: the worker's next attempt must not re-mint the
     flow behind the dashboard's back (it would reopen a URL the user just dismissed)."""
-    from tools.mcp_dashboard_oauth import DashboardOAuthFlow
+    from tools.mcp.dashboard_oauth import DashboardOAuthFlow
 
     flow = DashboardOAuthFlow(
         flow_id="flow-cancel-retry",
         server_name="reports",
-        profile=None,
         hermes_home="/tmp/hermes-test",
         redirect_uri="https://agent.example/api/mcp/oauth/callback/reports",
     )

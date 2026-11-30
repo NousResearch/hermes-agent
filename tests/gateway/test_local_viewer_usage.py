@@ -175,6 +175,28 @@ def test_published_usage_view_matches_the_embedded_ticker(agent):
     assert frame['usage'] == _get_usage(agent)
 
 
+def test_a_window_plans_gauge_rides_the_canonical_usage_feed():
+    """The Desktop status bar's plan allowance reads ``usage.plan_gauge``; a normal local session's
+    ticks and turn-end usage come from the gateway (``usage_frame`` / ``tui_usage``), not ``_get_usage``."""
+    from agent.credits_tracker import CreditsState
+    from agent.usage_gauges import WindowGauge
+    from gateway.session_usage import publish_usage, tui_usage, usage_stats
+    from tui_gateway.contracts.registry import CANONICAL_METHODS, EVENTS
+    from tui_gateway.server import _get_usage
+
+    day = WindowGauge(id='day', scope='all', label='today', used_bp=4_200, resets_at_ms=4_000_000_000_000)
+    agent = _agent()
+    agent._credits_state = CreditsState(denominator_kind='usage_window', gauges=(day,))
+    published = []
+    publish_usage(_turn(Platform.LOCAL, published, agent), agent)
+    frame = published[-1][1]
+    expected = {'id': 'day', 'label': 'today', 'used_bp': 4_200, 'resets_at_ms': 4_000_000_000_000}
+    assert frame['usage']['plan_gauge'] == expected == _get_usage(agent)['plan_gauge']
+    assert tui_usage(usage_stats(agent))['plan_gauge'] == expected  # message.complete.usage
+    EVENTS['session.usage'].payload.model_validate(frame)
+    CANONICAL_METHODS['session.stats'].result.model_validate(usage_stats(agent))
+
+
 def test_turn_end_publishes_the_agents_banner_info():
     """Main re-emitted ``session.info`` at every turn end; the first turn's carries the built agent's
     ``system_prompt`` (the banner's ``▸ System Prompt — N chars`` row, FINDINGS row 2) and tools."""
@@ -232,3 +254,68 @@ async def test_local_viewer_admission_settles_with_tui_usage_on_message_complete
     assert isinstance(usage, dict), complete
     assert usage['cache_hit_pct'] == 9 and usage['avg_tps'] == 10.0
     assert usage['context_used'] == 900 and usage['context_max'] == 128000 and usage['context_percent'] == 1
+
+
+def test_resume_snapshot_carries_the_resident_agents_own_readouts():
+    """A viewer switching to a session paints that session's cache-hit / t/s from the resume snapshot: the
+    live agent's once it has called the model, else the stored row's (no t/s: latency is not stored)."""
+    from gateway.session_usage import snapshot_usage
+    row = {'input_tokens': 150, 'output_tokens': 40, 'cache_read_tokens': 800, 'cache_write_tokens': 50,
+           'api_call_count': 3, 'model': 'm'}
+    record = SimpleNamespace(as_session_row=lambda: row)
+    authority = SimpleNamespace(sessions={'s': SimpleNamespace(compression_count=0)}, persistence=SimpleNamespace(
+        sessions=SimpleNamespace(get=lambda sid: record if sid == 's' else None)))
+    ref = SimpleNamespace(session_id='s')
+    usage = snapshot_usage(authority, ref, _agent())
+    assert usage['cache_hit_pct'] == 9 and usage['avg_tps'] == 10.0 and usage['calls'] == 2
+    for agent in (None, SimpleNamespace(model='m', session_api_calls=0)):  # restarted gateway / unused agent
+        stored = snapshot_usage(authority, ref, agent)
+        assert stored['cache_hit_pct'] == 80 and stored['calls'] == 3 and 'avg_tps' not in stored
+    assert snapshot_usage(authority, SimpleNamespace(session_id='gone'), None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_keep_alive_between_turns_moves_every_viewers_cache_deadline(tmp_path, monkeypatch):
+    """A keep-alive renews the cache with no turn running, when nothing else publishes: the session's own
+    stream carries a usage frame with the renewed end, or the viewers' indicator goes cold at the old one."""
+    import agent.prompt_cache_clock as clock
+    from agent.prompt_cache_lifecycle.warmer import get_prompt_cache_warmer
+    from agent.usage_pricing import normalize_usage
+    from gateway.session_usage import idle_usage_publisher
+    from tests.gateway.test_surface_admission import _authority
+    from tui_gateway.contracts.registry import EVENTS
+
+    async def answer(event):
+        return 'ok'
+    authority = await _authority(tmp_path, monkeypatch, answer)
+    frames = []
+    authority.sessions['s'].event_stream.observers.add(frames.append)
+    agent = _agent()
+    agent.__dict__.update(provider='anthropic', base_url='https://api.anthropic.com', model='claude-sonnet-4-6',
+                          api_mode='anthropic_messages', session_id='s', _cache_ttl='5m', _use_prompt_caching=True,
+                          _session_db=None)
+    request = {'messages': [{'role': 'system', 'content': [
+        {'type': 'text', 'text': 'sys', 'cache_control': {'type': 'ephemeral'}}]}]}
+    monkeypatch.setattr(clock.time, 'time', lambda: 1_000.0)
+    clock.record_attempt_sent(agent, request)
+    clock.record_cache_response(agent, normalize_usage({'input_tokens': 5, 'output_tokens': 1,
+                                                        'cache_read_input_tokens': 4096}, provider='anthropic',
+                                                       api_mode='anthropic_messages'),
+                                model=agent.model, provider=agent.provider, base_url=agent.base_url,
+                                api_mode=agent.api_mode)
+    agent.prompt_cache_callback = idle_usage_publisher((authority, 's', 1), agent)
+    resident = {'agent': agent}
+    monkeypatch.setattr(authority, 'agent', lambda ref: resident['agent'] if ref.session_id == 's' else None)
+
+    get_prompt_cache_warmer(agent)._announce()  # what a keep-alive's folded reply does
+
+    usage_frames = [f['params'] for f in frames if f['params']['type'] == 'session.usage']
+    frame = usage_frames[0]
+    assert frame['payload']['usage']['cache_warm_until'] == 1_300.0
+    assert frame['payload']['prompt_cache_warm_until'] == 1_300.0
+    EVENTS['session.usage'].payload.model_validate(frame['payload'])
+
+    # /model or /new evicted it while its refresh was on the wire: the replaced agent's window is not the session's.
+    resident['agent'] = _agent()
+    get_prompt_cache_warmer(agent)._announce()
+    assert [f['params'] for f in frames if f['params']['type'] == 'session.usage'] == usage_frames

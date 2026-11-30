@@ -1,6 +1,6 @@
+import { inlineSlashTrigger } from '@hermes/shared/slash-input'
 import { describe, expect, it } from 'vitest'
 
-import { inlineSlashTrigger } from '../domain/slash.js'
 import { completionRequestForInput } from '../hooks/useCompletion.js'
 
 describe('inlineSlashTrigger', () => {
@@ -69,7 +69,7 @@ describe('completionRequestForInput — inline skill references', () => {
   })
 
   it('leaves a command own arguments to the command', () => {
-    for (const input of ['/personality alic', '/cron ad', '/details ']) {
+    for (const input of ['/personality alic', '/cron ad', '/verbose details ']) {
       expect(completionRequestForInput(input)).toEqual({
         method: 'complete.slash',
         params: { text: input },

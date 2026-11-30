@@ -14,11 +14,11 @@ from hermes_cli.toolset_scope import (
 
 def _mcp_match_filter():
     """Runtime name-filter matcher (exact names or fnmatch globs), with a literal fallback.
-    Must use the SAME semantics as tools/mcp_tool.py registration — a literal ``in`` check renders glob
+    Must use the SAME semantics as tools/mcp/client.py registration — a literal ``in`` check renders glob
     excludes (e.g. ``*team_member*`` from catalog default_excluded manifests) as if nothing were
     excluded."""
     try:
-        from tools.mcp_tool_schema import matches_name_filter
+        from tools.mcp.schema import matches_name_filter
         return matches_name_filter
     except ImportError:  # pragma: no cover — defensive fallback
         return lambda tool_name, patterns: tool_name in patterns
@@ -83,7 +83,7 @@ def _configure_mcp_tools_interactive(config: dict):
         _print_info("No MCP servers configured.")
         return
 
-    from tools.mcp_tool_common import mcp_server_enabled
+    from tools.mcp.common import mcp_server_enabled
 
     enabled_names = [k for k, v in mcp_servers.items() if isinstance(v, dict) and mcp_server_enabled(v)]
     if not enabled_names:
@@ -95,7 +95,7 @@ def _configure_mcp_tools_interactive(config: dict):
     print(color(f"  Connecting to {len(enabled_names)} server(s): {', '.join(enabled_names)}", Colors.DIM))
 
     try:
-        from tools.mcp_tool_discovery import probe_mcp_server_tools
+        from tools.mcp.discovery import probe_mcp_server_tools
         server_tools = probe_mcp_server_tools()
     except Exception as exc:
         _print_error(f"Failed to probe MCP servers: {exc}")
@@ -184,8 +184,9 @@ def _apply_mcp_change(config: dict, targets: list[str], action: str) -> set[str]
     return failed_servers
 
 
-def _print_tools_list(enabled_toolsets: set, mcp_servers: dict, platform: str = "cli"):
-    """Print a summary of enabled/disabled toolsets and MCP tool filters."""
+def _print_tools_list(enabled_toolsets: set, mcp_servers: dict, platform: str = "cli", stripped: dict | None = None):
+    """Print a summary of enabled/disabled toolsets and MCP tool filters. ``stripped`` is
+    ``tools_config.toolsets_partially_stripped`` output: enabled rows that agent.disabled_toolsets cuts down."""
     from hermes_cli.tools_config import CONFIGURABLE_TOOLSETS, _get_effective_configurable_toolsets
 
     effective_all = _get_effective_configurable_toolsets()
@@ -196,6 +197,10 @@ def _print_tools_list(enabled_toolsets: set, mcp_servers: dict, platform: str = 
         for ts_key, label in entries:
             status = color("✓ enabled", Colors.GREEN) if ts_key in enabled_toolsets else color("✗ disabled", Colors.RED)
             print(f"  {status}  {ts_key}  {color(label, Colors.DIM)}")
+            if ts_key in (stripped or {}) and ts_key in enabled_toolsets:
+                tools, by, hint = stripped[ts_key]
+                print(color(f"      ⚠ {', '.join(tools)} removed by agent.disabled_toolsets: {', '.join(by)} ({hint})",
+                            Colors.YELLOW))
 
     print(f"Built-in toolsets ({platform}):")
     _print_rows((k, l) for k, l, _ in effective if k in builtin_keys)
@@ -253,8 +258,9 @@ def tools_disable_enable_command(args):
         return
 
     if action == "list":
-        _print_tools_list(_get_platform_tools(config, platform, include_default_mcp_servers=False),
-                          config.get("mcp_servers") or {}, platform)
+        from hermes_cli.tools_config import toolsets_partially_stripped
+        enabled = _get_platform_tools(config, platform, include_default_mcp_servers=False)
+        _print_tools_list(enabled, config.get("mcp_servers") or {}, platform, toolsets_partially_stripped(config, enabled))
         return
 
     targets: list[str] = args.names

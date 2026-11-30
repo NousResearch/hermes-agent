@@ -15,12 +15,11 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _no_host_browser_use_cli():
-    """Keep the host's PM-managed browser-use install out of tests.
+    """Keep the host's browser-harness install out of tests.
 
-    Browser Use mode is default-on when the CLI is runnable, so a developer
-    machine with the CLI installed would silently flip every built-in-browser test
-    into CLI mode. Pin discovery to "not installed"; tests that exercise the
-    CLI path monkeypatch ``bu_cli._find_cli`` themselves.
+    browser_exec is advertised whenever browser-harness is importable, so a developer machine
+    would expose (and could spawn) the real harness in every tool-surface test. Pin discovery to
+    "not installed"; tests that exercise the CLI path monkeypatch ``bu_cli._find_cli`` themselves.
     """
     try:
         import tools.browser_use_cli as bu_cli
@@ -32,6 +31,33 @@ def _no_host_browser_use_cli():
     if not hasattr(bu_cli, "_find_cli_unpatched"):
         bu_cli._find_cli_unpatched = bu_cli._find_cli
     with patch.object(bu_cli, "_find_cli", lambda: None):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_chromium_download():
+    """A test that reaches the launcher without a fake binary must never start PM's ~170 MB Chromium
+    download; the one-shot auto-install is pinned to "declined"."""
+    try:
+        from browser import launcher
+    except Exception:
+        yield
+        return
+    with patch.object(launcher, "_maybe_autoinstall_chromium", lambda: False):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_temp_socket_dirs():
+    """A served profile's over-budget harness runtime dir is moved to a private ``hbh-<hash>`` dir
+    in the shared temp root (sun_path budget). Unit tests never claim one there: fake CLIs would
+    leave latch files behind. The dir keeps its long path; tests of the claim restore the real one."""
+    try:
+        import tools.browser_harness_dirs as harness_dirs
+    except Exception:
+        yield
+        return
+    with patch.object(harness_dirs, "claim_private_dir", lambda path: False):
         yield
 
 
@@ -57,7 +83,7 @@ def _no_host_bot_desktop_autostart():
 def _materialize_mcp_sdk_symbols():
     """Materialize the lazily-imported MCP SDK before each tools test.
 
-    ``tools/mcp_tool.py`` defers the ~260ms ``mcp`` SDK import until first
+    ``tools/mcp/client.py`` defers the ~260ms ``mcp`` SDK import until first
     real use (CLI startup perf). Tests in this directory patch SDK symbols
     (``ClientSession``, ``stdio_client``, ``_MCP_HTTP_AVAILABLE``, ...) on
     the module and expect the pre-lazy eager-import world: symbols bound,
@@ -66,7 +92,7 @@ def _materialize_mcp_sdk_symbols():
     can never clobber a patched flag mid-test (it no-ops once attempted).
     """
     try:
-        from tools import mcp_tool
+        from tools.mcp import client as mcp_tool
         mcp_tool._ensure_mcp_sdk()
     except Exception:
         pass
@@ -146,20 +172,3 @@ def web_registry_populated():
     yield
     from agent.web_search_registry import _reset_for_tests
     _reset_for_tests()
-
-
-@pytest.fixture
-def disable_lazy_stt_install():
-    """Disarm the runtime lazy-install probe so static ``_HAS_FASTER_WHISPER``
-    patches accurately simulate 'faster-whisper not installed'.
-
-    Without this, ``_try_lazy_install_stt()`` calls
-    ``importlib.util.find_spec("faster_whisper")``, which returns truthy
-    whenever the package is installed in the dev / CI environment —
-    defeating the test's ``_HAS_FASTER_WHISPER=False`` patch.
-
-    Opt in at module scope with
-    ``pytestmark = pytest.mark.usefixtures("disable_lazy_stt_install")``.
-    """
-    with patch("tools.transcription_tools._try_lazy_install_stt", return_value=False):
-        yield

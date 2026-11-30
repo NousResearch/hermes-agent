@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   ensureHealthyPooledRemoteBackendForDispatch,
+  POOLED_REMOTE_DISPATCH_BUDGET_MS,
   POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
   POWER_RESUME_REVALIDATION_HOLDOFF_MS,
   REMOTE_LIVENESS_FAILURE_LIMIT,
@@ -13,6 +14,10 @@ import {
   revalidatePooledRemoteBackends,
   revalidateRemoteConnection
 } from './remote-liveness'
+
+// The renderer's bound on the WebSocket-URL IPC that waits on this gate
+// (RECONNECT_ATTEMPT_TIMEOUT_MS, src/lib/with-timeout.ts; outside this tsconfig).
+const RECONNECT_ATTEMPT_TIMEOUT_MS = 20_000
 
 describe('RemoteLivenessTracker', () => {
   it('requires consecutive failures before resetting a connection', () => {
@@ -397,6 +402,44 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
     expect(retire).not.toHaveBeenCalled()
     expect(reconnect).not.toHaveBeenCalled()
     expect(log).toHaveBeenCalledWith(expect.stringContaining('socket hang up; errno ECONNRESET'))
+  })
+
+  it('answers a slow miss + confirmation inside the renderer WebSocket-mint budget', async () => {
+    const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
+    const connectionPromise = Promise.resolve(healthy)
+    let clock = 0
+    let confirmTimeoutMs = 0
+
+    // Worst case: the pooled probe burns its full timeout before failing.
+    const probe = vi.fn(
+      async (_connection: unknown, _path: string, options: { freshSocket?: boolean; timeoutMs: number }) => {
+        if (!options.freshSocket) {
+          clock += options.timeoutMs
+          throw new Error(`Timed out connecting to Hermes backend after ${options.timeoutMs}ms`)
+        }
+
+        confirmTimeoutMs = options.timeoutMs
+
+        return { ok: true }
+      }
+    )
+
+    await expect(
+      ensureHealthyPooledRemoteBackendForDispatch({
+        confirmDelay: async () => {
+          clock += 1_500
+        },
+        connectionPromise,
+        currentConnectionPromise: () => connectionPromise,
+        now: () => clock,
+        probe,
+        reconnect: vi.fn(),
+        retire: vi.fn()
+      })
+    ).resolves.toBe(healthy)
+
+    expect(clock + confirmTimeoutMs).toBeLessThanOrEqual(POOLED_REMOTE_DISPATCH_BUDGET_MS)
+    expect(POOLED_REMOTE_DISPATCH_BUDGET_MS).toBeLessThan(RECONNECT_ATTEMPT_TIMEOUT_MS)
   })
 
   it('retires only after the fresh-socket confirmation also fails, naming both failures', async () => {

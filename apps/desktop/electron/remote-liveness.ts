@@ -12,6 +12,11 @@ export const POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS = REMOTE_LIVENESS_TIMEOUT_M
 // enough that a genuinely dead descriptor still fails fast; long enough for a
 // stalled pooled socket or a busy backend to stop being the answer.
 export const POOLED_DISPATCH_PROBE_RETRY_DELAY_MS = 1_500
+// Wall-clock cap on the whole gate (probe + pause + confirmation). The
+// renderer bounds the IPC that waits on it (a WebSocket URL mint) at 20s
+// (RECONNECT_ATTEMPT_TIMEOUT_MS in src/lib/with-timeout.ts), so a confirmation
+// that answers must land inside that window, with room left for the mint.
+export const POOLED_REMOTE_DISPATCH_BUDGET_MS = 17_000
 export const REMOTE_LIVENESS_FAILURE_LIMIT = 3
 // Even at the capped retry path, consecutive liveness observations are at most
 // about 48s apart (ticket mint + socket open + backoff + the next status probe).
@@ -91,6 +96,7 @@ interface EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection extends
   currentConnectionPromise: () => null | Promise<TConnection>
   /** Receives the "first probe missed, confirmation answered" line. */
   log?: (message: string) => void
+  now?: () => number
   probe: (
     connection: TConnection,
     path: string,
@@ -135,12 +141,8 @@ function isConnectionRefused(error: unknown): boolean {
 async function probeDescriptorHealth<TConnection extends RemoteConnectionDescriptor>(
   probe: EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>['probe'],
   connection: TConnection,
-  freshSocket: boolean
+  options: { timeoutMs: number; freshSocket?: boolean }
 ): Promise<void> {
-  const options = freshSocket
-    ? { timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS, freshSocket: true }
-    : { timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS }
-
   try {
     await probe(connection, '/api/health', options)
   } catch (healthError) {
@@ -177,10 +179,12 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
   connectionPromise,
   currentConnectionPromise,
   log,
+  now = Date.now,
   probe,
   reconnect,
   retire
 }: EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>): Promise<TConnection> {
+  const startedAt = now()
   let connection: TConnection
 
   try {
@@ -191,7 +195,7 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
     }
 
     try {
-      await probeDescriptorHealth(probe, connection, false)
+      await probeDescriptorHealth(probe, connection, { timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS })
     } catch (firstError) {
       if (isConnectionRefused(firstError) || currentConnectionPromise() !== connectionPromise) {
         throw firstError
@@ -204,7 +208,9 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
       }
 
       try {
-        await probeDescriptorHealth(probe, connection, true)
+        const remainingMs = POOLED_REMOTE_DISPATCH_BUDGET_MS - (now() - startedAt)
+        const timeoutMs = Math.max(1, Math.min(POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS, remainingMs))
+        await probeDescriptorHealth(probe, connection, { timeoutMs, freshSocket: true })
       } catch (confirmError) {
         throw new Error(
           `${describeProbeFailure(firstError)}; confirmation on a fresh socket: ${describeProbeFailure(confirmError)}`,

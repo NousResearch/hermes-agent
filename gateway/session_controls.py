@@ -194,6 +194,16 @@ class AuthorityConnection:
         every profile this process serves; any other grant is bound to its own profile."""
         return self._identity.get('profile_scope') == 'host'
 
+    def _profile_access_allowed(self):
+        """Whether the plugin profile access checks (``hermes_cli.dashboard_auth.profile_access``)
+        let the caller the socket's gate bound drive this connection's profile. A denied profile
+        answers as one nobody here serves, so the refusal names no owner."""
+        from hermes_cli.dashboard_auth import profile_access
+        if not profile_access.has_checkers():
+            return True
+        from gateway.session_authorities import served_profile_name
+        return profile_access.is_allowed(served_profile_name(self.authority.profile_id))
+
     @property
     def client(self):
         """The label this connection announced (``client.capabilities``), or ``None``. A sibling
@@ -357,6 +367,11 @@ class AuthorityConnection:
             # unknown keys; every other handler validates ``profile`` itself.
             if method in _PROFILE_IMPLICIT:
                 params = {key: value for key, value in params.items() if key != 'profile'}
+        if not self._profile_access_allowed():
+            exc = AuthorityRefusal('profile_mismatch')
+            _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
+            return {'jsonrpc': '2.0', 'id': rid, 'error': {
+                'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
         from gateway.session_presence import touch
         try:
             touch(self, method, params)  # the user's own input, even when the request is then refused

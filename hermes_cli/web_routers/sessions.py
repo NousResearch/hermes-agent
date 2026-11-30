@@ -700,7 +700,9 @@ def _history_profile_home(profile):
     # An omitted profile reads this process's DB (including custom HERMES_HOME),
     # not necessarily the registered default profile used by cron routes.
     from hermes_cli.config import get_hermes_home
+    from hermes_cli.web_server_profiles import require_current_profile_access
 
+    require_current_profile_access()
     return get_hermes_home()
 
 

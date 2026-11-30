@@ -1501,6 +1501,29 @@ A provider can also accept **peer passes** (`supports_peer_pass = True` + `verif
 The bundled Nous provider verifies peer passes with the same Portal keys and audience as dashboard sign-ins; dashboard sign-ins carry `agent_dashboard:access`, peer passes carry only the peer permissions.
 A Portal token without `agent_dashboard:access`, including one with no `scope` claim at all, never opens a dashboard session.
 
+### Per-user profile access
+
+A login provider says who is calling. On a dashboard shared by a team, a plugin can also decide which profiles each signed-in user may see and drive, by registering a checker:
+
+```python
+def may_use(identity, profile):
+    """identity: hermes_cli.dashboard_auth.profile_access.Identity, or None when the request carries no login session."""
+    if identity is None:
+        return None  # abstain
+    return profile in profiles_shared_with(identity.email)
+
+def register(ctx):
+    ctx.register_dashboard_profile_access(may_use)
+```
+
+A checker returns `True` to allow, `False` to deny or `None` to abstain. Any `False` denies, and a checker that raises denies too. With no checker registered, or every checker abstaining, every profile stays available, as before. Checkers belong to the launch profile's plugins, like auth providers, and they run in the dashboard process, so a plugin that registers one loads in-process.
+
+The login gate and the WebSocket gates bind the caller's identity for the whole request. Profile resolution (`?profile=`), the profile list, session databases, cron, socket tickets, `/api/peer`, the console, the PTY chat and the TUI gateway (`session.create`, `session.resume`, profile switching, `profiles.list`, `@profile` completions) all consult the checkers, so a denied profile answers 403 and is left out of listings. When the gateway serves `/api/ws` through its session authority, every request for a denied profile is refused as `profile_mismatch` and the Bots roster leaves that profile out.
+
+On a WebSocket upgrade the identity carries only `user_id` and `provider`, because tickets hold nothing more. The PTY chat's own TUI attaches to `/api/ws` with the server's internal credential, so a checker sees it as `provider == "server-internal"`; the dashboard checked the user's access before it started that TUI. Requests that carry no login session (a registered service token, a native app grant, a peer pass) reach the checkers with `identity=None`.
+
+These checks decide what the dashboard shows and serves. Profiles under one OS user can still read each other's files, and a chat session with terminal access runs as that user, so separate OS users or containers remain the way to isolate tenants.
+
 ### Verifying the gate is on
 
 ```bash

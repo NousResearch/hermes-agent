@@ -30,6 +30,7 @@ from hermes_cli.dashboard_auth.cookies import (
     read_session_provider, read_sso_attempt_cookie, set_session_cookies,
     set_session_provider_cookie, set_sso_attempt_cookie)
 from hermes_cli.dashboard_auth.prefix import prefix_from_request
+from hermes_cli.dashboard_auth.profile_access import bind_identity, identity_from_session, reset_identity
 from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS
 from hermes_cli.dashboard_auth.refresh_singleflight import refresh_session_coalesced
 from hermes_cli.dashboard_auth.request_utils import (
@@ -219,12 +220,22 @@ def peek_session(request: Request):
         return None
 
 
+async def _call_as(request: Request, call_next, session) -> Response:
+    """Serve the request as ``session``: on ``request.state`` for the routes, and bound as the
+    identity that profile access checks read (``profile_access``)."""
+    request.state.session = session
+    token = bind_identity(identity_from_session(session))
+    try:
+        return await call_next(request)
+    finally:
+        reset_identity(token)
+
+
 async def _serve_refreshed(request: Request, call_next, new_session, provider: str) -> Response:
     """Serve the request under a just-rotated session and write the rotated cookies back. Writing
     the ROTATED RT is mandatory: Portal runs reuse detection, so replaying the stale RT would
     revoke the session."""
-    request.state.session = new_session
-    response = await call_next(request)
+    response = await _call_as(request, call_next, new_session)
     set_session_cookies(
         response, access_token=new_session.access_token, refresh_token=new_session.refresh_token,
         access_token_expires_in=_expires_in_seconds(new_session), use_https=detect_https(request),
@@ -273,8 +284,7 @@ async def _serve_bearer(request: Request, call_next: Callable[[Request], Awaitab
     except ProviderError as e:
         return unreachable_response(str(e))
     if bearer_session is not None:
-        request.state.session = bearer_session
-        return await call_next(request)
+        return await _call_as(request, call_next, bearer_session)
     return _unauth_response(request, reason="invalid_or_expired_session")
 
 
@@ -321,8 +331,7 @@ async def gated_auth_middleware(
         # session is served exactly as before; anything else gets main's no-cookie handling.
         header_session = _session_token_header_session(request)
         if header_session is not None:
-            request.state.session = header_session
-            return await call_next(request)
+            return await _call_as(request, call_next, header_session)
         # No session at all: try the silent portal bounce before /login.
         auto = _auto_sso_response(request)
         return auto if auto is not None else _unauth_response(request, reason="no_cookie")
@@ -351,8 +360,7 @@ async def gated_auth_middleware(
             return _session_expired_response(request)
         return await _serve_refreshed(request, call_next, *refreshed)
 
-    request.state.session = session
-    response = await call_next(request)
+    response = await _call_as(request, call_next, session)
     if not provider_hint and session.provider:
         set_session_provider_cookie(
             response, provider=session.provider, use_https=detect_https(request),

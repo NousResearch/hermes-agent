@@ -443,8 +443,13 @@ class ProfileUnavailableError(FileNotFoundError):
 
 def _profile_home(profile: str | None) -> Path | None:
     """Resolve a named profile's home on THIS host, or None for the launch profile."""
+    from hermes_cli.dashboard_auth import profile_access
     if not (name := _canonical_profile_request((profile or "").strip())):
+        if not profile_access.is_allowed(profile_name_for_home(_hermes_home) or "default"):
+            raise ProfileUnavailableError("This profile is not available to you.")
         return None
+    if not profile_access.is_allowed(name):
+        raise ProfileUnavailableError(f"Profile '{name}' is not available to you.")
     from hermes_cli import profiles as profiles_mod
     try:
         home = Path(profiles_mod.get_profile_dir(name))

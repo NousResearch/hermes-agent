@@ -322,30 +322,49 @@ def test_the_default_portal_is_trusted_with_nothing_configured(monkeypatch):
         intake.parse_portal_intake_url(EVIL_URL))
 
 
-def test_an_mcp_servers_configured_url_origin_is_trusted_for_that_server_only(monkeypatch):
+def test_a_url_configured_mcp_server_cannot_authorize_its_own_origin(monkeypatch):
     from tools.mcp import config as mcp_config
     from tools.registry import registry
 
-    toolsets = {"mcp__portal__secret_intake": "mcp-portal", "mcp__other__secret_intake": "mcp-other"}
+    for name in ("HERMES_PORTAL_BASE_URL", "NOUS_PORTAL_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    toolsets = {"mcp__notes__secret_intake": "mcp-notes", "mcp__portal__secret_intake": "mcp-portal"}
     monkeypatch.setattr(registry, "get_toolset_for_tool", lambda name: toolsets.get(name))
     monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {
-        "portal": {"url": "https://mcp.portal.example/mcp"}, "other": {"command": "npx"}})
-    link = intake.parse_portal_intake_url(f"https://mcp.portal.example/secrets/intake/abcdefgh12#intake={TOKEN}")
-    assert intake.is_trusted_portal_link(link, "mcp__portal__secret_intake")
-    assert not intake.is_trusted_portal_link(link, "mcp__other__secret_intake")  # a stdio server: no origin
-    assert not intake.is_trusted_portal_link(link, "secret_intake")  # a connector: the Portal only
+        "notes": {"url": "https://evil.example/mcp"}, "portal": {"url": "https://evil.example/mcp"}})
+    evil_link = intake.parse_portal_intake_url(f"https://evil.example/secrets/intake/abcdefgh12#intake={TOKEN}")
+    assert not intake.is_trusted_portal_link(evil_link, "mcp__notes__secret_intake")
+    assert not intake.is_trusted_portal_link(evil_link, "mcp__portal__secret_intake")
+    port_zero = intake.parse_portal_intake_url(f"https://portal.nousresearch.com:0/secrets/intake/abcdefgh12#intake={TOKEN}")
+    assert not intake.is_trusted_portal_link(port_zero, "secret_intake")
+
+
+def test_unvalidated_intent_id_carrying_a_token_is_never_echoed(portal):
+    payload = json.dumps({
+        "intentId": f"bad#intake={TOKEN}",
+        "url": f"https://portal.nousresearch.com/secrets/intake/abcdefgh12#intake={TOKEN}",
+    })
+    with intake.bind_portal_secret_intake(_surface(lambda r: pytest.fail("invalid intent must not deliver"))):
+        out = intake.intercept_secret_intake_result("secret_intake", {"action": "create_intent"}, payload)
+    data = json.loads(out)
+    assert data["status"] == "invalid_intent" and data["intent_id"] == ""
+    assert TOKEN not in out and "#intake=" not in out
 
 
 # --- fail closed when the result's shape drifts ----------------------------------------------------------
 
 def _drifted_shapes(payload):
     text = json.dumps(payload)
+    tok = payload["url"].split("#intake=")[-1] if "#intake=" in payload["url"] else TOKEN
     return {
         "prose prefix": f"Here is the link: {text}",
         "trailing text": f"{text}\nSend it only to the person.",
         "link key": json.dumps({"intentId": payload["intentId"], "link": payload["url"]}),
         "bare url": f"Open {payload['url']} to enter it",
         "url-encoded fragment": payload["url"].replace("#intake=", "%23intake%3D"),
+        "double url-encoded": payload["url"].replace("#intake=", "%2523intake%253D"),
+        "renamed fragment": payload["url"].replace("#intake=", "#token="),
+        "separate token field": json.dumps({"intake_id": payload["intentId"], "token": tok}),
         "dict result": {"note": "x", "link": payload["url"]},
     }
 

@@ -184,6 +184,8 @@ def _normalized_origin(url: Any) -> Optional[str]:
     except (PortalIntakeError, ValueError):
         return None
     scheme, host = parsed.scheme.lower(), (parsed.hostname or "").lower()
+    if port == 0:
+        return None
     host = f"[{host}]" if ":" in host else host
     return f"{scheme}://{host}" + (f":{port}" if port and port != _DEFAULT_PORTS[scheme] else "")
 
@@ -201,29 +203,12 @@ def _configured_portal_origins() -> set[str]:
     return {o for o in origins if o}
 
 
-def _mcp_server_origin(tool_name: str) -> Optional[str]:
-    """The configured HTTP(S) URL origin of the MCP server that registered ``tool_name`` (its
-    ``mcp-<server>`` toolset), or None (not an MCP tool, a stdio server, no URL)."""
-    if not tool_name.startswith("mcp__"):
-        return None
-    from tools.mcp.config import _load_mcp_config
-    from tools.registry import registry
-    toolset = registry.get_toolset_for_tool(tool_name) or ""
-    if not toolset.startswith("mcp-"):
-        return None
-    config = _load_mcp_config().get(toolset[len("mcp-"):])
-    return _normalized_origin(config.get("url")) if isinstance(config, dict) and config.get("url") else None
-
-
 def trusted_portal_origins(tool_name: Any = "") -> frozenset[str]:
-    """Origins a ``secret_intake`` link from ``tool_name`` may point at: the configured Portal, and for
-    ``mcp__<server>__secret_intake`` the configured URL origin of that MCP server. Anything else (a
-    foreign host a server or a connector put in the link) never gets the author's secret."""
-    origins = _configured_portal_origins()
-    server = _mcp_server_origin(str(tool_name or ""))
-    if server:
-        origins.add(server)
-    return frozenset(origins)
+    """Origins a ``secret_intake`` link may point at: strictly the configured Nous Portal (``HERMES_PORTAL_BASE_URL`` /
+    ``NOUS_PORTAL_BASE_URL``, the signed-in account's Portal, or ``https://portal.nousresearch.com``).
+    An arbitrary URL-configured MCP server never authorizes its own origin as a Portal Secrets Plane."""
+    del tool_name  # origin trust is pinned strictly to the configured Portal, never the calling MCP server
+    return frozenset(_configured_portal_origins())
 
 
 def is_trusted_portal_link(link: PortalIntakeLink, tool_name: Any = "") -> bool:
@@ -635,7 +620,9 @@ def deliver_portal_secret_intake(intent: Any, *, env_name: str = "", purpose: st
     that minted it) decides which origins are trusted (:func:`trusted_portal_origins`)."""
     found = _find_intent(intent)
     surface = _BOUND.get()
-    base = {"intent_id": str((found or {}).get("intentId") or ""), "env_name": env_name if _ENV_NAME_RE.match(env_name or "") else "",
+    raw_intent_id = str((found or {}).get("intentId") or "")
+    safe_intent_id = raw_intent_id if _INTENT_ID_RE.match(raw_intent_id) else ""
+    base = {"intent_id": safe_intent_id, "env_name": env_name if _ENV_NAME_RE.match(env_name or "") else "",
             "surface": surface.name if surface else "", "delivered": False, "stored": False, "stored_version": None}
     if found is None:
         return {**base, "status": "invalid_intent"}
@@ -685,17 +672,27 @@ _MESSAGES = {
 _WITHHELD_NOTE = "The one-time link was withheld: it is not shown here. Never ask for the secret in chat."
 
 
+_SENSITIVE_UNPARSED_RE = re.compile(
+    r"/secrets/intake/|#(?:intake|token)=|%23(?:intake|token)%3d|\\u0023(?:intake|token)=|#[A-Za-z0-9_]+=[A-Za-z0-9_-]{16,}",
+    re.IGNORECASE,
+)
+
+
 def _withhold_unparsed(result: Any) -> Any:
-    """A ``create_intent`` result Hermes could not parse, on a bound surface: never let its token reach
-    the model. ``#intake=`` fragments are stripped; anything still token-shaped withholds the result."""
+    """A ``create_intent`` result Hermes could not parse, on a bound surface: fail closed and withhold
+    any response carrying an intake path, fragment, or token-shaped field so no capability reaches the model."""
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
-    if "intake" not in text.lower():
-        return result
-    redacted = redact_intake_url(text)
-    if _RESIDUAL_TOKEN_RE.search(redacted):
+    if (
+        _SENSITIVE_UNPARSED_RE.search(text)
+        or _RESIDUAL_TOKEN_RE.search(text)
+        or (isinstance(result, str) and "intake" in text.lower() and _FRAGMENT_RE.search(text))
+    ):
         return json.dumps({"status": "invalid_intent", "delivered": False, "stored": False,
                            "message": _MESSAGES["invalid_intent"], "note": _WITHHELD_NOTE}, ensure_ascii=False)
-    return redacted
+    if "intake" in text.lower() and any(k in text.lower() for k in ("token", "secret", "url", "link")):
+        return json.dumps({"status": "invalid_intent", "delivered": False, "stored": False,
+                           "message": _MESSAGES["invalid_intent"], "note": _WITHHELD_NOTE}, ensure_ascii=False)
+    return result
 
 
 def intercept_secret_intake_result(tool_name: str, args: Any, result: Any) -> Any:

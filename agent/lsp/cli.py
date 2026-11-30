@@ -24,6 +24,8 @@ _SUBCOMMANDS = [
      lambda a: _cmd_install_all(getattr(a, "include_manual", False))),
     ("restart", "Tear down running LSP clients (next edit re-spawns)", None, lambda a: _cmd_restart()),
     ("which", "Print binary path for a server", ("server", {"help": "Server id"}), lambda a: _cmd_which(a.server)),
+    ("broker", "Shared LSP broker: one server process per host (install | status)", None,
+     lambda a: _cmd_broker(a)),
 ]
 _COMMANDS = {name: handler for name, _, _, handler in _SUBCOMMANDS}
 
@@ -38,6 +40,17 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
     sub = parser.add_subparsers(dest="lsp_command")
     for name, help_text, arg, _handler in _SUBCOMMANDS:
         p = sub.add_parser(name, help=help_text)
+        if name == "broker":
+            p.add_argument("action", nargs="?", choices=["install", "status"], default="status",
+                           help="install the systemd user units, or show broker status (default)")
+            p.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+            p.add_argument("--name", default=None, help="Unit base name (default: hermes-lsp-broker)")
+            p.add_argument("--unit-dir", default=None, help="systemd --user unit directory")
+            p.add_argument("--socket", default=None, help="socket path (default: XDG_RUNTIME_DIR/hermes-lsp/broker.sock)")
+            p.add_argument("--idle-timeout", type=float, default=None, help="Idle seconds before the broker exits")
+            p.add_argument("--no-enable", action="store_true", help="Only write the units + daemon-reload")
+            p.add_argument("--print", dest="print_units", action="store_true", help="Print the units, write nothing")
+            continue
         if arg is not None:
             p.add_argument(arg[0], **arg[1])
     parser.set_defaults(func=run_lsp_command)
@@ -175,6 +188,41 @@ def _cmd_restart() -> int:
     from agent.lsp import shutdown_service
     shutdown_service()
     sys.stdout.write("LSP service shut down. Next edit will respawn clients.\n")
+    return 0
+
+
+def _cmd_broker(args: argparse.Namespace) -> int:
+    """``hermes lsp broker install|status`` — the host-wide shared LSP broker."""
+    from agent.lsp import broker_service
+
+    unit_name = getattr(args, "name", None) or broker_service.DEFAULT_UNIT_NAME
+    socket_path = getattr(args, "socket", None)
+    if getattr(args, "action", "status") == "install":
+        if getattr(args, "print_units", False):
+            import json as _json
+
+            rendered = broker_service.render_units(
+                unit_name=unit_name, socket_path=socket_path, idle_timeout=getattr(args, "idle_timeout", None)
+            )
+            sys.stdout.write(_json.dumps(rendered, indent=2) + "\n")
+            return 0
+        files = broker_service.install_units(
+            unit_name=unit_name, dest_dir=getattr(args, "unit_dir", None), socket_path=socket_path,
+            idle_timeout=getattr(args, "idle_timeout", None), enable=not getattr(args, "no_enable", False),
+        )
+        for key, path in files.items():
+            sys.stdout.write(f"wrote {path}\n")
+        state = "enabled+started" if not getattr(args, "no_enable", False) else "written (not enabled)"
+        sys.stdout.write(f"{unit_name}.socket {state}\n"
+                         "Then set `lsp.shared: true` in config.yaml and restart the gateways in a coordinated way.\n")
+        return 0
+    info = broker_service.broker_status(unit_name, socket_path=socket_path)
+    if getattr(args, "json", False):
+        import json as _json
+
+        sys.stdout.write(_json.dumps(info, indent=2) + "\n")
+        return 0
+    sys.stdout.write(broker_service.format_status(info) + "\n")
     return 0
 
 

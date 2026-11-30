@@ -150,6 +150,8 @@ class LSPService:
         warmup_timeout: float = 0.0,
         exclude_roots: Any = None,
         trusted_workspaces: Any = None,
+        shared: bool = False,
+        shared_socket: Optional[str] = None,
     ) -> None:
         self._enabled = enabled
         self._wait_mode = wait_mode if wait_mode in {"document", "full"} else "document"
@@ -168,6 +170,9 @@ class LSPService:
         # was meant to avoid.
         self._exclude_roots: Optional[list[str]] = _parse_exclude_roots(exclude_roots)
         self._trusted_workspaces: list[str] = parse_trusted_workspaces(trusted_workspaces)
+        # ``lsp.shared``: clients attach to the host-wide broker instead of spawning per-process servers.
+        self._shared = bool(shared)
+        self._shared_socket = str(shared_socket) if shared_socket else None
         self._untrusted_skipped: set = set()  # (server_id, root) pairs denied by workspace trust
         self._operator_roots = frozenset(operator_workspace_roots())  # see _note_operator_roots
 
@@ -229,6 +234,8 @@ class LSPService:
             warmup_timeout=_float_or(lsp_cfg.get("warmup_timeout"), 0.0),
             exclude_roots=lsp_cfg.get("exclude_roots"),
             trusted_workspaces=lsp_cfg.get("trusted_workspaces"),
+            shared=bool(lsp_cfg.get("shared", False)),
+            shared_socket=lsp_cfg.get("shared_socket") if isinstance(lsp_cfg.get("shared_socket"), str) else None,
         )
 
     def _server_for(self, file_path: str) -> Optional[ServerDef]:
@@ -514,6 +521,7 @@ class LSPService:
             "broken_retry_seconds": self._broken_retry, "warmup_timeout": self._warmup_timeout,
             "exclude_roots": list(self._exclude_roots) if self._exclude_roots is not None else "INVALID",
             "trusted_workspaces": list(self._trusted_workspaces), "untrusted_skipped": untrusted,
+            "shared": self._shared, "shared_socket": self._shared_socket,
         }
 
     # ---- async internals ----
@@ -655,6 +663,7 @@ class LSPService:
             server_id=srv.server_id, workspace_root=spec.workspace_root, command=spec.command, env=spec.env,
             cwd=spec.cwd, initialization_options=spec.initialization_options,
             seed_diagnostics_on_first_push=spec.seed_diagnostics_on_first_push or srv.seed_first_push,
+            shared=self._shared, shared_socket=self._shared_socket, trusted=trusted,
         )
         try:
             await client.start()

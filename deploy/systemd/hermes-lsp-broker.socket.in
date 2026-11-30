@@ -1,0 +1,12 @@
+[Unit]
+Description=Hermes shared LSP broker socket
+Documentation=https://github.com/jfugalde/hermes-agent
+
+[Socket]
+ListenStream=@SOCKET@
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

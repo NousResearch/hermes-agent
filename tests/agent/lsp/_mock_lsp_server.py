@@ -41,6 +41,9 @@ Behaviour (all behaviours selectable via env var ``MOCK_LSP_SCRIPT``):
   document mirror through hover, for synchronization contract tests.
 - ``"clean_eof"`` — closes stdout after ``didOpen`` but keeps the
   process and stdin alive.
+- ``"watchdog"`` — models ``vscode-languageserver``'s parent watchdog: after
+  ``initialize`` it probes ``params.processId`` every ``MOCK_WATCHDOG_INTERVAL``
+  (default 0.3 s) and exits 1 silently once that pid is gone.
 - ``"malformed_frame"`` — writes an invalid frame after ``didOpen``,
   then keeps the process and stdin alive.
 
@@ -55,6 +58,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -88,6 +92,39 @@ def _push_slow(params, is_change, error_diag):
 
 
 _PUSH_HANDLERS = {"by_content": _push_by_content, "slow_push": _push_slow}
+
+
+def _arm_watchdog(pid) -> None:
+    """``watchdog`` script: the exact ``vscode-languageserver`` parent-process watchdog.
+
+    Every ``MOCK_WATCHDOG_INTERVAL`` seconds (default 0.3) probe ``pid``; when it is gone the
+    server exits 1 with no message, which is what pyright does ~3 s after its client dies.
+    """
+    try:
+        target = int(pid)
+    except (TypeError, ValueError):
+        return
+    interval = float(os.environ.get("MOCK_WATCHDOG_INTERVAL", "0.3"))
+
+    def probe() -> None:
+        while True:
+            # health: allow HX013 -- the poll IS the vscode-languageserver watchdog under test
+            time.sleep(interval)
+            try:
+                os.kill(target, 0)
+            except OSError:
+                os._exit(1)
+
+    threading.Thread(target=probe, daemon=True).start()
+
+
+def _event_log(method: str, **fields) -> None:
+    """Append one JSON line per sync event when MOCK_LSP_EVENT_LOG is set (broker/refcount tests)."""
+    path = os.environ.get("MOCK_LSP_EVENT_LOG")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"method": method, **fields}) + "\n")
 
 
 def read_message():
@@ -164,6 +201,12 @@ def main():
             return 0
 
         if "id" in msg and msg.get("method") == "initialize":
+            init_params = msg.get("params") or {}
+            # Broker tests read this to prove which pid the shared server was told to watch.
+            _event_log("initialize", processId=init_params.get("processId"),
+                       rootUri=init_params.get("rootUri"))
+            if script == "watchdog":
+                _arm_watchdog(init_params.get("processId"))
             if script == "init_error":
                 # A conformant JSON-RPC error to `initialize`, then exit: the client must
                 # surface it as an LSPRequestError carrying the exit details.
@@ -212,6 +255,7 @@ def main():
             uri = td.get("uri", "")
             version = td.get("version", 0)
             is_change = msg.get("method") == "textDocument/didChange"
+            _event_log(msg.get("method", ""), uri=uri, version=version)
             if script == "incremental":
                 text = documents.get(uri, "") if is_change else td["text"]
                 for change in params.get("contentChanges", []):
@@ -282,6 +326,12 @@ def main():
             write_message({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params})
             continue
 
+        if script == "watchdog" and msg.get("method") == "textDocument/hover":
+            write_message({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                "contents": {"kind": "plaintext", "value": "watchdog-alive"},
+            }})
+            continue
+
         if script == "incremental" and msg.get("method") == "textDocument/hover":
             uri = msg["params"]["textDocument"]["uri"]
             write_message({"jsonrpc": "2.0", "id": msg["id"], "result": {
@@ -312,6 +362,10 @@ def main():
             continue
 
         if msg.get("method") == "textDocument/didSave":
+            continue
+
+        if msg.get("method") == "textDocument/didClose":
+            _event_log("textDocument/didClose", uri=(msg.get("params") or {}).get("textDocument", {}).get("uri", ""))
             continue
 
         if msg.get("method") == "shutdown":

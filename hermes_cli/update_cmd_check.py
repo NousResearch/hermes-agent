@@ -72,16 +72,24 @@ def _refuses(git_cmd: list[str], root: Path, target: str, repository: str) -> bo
     from hermes_cli.source_check import _github_predates_runtime
     from hermes_constants import get_hermes_home
 
-    def git(*args: str) -> int:
+    def run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         try:
-            return _git(git_cmd, root, list(args), env={**noninteractive_git_env(), **NO_LAZY_FETCH_ENV},
-                        timeout=20).returncode
+            return _git(git_cmd, root, args, env={**noninteractive_git_env(), **NO_LAZY_FETCH_ENV}, timeout=20)
         except (OSError, subprocess.SubprocessError):
-            return -1
+            return None
+
+    def git(*args: str) -> int:
+        result = run(list(args))
+        return -1 if result is None else result.returncode
+
+    def read(args: list[str]) -> str | None:
+        result = run(args)
+        return result.stdout if result is not None and result.returncode == 0 else None
 
     def remote(sha: str):
         return _github_predates_runtime(repository, sha, get_hermes_home() / "source-checks" / "release-runtime.json")
-    return would_refuse(root, target, git=git, remote=remote)
+    # read: what is local is asked without the promisor walk a missing-object lookup costs (#148759).
+    return would_refuse(root, target, git=git, remote=remote, read=read)
 
 
 def channel_compare_branch(selected_channel: str, git_cmd: list[str], root: Path) -> str | None:

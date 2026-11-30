@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -702,6 +703,41 @@ def test_an_unfetched_release_is_judged_from_github(installation, tmp_path, monk
     if ledgered:
         check_for_updates(install_root=root, home=home, channel="stable", force=True)
         assert len([p for p in requests if "/git/trees/" in p]) == 1
+
+
+@pytest.mark.platforms("posix")
+def test_an_unfetched_release_costs_no_missing_object_lookup(installation, tmp_path, monkeypatch):
+    """On a partial clone git 2.39-2.43 spends ~30 s walking every promisor pack before it reports
+    an object missing, lazy fetch disabled or not (#148759), so `hermes --version` took 40 s. The
+    git here behaves that way for the unfetched release; the check still holds it, promptly."""
+    from hermes_cli.source_check import check_for_updates
+    from hermes_cli.source_releases import SourceTarget
+    from tests.hermes_cli.test_update_downgrade_guard import _ledgered_store
+
+    root, _linked, home, _base, _head, responses, _requests, _git = installation
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h: [])
+    release = "5" * 40  # published upstream, never fetched here
+    walking_git = tmp_path / "git"
+    walking_git.write_text(
+        "#!/bin/sh\n"
+        f'case " $* " in *{release}*) case " $* " in *" --missing=print "*) ;; *) sleep 60;; esac;; esac\n'
+        'exec git "$@"\n', encoding="utf-8")
+    walking_git.chmod(0o755)
+    # The release is resolved as published (its resolution is not the subject); every git probe is real.
+    monkeypatch.setattr("hermes_cli.source_check.resolve_source_target", lambda channel, *a, **k: SourceTarget(
+        channel, channel, "fixture/fork", commit=release))
+    responses[f"/repos/fixture/fork/git/trees/{release}"] = (200, {"truncated": False, "tree": [
+        {"path": "hermes_state.py", "type": "blob"}]})
+    responses[f"/fixture/fork/{release}/hermes_state.py"] = (
+        200, "SCHEMA_SQL = 'CREATE TABLE IF NOT EXISTS sessions (id)'\n")
+    _ledgered_store(home)
+
+    for force in (True, False):  # a fresh check, then a status-cache hit (which re-runs the guard)
+        started = time.monotonic()
+        status = check_for_updates(install_root=root, home=home, channel="stable", force=force,
+                                   git=str(walking_git))
+        assert time.monotonic() - started < 4.5
+        assert status.get("targetSha") == release and status.get("held") == "downgrade", status
 
 
 @pytest.mark.parametrize("blocked", ["tree", "modules"])

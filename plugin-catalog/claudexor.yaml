@@ -3,8 +3,7 @@ title: Claudexor
 repo: https://github.com/razzant/claudexor
 sha: "a05671c150dc3b63035bb725081364f269ad3b27"
 subdir: plugins/hermes
-description: >-
-  Ask another coding agent from Hermes or explicitly delegate work on a project you select. With the Claudexor Skill enabled, an explicit code-review request can prompt the Hermes model to ask for a read-only second opinion. Integration by Ouroboros. Disclosure — Runs your separately installed, unpinned Claudexor CLI as an MCP server. It can start a local daemon and third-party coding agents (Claude Code, Codex, Cursor, OpenCode) that send prompts and selected project files to their providers, consume subscription quota or incur charges, and write to your project after you approve the call under the bundled untrusted policy.
+description: "Ask another coding agent from Hermes or explicitly delegate work on a project you select. With the Claudexor Skill enabled, an explicit code-review request can prompt the Hermes model to ask for a read-only second opinion. Integration by Ouroboros. Disclosure — Runs your separately installed, unpinned Claudexor CLI as an MCP server. It can start a local daemon and third-party coding agents (Claude Code, Codex, Cursor, OpenCode) that send prompts and selected project files to their providers, consume subscription quota or incur charges (including vendor paid add-on credits), and write to your project after you approve the call under the bundled untrusted policy. With its bundled skill enabled, any code-review request can make Hermes send the code under review to one of those agents for a read-only second opinion without a separate approval prompt; block the Claudexor MCP server to stop this."
 maintainer: ouroboros-agent
 tier: community
 category: tools

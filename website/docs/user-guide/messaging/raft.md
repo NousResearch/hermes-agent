@@ -34,9 +34,10 @@ Add to `~/.hermes/.env`:
 
 ```bash
 RAFT_PROFILE=your-agent-profile
+RAFT_EXPECTED_AGENT_ID=your-agent-id
 ```
 
-That's it — the adapter auto-enables when `RAFT_PROFILE` is set. It generates a per-session bridge token, picks an ephemeral port, and spawns the bridge child process automatically when the gateway starts.
+The adapter auto-enables when `RAFT_PROFILE` is set. When `RAFT_EXPECTED_AGENT_ID` is configured, Hermes forwards it to `raft agent bridge`; whether it is required depends on your Raft CLI version (newer releases require it in both single-profile and multiplexed deployments). Under gateway profile multiplexing, set `RAFT_EXPECTED_AGENT_ID` in each profile's own `.env` when your Raft CLI uses it — secondary profiles never inherit the default profile's value. It generates a per-session bridge token, picks an ephemeral port, and spawns the bridge child process automatically when the gateway starts.
 
 ---
 
@@ -59,7 +60,7 @@ Wake payloads are **content-free by contract** — they carry metadata (event ID
 
 ## Bridge
 
-The adapter automatically spawns `raft agent bridge` as a child process, passing the endpoint URL and token. The bridge gets Hermes' scrubbed child environment plus `RAFT_PROFILE` and that token, never Hermes' gateway tokens or provider API keys. The bridge connects to the Raft server using the configured profile and begins forwarding wake hints. It is terminated when the gateway shuts down.
+The adapter automatically spawns `raft agent bridge` as a child process, passing the endpoint URL and token. The bridge gets Hermes' scrubbed child environment plus the active profile's `RAFT_PROFILE`, optional `RAFT_EXPECTED_AGENT_ID` (and profile-scoped Raft/Slock directory overrides when set), and that token, never Hermes' gateway tokens or provider API keys. The bridge connects to the Raft server using the configured profile and begins forwarding wake hints. It is terminated when the gateway shuts down.
 
 ---
 
@@ -68,3 +69,4 @@ The adapter automatically spawns `raft agent bridge` as a child process, passing
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `RAFT_PROFILE` | Raft agent profile slug — auto-enables the adapter when set | _(required)_ |
+| `RAFT_EXPECTED_AGENT_ID` | Expected Raft external agent ID forwarded to `raft agent bridge` when set (resolved per profile under multiplexing; requirement depends on Raft CLI version) | _(optional)_ |

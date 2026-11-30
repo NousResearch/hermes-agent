@@ -9,6 +9,7 @@ maintainer: NVIDIA
 tier: community
 category: tools
 docs_url: https://github.com/NVIDIA/skills/tree/main/plugins/nvidia-nvflare
+image: https://raw.githubusercontent.com/NVIDIA/skills/de63a5c968f10bf5c03870bb3cceda7959c3fc19/plugins/nvidia-skills/assets/banner.png
 platforms: []
 capabilities:
   provides_tools: []

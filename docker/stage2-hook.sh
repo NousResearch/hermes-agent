@@ -285,6 +285,17 @@ if [ -d "$HERMES_HOME/cron" ] && tree_has_non_hermes_owner "$HERMES_HOME/cron"; 
     chown_hermes_tree "$HERMES_HOME/cron"
 fi
 
+# Same root-write heal for the dependency install state (#159960). Any Hermes command run as
+# root against the volume (`docker exec` with HERMES_DOCKER_EXEC_AS_ROOT, `docker run
+# --entrypoint .../hermes`, a root `user:` compose service) creates
+# installs/<id>/{locks/install.lock,bootstrap,...} root-owned, and the next boot's supervised
+# services (uid hermes) then exit on "install state is not writable by this user", which tears
+# the container down into a restart loop. The tree is written only by Hermes's own PM. The
+# pre-scan stops at the first mismatch; a correctly owned tree costs one read-only walk.
+if [ -d "$HERMES_HOME/installs" ] && tree_has_non_hermes_owner "$HERMES_HOME/installs"; then
+    chown_hermes_tree "$HERMES_HOME/installs"
+fi
+
 # Always ensure logs/gateways is hermes-owned (#45258). Formerly healed by
 # restartable gateway log/run chown — removed due to symlink TOCTOU
 # (CWE-59/367). The targeted data-volume chown above only runs when the

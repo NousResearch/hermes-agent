@@ -55,7 +55,7 @@ from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns
-from session_rules.turns import drop_stale_api_content
+from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.results import strip_archive_list
@@ -4466,11 +4466,9 @@ Write only the summary body. Do not include any preamble or prefix."""
             # header after its end marker lets _has_merged_inflight_replay
             # (used by _ensure_compressed_has_user_turn) see intent as present
             # instead of inserting a second copy of the same request.
-            carrier["content"] = _append_text_to_content(
-                carrier.get("content"),
-                "\n\n" + _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text,
-            )
-            drop_stale_api_content(carrier)
+            restated = "\n\n" + _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text
+            carrier["content"] = _append_text_to_content(carrier.get("content"), restated)
+            carry_summary_into_replay_sidecars(carrier, suffix=restated)
             # The carrier absorbed a durable user turn: record its uid (merge witness).
             record_absorbed_message(carrier, inflight)
             return compressed
@@ -4901,18 +4899,19 @@ Write only the summary body. Do not include any preamble or prefix."""
         if force_user_leading and summary_role == "user":
             # Anthropic/Bedrock: summary must lead the first visible message; the real request
             # follows the end marker.
-            msg["content"] = _append_text_to_content(old_content, summary + "\n\n" + _SUMMARY_END_MARKER + "\n\n", prepend=True)
+            prefix, suffix = summary + "\n\n" + _SUMMARY_END_MARKER + "\n\n", ""
+            msg["content"] = _append_text_to_content(old_content, prefix, prepend=True)
         else:
             # Old tail content is kept as delimited reference BEFORE the summary; the end marker goes last.
+            prefix = _MERGED_PRIOR_CONTEXT_HEADER + "\n"
             suffix = "\n\n" + _MERGED_SUMMARY_DELIMITER + "\n\n" + summary + "\n\n" + _SUMMARY_END_MARKER
             msg["content"] = _append_text_to_content(
-                _append_text_to_content(old_content, suffix, prepend=False),
-                _MERGED_PRIOR_CONTEXT_HEADER + "\n", prepend=True,
+                _append_text_to_content(old_content, suffix, prepend=False), prefix, prepend=True,
             )
         # Frontends use this to detect a summary-prefixed message.
         msg[COMPRESSED_SUMMARY_METADATA_KEY], msg[COMPRESSED_SUMMARY_HAS_USER_TURN_KEY] = True, bool(self._summary_has_user_turn)
-        # Rewritten content: drop the stale api_content sidecar so replay can't resend pre-merge bytes.
-        drop_stale_api_content(msg)
+        # The converters replay native sidecars instead of content: carry the added text into them.
+        carry_summary_into_replay_sidecars(msg, prefix=prefix, suffix=suffix)
 
     def _finalize_compressed(
         self, compressed: list[dict[str, Any]], messages: list[dict[str, Any]], n_messages: int,

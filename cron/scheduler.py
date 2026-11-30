@@ -49,7 +49,6 @@ from hermes_cli.config import (
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.fallback_config import get_fallback_chain, scoped_fallback_chain
 from hermes_time import now as _hermes_now, safe_strftime
-from agent.interrupt_compat import request_hard_interrupt
 from agent.delegation_context import (
     enter_non_dispatcher_owned_context, exit_non_dispatcher_owned_context)
 from agent.memory_provider import ctx_bound
@@ -534,7 +533,9 @@ from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
     get_execution, mark_execution_handoff_pending, mark_execution_running,
     recover_interrupted_executions, settle_unstarted_execution, terminalize_dead_owner)
-from cron.scheduler_liveness import ExecutionProgressStamper, _inactivity_watchdog_loop
+from cron.scheduler_liveness import (
+    ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout,
+)
 from cron.scheduler_bookkeeping import _BoundedCronSessionDB, _classify_delivery_outcome
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
@@ -1877,37 +1878,6 @@ def _open_cron_session_db(job: dict):
     return None
 
 
-def _raise_inactivity_timeout(agent, job_name: str, limit_s: float,
-                              tripped_idle: Optional[float] = None) -> None:
-    """Log the agent's last activity, hard-interrupt it and raise TimeoutError.
-
-    ``tripped_idle`` is the idle sample the watchdog actually crossed *limit_s* on. The activity
-    summary is re-read here for the context fields, so a run that re-stamped between the trip and
-    this raise would otherwise be reported with a figure that cannot explain it (measured
-    2026-09-28 01:32:54: "idle for 1s (limit 600s)" on a run killed by a 903s host sleep).
-    """
-    _activity = {}
-    if hasattr(agent, "get_activity_summary"):
-        with contextlib.suppress(Exception):
-            _activity = agent.get_activity_summary()
-    _last_desc = _activity.get("last_activity_desc", "unknown")
-    # None when the run was killed before its first activity stamp: the message must still build.
-    _secs_ago = float(_activity.get("seconds_since_activity") or 0.0)
-    _reported = _secs_ago if tripped_idle is None else float(tripped_idle)
-    logger.error(
-        "Job '%s' idle for %.0fs (inactivity limit %.0fs, sample the watchdog tripped on; "
-        "activity re-read at raise: %.0fs) "
-        "| last_activity=%s | iteration=%s/%s | tool=%s",
-        job_name, _reported, limit_s, _secs_ago,
-        _last_desc, _activity.get("api_call_count", 0), _activity.get("max_iterations", 0),
-        _activity.get("current_tool") or "none")
-    request_hard_interrupt(agent, "Cron job timed out (inactivity)", tool_reason="cron inactivity watchdog")
-    raise TimeoutError(
-        f"Cron job '{job_name}' idle for "
-        f"{int(_reported)}s (limit {int(limit_s)}s) "
-        f"— last activity: {_last_desc}")
-
-
 def _run_agent_with_watchdog(
     agent, prompt: str, job: dict, job_id: str, job_name: str, task_id: str, cancel_event,
     worker_state: Optional[dict] = None,
@@ -1961,8 +1931,7 @@ def _run_agent_with_watchdog(
     if worker_state is not None:
         worker_state["future"] = _cron_future
     _inactivity_timeout = False
-    # The sample the watchdog crossed the limit on (card t_93aa6105), reported instead of a
-    # fresh read of the agent at raise time.
+    # The sample the watchdog crossed the limit on: the error reports it, not a re-read at raise time.
     _trip_sample: dict = {}
     _watch_stop = threading.Event()
 
@@ -2021,8 +1990,8 @@ def _run_agent_with_watchdog(
         _cron_pool.shutdown(wait=False, cancel_futures=True)
 
     if _inactivity_timeout:
-        _raise_inactivity_timeout(agent, job_name, _cron_inactivity_limit,
-                                  tripped_idle=_trip_sample.get("idle_s"))
+        raise_inactivity_timeout(agent, job_name, _cron_inactivity_limit,
+                                 tripped_idle=_trip_sample.get("idle_s"))
 
     if not isinstance(result, dict):
         raise RuntimeError(

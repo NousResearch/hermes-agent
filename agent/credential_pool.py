@@ -1151,11 +1151,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         failure_reason: Optional[str] = None, bench: bool = False,
     ) -> PooledCredential:
         normalized_error = _normalize_error_context(error_context, (entry.access_token, entry.refresh_token, entry.agent_key))
-        # Permanent OAuth failures become STATUS_DEAD, not STATUS_EXHAUSTED:
-        # otherwise a revoked credential re-enters rotation every hour and
-        # fails immediately until the user removes it (#32849); a row whose
-        # refresh grant just went DEAD stays DEAD on the 401 that follows. A ``bench`` row hit the refresh cap
-        # on a live grant, so its reason (Codex ``token_invalidated``) names the access token, not the grant.
+        # Permanent OAuth failures become STATUS_DEAD, not STATUS_EXHAUSTED: otherwise a revoked credential re-enters
+        # rotation every hour and fails immediately until the user removes it (#32849); a row whose refresh grant just
+        # went DEAD stays DEAD on the 401 that follows. A ``bench`` (refresh-cap) verdict skips the terminal check:
+        # its reason (Codex ``token_invalidated``) names the access token, not the grant.
         terminal = entry.last_status == STATUS_DEAD or (
             not bench and self._is_terminal_auth_failure(status_code, normalized_error))
         # Carry the classifier's verdict so the cooldown is sized by what
@@ -1470,7 +1469,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         with _auth_store_lock(timeout_seconds=self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
                 synced = self._sync_entry_from_auth_store(entry)
-                if synced is not entry and not force and not self._entry_needs_refresh(synced):
+                fresh = not self._entry_needs_refresh(synced)
+                if (synced.runtime_api_key not in ("", failed_key) and fresh if failed_key
+                        else synced is not entry and not force and fresh):
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
             synced = self._sync_entry_from_pool_store(entry)
@@ -1484,10 +1485,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             with self._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
                 if claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                # Judge the bearer the 401'd request sent: a sibling may have rotated the row (no re-POST).
                 usable = synced.runtime_api_key not in ("", failed_key) and not self._entry_needs_refresh(synced)
-                rotated = usable if failed_key else not claude_code and synced.access_token != entry.access_token
-                if rotated or synced.refresh_token != entry.refresh_token:
+                renewed = synced.refresh_token != entry.refresh_token or (
+                    not claude_code and synced.access_token != entry.access_token)
+                if usable if failed_key else renewed:
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
 

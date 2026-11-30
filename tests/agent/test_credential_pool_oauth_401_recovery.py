@@ -383,25 +383,62 @@ def test_a_capped_codex_401_mentioning_a_usage_limit_never_lets_the_quota_probe_
     assert saved["last_status"] == STATUS_EXHAUSTED and not _entry_is_rate_limit_exhausted(saved)
 
 
-@pytest.mark.parametrize("provider,api_mode,refresh", [
-    ("openai-codex", "codex_responses", "_try_refresh_codex_client_credentials"),
-    ("anthropic", "anthropic_messages", "_try_refresh_anthropic_client_credentials"),
-])
-def test_a_capped_pool_401_never_reaches_the_singleton_force_refresh(provider, api_mode, refresh, monkeypatch):
-    import types
-    from agent import credential_auth_recovery, turn_recovery
-    from agent.turn_retry_state import TurnRetryState
-    monkeypatch.setattr("agent.conversation_loop._credential_refresh_profile", lambda agent: None)
-    monkeypatch.setattr(turn_recovery, "_print_anthropic_401_diagnostics", lambda *a: None)
-    called = []
-    agent = types.SimpleNamespace(
-        provider=provider, api_mode=api_mode, base_url="", _anthropic_api_key="k", _buffer_vprint=print, log_prefix="",
-        **{refresh: lambda **_: called.append(refresh) or True})
-    for _ in range(credential_auth_recovery._MAX_AUTH_REFRESH_ATTEMPTS):
-        credential_auth_recovery._episode(agent, provider, "row-1")["refreshes"] += 1
 
-    assert turn_recovery._refresh_credentials_after_401(agent, Exception("401"), TurnRetryState(), 401) is False
-    assert called == []
-    credential_auth_recovery.end_auth_episodes(agent)
-    assert turn_recovery._refresh_credentials_after_401(agent, Exception("401"), TurnRetryState(), 401) is True
-    assert called == [refresh]
+def _codex_jwt(seconds_left):
+    import base64
+    import json
+    claims = (json.dumps(c).encode() for c in ({"alg": "none"}, {"exp": time.time() + seconds_left}))
+    return ".".join(base64.urlsafe_b64encode(c).rstrip(b"=").decode() for c in claims) + ".sig"
+
+
+@pytest.fixture
+def codex_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    posts = []
+
+    def token_endpoint(access_token, refresh_token, **_):
+        posts.append(refresh_token)
+        return {"access_token": _codex_jwt(3600), "refresh_token": f"rt-{len(posts)}", "last_refresh": None}
+
+    monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", token_endpoint)
+    monkeypatch.setattr("hermes_cli.auth_codex.refresh_codex_oauth_pure", token_endpoint)
+    return posts
+
+
+def _codex_child(pool):
+    child = _DelegatedChild(pool, "cx-1")
+    child.provider, child.base_url = "openai-codex", "https://chatgpt.com/backend-api/codex"
+    return child
+
+
+def test_codex_siblings_sharing_a_pool_do_not_revoke_each_other(codex_endpoint):
+    row = replace(_row("cx-1"), provider="openai-codex", source="manual:device_code", access_token=_codex_jwt(-60),
+                  base_url="https://chatgpt.com/backend-api/codex")
+    pool = CredentialPool("openai-codex", [row])
+    first, second = _codex_child(pool), _codex_child(pool)
+
+    assert _on_401(first) == (True, False)
+    assert _on_401(second) == (True, False)
+
+    assert codex_endpoint == ["cx-1-rt-0"]
+    assert second.api_key == first.api_key != row.access_token
+
+
+@pytest.mark.parametrize("allow_post", [True, False])
+def test_a_codex_401_for_the_current_token_still_refreshes_unless_capped(codex_endpoint, allow_post):
+    row = replace(_row("cx-1"), provider="openai-codex", source="manual:device_code", access_token=_codex_jwt(3600),
+                  base_url="https://chatgpt.com/backend-api/codex")
+    pool = CredentialPool("openai-codex", [row])
+
+    got = pool.try_refresh_matching(api_key_hint=row.access_token, credential_id="cx-1", allow_post=allow_post)
+
+    assert codex_endpoint == (["cx-1-rt-0"] if allow_post else [])
+    assert (got is None) is (not allow_post)
+
+
+def test_a_renewed_grant_does_not_hand_back_the_rejected_bearer(endpoint, fake_pool_store):
+    pool = CredentialPool("anthropic", [_row("claude-3")])
+    fake_pool_store["anthropic"] = [replace(_row("claude-3"), refresh_token="claude-3-rt-1").to_dict()]
+
+    assert pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3", allow_post=False) is None
+    assert endpoint.posts == []

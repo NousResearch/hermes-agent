@@ -91,3 +91,36 @@ def test_vendor_reset_headers_feed_reset_at(headers, expected_seconds):
     past = Exception("HTTP 429")
     past.response = MagicMock(headers={"anthropic-ratelimit-tokens-reset": "2020-01-01T00:00:00Z"})
     assert "reset_at" not in extract_api_error_context(past)
+
+
+@pytest.mark.parametrize(("fields", "expected"), [
+    ({"resets_in_seconds": 120}, 1_900_000_120.0),
+    ({"resets_at": "2030-03-17T17:46:40Z"}, 1_900_000_000.0),
+    ({"resets_at": "NaN"}, None),
+    ({}, None),
+])
+def test_request_error_observer_gets_provider_reset_epoch(fields, expected, monkeypatch):
+    from agent import turn_api_error
+    from agent.api_request_hooks import ApiRequestHooksMixin
+    from hermes_cli import lifecycle
+
+    agent = MagicMock(provider="example", model="test", base_url="", api_key=None)
+    agent._extract_api_error_context = extract_api_error_context
+    agent._invoke_api_request_error_hook = ApiRequestHooksMixin._invoke_api_request_error_hook.__get__(agent)
+    observed = {}
+    monkeypatch.setattr(time, "time", lambda: 1_900_000_000.0)
+    monkeypatch.setattr(lifecycle, "has_hook", lambda name: name == "api_request_error")
+    monkeypatch.setattr(lifecycle, "invoke_hook", lambda name, **payload: observed.update(payload))
+    monkeypatch.setattr(turn_api_error, "recover_before_classification", lambda *a, **k: (False, ""))
+    monkeypatch.setattr(turn_api_error, "recover_after_classification", lambda *a, **k: (True, None))
+    error = _codex_429(**fields)
+    error.status_code = 429
+    turn_api_error.handle_api_error(
+        agent, api_error=error, _retry=None, thinking_spinner=None, messages=[], api_messages=[],
+        api_kwargs={}, system_message="", active_system_prompt="", conversation_history=[],
+        approx_tokens=0, retry_count=0, max_retries=1, compression_attempts=0,
+        max_compression_attempts=0, api_call_count=1, api_request_id="r", api_start_time=time.time(),
+        effective_task_id="t", turn_id="turn",
+    )
+    assert observed["status_code"] == 429
+    assert observed["reset_at"] == expected

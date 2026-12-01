@@ -162,6 +162,7 @@ API hooks describe provider attempts inside the agent loop:
 
 - `api_duration`, `started_at`, `ended_at`
 - `status_code`, `retry_count`, `max_retries`, `retryable`, `reason`
+- `reset_at`: provider-reported reset time in Unix seconds, or `None` when unavailable
 - structured `error = {"type": ..., "message": ...}`
 - sanitized failed request payload: `request`
 

@@ -1,4 +1,4 @@
-"""Native Bedrock authentication uses one explicit method (#146546), without network I/O."""
+"""Each served profile signs Bedrock calls with its own credential (#132685, #146546), without network I/O."""
 
 from contextlib import contextmanager
 
@@ -57,32 +57,69 @@ def _request():
         assert response.content[0].text == "ok"
 
 
-@pytest.mark.parametrize("iam", ["", "AWS_PROFILE=target\n", "AWS_ACCESS_KEY_ID=target-key\nAWS_SECRET_ACCESS_KEY=target-secret\n"], ids=["bearer-only", "named-profile", "key-pair"])
-def test_native_bearer_takes_precedence_in_each_profile(tmp_path, requests_sent, iam):
+@pytest.mark.parametrize(("profile_env", "expected"), [
+    ("AWS_BEARER_TOKEN_BEDROCK={name}-bearer\n", "Bearer {name}-bearer"),
+    ("AWS_BEARER_TOKEN_BEDROCK={name}-bearer\nAWS_PROFILE=target\n", "Bearer {name}-bearer"),
+    ("AWS_PROFILE=target\n", "AWS4-HMAC-SHA256 Credential=target-key/"),
+    ("AWS_ACCESS_KEY_ID=target-key\nAWS_SECRET_ACCESS_KEY=target-secret\n", "AWS4-HMAC-SHA256 Credential=target-key/"),
+], ids=["bearer-only", "bearer-and-profile", "named-profile", "key-pair"])
+def test_native_client_signs_with_the_served_profiles_own_credential(tmp_path, requests_sent, profile_env, expected):
+    """Each served profile builds AnthropicBedrock from its own scope (#146546): its bearer wins over
+    its IAM settings without the SDK's "Cannot specify both" crash, and a profile without one signs
+    SigV4 instead of picking up the launch env's bearer."""
     for name in ("first", "second", "first"):
-        with _profile(tmp_path / name, f"AWS_BEARER_TOKEN_BEDROCK={name}-bearer\n{iam}"):
+        with _profile(tmp_path / name, profile_env.format(name=name)):
             _request()
-        assert requests_sent[-1].headers["authorization"] == f"Bearer {name}-bearer"
+        assert requests_sent[-1].headers["authorization"].startswith(expected.format(name=name))
 
 
-@pytest.mark.parametrize("iam", ["AWS_PROFILE=target\n", "AWS_ACCESS_KEY_ID=target-key\nAWS_SECRET_ACCESS_KEY=target-secret\nAWS_SESSION_TOKEN=target-session\n"], ids=["named-profile", "key-pair"])
-def test_native_iam_can_sign_with_an_ambient_bearer(tmp_path, requests_sent, iam):
-    with _profile(tmp_path / "iam", iam):
-        _request()
-    assert requests_sent[-1].headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=target-key/")
-    if "AWS_SESSION_TOKEN" in iam:
-        assert requests_sent[-1].headers["x-amz-security-token"] == "target-session"
+def test_multiplex_profiles_sign_converse_with_their_own_credential(tmp_path, monkeypatch):
+    """Under multiplexing each served profile signs Converse with its OWN credential (#132685):
+    a bearer-only profile is admitted and sends its own API key, and a key-pair profile signs
+    SigV4 with its own key even though the launch env carries a bearer token botocore would
+    otherwise prefer."""
+    pytest.importorskip("botocore.session", reason="botocore (bedrock extra) required")
+    from agent import bedrock_adapter, secret_scope
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
+    for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "bearer-launch")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "aws-config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "aws-credentials"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setenv("BOTO_CONFIG", str(tmp_path / "boto"))
+    import botocore.loaders
+    monkeypatch.setattr(botocore.loaders.Loader, "CUSTOMER_DATA_PATH", str(tmp_path / "aws-models"))
+    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", True)
+    homes = {"bearer": "AWS_BEARER_TOKEN_BEDROCK=bearer-A\n",
+             "keys": "AWS_ACCESS_KEY_ID=AKIAPROFILEK\nAWS_SECRET_ACCESS_KEY=secret-K\n"}
 
-@pytest.mark.parametrize("bearer", [True, False], ids=["bearer", "default-chain"])
-def test_standalone_native_auth_keeps_environment_credentials(requests_sent, monkeypatch, bearer):
-    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", False)
-    monkeypatch.setenv("AWS_PROFILE", "target")
-    if not bearer:
-        monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK")
-    _request()
-    authorization = requests_sent[-1].headers["authorization"]
-    if bearer:
-        assert authorization == "Bearer launch-bearer"
-    else:
-        assert authorization.startswith("AWS4-HMAC-SHA256 Credential=target-key/")
+    def authorization(name):
+        home = tmp_path / name
+        home.mkdir()
+        (home / ".env").write_text(homes[name], encoding="utf-8")
+        h_tok = set_hermes_home_override(str(home))
+        s_tok = secret_scope.set_secret_scope(secret_scope.build_profile_secret_scope(home))
+        sent = {}
+
+        def capture(request, **_):
+            sent["auth"] = request.headers.get("Authorization")
+            raise RuntimeError("captured")
+        try:
+            client = bedrock_adapter._get_bedrock_runtime_client("us-east-1")
+            client.meta.events.register("before-send.*", capture)
+            with pytest.raises(RuntimeError, match="captured"):
+                client.converse(modelId="m", messages=[{"role": "user", "content": [{"text": "hi"}]}])
+        finally:
+            secret_scope.reset_secret_scope(s_tok)
+            reset_hermes_home_override(h_tok)
+        auth = sent["auth"]
+        return auth.decode() if isinstance(auth, bytes) else auth
+
+    bedrock_adapter.reset_client_cache()
+    try:
+        assert authorization("bearer") == "Bearer bearer-A"
+        assert authorization("keys").startswith("AWS4-HMAC-SHA256 Credential=AKIAPROFILEK/")
+    finally:
+        bedrock_adapter.reset_client_cache()

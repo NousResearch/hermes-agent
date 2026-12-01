@@ -32,6 +32,9 @@ export class McpOAuthCancelled extends Error {
 const defaultSleep = (milliseconds: number) => new Promise<void>(resolve => window.setTimeout(resolve, milliseconds))
 const UPDATE_BACKEND = 'Update the Hermes backend to support Desktop MCP OAuth callbacks.'
 
+const pinnedCallbackOnBackendHost = (serverName: string, redirectUri: string | null) =>
+  `${serverName} signs in through its fixed callback ${redirectUri}, which only the machine running the Hermes backend can receive. Run \`hermes mcp login ${serverName}\` on that machine, or update the Hermes backend if it predates Desktop MCP OAuth callbacks.`
+
 function isLoopbackCallbackUri(redirectUri: string | null): boolean {
   try {
     const redirect = new URL(redirectUri || '')
@@ -125,6 +128,12 @@ export async function completeMcpDesktopOAuth({
     // That is safe only for a local backend: a remote backend cannot receive a
     // browser callback sent to the Desktop machine's loopback interface.
     if (!relayToDesktop && (!isLoopbackCallbackUri(redirectUri) || scope.connectionId !== 'local')) {
+      if (listener && isLoopbackCallbackUri(redirectUri)) {
+        // A relay-capable backend keeps a pinned callback (oauth.client_id +
+        // redirect_port) because the provider registered exactly that URI.
+        throw new Error(pinnedCallbackOnBackendHost(serverName, redirectUri))
+      }
+
       if (listener) {
         throw new Error(UPDATE_BACKEND)
       }

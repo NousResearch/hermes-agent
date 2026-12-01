@@ -1024,12 +1024,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 reply = parse_log_delta_reply(raw)
                 delta = reply.delta if reply else ""
                 if reply:
-                    if reply.offset < prev_output_bytes:
-                        # Log rotated/truncated: what we hold no longer lines up. Restart.
+                    if reply.offset < prev_output_bytes:  # log rotated/truncated: what we hold no longer lines up
                         with session._lock:
                             if session.exited:
                                 return
                             session.output_buffer = ""
+                            session._scrubber.flush()  # with any value prefix held back from the old log
                     prev_output_bytes = reply.size
                 if delta:
                     # A kill that landed after this fetch already published its output

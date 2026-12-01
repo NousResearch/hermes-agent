@@ -103,11 +103,15 @@ def test_a_password_inside_the_new_directory_name_does_not_lose_the_session_cwd(
     _cached_sudo_with_typed_password(tmp_path, monkeypatch)
     tts._set_cached_sudo_password("sudo")
     project = tmp_path / "sudo-project"
-    project.mkdir()
+    monkeypatch.setattr("tools.results.get_max_bytes", lambda: 2000)
+    deep = project.joinpath(*["sudo-" + "d" * 200] * 7)  # its cwd line is longer than the capped tail
+    deep.mkdir(parents=True)
 
-    result = json.loads(tt.terminal_tool(f"cd {project} && sudo true", timeout=30))
+    for target, noise in ((project, ""), (deep, "head -c 3000 /dev/zero | tr '\\0' x; ")):
+        result = json.loads(tt.terminal_tool(f"{noise}cd {target} && sudo true", timeout=30))
 
-    assert result["cwd"] == str(project.resolve()), result
+        assert result["cwd"] == str(target.resolve()), result
+        assert "HERMES_" not in result["output"]
 
 
 @pytest.mark.platforms("posix")

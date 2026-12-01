@@ -488,6 +488,17 @@ def test_gateway_sudo_request_opens_mains_sudo_panel_and_replies_with_the_value(
     assert replies == [("srq-abc", {"value": "pw-from-panel"})]
 
 
+_VAULT_PROMPTS = [
+    ("vault.code", {"site": "example.com", "hint": ""}, "set_code_prompt_callback"),
+    ("vault.unlock_prompt", {"backend": "bitwarden", "display_name": "Bitwarden"}, "set_unlock_prompt_callback"),
+    ("vault.save_login", {"origin": "https://example.com", "site": "example.com"}, "set_save_login_prompt_callback"),
+]
+
+
+def _broken_panel(*args):
+    raise RuntimeError("the panel could not open")
+
+
 @pytest.mark.parametrize(("method", "params", "setter", "callback", "expected"), [
     ("vault.code", {"site": "example.com", "hint": ""}, "set_code_prompt_callback",
      lambda site, hint: "123456", "123456"),
@@ -498,22 +509,28 @@ def test_gateway_sudo_request_opens_mains_sudo_panel_and_replies_with_the_value(
      json.dumps({"identifier": "me@example.com", "password": "pw"})),
     ("vault.save_login", {"origin": "https://example.com", "site": "example.com"}, "set_save_login_prompt_callback",
      lambda origin, site: None, ""),
+    *[(method, params, setter, callback, None) for method, params, setter in _VAULT_PROMPTS
+      for callback in (None, _broken_panel)],
 ])
 def test_gateway_vault_requests_open_mains_panels_and_reply_with_the_value(make_agent, method, params, setter,
                                                                            callback, expected):
     """The gateway's ``vault.*`` server→client requests are answered by main's vault panels (the turn's
-    registered callbacks); a classic CLI viewer no longer leaves them to time out."""
+    registered callbacks); a classic CLI viewer no longer leaves them to time out. A prompt no panel
+    answered (none registered, or the panel broke) is an error reply, never the empty value of a decline."""
     from agent.vault_backends import unlock
     request = {"jsonrpc": "2.0", "id": "srq-vault", "method": method, "params": {"session_id": SID, **params}}
     agent, _ = make_agent([request, frame("message.complete", {"text": "ok", "outcome": "completed"})])
     replies = []
-    agent.connection.reply = lambda rid, result: replies.append((rid, result)) or True
+    agent.connection.reply = lambda rid, result=None, *, error=None: replies.append((rid, result, error)) or True
     getattr(unlock, setter)(callback)
     try:
         agent.run_conversation("sign in")
     finally:
         getattr(unlock, setter)(None)
-    assert replies == [("srq-vault", {"value": expected})]
+    if expected is None:
+        assert [(rid, result, bool(error)) for rid, result, error in replies] == [("srq-vault", None, True)]
+    else:
+        assert replies == [("srq-vault", {"value": expected}, None)]
 
 
 def test_connection_reply_sends_a_jsonrpc_response_frame():

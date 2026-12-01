@@ -63,16 +63,20 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     return own
 
 
-def _foreign_admission(name: str) -> tuple[ServerKey, str | None] | None:
-    """``(adopted key, identity digest the current scope was admitted under)`` when a call to
-    *name* from the current scope runs on another profile's connection, else None (its own, or no
-    multiplexer). Admission is judged once per discovery pass; dispatch compares this digest with
-    the connection's current one (#133722). A digest of None (no record) never matches."""
+def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None:
+    """``(key, identity digest the current scope was admitted under)`` when *server*, the
+    connection a call from the current scope already selected, belongs to another profile; None
+    when it is the scope's own (or no multiplexer). Judged by the selected object, never by a fresh
+    name lookup: once the adoption is dropped that lookup falls back to the scope's own absent key.
+    Admission is judged once per discovery pass; dispatch compares this digest with the
+    connection's current one (#133722). A digest of None (no record, detached) never matches."""
     scope = _core._mcp_registry_scope()
     if scope is None:
         return None
     with _core._lock:
-        key = _resolve_server_key(name, scope, current=False)
+        key = next((k for k, live in _core._servers.items() if live is server), None)
+        if key is None:  # torn down since selection: the name's current route decides
+            key = _resolve_server_key(name, scope, current=False)
         if _key_scope(key) == scope or _core._server_scope_keys.get(key) == scope:
             return None
         return key, _core._server_adopted_identities.get(key, {}).get(scope)

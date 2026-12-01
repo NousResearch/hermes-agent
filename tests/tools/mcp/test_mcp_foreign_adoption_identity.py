@@ -89,3 +89,19 @@ def test_foreign_adopter_cannot_dispatch_after_owner_identity_change(adopted) ->
     with adopted.core._lock:  # the adoption is dropped; the owner keeps its connection
         assert adopted.core._server_tool_scopes["shared"] == {adopted.launch_scope}
         assert adopted.core._servers["shared"] is adopted.server
+
+
+def test_call_that_selected_the_adopted_connection_is_refused_once_detached(adopted) -> None:
+    """A call that picked the owner's connection before another call dropped this profile's
+    adoption (an event subscription waiting on approval) must not dispatch on it afterwards."""
+    from tools.mcp import handlers, registration
+
+    registration._remove_server_scope("shared", adopted.worker_scope)
+
+    async def call():
+        adopted.dispatched.append("ran")
+        return "ran"
+    result = handlers._dispatch("shared", adopted.server, "resources/subscribe", call, 5, (), lambda exc: None)
+
+    assert adopted.dispatched == []
+    assert "NOT run" in json.loads(result)["error"]

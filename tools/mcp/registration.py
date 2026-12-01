@@ -190,6 +190,23 @@ def _remove_server_scope(key, scope: str) -> None:
     _restore_server_toolset_alias(key)
 
 
+def _detach_lapsed_adoption(key, scope: str, admitted: str | None) -> bool:
+    """Drop *scope*'s adoption of *key* after a dispatch saw the connection's identity differ from
+    *admitted*, unless discovery re-judged it meanwhile: re-admitted under a new digest, already
+    detached, or this scope now has its own connection for the name (the overlay cleanup is by
+    name and would strip that connection's tools). Serialized with reconciliation."""
+    own = _server_key(_key_name(key), scope, current=False)
+    with _SCOPE_REFRESH_LOCKS[hash(scope) % len(_SCOPE_REFRESH_LOCKS)]:
+        with _core._lock:
+            current = (scope in _core._server_tool_scopes.get(key, ())
+                       and _core._server_adopted_identities.get(key, {}).get(scope) == admitted
+                       and own not in _core._servers and own not in _core._lazy_server_configs
+                       and own not in _core._server_connecting)
+        if current:
+            _remove_server_scope(key, scope)
+    return current
+
+
 def _select_utility_schemas(server_name: str, server: "MCPServerTask", config: dict) -> list[dict]:
     """Utility schemas allowed by config (``tools.resources``/``tools.prompts``) and advertised
     capabilities. ``initialize_result.capabilities`` is the truth (sub-object non-None iff the

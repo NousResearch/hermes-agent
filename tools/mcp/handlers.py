@@ -549,37 +549,54 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
             f"{type(retry_exc).__name__}: {_exc_str(retry_exc)}"))
 
 
+def _close_unscheduled(made: list) -> None:
+    """Close the attempt coroutine a guard created but never ran: the loop closed the guard
+    before its first step (scheduling failed, cancelled first), so nothing else touches it."""
+    for inner, guard, started in made:
+        if not started and inspect.getcoroutinestate(guard) == inspect.CORO_CLOSED:
+            inner.close()
+
+
 def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
     """Run coroutine function *call* on the MCP loop. On another profile's connection the current
     profile was admitted under one identity: compared on the loop right before the RPC starts, so
     an owner reconnect with other resolved inputs never serves this profile's call (#133722). A
     mismatch drops the adoption; the next discovery pass re-adopts on a match or connects this
     profile's own server."""
-    admission = _foreign_admission(server_name)
+    admission = _foreign_admission(server_name, server)
     if admission is None:
         return _loop._run_on_mcp_loop(call, timeout=tool_timeout)
     key, admitted = admission
     lapsed: list = []
+    made: list = []
 
     def factory():
         inner = call()  # on this thread: the coroutine function reads scope-bound state
+        started: list = []
 
         async def guarded():
+            started.append(True)
             if admitted is None or getattr(server, "_resolved_identity", None) != admitted:
                 inner.close()
                 lapsed.append(key)
                 return None
             return await inner
-        return guarded()
+        guard = guarded()
+        made.append((inner, guard, started))
+        return guard
 
-    result = _loop._run_on_mcp_loop(factory, timeout=tool_timeout)
+    try:
+        result = _loop._run_on_mcp_loop(factory, timeout=tool_timeout)
+    except BaseException:
+        _close_unscheduled(made)
+        raise
     if not lapsed:
         return result
     # health: allow PLC0415 -- registration imports this module at its top: a module-level import is a cycle
     from tools.mcp import registration as _registration
-    _registration._remove_server_scope(key, _core._mcp_registry_scope())
-    logger.warning("MCP server '%s': the shared connection this profile adopted now runs with "
-                   "another identity; detached, the next discovery re-evaluates it", server_name)
+    if _registration._detach_lapsed_adoption(key, _core._mcp_registry_scope(), admitted):
+        logger.warning("MCP server '%s': the shared connection this profile adopted now runs with "
+                       "another identity; detached, the next discovery re-evaluates it", server_name)
     return _RefusedRetry(tool_error(
         f"MCP server '{server_name}': the connection this profile shared with another profile "
         f"reconnected with different credentials, so the call was NOT run. This profile connects "

@@ -24,7 +24,7 @@ if __package__ in (None, ""):  # executed directly (the cron script job form)
     # resolve; the repo root one level up is what an import needs.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from autoschedule.models import SchedulerCycle
+from autoschedule.models import JobStatus, SchedulerCycle
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +118,37 @@ def install_cron_job(*, dry_run: bool = True) -> Optional[dict]:
     return job
 
 
+_STATUS_ORDER = (
+    JobStatus.PENDING,
+    JobStatus.QUEUED,
+    JobStatus.RETRYING,
+    JobStatus.RUNNING,
+    JobStatus.BLOCKED,
+    JobStatus.COMPLETED,
+    JobStatus.FAILED,
+)
+
+
+def format_status(queue) -> str:
+    """Read-only operator surface: queue counts + the next runnable job.
+
+    Prints nothing that is not already durable state, and touches no gate:
+    an operator can run this any time to see what the scheduler would pick.
+    """
+    lines = ["autoschedule queue:"]
+    for status in _STATUS_ORDER:
+        lines.append(f"  {status.value:<10}: {queue.count_jobs(status)}")
+    next_job = queue.get_next_job()
+    if next_job is None:
+        lines.append("  next runnable: —")
+    else:
+        lines.append(
+            f"  next runnable: {next_job.job_id} "
+            f"(task {next_job.task_id}, priority {next_job.priority})"
+        )
+    return "\n".join(lines)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m autoschedule.run_cycle",
@@ -138,7 +169,18 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="preview the cron job --install would create, without writing",
     )
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="read-only: print queue counts and the next runnable job, then exit",
+    )
     args = parser.parse_args(argv)
+
+    if args.status:
+        from autoschedule.scheduling.job_queue import get_job_queue
+
+        print(format_status(get_job_queue()))
+        return 0
 
     if args.install or args.install_dry_run:
         install_cron_job(dry_run=not args.install)

@@ -241,6 +241,15 @@ class MessageEvent:
         (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
          self.reply_to_author_name, self.reply_to_is_own_message) = other.reply_context()
 
+    def absorb_debounced_text(self, other: "MessageEvent") -> None:
+        """This held (debounced) turn now carries *other*'s text as well."""
+        if other.text:
+            self.text = f"{self.text}\n{other.text}" if self.text else other.text
+        self.absorb_reply_expected(other)
+        self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
+        if (latest_message_id := getattr(other, "message_id", None)) is not None:
+            self.message_id = str(latest_message_id)
+
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single
         actor: ``user_id`` "" exports none, so a narrowed approval binds to approvers and admins only

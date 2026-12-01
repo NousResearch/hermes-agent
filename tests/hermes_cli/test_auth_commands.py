@@ -923,6 +923,26 @@ def test_auth_list_alias_filter_shows_the_pool_remove_edits(tmp_path, monkeypatc
     assert listed_first.split()[1] not in remaining
 
 
+def test_auth_refresh_alias_oauth_pool_names_the_provider_that_renews_it(tmp_path, monkeypatch):
+    """An alias-keyed OAuth pool's row is refused with the canonical provider to sign in with, never
+    "not a refreshable OAuth credential" (and never a refresh dispatched on the alias id)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    row = lambda rid: {"id": rid, "label": rid, "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+                       "access_token": "at-" + rid, "refresh_token": "rt-" + rid}
+    _write_auth_store(tmp_path, {"version": 1, "providers": {},
+                                 "credential_pool": {"openai-codex": [row("c1")], "codex": [row("a1")]}})
+    from agent.credential_pool import CredentialPool
+    from hermes_cli.auth_commands import auth_refresh_command
+
+    monkeypatch.setattr(CredentialPool, "try_refresh_matching",
+                        lambda *a, **k: pytest.fail("refresh must not run on an alias pool"))
+    with pytest.raises(SystemExit) as refused:
+        auth_refresh_command(type("Args", (), {"provider": "codex", "target": "1"})())
+    message = str(refused.value)
+    assert "(a1)" in message and "hermes auth add openai-codex --type oauth" in message
+    assert "not a refreshable" not in message
+
+
 def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))

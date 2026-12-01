@@ -227,6 +227,12 @@ def _plaintext_forms(marker: str) -> tuple[str, ...]:
     return tuple(forms)
 
 
+def _payload(error: OSError) -> tuple:
+    """Everything an error carries besides its traceback and chain: its args, the OSError slots
+    and every attribute set on it (``__notes__`` included)."""
+    return (error.args, error.errno, error.strerror, error.filename, error.filename2, vars(error))
+
+
 def assert_no_frame_holds(exc: BaseException, marker: str) -> None:
     """Assert the *marker* — the plaintext, or its escaped forms — appears in the locals of
     no frame the exception *exc* passes through, and none of the frames of any exception
@@ -539,11 +545,11 @@ class SecretPinningConformance:
                     write()
                 assert type(failed.value) is SecretWriteFailed, (
                     f"the failed {operation} raised a subclass of the port's error: {failed.value!r}")
-                assert str(failed.value) == str(write_failure(operation, key)), (
-                    f"the failed {operation} is not the port's fixed error: {failed.value!r}")
+                # The whole payload, not just its text: args, the OSError slots and every attribute
+                # (notes included) are the fresh fixed error's, so nothing rides on it.
+                assert _payload(failed.value) == _payload(write_failure(operation, key)), (
+                    f"the failed {operation} is not the port's fixed error: {_payload(failed.value)!r}")
                 assert failed.value.__cause__ is None and failed.value.__context__ is None
-                assert not getattr(failed.value, "__notes__", None), (
-                    f"the failed {operation}'s error carries notes: {failed.value.__notes__!r}")
                 assert_no_frame_holds(failed.value, marker)
         for kept in caplog.records:
             # Every field a structured collector keeps — the message, its arguments, any ``extra``.

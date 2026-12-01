@@ -208,10 +208,7 @@ def test_vercel_snapshot_store_lands_in_owning_profile(tmp_path):
     _assert_store_in_owner(owner, "vercel_sandbox_snapshots.json", "task-1", "snap-reviewer")
 
 
-def test_an_unbindable_owner_fails_the_teardown_without_ending_the_reaper(tmp_path, monkeypatch, caplog):
-    """A config-backend outage raises ``ConfigBackendUnavailable`` (a ``SystemExit``) while the owner
-    is bound. The teardown fails like any other cleanup error: the reaper thread keeps running, and
-    nothing runs against the launch profile's files in the owner's place."""
+def _config_unavailable(monkeypatch):
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from tools.environments import teardown_scope
 
@@ -219,13 +216,61 @@ def test_an_unbindable_owner_fails_the_teardown_without_ending_the_reaper(tmp_pa
         raise ConfigBackendUnavailable("remote config is unreachable")
 
     monkeypatch.setattr(teardown_scope, "bind_profile_scope", unavailable)
+
+
+def test_an_unbindable_owner_is_still_torn_down_in_the_profile_in_effect(tmp_path, monkeypatch, caplog):
+    """A config-backend outage raises ``ConfigBackendUnavailable`` (a ``SystemExit``) while the owner
+    is bound: the sandbox is still torn down, in the profile in effect (as before owner binding),
+    and the reaper thread keeps running."""
+    _config_unavailable(monkeypatch)
     owner = _profile_home(tmp_path)
     env = _in_owner(owner, _RecordingEnv)
 
     _in_fresh_thread(lambda: _teardown_env(env, "task-1"))
 
-    assert env.seen == []
-    assert "Error cleaning up environment for task task-1" in caplog.text
+    assert env.seen == [get_hermes_home()]
+    assert "running its teardown in" in caplog.text
+
+
+def test_sync_back_under_an_unbindable_owner_locks_the_home_it_writes(tmp_path, monkeypatch):
+    """The fallback sync-back maps files into the profile in effect; its .sync.lock must be that
+    profile's too, not the owner's, or a concurrent sync of that profile is not serialized."""
+    from tools.environments.file_sync import FileSyncManager
+
+    owner = _profile_home(tmp_path)
+    locks = []
+    mgr = _in_owner(owner, lambda: FileSyncManager(
+        get_files_fn=list, upload_fn=lambda *a: None, delete_fn=lambda *a: None,
+        bulk_download_fn=lambda dest: None))
+    mgr._pushed_hashes = {"/root/.hermes/skills/x.md": "0"}
+    monkeypatch.setattr(mgr, "_sync_back_transaction", lambda hermes_home=None: locks.append(hermes_home))
+    _config_unavailable(monkeypatch)
+
+    _in_fresh_thread(mgr.sync_back)
+
+    assert locks == [get_hermes_home()]
+
+
+def test_modal_still_terminates_when_its_sync_back_fails(tmp_path):
+    events = []
+
+    async def terminate():
+        events.append("terminate")
+
+    def failing_sync_back():
+        raise RuntimeError("download failed")
+
+    owner = _profile_home(tmp_path)
+    env = _bare(
+        ModalEnvironment, owner, _task_id="task-1", _persistent=False,
+        _sync_manager=types.SimpleNamespace(sync_back=failing_sync_back),
+        _sandbox=types.SimpleNamespace(terminate=types.SimpleNamespace(aio=terminate)),
+        _worker=types.SimpleNamespace(run_coroutine=lambda coro, timeout: asyncio.run(coro),
+                                      stop=lambda: events.append("stop")))
+
+    _in_fresh_thread(lambda: _cleanup_env(env))
+
+    assert events == ["terminate", "stop"]
 
 
 def test_handed_off_cleanup_of_a_same_profile_env_keeps_the_collecting_context():

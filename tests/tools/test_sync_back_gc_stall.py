@@ -215,19 +215,25 @@ def test_a_worker_that_fails_to_start_is_not_awaited_at_exit(monkeypatch):
     assert teardown_scope.wait_for_finalizers(timeout=0.5)
 
 
-def test_a_start_interrupted_after_launch_counts_its_worker_once(monkeypatch):
+def test_a_start_interrupted_after_launch_keeps_its_worker_counted_until_it_finishes(monkeypatch):
     real_start = threading.Thread.start
-    ran = threading.Event()
+    entered, release = threading.Event(), threading.Event()
 
     def start_then_interrupt(self):
         real_start(self)
         raise KeyboardInterrupt
 
+    def cleanup():
+        entered.set()
+        release.wait(10)
+
     monkeypatch.setattr(threading.Thread, "start", start_then_interrupt)
     with pytest.raises(KeyboardInterrupt):
-        teardown_scope.start_finalizer_worker(ran.set, name="hermes-env-finalize-interrupted", owner_home=None)
+        teardown_scope.start_finalizer_worker(cleanup, name="hermes-env-finalize-interrupted", owner_home=None)
     monkeypatch.undo()
 
-    assert ran.wait(10)
-    assert teardown_scope.wait_for_finalizers(timeout=5)
+    assert entered.wait(10)
+    assert not teardown_scope.wait_for_finalizers(timeout=0.2), "the drain returned while the cleanup ran"
+    release.set()
+    assert teardown_scope.wait_for_finalizers(timeout=10)
     assert teardown_scope._finalizers_pending == 0

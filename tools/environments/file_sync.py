@@ -207,7 +207,7 @@ class FileSyncManager:
         self._bulk_upload_fn = bulk_upload_fn
         self._bulk_download_fn = bulk_download_fn
         self._delete_fn = delete_fn
-        # The owning profile's home, bound now because sync_back usually runs from the
+        # The owning profile's home, recorded now because sync_back usually runs from the
         # inactive-env reaper thread, which has no profile scope: unbound, get_hermes_home()
         # there is the launch (default) profile and its skills tree receives the sync-back.
         self._hermes_home = get_hermes_home()
@@ -326,7 +326,8 @@ class FileSyncManager:
         # teardown_in_progress: a GC pass inside this sync-back hands another env's cleanup off
         # instead of re-taking the .sync.lock flock this thread holds (#158591).
         with self._transaction_lock, self._owner_scope(), teardown_in_progress():
-            self._sync_back_transaction(hermes_home=hermes_home or self._hermes_home)
+            # The home in effect: the owner's once bound, so the lock and the file mapping agree.
+            self._sync_back_transaction(hermes_home=hermes_home or get_hermes_home())
 
     def _sync_back_transaction(self, hermes_home: Path | None = None) -> None:
         """Execute sync-back (with retries) against a stable snapshot of manager state."""

@@ -16,6 +16,7 @@ from typing import Optional
 
 from cron import inbox as _inbox
 from cron.env_settings import cron_env_setting
+from cron.job_args import cron_send_base_url
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
@@ -109,7 +110,7 @@ def _preflight_check_provider_key(job: dict, cfg: dict) -> Optional[str]:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         kwargs = {"requested": requested, "target_model": model}
         if job.get("base_url"):
-            kwargs["explicit_base_url"] = job.get("base_url")
+            kwargs["explicit_base_url"] = cron_send_base_url(job.get("provider"), job["base_url"])
         resolve_runtime_provider(**kwargs)
     except AuthError as exc:
         if is_rate_limited_auth_error(exc):

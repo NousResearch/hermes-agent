@@ -240,7 +240,12 @@ class VerificationEngine:
         root = Path(project.root_path)
 
         if (root / "package.json").exists():
-            return self._run_npm_script(root, "test:integration", "Integration tests")
+            return self._run_npm_script(
+                root,
+                "test:integration",
+                "Integration tests",
+                VerificationType.INTEGRATION_TESTS,
+            )
 
         if any((root / f).exists() for f in ["pyproject.toml", "requirements.txt"]):
             return self._run_python_tests(root, "integration")
@@ -256,7 +261,9 @@ class VerificationEngine:
         root = Path(project.root_path)
 
         if (root / "package.json").exists():
-            return self._run_npm_script(root, "test:e2e", "E2E tests")
+            return self._run_npm_script(
+                root, "test:e2e", "E2E tests", VerificationType.E2E_TESTS
+            )
 
         return VerificationResult(
             verification_type=VerificationType.E2E_TESTS,
@@ -270,7 +277,9 @@ class VerificationEngine:
 
         # TypeScript
         if (root / "package.json").exists():
-            return self._run_npm_script(root, "typecheck", "TypeScript check")
+            return self._run_npm_script(
+                root, "typecheck", "TypeScript check", VerificationType.TYPE_CHECK
+            )
             # Also try tsc directly
             try:
                 result = subprocess.run(
@@ -354,7 +363,7 @@ class VerificationEngine:
 
         # ESLint
         if (root / "package.json").exists():
-            return self._run_npm_script(root, "lint", "Linting")
+            return self._run_npm_script(root, "lint", "Linting", VerificationType.LINT)
 
         # Python (ruff)
         if any(
@@ -443,7 +452,7 @@ class VerificationEngine:
 
         # Node.js
         if (root / "package.json").exists():
-            return self._run_npm_script(root, "build", "Build")
+            return self._run_npm_script(root, "build", "Build", VerificationType.BUILD)
 
         # Rust
         if (root / "Cargo.toml").exists():
@@ -700,8 +709,17 @@ class VerificationEngine:
 
     # Helper methods
 
-    def _run_npm_script(self, root: Path, script: str, name: str) -> VerificationResult:
-        """Run an npm script."""
+    def _run_npm_script(
+        self,
+        root: Path,
+        script: str,
+        name: str,
+        result_type: VerificationType = VerificationType.UNIT_TESTS,
+    ) -> VerificationResult:
+        """Run an npm script. ``result_type`` is the caller's own type: every
+        result this method builds must be attributed to the check that RAN,
+        not always to UNIT_TESTS — reporting a lint run as "unit tests" makes
+        the operator debug the wrong thing."""
         try:
             # Check if script exists
             import json
@@ -709,7 +727,7 @@ class VerificationEngine:
             pkg = json.loads((root / "package.json").read_text())
             if script not in pkg.get("scripts", {}):
                 return VerificationResult(
-                    verification_type=VerificationType.UNIT_TESTS,
+                    verification_type=result_type,
                     success=True,
                     output=f"Script '{script}' not found in package.json",
                 )
@@ -723,14 +741,14 @@ class VerificationEngine:
                 check=False,
             )
             return VerificationResult(
-                verification_type=VerificationType.UNIT_TESTS,
+                verification_type=result_type,
                 success=result.returncode == 0,
                 output=result.stdout,
                 error=result.stderr,
             )
         except Exception as e:
             return VerificationResult(
-                verification_type=VerificationType.UNIT_TESTS,
+                verification_type=result_type,
                 success=False,
                 error=str(e),
             )

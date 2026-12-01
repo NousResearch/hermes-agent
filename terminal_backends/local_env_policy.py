@@ -3,11 +3,15 @@ names are Hermes-managed credentials. The env *builders* applying it (``_make_ru
 ``_sanitize_subprocess_env``, ``hermes_subprocess_env``) live in ``terminal_backends.local``."""
 
 import functools
+import logging
 import os
 import re
+import sys
 from typing import Any, Iterable, Optional
 
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
+
+logger = logging.getLogger(__name__)
 
 # Prefix a caller uses in ``extra_env`` to force a blocklisted var through.
 _HERMES_PROVIDER_ENV_FORCE_PREFIX = "_HERMES_FORCE_"
@@ -60,14 +64,10 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     # from here, at import, would re-mirror them over a plugin's own registry entry.
     "NOUS_API_KEY", "QWEN_API_KEY",
     # Hermes' own secrets read in code: the anonymous-inference secret, dashboard auth
-    # (basic, OIDC, drain), the Google Meet realtime key, and Google Desktop OAuth tokens/DPoP material.
+    # (basic, OIDC, drain) and the Google Meet realtime key.
     "HERMES_ANON_API_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
     "HERMES_DASHBOARD_BASIC_AUTH_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_MEET_REALTIME_KEY",
-    "HERMES_GOOGLE_OAUTH_ACCESS_TOKEN", "HERMES_GOOGLE_OAUTH_REFRESH_TOKEN",
-    "HERMES_GOOGLE_OAUTH_CLIENT_SECRET", "HERMES_GOOGLE_DPOP_PRIVATE_JWK",
-    "GOOGLE_OAUTH_ACCESS_TOKEN", "GOOGLE_OAUTH_REFRESH_TOKEN",
-    "GOOGLE_OAUTH_CLIENT_SECRET", "USER_OAUTH_ACCESS_TOKEN",
     # Keys of the ByteRover/RetainDB providers (now Hermes Labs plugins): a profile's .env still loads
     # them, and no OPTIONAL_ENV_VARS row declares them any more.
     "BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL",
@@ -638,14 +638,29 @@ def strip_profile_gate_env(env: dict) -> dict:
 
 
 def _plugin_terminal_env_strip_keys() -> frozenset:
-    """Credential env keys owned by plugin-registered terminal backends (Tier-1:
-    stripped from every spawned subprocess). Computed at call time because plugins
-    register after import; fail-soft to empty."""
+    """Credential env keys owned by plugin-registered terminal backends or declared by provider
+    profiles (``secret_env_vars``) (Tier-1: stripped from every spawned subprocess). Computed at
+    call time because plugins register after import; fail-soft to empty."""
     try:
         from agent.terminal_env_registry import plugin_strip_env_keys
 
-        return plugin_strip_env_keys()
+        return plugin_strip_env_keys() | _provider_profile_secret_env()
     except Exception:
+        return _provider_profile_secret_env()
+
+
+def _provider_profile_secret_env() -> frozenset:
+    """``secret_env_vars`` declared by the provider profiles registered so far (Tier 1). Read from
+    the live registry only: a scrub never triggers provider discovery. Fail-soft to empty."""
+    providers_mod = sys.modules.get("providers")
+    if providers_mod is None:
+        return frozenset()
+    try:
+        profiles = (providers_mod.list_providers() if providers_mod._discovered
+                    else list(providers_mod._REGISTRY.values()))
+        return frozenset(str(name) for p in profiles for name in (getattr(p, "secret_env_vars", ()) or ()) if name)
+    except Exception:
+        logger.warning("Could not read provider-declared secret_env_vars", exc_info=True)
         return frozenset()
 
 
@@ -673,11 +688,6 @@ _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     # Remote-compute / infrastructure secrets
     "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "DAYTONA_API_KEY",
-    # Google Desktop OAuth tokens, client secret, and DPoP private JWK
-    "HERMES_GOOGLE_OAUTH_ACCESS_TOKEN", "HERMES_GOOGLE_OAUTH_REFRESH_TOKEN",
-    "HERMES_GOOGLE_OAUTH_CLIENT_SECRET", "HERMES_GOOGLE_DPOP_PRIVATE_JWK",
-    "GOOGLE_OAUTH_ACCESS_TOKEN", "GOOGLE_OAUTH_REFRESH_TOKEN",
-    "GOOGLE_OAUTH_CLIENT_SECRET", "USER_OAUTH_ACCESS_TOKEN",
 }) | _ADAPTER_SECRET_ENV | _left_core_env(secrets_only=True) | _secret_source_bootstrap_env() | DEPLOYMENT_STAMP_ENV
 # ^ every declared adapter secret, every secret source's bootstrap token and every deployment stamp is Tier 1
 _ALWAYS_STRIP_FOLDED: frozenset[str] = frozenset(k.upper() for k in _ALWAYS_STRIP_KEYS)

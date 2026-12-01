@@ -954,8 +954,19 @@ def _plugin_flow_external_process(provider_id: str, profile) -> tuple[str, str] 
     return str(creds.get("base_url") or profile.base_url or ""), ""
 
 
+def _auth_add_args(provider_id: str):
+    """``hermes auth add <provider_id>`` parsed by the real CLI parser, so the plugin sees the same
+    defaults (``timeout``, ``no_browser``, ``force_consent`` ...) as a direct ``auth add``."""
+    import argparse
+
+    from hermes_cli.subcommands.auth import build_auth_parser
+
+    parser = argparse.ArgumentParser(prog="hermes")
+    build_auth_parser(parser.add_subparsers(dest="command"), cmd_auth=lambda _args: None)
+    return parser.parse_args(["auth", "add", provider_id])
+
+
 def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
-    from types import SimpleNamespace
     from hermes_cli.auth import get_auth_status
     from hermes_cli.auth_plugin_providers import (
         dispatch_plugin_auth,
@@ -971,10 +982,11 @@ def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
         if plugin_auth_handler(provider_id) is not None:
             _say(f"  Starting sign-in for {profile.display_name or provider_id}...")
             try:
-                handled = dispatch_plugin_auth("add", SimpleNamespace(provider=provider_id), provider_id)
-            except (KeyboardInterrupt, SystemExit) as exc:
-                msg = str(exc).strip()
-                if msg and msg != "130":
+                handled = dispatch_plugin_auth("add", _auth_add_args(provider_id), provider_id)
+            except SystemExit as exc:
+                if exc.code == 130:  # Ctrl+C during sign-in: let the cancel reach the caller
+                    raise
+                if msg := str(exc).strip():
                     _say(f"  ✗ {msg}")
                 return None
             if handled:

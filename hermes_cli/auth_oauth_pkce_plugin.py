@@ -81,6 +81,8 @@ class OAuthPKCEConfig:
     oidc_nonce: bool = False
     # Offer manual callback URL paste alongside the loopback listener on remote/headless sessions.
     allow_manual_callback_paste: bool = True
+    # Pool-row ``extra`` keys holding the account subject that ``logout --sub`` matches (besides id/label).
+    subject_extra_keys: tuple[str, ...] = ("sub",)
 
 
 def _err(provider: str, message: str, code: str) -> AuthError:
@@ -184,33 +186,33 @@ def _pool_provider(args: Any) -> str:
 
 
 def parse_oauth_callback_url(
-    callback_url: str,
+    raw: str,
     *,
-    expected_state: str,
+    expected_state: Optional[str] = None,
     provider: str = "",
     label: str = "",
-) -> dict[str, Any]:
-    """Parse a manually pasted loopback callback URL into validated callback parameters.
+) -> Optional[dict[str, Any]]:
+    """The one parser for a pasted callback (terminal paste, manual reader and ``submit_code``).
 
-    Verifies ``state`` in constant time before inspecting ``error`` or ``code``. Raises
-    :class:`ValueError` if *callback_url* is not a callback URL with query parameters,
-    :class:`OAuthLoginCancelled` on ``error=access_denied``, and :class:`AuthError` on other
-    callback errors or state mismatch.
+    Returns ``None`` for blank text or a bare authorization code (no URL scheme, no query), and the
+    ``code``/``state``/``error``/``error_description`` dict for a callback. Raises :class:`ValueError`
+    for URL-shaped text that carries neither ``code`` nor ``error``, so a URL is never sent to the token
+    endpoint as a bare code. With *expected_state* the callback is also validated
+    (:func:`_validate_callback_params`: state first, then ``error``, then ``code``).
     """
-    cleaned = str(callback_url or "").strip().strip("\"'<>")
+    cleaned = str(raw or "").strip().strip("\"'<>")
     if not cleaned:
-        raise ValueError("Empty callback URL.")
+        return None
     parsed = urlsplit(cleaned)
-    if not parsed.query:
-        raise ValueError("Callback URL must include query parameters (?code=...&state=...).")
     params = parse_qs(parsed.query)
-    callback = {
-        "code": (params.get("code") or [None])[0],
-        "state": (params.get("state") or [None])[0],
-        "error": (params.get("error") or [None])[0],
-        "error_description": (params.get("error_description") or [None])[0],
-    }
-    _validate_callback_params(provider or "oauth", callback, expected_state=expected_state, label=label)
+    url_shaped = "://" in cleaned or cleaned.lower().startswith(("http:", "https:"))
+    if not any(params.get(k) for k in ("code", "error")):
+        if url_shaped or parsed.query:
+            raise ValueError("Callback URL must include ?code=...&state=... (or an ?error=... from the provider).")
+        return None
+    callback = {key: (params.get(key) or [None])[0] for key in ("code", "state", "error", "error_description")}
+    if expected_state is not None:
+        _validate_callback_params(provider or "oauth", callback, expected_state=expected_state, label=label)
     return callback
 
 
@@ -310,25 +312,6 @@ def _stdin_supports_poll() -> bool:
     return True
 
 
-def _extract_manual_callback_params(raw_url: str) -> Optional[dict[str, Any]]:
-    """Parse raw pasted URL into a callback dict without raising on blank/non-URL lines."""
-    cleaned = str(raw_url or "").strip().strip("\"'<>")
-    if not cleaned:
-        return None
-    parsed = urlsplit(cleaned)
-    if not parsed.query:
-        return None
-    params = parse_qs(parsed.query)
-    if not any(params.get(k) for k in ("code", "error", "state")):
-        return None
-    return {
-        "code": (params.get("code") or [None])[0],
-        "state": (params.get("state") or [None])[0],
-        "error": (params.get("error") or [None])[0],
-        "error_description": (params.get("error_description") or [None])[0],
-    }
-
-
 _PASTE_AGAIN = "Paste the full callback URL containing ?code=...&state=... (or wait for browser redirect):"
 
 
@@ -383,7 +366,10 @@ class _TerminalPaste:
         line = self._line_windows() if _IS_WINDOWS else self._line_posix()
         if line is None:
             return None
-        parsed = _extract_manual_callback_params(line)
+        try:
+            parsed = parse_oauth_callback_url(line)
+        except ValueError:
+            parsed = None
         if parsed is None and line.strip():
             print(_PASTE_AGAIN)
         return parsed
@@ -405,7 +391,10 @@ def _start_manual_reader(
                 return
             if raw is None:
                 return
-            parsed = _extract_manual_callback_params(raw)
+            try:
+                parsed = parse_oauth_callback_url(raw)
+            except ValueError:
+                continue
             if parsed is not None:
                 with lock:
                     out.update(parsed)
@@ -594,10 +583,12 @@ class PKCELoopbackSession:
         if not cleaned:
             raise _err(self.provider, "Authorization code or callback URL is required.", "oauth_no_code")
         try:
-            parsed = _extract_manual_callback_params(cleaned)
-            if parsed is not None:
-                return self._exchange_callback(parsed)
-            return self._exchange_code(cleaned)
+            try:
+                parsed = parse_oauth_callback_url(
+                    cleaned, expected_state=self._state, provider=self.provider, label=self.cfg.label or self.provider)
+            except ValueError as exc:
+                raise _err(self.provider, str(exc), "oauth_invalid_callback_url") from exc
+            return self._exchange_code(parsed["code"] if parsed is not None else cleaned)
         finally:
             self.close()
 
@@ -723,8 +714,7 @@ def pkce_auth_handler(cfg: OAuthPKCEConfig) -> Callable[[str, Any], bool]:
                     if target_sub in {
                         str(e.id or "").strip(),
                         str(e.label or "").strip(),
-                        str((e.extra or {}).get("sub") or "").strip(),
-                        str((e.extra or {}).get("google_sub") or "").strip(),
+                        *(str((e.extra or {}).get(key) or "").strip() for key in cfg.subject_extra_keys),
                     }
                 ]
                 if not matching:

@@ -313,7 +313,7 @@ class ProviderProfile:
     # ── L6: provider-owned setup + sign-in surfaces (all optional; None/empty = core's generic path) ──
     # ``account_card``: Accounts-tab card overrides ``{name, flow, cli_command, docs_url}`` for the
     # Desktop/dashboard (``/api/providers/oauth``); non-empty also lists a Keys-tab profile there.
-    account_card: dict[str, str] = field(default_factory=dict)
+    account_card: dict[str, Any] = field(default_factory=dict)
     # ``account_status() -> Mapping``: that card's live status (``logged_in``, ``source``, ``source_label``…);
     # subprocess- and network-free, it runs on every Accounts list. None = ``auth.get_auth_status(name)``.
     account_status: Callable[[], Any] | None = None
@@ -335,6 +335,12 @@ class ProviderProfile:
     disconnect_account: Callable[..., Any] | None = None
     # Proactive OAuth refresh skew in seconds before ``expires_at_ms``; None = pool default (120 s).
     proactive_refresh_margin_seconds: int | None = None
+    # Env names holding this provider's own secrets (tokens, client secrets): stripped from every
+    # spawned subprocess while the profile is registered. Empty = nothing extra is stripped.
+    secret_env_vars: tuple[str, ...] = ()
+    # The provider rotates refresh tokens on every use: its pool rows get the same single-grant,
+    # no-profile-fork handling as the built-in single-use-refresh providers.
+    single_use_refresh_token: bool = False
     # ``model_setup_flow(config, current_model, args)``: this provider's own ``hermes model`` step
     # (credential prompt, catalog, persist); None = the generic flow for its auth_type.
     model_setup_flow: Callable[[Any, str, Any], Any] | None = None

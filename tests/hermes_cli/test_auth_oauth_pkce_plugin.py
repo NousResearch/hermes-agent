@@ -174,8 +174,9 @@ def test_parse_oauth_callback_url_handles_success_cancel_and_invalid_input():
     assert cancel_exc.value.code == "oauth_access_denied"
     assert cancel_exc.value.retryable is True
 
+    assert pkce.parse_oauth_callback_url("not a callback url", expected_state="st-123") is None  # bare code
     with pytest.raises(ValueError):
-        pkce.parse_oauth_callback_url("not a callback url", expected_state="st-123")
+        pkce.parse_oauth_callback_url("http://127.0.0.1:53682/oauth2callback", expected_state="st-123")
 
 
 def test_remote_ssh_manual_callback_url_paste_completes_pkce_exchange_and_prints_both_hints(

@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home
+from hermes_secret_routing import read_profile_env
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
@@ -123,9 +124,7 @@ def load_env() -> dict[str, str]:
 
     if worker_config_snapshot() is not None:
         return {}
-    from hermes_secret_routing import read_profile_env  # the selected secret store's view
-
-    return read_profile_env(get_hermes_home() / ".env")
+    return read_profile_env(get_hermes_home() / ".env")  # the selected secret store's view
 
 
 def set_secret_capture_callback(callback) -> None:

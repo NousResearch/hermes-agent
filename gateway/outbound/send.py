@@ -18,6 +18,7 @@ from gateway.outbound.senders import (
     SharedBotTargetRefused, _adapter_media_method, _error, _live_adapter, _media_caption_split,
     _optional_sender_kwargs, _plugin_standalone_sender, _registry_standalone_send, _resolve_slack_user_target,
     _sanitize_error_text, _send_matrix_via_adapter)
+from hermes_secret_routing import env_file_exists, read_profile_env
 from tools.context import run_async
 from tools.registry import tool_error
 
@@ -300,8 +301,7 @@ def _not_configured_error(platform_name, platform, entry):
     env_names = list(_ENV_ENABLE_CREDENTIALS.get(platform) or (entry.required_env if entry else ()))
     names = "/".join(env_names) or "credentials"
     env_path, config_path = home / ".env", home / "config.yaml"
-    from hermes_secret_routing import env_file_exists, read_profile_env  # the selected secret store's view
-    dotenv_keys = read_profile_env(env_path)
+    dotenv_keys = read_profile_env(env_path)  # the selected secret store's view
     dotenv_state = (f"{names} present" if any(n in dotenv_keys for n in env_names) else f"no {names}") \
         if env_file_exists(env_path) else "missing"
     try:

@@ -18,7 +18,9 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
+from agent.secret_scope import LiveSecretScope, _is_global_env
 from hermes_constants import get_process_hermes_home
+from hermes_secret_routing import read_profile_env
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
@@ -468,7 +470,6 @@ def _materialize_secret_scope(secrets: Mapping[str, str] | None) -> dict[str, st
     """Plain dict of a bound scope at a child-spawn boundary. A store's live view materialises
     atomically through its own ``copy``; any other ``Mapping`` (``set_secret_scope``'s contract,
     which does not promise ``copy``) through ``dict`` exactly as before."""
-    from agent.secret_scope import LiveSecretScope
     if secrets is None:
         return {}
     return secrets.copy() if isinstance(secrets, LiveSecretScope) else dict(secrets)
@@ -625,8 +626,6 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     gateway-wide multiplex flag on": the Desktop/dashboard backend serves ``?profile=B`` by
     installing a HERMES_HOME override without that flag. *routed* is that answer from a caller that
     decided it by another rule (``served_profile_child_env``'s *own_profile*)."""
-    from agent.secret_scope import _is_global_env
-    from hermes_secret_routing import read_profile_env  # the launch profile's env as the secret store serves it
     from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home
     target = target_home or get_hermes_home_override()
     if not target or not (_is_routed_home(target) if routed is None else routed):

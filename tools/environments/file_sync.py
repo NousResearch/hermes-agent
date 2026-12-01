@@ -212,6 +212,7 @@ class FileSyncManager:
         # there is the launch (default) profile and its skills tree receives the sync-back.
         self._hermes_home = get_hermes_home()
         self._transaction_lock = threading.Lock()
+        self._skip_warned = False  # one WARNING per outage, not one per rate-limited call
         self._synced_files: dict[str, tuple[int, int, int, int]] = {}  # remote_path -> file_signature
         self._pushed_hashes: dict[str, str] = {}  # remote_path -> sha256 hex digest
         self._upload_only_host_paths: set[str] = set()
@@ -222,10 +223,16 @@ class FileSyncManager:
         """Run a sync cycle: upload changed files, delete removed files. Rate-limited to once
         per ``sync_interval`` unless *force* or ``HERMES_FORCE_FILE_SYNC=1``. Transactional:
         state is committed only if ALL operations succeed; on failure it rolls back so the
-        next cycle retries everything."""
+        next cycle retries everything. Skipped (returning normally) while the owning profile's
+        config is unavailable: another profile's files are never uploaded in its place."""
         with self._transaction_lock, self._owner_scope() as in_owner:
-            if in_owner:  # an unavailable owner config skips this cycle: never upload another profile
+            if in_owner:
+                self._skip_warned = False
                 self._sync_transaction(force=force)
+            elif not self._skip_warned:
+                self._skip_warned = True
+                logger.warning("file_sync: skipping sync for profile %s while its config is unavailable; "
+                               "it retries before the next command", self._hermes_home)
 
     def _owner_scope(self, *, teardown: bool = False):
         """Resolve get_files_fn, config and lock paths against the owning profile."""

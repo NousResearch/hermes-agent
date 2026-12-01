@@ -427,9 +427,17 @@ _AUTH_REJECT = '[400 Bad Request] {"error":"invalid_client"}'
     (_429_STDERR.replace('"pad"', '"traceId":"7c401e2a-0403-4b1f-9e40-5d6f7a8b9c01", "pad"'), 3, True),
     ("Error:\n   0: Received error message from server: [503 Service Unavailable] "
      "request-id 1f2e3d4c-5b6a-4401-8f9e-0a1b2c3d4e5f", 1, True),
+    # Only the status field classifies: numbers and phrases in ids, URLs or the body do not.
+    (_429_STDERR.replace('"pad"', '"request-id":"abc-401-def", "pad"'), 3, True),
+    (_429_STDERR.replace('"pad"', '"message2":"too many requests for this access token", "pad"'), 3, True),
+    ("Error:\n   0: Received error message from server: [503 Service Unavailable] request-id abc.403.def", 1, True),
+    ("Error:\n   0: Received error message from server: [503 Service Unavailable] GET https://h/api/401/x", 1, True),
+    ("Error:\n   0: [4290] unrelated widget output", 1, False),
     # ...while a bracketed auth status anywhere in the chain still fails closed.
     ("Error:\n   0: request timed out\n   1: [401 Unauthorized]", 1, False),
-], ids=["429", "503", "502", "timeout+auth", "auth-past-excerpt", "429-uuid", "503-uuid", "timeout+401"])
+], ids=["429", "503", "502", "timeout+auth", "auth-past-excerpt", "429-uuid", "503-uuid",
+        "429-dashed-id", "429-body-access-token", "503-dotted-id", "503-url-path", "not-a-status",
+        "timeout+401"])
 def test_transient_bws_failures_serve_stale_cache_auth_rejects_never_do(
         monkeypatch, tmp_path, stderr, bws_calls, served_stale):
     home = tmp_path / ".hermes"

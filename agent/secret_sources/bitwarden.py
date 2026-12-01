@@ -174,27 +174,35 @@ def apply_server_url_to_env(env: dict[str, str], server_url: str) -> Optional[st
     return None
 
 
-# First matching rule wins. The BSM identity endpoint rejects a revoked /
-# expired machine-account token with an OAuth-style
-# `[400 Bad Request] {"error":"invalid_client"}`, hence those AUTH tokens.
-# AUTH outranks every transient kind: RATE_LIMITED, TIMEOUT and NETWORK may be
-# answered from the stale cache, so a dump that also carries an auth reject must
-# fail closed instead of serving last-good secrets over a revoked token.
-# The burst answer to profiles sharing one machine account is
-# `[429 Too Many Requests] ... Slow down! ... Try again in 1s` (#126831); a
-# server-side `[503 Service Unavailable]` is as transient as a DNS blip. Transient
-# status codes match only in bws's bracketed form so a UUID or exit code cannot hit
-# them; a 401/403 counts only as a whole number (_BWS_AUTH_STATUS), never as digits
-# inside a correlation id, yet anywhere in the chain.
+# HTTP failures classify on bws's status field alone: the SDK reports a server
+# answer as `[<code> <reason>]` at the start of a cause ("...from server: [429 Too
+# Many Requests] {...}"). Response bodies, request ids, URLs and retry hints are
+# free text, so no number or phrase inside them may change the kind: a
+# `[503 ...] request-id abc-403-def` stays NETWORK, a 429 body that mentions the
+# access token stays RATE_LIMITED.
+# Auth statuses outrank transient ones because RATE_LIMITED, TIMEOUT and NETWORK
+# may be answered from the stale cache: a chain that also carries an auth reject
+# must fail closed instead of serving last-good secrets over a revoked token. The
+# BSM identity endpoint rejects a revoked / expired machine-account token with an
+# OAuth-style `[400 Bad Request] {"error":"invalid_client"}`, hence 400. The burst
+# answer to profiles sharing one machine account is `[429 Too Many Requests] ...
+# Try again in 1s` (#126831); a 5xx is as transient as a DNS blip.
+_BWS_HTTP_STATUS = re.compile(r"(?:^|[:;]\s*)\[(\d{3})(?=[ \]])", re.MULTILINE)
+_BWS_STATUS_RULES = (
+    (ErrorKind.AUTH_FAILED, lambda code: code in (400, 401, 403)),
+    (ErrorKind.RATE_LIMITED, lambda code: code == 429),
+    (ErrorKind.NETWORK, lambda code: 500 <= code <= 599),
+)
+
+# Text rules apply only to a chain without a classified status (local and
+# transport failures); first matching rule wins.
 _BWS_ERROR_RULES = (
     (ErrorKind.BINARY_MISSING, ("binary not available", "failed to invoke")),
     (ErrorKind.AUTH_FAILED, ("unauthorized", "invalid token", "access token",
-                             "invalid_client", "invalid_grant", "400 bad request")),
-    (ErrorKind.RATE_LIMITED, ("[429", "too many requests", "slow down", "rate limit")),
+                             "invalid_client", "invalid_grant")),
+    (ErrorKind.RATE_LIMITED, ("too many requests", "slow down", "rate limit")),
     (ErrorKind.TIMEOUT, ("timed out",)),
-    (ErrorKind.NETWORK, ("network", "connection", "resolve", "download", "dns",
-                         "[500", "[502", "[503", "[504", "internal server error",
-                         "bad gateway", "service unavailable", "gateway timeout")),
+    (ErrorKind.NETWORK, ("network", "connection", "resolve", "download", "dns")),
 )
 
 
@@ -207,14 +215,12 @@ class BwsCommandError(RuntimeError):
         self.detail = detail
 
 
-_BWS_AUTH_STATUS = re.compile(r"\b40[13]\b")
-
-
 def _classify_bws_error(message: str) -> ErrorKind:
-    kind = classify_cli_error(message, _BWS_ERROR_RULES)
-    if kind is not ErrorKind.BINARY_MISSING and _BWS_AUTH_STATUS.search(message):
-        return ErrorKind.AUTH_FAILED
-    return kind
+    codes = {int(code) for code in _BWS_HTTP_STATUS.findall(message)}
+    for kind, matches in _BWS_STATUS_RULES:
+        if any(matches(code) for code in codes):
+            return kind
+    return classify_cli_error(message, _BWS_ERROR_RULES)
 
 
 def _bws_error_detail(exc: BaseException) -> str:

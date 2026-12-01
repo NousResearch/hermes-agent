@@ -151,38 +151,15 @@ def _github_compare_behind(current_rev: str, target_rev: str, repository: str = 
     return ahead if isinstance(ahead, int) and not isinstance(ahead, bool) and ahead >= 0 else None
 
 
-_dotenv_loaded = False
-
-
-def _ensure_home_dotenv() -> None:
-    """Load ``<hermes home>/.env`` once, so a probe environment that does not inherit it (the
-    Desktop's update probe) still sends its configured GITHUB_TOKEN instead of running on the
-    anonymous 60/hour quota (#139087)."""
-    global _dotenv_loaded
-    if _dotenv_loaded:
-        return
-    _dotenv_loaded = True
-    try:
-        from hermes_cli.env_loader import load_hermes_dotenv
-        load_hermes_dotenv()
-    except Exception:
-        # Fail-open: a broken dotenv stack degrades to the anonymous quota — exactly the
-        # pre-fix behavior — never to a failed update check.
-        logger.debug("home dotenv unavailable to the update probe", exc_info=True)
-
-
 def _request(url: str, accept: str = "application/vnd.github+json") -> str:
     """GET an api.github.com resource with the credential ladder in hermes_cli.github_api.
 
-    The home dotenv loads first (once per process): a probe environment that does not
-    inherit it still finds its configured token. A token GitHub rejects drops this
-    request to anonymous rather than failing the check on a stale credential: 401, or a
-    403 that is not a spent rate limit (a suspended or restricted account's token, still
-    printed by ``gh auth token``, #134335).
+    A token GitHub rejects drops this request to anonymous rather than failing the
+    check on a stale credential: 401, or a 403 that is not a spent rate limit (a
+    suspended or restricted account's token, still printed by ``gh auth token``, #134335).
     """
     from hermes_cli.github_api import github_token
 
-    _ensure_home_dotenv()
     token = github_token()
     try:
         return _request_with(url, accept, token)
@@ -709,6 +686,23 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     return result
 
 
+def _load_home_dotenv(home: Path) -> None:
+    """Load *home*'s ``.env`` into this probe process before the credential ladder reads it.
+
+    This entry point is the Desktop's update probe: a bare interpreter that never imports
+    ``hermes_cli.main`` (whose import loads the dotenv) and inherits the Electron
+    environment, which carries no ``GITHUB_TOKEN``. Without the load the check ran on the
+    anonymous 60/hour quota and failed with 403s while the token sat in ``.env`` (#139087).
+    A load that fails keeps the anonymous check: the probe must still report a status.
+    """
+    from hermes_cli.env_loader import load_hermes_dotenv
+
+    try:
+        load_hermes_dotenv(hermes_home=home)
+    except Exception:
+        logger.debug("home dotenv unavailable to the update probe", exc_info=True)
+
+
 def main() -> None:
     import argparse
     import contextlib
@@ -727,6 +721,7 @@ def main() -> None:
                         help="Persist this install's channel (the Desktop selector), then report as usual.")
     args = parser.parse_args()
     with contextlib.redirect_stdout(sys.stderr):
+        _load_home_dotenv(args.home)
         if args.set_channel:
             from hermes_constants import set_hermes_home_override
             from hermes_cli.update_channel import set_install_channel

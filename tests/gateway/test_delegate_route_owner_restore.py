@@ -19,7 +19,9 @@ import gateway.run
 from tests.fixtures.storage_seed import seed_session
 
 
-def _taken_over_chat(tmp_path, request, *, resumed_away: bool):
+def _taken_over_chat(tmp_path, request, *, resumed: str = ""):
+    """The chat's route, taken over by its delegate child. ``resumed`` ("newer"/"older"): the user had
+    /resumed another conversation of the chat while the child ran, so the takeover came from that one."""
     from gateway.config import GatewayConfig, Platform
     from gateway.run import GatewayRunner
     from gateway.session import SessionSource
@@ -35,9 +37,12 @@ def _taken_over_chat(tmp_path, request, *, resumed_away: bool):
     child = seed_session(db, "worker-0", "subagent", parent_session_id=chat.session_id,
                          model_config={"_delegate_from": chat.session_id})
     route_owner = chat.session_id
-    if resumed_away:
-        # The user /resumed another conversation of this chat while the child ran.
+    if resumed:
         route_owner = seed_session(db, "other-chat", "telegram", session_key=chat.session_key)
+        if resumed == "older":
+            with sqlite3.connect(store_location(db.scope)) as conn:
+                conn.execute("UPDATE sessions SET started_at=started_at-3600 WHERE id=?", (route_owner,))
+            db.sessions.end(route_owner, "agent_close")
         assert store.switch_session(chat.session_key, route_owner, expected_session_id=chat.session_id)
     assert store.switch_session(chat.session_key, child, expected_session_id=route_owner)
     with sqlite3.connect(store_location(db.scope)) as conn:  # the pre-dac92a79b948 row: no adoption marker
@@ -46,13 +51,14 @@ def _taken_over_chat(tmp_path, request, *, resumed_away: bool):
     return runner, source, chat.session_id, child
 
 
-@pytest.mark.parametrize("case", ["live", "restart_child_ended", "resumed_away"])
+@pytest.mark.parametrize("case", ["live", "restart_child_ended", "resumed_newer", "resumed_older"])
 def test_taken_over_route_returns_to_its_chat_session(tmp_path, request, case):
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner, _profile_runtime_scope
 
+    resumed = case.removeprefix("resumed_") if case.startswith("resumed_") else ""
     with _profile_runtime_scope(tmp_path):
-        runner, source, chat, child = _taken_over_chat(tmp_path, request, resumed_away=case == "resumed_away")
+        runner, source, chat, child = _taken_over_chat(tmp_path, request, resumed=resumed)
         db = runner.session_store.persistence
         if case == "restart_child_ended":
             db.sessions.end(child, "agent_close")
@@ -61,7 +67,7 @@ def test_taken_over_route_returns_to_its_chat_session(tmp_path, request, case):
             request.addfinalizer(runner.session_store.close_all_db_handles)
         child_before = db.sessions.get(child)
         routed = runner.session_store.get_or_create_session(source).session_id
-        if case == "resumed_away":
+        if resumed:
             # The chat was on another conversation when the child took it: unprovable, fresh as before.
             assert routed not in {chat, child, "other-chat"}
             assert db.sessions.get(chat).end_reason == "session_switch"
@@ -72,25 +78,38 @@ def test_taken_over_route_returns_to_its_chat_session(tmp_path, request, case):
         assert (child_after.ended_at, child_after.end_reason) == (child_before.ended_at, child_before.end_reason)
 
 
-def test_failed_owner_proof_keeps_the_route_for_a_retry(tmp_path, request, monkeypatch):
+@pytest.mark.parametrize("seam", ["child_read", "key_listing"])
+def test_failed_owner_proof_keeps_the_route_for_a_retry(tmp_path, request, monkeypatch, seam):
     """A store failure while proving the owner must not fork the chat into a fresh session."""
     from gateway.run import _profile_runtime_scope
     from persistence.core.errors import TransientStoreError
 
     with _profile_runtime_scope(tmp_path):
-        runner, source, chat, child = _taken_over_chat(tmp_path, request, resumed_away=False)
+        runner, source, chat, child = _taken_over_chat(tmp_path, request)
         store = runner.session_store
         sessions = store.persistence.sessions
-        real_list = sessions.list_sessions
-        failures = [TransientStoreError("database is locked")]
+        real_get, real_list = sessions.get, sessions.list_sessions
+        child_reads, failed = [], []
+
+        def flaky_get(session_id):
+            # The route self-heal reads the child first; the proof's own read of it is the second.
+            if session_id == child:
+                child_reads.append(session_id)
+                if seam == "child_read" and len(child_reads) == 2:
+                    failed.append(seam)
+                    raise TransientStoreError("database is locked")
+            return real_get(session_id)
 
         def flaky_list(*args, **kwargs):
-            if failures:
-                raise failures.pop()
+            if seam == "key_listing" and not failed:
+                failed.append(seam)
+                raise TransientStoreError("database is locked")
             return real_list(*args, **kwargs)
 
+        monkeypatch.setattr(sessions, "get", flaky_get)
         monkeypatch.setattr(sessions, "list_sessions", flaky_list)
         with pytest.raises(TransientStoreError):
             store.get_or_create_session(source)
+        assert failed == [seam]
         assert store.peek_session_id(store._generate_session_key(source)) == child
         assert store.get_or_create_session(source).session_id == chat

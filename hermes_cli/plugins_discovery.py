@@ -143,6 +143,7 @@ def _get_disabled_plugins() -> set:
         disabled = _plugins_config_list("disabled")
         return set(disabled) if isinstance(disabled, list) else set()
     except Exception as exc:
+        logger.warning("plugins.disabled could not be read: %s", exc, exc_info=True)
         _note_read_error(f"plugins.disabled could not be read: {exc}")
         return set()
 
@@ -155,6 +156,7 @@ def _get_enabled_plugins() -> Optional[set]:
         enabled = _plugins_config_list("enabled")
         return set(enabled) if isinstance(enabled, list) else None
     except Exception as exc:
+        logger.warning("plugins.enabled could not be read: %s", exc, exc_info=True)
         _note_read_error(f"plugins.enabled could not be read: {exc}")
         return None
 

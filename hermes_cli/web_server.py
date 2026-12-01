@@ -892,9 +892,11 @@ def _no_auth_provider_message(host: str) -> str:
     Bundled providers expose ``LAST_SKIP_REASON`` so an installed-but-
     unconfigured provider is not reported as merely "no providers" (#88959).
     """
+    from agent.redact import redact_sensitive_text
     from hermes_cli.plugins import loaded_plugin_modules_nowait
 
-    skip_reasons = [f"  • {key.partition('/')[2]}: {reason}"
+    skip_reasons = [redact_sensitive_text(f"  • {key.partition('/')[2]}: {reason}", force=True,
+                                          redact_url_credentials=True)
                     for key, module in loaded_plugin_modules_nowait("dashboard_auth/").items()
                     if (reason := getattr(module, "LAST_SKIP_REASON", ""))]
 

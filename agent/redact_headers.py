@@ -17,13 +17,26 @@ import re
 # name arm needs no such check (``${SERVICE1_API_KEY}``). A trailing run of closers (a JS
 # template's backtick, the enclosing literal's ``)``/``}``) carries no secret.
 _NAME_PATH = r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*"
-# ``$(…)`` counts only when it runs a command that fetches the secret from elsewhere: the
-# arguments of ``$(printf ab-cd-ef)`` / ``$(echo …)`` ARE the value. A reader's arguments name
-# a path or item only (``$HOME``/``${DIR}`` may spell it): a redirect, pipe, separator or nested
-# substitution (``$(cat <<<ab-cd-ef)``, ``$(cat <(echo …))``) can feed it a literal, so those mask.
-# Only ``$NAME`` / ``${NAME}`` expand there: ``${X:-ab-cd-ef}`` carries a literal default.
-_SECRET_READER = r"(?:cat|op|pass|gopass|gcloud|gh|vault|security|secret-tool|printenv)(?![\w.-])"
-_READER_ARGS = r"(?:[^()<>|&;$`\r\n]|\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)){0,120}"
+# ``$(…)`` counts only for a read-only operation that fetches a stored secret by name or path,
+# never for the tool alone: ``$(vault login ab-cd-ef)`` / ``$(gh auth login --with-token …)`` /
+# ``$(security add-generic-password -w …)`` and ``$(printf …)`` take the value as an argument.
+# The operation's arguments name a path or item only (``$HOME``/``${DIR}`` may spell it): a
+# redirect, pipe, separator or nested substitution (``$(cat <<<ab-cd-ef)``) can feed it a
+# literal, and a ``key=value`` data argument (``vault read auth/token/lookup token=…``) is one,
+# so those mask. Only ``$NAME`` / ``${NAME}`` expand there: ``${X:-ab-cd-ef}`` carries a default.
+_SECRET_READ_OPERATIONS = (
+    "cat", "printenv", "op read", "op item get", "pass show", "gopass show",
+    "gcloud secrets versions access", "gcloud auth print-access-token",
+    "gcloud auth print-identity-token", "gcloud auth application-default print-access-token",
+    "gh auth token", "vault kv get", "vault read", "vault print token",
+    "security find-generic-password", "security find-internet-password", "secret-tool lookup",
+)
+_SECRET_READER = "(?:{})(?![\\w.-])".format(
+    "|".join(re.escape(op).replace("\\ ", "[ \\t]+") for op in _SECRET_READ_OPERATIONS))
+_READER_ARG_CHAR = r"(?:[^()<>|&;$`=\s]|\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*+))"
+# An argument is a ``-option[=value]`` or a bare word with no ``=``; possessive, so no backtracking.
+_READER_ARGS = (rf"(?:[ \t]+(?:-{_READER_ARG_CHAR}*+(?:={_READER_ARG_CHAR}*+)?|(?!-){_READER_ARG_CHAR}++)){{0,24}}"
+                r"[ \t]*")
 # A template expression is a reference only when its body is a variable path (Helm's
 # ``.Values.key``, ``secrets['KEY']``, filters ``| b64enc``); a bare quoted literal
 # ``{{ 'ab-cd-ef' }}`` is the value. A quoted key only counts as a lookup on a name.
@@ -34,7 +47,7 @@ _REFERENCE_VALUE_RE = re.compile(
     r"|\$[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*"  # $API_KEY, PowerShell $env:KEY
     r"|\{[A-Za-z_][\w.]*\}|%(?:\([A-Za-z_]\w*\))?s|%[A-Z_][A-Z0-9_]*%"  # f-string {token}, %s, %API_KEY%
     r"|(?:\$env|process\.env|import\.meta\.env)\.[A-Za-z_]\w*)"
-    rf"|\$\({_SECRET_READER}(?:[ \t]{_READER_ARGS})?\)|\$\({_SECRET_READER}"  # $(cat key.txt); bare ``$(cat``
+    rf"|\$\({_SECRET_READER}{_READER_ARGS}\)"  # $(cat key.txt), $(op read op://…)
     rf"|\{{\{{(?:{_TEMPLATE_BODY}\}}\}}|\.?(?:{_NAME_PATH})?)|<[A-Za-z][\w.-]*>"  # {{ secrets.KEY }}, <token>
     r")[`)\]},;]*"
 )
@@ -86,7 +99,8 @@ def redact_authorization_headers(text: str, mask) -> str:
         return text
 
     def sub(m: re.Match) -> str:
-        if is_reference_value(m.group(3)):
+        # The value class stops at a space, so ``$(gh auth token)`` is judged on the whole text.
+        if is_reference_value(m.group(3)) or (m.group(3).startswith("$(") and _reference_at(text, m.start(3))):
             return m.group(0)
         return m.group(1) + (m.group(2) or "") + mask(m.group(3))
 

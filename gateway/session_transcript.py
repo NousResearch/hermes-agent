@@ -645,11 +645,8 @@ class SessionTranscriptMixin:
         if not store:
             return None
         current = store.lineage.tip(current) or current
-        for row in reversed(store.messages.read_transcript(current)):
-            if row.role == "user" and not row.observed and (
-                    (row.display_metadata or {}).get("gateway_input_owner") == owner):
-                return current, row.id
-        return None
+        row_id = store.messages.gateway_input_owner_row(current, owner)
+        return None if row_id is None else (current, row_id)
 
     def load_transcript(self, session_id: str) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the

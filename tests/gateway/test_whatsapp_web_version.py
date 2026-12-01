@@ -3,6 +3,7 @@ presents, for when automatic resolution keeps getting 405 (#88516). It reaches t
 gateway and pairing modes, belongs to one profile, and a malformed value refuses instead of connecting."""
 
 import asyncio
+import itertools
 from types import SimpleNamespace
 
 import pytest
@@ -62,6 +63,41 @@ def test_pin_reaches_only_its_own_profiles_bridge(tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(home))
         messaging._spawn_whatsapp_pairing_process(home / "session", "bot")
     assert [env.get("WHATSAPP_WEB_VERSION") for env in spawned] == [_PIN, None]
+
+
+# Every place config.yaml may carry a WhatsApp setting, as a path into the YAML document.
+_PIN_SITES = (
+    ("whatsapp", "web_version"), ("whatsapp", "extra", "web_version"),
+    ("platforms", "whatsapp", "web_version"), ("platforms", "whatsapp", "extra", "web_version"),
+    ("gateway", "platforms", "whatsapp", "web_version"), ("gateway", "platforms", "whatsapp", "extra", "web_version"),
+    ("gateway", "whatsapp", "web_version"),
+)
+
+
+def test_pairing_reads_the_pin_the_gateway_bridge_gets_for_every_layout(tmp_path, monkeypatch):
+    """Pairing and the gateway agree on every combination of pin sites (each with its own value)."""
+    import json
+
+    from gateway.config import load_gateway_config
+    from gateway.platforms.whatsapp_common import web_version_from_config
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    monkeypatch.setenv("WHATSAPP_ENABLED", "true")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for size in range(len(_PIN_SITES) + 1):
+        for sites in itertools.combinations(range(len(_PIN_SITES)), size):
+            doc: dict = {}
+            for site in sites:
+                node = doc
+                for part in _PIN_SITES[site][:-1]:
+                    node = node.setdefault(part, {})
+                node[_PIN_SITES[site][-1]] = f"2.3000.{site + 1}"
+            (home / "config.yaml").write_text(json.dumps(doc), encoding="utf-8")  # JSON is YAML
+            gateway_pin = WhatsAppAdapter(load_gateway_config().platforms[Platform.WHATSAPP])._web_version_pin
+            assert web_version_from_config(home) == gateway_pin, doc
+            assert (gateway_pin is None) == (not sites), doc
 
 
 def test_malformed_pin_refuses_before_any_bridge_starts(tmp_path, monkeypatch):

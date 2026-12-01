@@ -318,8 +318,10 @@ whatsapp:
 ```
 
 - The pin wins over automatic resolution and skips the lookups, so it also works while every
-  version host is unreachable. `platforms.whatsapp.extra.web_version` is read too and wins over
-  `whatsapp.web_version` when both are set.
+  version host is unreachable. It is read wherever config.yaml can hold a WhatsApp setting
+  (`whatsapp:`, `platforms.whatsapp`, `gateway.platforms.whatsapp`, each with or without
+  `extra:`), with the gateway's precedence: a value under `platforms.whatsapp.extra` wins.
+  Pairing and the gateway always read the same value.
 - It belongs to that profile only: other profiles keep their own value or automatic resolution.
 - A malformed value stops the WhatsApp connection (gateway status `whatsapp_web_version_invalid`)
   or pairing with an error naming the expected format. Nothing connects with a guessed build.

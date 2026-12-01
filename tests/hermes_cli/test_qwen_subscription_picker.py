@@ -74,7 +74,7 @@ def _picker_hook():
 
 
 # ---------------------------------------------------------------------------
-# F2 — catalog fetch must not redeem the rotating grant
+# Catalog fetch must not redeem the rotating grant
 # ---------------------------------------------------------------------------
 
 def test_picker_catalog_force_refresh_performs_zero_token_posts(sub_env, tmp_path):
@@ -129,7 +129,7 @@ def test_two_concurrent_picker_opens_zero_redemptions(sub_env, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# F3 — unexpected 200-JSON shape degrades to the CLI-cached ids, never raises
+# Unexpected 200-JSON shape degrades to the CLI-cached ids, never raises
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("body", [

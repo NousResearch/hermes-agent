@@ -1,8 +1,8 @@
 """Teardown scope for terminal environments: which profile a teardown runs in, and where a
 garbage-collected environment's cleanup may run.
 
-Teardown runs on the idle reaper thread, at exit or under GC, none of which carry the owning
-profile's scope (``owner_scope``). A finalizer runs on whichever thread triggered the collection,
+The idle reaper, atexit and a collecting thread need not carry the owning profile's scope, so a
+teardown binds it (``owner_scope``). A finalizer runs on whichever thread triggered the collection,
 so ``BaseEnvironment.__del__`` asks :func:`finalizer_must_hand_off` and hands the cleanup to a
 counted worker (:func:`start_finalizer_worker`, awaited by :func:`wait_for_finalizers` at exit)
 instead of blocking an event loop or re-taking a lock its own thread holds (#158591).
@@ -10,7 +10,7 @@ instead of blocking an event loop or re-taking a lock its own thread holds (#158
 
 import asyncio
 import contextlib
-import logging
+import contextvars
 import threading
 from pathlib import Path
 from typing import Callable
@@ -18,10 +18,7 @@ from typing import Callable
 from agent.runtime_scope import bind_profile_scope
 from hermes_cli.config_backend import ConfigBackendUnavailable  # a SystemExit: a config-plane outage
 from hermes_constants import get_hermes_home
-from hermes_scope import current_scope
 from tools.environments.sandbox_scope import hosted_scope
-
-logger = logging.getLogger(__name__)
 
 _TEARDOWN_STATE = threading.local()
 # Reentrant: a GC pass can fire while this thread holds it (an allocation inside
@@ -30,37 +27,29 @@ _FINALIZERS = threading.Condition(threading.RLock())
 _finalizers_pending = 0
 
 
-def _unbound_worker() -> bool:
-    """A finalizer worker with nothing bound yet: its empty context resolves the launch home but
-    carries none of the owner's secrets or terminal policy, so even that home is bound there."""
-    if not getattr(_TEARDOWN_STATE, "on_worker", False):
-        return False
-    return current_scope() is None
-
-
 @contextlib.contextmanager
 def profile_home_scope(home):
     """Bind local profile *home* (home, secrets and terminal policy together) for a body that runs
     outside that profile's scope.
 
-    A no-op when *home* is unknown, already the home in effect here (except on a finalizer worker
-    with nothing bound, see :func:`_unbound_worker`), or inside a hosted scope: a
+    A no-op when *home* is unknown, already the home in effect here, or inside a hosted scope: a
     hosted sandbox's operations already carry the scope that created them (``ScopedEnvironment``),
     and a hosted activity may not switch profiles. External secret sources are not hydrated; the
     body only needs the profile's paths and its own ``.env``. The no-op for the home in effect
     keeps a same-profile finalizer that runs inline away from the profile loaders and their locks
-    (``load_env_file``), which the collecting thread may be holding. A bind that fails (a
-    config-backend outage raises ``SystemExit``) is logged and the body runs unbound.
+    (``load_env_file``), which the collecting thread may be holding. A config-backend outage while
+    binding (``ConfigBackendUnavailable``, a ``SystemExit``) raises ``RuntimeError`` instead, so
+    callers fail the teardown or sync as for any other error rather than end their thread, and the
+    body never runs against another profile's files.
     """
-    if home is None or hosted_scope() is not None or (Path(home) == get_hermes_home() and not _unbound_worker()):
+    if home is None or hosted_scope() is not None or Path(home) == get_hermes_home():
         yield
         return
     with contextlib.ExitStack() as bound:
         try:
             bound.enter_context(bind_profile_scope(home, hydrate_secrets=False))
-        except (Exception, ConfigBackendUnavailable):
-            # The teardown itself (terminating a sandbox) matters more than where its files land.
-            logger.warning("Could not bind profile %s for a teardown; running it unbound", home, exc_info=True)
+        except ConfigBackendUnavailable as exc:
+            raise RuntimeError(f"cannot bind profile {home}: its config is unavailable") from exc
         yield
 
 
@@ -103,35 +92,41 @@ def finalizer_must_hand_off(env) -> bool:
     return owner is not None and Path(owner) != get_hermes_home()
 
 
-def _finalizer_done() -> None:
-    global _finalizers_pending
-    with _FINALIZERS:
-        _finalizers_pending -= 1
-        _FINALIZERS.notify_all()
+def start_finalizer_worker(run: Callable[[], None], *, name: str, owner_home) -> None:
+    """Run *run* on a daemon worker that :func:`wait_for_finalizers` waits for, counted before it
+    starts so a drain never misses one that has not run yet.
 
-
-def start_finalizer_worker(run: Callable[[], None], *, name: str) -> None:
-    """Run *run* on a daemon worker that :func:`wait_for_finalizers` waits for. The worker starts
-    with an empty context, and :func:`profile_home_scope` binds the owner there even when it is
-    the launch home (the collecting thread's scope belongs to whatever turn happened to allocate).
-    Counted before it starts, so a drain never misses a worker that has not run yet."""
+    An env of the profile in effect here (or of no recorded profile) runs in a copy of this
+    thread's context: its secrets and terminal policy are the ones an inline cleanup would have
+    seen. Another profile's env runs in an empty context, where *run* binds that profile; this
+    thread's scope belongs to whichever turn happened to allocate.
+    """
     global _finalizers_pending
+    same_profile = owner_home is None or Path(owner_home) == get_hermes_home()
+    context = contextvars.copy_context() if same_profile else contextvars.Context()
+    settled = threading.Lock()
+
+    def done() -> None:  # exactly once, whether the worker finishes or never got going
+        global _finalizers_pending
+        if settled.acquire(blocking=False):
+            with _FINALIZERS:
+                _finalizers_pending -= 1
+                _FINALIZERS.notify_all()
 
     def main() -> None:
-        _TEARDOWN_STATE.on_worker = True
         try:
-            run()
+            context.run(run)
         finally:
-            _finalizer_done()
+            done()
 
-    # health: allow HX012 -- the collecting thread's scope is not the owner's; run binds the owner
+    # health: allow HX012 -- the context is chosen above: a copy for the same profile, else empty
     worker = threading.Thread(target=main, daemon=True, name=name)
     with _FINALIZERS:
         _finalizers_pending += 1
     try:
         worker.start()
     except BaseException:
-        _finalizer_done()
+        done()
         raise
 
 

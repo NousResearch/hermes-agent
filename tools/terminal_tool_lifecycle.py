@@ -8,6 +8,7 @@ so ``tools.terminal_tool.<name>`` keeps resolving (and monkeypatching) as before
 """
 
 import logging
+import sys
 import inspect
 import threading
 import time
@@ -19,7 +20,7 @@ from tools.terminal_tool_backends import (
     _ssh_config_from_config,
 )
 from tools.terminal_tool_config import _quiet
-from tools.environments.teardown_scope import owner_scope
+from tools.environments.teardown_scope import owner_scope, wait_for_finalizers
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("tools.terminal_tool")
@@ -313,6 +314,22 @@ def is_persistent_env(task_id: str) -> bool:
     if env is None:
         return False
     return bool(getattr(env, "_session_scoped", False) or getattr(env, "_persistent", False))
+
+
+def drain_teardown_workers(timeout: float = 15.0) -> None:
+    """At exit, wait for teardowns still running on worker threads, each drain bounded by *timeout*.
+
+    Cleanups a garbage-collected env handed to a worker go first: a docker env's cleanup starts its
+    own teardown worker, which the docker drain must still see. Workers of envs the idle reaper
+    already detached are in no registry, only in docker's drain (#86317).
+    """
+    with _quiet("finalizer drain raised on exit"):
+        if not wait_for_finalizers(timeout=timeout):
+            logger.warning("Exit drain: a collected environment's cleanup was still running after %.0fs; "
+                           "its sync-back or snapshot may be lost", timeout)
+    if "tools.environments.docker" in sys.modules:
+        with _quiet("teardown drain raised on exit"):
+            sys.modules["tools.environments.docker"].DockerEnvironment.wait_for_all_teardowns(timeout=timeout)
 
 
 def cleanup_all_environments():

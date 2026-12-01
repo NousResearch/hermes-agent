@@ -903,11 +903,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # wedges the cyclic GC for good (#158591). Those threads, and another profile's env, hand
         # the cleanup to a worker; otherwise it runs inline, as before.
         if sys.is_finalizing():
-            return  # modules are being torn down: cleanup() can only fail, the OS reclaims the rest
+            return  # modules are being torn down: a cleanup started now would fail partway
         try:
             if finalizer_must_hand_off(self):
                 start_finalizer_worker(self._finalizer_cleanup,
-                                       name=f"hermes-env-finalize-{getattr(self, '_session_id', '')}")
+                                       name=f"hermes-env-finalize-{getattr(self, '_session_id', '')}",
+                                       owner_home=getattr(self, "_owner_hermes_home", None))
                 return
             self._finalizer_cleanup()
         # health: allow S110 -- a finalizer stays silent: at shutdown even logging may be gone

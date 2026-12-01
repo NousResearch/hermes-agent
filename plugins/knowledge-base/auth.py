@@ -31,7 +31,7 @@ import httpx
 logger = logging.getLogger("plugins.knowledge_base")
 
 PLUGIN_NAME = "knowledge-base"
-SITE_URL_ENV = "KB_CONVEX_SITE_URL"
+SITE_URL_ENV = "IRIS_WORKSPACE_URL"
 KEY_ENVS = ("LITELLM_KEY_ID", "UNITALK_API_KEY")
 KEY_HEADER = "x-litellm-key"
 SESSION_FILE = "session.json"

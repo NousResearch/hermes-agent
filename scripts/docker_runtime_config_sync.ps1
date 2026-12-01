@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $Container) {
-    # docker-compose.windows.yml no longer pins container_name; resolve the gateway service.
+    # Resolve the gateway service (named tars-gateway in docker-compose.windows.yml); -Container overrides.
     $composeFile = Join-Path $repoRoot 'docker-compose.windows.yml'
     $Container = (& docker compose -f $composeFile ps -q gateway 2>$null | Select-Object -First 1)
     if (-not $Container) {
@@ -23,6 +23,10 @@ $snapshotPath = Join-Path $repoRoot 'docker\hermes-runtime-config.json'
 $safeConfigKeys = @(
     'model.default',
     'model.provider',
+    'model.base_url',
+    'model.context_length',
+    'model.ollama_num_ctx',
+    'agent.reasoning_effort',
     'terminal.backend',
     'approvals.mode',
     'approvals.timeout',
@@ -41,6 +45,7 @@ $safeConfigKeys = @(
     'security.allow_lazy_installs',
     'skills.guard_agent_created',
     'skills.write_approval',
+    'skills.creation_nudge_interval',
     'memory.write_approval',
     'memory.provider',
     'plugins.auto_apply',
@@ -96,6 +101,22 @@ function Assert-SafeSnapshot {
     if ((Get-SnapshotValue $Snapshot 'model.default') -notmatch '^[A-Za-z0-9][A-Za-z0-9._:+/-]*$' -or
         (Get-SnapshotValue $Snapshot 'model.provider') -notmatch '^[A-Za-z0-9_-]+$') {
         throw 'The model/provider contains unsupported characters.'
+    }
+    # Plain endpoint without credentials, query or fragment: this snapshot is published on GitHub.
+    if ((Get-SnapshotValue $Snapshot 'model.base_url') -notmatch '^https?://[A-Za-z0-9.-]+(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?$') {
+        throw 'model.base_url must be a plain http(s) endpoint without credentials, query or fragment.'
+    }
+    foreach ($key in @('model.context_length', 'model.ollama_num_ctx')) {
+        $ctx = Get-SnapshotValue $Snapshot $key
+        if ($ctx -isnot [ValueType] -or $ctx -is [bool] -or $ctx -lt 2048 -or $ctx -gt 1048576) {
+            throw "'$key' must be an integer context window between 2048 and 1048576."
+        }
+    }
+    # false disables thinking. The string 'none' cannot be used: `hermes config set` turns it into
+    # null, which resolves to the default (medium) and would silently re-enable thinking.
+    $effort = Get-SnapshotValue $Snapshot 'agent.reasoning_effort'
+    if (-not ($effort -is [bool] -and -not $effort) -and $effort -notin @('minimal', 'low', 'medium', 'high', 'xhigh', 'max')) {
+        throw "agent.reasoning_effort must be false or an effort level (minimal..max), not '$effort'."
     }
     if ((Get-SnapshotValue $Snapshot 'terminal.backend') -ne 'local') {
         throw 'This container profile keeps terminal execution inside its Docker runtime.'

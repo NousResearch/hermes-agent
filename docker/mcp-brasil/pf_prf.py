@@ -1,8 +1,7 @@
-"""PF/PRF catalog fallback and Telegram-friendly formatting for MCP Brasil."""
+"""PF/PRF: catálogo de dados abertos pelas páginas atuais das agências e ajustes no Dados.gov.br."""
 
 from __future__ import annotations
 
-import asyncio
 import re
 import unicodedata
 import urllib.error
@@ -11,7 +10,9 @@ import urllib.request
 from html.parser import HTMLParser
 
 from fastmcp import Context
-from mcp_brasil.data import sinesp
+
+import _http
+from _compat import feature_server, replace_tools
 from mcp_brasil.data.sinesp import client as sinesp_client
 from mcp_brasil.data.dados_gov_br import client as dados_gov_client
 from mcp_brasil.exceptions import HttpClientError
@@ -33,14 +34,8 @@ def _fold(value: str) -> str:
     return "".join(ch for ch in text if not unicodedata.combining(ch))
 
 
-def _urlopen(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "MCP-Brasil-PF-PRF/1.0"})
-    with urllib.request.urlopen(request, timeout=35) as response:
-        return response.read().decode("utf-8", "replace")
-
-
 async def _fetch(url: str) -> str:
-    return await asyncio.to_thread(_urlopen, url)
+    return await _http.aget_text(url, timeout=35)
 
 
 class _Anchors(HTMLParser):
@@ -226,17 +221,14 @@ def _format_dataset(detail) -> str:
 
 def register_pf_prf_tools(mcp) -> None:
     """Use current agency pages when the legacy MJSP CKAN host cannot resolve."""
-    provider = next(
-        item for item in mcp.providers
-        if any(getattr(transform, "_prefix", None) == "sinesp" for transform in item._transforms)
-    )
-    server = provider._inner.server
+    server = feature_server("sinesp")
+    if server is None:
+        return
     tool_names = (
         "listar_datasets_mjsp", "buscar_datasets_mjsp", "detalhar_dataset_mjsp",
         "listar_organizacoes_mjsp", "listar_datasets_organizacao", "listar_datasets_grupo_seguranca",
     )
-    for name in tool_names:
-        server.remove_tool(name)
+    replace_tools(server, "sinesp", tool_names)
 
     @server.tool(name="listar_datasets_mjsp")
     async def listar_datasets_mjsp(ctx: Context) -> str:
@@ -365,7 +357,6 @@ def register_pf_prf_tools(mcp) -> None:
 
 def patch_dados_gov_br(mcp) -> None:
     """Map the live catalog field names and return concise, attributed search results."""
-    from mcp_brasil.data.dados_gov_br import tools as dataset_tools
 
     original_parser = dados_gov_client._parse_conjunto_indice
 
@@ -379,12 +370,10 @@ def patch_dados_gov_br(mcp) -> None:
         return original_parser(normalized)
 
     dados_gov_client._parse_conjunto_indice = parse_index
-    provider = next(
-        item for item in mcp.providers
-        if any(getattr(transform, "_prefix", None) == "dados_gov_br" for transform in item._transforms)
-    )
-    server = provider._inner.server
-    server.remove_tool("buscar_conjuntos")
+    server = feature_server("dados_gov_br")
+    if server is None:
+        return
+    replace_tools(server, "dados_gov_br", ("buscar_conjuntos",))
 
     @server.tool(name="buscar_conjuntos")
     async def buscar_conjuntos(
@@ -431,11 +420,8 @@ def patch_dados_gov_br(mcp) -> None:
                 lines.append(f"  Recursos: {item.quantidadeRecursos}")
         return "\n\n".join(lines)
 
-    org_server = next(
-        item._inner.server for item in mcp.providers
-        if any(getattr(transform, "_prefix", None) == "dados_gov_br" for transform in item._transforms)
-    )
-    org_server.remove_tool("listar_organizacoes")
+    org_server = server
+    replace_tools(org_server, "dados_gov_br", ("listar_organizacoes",))
 
     @org_server.tool(name="listar_organizacoes")
     async def listar_organizacoes(ctx: Context, pagina: int = 1, nome: str | None = None) -> str:
@@ -461,3 +447,8 @@ def patch_dados_gov_br(mcp) -> None:
         lines = [f"**{len(organizations)} organização(ões) correspondente(s)**"]
         lines.extend(f"• {org.titulo or org.nome} · {org.qtdConjuntoDeDados or 'contagem indisponível'} datasets" for org in organizations)
         return "\n".join(lines)
+
+
+def install(mcp) -> None:
+    patch_dados_gov_br(mcp)
+    register_pf_prf_tools(mcp)

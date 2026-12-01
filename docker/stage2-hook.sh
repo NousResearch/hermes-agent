@@ -285,6 +285,18 @@ if [ -d "$HERMES_HOME/cron" ] && tree_has_non_hermes_owner "$HERMES_HOME/cron"; 
     chown_hermes_tree "$HERMES_HOME/cron"
 fi
 
+# Gateway delivery state (TARS fork): pending_messages/ (messages received
+# during a restart) and runtime/bot_live_delivery/ (bot mailbox) are written
+# only by the hermes runtime. A root-context `docker exec` can leave them
+# root-owned, and then the gateway logs "Pending-message recovery failed:
+# Operation not permitted" and drops those messages. Same warm-boot gate as
+# cron/ above.
+for sub in pending_messages runtime/bot_live_delivery; do
+    if [ -d "$HERMES_HOME/$sub" ] && tree_has_non_hermes_owner "$HERMES_HOME/$sub"; then
+        chown_hermes_tree "$HERMES_HOME/$sub"
+    fi
+done
+
 # Always ensure logs/gateways is hermes-owned (#45258). Formerly healed by
 # restartable gateway log/run chown — removed due to symlink TOCTOU
 # (CWE-59/367). The targeted data-volume chown above only runs when the

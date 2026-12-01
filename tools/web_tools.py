@@ -299,8 +299,12 @@ def _finish_debug(call_name: str, debug_call_data: dict, error_msg: Optional[str
     return None if error_msg is None else tool_error(error_msg)
 
 
-def web_search_tool(query: str, limit: int = 5) -> str:
+def web_search_tool(query: str, limit: int = 5, mode: str | None = None) -> str:
     """Search the web via the configured backend.
+
+    ``mode`` (``academic`` | ``deep``) routes the call to ``web.academic_search_backend`` (e.g. exa) first;
+    a query with clear scholarly markers (DOI, arXiv, "artigo científico", ...) is treated as ``academic``.
+    That backend is never the default: on failure or no results the normal chain runs.
 
     Returns a JSON string ``{"success": bool, "data": {"web": [{"title", "url", "description", "position"},
     ...]}}`` (metadata only — use web_extract_tool for page content) or ``{"success": false, "error": ...}``.
@@ -310,7 +314,7 @@ def web_search_tool(query: str, limit: int = 5) -> str:
     except (TypeError, ValueError):
         limit = 5
     debug_call_data = {
-        "parameters": {"query": query, "limit": limit}, "error": None, "results_count": 0,
+        "parameters": {"query": query, "limit": limit, "mode": mode}, "error": None, "results_count": 0,
         "original_response_size": 0, "final_response_size": 0,
     }
 
@@ -339,8 +343,11 @@ def web_search_tool(query: str, limit: int = 5) -> str:
             fallback = "No web search provider configured. Run `hermes tools` to set one up."
             response_data = {"success": False, "error": _no_provider_error("search", fallback)}
         else:
-            logger.info("Web search via %s: '%s' (limit: %d)", provider.name, query, limit)
-            response_data = _memoized_search(provider, query, limit)
+            response_data = _academic_search(query, limit, mode)
+            if response_data is None:
+                logger.info("Web search via %s: '%s' (limit: %d)", provider.name, query, limit)
+                response_data = _memoized_search(provider, query, limit)
+                response_data = _search_with_configured_fallback(provider, query, limit, response_data)
 
         debug_call_data["results_count"] = len(response_data.get("data", {}).get("web", []))
         result_json = json.dumps(response_data, indent=2, ensure_ascii=False)
@@ -349,6 +356,123 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         return result_json
     except Exception as e:
         return _finish_debug("web_search_tool", debug_call_data, f"Error searching web: {e!s}")
+
+
+def _fallback_names(value) -> list[str]:
+    """``web.search_fallback_backend`` / ``web.extract_fallback_backend``: one name, a comma list or a YAML list."""
+    if isinstance(value, (list, tuple)):
+        items = value
+    else:
+        items = str(value or "").split(",")
+    names = []
+    for item in items:
+        name = str(item or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _has_web_results(data: dict) -> bool:
+    return bool(data.get("success") and data.get("data", {}).get("web"))
+
+
+def _search_with_configured_fallback(provider, query: str, limit: int, response_data: dict) -> dict:
+    """``web.search_fallback_backend`` (e.g. ``[ddgs, brave-free]``): when the primary search fails or returns
+    no results, retry THIS call on each backend in order until one returns results. Not sticky; the next call
+    starts at the primary again."""
+    if _has_web_results(response_data):
+        return response_data
+    from agent.web_search_registry import get_provider as _wsp_get_provider
+    previous, reason = getattr(provider, "name", None), response_data.get("error") or "no results"
+    for fallback_name in _fallback_names(_load_web_config().get("search_fallback_backend")):
+        if fallback_name == getattr(provider, "name", None):
+            continue
+        fallback = _wsp_get_provider(fallback_name)
+        if fallback is None or not fallback.supports_search():
+            logger.warning("web.search_fallback_backend %r is not an available search provider", fallback_name)
+            continue
+        logger.info("Web search fallback %s -> %s (%s): '%s'", previous, fallback.name, str(reason)[:200], query)
+        try:
+            fallback_data = _memoized_search(fallback, query, limit)
+        except Exception as exc:
+            logger.warning("Web search fallback %s failed: %s", fallback.name, exc)
+            previous, reason = fallback.name, str(exc)
+            continue
+        if _has_web_results(fallback_data):
+            fallback_data["fallback_from"] = {"backend": provider.name, "reason": str(reason)[:300]}
+            return fallback_data
+        previous, reason = fallback.name, fallback_data.get("error") or "no results"
+    return response_data
+
+
+_ACADEMIC_MODES = ("academic", "deep")
+_ACADEMIC_QUERY_TERMS = (
+    "artigo cientifico", "artigos cientificos", "paper", "papers", "preprint", "preprints", "arxiv", "pubmed",
+    "scielo", "doi", "revisao sistematica", "meta analise", "metanalise", "meta analysis", "systematic review",
+    "peer reviewed", "revisado por pares", "revisada por pares", "literatura cientifica", "estado da arte",
+    "ensaio clinico", "ensaios clinicos", "clinical trial", "tese de doutorado", "dissertacao de mestrado",
+    "periodico cientifico", "journal article",
+)
+
+
+def _normalize_search_text(text: str) -> str:
+    import re
+    import unicodedata
+    folded = unicodedata.normalize("NFKD", text.casefold())
+    return re.sub(r"[^\w]+", " ", "".join(c for c in folded if not unicodedata.combining(c))).strip()
+
+
+def _search_mode(query: str, mode: str | None) -> str | None:
+    import re
+    mode = str(mode or "").strip().lower()
+    if mode in _ACADEMIC_MODES:
+        return mode
+    if mode:  # "default"/"general"/unknown: never route away from the primary
+        return None
+    normalized = _normalize_search_text(query)
+    if re.search(r"\b10\.\d{4,9}/\S+", query) or any(
+            re.search(rf"\b{re.escape(term)}\b", normalized) for term in _ACADEMIC_QUERY_TERMS):
+        return "academic"
+    return None
+
+
+class _ModeSearchProvider:
+    """``provider`` with ``search(query, limit, mode=...)`` bound, under its own memo key."""
+
+    def __init__(self, provider, mode: str):
+        self._provider, self._mode = provider, mode
+        self.name = f"{provider.name}:{mode}"
+
+    def search(self, query: str, limit: int = 5) -> dict:
+        return self._provider.search(query, limit, mode=self._mode)
+
+    def __getattr__(self, attr):
+        return getattr(self._provider, attr)
+
+
+def _academic_search(query: str, limit: int, mode: str | None) -> Optional[dict]:
+    """``web.academic_search_backend`` (e.g. exa) for academic/deep searches; None = use the normal chain."""
+    mode = _search_mode(query, mode)
+    backend = str(_load_web_config().get("academic_search_backend") or "").strip()
+    if not mode or not backend:
+        return None
+    from agent.web_search_registry import get_provider as _wsp_get_provider
+    provider = _wsp_get_provider(backend)
+    if provider is None or not provider.supports_search() or not _provider_is_ready(provider):
+        logger.warning("web.academic_search_backend %r is not an available search provider", backend)
+        return None
+    logger.info("Web search (%s) via %s: '%s' (limit: %d)", mode, provider.name, query, limit)
+    try:
+        data = _memoized_search(_ModeSearchProvider(provider, mode), query, limit)
+    except Exception as exc:
+        logger.warning("Academic search via %s failed: %s", provider.name, exc)
+        return None
+    if _has_web_results(data):
+        data["search_mode"] = {"mode": mode, "backend": provider.name}
+        return data
+    logger.info("Academic search via %s returned nothing (%s); using the normal chain", provider.name,
+                str(data.get("error") or "no results")[:200])
+    return None
 
 
 def _memoized_search(provider, query: str, limit: int) -> dict:
@@ -430,6 +554,7 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
             if error_json is not None:
                 return error_json
             results = await _extract_safe_urls(provider, safe_urls, format)
+            results = await _extract_with_configured_fallback(provider, safe_urls, format, results)
         # Reconstruct input order across invalid, blocked, and provider entries (providers preserve
         # the order of the safe URL list they receive).
         if invalid_urls or ssrf_blocked:
@@ -454,6 +579,44 @@ async def web_extract_tool(urls: list[Any], format: str | None = None, char_limi
         return cleaned_result
     except Exception as e:
         return _finish_debug("web_extract_tool", debug_call_data, f"Error extracting content: {e!s}")
+
+
+_MIN_EXTRACT_CHARS = 200
+
+
+def _extract_failed(entry: dict) -> bool:
+    if entry.get("blocked_by_policy"):
+        return False  # a policy block is final, never retried elsewhere
+    return bool(entry.get("error")) or len(str(entry.get("content") or "").strip()) < _MIN_EXTRACT_CHARS
+
+
+async def _extract_with_configured_fallback(provider, safe_urls: list[str], format, results: list) -> list:
+    """``web.extract_fallback_backend`` (e.g. firecrawl): URLs the primary extractor failed on, or returned
+    near-empty text for (JS-rendered pages, PDFs), are retried once per fallback in order."""
+    names = [n for n in _fallback_names(_load_web_config().get("extract_fallback_backend")) if n != provider.name]
+    if not names or len(results) != len(safe_urls):
+        return results
+    results = list(results)
+    for name in names:
+        pending = [i for i, entry in enumerate(results) if isinstance(entry, dict) and _extract_failed(entry)]
+        if not pending:
+            break
+        fallback, error_json = _resolve_extract_provider(name)
+        if error_json is not None or fallback is None:
+            logger.warning("web.extract_fallback_backend %r is not an available extract provider", name)
+            continue
+        urls = [safe_urls[i] for i in pending]
+        logger.info("Web extract fallback %s -> %s: %d URL(s)", provider.name, fallback.name, len(urls))
+        try:
+            retried = await _extract_safe_urls(fallback, urls, format)
+        except Exception as exc:
+            logger.warning("Web extract fallback %s failed: %s", fallback.name, exc)
+            continue
+        for i, entry in zip(pending, retried):
+            if isinstance(entry, dict) and not _extract_failed(entry):
+                entry.setdefault("fallback_from", {"backend": provider.name, "reason": str(results[i].get("error") or "short text")[:300]})
+                results[i] = entry
+    return results
 
 
 def _provider_is_ready(provider) -> bool:
@@ -526,6 +689,11 @@ WEB_SEARCH_SCHEMA = {
                 "type": "string",
                 "description": "The search query to look up on the web. You may include backend-supported operators such as site:example.com, filetype:pdf, intitle:word, -term, or \"exact phrase\"."
             },
+            "mode": {
+                "type": "string",
+                "enum": ["default", "academic", "deep"],
+                "description": "Omit for normal searches (general, news, CVEs). 'academic' for scientific papers/scholarly sources; 'deep' for in-depth research needing semantic search. Both cost more, use only when needed."
+            },
             "limit": {
                 "type": "integer",
                 "description": "Maximum number of results to return. Defaults to 5.",
@@ -562,7 +730,7 @@ WEB_EXTRACT_SCHEMA = {
 
 registry.register(
     name="web_search", toolset="web", schema=WEB_SEARCH_SCHEMA,
-    handler=lambda args, **kw: web_search_tool(args.get("query", ""), limit=args.get("limit", 5)),
+    handler=lambda args, **kw: web_search_tool(args.get("query", ""), limit=args.get("limit", 5), mode=args.get("mode")),
     check_fn=check_web_api_key, requires_env=_web_requires_env(), emoji="🔍",
     max_result_size_chars=100_000,
 )

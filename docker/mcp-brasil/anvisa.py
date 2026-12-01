@@ -7,24 +7,25 @@ queries while keeping the upstream MCP tool names and argument shapes.
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import os
 import re
 import sqlite3
-import shutil
 import tempfile
 import time
 import unicodedata
 from pathlib import Path
-from urllib.request import Request, urlopen
+
+import _http
+from _background import BasePreparando, preparar
+from _compat import feature_server, log, replace_tools
 
 SOURCE_URL = "https://dados.anvisa.gov.br/dados/DADOS_ABERTOS_MEDICAMENTOS.csv"
 SOURCE_PAGE = "https://dados.anvisa.gov.br/dados/"
 LEAFLET_PAGE = "https://consultas.anvisa.gov.br/#/bulario/"
 REFRESH_SECONDS = 24 * 60 * 60
 PAGE_SIZE = 10
-_refresh_lock = asyncio.Lock()
+_last_refresh_attempt = 0.0
 
 
 def _cache_path() -> Path:
@@ -33,9 +34,7 @@ def _cache_path() -> Path:
 
 
 def _download_file(destination: Path) -> None:
-    request = Request(SOURCE_URL, headers={"User-Agent": "MCP-Brasil/ANVISA-open-data"})
-    with urlopen(request, timeout=90) as response, destination.open("wb") as output:
-        shutil.copyfileobj(response, output, length=1024 * 1024)
+    _http.download(SOURCE_URL, destination, timeout=90, min_bytes=1_000_000)
 
 
 def _build_cache(database: Path) -> None:
@@ -95,17 +94,27 @@ def _build_cache(database: Path) -> None:
 
 
 async def _ensure_cache() -> Path:
+    """Base SQLite local; atualização diária em segundo plano.
+
+    Com base existente (mesmo vencida), responde na hora e atualiza em
+    paralelo, no máximo uma tentativa por hora. Sem base, inicia o download e,
+    se não terminar em ~20 s, avisa que a base está sendo preparada.
+    """
+    global _last_refresh_attempt
     database = _cache_path()
-    is_stale = not database.exists() or time.time() - database.stat().st_mtime > REFRESH_SECONDS
-    if is_stale:
-        async with _refresh_lock:
-            is_stale = not database.exists() or time.time() - database.stat().st_mtime > REFRESH_SECONDS
-            if is_stale:
-                try:
-                    await asyncio.to_thread(_build_cache, database)
-                except Exception:
-                    if not database.exists():
-                        raise
+    if database.exists() and time.time() - database.stat().st_mtime <= REFRESH_SECONDS:
+        return database
+    if database.exists():
+        if time.time() - _last_refresh_attempt > 3600:
+            _last_refresh_attempt = time.time()
+            try:
+                await preparar("anvisa", "de medicamentos da ANVISA", lambda: _build_cache(database), espera=0.1)
+            except BasePreparando:
+                pass
+            except Exception as exc:  # noqa: BLE001 - mantém a base anterior
+                log.warning("Atualização da base ANVISA falhou; usando a versão anterior: %s", exc)
+        return database
+    await preparar("anvisa", "de medicamentos da ANVISA", lambda: _build_cache(database))
     return database
 
 
@@ -183,20 +192,17 @@ async def _query(
     return _format_rows(value, rows, page, total), rows, total
 
 
-def _register_one(mcp, prefix: str) -> None:
-    provider = next(
-        item for item in mcp.providers
-        if any(getattr(transform, "_prefix", None) == prefix for transform in item._transforms)
-    )
-    server = provider._inner.server
-    names = (
+def install(mcp) -> None:
+    """Substitui as ferramentas ANVISA dependentes do WAF, mantendo nomes e argumentos."""
+    server = feature_server("anvisa")
+    if server is None:
+        return
+    replace_tools(server, "anvisa", (
         "buscar_medicamento", "buscar_por_principio_ativo", "consultar_bula",
         "listar_categorias", "informacoes_bula", "buscar_por_categoria",
         "buscar_genericos", "verificar_registro", "buscar_por_empresa",
         "resumo_regulatorio",
-    )
-    for name in names:
-        server.remove_tool(name)
+    ))
 
     @server.tool(name="buscar_medicamento")
     async def buscar_medicamento(nome: str, pagina: int = 1) -> str:
@@ -285,8 +291,3 @@ def _register_one(mcp, prefix: str) -> None:
         if not total:
             _, rows, total = await _query("PRINCIPIO_ATIVO", nome, 1)
         return _format_rows(f"Resumo regulatório: {nome}", rows, 1, total)
-
-
-def register_anvisa_tools(mcp) -> None:
-    """Replace the upstream WAF-dependent ANVISA tools without changing schemas."""
-    _register_one(mcp, "anvisa")

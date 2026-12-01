@@ -4,41 +4,63 @@
 # Differences from docker-compose.yml:
 #   - Removes `network_mode: host` (not supported on Docker Desktop for Windows)
 #   - Uses explicit port mappings instead
-#   - Stores all Hermes runtime state in the project-root .hermes-docker directory
+#   - All agent state lives in one place, given by the TARS_* variables. They have no
+#     defaults on purpose: a run without them fails instead of creating folders elsewhere.
+#     TARS layout: a dedicated WSL distro "tars" (disk in D:\TARS\wsl) holding /srv/tars,
+#     so SQLite and permissions run on ext4, not on a Windows bind mount (9p/virtiofs).
+#     See docker/tars-paths.env.example.
 #
-# Usage:
-#   docker compose -f docker-compose.windows.yml up -d
+# Usage (from Windows; runs compose inside the tars distro with /srv/tars/config/compose.env):
+#   .\scripts\tars.ps1 up -d
+#   .\scripts\tars.ps1 ps | logs -f gateway | down | backup
 #
 name: hermes-agent
 
 services:
   gateway:
+    container_name: tars-gateway
     build: .
     image: hermes-agent:fork
     restart: unless-stopped
     depends_on:
+      # Only the model is required for the gateway (Telegram) to come up. Search and
+      # MCP Brasil are optional: if one of them is unhealthy, the bot still answers.
       searxng:
-        condition: service_healthy
+        condition: service_started
       ollama:
         condition: service_healthy
       mcp-brasil:
-        condition: service_healthy
+        condition: service_started
+      onion-proxy:
+        condition: service_started
+      shodan:
+        condition: service_started
     volumes:
-      - ./.hermes-docker:/opt/data
+      - ${TARS_DATA:?defina TARS_* - use scripts/tars.ps1}:/opt/data
       - ./TOOLS.md:/opt/data/TOOLS.md:ro
     environment:
       - HERMES_UID=10000
       - HERMES_GID=10000
       - SEARXNG_URL=http://searxng:8080
+      # Saída HTTP(S) do agente (web_extract, navegador Chromium, downloads) pelo onion-proxy:
+      # só *.onion vai para o Tor, o resto sai direto. Serviços internos, Telegram e LLM sem proxy.
+      - HTTP_PROXY=http://onion-proxy:8118
+      - HTTPS_PROXY=http://onion-proxy:8118
+      - http_proxy=http://onion-proxy:8118
+      - https_proxy=http://onion-proxy:8118
+      - NO_PROXY=localhost,127.0.0.1,::1,ollama,searxng,mcp-brasil,shodan,tor,onion-proxy,api.telegram.org,openrouter.ai
+      - no_proxy=localhost,127.0.0.1,::1,ollama,searxng,mcp-brasil,shodan,tor,onion-proxy,api.telegram.org,openrouter.ai
     networks:
-      - runtime
-      - websearch
-      - model-runtime
-      - mcp-runtime
+      - gateway-egress
+      - search
+      - llm
+      - mcp
+      - onion
     command: ["gateway", "run"]
 
   ollama:
-    image: ollama/ollama:0.40.18
+    container_name: tars-ollama
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     restart: unless-stopped
     deploy:
       resources:
@@ -48,12 +70,26 @@ services:
               count: 1
               capabilities: [gpu]
     environment:
+      # Ajuste medido numa RTX 3060 12 GB com o gemma-4 E4B Q4_K_M (Hermes, prompts de ~36k tokens).
       OLLAMA_CONTEXT_LENGTH: "65536"
+      # Carregar o modelo custava ~54 s e acontecia a cada 5 min ocioso; fica residente (~5 GB de VRAM).
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      # Dois slots: uma chamada paralela (auxiliar, outro perfil) nao apaga o cache KV da conversa
+      # principal, que antes era reprocessado inteiro (~10 s para 36k tokens).
+      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_FLASH_ATTENTION: "1"
+      # q8_0 exige flash attention; corta o cache KV pela metade com perda de qualidade desprezivel.
+      OLLAMA_KV_CACHE_TYPE: "q8_0"
+      # Inferencia apenas local: desliga modelos e busca na nuvem do Ollama.
+      OLLAMA_NO_CLOUD: "1"
     volumes:
-      - ./.hermes-docker/ollama:/root/.ollama
+      # Volume nomeado no ext4 do WSL: ler o modelo de uma pasta do Windows (OneDrive) via bind mount
+      # era a maior parte do tempo de carga, e o OneDrive sincronizava os blobs com a nuvem.
+      - ${TARS_OLLAMA_MODELS:?defina TARS_* - use scripts/tars.ps1}:/root/.ollama
     networks:
-      - model-runtime
-      - model-egress
+      - llm
+      - llm-egress
     expose:
       - "11434"
     healthcheck:
@@ -64,38 +100,37 @@ services:
       start_period: 20s
 
   dashboard:
+    container_name: tars-dashboard
     image: hermes-agent:fork
     restart: unless-stopped
     depends_on:
       - gateway
     volumes:
-      - ./.hermes-docker:/opt/data
+      - ${TARS_DATA:?defina TARS_* - use scripts/tars.ps1}:/opt/data
     environment:
       - HERMES_UID=10000
       - HERMES_GID=10000
       - HERMES_DASHBOARD_HOST=0.0.0.0
     networks:
-      - runtime
+      - gateway-egress
     ports:
       - "127.0.0.1:9119:9119"
     command: ["dashboard", "--host", "0.0.0.0", "--port", "9119", "--no-open"]
 
   mcp-brasil:
+    container_name: tars-mcp-brasil
     image: mcp-brasil:2efb2583
     build:
       context: https://github.com/Mcp-Brasil/mcp-brasil.git#2efb258370b125bbf190884283ae10f209b9d335
     restart: unless-stopped
     env_file:
-      - ./.hermes-docker/mcp-brasil.env
+      - ${TARS_CONFIG_DIR:?defina TARS_* - use scripts/tars.ps1}/mcp-brasil.env
     init: true
-    entrypoint: ["/app/.venv/bin/python", "/app/mcp_brasil_hermes_bootstrap.py"]
+    # Overrides do Hermes: pasta inteira montada; veja docker/mcp-brasil/README.md.
+    entrypoint: ["/app/.venv/bin/python", "/app/hermes/bootstrap.py"]
     volumes:
-      - ./docker/mcp-brasil/bootstrap.py:/app/mcp_brasil_hermes_bootstrap.py:ro
-      - ./docker/mcp-brasil/anvisa.py:/app/anvisa_hermes_adapter.py:ro
-      - ./docker/mcp-brasil/inpe.py:/app/inpe_hermes_adapter.py:ro
-      - ./docker/mcp-brasil/pf_prf.py:/app/pf_prf_hermes_adapter.py:ro
-      - ./docker/mcp-brasil/defesa_civil.py:/app/defesa_civil_hermes_adapter.py:ro
-      - ./.hermes-docker/mcp-brasil-datasets:/var/lib/mcp-brasil/datasets
+      - ./docker/mcp-brasil:/app/hermes:ro
+      - ${TARS_MCP_DATASETS:?defina TARS_* - use scripts/tars.ps1}:/var/lib/mcp-brasil/datasets
     read_only: true
     user: "10001:10001"
     environment:
@@ -114,7 +149,7 @@ services:
     security_opt:
       - no-new-privileges:true
     networks:
-      - mcp-runtime
+      - mcp
       - mcp-egress
     expose:
       - "8061"
@@ -125,21 +160,52 @@ services:
       retries: 3
       start_period: 30s
 
+  # MCP Shodan (stdio upstream) atrás de uma ponte HTTP própria; chave em ${TARS_CONFIG_DIR}/shodan.env.
+  shodan:
+    container_name: tars-shodan
+    build: ./docker/shodan
+    image: tars-shodan:local
+    restart: unless-stopped
+    env_file:
+      - ${TARS_CONFIG_DIR:?defina TARS_* - use scripts/tars.ps1}/shodan.env
+    init: true
+    read_only: true
+    user: "1000:1000"
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - mcp
+      - shodan-egress
+    expose:
+      - "8062"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8062/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   searxng:
+    container_name: tars-searxng
     image: searxng/searxng:2026.11.30-ac80ddb03
     restart: unless-stopped
     depends_on:
+      # Só os motores .onion (ahmia, torch) usam o Tor; a busca normal não espera o Tor ficar pronto.
       tor:
-        condition: service_healthy
+        condition: service_started
     environment:
       - SEARXNG_CONTACT_URL=https://github.com/thierrybraga/hermes-agent/issues
     networks:
-      - websearch
+      - search
       - onion
-      - websearch-egress
+      - search-egress
     volumes:
-      - ./.hermes-docker/searxng/settings.yml:/etc/searxng/settings.yml:rw
-      - ./.hermes-docker/searxng/cache:/var/cache/searxng
+      - ${TARS_CONFIG_DIR:?defina TARS_* - use scripts/tars.ps1}/searxng/settings.yml:/etc/searxng/settings.yml:rw
+      - ${TARS_SEARXNG_CACHE:?defina TARS_* - use scripts/tars.ps1}:/var/cache/searxng
       - ./docker/searxng/torch.py:/usr/local/searxng/searx/engines/torch_searx.py:ro
       - ./docker/searxng/gdelt.py:/usr/local/searxng/searx/engines/gdelt_searx.py:ro
     expose:
@@ -151,18 +217,28 @@ services:
       retries: 5
       start_period: 30s
 
+  # Cliente Tor (SOCKS 9050), imagem própria em docker/tor. Só a rede interna "onion" o alcança.
   tor:
-    image: ghcr.io/dockur/tor:0.4.9.15@sha256:9dd2ba3f7f945e12da9c1ebe2954196de991cfb097319b94d7b09cb81a6f4bf6
+    build: ./docker/tor
+    image: tars-tor:local
+    container_name: tars-tor
     restart: unless-stopped
-    environment:
-      CHECK: "false"
+    command: ["tor"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    security_opt:
+      - no-new-privileges:true
     networks:
       - onion
       - tor-egress
     expose:
       - "9050"
     volumes:
-      - tor-data:/var/lib/tor
+      - ${TARS_TOR_DATA:?defina TARS_* - use scripts/tars.ps1}:/var/lib/tor
     healthcheck:
       test:
         - CMD-SHELL
@@ -177,20 +253,56 @@ services:
       start_period: 90s
       start_interval: 30s
 
-networks:
-  runtime:
-  model-runtime:
-    internal: true
-  model-egress:
-  websearch:
-    internal: true
-  websearch-egress:
-  mcp-runtime:
-    internal: true
-  mcp-egress:
-  onion:
-    internal: true
-  tor-egress:
+  # Proxy de saída do gateway (privoxy): *.onion -> tor:9050, todo o resto direto. Sem filtros nem log.
+  onion-proxy:
+    build: ./docker/tor
+    image: tars-tor:local
+    container_name: tars-onion-proxy
+    restart: unless-stopped
+    command: ["privoxy"]
+    depends_on:
+      tor:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add: [SETUID, SETGID]
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - onion
+      - proxy-egress
+    expose:
+      - "8118"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "-o", "/dev/null", "-x", "http://127.0.0.1:8118", "http://p.p/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
 
+# Redes por função. "internal" = sem acesso à internet; cada serviço que precisa sair tem uma *-egress só sua.
+networks:
+  gateway-egress:   # gateway e dashboard: Telegram, APIs de LLM, porta 127.0.0.1:9119
+  llm:              # gateway <-> ollama
+    internal: true
+  llm-egress:       # ollama: download de modelos
+  search:           # gateway <-> searxng
+    internal: true
+  search-egress:    # searxng: motores de busca na web aberta
+  mcp:              # gateway <-> mcp-brasil, shodan
+    internal: true
+  mcp-egress:       # mcp-brasil: APIs públicas brasileiras
+  shodan-egress:    # shodan: api.shodan.io
+  onion:            # gateway, searxng -> onion-proxy / tor
+    internal: true
+  tor-egress:       # tor: conexão com a rede Tor
+  proxy-egress:     # onion-proxy: saída direta para destinos que não são .onion
+
+# Named volumes of the old layout. Only used by the rollback env file
+# (TARS_OLLAMA_MODELS=ollama-models, TARS_TOR_DATA=tor-data); removed by migrar-tars-ssd.ps1 -Cleanup.
 volumes:
   tor-data:
+  ollama-models:

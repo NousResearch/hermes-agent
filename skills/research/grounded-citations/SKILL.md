@@ -131,29 +131,33 @@ writing to a file.
 For Brazilian public-sector data, use MCP Brasil as the structured-data route
 and the configured web tools for discovery and source-page context:
 
-1. Find a relevant MCP Brasil tool with `tool_search`, inspect its live schema
-   with `tool_describe`, then call that exact tool with documented arguments.
-   Ask for a missing required filter rather than guessing it.
-2. Use MCP Brasil for its published datasets and calculations; use SearXNG
+1. When the `mcp-brasil` skill is installed, load it: it carries the search
+   terms, known routes and Telegram format. Otherwise find a relevant MCP Brasil
+   tool with `tool_search`, inspect its live schema with `tool_describe`, then
+   call that exact tool with documented arguments. Ask for a missing required
+   filter rather than guessing it.
+2. Use MCP Brasil for its published datasets and calculations; use
    `web_search` to find official pages and independent context. Search snippets
    are leads, not evidence of page contents.
 3. Extract a relevant page with `web_extract` before attributing claims to its
-   body. SearXNG is search-only; configure a separate `web.extract_backend`.
+   body. Search backends such as SearXNG only search; extraction goes through
+   `web.extract_backend`.
 4. Cite only returned/verifiable URLs. If an MCP result has no source URL, name
    its agency/tool and disclose that no direct URL was returned; never create a
    plausible-looking URL. Preserve API errors and unavailable data as such.
 5. Compare the structured result with primary-source pages when the question
    calls for explanation, disputed facts, or cross-checking. Keep each source's
    date, coverage, and limitations attached to its claims.
-6. If a SearXNG query returns no results, retry once with a broader wording;
+6. If a web search returns no results, retry once with a broader wording;
    continue structured government-data work through MCP Brasil instead of
    treating an empty search page as proof that the data does not exist.
 
 In this Hermes Docker setup, `search_backend: searxng` keeps metasearch local
-while `extract_backend: firecrawl` uses the anonymous keyless extraction
-service. Page URLs and requested page content therefore leave the host for
-extraction; use a self-hosted or otherwise approved extractor for sensitive
-URLs/content.
+and `web.search_fallback_backend` retries a failed or empty search on the next
+backends. Check `web.extract_backend` before extracting sensitive URLs: a
+hosted extractor (for example the keyless Firecrawl service) sends the page URL
+off the host, while a local one (Trafilatura) does not. For papers, pass
+`mode="academic"` to `web_search`.
 
 ## Multi-Platform Sweeps
 

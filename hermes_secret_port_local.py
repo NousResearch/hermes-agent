@@ -8,7 +8,9 @@ through ``save_env_value`` / ``remove_env_value`` and the ``hermes_cli.auth`` st
 check of the pin: the bound scope (``hermes_scope.current_scope()``) must be a local one whose
 agent is this store's own profile home. A local install holds one agent's credentials only, so any
 other pin (another tenant, another profile) is refused with :class:`SecretPinRefused` before
-anything is read or written. With no scope bound, the pin is the ambient profile
+anything is read or written. A write also needs the bound home (``get_hermes_home()``, whose files
+today's writers open) to be that profile: a bind that kept another profile's home is refused the
+same way. With no scope bound, the pin is the ambient profile
 (``get_hermes_home()``), as every local caller has it today, and the local person may administer.
 
 The store holds the agent level only and says so (:attr:`~SecretStoreProvider.levels`): a write
@@ -80,6 +82,9 @@ class LocalSecretStore(SecretStore):
         # Both sides canonical and absolute: a relative agent is the directory it names now.
         if _home_key(agent) != self._home_key:
             raise SecretPinRefused("the bound agent is not this secret store's profile")
+        if administering and _home_key(get_hermes_home()) != self._home_key:
+            # Today's writers open the ambient home's files, which a partial bind can leave on another profile.
+            raise SecretPinRefused("the bound home is not this secret store's profile")
         if administering and scope is not None and not scope.can_administer:
             # No scope bound is the local person's own call, administering, as every local
             # writer works today; a bound scope states its right explicitly.

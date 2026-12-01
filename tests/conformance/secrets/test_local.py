@@ -641,3 +641,22 @@ def test_a_named_profile_never_reads_the_root_profiles_auth_record(tmp_path, mon
     monkeypatch.setenv("HERMES_HOME", str(root))
     with bind_state(_owner_scope(named)):
         assert LocalSecretStoreProvider().open(named).get_auth("nous") is None
+
+
+def test_a_write_while_the_bound_home_is_another_profile_is_refused(tmp_path):
+    """``bind_state(..., home_override=False)`` binds a new agent but keeps the outer profile's
+    home, whose files today's writers would open: every write is refused and touches neither."""
+    x, y = tmp_path / "x", tmp_path / "y"
+    x.mkdir(), y.mkdir()
+    (x / ".env").write_text("PROBE_KEY=x-value\n", encoding="utf-8")
+    (x / "auth.json").write_text(json.dumps({"version": 1, "providers": {"probe": {"token": "x-record"}}}))
+    store = LocalSecretStoreProvider().open(x)
+    with bind_state(_owner_scope(y)), bind_state(_owner_scope(x), home_override=False):
+        for write in (lambda: store.set("PROBE_KEY", "rotated", level="agent"),
+                      lambda: store.delete("PROBE_KEY", level="agent"),
+                      lambda: store.set_auth("probe", {"token": "rotated"})):
+            with pytest.raises(SecretPinRefused):
+                write()
+        assert store.get("PROBE_KEY") == "x-value"
+        assert store.get_auth("probe") == {"token": "x-record"}
+    assert not (y / ".env").exists() and not (y / "auth.json").exists()

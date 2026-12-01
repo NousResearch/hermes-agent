@@ -1,13 +1,15 @@
 """v34: a handoff onto a markerless subagent row, made before the route guard read ``created_source``, keeps its chat.
 
 The old code moved the route without stamping ``_chat_adopted``; the guard now reads such a row as a
-subagent's capture and evicts the chat. A completed handoff is the one durable record of a user
-choice that the capture path (peer stamp, completion re-pin) never writes, so v34 adopts those rows
-and nothing else. Real ``SessionStore`` on a real SQLite store, rows written the way the old code
-left them, then reopened through the schema migration.
+subagent's capture and evicts the chat. A handoff state of any kind records a user's /handoff, which
+the capture path (peer stamp, completion re-pin) never writes, so v34 adopts those rows and nothing
+else. Real ``SessionStore`` on a real SQLite store, rows written the way the old code left them, then
+reopened through the schema migration.
 """
 
 from __future__ import annotations
+
+import pytest
 
 from gateway.config import GatewayConfig, Platform
 from gateway.session_ingress_media import native_inputs_root
@@ -77,9 +79,28 @@ def test_a_capture_without_a_handoff_is_still_evicted_after_upgrade(tmp_path):
         upgraded.persistence.close()
 
 
+@pytest.mark.parametrize("later", ["repeat_timed_out", "failed_after_repoint"])
+def test_a_handoff_whose_state_later_failed_keeps_the_chat_after_upgrade(tmp_path, later):
+    store, _entry, worker = _old_route_onto_markerless_worker(tmp_path, handed_off=later == "repeat_timed_out")
+    coord = store.persistence.coordination
+    if later == "repeat_timed_out":  # a second /handoff overwrites 'completed', then times out pending
+        assert coord.request_handoff(session_id=worker, platform="discord")
+        assert coord.fail_handoff(session_id=worker, error="timed out", only_states=("pending",))
+    else:  # the watcher moved the route, then the synthetic turn's send failed
+        coord.request_handoff(session_id=worker, platform="telegram")
+        coord.claim_handoff(session_id=worker)
+        coord.fail_handoff(session_id=worker, error="adapter.send failed")
+    store.persistence.sessions.touch_activity(worker)
+    upgraded = _reopen_after_upgrade(store, tmp_path)
+    try:
+        assert upgraded.get_or_create_session(_SOURCE).session_id == worker
+    finally:
+        upgraded.persistence.close()
+
+
 def test_one_malformed_model_config_does_not_stop_the_upgrade(tmp_path):
-    # v34 raises every OperationalError but a missing function or column, so a json_set over one
-    # malformed model_config would fail every open; json_valid keeps that row out of the UPDATE.
+    # A json_set over one malformed model_config would raise and drop the whole UPDATE; json_valid
+    # keeps that row out, so the other rows are still adopted.
     store, entry, worker = _old_route_onto_markerless_worker(tmp_path, handed_off=True)
     db = store.persistence
     damaged = seed_session(db, worker + "-damaged", "subagent", parent_session_id=entry.session_id)

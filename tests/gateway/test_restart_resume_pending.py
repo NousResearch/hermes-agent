@@ -277,17 +277,29 @@ class TestResumePendingSystemNote:
         # But still guards against re-running already-recorded tool calls.
         assert "already appear in the history" in note
 
-    def test_empty_message_interactive_note_continues_task_safely(self):
-        """Interactive startup auto-resume must continue without asking a
-        generic question, while preserving ambiguous-side-effect safety."""
-        note = build_resume_recovery_note("restart_timeout", "", interactive=True)
+    @pytest.mark.parametrize("interactive", [True, False])
+    def test_empty_message_note_continues_task_and_guards_unknown_effects(self, interactive):
+        """Startup auto-resume continues the unanswered task on every platform (a chat user no
+        longer gets "restored — what next?"), and a tool call with no recorded result is treated as
+        an unknown effect to inspect, not something to blindly redo."""
+        note = build_resume_recovery_note("restart_timeout", "", interactive=interactive)
         assert "CONTINUE the interrupted task" in note
         assert "ask what they would like to do next" not in note
         assert "skip any unfinished work" not in note
-        assert "already appear in the history" in note
-        assert "effect is UNKNOWN" in note
-        assert "Inspect current state before retrying" in note
+        assert "first step that has no recorded result" in note
+        assert "UNKNOWN effect" in note
+        assert "inspect current state before retrying" in note
 
+    def test_real_new_message_comes_first_and_can_resume_the_task(self):
+        """After a restart the user is told "send any message and I'll resume": their "continue"
+        must not arrive wrapped in "skip any unfinished work", while an unrelated message still wins."""
+        note = build_resume_recovery_note("restart_timeout", "continue", interactive=True)
+        assert "NEW message below comes first" in note
+        assert "If it asks to continue" in note
+        assert "follow the new message instead" in note
+        assert "skip any unfinished work" not in note
+        assert "UNKNOWN effect" in note
+        assert note.endswith("\n\ncontinue")
 
 
 

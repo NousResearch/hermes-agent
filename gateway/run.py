@@ -1030,44 +1030,37 @@ def build_resume_recovery_note(
     reason: Optional[str], message: str = "", *, interactive: bool = True) -> str:
     """Build the resume-pending recovery system note for an interrupted turn (empty ``message`` = auto-resume).
 
-    ``interactive`` selects the empty-message guidance. Interactive platforms
-    report the restore before continuing; non-interactive event platforms
-    (webhook, API server — adapters with ``interactive_resume = False``)
-    continue silently. In both cases the resumed turn must complete the
-    interrupted work rather than abandoning it behind a generic question.
+    An empty auto-resume continues the unanswered task on every platform, never a "restored, what next?"
+    ack; non-interactive platforms (``interactive_resume = False``) also stay silent (#57056). A real new
+    message comes first, but a "continue" or a correction resumes the task (the restart notice promises
+    that). A tool call with no recorded result has an unknown effect: inspect state, never blindly redo it.
     """
     reason_phrase = (
         "a gateway restart" if reason == "restart_timeout"
         else "a gateway shutdown" if reason == "shutdown_timeout" else "a gateway interruption")
     if message:
         resume_guidance = (
-            "Address the user's NEW message below FIRST and focus on what the user is asking now.")
-        tail_guidance = (
-            "Do NOT re-execute old tool calls — skip any unfinished work from the conversation history."
-        )
+            "The user's NEW message below comes first. If it asks to continue, or steers or corrects the "
+            "interrupted task, carry on with that task from the preserved conversation history. If it cancels "
+            "the task or asks about something else, follow the new message instead and do not resume the "
+            "old task unasked.")
     elif interactive:
         resume_guidance = (
-            "Report to the user that the session was restored successfully, "
-            "then review the conversation history and CONTINUE the interrupted "
-            "task to completion. Do not ask a generic question about what to "
-            "do next."
-        )
-        tail_guidance = (
-            "Do NOT re-run tool calls whose results already appear in the "
-            "history. If a tool call has no recorded result, its effect is "
-            "UNKNOWN. Inspect current state before retrying. If the effect "
-            "cannot be verified and retrying could duplicate an external or "
-            "irreversible action, stop and ask one specific safety question."
-        )
+            "Review the conversation history and CONTINUE the interrupted task, answering the latest unanswered "
+            "user request to completion. You may briefly mention that the session was restored, but do not stop "
+            "at a restore-only acknowledgement or ask a generic question about what to do next.")
     else:
         resume_guidance = (
-            "No user is present on this non-interactive platform, "
-            "so do NOT emit a 'session restored' acknowledgement "
-            "or ask questions. Review the conversation history and "
-            "CONTINUE the interrupted task to completion.")
-        tail_guidance = (
-            "Do NOT re-run tool calls whose results already "
-            "appear in the history — resume from the first step that has no recorded result.")
+            "No user is present on this non-interactive platform, so do NOT emit a 'session restored' "
+            "acknowledgement or ask questions. Review the conversation history and CONTINUE the interrupted "
+            "task to completion.")
+    unverifiable = ("stop and ask the user one specific question about that step." if message or interactive
+                    else "do not retry it; report that step as unverified.")
+    tail_guidance = (
+        "Do NOT re-run tool calls whose results already appear in the history — resume from the first step that "
+        "has no recorded result. A tool call with no recorded result has an UNKNOWN effect: inspect current state "
+        "before retrying it. If the effect cannot be verified and retrying could duplicate an external or "
+        f"irreversible action, {unverifiable}")
     return (
         f"[System note: The previous turn was interrupted by "
         f"{reason_phrase}; the gateway is now back online. "

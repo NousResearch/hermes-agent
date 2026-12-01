@@ -81,6 +81,28 @@ def test_deepinfra_catalog_is_fetched_with_each_profiles_key(homes, monkeypatch)
         assert models._fetch_deepinfra_models() == ["di/model-B"]
 
 
+def test_catalog_discovery_reads_the_routed_profiles_key_not_the_launch_env(homes, monkeypatch):
+    """#157606: with the launch profile's values in ``os.environ``, profile B's catalog probes
+    must authenticate and route with B's own ``.env`` values."""
+    from agent import secret_scope as ss
+    from hermes_cli import models
+
+    _launch, b = homes
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "key-A")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://a.example/v1")
+    (b / ".env").write_text("AI_GATEWAY_API_KEY=key-B\nOPENAI_BASE_URL=https://b.example/v1\n", encoding="utf-8")
+    sent = []
+    monkeypatch.setattr(models, "_get_json", lambda url, **kw: sent.append(kw["headers"]["Authorization"]) or {"data": []})
+    ss.set_multiplex_active(True)
+    try:
+        with _Scoped(b):
+            models._fetch_ai_gateway_models()
+            assert models._openai_discovery_base_url("openai") == "https://b.example/v1"
+    finally:
+        ss.set_multiplex_active(False)
+    assert sent == ["Bearer key-B"]
+
+
 def test_nous_reasoning_caps_follow_each_profiles_portal(homes, monkeypatch):
     a, b = homes
     (a / ".env").write_text("NOUS_INFERENCE_BASE_URL=https://portal-a.example/v1\n", encoding="utf-8")

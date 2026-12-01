@@ -170,6 +170,34 @@ class TestMultiplexScope:
         finally:
             ss.reset_secret_scope(token)
 
+    def test_profile_reads_its_own_pool_but_never_the_root_fallback(self, tmp_path, monkeypatch):
+        """#156913: a pool-only OpenAI key stays usable for the profile that owns it once the
+        process multiplexes; a profile with no rows of its own still gets nothing."""
+        import json
+
+        from agent import secret_scope as ss
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from tools.tool_backend_helpers import resolve_openai_audio_api_key
+
+        root, other = tmp_path / "hermes", tmp_path / "hermes" / "profiles" / "b"
+        other.mkdir(parents=True)
+        row = {"id": "aa1111", "label": "k", "auth_type": "api_key", "priority": 0,
+               "source": "manual", "access_token": "sk-root-pool"}
+        (root / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openai-api": [row]}}))
+        (other / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {}}))
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        ss.set_multiplex_active(True)
+        resolved = {}
+        for name, home in (("root", root), ("other", other)):
+            home_token = set_hermes_home_override(str(home))
+            token = ss.set_secret_scope({}, profile_home=str(home))
+            try:
+                resolved[name] = resolve_openai_audio_api_key()
+            finally:
+                ss.reset_secret_scope(token)
+                reset_hermes_home_override(home_token)
+        assert resolved == {"root": "sk-root-pool", "other": ""}
+
 
 class TestToolWiring:
     """The tools' module-level helpers delegate to the shared resolver."""

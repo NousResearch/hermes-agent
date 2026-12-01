@@ -208,9 +208,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if not secrets:
         console.print("  [yellow]Fetch succeeded but the project has no secrets.[/yellow]")
     else:
+        from agent.secret_sources.registry import overrides_existing, preserve_existing_names
+        override = bool(secrets_cfg.get("override_existing", True))
+        preserve = preserve_existing_names(cfg.get("secrets"))
         print_table(console, (("Name", {"style": "cyan"}), "Status"),
-                    ((console_safe(key), _fetch_status(key, token_env,
-                                                       bool(secrets_cfg.get("override_existing", True))))
+                    ((console_safe(key), _fetch_status(key, token_env, overrides_existing(key, override, preserve)))
                      for key in sorted(secrets)))
     for w in warnings:
         console.print(f"  [yellow]warning:[/yellow] {console_safe(w)}")
@@ -334,9 +336,11 @@ def cmd_token(args: argparse.Namespace) -> int:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
+    from agent.secret_sources.registry import overrides_existing, preserve_existing_names
     bw = _load_bw()
     console = Console()
-    bw_cfg = _bw_cfg(load_config())
+    cfg = load_config()
+    bw_cfg = _bw_cfg(cfg)
     if not require_enabled(console, bw_cfg, "Bitwarden", "bitwarden"):
         return 1
     token_env = bw_cfg.get("access_token_env", _DEFAULT_TOKEN_ENV)
@@ -359,6 +363,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
         console.print("[yellow]No secrets in project.[/yellow]")
         return 0
     override = bool(bw_cfg.get("override_existing", True))
+    preserve = preserve_existing_names(cfg.get("secrets"))
     rows = []
     applied = 0
     for key in sorted(secrets):
@@ -367,7 +372,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
             action = "[dim]skip (bootstrap token)[/dim]"
         elif is_launch_only_env_key(key):  # #135200: launch environment only
             action = "[dim]skip (launch-only)[/dim]"
-        elif already and not override:
+        elif already and not overrides_existing(key, override, preserve):
             action = "[dim]skip (already set)[/dim]"
         elif args.apply:
             os.environ[key] = secrets[key]

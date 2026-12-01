@@ -28,13 +28,15 @@ _LABELLED_FIELD_RE = re.compile(
 )
 
 
-def redact_labelled_fields(text: str, mask) -> str:
-    """Mask the value of each labelled field dump whose key names a secret; keep the rest verbatim."""
+def redact_labelled_fields(text: str, mask, key_has_secret_keyword, has_password_keyword,
+                           should_redact_assignment) -> str:
+    """Mask the value of each labelled field dump whose key names a secret; keep the rest verbatim.
+
+    The key/value policy helpers are agent.redact's own, passed in by its caller so this module
+    never imports the facade back.
+    """
     if ":" not in text or not _LABELLED_FIELD_RE.search(text):
         return text
-    from agent.redact import (  # health: allow PLC0415 -- agent.redact imports this module at load
-        _has_password_keyword, _key_has_secret_keyword, _should_redact_assignment,
-    )
 
     def _sub(m: "re.Match[str]") -> str:
         key, sep, value = m.groups()
@@ -43,11 +45,11 @@ def redact_labelled_fields(text: str, mask) -> str:
         # Empty, docs-placeholder and Helm/Jinja values are not credentials (the YAML pass's rule).
         if not inner or _DSN_PW_PLACEHOLDER_RE.fullmatch(inner) or (inner.startswith("{{") and inner.endswith("}}")):
             return m.group(0)
-        if not _key_has_secret_keyword(key):
+        if not key_has_secret_keyword(key):
             return m.group(0)
         # A typed dump's ``= value`` is judged as a token value, whatever its key's name exemptions.
-        policy_key = "api_token" if "=" in sep and not _has_password_keyword(key) else key
-        if not _should_redact_assignment(policy_key, inner, check_keyword=True):
+        policy_key = "api_token" if "=" in sep and not has_password_keyword(key) else key
+        if not should_redact_assignment(policy_key, inner, check_keyword=True):
             return m.group(0)
         return f"{key}{sep}{quote}{mask(inner)}{quote}"
 

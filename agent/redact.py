@@ -1580,7 +1580,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # the surfaces that leaked them (approval cards, chat status) run this pass anyway.
     text = _redact_cli_secrets(text, _mask_token_nonreusable if file_read else None)
     # Labelled field dumps (``field password: TYPE = "v"``) are script output, so not code_file-gated (#157615).
-    text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token)
+    text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token,
+                                  _key_has_secret_keyword, _has_password_keyword, _should_redact_assignment)
 
     if force and "=" in text:
         # ``NAME=user:pass`` under an innocuous name (#125664): shape-only, so force-only — every

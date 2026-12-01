@@ -192,9 +192,13 @@ def _codex_backend_urls(base_url: str) -> tuple[str, str, str]:
     return (prefix + "/usage", prefix + "/rate-limit-reset-credits", prefix + "/rate-limit-reset-credits/consume")
 
 
+class NoCodexUsageCredential(RuntimeError):
+    """No Codex credential anywhere: the usage fetcher's "nothing to report", not a failed fetch."""
+
+
 def _resolve_codex_usage_credentials(
     base_url: Optional[str], api_key: Optional[str], *, force_refresh: bool = False,
-) -> Optional[tuple[str, str, Optional[str]]]:
+) -> tuple[str, str, Optional[str]]:
     """Codex quota credentials: explicit live-agent creds → native runtime resolver (itself pool-aware) → direct
     pool select. Native OAuth stores device-code logins in the pool, so the singleton store alone is not enough."""
     explicit_key = str(api_key or "").strip()
@@ -240,7 +244,7 @@ def _resolve_codex_usage_credentials(
     from agent.credential_pool import load_pool
     entry = load_pool("openai-codex").select()
     if entry is None:
-        return None  # no credential anywhere: the fetchers' "nothing to report" contract, not a failure
+        raise NoCodexUsageCredential("No available openai-codex credential in credential pool")
     # Pool rows keep the canonical URL; a gateway key must go to its route host, not chatgpt.com (#121486).
     return entry.runtime_api_key, _codex_pool_route_base_url(entry.runtime_base_url or base_url), None
 
@@ -331,10 +335,10 @@ def _fetch_codex_account_usage_read_only(
 def _fetch_codex_account_usage_impl(
     base_url: Optional[str] = None, api_key: Optional[str] = None, *, read_only: bool = False,
 ) -> Optional[AccountUsageSnapshot]:
-    resolved = _resolve_codex_usage_credentials(base_url, api_key)
-    if resolved is None:
-        return None
-    token, resolved_base_url, account_id = resolved
+    try:
+        token, resolved_base_url, account_id = _resolve_codex_usage_credentials(base_url, api_key)
+    except NoCodexUsageCredential:
+        return None  # not signed in: the same None as every fetcher with no credential, and not logged
     try:
         payload = _get_json(
             _codex_backend_urls(resolved_base_url)[0], _codex_headers(token, account_id), timeout=15.0,
@@ -345,12 +349,9 @@ def _fetch_codex_account_usage_impl(
         if read_only:
             # Never refresh/rotate on the picker's read-only path — surface the failure.
             raise
-        resolved = _resolve_codex_usage_credentials(
+        token, resolved_base_url, account_id = _resolve_codex_usage_credentials(
             base_url, api_key, force_refresh=True,
         )
-        if resolved is None:
-            return None
-        token, resolved_base_url, account_id = resolved
         payload = _get_json(
             _codex_backend_urls(resolved_base_url)[0], _codex_headers(token, account_id), timeout=15.0,
         )

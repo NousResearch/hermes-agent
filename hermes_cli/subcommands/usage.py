@@ -35,22 +35,16 @@ def usage_snapshot_document(snapshot) -> dict:
     }
 
 
-def usage_failure_document(provider: str, kind: str, detail: str) -> dict:
-    """``hermes usage --json`` when nothing could be fetched. Keys are stable; ``error`` is one of
-    ``no_credential``, ``no_usage_endpoint`` or ``fetch_failed``."""
-    return {"provider": provider, "error": kind, "detail": detail}
-
-
-def _usage_failure(provider: str, failures: list[BaseException]) -> tuple[str, str]:
-    """``(kind, detail)`` for an empty fetch: keep the fetch exception when there is one, otherwise
-    name the missing prerequisite."""
+def _usage_failure(provider: str, failures: list[BaseException]) -> str:
+    """Cause of an empty fetch for the stderr line: the fetch exception when there is one, otherwise
+    the missing prerequisite."""
     if failures:
         from agent.account_usage import describe_fetch_error
-        return "fetch_failed", f"the fetch failed: {describe_fetch_error(failures[0])}"
+        return f"the fetch failed: {describe_fetch_error(failures[0])}"
     from agent.account_usage_cache import has_account_usage
     if not has_account_usage(provider):
-        return "no_usage_endpoint", "the provider has no usage endpoint"
-    return "no_credential", "no credential is configured for it"
+        return "the provider has no usage endpoint"
+    return "no credential is configured for it"
 
 
 def cmd_usage(args: argparse.Namespace) -> int:
@@ -60,14 +54,14 @@ def cmd_usage(args: argparse.Namespace) -> int:
 
     provider = resolve_requested_provider(getattr(args, "provider", None))
     # No explicit key: the fetcher resolves the credential exactly as a session without a live agent
-    # would (singleton store, then credential pool) — it never adopts or refreshes anything else.
+    # would (singleton store, then credential pool). On a 401 it refreshes only the pool entry that
+    # issued the rejected token, the same entry a session would use; it never adopts anything else.
     failures: list[BaseException] = []
     snapshot = fetch_account_usage(provider, on_error=failures.append)
     if snapshot is None:
-        kind, detail = _usage_failure(provider, failures)
-        if getattr(args, "json", False):
-            print(json.dumps(usage_failure_document(provider, kind, detail), indent=2))
-        print(f"No account usage available for provider '{provider}': {detail}.", file=sys.stderr)
+        # stdout stays empty on failure (documented); the one stderr line names the cause.
+        print(f"No account usage available for provider '{provider}': {_usage_failure(provider, failures)}.",
+              file=sys.stderr)
         return 1
     if getattr(args, "json", False):
         print(json.dumps(usage_snapshot_document(snapshot), indent=2))

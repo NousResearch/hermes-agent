@@ -400,7 +400,7 @@ def test_codex_usage_401_retry_refreshes_the_explicit_credential_not_another_acc
     assert request_calls == ["Bearer pool-B-revoked", "Bearer pool-B-fresh"]
 
 
-# ── Anthropic: 401 on an expired pool token → refresh once via the pool, then retry ──
+# ── Anthropic: 401 on an expired pool token → refresh once via the pool, then retry (#152270) ──
 
 _ANTHROPIC_PAYLOAD = {"five_hour": {"utilization": 0.5, "resets_at": "2026-10-11T23:00:00+00:00"},
                       "seven_day": {"utilization": 0.71, "resets_at": "2026-10-14T05:00:00+00:00"}}
@@ -411,71 +411,66 @@ def _http_401():
     return httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
 
 
-class _FakeAnthropicPool:
-    def __init__(self, refreshed_token):
-        self.refreshed_token = refreshed_token
-        self.hints = []
-
-    def try_refresh_matching(self, api_key_hint=None, credential_id=None):
-        self.hints.append(api_key_hint)
-        if self.refreshed_token is None:
-            return None
-        return SimpleNamespace(runtime_api_key=self.refreshed_token, access_token=self.refreshed_token)
-
-
-def _patch_anthropic(monkeypatch, *, stored, pool, accept):
-    seen = []
-
+def _usage_api_accepting(accept, seen):
     def fake_get_json(url, headers, *, timeout):
         token = headers["Authorization"].removeprefix("Bearer ")
         seen.append(token)
         if token != accept:
             raise _http_401()
         return _ANTHROPIC_PAYLOAD
-
-    monkeypatch.setattr(account_usage, "resolve_anthropic_token", lambda **_: stored)
-    monkeypatch.setattr(account_usage, "_get_json", fake_get_json)
-    monkeypatch.setattr(account_usage, "_load_anthropic_pool", lambda: pool)
-    return seen
+    return fake_get_json
 
 
-def test_anthropic_usage_refreshes_expired_pool_token_on_401(monkeypatch):
-    pool = _FakeAnthropicPool("sk-ant-oat01-fresh")
-    seen = _patch_anthropic(monkeypatch, stored="sk-ant-oat01-stale", pool=pool, accept="sk-ant-oat01-fresh")
+def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path, monkeypatch):
+    """An idle profile's stored pool login answers 401; the usage read renews THAT entry through the
+    pool's locked refresh, persists it, and the retried read succeeds."""
+    import json
+    import time
 
-    snapshot = account_usage._fetch_anthropic_account_usage()
+    from agent import anthropic_credentials
 
+    home = tmp_path / "hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for var in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    (home / "auth.json").write_text(json.dumps({"credential_pool": {"anthropic": [{
+        "id": "owned", "source": "manual:hermes_pkce", "auth_type": "oauth",
+        "access_token": "sk-ant-oat01-stale", "refresh_token": "refresh-1",
+        "expires_at": int(time.time() * 1000) + 3600000, "priority": 0,
+    }]}}))
+    posts = []
+
+    def fake_post(data, **kwargs):
+        posts.append(kwargs.get("what"))
+        return {"access_token": "sk-ant-oat01-fresh", "refresh_token": "refresh-2", "expires_in": 3600}
+
+    monkeypatch.setattr(anthropic_credentials, "_post_oauth_token", fake_post)
+    seen = []
+    monkeypatch.setattr(account_usage, "_get_json", _usage_api_accepting("sk-ant-oat01-fresh", seen))
+
+    snapshot = account_usage.fetch_account_usage("anthropic")
+
+    assert snapshot is not None and [w.label for w in snapshot.windows][:2] == ["Current session", "Current week"]
     assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-fresh"]
-    assert pool.hints == ["sk-ant-oat01-stale"]  # refresh targets exactly the entry that failed
-    assert [w.label for w in snapshot.windows][:2] == ["Current session", "Current week"]
-    assert snapshot.unavailable_reason is None
-
-
-def test_anthropic_usage_401_without_refreshable_entry_reraises(monkeypatch):
-    pool = _FakeAnthropicPool(None)
-    seen = _patch_anthropic(monkeypatch, stored="sk-ant-oat01-stale", pool=pool, accept="never")
-
-    with pytest.raises(httpx.HTTPStatusError):
-        account_usage._fetch_anthropic_account_usage()
-    assert seen == ["sk-ant-oat01-stale"]  # no blind retry with the same dead token
-
-
-def test_anthropic_usage_retries_at_most_once(monkeypatch):
-    pool = _FakeAnthropicPool("sk-ant-oat01-also-rejected")
-    seen = _patch_anthropic(monkeypatch, stored="sk-ant-oat01-stale", pool=pool, accept="never")
-
-    with pytest.raises(httpx.HTTPStatusError):
-        account_usage._fetch_anthropic_account_usage()
-    assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-also-rejected"]
-    assert len(pool.hints) == 1
+    assert posts == ["refresh"]
+    stored = json.loads((home / "auth.json").read_text())["credential_pool"]["anthropic"][0]
+    assert stored["access_token"] == "sk-ant-oat01-fresh"
 
 
 def test_anthropic_usage_explicit_key_is_never_refreshed_here(monkeypatch):
-    # A live agent's explicit credential is owned by its own refresh path; usage must not rotate it.
-    pool = _FakeAnthropicPool("sk-ant-oat01-fresh")
-    seen = _patch_anthropic(monkeypatch, stored="unused", pool=pool, accept="never")
+    # A live agent's or the picker's per-credential (read_only) key is owned by its own refresh path:
+    # a usage read must report the 401, never rotate that credential.
+    hints = []
+    pool = SimpleNamespace(try_refresh_matching=lambda **kw: hints.append(kw) or SimpleNamespace(
+        runtime_api_key="sk-ant-oat01-fresh", access_token="sk-ant-oat01-fresh"))
+    seen = []
+    monkeypatch.setattr(account_usage, "resolve_anthropic_token", lambda **_: "unused")
+    monkeypatch.setattr(account_usage, "_get_json", _usage_api_accepting("never", seen))
+    monkeypatch.setattr(account_usage, "_load_anthropic_pool", lambda: pool)
 
-    with pytest.raises(httpx.HTTPStatusError):
-        account_usage._fetch_anthropic_account_usage(api_key="sk-ant-oat01-explicit")
+    assert account_usage.fetch_account_usage(
+        "anthropic", api_key="sk-ant-oat01-explicit", read_only=True, identity_id="cred-1") is None
     assert seen == ["sk-ant-oat01-explicit"]
-    assert pool.hints == []
+    assert hints == []

@@ -3,9 +3,11 @@ Anthropic/Claude-Code status probes, and the poller for provider-profile device 
 """
 
 import contextlib
+import contextvars
 import logging
 import functools
 import os
+import secrets
 import threading
 import time
 from datetime import datetime, timezone, UTC
@@ -170,6 +172,69 @@ def _oauth_profile_name(profile: Optional[str]) -> Optional[str]:
     if not requested or requested.lower() == "current":
         return None
     return requested
+
+
+# In-memory (single-process) session registry for the dashboard sign-in flows; GC'd on /start.
+_OAUTH_SESSION_TTL_SECONDS = 15 * 60
+
+
+def _new_oauth_session(provider_id: str, flow: str, profile: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    """Create + register a new OAuth session, return (session_id, session_dict)."""
+    sid = secrets.token_urlsafe(16)
+    sess = {
+        "session_id": sid, "provider": provider_id, "flow": flow, "profile": _oauth_profile_name(profile),
+        "created_at": time.time(),
+        "status": "pending",  # pending | approved | denied | expired | error
+        "error_message": None,
+    }
+    with _oauth_sessions_lock:
+        _oauth_sessions[sid] = sess
+    return sid, sess
+
+
+def _drop_oauth_session(sid: str) -> None:
+    """Forget a session that never got started, so the dashboard does not poll a corpse forever."""
+    with _oauth_sessions_lock:
+        _oauth_sessions.pop(sid, None)
+
+
+def _gc_oauth_sessions() -> None:
+    cutoff = time.time() - _OAUTH_SESSION_TTL_SECONDS
+    with _oauth_sessions_lock:
+        for sid in [sid for sid, sess in _oauth_sessions.items() if sess["created_at"] < cutoff]:
+            _oauth_sessions.pop(sid, None)
+
+
+def _start_poller(target, sid: str, prefix: str = "oauth-poll") -> None:
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(sid)
+
+    def run() -> None:
+        try:
+            target(sid)
+        finally:  # the session's status is final once its poller returns
+            from hermes_cli.observability.shared_metrics_setup import settle_oauth_setup
+            settle_oauth_setup(sess)
+
+    # The poller saves credentials under ``_profile_scope(sess['profile'])``; an implicit
+    # selector (None) must resolve in the REQUEST's home (a secondary-profile native ticket's
+    # override), so the thread runs in a copy of the starting request's context.
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(run,), daemon=True, name=f"{prefix}-{sid[:6]}").start()
+
+
+def _track_oauth_setup(flow, session_id: str) -> None:
+    """Hand the setup flow to its session; settle it now if the poller already ended."""
+    from hermes_cli.observability.shared_metrics_setup import (
+        attach_oauth_setup, finish_provider_setup, settle_oauth_setup,
+    )
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(session_id)
+    if sess is None:  # cancelled before the start response even returned
+        finish_provider_setup(flow, "abandoned")
+        return
+    attach_oauth_setup(sess, flow)
+    settle_oauth_setup(sess)
 
 
 def _oauth_poller(label: str):
@@ -402,45 +467,9 @@ def _profile_device_poller(session_id: str, sess: dict[str, Any]) -> None:
 
 
 @_oauth_poller("provider-pkce")
-def _profile_pkce_poller(session_id: str, sess: dict[str, Any]) -> None:
-    """Wait for a loopback PKCE callback owned by a provider profile's ``start_pkce_login``."""
-    from hermes_cli.auth_oauth_pkce_plugin import OAuthLoginCancelled
-    from hermes_cli.web_server_profiles import _profile_scope
+def _profile_pkce_poller(session_id: str, sess: dict[str, Any]) -> bool:
+    """Wait for a loopback PKCE callback owned by a provider profile's ``start_pkce_login``; the
+    body (``web_routers.oauth_pkce``) settles the session itself and so always returns False."""
+    from hermes_cli.web_routers.oauth_pkce import wait_for_callback
 
-    pkce_session = sess.get("_pkce_session")
-    on_complete = sess.get("_on_pkce_complete")
-    if pkce_session is None:
-        return
-
-    def _is_cancelled() -> bool:
-        with _oauth_sessions_lock:
-            return bool(sess.get("cancelled") or sess.get("status") != "pending")
-
-    try:
-        tokens = pkce_session.wait_for_callback(cancelled=_is_cancelled)
-    except OAuthLoginCancelled as exc:
-        with _oauth_sessions_lock:
-            sess["status"] = "denied"
-            sess["error_message"] = str(exc)
-        return
-
-    if tokens is None:
-        with _oauth_sessions_lock:
-            if sess.get("cancelled") and sess.get("status") == "pending":
-                sess["status"] = "cancelled"
-        return False
-
-    with _profile_scope(sess.get("profile")), _oauth_sessions_lock:
-        if sess.get("cancelled"):
-            sess["status"] = "cancelled"
-            return False
-        if sess.get("status") != "pending":
-            return False
-        if callable(on_complete):
-            meta = on_complete(tokens) or {}
-            email = meta.get("account_email") or meta.get("email")
-            if email:
-                sess["account_email"] = email
-        from hermes_cli.auth import mark_provider_active_if_unset
-
-        mark_provider_active_if_unset(sess["provider"])
+    return wait_for_callback(session_id, sess)

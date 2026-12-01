@@ -6,12 +6,9 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 
 import asyncio
 import contextlib
-import contextvars
 import logging
 import os
-import secrets
 import sys
-import threading
 import time
 from datetime import datetime, timezone, UTC
 from typing import Any, Callable, Dict, Optional
@@ -20,10 +17,12 @@ from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli.auth_constants import _codex_err
 from hermes_cli.web_deps import LateState, late
-from hermes_cli.web_server_oauth import (
-    _external_process_cli_command, _oauth_profile_name, _oauth_sessions, _oauth_sessions_lock, _truncate_token,
+from hermes_cli.web_server_oauth import (  # session registry re-exported: tests and callers use these names
+    _drop_oauth_session, _external_process_cli_command, _gc_oauth_sessions, _new_oauth_session, _oauth_profile_name,
+    _oauth_sessions, _oauth_sessions_lock, _start_poller, _track_oauth_setup, _truncate_token,
 )
 from hermes_cli.web_models import OAuthSubmitBody
+from hermes_cli.web_routers import oauth_pkce
 from hermes_cli.web_routers._common import config_scoped_to_thread, scoped_to_thread
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -42,13 +41,11 @@ _nous_sign_in_poller = late("_nous_sign_in_poller", "hermes_cli.web_server_oauth
 _minimax_poller = late("_minimax_poller", "hermes_cli.web_server_oauth")
 _xai_device_poller = late("_xai_device_poller", "hermes_cli.web_server_oauth")
 _profile_device_poller = late("_profile_device_poller", "hermes_cli.web_server_oauth")
-_profile_pkce_poller = late("_profile_pkce_poller", "hermes_cli.web_server_oauth")
 
 _CODEX_ISSUER = "https://auth.openai.com"
 _JSON_HEADERS = {"Content-Type": "application/json"}
 _CODEX_EXPIRES_IN = 15 * 60  # OpenAI's effective limit
 _CANCELLED: Any = object()
-_OAUTH_SESSION_TTL_SECONDS = 15 * 60
 
 
 def _http_response_error_detail(resp: Any) -> str:
@@ -87,58 +84,6 @@ def _codex_device_code_start_error(resp: Any) -> str:
             "again from the dashboard after checking your OpenAI account settings."
         )
     return f"{message} (HTTP {status}: {detail})" if detail else f"{message} (HTTP {status})"
-
-
-def _new_oauth_session(provider_id: str, flow: str, profile: Optional[str] = None) -> tuple[str, dict[str, Any]]:
-    """Create + register a new OAuth session, return (session_id, session_dict)."""
-    sid = secrets.token_urlsafe(16)
-    sess = {
-        "session_id": sid, "provider": provider_id, "flow": flow, "profile": _oauth_profile_name(profile),
-        "created_at": time.time(),
-        "status": "pending",  # pending | approved | denied | expired | error
-        "error_message": None,
-    }
-    with _oauth_sessions_lock:
-        _oauth_sessions[sid] = sess
-    return sid, sess
-
-
-def _drop_oauth_session(sid: str) -> None:
-    """Forget a session that never got started, so the dashboard does not poll a corpse forever."""
-    with _oauth_sessions_lock:
-        _oauth_sessions.pop(sid, None)
-
-
-def _start_poller(target, sid: str, prefix: str = "oauth-poll") -> None:
-    with _oauth_sessions_lock:
-        sess = _oauth_sessions.get(sid)
-
-    def run() -> None:
-        try:
-            target(sid)
-        finally:  # the session's status is final once its poller returns
-            from hermes_cli.observability.shared_metrics_setup import settle_oauth_setup
-            settle_oauth_setup(sess)
-
-    # The poller saves credentials under ``_profile_scope(sess['profile'])``; an implicit
-    # selector (None) must resolve in the REQUEST's home (a secondary-profile native ticket's
-    # override), so the thread runs in a copy of the starting request's context.
-    context = contextvars.copy_context()
-    threading.Thread(target=context.run, args=(run,), daemon=True, name=f"{prefix}-{sid[:6]}").start()
-
-
-def _track_oauth_setup(flow, session_id: str) -> None:
-    """Hand the setup flow to its session; settle it now if the poller already ended."""
-    from hermes_cli.observability.shared_metrics_setup import (
-        attach_oauth_setup, finish_provider_setup, settle_oauth_setup,
-    )
-    with _oauth_sessions_lock:
-        sess = _oauth_sessions.get(session_id)
-    if sess is None:  # cancelled before the start response even returned
-        finish_provider_setup(flow, "abandoned")
-        return
-    attach_oauth_setup(sess, flow)
-    settle_oauth_setup(sess)
 
 
 def _device_session_started(
@@ -614,52 +559,6 @@ async def _start_profile_device_login(provider_id: str, profile: Optional[str]) 
     )
 
 
-def _pkce_login_profile(provider_id: str):
-    """The registered provider profile that owns an in-app PKCE browser sign-in, or None."""
-    from providers import get_provider_profile
-    prof = get_provider_profile(provider_id)
-    if prof is None or not callable(getattr(prof, "start_pkce_login", None)):
-        return None
-    return prof
-
-
-async def _start_profile_pkce_login(provider_id: str, profile: Optional[str]) -> dict[str, Any]:
-    """Start a profile-owned PKCE loopback browser sign-in flow and spawn its callback waiter."""
-    def _begin():
-        prof = _pkce_login_profile(provider_id)
-        if prof is None:
-            return None, None
-        return prof, prof.start_pkce_login()
-
-    prof, started = await scoped_to_thread(profile, _begin)
-    if prof is None or not started:
-        raise HTTPException(status_code=400, detail=f"Provider {provider_id} does not support PKCE flow")
-    if isinstance(started, dict):
-        pkce_session = started["session"]
-        on_complete = started.get("on_complete")
-    else:
-        pkce_session = started
-        on_complete = None
-    sid, sess = _new_oauth_session(provider_id, "pkce", profile=profile)
-    expires_in = int(getattr(pkce_session, "expires_in", 600) or 600)
-    poll_interval = int(getattr(pkce_session, "poll_interval", 2) or 2)
-    with _oauth_sessions_lock:
-        sess.update(dict(
-            _provider_profile=prof,
-            _pkce_session=pkce_session,
-            _on_pkce_complete=on_complete,
-            expires_at=time.time() + expires_in,
-        ))
-    _start_poller(_profile_pkce_poller, sid, prefix="oauth-pkce")
-    return {
-        "session_id": sid,
-        "flow": "pkce",
-        "auth_url": pkce_session.auth_url,
-        "expires_in": expires_in,
-        "poll_interval": poll_interval,
-    }
-
-
 async def _start_device_code_flow(provider_id: str, profile: Optional[str] = None) -> dict[str, Any]:
     """Hit the provider's device-auth endpoint, spawn its poller, return the display fields."""
     starter = _DEVICE_CODE_STARTERS.get(provider_id)
@@ -751,7 +650,7 @@ def _profile_account_row(d) -> Optional[dict[str, Any]]:
     prof = get_provider_profile(d.slug)
     card = dict(getattr(prof, "account_card", None) or {})
     device = _device_login_profile(d.slug) is not None
-    pkce = _pkce_login_profile(d.slug) is not None
+    pkce = oauth_pkce.pkce_login_profile(d.slug) is not None
     if d.tab != "accounts" and not (card or device or pkce):
         return None
     return {
@@ -844,36 +743,8 @@ async def disconnect_oauth_provider(
         prof = get_provider_profile(provider_id)
         disconnect_fn = getattr(prof, "disconnect_account", None) if prof is not None else None
         if callable(disconnect_fn):
-            action_mode = str(mode or "disconnect").strip().lower()
-            if action_mode not in ("disconnect", "sign_out"):
-                raise HTTPException(400, f"Unsupported disconnect mode: {action_mode}")
-            try:
-                outcome = dict(disconnect_fn(mode=action_mode, sub=sub) or {})
-            except HTTPException:
-                raise
-            except (OSError, RuntimeError, ValueError):
-                _log.exception("disconnect %s failed", provider_id)
-                raise _disconnect_http_error(500, provider["name"])
-            if outcome.get("inherited_from_default"):
-                raise HTTPException(
-                    400,
-                    f"{provider['name']} sign-in is inherited from the default profile. "
-                    "Switch to the default profile to sign out or disconnect it.",
-                )
-            removed_subs = outcome.get("removed_subs") or []
-            removed_pool = int(outcome.get("removed_pool_entries") or 0)
-            if not removed_subs and removed_pool <= 0:
-                raise _disconnect_http_error(409, provider["name"])
-            _log.info("oauth/disconnect: %s (mode=%s, revoked=%s)", provider_id, action_mode, outcome.get("revoked"))
-            return {
-                "ok": True,
-                "provider": provider_id,
-                "mode": outcome.get("mode", action_mode),
-                "revoked": bool(outcome.get("revoked", False)),
-                "revoke_error": outcome.get("revoke_error"),
-                "connections_url": outcome.get("connections_url"),
-                "removed_subs": list(removed_subs),
-            }
+            return oauth_pkce.disconnect_account(disconnect_fn, provider_id, provider["name"], mode, sub,
+                                                 http_error=_disconnect_http_error)
 
         if provider_id == "anthropic":
             try:
@@ -913,13 +784,6 @@ async def disconnect_oauth_provider(
 # Sessions are in-memory (single-process), expire after 15 min, GC'd on /start.
 
 
-def _gc_oauth_sessions() -> None:
-    cutoff = time.time() - _OAUTH_SESSION_TTL_SECONDS
-    with _oauth_sessions_lock:
-        for sid in [sid for sid, sess in _oauth_sessions.items() if sess["created_at"] < cutoff]:
-            _oauth_sessions.pop(sid, None)
-
-
 def _validate_oauth_profile(profile: Optional[str]) -> str:
     """Validate the requested profile (404 via ``_resolve_profile_dir``) and return its name."""
     profile_name = _oauth_profile_name(profile)
@@ -946,7 +810,7 @@ async def start_oauth_login(provider_id: str, request: Request, profile: Optiona
     flow = await _begin_oauth_setup_metric(provider_id, profile)
     try:
         if catalog_entry["flow"] == "pkce":
-            body = await _start_profile_pkce_login(provider_id, profile=profile)
+            body = await oauth_pkce.start(provider_id, profile)
         else:
             body = await _start_device_code_flow(provider_id, profile=profile)
     except Exception as e:
@@ -990,10 +854,11 @@ async def _end_oauth_setup_metric(flow, exc: Exception) -> None:
 async def submit_oauth_code(
     provider_id: str, body: OAuthSubmitBody, request: Request, profile: Optional[str] = None,
 ):
-    """Submit the auth code or pasted callback URL for PKCE flows. Token-protected."""
+    """Submit the auth code or pasted callback URL for PKCE flows. Token-protected. The provider
+    lookup runs in the requested profile, the one ``/start`` found it in."""
     _require_token(request)
     requested_profile = _validate_oauth_profile(profile)
-    if _pkce_login_profile(provider_id) is None:
+    if await config_scoped_to_thread(requested_profile, lambda: oauth_pkce.pkce_login_profile(provider_id)) is None:
         raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
     with _oauth_sessions_lock:
         sess = _oauth_sessions.get(body.session_id)
@@ -1003,41 +868,11 @@ async def submit_oauth_code(
             raise HTTPException(status_code=400, detail="Provider mismatch for session")
         if sess.get("profile") != requested_profile:
             raise HTTPException(status_code=400, detail="OAuth session profile mismatch")
+        if sess.get("flow") != "pkce" or sess.get("_pkce_session") is None:
+            raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
         if sess.get("cancelled") or sess.get("status") != "pending":
             raise HTTPException(status_code=409, detail="OAuth session is no longer pending")
-        pkce_session = sess.get("_pkce_session")
-        on_complete = sess.get("_on_pkce_complete")
-        flow = sess.get("flow")
-    if flow != "pkce" or pkce_session is None:
-        raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
-
-    def _complete() -> dict[str, Any]:
-        tokens = pkce_session.submit_code(body.code)
-        meta: dict[str, Any] = {}
-        with _oauth_sessions_lock:
-            if sess.get("cancelled") or sess.get("status") != "pending":
-                return {"ok": False, "status": sess.get("status") or "cancelled", "message": "OAuth session was cancelled."}
-            if callable(on_complete):
-                meta = dict(on_complete(tokens) or {})
-            from hermes_cli.auth import mark_provider_active_if_unset
-
-            mark_provider_active_if_unset(provider_id)
-            email = meta.get("account_email") or meta.get("email")
-            sess["status"] = "approved"
-            if email:
-                sess["account_email"] = email
-        return {"ok": True, "status": "approved", "account_email": email}
-
-    try:
-        return await scoped_to_thread(profile, _complete)
-    except HTTPException:
-        raise
-    except Exception as exc:  # health: allow BLE001 -- HTTP boundary surfaces plugin OAuth errors to UI
-        _log.exception("oauth/submit: %s failed", provider_id)
-        with _oauth_sessions_lock:
-            sess["status"] = "error"
-            sess["error_message"] = str(exc)
-        return {"ok": False, "status": "error", "message": str(exc)}
+    return await oauth_pkce.submit(sess, body.code)
 
 
 # A long-poll answers as soon as what it watches changes, and otherwise after at most this long, so
@@ -1121,18 +956,15 @@ async def cancel_oauth_session(session_id: str, request: Request, profile: Optio
     """
     _require_token(request)
     requested_profile = _validate_oauth_profile(profile)
-    pkce_session = None
     with _oauth_sessions_lock:
         sess = _oauth_sessions.get(session_id)
         if sess is not None:
             if sess.get("profile") != requested_profile:
                 raise HTTPException(status_code=400, detail="OAuth session profile mismatch")
             sess["cancelled"] = True
-            pkce_session = sess.get("_pkce_session")
             _oauth_sessions.pop(session_id, None)
-    if pkce_session is not None:
-        with contextlib.suppress(Exception):
-            pkce_session.close()
+    if sess is not None:
+        oauth_pkce.close(sess)
     if sess is None:
         return {"ok": False, "message": "session not found"}
     # Recorded now, not when the poller next wakes: a Nous/xAI poll can block for the code's lifetime.

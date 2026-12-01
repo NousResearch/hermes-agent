@@ -66,27 +66,50 @@ async def create_peer_bot_chat(adapter, body):
     return web.json_response({'object': 'hermes.session', 'session': adapter._session_response(row)}, status=201)
 
 
+def _held_live(authority, session_id):
+    """Whether a live session writer (a Desktop ``hermes serve`` backend, a CLI) holds *session_id*'s
+    active-session lease. The owner's own adoption asks the same guard and is refused while it does
+    (``adopt_legacy_session``); an unreadable registry reads as held there, and here."""
+    from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_liveness_guard
+    try:
+        with active_session_liveness_guard(session_id, registry_home=authority_store(authority).scope.profile_dir) as held:
+            return held
+    except ActiveSessionRegistryError:
+        return True
+
+
 def _refusal(authority, tip, exc):
     """``(reason, error)`` for a refused peer turn. A ``not_found`` on a Bot Chat that is no local
     chat is named: a remote sender never binds unowned history, so a bare code would leave the
-    peer nothing to act on. The full clause stays in gateway.log."""
+    peer nothing to act on. The full clause stays in gateway.log.
+
+    Unbound history a live writer holds is named by what the owner's own door says about it: the
+    adoption ``open it once`` names is refused while that writer holds the chat, so the peer gets
+    the held disposition ``bot_relay.deliver`` gives for it (nothing sent, resend once it closes)."""
     reason = exc.reason
     if reason == 'not_found' and not str(tip.get('chat_id') or '').startswith('local-'):
         from gateway.session_persistence import owner_rule
         from session_rules.legacy_local import validate_legacy_row
+        not_local = "this profile's 'Bot Chat' is not a local chat"
         try:
             validate_legacy_row(authority_store(authority).sessions.store_owner(), tip, rule=owner_rule())
-            reason, hint = 'bot_chat_unbound', 'open it once with `hermes chat -c "Bot Chat"` on that host'
+            if _held_live(authority, tip['id']):
+                from bots.failure_reasons import HELD_NOT_SENT
+                reason, detail = HELD_NOT_SENT, (
+                    "another session writer holds this profile's 'Bot Chat': a Desktop or CLI has it open "
+                    "and this gateway does not own it yet; nothing was sent: resend after that session closes")
+            else:
+                reason, detail = 'bot_chat_unbound', f'{not_local}; open it once with `hermes chat -c "Bot Chat"` on that host'
         except AuthorityRefusal:
             from gateway.session_bot import displaceable_bot_chat
             reason = 'bot_chat_not_local'
             if displaceable_bot_chat(authority, tip) is not None:
-                hint = "it is a conversation the gateway cannot own; it is moved aside as 'Bot Chat (<source> <id>)' on the next delivery"
+                detail = f"{not_local}; it is a conversation the gateway cannot own; it is moved aside as 'Bot Chat (<source> <id>)' on the next delivery"
             else:  # local history a peer may not adopt (a served remote login's Desktop row, another profile's): never moved
-                hint = 'it is local history owned by another login or profile; open or rename it from the client that owns it'
+                detail = f'{not_local}; it is local history owned by another login or profile; open or rename it from the client that owns it'
         logger.warning('Peer DM into Bot Chat %s refused: %s (not_found: field=%s detail=%s)',
                        tip['id'], reason, exc.field, exc.detail)
-        return reason, f"Bot Chat admission refused: {reason} (this profile's 'Bot Chat' is not a local chat; {hint})"
+        return reason, f"Bot Chat admission refused: {reason} ({detail})"
     return reason, f'Bot Chat admission refused: {reason}'
 
 

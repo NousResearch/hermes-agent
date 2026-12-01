@@ -301,6 +301,32 @@ class TestResumePendingSystemNote:
         assert "UNKNOWN effect" in note
         assert note.endswith("\n\ncontinue")
 
+    def test_unanswered_tool_call_survives_sequence_repair_in_the_model_facing_history(self):
+        """Sequence repair drops a tool call with no recorded result before the model sees the
+        history, so the resume note itself must carry the call's name, arguments and id."""
+        from session_rules.turns import repair_message_sequence
+        history = [
+            {"role": "user", "content": "buy one unit of SKU-7"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call_order_1", "type": "function",
+             "function": {"name": "submit_order", "arguments": '{"sku": "SKU-7", "qty": 1}'}}]},
+        ]
+        note, _ = _prepare_resume_pending_message("restart_timeout", "", interactive=True, history=history)
+        model_facing = [*history, {"role": "user", "content": note}]
+        repair_message_sequence(None, model_facing)
+        assert not any(m.get("tool_calls") for m in model_facing)  # the structured call is gone...
+        seen = "\n".join(str(m.get("content")) for m in model_facing)
+        # ...but the model still sees what may have run.
+        assert "submit_order" in seen and '"sku": "SKU-7"' in seen and "call_order_1" in seen
+        assert "outcome UNKNOWN" in seen
+
+    def test_webhook_event_never_selects_ask_the_user(self):
+        """A non-interactive adapter's event carries text too; nobody is there to answer."""
+        from gateway.platforms.webhook import WebhookAdapter
+        note = build_resume_recovery_note(
+            "restart_timeout", "event: order.created", interactive=WebhookAdapter.interactive_resume)
+        assert "ask the user" not in note
+        assert "report that step as unverified" in note
+
 
 
     def test_resume_note_is_persisted_instead_of_original_empty_message(self):

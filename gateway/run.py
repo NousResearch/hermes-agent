@@ -46,6 +46,7 @@ from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import _is_ssh_remote_tilde_cwd, config_exists
 from gateway.run_common import _csv_or_list_to_set
+from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
 from gateway.turn_executor import _UnboundedThreadExecutor
 
@@ -1026,14 +1027,15 @@ def _is_fresh_gateway_interruption(
     return current - timestamp <= window
 
 
-def build_resume_recovery_note(
-    reason: Optional[str], message: str = "", *, interactive: bool = True) -> str:
+def build_resume_recovery_note(reason: Optional[str], message: str = "", *, interactive: bool = True,
+                               history: Any = ()) -> str:
     """Build the resume-pending recovery system note for an interrupted turn (empty ``message`` = auto-resume).
 
     An empty auto-resume continues the unanswered task on every platform, never a "restored, what next?"
     ack; non-interactive platforms (``interactive_resume = False``) also stay silent (#57056). A real new
     message comes first, but a "continue" or a correction resumes the task (the restart notice promises
     that). A tool call with no recorded result has an unknown effect: inspect state, never blindly redo it.
+    ``history`` names the calls sequence repair drops unseen; who can be asked is ``interactive``, never message text.
     """
     reason_phrase = (
         "a gateway restart" if reason == "restart_timeout"
@@ -1054,23 +1056,21 @@ def build_resume_recovery_note(
             "No user is present on this non-interactive platform, so do NOT emit a 'session restored' "
             "acknowledgement or ask questions. Review the conversation history and CONTINUE the interrupted "
             "task to completion.")
-    unverifiable = ("stop and ask the user one specific question about that step." if message or interactive
+    unverifiable = ("stop and ask the user one specific question about that step." if interactive
                     else "do not retry it; report that step as unverified.")
     tail_guidance = (
         "Do NOT re-run tool calls whose results already appear in the history — resume from the first step that "
         "has no recorded result. A tool call with no recorded result has an UNKNOWN effect: inspect current state "
         "before retrying it. If the effect cannot be verified and retrying could duplicate an external or "
         f"irreversible action, {unverifiable}")
-    return (
-        f"[System note: The previous turn was interrupted by "
-        f"{reason_phrase}; the gateway is now back online. "
-        f"Any restart/shutdown command in the history has already "
-        f"run — do NOT re-execute or verify it. {resume_guidance} {tail_guidance}]"
-        + (f"\n\n{message}" if message else ""))
+    return (f"[System note: The previous turn was interrupted by {reason_phrase}; the gateway is now back online. "
+            f"Any restart/shutdown command in the history has already run — do NOT re-execute or verify it. "
+            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history)}]"
+            + (f"\n\n{message}" if message else ""))
 
 
-def _prepare_resume_pending_message(
-    reason: Optional[str], message: Optional[str], *, interactive: bool = True) -> tuple[str, str]:
+def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str], *, interactive: bool = True,
+                                    history: Any = ()) -> tuple[str, str]:
     """Return the recovery message and the user text to persist.
 
     Empty original: persist the note (a "" user row trips the pre-call sanitizer). Real text: persist clean.
@@ -1082,7 +1082,7 @@ def _prepare_resume_pending_message(
     words: the transcript stays scaffold-free (the model still receives the wrapped note), and a non-empty
     row never trips the sanitizer.
     """
-    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive)
+    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history)
     persist_message = message if isinstance(message, str) and message.strip() else recovery_message
     return recovery_message, persist_message
 

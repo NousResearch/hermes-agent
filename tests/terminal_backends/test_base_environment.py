@@ -4,6 +4,8 @@ Tests _wrap_command(), _parse_cwd_marker(), _embed_stdin_heredoc(),
 init_session() failure handling, and the CWD marker contract.
 """
 
+import os
+import shutil
 from unittest.mock import MagicMock
 
 import pytest
@@ -61,40 +63,66 @@ def test_nopasswd_probe_runs_sudo_n_inside_backend_only_when_supported(
         assert run.call_args.args[0] == "sudo -n true"
 
 
-@pytest.mark.parametrize(
-    ("returncode", "output", "rejected"),
-    [
-        (1, "Sorry, try again.\nsudo: no password was provided\nsudo: 1 incorrect password attempt\n", True),
-        (0, "", False),
-        (1, "Sorry, user alice may not run sudo on host.\n", False),
-    ],
-)
-def test_prompted_sudo_password_is_checked_in_backend_before_use(monkeypatch, returncode, output, rejected):
-    """A typo'd password must not be cached: sudo words the rejection in the user's locale,
-    so the backend checks it first with a C-locale ``sudo -v`` (no target program)."""
+# Stands in for sudo with a password: each password it reads is one authentication (logged), and
+# like sudo with no terminal its timestamp is keyed by the parent process (``timestamp_type=tty``).
+_COUNTING_SUDO = """#!/bin/sh
+log="$(dirname "$0")/auth.log"; ts="$(dirname "$0")/ts.$PPID"; k=0; v=0; s=0
+while :; do case "$1" in
+  -n) echo "sudo: a password is required" >&2; exit 1 ;;
+  -A) echo "sudo: no askpass program specified" >&2; exit 1 ;;
+  -k) k=1; shift ;; -v) v=1; shift ;; -S) s=1; shift ;; -p) shift 2 ;; *) break ;;
+esac; done
+if [ "$k" = 1 ] || [ ! -e "$ts" ]; then
+  [ "$s" = 1 ] || { echo "sudo: a terminal is required to read the password" >&2; exit 1; }
+  IFS= read -r pw; echo "$pw" >> "$log"
+  [ "$pw" = right ] || { printf 'Sorry, try again.\\nsudo: 1 incorrect password attempt\\n' >&2; exit 1; }
+  [ "$k" = 1 ] || : > "$ts"
+fi
+[ "$v" = 1 ] && exit 0
+exec "$@"
+"""
+
+
+@pytest.mark.platforms("posix")
+def test_prompted_sudo_password_authenticates_once_in_real_local_backend(tmp_path, monkeypatch):
+    """One typed password is one authentication: a check before the command (``sudo -v``) runs
+    in another shell, so the command could not reuse its timestamp and a PAM factor (U2F, Duo,
+    fingerprint) would ask twice. A typo is still caught from the command's own rejection."""
+    from terminal_backends.local import LocalEnvironment
+    from tools import terminal_tool
+    from tools.terminal_tool_result import _sudo_annotations
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sudo").write_text(_COUNTING_SUDO, encoding="utf-8")
+    (bin_dir / "sudo").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert shutil.which("sudo") == str(bin_dir / "sudo")  # never a host sudo
     monkeypatch.delenv("SUDO_PASSWORD", raising=False)
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     terminal_tool_sudo._reset_cached_sudo_passwords()
-    env = _TestableEnv()
-    monkeypatch.setattr(env, "_sudo_nopasswd_works", lambda: False)
-    monkeypatch.setattr(env, "_sudo_askpass_supported", lambda: False)
-    monkeypatch.setattr(terminal_tool_sudo, "_prompt_for_sudo_password", lambda *a, **k: "typo")
-    run = MagicMock(return_value=object())
-    monkeypatch.setattr(env, "_run_bash", run)
-    monkeypatch.setattr(env, "_wait_for_process", MagicMock(return_value={"returncode": returncode, "output": output}))
+    answers = iter(["right", "typo"])
+    terminal_tool.set_sudo_password_callback(lambda: next(answers))
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
+    env._sudo_askpass_ok = False
+    log = bin_dir / "auth.log"
+    try:
+        assert env.execute("sudo echo ok")["output"].strip() == "ok"
+        assert log.read_text().splitlines() == ["right"]
 
-    command, sudo_stdin = env._prepare_command("sudo true")
-
-    assert run.call_args.args[0] == "LC_ALL=C sudo -S -k -p '' -v"
-    assert run.call_args.kwargs["stdin_data"] == "typo\n"
-    if rejected:
-        assert sudo_stdin is None
-        assert command.endswith("\nsudo true") and "sudo rejected that password" in command
+        terminal_tool_sudo._reset_cached_sudo_passwords()
+        for ts in bin_dir.glob("ts.*"):
+            ts.unlink()
+        result = env.execute("sudo echo ok")
+        output, auth_failed, cache_cleared = _sudo_annotations("sudo echo ok", result["output"], "local")
+        assert log.read_text().splitlines() == ["right", "typo"]
+        assert (result["returncode"], auth_failed, cache_cleared) == (1, True, True)
+        assert "Sudo authentication failed" in output
         assert terminal_tool_sudo._get_cached_sudo_password() == ""
-    else:
-        assert sudo_stdin == "typo\n"
-        assert terminal_tool_sudo._get_cached_sudo_password() == "typo"
-    terminal_tool_sudo._reset_cached_sudo_passwords()
+    finally:
+        terminal_tool.set_sudo_password_callback(None)
+        terminal_tool_sudo._reset_cached_sudo_passwords()
+        env.cleanup()
 
 
 class TestBoundedOutputCollector:

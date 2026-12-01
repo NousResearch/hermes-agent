@@ -75,7 +75,7 @@ def load_secret_store(name: str) -> Optional[SecretStoreProvider]:
         # A provider recalled after it was installed stops loading here as in the general loader
         # (gate_manifest): the same offline check, honouring an install made with --allow-removed.
         from hermes_cli.plugins_cmd_catalog import installed_plugin_removal
-        removed = installed_plugin_removal(name, provider_dir)
+        removed = installed_plugin_removal(_manifest_name(provider_dir) or name, provider_dir)
         if removed is not None:
             error = f"removed from the Hermes plugin catalog: {removed.reason or 'no reason recorded'}"
             logger.warning("Refusing to load secret store provider '%s' — %s; run `hermes plugins remove`",
@@ -88,6 +88,20 @@ def load_secret_store(name: str) -> Optional[SecretStoreProvider]:
             raise SecretStoreRefused(refusal)
     return _loader.load_named(name, provider_dir, _load_provider_from_dir,
                               kind="Secret store provider", noun="provider", logger=logger)
+
+
+def _manifest_name(provider_dir: Path) -> Optional[str]:
+    """``name`` from the provider's ``plugin.yaml`` (what the general gate checks against the
+    catalog's recall list), or ``None`` when it has none it can read."""
+    from hermes_yaml import YAMLError
+    from utils import fast_safe_load
+    try:
+        with open(provider_dir / "plugin.yaml", encoding="utf-8-sig") as f:
+            meta = fast_safe_load(f)
+    except (OSError, ValueError, YAMLError):
+        return None
+    name = meta.get("name") if isinstance(meta, dict) else None
+    return name if isinstance(name, str) and name else None
 
 
 def _is_bundled(provider_dir: Path) -> bool:

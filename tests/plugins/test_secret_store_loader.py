@@ -123,6 +123,22 @@ def test_a_user_provider_the_catalog_recalled_is_refused_before_its_code_runs(tm
     assert (plugin / "imported").exists() is allowed_at_install
 
 
+def test_a_provider_recalled_under_its_manifest_name_is_refused(tmp_path, monkeypatch):
+    """The recall list names a plugin by its manifest ``name``, which need not be its directory's:
+    a manually installed provider (no install record) recalled under that name stops loading."""
+    from hermes_cli import plugins_cmd_catalog
+    from hermes_cli.plugin_catalog import RemovedEntry
+    home = tmp_path / "home"
+    plugin = _install(home, "M", name="dirprobe")
+    (plugin / "plugin.yaml").write_text("name: vault-manifest-name\n", encoding="utf-8")
+    monkeypatch.setattr(plugins_cmd_catalog, "cached_removed_entries",
+                        lambda: [RemovedEntry(name="vault-manifest-name", reason="backdoor")])
+    with bind_profile_scope(home, hydrate_secrets=False):
+        with pytest.raises(LookupError, match="removed from the Hermes plugin catalog: backdoor"):
+            resolve_secret_store("dirprobe")
+    assert not (plugin / "imported").exists()
+
+
 def test_under_host_isolation_a_user_provider_is_refused_with_the_reason(tmp_path):
     home = tmp_path / "hosted"
     plugin = _install(home, "HOST", name="hostprobe", isolation="host")

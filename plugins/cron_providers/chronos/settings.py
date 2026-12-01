@@ -21,19 +21,13 @@ from typing import Any
 def chronos_settings() -> dict[str, Any]:
     """The root config's ``cron.chronos`` section (``DEFAULT_CONFIG`` included), whatever profile
     scope or launch profile the caller runs in."""
-    from agent.secret_scope import reset_secret_scope, set_secret_scope
+    from agent.runtime_scope import bind_profile_scope
     from hermes_cli.config import cfg_get, load_config
-    from hermes_constants import get_default_hermes_root, reset_hermes_home_override, set_hermes_home_override
-    from tui_gateway.launch_profile_policy import owner_secret_scope
+    from hermes_constants import get_default_hermes_root
 
-    root = get_default_hermes_root()
-    home_token = set_hermes_home_override(str(root))
-    # A ${VAR} in the root config resolves against the root's secrets first, not the caller's
-    # profile .env (a multiplexed request's scope, or a process launched as that profile).
-    secret_token = set_secret_scope(owner_secret_scope(root), profile_home=str(root))
-    try:
+    # The root's home AND its own secrets, so a ${VAR} in the root config resolves against the
+    # root, not the caller's profile .env (a multiplexed request's scope, or a process launched as
+    # that profile). No hydration: a config read must not run external secret sources per fire.
+    with bind_profile_scope(get_default_hermes_root(), hydrate_secrets=False):
         section = cfg_get(load_config(), "cron", "chronos", default=None)
-    finally:
-        reset_secret_scope(secret_token)
-        reset_hermes_home_override(home_token)
     return section if isinstance(section, dict) else {}

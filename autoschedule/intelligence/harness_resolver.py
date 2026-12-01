@@ -6,6 +6,7 @@ import os
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from autoschedule.config.schema import ExecutionConfig, load_autoschedule_config
@@ -91,11 +92,42 @@ class ExecutionHarness(ABC):
     async def get_status(self, job_id: str) -> "JobStatus":
         pass
 
-    @abstractmethod
+    @staticmethod
+    def _project_root_issues(project: "ProjectContext") -> list[str]:
+        """Return validation issues for the project root path."""
+        root = Path(str(getattr(project, "root_path", "") or ""))
+        if not root.name:
+            return ["project context has no root_path"]
+        if not root.exists():
+            return [f"project root does not exist: {root}"]
+        if not root.is_dir():
+            return [f"project root is not a directory: {root}"]
+        return []
+
     async def validate_environment(
         self, project: "ProjectContext"
     ) -> "EnvironmentValidation":
-        pass
+        """Honest environment check — reports what this harness cannot run in.
+
+        Several built-in harness overrides used to return ``valid=True``
+        unconditionally, so jobs could be routed to a harness whose project
+        root was missing or whose tool was not installed, and validation would
+        silently approve it. Checks are real and deterministic: the project
+        root must exist as a directory, and the harness must report itself
+        available. Fail-closed: any real problem invalidates.
+        """
+        issues = self._project_root_issues(project)
+        warnings: list[str] = []
+
+        try:
+            available = await self.is_available()
+        except Exception as exc:  # a broken probe is not availability
+            available = False
+            warnings.append(f"availability probe failed: {exc}")
+        if not available:
+            issues.append(f"harness {self.harness_id} is not available")
+
+        return EnvironmentValidation(valid=not issues, issues=issues, warnings=warnings)
 
 
 @dataclass
@@ -659,11 +691,6 @@ class HermesNativeHarness(ExecutionHarness):
     async def get_status(self, job_id: str) -> JobStatus:
         return JobStatus(status="unknown")
 
-    async def validate_environment(
-        self, project: ProjectContext
-    ) -> EnvironmentValidation:
-        return EnvironmentValidation(valid=True)
-
 
 class OpenCodeHarness(ExecutionHarness):
     """OpenCode execution harness."""
@@ -707,11 +734,6 @@ class OpenCodeHarness(ExecutionHarness):
     async def get_status(self, job_id: str) -> JobStatus:
         return JobStatus(status="unknown")
 
-    async def validate_environment(
-        self, project: ProjectContext
-    ) -> EnvironmentValidation:
-        return EnvironmentValidation(valid=True)
-
 
 class CodexHarness(ExecutionHarness):
     """Codex CLI execution harness."""
@@ -753,11 +775,6 @@ class CodexHarness(ExecutionHarness):
 
     async def get_status(self, job_id: str) -> JobStatus:
         return JobStatus(status="unknown")
-
-    async def validate_environment(
-        self, project: ProjectContext
-    ) -> EnvironmentValidation:
-        return EnvironmentValidation(valid=True)
 
 
 class ClaudeCodeHarness(ExecutionHarness):
@@ -801,11 +818,6 @@ class ClaudeCodeHarness(ExecutionHarness):
 
     async def get_status(self, job_id: str) -> JobStatus:
         return JobStatus(status="unknown")
-
-    async def validate_environment(
-        self, project: ProjectContext
-    ) -> EnvironmentValidation:
-        return EnvironmentValidation(valid=True)
 
 
 class DockerIsolatedHarness(ExecutionHarness):
@@ -853,7 +865,7 @@ class DockerIsolatedHarness(ExecutionHarness):
     async def validate_environment(
         self, project: ProjectContext
     ) -> EnvironmentValidation:
-        issues = []
+        issues = self._project_root_issues(project)
         try:
             result = await _probe(["docker", "info"])
             if result.returncode != 0:

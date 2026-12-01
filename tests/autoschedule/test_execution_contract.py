@@ -10,6 +10,8 @@ Two fail-open defects found while building the execution seam:
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from autoschedule.config.schema import ExecutionConfig
@@ -17,13 +19,13 @@ from autoschedule.intelligence.harness_resolver import (
     ClaudeCodeHarness,
     CodexHarness,
     DockerIsolatedHarness,
-    EnvironmentValidation,
     ExecutionContext,
     ExecutionHarness,
     ExecutionPlan,
     HermesNativeHarness,
     JobStatus,
     OpenCodeHarness,
+    ProjectContext,
     ScheduledTask,
 )
 
@@ -70,7 +72,7 @@ async def test_harness_execute_refuses_instead_of_faking_success(harness_cls):
 
 
 @pytest.mark.asyncio
-async def test_base_harness_refuses_execution():
+async def test_base_harness_refuses_execution(tmp_path):
     """A minimal subclass inherits the refusing default (no fake success)."""
 
     class _Bare(ExecutionHarness):
@@ -97,11 +99,50 @@ async def test_base_harness_refuses_execution():
         async def get_status(self, job_id: str) -> JobStatus:
             return JobStatus(status="unknown")
 
-        async def validate_environment(self, project) -> EnvironmentValidation:
-            return EnvironmentValidation(valid=True)
-
     with pytest.raises(NotImplementedError, match="Bare cannot execute"):
         await _Bare().execute(_dummy_task(), _dummy_context())
+
+    project = ProjectContext(
+        project_id="p", root_path=str(tmp_path), languages=[], frameworks=[]
+    )
+    valid = await _Bare().validate_environment(project)
+    assert valid.valid
+    assert valid.issues == []
+
+    project.root_path = str(tmp_path / "missing")
+    missing_root = await _Bare().validate_environment(project)
+    assert not missing_root.valid
+    assert any("project root does not exist" in issue for issue in missing_root.issues)
+
+    class _Unavailable(_Bare):
+        async def is_available(self) -> bool:
+            return False
+
+    project.root_path = str(tmp_path)
+    unavailable = await _Unavailable().validate_environment(project)
+    assert not unavailable.valid
+    assert "harness bare is not available" in unavailable.issues
+
+
+@pytest.mark.asyncio
+async def test_docker_environment_rejects_missing_project_root(tmp_path, monkeypatch):
+    async def healthy_docker_info(_command):
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(
+        "autoschedule.intelligence.harness_resolver._probe", healthy_docker_info
+    )
+    project = ProjectContext(
+        project_id="p",
+        root_path=str(tmp_path / "missing"),
+        languages=[],
+        frameworks=[],
+    )
+
+    result = await DockerIsolatedHarness().validate_environment(project)
+
+    assert not result.valid
+    assert any("project root does not exist" in issue for issue in result.issues)
 
 
 def test_execution_config_defaults_are_fail_closed():

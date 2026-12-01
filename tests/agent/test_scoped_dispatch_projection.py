@@ -36,7 +36,9 @@ def test_dispatch_projects_with_scope_resolved_schema():
     is looser."""
     reg = ToolRegistry()
     strict_handler = MagicMock(return_value='{"ok": true}')
+    strict_handler.__module__ = "tools.test"
     loose_handler = MagicMock(return_value='{"ok": true}')
+    loose_handler.__module__ = "tools.test"
     reg._tools["shared"] = _entry("shared", _schema(additional=True), loose_handler)
     reg._scoped_tools["profile_A"] = {
         "shared": _entry("shared", _schema(additional=False), strict_handler)
@@ -83,6 +85,7 @@ def test_terminal_legacy_notifications_and_wrong_tool_guard_survive_projection(m
 def test_scoped_compatibility_allowlist_does_not_authorize_another_scope():
     reg = ToolRegistry()
     handler = MagicMock(return_value='{}')
+    handler.__module__ = "tools.test"
     ambient = _entry("shared", _schema(additional=False), handler)
     ambient.compat_args = frozenset({"force"})
     scoped = _entry("shared", _schema(additional=False), handler)

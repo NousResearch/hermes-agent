@@ -1,4 +1,4 @@
-﻿﻿<#
+﻿<#
 .SYNOPSIS
   Migra o Hermes/TARS para fora do OneDrive, concentrando build e dados do agente em D:\TARS.
   As demais aplicações Docker ficam no disco do Docker Desktop, numa pasta comum (D:\Docker), separada.

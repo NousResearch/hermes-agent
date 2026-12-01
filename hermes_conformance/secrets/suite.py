@@ -278,13 +278,16 @@ class SecretPinningConformance:
     @pytest.mark.parametrize("operation", sorted(ALL_WRITES))
     @pytest.mark.parametrize("pin", ["other_agent", "other_tenant", "unbound"])
     def test_every_write_is_refused_for_any_pin_but_its_agents_and_changes_nothing(self, backend, operation, pin):
+        """Nothing changes for the store's agent, nor for the agent whose pin the write ran under:
+        a refused write that landed on the bound agent's own store first changed something."""
         store = _seed(backend)
-        before = observe(backend, store)
+        theirs = _seed(backend, "b", value="b-level-value", record={"token": "b-level-record"})
+        before = observe(backend, store), observe(backend, theirs, "b")
         binds = {"other_agent": lambda: backend.bind("b"), "other_tenant": lambda: backend.foreign_tenant("a"),
                  "unbound": backend.unbound}
         with binds[pin]():
             _refused(lambda: ALL_WRITES[operation](store))
-        assert observe(backend, store) == before
+        assert (observe(backend, store), observe(backend, theirs, "b")) == before
 
     @pytest.mark.parametrize("operation", sorted(ALL_WRITES))
     def test_every_write_succeeds_for_its_own_agent_and_is_observed(self, backend, operation):

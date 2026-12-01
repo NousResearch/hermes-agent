@@ -53,8 +53,9 @@ leveled reference backend: ``reference_reads_ignore_tenant`` drops the tenant ha
 ``reference_delete_skips_the_writer_boundary`` runs the delete's step around the boundary,
 ``reference_logs_the_failed_write`` logs a failed step with its live exception,
 ``reference_failed_write_is_a_subclass`` raises its own subclass of the port's error,
-``reference_failed_write_notes_the_value`` notes the value on the port's error, and
-``reference_logs_the_value_in_a_record_field`` logs the value in a record's ``extra``. Each
+``reference_failed_write_notes_the_value`` notes the value on the port's error,
+``reference_logs_the_value_in_a_record_field`` logs the value in a record's ``extra``, and
+``reference_refused_write_lands_on_the_bound_agent`` files a refused write on the bound agent. Each
 mutant declares, next to how it is applied, the suite test that must kill it; the harness
 (``test_mutants.py``) asserts that test is among the failures. Each mutant is applied by the
 ``backend`` fixtures when ``HERMES_SECRETS_MUTANT`` names it.
@@ -700,6 +701,26 @@ def reference_get_auth_reads_other_agents_records(monkeypatch):
     monkeypatch.setattr(MemorySecretStore, "get_auth", get_auth)
 
 
+def reference_refused_write_lands_on_the_bound_agent(monkeypatch):
+    """A write refused for another agent's pin first files the value on that bound agent's own
+    store: the store's agent sees nothing change, the bound agent does."""
+    from hermes_scope import current_scope
+    from hermes_secret_port import SecretPinRefused
+    from tests.conformance.secrets.reference import TENANT, MemorySecretStore
+    original = MemorySecretStore.set
+
+    def set(self, name, value, *, level):
+        scope = current_scope()
+        try:
+            if scope is not None and scope.tenant == TENANT and scope.agent != self.agent:
+                self.state["agent"].setdefault(scope.agent, {})[name] = value
+                raise SecretPinRefused("the bound agent is not this store's")
+            return original(self, name, value, level=level)
+        finally:
+            del value, level
+    monkeypatch.setattr(MemorySecretStore, "set", set)
+
+
 def _reference_boundary(*, raise_as=None, log_failure=False, note_args=False, log_args=False):
     """The reference writer boundary exactly as it is, but raising *raise_as(operation, key)* in
     place of the port's fixed error, logging the step's live failure when *log_failure*, noting
@@ -941,6 +962,10 @@ MUTANTS = {
         reference_logs_the_failed_write,
         _reference("TestReferencePinning::"
                    "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
+    "reference_refused_write_lands_on_the_bound_agent": (
+        reference_refused_write_lands_on_the_bound_agent,
+        _reference("TestReferencePinning::"
+                   "test_every_write_is_refused_for_any_pin_but_its_agents_and_changes_nothing[other_agent-set]")),
     "reference_failed_write_is_a_subclass": (
         reference_failed_write_is_a_subclass,
         _reference("TestReferencePinning::"

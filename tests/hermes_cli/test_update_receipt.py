@@ -12,6 +12,7 @@ Covers:
 import json
 import os
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -572,3 +573,53 @@ class TestPreUpdateBackupStep:
         empty = self._record(monkeypatch, args=args, snapshot_id=None, updates_cfg=updates_cfg)
         assert empty["skips"] == []
         assert [step["ok"] for step in empty["steps"]] == [False]
+
+
+class TestLatestReceiptIsNeverAPmRecord:
+    """``pm/receipt.py`` writes ``sync``/``plugin-check`` into the same latest.json pointer."""
+
+    def _write(self, receipt_home, name, payload, *, age=0.0):
+        directory = receipt_home / "logs" / "update_receipts"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / name
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        if age:
+            stamp = time.time() - age
+            os.utime(path, (stamp, stamp))
+        return path
+
+    def test_pm_pointer_does_not_hide_the_update_outcome(self, receipt_home):
+        # A plugin check that ran after the update took over the pointer.
+        self._write(receipt_home, "update_20261201_221043_1_abc.json", {
+            "update_id": "abc", "outcome": "success",
+            "stages": [{"name": "apply", "outcome": "success"}],
+            "pre_update": {"short_sha": "dd6c39f9"}, "post_update": {"short_sha": "e5cbd581"},
+        }, age=300)
+        self._write(receipt_home, "latest.json",
+                    {"kind": "plugin-check", "outcome": "updates-available"}, age=0)
+
+        latest = ur.read_latest_receipt()
+
+        assert latest is not None
+        assert latest["outcome"] == "success"
+        assert latest["update_id"] == "abc"
+        assert latest["stages"][0]["outcome"] == "success"
+
+    def test_updater_pointer_still_wins_normally(self, receipt_home):
+        payload = {"update_id": "def", "outcome": "success",
+                   "stages": [{"name": "apply", "outcome": "success"}],
+                   "pre_update": {"short_sha": "a"}, "post_update": {"short_sha": "b"}}
+        self._write(receipt_home, "update_20261201_221043_2_def.json", payload, age=300)
+        self._write(receipt_home, "latest.json", payload, age=0)
+
+        assert (ur.read_latest_receipt() or {}).get("update_id") == "def"
+
+    def test_only_pm_records_never_reads_as_an_update(self, receipt_home):
+        self._write(receipt_home, "latest.json", {"kind": "sync", "outcome": "ok"}, age=0)
+
+        latest = ur.read_latest_receipt()
+
+        assert latest is not None and latest["kind"] == "sync"
+
+    def test_no_receipts_at_all_is_none(self, receipt_home):
+        assert ur.read_latest_receipt() is None

@@ -142,3 +142,44 @@ def test_no_fragment_of_a_password_survives_the_background_process_output_cuts(t
         assert results[0]["status"] == "exited", results[0]
         seen = _redact_secret_source_content(json.dumps(results))
         assert not [frag for frag in fragments if frag in seen], (pad, seen[:300])
+
+
+def test_background_output_split_anywhere_reads_as_the_whole_text_scrub_after_exit():
+    """A value that is the start of a longer one (a password reused with a suffix) is held whole
+    until the longer one can no longer complete, and the text held back at exit is kept."""
+    import random
+
+    from agent.redaction.exact_stream import redact_exact_values
+    from terminal_backends.process_registry import ProcessSession
+
+    tts._register_piped_sudo_password("hunter2")
+    publish_secret_source_values(get_hermes_home(), {"DB_PASSWORD": "hunter2-Prod-DB!"})
+    rng = random.Random(7)
+    for _ in range(300):
+        text = "".join(rng.choice(["conn=", "hunter2", "hunter2-Prod-DB!", "hunter2-Pro", " ", "h", "-"])
+                       for _ in range(rng.randint(1, 8)))
+        cuts = sorted(rng.sample(range(1, len(text)), min(3, len(text) - 1)))
+        session = ProcessSession(id="proc_split", command="split")
+        for start, end in zip([0, *cuts], [*cuts, len(text)]):
+            session.append_output_if_running(text[start:end])
+        with session._lock:
+            session.mark_exited(0)
+        assert session.output_buffer == redact_exact_values(text), (text, cuts)
+
+
+@pytest.mark.platforms("posix")
+def test_killed_background_process_keeps_output_that_ends_in_a_value_prefix():
+    import time
+
+    from terminal_backends.process_registry import process_registry
+
+    tts._register_piped_sudo_password("hunter2")
+    session_id = json.loads(tt.terminal_tool("printf 'stage hun'; sleep 30", background=True, timeout=30))["session_id"]
+    deadline = time.time() + 10
+    while process_registry.get(session_id)._scrubber.held_back() != "hun" and time.time() < deadline:
+        time.sleep(0.05)
+
+    receipt = process_registry.kill_process(session_id)
+
+    assert receipt["status"] == "killed", receipt
+    assert receipt["output"] == "stage hun"

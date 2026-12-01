@@ -4,6 +4,7 @@ Split out of ``hermes_cli/doctor.py``."""
 from __future__ import annotations
 
 import os
+import re
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
@@ -15,12 +16,19 @@ def _has_provider_env_config(content: str) -> bool:
 
     Parsed with the runtime's own ``.env`` tokenizer, so the shipped template's commented-out
     ``# OPENROUTER_API_KEY=`` lines, empty assignments and names that merely contain a hint
-    (``STT_OPENAI_BASE_URL``) no longer count as a configured provider (#119105).
+    (``STT_OPENAI_BASE_URL``) no longer count as a configured provider (#119105). A value that is
+    only a ``${NAME}`` reference counts when the launch loader would expand it to something.
     """
     from agent.secret_scope import _parse_env_text
+    from hermes_cli.config import get_env_value
     from hermes_cli.doctor import _PROVIDER_ENV_HINTS
     assigned = _parse_env_text(content)
-    return any(str(assigned.get(key) or "").strip() for key in _PROVIDER_ENV_HINTS)
+
+    def _effective(value: str) -> bool:
+        ref = re.fullmatch(r"\$\{(\w+)\}", value.strip())
+        return bool(value.strip()) and (ref is None or bool(str(get_env_value(ref.group(1)) or "").strip()))
+
+    return any(_effective(str(assigned.get(key) or "")) for key in _PROVIDER_ENV_HINTS)
 
 
 # Legacy config keys still read for back-compat: warn-only with the modern replacement, never auto-migrated

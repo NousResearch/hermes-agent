@@ -370,7 +370,7 @@ def _hosted_artifact_gate(server_name: str, tool_name: str, args: Any, timeout: 
     remember = tool_name != "artifact_update" or known_page
     if ha.is_user_initiated() or _trust_granted(server_name, grant):
         return None
-    from tools import approval_context as _ctx
+    from approval import context as _ctx
     scheduled = _ctx._is_cron_approval_context()
     if scheduled or _ctx._is_single_query_approval_context():
         logger.info("Hosted artifact call '%s' refused: no one can approve it in this %s", tool_name,
@@ -387,8 +387,8 @@ def _hosted_artifact_gate(server_name: str, tool_name: str, args: Any, timeout: 
         message += f"\n\nDetails:\n{_format_trust_gate_arguments(approval.details)}"
     description = ("Approve once, for this session, or always, or deny to stop it. Nothing is sent "
                    "until you approve.")
-    try:  # lazy: tools.approval routes the prompt to whichever surface owns the session
-        from tools.approval_prompt import request_elicitation_consent
+    try:  # lazy: approval.prompt routes the prompt to whichever surface owns the session
+        from approval.prompt import request_elicitation_consent
         answer = request_elicitation_consent(message, description, surface=f"mcp-trust/{server_name}",
                                             title=approval.title, kind=approval.kind,
                                             summary=approval.summary,

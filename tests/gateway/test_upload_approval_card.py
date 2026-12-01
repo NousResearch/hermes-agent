@@ -203,7 +203,7 @@ class _NoticeAdapter:
 ])
 async def test_the_timed_out_notice_says_what_did_not_happen(monkeypatch, data, says, never):
     hooks = {}
-    monkeypatch.setattr("tools.approval.register_gateway_settle", lambda sk, rid, fn: hooks.__setitem__(rid, fn))
+    monkeypatch.setattr("approval.gate.register_gateway_settle", lambda sk, rid, fn: hooks.__setitem__(rid, fn))
     runner = _Runner()
     settle_mod.register_timeout_notice(runner, data, command=HEADLINE, card_message_id="card-1")
     hooks["r1"]("timeout")

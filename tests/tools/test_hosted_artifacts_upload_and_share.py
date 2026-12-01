@@ -99,14 +99,14 @@ def servers():
          patch.dict(mcp_tool._server_trust_levels, {SERVER: "full", "srv": "full"}, clear=True), \
          patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \
          patch("tools.mcp.handlers._trust_granted", return_value=False), \
-         patch("tools.approval_context._is_cron_approval_context", return_value=False), \
-         patch("tools.approval_context._is_single_query_approval_context", return_value=False):
+         patch("approval.context._is_cron_approval_context", return_value=False), \
+         patch("approval.context._is_single_query_approval_context", return_value=False):
         yield fakes
 
 
 def _call(server: str, tool: str, args: dict, answer: str = "accept"):
     handler = _mcp_handlers._make_tool_handler(server, tool, 30.0)
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value=answer) as consent:
+    with patch("approval.prompt.request_elicitation_consent", return_value=answer) as consent:
         raw = handler(args)
     return raw, consent
 
@@ -236,7 +236,7 @@ class TestNoCard:
 
     def test_a_broken_approval_system_refuses(self, servers):
         handler = _mcp_handlers._make_tool_handler(SERVER, "artifact_create", 30.0)
-        with patch("tools.approval_prompt.request_elicitation_consent", side_effect=RuntimeError("down")):
+        with patch("approval.prompt.request_elicitation_consent", side_effect=RuntimeError("down")):
             raw = handler({"title": "T", "files": []})
         assert "fail-closed" in json.loads(raw)["error"]
         assert servers[SERVER].calls == []
@@ -244,7 +244,7 @@ class TestNoCard:
 
 class TestNoOneToAsk:
     def test_a_scheduled_job_is_refused_with_how_to_allow_it(self, servers):
-        with patch("tools.approval_context._is_cron_approval_context", return_value=True):
+        with patch("approval.context._is_cron_approval_context", return_value=True):
             raw, consent = _call(SERVER, "artifact_create", {"title": "T", "files": []})
         consent.assert_not_called()
         error = json.loads(raw)["error"]
@@ -252,13 +252,13 @@ class TestNoOneToAsk:
         assert servers[SERVER].calls == []
 
     def test_a_one_shot_run_is_refused_too(self, servers):
-        with patch("tools.approval_context._is_single_query_approval_context", return_value=True):
+        with patch("approval.context._is_single_query_approval_context", return_value=True):
             raw, _ = _call(SERVER, "artifact_update", {"id": ID, "base_version": 1, "edits": []})
         assert "a run with no one to answer" in json.loads(raw)["error"]
         assert servers[SERVER].calls == []
 
     def test_always_lets_a_scheduled_job_upload(self, servers):
-        with patch("tools.approval_context._is_cron_approval_context", return_value=True), \
+        with patch("approval.context._is_cron_approval_context", return_value=True), \
              patch("tools.mcp.handlers._trust_granted", return_value=True):
             raw, _ = _call(SERVER, "artifact_create", {"title": "T", "files": []})
         assert json.loads(raw) == {"result": "ok"}
@@ -445,8 +445,8 @@ class TestUploadCardReachesClients:
     (and its reconnect snapshot, which is the same approval data); other consents are unchanged."""
 
     def _sent(self, monkeypatch, extra: dict) -> dict:
-        from tools import approval as mod
-        from tools import approval_context
+        from approval import gate as mod
+        from approval import context as approval_context
 
         monkeypatch.setattr(approval_context, "_fire_approval_hook", lambda *a, **k: None)
         sent: list[dict] = []
@@ -471,13 +471,13 @@ class TestUploadCardReachesClients:
         assert "title" not in sent and "kind" not in sent and "summary" not in sent
 
     def test_consent_sends_them_only_with_a_kind(self):
-        from tools import approval_prompt
+        from approval import prompt as approval_prompt
 
         captured = []
         with patch.object(approval_prompt._ctx, "get_current_session_key", return_value="s"), \
              patch.object(approval_prompt._ctx, "_is_single_query_approval_context", return_value=False), \
              patch.object(approval_prompt._ctx, "_is_gateway_approval_context", return_value=True), \
-             patch("tools.approval._gateway_notify_cb", return_value=lambda data: None), \
+             patch("approval.gate._gateway_notify_cb", return_value=lambda data: None), \
              patch.object(approval_prompt._gw, "_await_gateway_decision",
                           side_effect=lambda key, cb, data, surface: captured.append(data) or {"resolved": False}):
             approval_prompt.request_elicitation_consent("m", "d", title="Save this as a page you can share?",

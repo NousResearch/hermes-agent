@@ -182,11 +182,13 @@ def apply_server_url_to_env(env: dict[str, str], server_url: str) -> Optional[st
 # fail closed instead of serving last-good secrets over a revoked token.
 # The burst answer to profiles sharing one machine account is
 # `[429 Too Many Requests] ... Slow down! ... Try again in 1s` (#126831); a
-# server-side `[503 Service Unavailable]` is as transient as a DNS blip. Status
-# codes match only in bws's bracketed form so a UUID or exit code cannot hit them.
+# server-side `[503 Service Unavailable]` is as transient as a DNS blip. Transient
+# status codes match only in bws's bracketed form so a UUID or exit code cannot hit
+# them; a 401/403 counts only as a whole number (_BWS_AUTH_STATUS), never as digits
+# inside a correlation id, yet anywhere in the chain.
 _BWS_ERROR_RULES = (
     (ErrorKind.BINARY_MISSING, ("binary not available", "failed to invoke")),
-    (ErrorKind.AUTH_FAILED, ("unauthorized", "invalid token", "access token", "401", "403",
+    (ErrorKind.AUTH_FAILED, ("unauthorized", "invalid token", "access token",
                              "invalid_client", "invalid_grant", "400 bad request")),
     (ErrorKind.RATE_LIMITED, ("[429", "too many requests", "slow down", "rate limit")),
     (ErrorKind.TIMEOUT, ("timed out",)),
@@ -205,8 +207,14 @@ class BwsCommandError(RuntimeError):
         self.detail = detail
 
 
+_BWS_AUTH_STATUS = re.compile(r"\b40[13]\b")
+
+
 def _classify_bws_error(message: str) -> ErrorKind:
-    return classify_cli_error(message, _BWS_ERROR_RULES)
+    kind = classify_cli_error(message, _BWS_ERROR_RULES)
+    if kind is not ErrorKind.BINARY_MISSING and _BWS_AUTH_STATUS.search(message):
+        return ErrorKind.AUTH_FAILED
+    return kind
 
 
 def _bws_error_detail(exc: BaseException) -> str:

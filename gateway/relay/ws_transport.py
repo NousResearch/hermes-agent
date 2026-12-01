@@ -477,7 +477,11 @@ class WebSocketRelayTransport:
         if not headers and not self._handshake_succeeded and self._url in _CREDENTIALS_REQUIRED_URLS:
             raise RelayCredentialsMissing(_credentials_missing_message())
         self._dialed_without_credentials = not headers
-        self._descriptor_ready = asyncio.get_running_loop().create_future()
+        # A handshake() still waiting on an earlier dial (its socket dropped before the
+        # descriptor; this is the supervisor's re-dial) waits on this one: keep its future,
+        # so this dial's descriptor or credentials refusal reaches it.
+        if self._descriptor_ready is None or self._descriptor_ready.done():
+            self._descriptor_ready = asyncio.get_running_loop().create_future()
         self._dial_generation += 1
         # Fresh handshake generation: a reconnected connector re-sends one
         # descriptor per hello, so stale descriptors must not survive.

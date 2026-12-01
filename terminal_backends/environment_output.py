@@ -181,11 +181,13 @@ class _BoundedOutputCollector:
                 self._tail[0] = first[excess:]
                 self._tail_chars -= excess
 
-    def render(self, *, suffix: str = "") -> str:
-        """Render within ``max_chars``, preserving a required status suffix."""
+    def render(self, *, suffix: str = "", final: bool = True) -> str:
+        """Render within ``max_chars``, preserving a required status suffix. ``final=False`` (a
+        snapshot of a stream that goes on) leaves a partial secret prefix held back, so a value
+        that completes in a later chunk is still masked whole."""
         with self._lock:
             self._release_pending(final=True)
-            if self._scrubber is not None:
+            if self._scrubber is not None and final:
                 self._store_locked(self._scrubber.flush())
             if len(suffix) >= self.max_chars:
                 return suffix[-self.max_chars :]
@@ -210,6 +212,11 @@ class _BoundedOutputCollector:
             head_chars, tail_chars = head_tail_split(content_budget)
             rendered_tail = tail[-tail_chars:] if tail_chars else ""
             return head[:head_chars] + notice[:available] + rendered_tail + suffix
+
+    def held_back(self) -> str:
+        """The partial secret prefix a ``final=False`` render left out (raw; '' when none)."""
+        with self._lock:
+            return self._scrubber.held_back() if self._scrubber is not None else ""
 
 
 def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "") -> _BoundedOutputCollector:

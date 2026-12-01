@@ -18,7 +18,7 @@ from agent import redact_secret_sources
 from agent.redact import redact_sensitive_text
 from agent.redact_secret_sources import publish_secret_source_values
 from agent.tool_dispatch_helpers import _redact_secret_source_content
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from tools import terminal_tool as tt
 from terminal_backends import sudo as tts
 
@@ -108,3 +108,37 @@ def test_piped_password_is_masked_for_its_profile_only_and_survives_a_source_rep
         assert "Configured-env-sudo-pw" not in redact_sensitive_text("leftover: Configured-env-sudo-pw")
     with _profile(home_b):
         assert redact_sensitive_text("Configured-env-sudo-pw") == "Configured-env-sudo-pw"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("typed", ["hunter2", "t00r!"])
+def test_short_typed_password_is_masked_without_lowering_the_source_value_floor(tmp_path, monkeypatch, typed):
+    _cached_sudo_with_typed_password(tmp_path, monkeypatch)
+    tt.set_sudo_password_callback(lambda: typed)
+    tts._set_cached_sudo_password(typed)
+    publish_secret_source_values(get_hermes_home(), {"API_TOKEN": "abc1234"})  # vault-style, 7 chars
+
+    result = tt.terminal_tool("sudo true; cat; echo abc1234", timeout=30)
+    output = json.loads(_redact_secret_source_content(result))["output"]
+
+    assert typed not in output
+    assert output.splitlines() == [redact_secret_sources.REDACTED_SECRET_SOURCE_VALUE, "abc1234"]
+
+
+@pytest.mark.platforms("posix")
+def test_no_fragment_of_a_password_survives_the_background_process_output_cuts(tmp_path, monkeypatch):
+    from terminal_backends.process_registry import process_registry
+
+    secret_file = tmp_path / "leftover"
+    secret_file.write_text(TYPED, encoding="utf-8")
+    tts._register_piped_sudo_password(TYPED)
+    fragments = {TYPED[i:i + 4] for i in range(len(TYPED) - 3)}
+    # poll keeps the last 1000 chars, wait/completion the last 2000: back-to-back copies at three
+    # paddings put at least one of those cuts 4+ characters into a copy.
+    for pad in (0, 7, 14):
+        command = f"printf '%{pad}s' ''; for i in $(seq 300); do cat {secret_file}; done; sleep 0.3"
+        session_id = json.loads(tt.terminal_tool(command, background=True, timeout=30))["session_id"]
+        results = [process_registry.wait(session_id, timeout=20), process_registry.poll(session_id)]
+        assert results[0]["status"] == "exited", results[0]
+        seen = _redact_secret_source_content(json.dumps(results))
+        assert not [frag for frag in fragments if frag in seen], (pad, seen[:300])

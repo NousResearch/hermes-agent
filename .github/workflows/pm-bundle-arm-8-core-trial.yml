@@ -1,0 +1,147 @@
+# Temporary branch-only benchmark. Do not merge.
+name: PM payload ARM64 8-core benchmark
+on:
+  push:
+    branches: [ci/pm-bundle-arm-8-core-trial]
+    paths: ['.github/workflows/pm-bundle-arm-8-core-trial.yml']
+permissions:
+  contents: read
+jobs:
+  cold:
+    name: cold PM Bundle win32-arm64
+    runs-on: windows-latest-8-core-arm
+    timeout-minutes: 180
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          # Default to the exact candidate commit (github.sha); inputs.ref
+          # remains an escape hatch for a focused manual reproduction.
+          ref: 14c58b599d9c683feab93f99598cd48060aff219
+          persist-credentials: false
+          fetch-tags: true
+
+      # The bootstrap scripts need Python >= 3.11 (tomllib). Larger runners
+      # (ubuntu-latest-32-*) are provisioned with ubuntu-22.04 images whose
+      # system python3 is 3.10, so pin the bootstrap interpreter instead of
+      # trusting the image.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      # Keep the normal payload-only cache paths, but never read/write release keys.
+      - name: Describe payload-only dependency cache
+        id: payload-cache
+        shell: bash
+        env:
+          PAYLOAD_WORK: ${{ runner.temp }}/payload-job
+          PAYLOAD_CACHE: ${{ runner.temp }}/payload-inputs
+        run: |
+          python -S scripts/ci/desktop_build_cache.py describe \
+            --source "$GITHUB_WORKSPACE" --work "$PAYLOAD_WORK" --cache "$PAYLOAD_CACHE" \
+            --producer payload-test
+
+      - name: Restore trial dependency candidates
+        id: trial-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ join(fromJSON(steps.payload-cache.outputs.cache-paths), fromJSON('"\n"')) }}
+          key: pm-arm-benchmark-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.payload-cache.outputs.input-prefix }}
+          enableCrossOsArchive: 'false'
+          fail-on-cache-miss: 'false'
+
+      - name: Prepare native payload dependencies
+        id: prepare
+        shell: bash
+        env:
+          PAYLOAD_WORK: ${{ runner.temp }}/payload-job
+          PAYLOAD_CACHE: ${{ runner.temp }}/payload-inputs
+          PYTHONUTF8: '1'
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
+          "$bootstrap" -S -B scripts/bundles/native_build.py --prepare-only \
+            --source "$GITHUB_WORKSPACE" --work "$PAYLOAD_WORK" --cache "$PAYLOAD_CACHE" \
+            --out "$GITHUB_WORKSPACE/build/agent-payload" --ref HEAD
+
+      - name: Save trial dependency candidates
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ join(fromJSON(steps.payload-cache.outputs.cache-paths), fromJSON('"\n"')) }}
+          key: ${{ steps.trial-cache.outputs.cache-primary-key }}
+          enableCrossOsArchive: 'false'
+
+      - name: Assemble the prepared payload without dependency acquisition
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
+          "$bootstrap" -S -B scripts/bundles/native_build.py \
+            --prepared "$GITHUB_WORKSPACE/build/agent-payload.prepared.json"
+
+      - name: Smoke test the relocated payload (native launchers)
+        shell: bash
+        run: bash scripts/smoke-payload.sh build/agent-payload
+  warm:
+    name: warm PM Bundle win32-arm64
+    needs: cold
+    runs-on: windows-latest-8-core-arm
+    timeout-minutes: 180
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          # Default to the exact candidate commit (github.sha); inputs.ref
+          # remains an escape hatch for a focused manual reproduction.
+          ref: 14c58b599d9c683feab93f99598cd48060aff219
+          persist-credentials: false
+          fetch-tags: true
+
+      # The bootstrap scripts need Python >= 3.11 (tomllib). Larger runners
+      # (ubuntu-latest-32-*) are provisioned with ubuntu-22.04 images whose
+      # system python3 is 3.10, so pin the bootstrap interpreter instead of
+      # trusting the image.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      # Keep the normal payload-only cache paths, but never read/write release keys.
+      - name: Describe payload-only dependency cache
+        id: payload-cache
+        shell: bash
+        env:
+          PAYLOAD_WORK: ${{ runner.temp }}/payload-job
+          PAYLOAD_CACHE: ${{ runner.temp }}/payload-inputs
+        run: |
+          python -S scripts/ci/desktop_build_cache.py describe \
+            --source "$GITHUB_WORKSPACE" --work "$PAYLOAD_WORK" --cache "$PAYLOAD_CACHE" \
+            --producer payload-test
+
+      - name: Restore trial dependency candidates
+        id: trial-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ join(fromJSON(steps.payload-cache.outputs.cache-paths), fromJSON('"\n"')) }}
+          key: pm-arm-benchmark-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.payload-cache.outputs.input-prefix }}
+          enableCrossOsArchive: 'false'
+          fail-on-cache-miss: 'false'
+
+      - name: Prepare native payload dependencies
+        id: prepare
+        shell: bash
+        env:
+          PAYLOAD_WORK: ${{ runner.temp }}/payload-job
+          PAYLOAD_CACHE: ${{ runner.temp }}/payload-inputs
+          PYTHONUTF8: '1'
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
+          "$bootstrap" -S -B scripts/bundles/native_build.py --prepare-only \
+            --source "$GITHUB_WORKSPACE" --work "$PAYLOAD_WORK" --cache "$PAYLOAD_CACHE" \
+            --out "$GITHUB_WORKSPACE/build/agent-payload" --ref HEAD
+
+      - name: Assemble the prepared payload without dependency acquisition
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
+          "$bootstrap" -S -B scripts/bundles/native_build.py \
+            --prepared "$GITHUB_WORKSPACE/build/agent-payload.prepared.json"
+
+      - name: Smoke test the relocated payload (native launchers)
+        shell: bash
+        run: bash scripts/smoke-payload.sh build/agent-payload

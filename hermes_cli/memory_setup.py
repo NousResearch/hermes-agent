@@ -268,15 +268,18 @@ def cmd_setup(args) -> None:
 
     items = [(name, f"— {desc}") for name, desc, _ in providers]
     items.append(("Built-in only", "— MEMORY.md / USER.md (default)"))
-    builtin_idx = len(items) - 1
-    selected = _curses_select("Memory provider setup", items, default=builtin_idx, cancel_returns=_CANCELLED)
+    # Start on the active provider so Enter keeps it; "Built-in only" when none is set.
+    config = load_config()
+    if not isinstance(config.get("memory"), dict):
+        config["memory"] = {}
+    current_provider = config["memory"].get("provider") or ""
+    default_idx = next((i for i, (pname, _, _) in enumerate(providers) if pname == current_provider),
+                       len(items) - 1)
+    selected = _curses_select("Memory provider setup", items, default=default_idx, cancel_returns=_CANCELLED)
     if selected == _CANCELLED:
         _print_cancelled_setup()
         return
 
-    config = load_config()
-    if not isinstance(config.get("memory"), dict):
-        config["memory"] = {}
     if selected >= len(providers):
         config["memory"]["provider"] = ""
         save_config(config)

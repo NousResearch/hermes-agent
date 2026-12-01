@@ -608,7 +608,8 @@ def missing_dependencies_notice(name: str) -> str:
     packages; bundled, project-local and pip providers keep the generic notice."""
     from hermes_cli.plugins_loader import missing_dependencies_in
     provider_dir, user_dir = find_provider_dir(name), _get_user_plugins_dir()
-    if provider_dir is None or user_dir is None or not _loader.is_direct_child(provider_dir, user_dir):
+    # Lexical: a provider dir symlinked into the user plugins dir is still one PM builds.
+    if provider_dir is None or user_dir is None or provider_dir.parent != user_dir:
         return ""
     missing = missing_dependencies_in(provider_dir)
     return (f"Its Python dependencies are missing from the environment Hermes runs in ({', '.join(missing)}): "

@@ -9,14 +9,18 @@ import pytest
 from hermes_constants import get_hermes_home
 
 
-def _removed_provider_error():
+def _removed_provider_error(via_gateway: bool):
+    from gateway.run import _resolve_runtime_agent_kwargs_for_provider
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
     home = get_hermes_home()
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text(json.dumps({"model": {"provider": "openrouter", "default": "m"}}), encoding="utf-8")
     with pytest.raises(Exception) as caught:
-        resolve_runtime_provider(requested="sohuplus", target_model="m")
+        if via_gateway:  # the channel resolver wraps the resolver's AuthError in a RuntimeError
+            _resolve_runtime_agent_kwargs_for_provider("sohuplus", target_model="m")
+        else:
+            resolve_runtime_provider(requested="sohuplus", target_model="m")
     return caught.value
 
 
@@ -31,11 +35,11 @@ def _surface(exc, platform):
     return text, surface
 
 
-@pytest.mark.parametrize("platform_name", ["LOCAL", "TELEGRAM"])
-def test_removed_provider_pin_is_a_provider_choice_not_a_rejected_key(platform_name):
+@pytest.mark.parametrize("platform_name, via_gateway", [("LOCAL", False), ("TELEGRAM", False), ("TELEGRAM", True)])
+def test_removed_provider_pin_is_a_provider_choice_not_a_rejected_key(platform_name, via_gateway):
     from gateway.config import Platform
 
-    exc = _removed_provider_error()
+    exc = _removed_provider_error(via_gateway)
     text, surface = _surface(exc, getattr(Platform, platform_name))
 
     assert "Unknown provider 'sohuplus'" in text

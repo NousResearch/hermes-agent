@@ -228,3 +228,39 @@ def test_a_name_a_layer_overtook_is_still_never_a_frozen_launch_fallback(store, 
     _direct_load(home)
     assert KEY not in launch_profile_policy._build_launch_secret_scope(home)
 
+
+def test_the_sanitizer_never_writes_a_cleaned_store_value_over_a_newer_write(store, tmp_path, monkeypatch):
+    """The store published a credential with a non-ASCII character; its load's sanitizer read it,
+    and a managed load wrote its own value before the cleaned copy went back."""
+    provider, home = store
+    _serve(provider, home, {KEY: "t\u00f6ken"})
+    managed = tmp_path / "managed.env"
+    managed.write_text(f"{KEY}=managed-value\n", encoding="utf-8")
+    suffixes = env_loader._CREDENTIAL_SUFFIXES
+    held, reading, release = [None], threading.Event(), threading.Event()
+
+    class HoldWhileSanitizing(tuple):
+        def __iter__(self):  # first consulted for a name the sanitizer is about to clean
+            if threading.current_thread() is held[0] and not reading.is_set():
+                reading.set()
+                assert release.wait(10)
+            return super().__iter__()
+
+    monkeypatch.setattr(env_loader, "_CREDENTIAL_SUFFIXES", HoldWhileSanitizing(suffixes))
+    held[0] = threading.Thread(target=lambda: _direct_load(home), daemon=True)
+    held[0].start()
+    writer = threading.Thread(target=lambda: env_loader._load_dotenv_with_fallback(
+        managed, override=True, managed=True), daemon=True)
+    try:
+        assert reading.wait(10)
+        writer.start()
+        writer.join(0.5)  # lets an unfenced write land while the sanitizer holds the value it read
+    finally:
+        release.set()
+        held[0].join(10)
+        writer.join(10)
+    assert not held[0].is_alive() and not writer.is_alive()
+    assert os.environ.get(KEY) == "managed-value"
+    _serve(provider, home, {})
+    _direct_load(home)
+    assert os.environ.get(KEY) == "managed-value"

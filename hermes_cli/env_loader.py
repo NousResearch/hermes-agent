@@ -381,7 +381,15 @@ def _sanitize_loaded_credentials() -> None:
     Emits a one-line warning to stderr when characters are stripped. Silent stripping would mask copy-paste
     corruption (Unicode lookalike glyphs from PDFs / rich-text editors, ZWSP from web pages) as opaque
     provider-side "invalid API key" errors (see #6843).
+
+    Under the dotenv lock: a value it read and cleans is never written back over a newer dotenv
+    write of that name, which would also keep the newer write's place in the write order.
     """
+    with _DOTENV_LOCK:
+        _strip_non_ascii_credentials()
+
+
+def _strip_non_ascii_credentials() -> None:
     for key, value in list(os.environ.items()):
         if not any(key.endswith(suffix) for suffix in _CREDENTIAL_SUFFIXES):
             continue

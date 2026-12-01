@@ -17,10 +17,12 @@ from persistence.sqlite._state.errors import StateDbReplacedError
 from persistence import JsonValue, SessionId, SessionRowMissing
 from persistence.core.artifacts import SessionArtifacts
 from persistence.gateway.routing import (
-    ORPHAN_ADOPTION_MAX_GAP_S, NeverActivePrune, NeverActiveSession, OrphanReport, RecoveredPeerSession,
-    RoutingOrphanGc, TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name, probe_verdict,
+    ORPHAN_ADOPTION_MAX_GAP_S, CandidateRow, NeverActivePrune, NeverActiveSession,
+    OrphanReport, RecoveredPeerSession, RoutingOrphanGc, TopicAlreadyLinked, TopicBinding,
+    check_gc_bounds, classify_orphan_candidates, normalize_topic_profile_name, probe_verdict,
     route_namespace,
 )
+from persistence.authority.vocabulary import GC_BATCH_ROWS
 
 from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.core import _session_row_dict
@@ -307,7 +309,7 @@ class SQLiteRoutingRepository:
                                       Callable[[frozenset[str]],
                                                Iterable[str] | tuple[Iterable[str], Iterable[str]]]] = None,
                                   skip_namespaces: Iterable[str] = (),
-                                  batch_rows: int = 500,
+                                  batch_rows: int = GC_BATCH_ROWS,
                                   routing_scope: Optional[str] = None) -> RoutingOrphanGc:
         """Drop routing rows that can no longer route (the orphan GC pass; SQLite housekeeping,
         not a ``RoutingRepository`` family verb — the in-memory contract reference models no
@@ -339,22 +341,18 @@ class SQLiteRoutingRepository:
         key re-routed mid-window keeps its fresh route, and every write transaction stays far
         below the store's write patience. ``deleted`` and ``deleted_routes`` report the rows the
         deletes affected, not the rows the scan doomed. ``horizon_s < 0`` or ``batch_rows < 1``
-        raises ``ValueError``. Returns the counts, the delete-transaction count, the slowest
-        chunk's wall time and the dropped ``(routing_scope, session_key)`` pairs."""
-        if horizon_s < 0:
-            raise ValueError(
-                f"horizon_s must be >= 0, got {horizon_s!r}: a negative horizon builds a future "
-                "cutoff and GCs every young unmarked candidate, including one whose session row is "
-                "still to be written by the same sequence.")
-        if batch_rows < 1:
-            raise ValueError(f"batch_rows must be >= 1, got {batch_rows!r}")
+        raises ``ValueError`` at :func:`check_gc_bounds`. Returns the counts, the delete-transaction
+        count, the slowest chunk's wall time and the dropped ``(routing_scope, session_key)``
+        pairs."""
+        check_gc_bounds(horizon_s, batch_rows)
         now = time.time()
-        cutoff = now - float(horizon_s)
         with translated():
             holder = self._store.holder()
             with holder._read_ctx() as conn:
-                candidates = [dict(r) for r in conn.execute(
-                    ORPHAN_ROUTE_CANDIDATES_SQL, {"routing_scope": routing_scope})]
+                candidates = [CandidateRow(row["scope"], row["session_key"], row["updated_at"],
+                                           row["entry_json"], row["sid"])
+                              for row in conn.execute(
+                        ORPHAN_ROUTE_CANDIDATES_SQL, {"routing_scope": routing_scope})]
                 if not candidates:
                     # The healthy store's common case: short-circuit inside the same read
                     # transaction — an empty scan has no liveness to answer, so the sibling
@@ -365,33 +363,22 @@ class SQLiteRoutingRepository:
                 # One read statement per candidate inside the SAME read transaction: the exact
                 # predicate every routing save applies, so GC and save can never disagree.
                 fenced = [bool(conn.execute("SELECT " + ROUTE_RETIRED_SQL,
-                                            route_retired_params(row["session_key"],
-                                                                 row["entry_json"], now)).fetchone()[0])
+                                            route_retired_params(row.key, row.entry_json,
+                                                                 now)).fetchone()[0])
                           for row in candidates]
         # One probe call answers for every store this repository cannot see: its unresolved
         # namespaces join the caller's skip set here, at the keep arm, so an unreadable sibling
         # keeps its routes without the caller pre-enumerating failures — and without any read
         # ordering on a shared mutable carrying the fail-safe.
         live, unresolved = probe_verdict(
-            live_session_ids(frozenset(row["sid"] for row in candidates))
+            live_session_ids(frozenset(row.sid for row in candidates))
             if live_session_ids is not None else None)
-        skip = {str(namespace) for namespace in skip_namespaces} | unresolved
-        kept_live = kept_recent = kept_namespace = 0
-        doomed: list[tuple[str, str, str, str]] = []
-        for row, retired in zip(candidates, fenced):
-            sid = str(row["sid"])
-            ns = route_namespace(row["session_key"])
-            if sid in live:
-                kept_live += 1
-            elif ns in skip:
-                kept_namespace += 1
-            elif retired or (row["updated_at"] is not None and row["updated_at"] < cutoff):
-                # A fence proves the retirement, so the age gate cannot protect the row. A missing
-                # or young stamp is kept instead: a session row written after this route in the same
-                # sequence would leave exactly that shape, and the horizon covers it.
-                doomed.append((row["scope"], row["session_key"], ns, sid))
-            else:
-                kept_recent += 1
+        decision = classify_orphan_candidates(
+            candidates, fenced, live,
+            {str(namespace) for namespace in skip_namespaces} | unresolved,
+            now - float(horizon_s))
+        doomed = [(row.scope, row.key, route_namespace(row.key), row.sid)
+                  for row in decision.doomed]
         slowest = 0.0
         chunks = 0
         deleted_routes: list[tuple[str, str]] = []
@@ -404,8 +391,8 @@ class SQLiteRoutingRepository:
             slowest = max(slowest, time.monotonic() - started)
             chunks += 1
         return RoutingOrphanGc(scanned=len(candidates), deleted=len(deleted_routes),
-                               kept_live=kept_live, kept_recent=kept_recent,
-                               kept_namespace=kept_namespace, chunks=chunks,
+                               kept_live=decision.kept_live, kept_recent=decision.kept_recent,
+                               kept_namespace=decision.kept_namespace, chunks=chunks,
                                slowest_chunk_s=slowest, deleted_routes=tuple(deleted_routes))
 
     def prepare_topic_storage(self) -> None:

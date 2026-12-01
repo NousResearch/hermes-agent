@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
-from persistence.authority.vocabulary import RETRY_HORIZON_S
+from persistence.authority.vocabulary import GC_BATCH_ROWS, RETRY_HORIZON_S
 from utils import atomic_json_write
 
 if TYPE_CHECKING:
@@ -195,29 +195,20 @@ class SessionPersistenceMixin:
             if len(kept) < len(data):
                 atomic_json_write(sessions_file, kept, mode=0o600)
 
-    def gc_orphan_routes(self, *, horizon_s: float = RETRY_HORIZON_S, batch_rows: int = 500) -> int:
+    def gc_orphan_routes(self, *, horizon_s: float = RETRY_HORIZON_S,
+                         batch_rows: int = GC_BATCH_ROWS) -> int:
         """Drop ``gateway_routing`` rows that route nothing (the orphan GC pass).
 
-        ``SQLiteRoutingRepository.gc_orphan_routing_entries`` owns the keep/drop rule; this
-        wrapper decides only what that store cannot see. The routing index is shared by every
-        profile this gateway serves while each profile keeps its own session rows, so a pass
-        decides only THIS store's routing scope — a foreign scope's orphan is that scope's
-        owner's to drop — and a row this store has no session for is dead only once it is also
-        absent from every sibling profile store under the launch root. A profile store that
-        cannot be opened or read contributes its namespace to the skip list instead of a verdict
-        — an unresolvable sibling never marks another profile's live routes dead — and a profile
-        tree that cannot be listed at all skips the pass: a GC that could not look deletes
-        nothing, and the next interval retries. *horizon_s* defaults to
-        ``RETRY_HORIZON_S``, the routing family's one expiry horizon: route fences and retired
-        tombstones age at the same constant, so no second copy of the week decides anything.
-        Candidates older than *horizon_s* (and every row under a route fence, which proves the
-        retirement and whose id is never reused) drop in delete transactions of at most
-        *batch_rows* pairs, each far below the writer-mutex patience. Each of those transactions
-        marks the pairs it deletes and matches the scanned session id, so the marker — not this
-        pass's ordering — is what keeps a dropped route out of the next snapshot rewrite or legacy
-        import: the in-memory eviction and mirror strip below fire only for keys the deletes
-        actually affected and no writer has re-routed since, and a pass interrupted between chunks
-        re-mints nothing. Returns the rows deleted."""
+        ``SQLiteRoutingRepository.gc_orphan_routing_entries`` owns the keep/drop rule and the durable
+        per-chunk marking; this wrapper decides only what that store cannot see. The routing index
+        is shared by every profile this gateway serves while each profile keeps its own session
+        rows, so a pass decides only THIS store's routing scope, and a row is dead only once every
+        sibling profile store under the launch root also lacks its session. A sibling store that
+        cannot be opened or read contributes its namespace to the skip list instead of a verdict —
+        an unresolvable sibling never marks another profile's routes dead — and an unlistable
+        profile tree skips the pass: a GC that could not look deletes nothing, and the next
+        interval retries. *horizon_s* defaults to ``RETRY_HORIZON_S``, the routing family's one
+        expiry horizon. Returns the rows deleted."""
         store = self._routing_persistence
         if store is None:
             return 0

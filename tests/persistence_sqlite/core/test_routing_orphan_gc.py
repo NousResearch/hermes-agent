@@ -3,12 +3,11 @@
 Rows whose entry names a session id no store on the volume holds a row for persist forever
 otherwise: prune paths only sweep routes of rows they themselves delete, and the snapshot
 rewrite re-persists every in-memory entry — measured 20,302 of 26,939 rows orphaned on a
-production store on 2026-11-28. These cases pin the GC's keeps (live rows, caller-declared
-cross-profile liveness, young rows without a fence, skipped namespaces) and its drops
-(provable orphans at any age under a route fence; unmarked ones only past the horizon), and
-the batching that keeps every delete transaction far below the writer-mutex patience. The
-watcher's success-only lease rides at the bottom: it is the GC pass's scheduler, and this is
-the suite the pass ships with.
+production store on 2026-11-28. The keep/drop rule is one shared classifier,
+``classify_orphan_candidates``; the cases here pin the SQLite arms the verb owns around it: rows
+raw-seeded at a chosen age or racing the fence, the batched delete transactions and their
+receipt, scoped passes and delete-time identity rechecks, and at the bottom the watcher's
+success-only lease — it is the GC pass's scheduler, and this is the suite the pass ships with.
 """
 
 from __future__ import annotations

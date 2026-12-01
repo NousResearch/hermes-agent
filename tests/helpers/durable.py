@@ -24,6 +24,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+from persistence.authority.vocabulary import GC_BATCH_ROWS
+
 _MARKER = "__HERMES_DURABLE_READBACK__ "
 _ROOT = str(Path(__file__).resolve().parents[2])
 
@@ -137,7 +139,7 @@ def fresh_process_repo_gc(db_path, *, passes: int, horizon_s: float, batch_rows:
 
 
 def fresh_process_read_back(home, sessions_dir, *, gc_passes: int = 0, horizon_s: float = 3600.0,
-                            batch_rows: int = 500, rewrite: bool = False,
+                            batch_rows: int = GC_BATCH_ROWS, rewrite: bool = False,
                             routing_scope: str = "", load: bool = True) -> dict:
     """The D7 form: a fresh interpreter loads the routing index (the legacy import runs),
     optionally runs ``gc_passes`` ``SessionStore.gc_orphan_routes`` passes and a snapshot

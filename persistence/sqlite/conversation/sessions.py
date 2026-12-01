@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from persistence import AuthorityRefusal, RetiredSessionError, SessionId
-from persistence.authority.vocabulary import OwnerRule
+from persistence.authority.vocabulary import GC_BATCH_ROWS, OwnerRule
 from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
     END_REASON_SESSION_RESET, ArchiveChange, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
@@ -712,8 +712,8 @@ class SQLiteSessionRepository:
         if not ids:
             return found
         holder = self._store.holder()
-        for start in range(0, len(ids), 500):  # under the SQLite IN parameter cap
-            chunk = ids[start:start + 500]
+        for start in range(0, len(ids), GC_BATCH_ROWS):  # under the SQLite IN parameter cap
+            chunk = ids[start:start + GC_BATCH_ROWS]
             with refusals(holder):
                 found |= {str(row[0]) for row in holder._read_all(
                     f"SELECT id FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk)}

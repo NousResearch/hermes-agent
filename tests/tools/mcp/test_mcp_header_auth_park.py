@@ -262,3 +262,8 @@ def test_auth_mode_or_certificate_change_wakes_the_credentials_park(tmp_path, ch
         change = {"client_cert": str(tmp_path / "cert.pem")}
     _write_config({**entry, **change})
     assert not task._header_auth_inputs_unchanged()
+    # The woken attempt connects with the changed setting, not the dict the task started with.
+    assert {k: task._refresh_remote_config(dict(entry)).get(k) for k in change} == change
+
+    _write_config({**entry, "auth": ["oauth"]})  # a malformed edit while parked: the probe runs, the task lives
+    assert not task._header_auth_inputs_unchanged()

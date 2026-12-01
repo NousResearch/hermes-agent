@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, FrozenSet, Iterable, Optional
 
 from gateway.session_identity import receiving_bridge_home
-from gateway.whatsapp_identity import expand_whatsapp_aliases
+from gateway.whatsapp_identity import whatsapp_principals
 
 # Read-only floor every allowed user keeps under gating, so a non-admin can still discover what
 # they can do. ``user_allowed_commands`` only adds to this set, never restricts it.
@@ -183,12 +183,12 @@ _WHATSAPP_PLATFORMS = frozenset({"whatsapp", "whatsapp_cloud"})
 
 def _whatsapp_principal_matcher(bridge_home: Optional[Path]) -> Callable[[str, frozenset[str]], bool]:
     """WhatsApp hands a group sender over as a LID (``<id>@lid``) and a DM sender as a phone JID,
-    while operators list phone numbers: collapse both sides through the bridge's ``lid-mapping``
-    files, the way message authorization (``authz_mixin._principal_matches_allowlist``) does, read
-    from the bridge that received the message."""
+    while operators list phone numbers: a LID is that admin only when the bridge that received the
+    message mapped it to the listed phone. Digits alone never cross from LID to phone, since an
+    unmapped LID can spell a listed number."""
     def matches(user_id: str, admin_ids: frozenset[str]) -> bool:
-        sender = expand_whatsapp_aliases(user_id, bridge_home)
-        return bool(sender) and any(sender & expand_whatsapp_aliases(a, bridge_home) for a in admin_ids)
+        sender = whatsapp_principals(user_id, bridge_home)
+        return bool(sender) and any(sender & whatsapp_principals(a, bridge_home) for a in admin_ids)
     return matches
 
 

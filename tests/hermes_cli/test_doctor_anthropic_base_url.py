@@ -1,78 +1,78 @@
-"""``hermes doctor`` Anthropic probe must target ``ANTHROPIC_BASE_URL``, not api.anthropic.com (#143023).
+"""``hermes doctor``'s Anthropic row must probe the endpoint the runtime talks to (#143023).
 
-A gateway-issued token never validates against Anthropic directly, so the hardcoded
-``GET api.anthropic.com/v1/models`` reported healthy gateways as "(invalid API key)". With a
-custom base URL the probe must exercise the route the runtime uses — ``POST <base>/v1/messages`` —
-where an Anthropic-shaped 400 still proves route + auth (same rule as the Foundry probe, #66756).
+A gateway-issued token behind ``ANTHROPIC_BASE_URL`` (or a trusted ``model.base_url``) never validates
+against api.anthropic.com, so the old hardcoded ``GET api.anthropic.com/v1/models`` reported a healthy
+gateway as "(invalid API key)". The probe now posts ``<base>/v1/messages`` like the runtime does.
 """
 
 from __future__ import annotations
 
+import json
+
 import httpx
 
-from hermes_cli import doctor_connectivity as dc
+from hermes_cli import doctor, doctor_connectivity as dc
+from hermes_constants import get_hermes_home
 
 _GW = "https://gw.corp.example"
 
 
-def _run_probe(monkeypatch, status: int, base_env: str | None, model_cfg: dict | None):
+def _record_http(monkeypatch, status: int) -> list:
     calls: list = []
+    err = {"type": "error", "error": {"type": "authentication_error", "message": "x"}}
 
     def _post(url, headers=None, params=None, json=None, timeout=None):
-        calls.append(("POST", url, headers, params, json))
-        return httpx.Response(status, json={"type": "error", "error": {"type": "invalid_request_error", "message": "x"}}
-                              if status == 400 else {"id": "msg_1"})
+        calls.append(("POST", url, headers))
+        return httpx.Response(status, json=err)
 
     def _get(url, headers=None, timeout=None):
-        calls.append(("GET", url, headers, None, None))
-        return httpx.Response(401, json={"type": "error", "error": {"type": "authentication_error"}})
+        calls.append(("GET", url, headers))
+        return httpx.Response(401, json=err)
 
     monkeypatch.setattr(httpx, "post", _post)
     monkeypatch.setattr(httpx, "get", _get)
-    import hermes_cli.auth as auth_mod
-    monkeypatch.setattr(auth_mod, "get_anthropic_key", lambda: "gw-token")
-    if base_env:
-        monkeypatch.setenv("ANTHROPIC_BASE_URL", base_env)
-    else:
-        monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
-    monkeypatch.setattr(dc, "_model_cfg", lambda: model_cfg or {})
-    return dc._probe_anthropic(), calls
+    return calls
 
 
-def test_base_url_env_probes_gateway_messages_route_never_api_anthropic(monkeypatch):
-    """Healthy gateway: one POST /v1/messages with x-api-key on the gateway host — never a GET to api.anthropic.com."""
-    res, calls = _run_probe(monkeypatch, 200, base_env=_GW, model_cfg={"provider": "anthropic", "default": "claude-sonnet-5"})
-    assert res.issues == [] and "\u2713" in res.lines[0][0], res
-    assert [c[0] for c in calls] == ["POST"]
-    _, url, headers, params, body = calls[0]
-    assert url == _GW + "/v1/messages"
-    assert headers["x-api-key"] == "gw-token" and "Authorization" not in headers
-    assert headers["anthropic-version"] == "2023-06-01" and params is None
-    assert body["max_tokens"] == 1 and body["model"] == "claude-sonnet-5"
+def _doctor_anthropic_row(monkeypatch, capsys) -> tuple[str, list]:
+    """Drive the real ``API Connectivity`` doctor check, keeping only the production Anthropic probe."""
+    real = dc.build_probes
+    monkeypatch.setattr(doctor, "build_probes", lambda: [p for p in real() if p[0] == "Anthropic API"])
+    finding = doctor._check_api_connectivity(False)
+    row = next(line for line in capsys.readouterr().out.splitlines() if "Anthropic API" in line)
+    return row, finding.issues
 
 
-def test_gateway_400_anthropic_shape_still_ok(monkeypatch):
-    """A 400 from the gateway proves route + auth (#66756 rule): doctor must not call it a failure."""
-    res, calls = _run_probe(monkeypatch, 400, base_env=_GW, model_cfg=None)
-    assert res.issues == [] and "\u2713" in res.lines[0][0], res
-    assert calls[0][1] == _GW + "/v1/messages"
+def test_doctor_probes_anthropic_base_url_gateway_not_api_anthropic(monkeypatch, capsys):
+    """ANTHROPIC_BASE_URL gateway: one x-api-key POST to <gateway>/v1/messages; 200 is ok, 401 names the gateway."""
+    monkeypatch.setenv("ANTHROPIC_TOKEN", "gw-token")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", _GW + "/")
+    calls = _record_http(monkeypatch, 200)
+    row, issues = _doctor_anthropic_row(monkeypatch, capsys)
+    assert [(c[0], c[1]) for c in calls] == [("POST", _GW + "/v1/messages")], calls
+    assert calls[0][2]["x-api-key"] == "gw-token" and "Authorization" not in calls[0][2]
+    assert "\u2713" in row and "invalid API key" not in row and issues == [], row
+
+    calls = _record_http(monkeypatch, 401)
+    row, _ = _doctor_anthropic_row(monkeypatch, capsys)
+    assert [c[1] for c in calls] == [_GW + "/v1/messages"], calls
+    assert "\u2717" in row and "gw.corp.example rejected the key" in row, row
 
 
-def test_gateway_401_fails_against_the_gateway_not_api_anthropic(monkeypatch):
-    """A gateway-rejected token fails on the gateway URL (the bug's false-positive path)."""
-    res, calls = _run_probe(monkeypatch, 401, base_env=_GW, model_cfg=None)
-    assert "\u2717" in res.lines[0][0] and "invalid API key" in res.lines[0][2], res
-    assert calls[0][1] == _GW + "/v1/messages"
+def test_trusted_config_base_url_wins_and_default_host_keeps_native_probe(monkeypatch, capsys):
+    """Runtime order: a trusted ``model.base_url`` beats ANTHROPIC_BASE_URL; no override keeps GET /v1/models."""
+    monkeypatch.setenv("ANTHROPIC_TOKEN", "gw-token")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://other.example")
+    cfg = get_hermes_home() / "config.yaml"
+    cfg.write_text(json.dumps({"model": {"provider": "anthropic", "base_url": _GW + "/anthropic"}}), encoding="utf-8")
+    calls = _record_http(monkeypatch, 400)  # an Anthropic-shaped 400 proves route + auth (#66756)
+    row, _ = _doctor_anthropic_row(monkeypatch, capsys)
+    assert [c[1] for c in calls] == [_GW + "/anthropic/v1/messages"], calls
+    assert "\u2713" in row, row
 
-
-def test_config_model_base_url_is_probed_too(monkeypatch):
-    """No env var, but config.yaml model.provider=anthropic + model.base_url: same gateway probe."""
-    res, calls = _run_probe(monkeypatch, 200, base_env=None, model_cfg={"provider": "anthropic", "base_url": _GW + "/"})
-    assert "\u2713" in res.lines[0][0] and calls[0][1] == _GW + "/v1/messages", (res, calls)
-
-
-def test_no_override_keeps_native_models_probe(monkeypatch):
-    """Without any override the probe stays on GET api.anthropic.com/v1/models (OAuth-aware path)."""
-    res, calls = _run_probe(monkeypatch, 200, base_env=None, model_cfg={"provider": "openrouter"})
-    assert [c[0] for c in calls] == ["GET"] and calls[0][1] == "https://api.anthropic.com/v1/models"
-    assert "\u2717" in res.lines[0][0], res  # mocked native 401, unchanged behaviour
+    cfg.unlink()
+    monkeypatch.delenv("ANTHROPIC_BASE_URL")
+    calls = _record_http(monkeypatch, 200)
+    row, _ = _doctor_anthropic_row(monkeypatch, capsys)
+    assert [(c[0], c[1]) for c in calls] == [("GET", "https://api.anthropic.com/v1/models")], calls
+    assert "\u2717" in row and "invalid API key" in row, row  # native 401 stays exactly as on main

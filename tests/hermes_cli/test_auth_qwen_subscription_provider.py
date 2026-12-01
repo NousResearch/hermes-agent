@@ -568,6 +568,36 @@ def test_device_login_429_backs_off(device_env):
     assert sleeps[1] >= 30
 
 
+def test_device_login_5xx_backs_off(device_env):
+    import hermes_cli.auth_qwen_subscription as mod
+    sleeps = []
+    original = mod.time.sleep
+    mod.time.sleep = lambda s: sleeps.append(s)
+    try:
+        responses = [_Response(payload=_DEVICE_PAYLOAD),
+                     _Response(503, {"error": "server_error"}),
+                     _Response(payload=_token_payload())]
+        with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses) as post:
+            creds = _qwen_subscription_device_code_login(open_browser=False)
+    finally:
+        mod.time.sleep = original
+    assert post.call_count == 3
+    assert creds["api_key"] == "refreshed-at"
+    # A 5xx backs off by interval doubling (5 -> 10) like the CLI, with no Retry-After present.
+    # Dropping the >=500 arm leaves the 503 unhandled and this pin fails.
+    assert sleeps[1] >= 10
+
+
+def test_device_authorization_invalid_json_terminates(device_env):
+    # A WAF HTML challenge (HTTP 200, non-JSON) on device authorization must terminate as an
+    # AuthError inside the contract, not leak a raw ValueError (sibling of the refresh guard).
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(200, text="<html>challenge</html>")):
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_device_invalid_response"
+
+
 # ---------------------------------------------------------------------------
 # CLI schema boundaries: credentialSchema/deviceSchema, signIn
 # attempt lifecycle, device-stage cooldown, poll error dispatch

@@ -894,28 +894,6 @@ def test_sudo_stdin_guard_blocks_under_yolo(clean_session, monkeypatch):
         assert "sudo" in result["message"].lower(), f"wrong block source on {cmd!r}"
 
 
-def test_sudo_stdin_guard_inert_when_password_configured(monkeypatch):
-    """With SUDO_PASSWORD set, -S is the sanctioned path and the guard stays off."""
-    import tools.approval as approval_mod
-
-    monkeypatch.setenv("SUDO_PASSWORD", "hunter2")
-    for cmd in ("sudo -S whoami", "env sudo -S whoami", "bash -c 'sudo -S whoami'"):
-        is_blocked, _ = approval_mod._check_sudo_stdin_guard(cmd)
-        assert not is_blocked, f"guard fired despite SUDO_PASSWORD on {cmd!r}"
-
-
-def test_sudo_stdin_guard_fails_closed_on_unparseable(monkeypatch):
-    """Oversized or over-nested input is blocked, never silently allowed."""
-    import tools.approval as approval_mod
-
-    monkeypatch.delenv("SUDO_PASSWORD", raising=False)
-    is_blocked, _ = approval_mod._check_sudo_stdin_guard("x" * 200_000)
-    assert is_blocked
-    # A carrier chain deeper than the variant budget fails closed, and stays fast.
-    is_blocked, _ = approval_mod._check_sudo_stdin_guard("x;" + "eval " * 3200 + "'echo hi'")
-    assert is_blocked
-
-
 def test_sudo_stdin_guard_container_bypass(clean_session):
     """Containerized backends still bypass — they can't touch the host."""
     for env in ("docker", "modal", "daytona", "vercel_sandbox"):

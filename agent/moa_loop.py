@@ -299,7 +299,14 @@ def _auxiliary_picks_pool_key(provider: str, rt: dict[str, Any]) -> bool:
     if pool_provider.startswith("custom") or pool_provider != _normalize_aux_provider(provider):
         return False
     base = str(rt.get("base_url") or "").rstrip("/")
-    return all(str(entry.runtime_base_url or "").rstrip("/") == base for entry in pool.entries())
+    bases = {str(entry.runtime_base_url or "").rstrip("/") for entry in pool.entries()}
+    if "" in bases and len(bases) > 1:
+        # A row without its own URL (a seeded OAuth login) serves the provider's default endpoint.
+        from providers import get_provider_profile
+        profile = get_provider_profile(pool_provider)
+        bases = (bases - {""}) | {str(getattr(profile, "base_url", "") or "").rstrip("/")}
+        return bases <= {base}  # an unknown default ("") never matches a resolved URL
+    return bases - {""} <= {base}  # rows that all lack a URL serve whatever the resolver resolved
 
 
 def _call_runtime(runtime: dict[str, Any]) -> dict[str, Any]:

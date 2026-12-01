@@ -16,7 +16,8 @@
     "write-translations": "docusaurus write-translations",
     "write-heading-ids": "docusaurus write-heading-ids",
     "typecheck": "tsc -p . --noEmit",
-    "lint:diagrams": "ascii-guard lint --exclude-code-blocks docs"
+    "lint:diagrams": "ascii-guard lint --exclude-code-blocks docs",
+    "smoke:dev-deps": "node scripts/smoke-ws-parser.cjs && node scripts/smoke-dev-proxy.cjs"
   },
   "dependencies": {
     "@docusaurus/core": "3.10.2",
@@ -48,7 +49,8 @@
     "image-size": "npm:@nous-research/image-size@2.0.3",
     "tar": "7.5.24",
     "tinypool": "2.2.0",
-    "postcss-selector-parser": "7.1.6"
+    "postcss-selector-parser": "7.1.6",
+    "websocket-driver": "0.8.3"
   },
   "browserslist": {
     "production": [

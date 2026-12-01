@@ -177,6 +177,37 @@ describe('Desktop MCP client callback lifecycle', () => {
     expect(bridge.cancel.mock.invocationCallOrder[0]).toBeLessThan(openExternal.mock.invocationCallOrder[0])
   })
 
+  it('opens no browser when the pinned sign-in is cancelled while the unused listener is released', async () => {
+    const { bridge, openExternal, rpc } = harness()
+    let cancelled = false
+    setApiRequestConnection('local')
+    setApiRequestProfile('origin-profile')
+    bridge.cancel.mockImplementation(async () => {
+      cancelled = true
+
+      return true
+    })
+    rpc.mockImplementation(async (_connection, _profile, method) => {
+      if (method.endsWith('.start')) {
+        return { ...started, auth_url: 'https://idp.example/authorize?redirect_uri=http://localhost:8765/callback' }
+      }
+
+      return { ok: true }
+    })
+
+    const action = completeMcpDesktopOAuth({ serverName: 'reports', cancelled: () => cancelled })
+
+    await expect(action).rejects.toBeInstanceOf(McpOAuthCancelled)
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(rpc).toHaveBeenCalledWith(
+      'local',
+      'origin-profile',
+      'mcp.servers.oauth.cancel',
+      { name: 'reports', session_id: 'flow-1' },
+      60_000
+    )
+  })
+
   it.each([
     ['remote-gateway', undefined],
     ['local', 'remote']

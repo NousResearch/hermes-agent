@@ -544,6 +544,13 @@ export function mediaExtForMime(mime, fallback) {
     'audio/mp4': '.m4a',
     'audio/mpeg': '.mp3',
     'application/pdf': '.pdf',
+    // On-demand fetch v1 (spec §7, decision P-5): map the common document
+    // types explicitly so files without a clear name do not fall to `.bin`.
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+    'application/zip': '.zip',
+    'application/vnd.android.package-archive': '.apk',
   };
   return extMap[normalized] || fallback;
 }

@@ -49,6 +49,7 @@ import { createInteractiveSender, parseInteractiveConfig, parseButtonDirective, 
 import { createHistoryStore, extractMessageText, extractMessageMediaType, extractMessageQuoted } from './chat_history.js';
 import { createBanList } from './ban_list.js';
 import { createMediaKeyCapture, describeIngest, describeParse, parseCaptureConfig, mediaKeyState } from './media_key_capture.js';
+import { createMediaOnDemand } from './media_ondemand.js';
 import { createMediaDownloadProbe, classifyDownloadError, parseProbeConfig } from './media_download_probe.js';
 import {
   parseOwnerBanCommand,
@@ -109,6 +110,10 @@ installConsoleStamps();
 // The unix timestamp (in seconds) when this bridge process initialized.
 // Used to drop offline backlog messages that arrived while the bot was offline.
 const BRIDGE_START_TIME = Math.floor(Date.now() / 1000);
+
+function isGroupSlashCommand(text) {
+  return /^\/[a-zA-Z0-9_-]+/i.test(String(text || '').trim());
+}
 
 function getMessageTimestampSeconds(msg) {
   const raw = msg?.messageTimestamp;
@@ -616,6 +621,26 @@ const MEDIA_KEY_CAPTURE = createMediaKeyCapture({
   log: (msg) => { if (WHATSAPP_DEBUG) console.log(msg); },
 });
 MEDIA_KEY_CAPTURE.load();
+
+// Local patch (NOT upstream): on-demand media fetch, storage-lean
+// (spec DOC_ONDEMAND_SPEC.md, approved 27 Nov 2026).
+//
+// The bridge used to download media only inside `extractBridgeEvent`, AFTER
+// the owner-presence gate — so group documents never reached the cache.
+// This store captures ONLY the download key (mediaKey + CDN url) for every
+// media message, right after recordHistory and BEFORE any gate. No file is
+// downloaded at ingest; a file is downloaded only when the fleet asks for
+// that exact messageId via POST /media/fetch. Keys live in
+// ~/.hermes/whatsapp/media_keys.jsonl (0600, Manus 2 only) and are NEVER
+// returned by any endpoint or written to any log.
+const MEDIA_ONDEMAND = createMediaOnDemand({
+  dir: path.join(SESSION_DIR, '..'),
+  documentCacheDir: DOCUMENT_CACHE_DIR,
+  imageCacheDir: IMAGE_CACHE_DIR,
+  audioCacheDir: AUDIO_CACHE_DIR,
+  log: (msg) => { if (WHATSAPP_DEBUG) console.log(msg); },
+});
+MEDIA_ONDEMAND.load();
 
 // Local patch (NOT upstream): download-side instrumentation (see
 // media_download_probe.js).
@@ -2130,6 +2155,12 @@ async function startSocket() {
         mediaType,
         sender: m.key?.participant || (m.key?.fromMe ? 'me' : ''),
       })) stored += 1;
+      // Local patch (NOT upstream): on-demand media keys (spec
+      // DOC_ONDEMAND_SPEC.md §6.6). Capture the download key for sync'd media
+      // too, when the payload carries one — capture is passive (one JSONL row,
+      // no download, no reply). When the sync payload carries no key, capture
+      // records a `no_key` row so search can say so.
+      try { MEDIA_ONDEMAND.capture(m, { source: 'history_sync' }); } catch {}
     }
     if (Array.isArray(contacts) && contacts.length) contactBook.ingest(contacts);
     console.log(`[bridge] messaging-history.set: ${stored} message(s) stored${isLatest ? ' (latest chunk)' : ''}`);
@@ -2257,6 +2288,14 @@ async function startSocket() {
         }
       }
 
+      // Local patch (NOT upstream): on-demand media keys (spec
+      // DOC_ONDEMAND_SPEC.md §2-3). Capture ONLY the download key right after
+      // recordHistory and BEFORE any gate below can `continue` — that is the
+      // whole fix: group documents never passed the owner-presence gate, so
+      // their keys were never recorded and could never be fetched later.
+      // Passive ingest: one JSONL row, no download, no reply, never throws.
+      try { MEDIA_ONDEMAND.capture(msg, { source: 'upsert' }); } catch {}
+
       // Local patch: ignore offline backlog messages from while the bot was inactive.
       // When reconnecting after being offline (e.g. user was booted in Windows for days),
       // Baileys pushes unread/backlog messages from the past. We record them in history
@@ -2376,7 +2415,7 @@ async function startSocket() {
           const _raw = getMessageContent(msg);
           const _text = extractWakeText(_raw);
           const replyToBot = isReplyToBot(msg);
-          const isCommand = isDirectBotCommand(_text);
+          const isCommand = isGroup ? isGroupSlashCommand(_text) : isDirectBotCommand(_text);
           const mentionsJarvis = isGroup && !recentlySentIds.has(msg.key.id) && (isBotMentioned(msg) || replyToBot || isCommand);
           if (!mentionsJarvis) {
             emitDebugEvent({
@@ -2414,7 +2453,8 @@ async function startSocket() {
             const _text = extractWakeText(_raw);
             const replyToBot = isReplyToBot(msg);
             const isCommand = isDirectBotCommand(_text);
-            const isGroupJarvis = isGroup && (isBotMentioned(msg) || replyToBot || isCommand);
+            const isGroupCmd = isGroupSlashCommand(_text);
+            const isGroupJarvis = isGroup && (isBotMentioned(msg) || replyToBot || isGroupCmd);
             const isDmJarvis = !isGroup && (
               isCommand
               || isBotMentioned(msg)
@@ -2678,10 +2718,9 @@ async function startSocket() {
           const replyToBot = isReplyToBot(msg);
           const isCommand = isDirectBotCommand(body);
           const isMentioned = isBotMentioned(msg);
-          const called = isWakeTrigger(body, OWNER_WAKE_TRIGGERS)
-            || isCommand
-            || isMentioned
-            || replyToBot;
+          const called = isGroup
+            ? (isGroupSlashCommand(body) || isMentioned || replyToBot)
+            : (isWakeTrigger(body, OWNER_WAKE_TRIGGERS) || isCommand || isMentioned || replyToBot);
           if (isGroup && !called) {
             continue;
           }
@@ -4289,6 +4328,197 @@ app.delete('/media-downloads', (req, res) => {
   if (!_dlProbeAuthorized(req)) return res.status(403).json({ error: 'forbidden' });
   try {
     return res.json({ cleared: MEDIA_DL_PROBE.clear() });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Local patch (NOT upstream): on-demand media fetch, storage-lean
+// (spec DOC_ONDEMAND_SPEC.md, approved 27 Nov 2026).
+//
+// Only the download KEY is captured at ingest (see MEDIA_ONDEMAND.capture
+// in the upsert / history-sync handlers above); no file is stored until the
+// fleet asks for one exact messageId via POST /media/fetch. Keys never leave
+// Manus 2: no endpoint below returns mediaKey/url, and no log line here
+// prints them. The answer gates are untouched — these routes only read and
+// download, they never send a WhatsApp message.
+//
+// Shared helpers for the media routes.
+function _mediaResolveChat(rawChat) {
+  // Returns { chatId } or { error, status, ambiguous, contacts }.
+  const raw = String(rawChat || '').trim();
+  if (!raw) return { error: 'chat is required', status: 400 };
+  if (/^\d{5,}$/.test(raw.replace(/[^0-9]/g, '')) || raw.includes('@')) {
+    return { chatId: raw };
+  }
+  const matches = contactBook.resolve(raw, { limit: 10 });
+  if (matches.length === 0) return { error: `No saved contact matches "${raw}"`, status: 404 };
+  if (matches.length > 1) {
+    return { error: `"${raw}" is ambiguous — ${matches.length} contacts match`, status: 409, ambiguous: true, contacts: matches };
+  }
+  return { chatId: matches[0].jid };
+}
+
+function _mediaWib(tsSecondsValue) {
+  return new Date((Number(tsSecondsValue || 0) + 7 * 3600) * 1000).toISOString().replace('Z', '+07:00');
+}
+
+// GET /media/search?chat=<jid|name>&q=<filename>&from=<epoch>&to=<epoch>&sender=<jid>&mediaType=document&limit=20
+app.get('/media/search', (req, res) => {
+  try {
+    MEDIA_ONDEMAND.pruneFetched();
+    const resolved = _mediaResolveChat(req.query.chat);
+    if (resolved.error) {
+      return res.status(resolved.status).json({
+        error: resolved.error,
+        ...(resolved.ambiguous ? { ambiguous: true, contacts: resolved.contacts } : {}),
+      });
+    }
+    const chatId = resolved.chatId;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const from = req.query.from ? Number(req.query.from) : null;
+    const to = req.query.to ? Number(req.query.to) : null;
+    const sender = typeof req.query.sender === 'string' ? req.query.sender.trim() : '';
+    const mediaType = typeof req.query.mediaType === 'string' && req.query.mediaType.trim()
+      ? req.query.mediaType.trim()
+      : 'document';
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
+    const results = MEDIA_ONDEMAND.search({ chatId, q, from, to, sender, mediaType, limit });
+    // Merge history rows that have no captured key (old documents): show them
+    // as `no_key` so the caller knows WHY they cannot be fetched, instead of
+    // hiding them. History has no fileName — only body/mediaType.
+    const seen = new Set(results.map((r) => r.messageId));
+    if (results.length < limit) {
+      let historyRows = [];
+      try { historyRows = historyStore.read(chatId, { limit: 500 }); } catch {}
+      for (const h of historyRows) {
+        if (!h?.id || seen.has(h.id)) continue;
+        if (mediaType && h.mediaType && h.mediaType !== mediaType) continue;
+        if (from && h.ts < from * 1000) continue;
+        if (to && h.ts > to * 1000) continue;
+        if (sender && h.sender && h.sender !== sender) continue;
+        const bodyName = typeof h.body === 'string' && h.body.startsWith('[Document: ')
+          ? h.body.slice('[Document: '.length).replace(/\]$/, '')
+          : null;
+        if (q && bodyName && !bodyName.toLowerCase().includes(q.toLowerCase())) continue;
+        if (q && !bodyName && !(String(h.body || '').toLowerCase().includes(q.toLowerCase()))) continue;
+        const tsSec = Math.floor((Number(h.ts) || 0) / 1000);
+        results.push({
+          messageId: h.id,
+          chatId,
+          sender: h.sender || '',
+          ts: tsSec,
+          sentAtWib: _mediaWib(tsSec),
+          mediaType: h.mediaType || mediaType,
+          mime: '',
+          fileName: bodyName,
+          size: null,
+          keyStatus: 'no_key',
+          keyExpiresAt: null,
+        });
+        seen.add(h.id);
+        if (results.length >= limit) break;
+      }
+      results.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    }
+    return res.json({
+      query: { chat: chatId, q, from, to, sender, mediaType },
+      count: results.length,
+      ambiguous: false,
+      results,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /media/fetch {"chatId": "...", "messageId": "...", "force": true?}
+app.post('/media/fetch', async (req, res) => {
+  try {
+    if (!sock || connectionState !== 'connected') {
+      return res.status(503).json({ ok: false, error: 'not_connected', suggestion: 'bridge belum terhubung ke WhatsApp' });
+    }
+    const { chatId, messageId, force } = req.body || {};
+    if (!chatId || !messageId) {
+      return res.status(400).json({ ok: false, error: 'bad_request', detail: 'chatId and messageId are required' });
+    }
+    const result = await MEDIA_ONDEMAND.fetch({
+      chatId: String(chatId),
+      messageId: String(messageId),
+      force: force === true,
+      storedMsg: messageStore?.get?.(String(messageId)) || null,
+      downloadMedia: async (mediaMsg) => downloadMediaMessage(mediaMsg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }),
+      writeMediaFile: defaultWriteMediaFile,
+      mediaExtForMime,
+    });
+    if (!result.ok) {
+      const statusByError = { not_found: 404, key_expired: 410, no_key: 422, too_large: 413, disk_full: 507, cdn_gone: 502, fetch_failed: 502 };
+      return res.status(statusByError[result.error] || 500).json(result);
+    }
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: 'fetch_failed', detail: err.message });
+  }
+});
+
+// GET /media/download?chatId=...&messageId=... — backup path only; the
+// primary fleet path stays SCP via SSH (spec §2 Tahap D / §4.3).
+app.get('/media/download', (req, res) => {
+  try {
+    MEDIA_ONDEMAND.pruneFetched();
+    const chatId = String(req.query.chatId || '');
+    const messageId = String(req.query.messageId || '');
+    if (!chatId || !messageId) return res.status(400).json({ error: 'chatId and messageId are required' });
+    const st = MEDIA_ONDEMAND.status(chatId, messageId);
+    if (!st || st.fetchStatus === 'not_fetched') return res.status(404).json({ error: 'not_fetched', suggestion: 'POST /media/fetch dulu' });
+    if (st.fetchStatus === 'expired') return res.status(410).json({ error: 'file_expired', suggestion: 'fetch ulang selama kunci masih berlaku' });
+    if (st.fetchStatus === 'failed' || st.fetchStatus === 'too_large') return res.status(404).json({ error: 'file_missing', suggestion: 'fetch ulang' });
+    if (!st.path) return res.status(404).json({ error: 'file_missing', suggestion: 'fetch ulang' });
+    // Defence in depth: never serve a path outside the media caches, even
+    // though the path only ever comes from our own manifest.
+    const allowedDirs = [DOCUMENT_CACHE_DIR, IMAGE_CACHE_DIR, AUDIO_CACHE_DIR];
+    const resolvedPath = path.resolve(st.path);
+    if (!allowedDirs.some((d) => resolvedPath.startsWith(path.resolve(d) + path.sep))) {
+      return res.status(403).json({ error: 'forbidden' });
+    }
+    if (!existsSync(resolvedPath)) return res.status(404).json({ error: 'file_missing', suggestion: 'fetch ulang' });
+    return res.sendFile(resolvedPath, {
+      headers: {
+        'Content-Type': st.mime || 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${String(st.fileName || 'file').replace(/["\r\n]/g, '_')}"`,
+      },
+    }, (err) => {
+      if (err && !res.headersSent) res.status(500).json({ error: err.message });
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /media/status?chatId=...&messageId=...
+app.get('/media/status', (req, res) => {
+  try {
+    const chatId = String(req.query.chatId || '');
+    const messageId = String(req.query.messageId || '');
+    if (!chatId || !messageId) return res.status(400).json({ error: 'chatId and messageId are required' });
+    const st = MEDIA_ONDEMAND.status(chatId, messageId);
+    if (!st) return res.status(404).json({ error: 'not_found' });
+    return res.json(st);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /media?chatId=...&messageId=... — deletes the FETCHED file only;
+// the captured key stays so the file can be fetched again while valid.
+app.delete('/media', (req, res) => {
+  try {
+    const chatId = String(req.query.chatId || '');
+    const messageId = String(req.query.messageId || '');
+    if (!chatId || !messageId) return res.status(400).json({ error: 'chatId and messageId are required' });
+    const deleted = MEDIA_ONDEMAND.deleteFetched(chatId, messageId);
+    if (!deleted) return res.status(404).json({ ok: false, error: 'not_fetched' });
+    return res.json({ ok: true, deleted: true });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

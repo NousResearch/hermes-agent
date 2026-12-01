@@ -100,6 +100,21 @@ def test_profile_arms_with_the_root_callback_url_not_its_stale_copy(tmp_path, mo
     assert _arm_from_config()["agent_callback_url"] == ROOT_CHRONOS["callback_url"]
 
 
+def test_profile_verifies_socket_fires_with_the_root_settings(tmp_path, monkeypatch):
+    """The gateway's ``cron-fire`` control-socket verb verifies through ``verify_fire``: run as a
+    profile, it must check the root's audience, JWKS and issuer like both HTTP fire routes."""
+    from plugins.cron_providers.chronos import ChronosCronScheduler
+
+    enter_stale_profile(tmp_path, monkeypatch)
+    seen = {}
+    monkeypatch.setattr("plugins.cron_providers.chronos.verify.get_fire_verifier",
+                        lambda: lambda **kw: seen.update(kw) or {"sub": "fire"})
+
+    assert ChronosCronScheduler().verify_fire("tok") == {"sub": "fire"}
+    assert seen == {"token": "tok", "expected_audience": ROOT_CHRONOS["expected_audience"],
+                    "jwks_or_key": ROOT_CHRONOS["nas_jwks_url"], "issuer": ROOT_CHRONOS["portal_url"]}
+
+
 def test_root_config_refs_expand_from_the_root_secrets_inside_a_profile_scope(tmp_path, monkeypatch):
     """A multiplexed request for a profile binds that profile's home AND its secret scope; a
     ``${VAR}`` in the root config must still expand from the root's ``.env``, not the profile's."""

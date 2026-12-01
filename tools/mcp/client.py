@@ -72,7 +72,7 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
 
 # ---- Optional MCP SDK: availability probe now, symbol import on first use ----
 
-_MCP_AVAILABLE = _MCP_HTTP_AVAILABLE = _MCP_NEW_HTTP = _MCP_LEGACY_HTTP = False
+_MCP_HTTP_AVAILABLE = _MCP_NEW_HTTP = _MCP_LEGACY_HTTP = False
 _MCP_SAMPLING_TYPES = _MCP_NOTIFICATION_TYPES = _MCP_ELICITATION_TYPES = False
 _MCP_MESSAGE_HANDLER_SUPPORTED = _MCP_LOGGING_CALLBACK_SUPPORTED = False
 sse_client = None
@@ -83,14 +83,18 @@ LATEST_PROTOCOL_VERSION = "2025-03-26"
 # MCP-Protocol-Version header must be seeded from THIS one.
 LATEST_HANDSHAKE_VERSION = LATEST_PROTOCOL_VERSION
 
-# Importing ``mcp`` costs ~260ms, so it is deferred to first use (_ensure_mcp_sdk); availability
-# is decided now via find_spec so every ``if not _MCP_AVAILABLE`` gate / patch / skipif holds.
-try:
-    _MCP_AVAILABLE = importlib.util.find_spec("mcp") is not None
-except Exception:
-    _MCP_AVAILABLE = False
-if not _MCP_AVAILABLE:
-    logger.debug("mcp package not installed -- MCP tool support disabled")
+def _mcp_sdk_present() -> bool:
+    try:
+        return importlib.util.find_spec("mcp") is not None
+    except Exception:
+        return False
+
+
+# Keep imports lazy. None means no SDK was visible at startup and we can look again;
+# explicit False still disables probing (including tests that patch availability).
+_MCP_AVAILABLE: Optional[bool] = True if _mcp_sdk_present() else None
+if _MCP_AVAILABLE is None:
+    logger.debug("mcp package not installed -- will check again on first use")
 
 ClientSession: Any = None
 # True once the probe settled: every SDK import either loaded or is genuinely absent from this
@@ -176,18 +180,24 @@ def _describe_import_error(exc: Optional[BaseException]) -> Optional[str]:
 def _ensure_mcp_sdk() -> bool:
     """Import the optional ``mcp`` SDK on first use; return availability. Thread-safe: callers
     block on the lock until the holder has published every flag. A transient import failure is
-    reported for that call and retried on the next one; only a definitive outcome is remembered.
-    Honors a test-patched ``_MCP_AVAILABLE=False`` (no import) and pre-installed mocks (a
+    reported for that call and retried on the next one. An SDK missing at startup can
+    become available without a restart. Honors a test-patched ``_MCP_AVAILABLE=False`` (no import) and pre-installed mocks (a
     ``ClientSession`` the probe did not bind means no re-import)."""
     global _MCP_SDK_IMPORT_ATTEMPTED, _MCP_AVAILABLE, _MCP_HTTP_AVAILABLE, _MCP_NEW_HTTP, _MCP_LEGACY_HTTP
     global _MCP_SAMPLING_TYPES, _MCP_NOTIFICATION_TYPES, _MCP_ELICITATION_TYPES, sse_client
     global _MCP_MESSAGE_HANDLER_SUPPORTED, _MCP_LOGGING_CALLBACK_SUPPORTED, LATEST_HANDSHAKE_VERSION
     global _JSONRPC_METHOD_NOT_FOUND, _MCP_SDK_PROBED_SESSION, _MCP_HTTP_IMPORT_ERROR, _MCP_SDK_IMPORT_ERROR
-    if not _MCP_AVAILABLE:
+    if _MCP_AVAILABLE is False:
         return False
     if _MCP_SDK_IMPORT_ATTEMPTED or (ClientSession is not None and ClientSession is not _MCP_SDK_PROBED_SESSION):
-        return _MCP_AVAILABLE
+        return _MCP_AVAILABLE is True
     with _MCP_SDK_IMPORT_LOCK:
+        if _MCP_AVAILABLE is False:
+            return False
+        if _MCP_AVAILABLE is None:
+            if not _mcp_sdk_present():
+                return False
+            _MCP_AVAILABLE = True
         if _MCP_SDK_IMPORT_ATTEMPTED or (ClientSession is not None and ClientSession is not _MCP_SDK_PROBED_SESSION):
             return _MCP_AVAILABLE
         # A re-probe (an earlier pass was unsettled) only ever upgrades: a value a previous pass

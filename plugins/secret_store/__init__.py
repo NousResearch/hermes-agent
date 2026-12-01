@@ -9,7 +9,12 @@ Providers load in-process only: under ``plugins.isolation: host`` a user provide
 the caller's scope. Typed proxies with a scope envelope on every call are a follow-up.
 
 A user provider's module is named after its canonical directory, so same-named providers in two
-profiles (and their sibling modules) never share a module or its import-time state."""
+profiles (and their sibling modules) never share a module or its import-time state.
+
+A user provider's ``plugin.yaml`` declares ``kind: exclusive`` or no ``kind`` at all (its
+``register_secret_store`` / ``SecretStoreProvider`` markers then make it exclusive): the general
+plugin manager leaves an exclusive plugin to this loader, but imports one declared
+``kind: standalone`` itself when ``plugins.enabled`` lists it, so its code would run twice."""
 
 from __future__ import annotations
 

@@ -584,9 +584,9 @@ async def test_delegate_completion_preserves_real_route_ownership(
 @pytest.mark.parametrize("config, delivered_to", [
     ({}, None), ({"_delegate_from": ""}, None), ({"_delegate_from": "gone-parent"}, None),
     ({"_chat_adopted": True}, "worker"), ("marked", "parent"), ("over_hop_limit", None), ("taken_over", "parent"),
-    ("taken_over_newer_chat", None), ("taken_over_other_key", None),
+    ("taken_over_newer_chat", None), ("taken_over_other_key", None), ("taken_over_keyless_worker", "parent"),
 ], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit", "taken_over",
-        "taken_over_newer_chat", "taken_over_other_key"])
+        "taken_over_newer_chat", "taken_over_other_key", "taken_over_keyless_worker"])
 async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
     tmp_path, request, private_db_probe_cleanup, config, delivered_to,
 ):
@@ -628,6 +628,9 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
                 "UPDATE sessions SET model_config = json_remove(model_config, '$._chat_adopted') WHERE id = 'worker'"))
         if config == "taken_over_newer_chat":  # another chat row on the key: the owner proof fails
             seed_session(db, "newer-chat", "telegram", session_key=entry.session_key, chat_id="owner-chat")
+        if config == "taken_over_keyless_worker":  # the proof runs on the route's key, not the worker row's
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET session_key = NULL WHERE id = 'worker'"))
         if config == "taken_over_other_key":  # the chat row belongs to another route key
             raw_holder(db)._execute_write(lambda conn: conn.execute(
                 "UPDATE sessions SET session_key = 'agent:main:telegram:dm:elsewhere' WHERE id = ?", (parent,)))

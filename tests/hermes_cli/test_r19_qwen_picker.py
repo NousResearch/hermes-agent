@@ -157,3 +157,14 @@ def test_provider_model_ids_degrades_on_unexpected_shape(sub_env, tmp_path, body
          patch("httpx.post", return_value=_Response(payload=_TOKEN)):
         ids = provider_model_ids("qwen-subscription")
     assert isinstance(ids, list) and ids  # degrades to a usable catalog, never crashes
+
+
+def test_picker_catalog_http_error_degrades_to_cached_ids(sub_env, tmp_path):
+    # A 401/5xx catalog response (raise_for_status) must degrade to the CLI-cached ids, never
+    # serve the error body's decoy catalog. Dropping raise_for_status would parse the decoy ids.
+    _write_creds(tmp_path)
+    decoy = {"data": [{"id": "decoy-model"}]}
+    with patch("httpx.get", return_value=_Response(401, payload=decoy)), \
+         patch("httpx.post", return_value=_Response(payload=_TOKEN)):
+        ids = _picker_hook()(False)
+    assert ids == ["qwen4-max"]  # CLI-cached fallback; the 401 decoy catalog is never served

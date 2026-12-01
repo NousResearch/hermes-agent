@@ -372,6 +372,13 @@ def _format_offending_chars(value: str, limit: int = 3) -> str:
     return ", ".join(seen)
 
 
+def _cleaned_credential(key: str, value: str) -> str:
+    """*value* as ``_sanitize_loaded_credentials`` leaves it: non-ASCII stripped from a credential name."""
+    if value.isascii() or not any(key.endswith(suffix) for suffix in _CREDENTIAL_SUFFIXES):
+        return value
+    return value.encode("ascii", errors="ignore").decode("ascii")
+
+
 def _sanitize_loaded_credentials() -> None:
     """Strip non-ASCII from credential env vars (``_CREDENTIAL_SUFFIXES``) so the codebase never sees them.
 
@@ -380,11 +387,9 @@ def _sanitize_loaded_credentials() -> None:
     provider-side "invalid API key" errors (see #6843).
     """
     for key, value in list(os.environ.items()):
-        if not any(key.endswith(suffix) for suffix in _CREDENTIAL_SUFFIXES):
+        cleaned = _cleaned_credential(key, value)
+        if cleaned == value:
             continue
-        if value.isascii():
-            continue
-        cleaned = value.encode("ascii", errors="ignore").decode("ascii")
         os.environ[key] = cleaned
         if key in _WARNED_KEYS:
             continue
@@ -507,10 +512,11 @@ def _capture_launch_environ() -> None:
 
 def launch_supplied(name: str) -> bool:
     """Whether ``os.environ[name]`` still holds the value this process was launched with (before its first
-    dotenv load). A value set or replaced since — by a dotenv file, a save, or code — is not."""
+    dotenv load; credential cleanup by ``_sanitize_loaded_credentials`` included). A value set or replaced
+    since — by a dotenv file, a save, or code — is not."""
     with _DOTENV_LOCK:
-        launch = _LAUNCH_ENVIRON or {}
-        return name in launch and os.environ.get(name) == launch[name]
+        launch = (_LAUNCH_ENVIRON or {}).get(name)
+        return launch is not None and os.environ.get(name) in (launch, _cleaned_credential(name, launch))
 
 
 def environ_before_dotenv(name: str) -> str | None:

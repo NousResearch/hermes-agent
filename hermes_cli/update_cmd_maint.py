@@ -457,6 +457,9 @@ def _keep_replaced_state_db(state_path: Path, kept: Path) -> None:
     pairs = [(source.with_name(source.name + suffix), kept.with_name(kept.name + suffix))
              for suffix in _SQLITE_FILE_SUFFIXES]
     argv = [sys.executable, "-c", _COPY_ASIDE_CHILD, *(os.fspath(path) for pair in pairs for path in pair)]
+    # A backup that failed after its first step reaches the fallback, which copies again: a -wal
+    # kept by the first copy must not sit beside a main file the second copy replaced.
+    _discard_kept_state_db(kept)
     try:
         try:
             done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, check=False,
@@ -523,7 +526,10 @@ def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[st
         finally:
             conn.close()
 
-    wanted = tables(snap_state)
+    try:
+        wanted = tables(snap_state)
+    except sqlite3.Error:
+        return []  # the snapshot verified before the restore; unreadable now proves nothing about state.db
     try:
         found = tables(state_path)
     except sqlite3.Error:

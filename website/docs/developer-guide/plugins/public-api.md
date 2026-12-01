@@ -228,3 +228,4 @@ with a name allows that one name only.
 | `hermes_cli.config_providers` | `get_custom_provider_tls_settings` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `hermes_cli.config_root` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
+| `hermes_cli.config_root` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |

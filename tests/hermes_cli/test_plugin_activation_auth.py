@@ -84,7 +84,7 @@ def test_notifier_activates_only_the_requested_profile(backend, monkeypatch, gat
 
     assert result is not None and result.get("ok") is True, result
     assert result["activation"]["name"] == "activation-probe"
-    assert (target / "activation-marker").read_text(encoding="utf-8") == "loaded"
+    assert (target / "activation-marker").read_text(encoding="utf-8-sig") == "loaded"
     assert not (other / "activation-marker").exists()
 
 
@@ -146,7 +146,7 @@ def test_plugin_load_failure_is_visible_after_successful_gateway_reload(backend,
     result = plugins_activation.activate_plugin_now("activation-probe", in_process=False)
     hint = plugins_activation.activation_hint(result)
 
-    assert (root / "activation-marker").read_text(encoding="utf-8") == "attempted"
+    assert (root / "activation-marker").read_text(encoding="utf-8-sig") == "attempted"
     assert response is not None
     assert response == {"ok": False, "error": "Plugin did not load in the backend"}
     assert result["gateway_reloaded"] is True

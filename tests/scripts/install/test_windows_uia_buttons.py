@@ -26,10 +26,14 @@ import pytest
 
 pytestmark = pytest.mark.platforms("windows")
 HELPER = Path(__file__).resolve().parents[3] / "tests" / "install" / "e2e-assets" / "windows-uia-buttons.ps1"
+# PowerShell ends a single-quoted string on any of these, not only ASCII ', and the redesigned
+# About page has a "What’s new" button. Doubling a quote keeps it literal.
+PS_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
 
 
 def _ps_array(items: list[str]) -> str:
-    return "@(" + ", ".join("'" + item.replace("'", "''") + "'" for item in items) + ")"
+    quoted = ("'" + "".join(c * 2 if c in PS_SINGLE_QUOTES else c for c in item) + "'" for item in items)
+    return "@(" + ", ".join(quoted) + ")"
 
 
 def _pick(names: list[str], patterns: list[str] | None = None) -> str:

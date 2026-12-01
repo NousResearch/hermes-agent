@@ -353,6 +353,20 @@ def test_stale_open_empty_prune_detaches_a_child(backend, scope_a):
     assert child is not None and child.parent_session_id is None
 
 
+def test_stale_open_empty_prune_sweeps_a_local_conversation_only_whole(backend, scope_a):
+    store_a = backend.open(scope_a)
+    now = time.time()
+    _seed(
+        backend, scope_a,
+        _payload("soe-conv-own", source="tool", messages=[], started_at=now - 3 * _DAY),
+        _payload("soe-conv-seg", source="tool", started_at=now - 3 * _DAY),
+    )
+    store_a.runtime.seed_local_receipt("soe-conv-own", {"session_id": "soe-conv-own", "lineage": ["soe-conv-own", "soe-conv-seg"]})
+    # CONTRACT: an empty segment of a local reset conversation whose other segment is kept is spared, as retire_prunable fences it.
+    assert store_a.maintenance.prune_stale_open_empty_sessions(media_root=MEDIA_ROOT) == ()
+    assert store_a.sessions.get(SessionId("soe-conv-own")) is not None
+
+
 def test_prune_counts_mirror_candidates_and_open_skips(backend, scope_a):
     store_a = backend.open(scope_a)
     _seed(

@@ -222,18 +222,18 @@ def run_auto_prune_and_vacuum(
         # open row keeps weighing on every live-session iteration. Isolated like the VACUUM step:
         # a failing reap must not starve the sweep or the throttle stamp below it.
         report_startup_progress(900.0, phase="state_db_auto_open_empty_reap")
+        # The post-delete work (hook, media, transcript files) sits inside the same boundary, and
+        # ``reaped`` is bound before it runs: a failure there keeps the freed rows in the count
+        # (and in the VACUUM consideration) and still lets the sweep and the throttle stamp run.
+        reaped: tuple = ()
         try:
             reaped = store.maintenance.prune_stale_open_empty_sessions(media_root=media_root)
+            if reaped:
+                logger.info("state.db auto-maintenance: deleted %d stale open empty session(s)", len(reaped))
+                after_sessions_removed(store, store_home, reaped, reason="prune", sessions_dir=sessions_dir)
         except Exception as exc:  # health: allow BLE001 -- a failing reap never blocks the sweep
             logger.warning("state.db stale open-empty reap failed: %s", exc)
-            reaped = ()
-        # The count is recorded before the post-delete work, so a failure there does not
-        # zero the reap out of the result (and out of the VACUUM consideration) for rows
-        # that were in fact freed.
         result["reaped_open_empty"] = reaped_count = len(reaped)
-        if reaped:
-            logger.info("state.db auto-maintenance: deleted %d stale open empty session(s)", reaped_count)
-            after_sessions_removed(store, store_home, reaped, reason="prune", sessions_dir=sessions_dir)
         report_startup_progress(900.0, phase="state_db_auto_sweep")
         closed = store.maintenance.sweep_orphaned_sessions(
             max_idle_seconds=float(retention_days) * 86400.0,

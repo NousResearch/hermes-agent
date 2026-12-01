@@ -358,6 +358,21 @@ def test_run_auto_prune_reaps_stale_open_empty_rows(backend, scope_a, sessions_d
     assert [event[1] for event in events if event[0] == "hook"] == ["on_session_delete"]
 
 
+def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope_a, sessions_dir, events, monkeypatch):
+    store = backend.open(scope_a)
+    _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
+
+    def _boom(_sessions_dir, _session_id):
+        raise OSError("transcript unlink boom")
+
+    monkeypatch.setattr(session_retention, "remove_session_files", _boom)
+    result = _prune(store, scope_a, _Admin(), retention_days=90)
+    # CONTRACT: the reap's post-delete cleanup failing still counts the freed row, and the orphan sweep and throttle stamp after it run.
+    assert result == {"skipped": False, "pruned": 0, "reaped_open_empty": 1, "closed": 1, "vacuumed": False, "freelist_ratio": 0.0}
+    assert store.sessions.get(SessionId("s-open-cli")).end_reason == "startup_orphan_reap"
+    assert store.state_meta.get("last_auto_prune") is not None
+
+
 # ── collect_retired_media and collect_retired_spillover ──────────────────────
 
 

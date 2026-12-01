@@ -705,6 +705,7 @@ gateway:
     bad_request: "⚠️ Il servizio del modello AI ha rifiutato questa richiesta. Prova a riformulare il messaggio, oppure usa /model per cambiare modello."
     connection_interrupted: "⚠️ La connessione al servizio del modello AI si è interrotta a metà richiesta — di solito è un problema temporaneo. Usa /retry per riprovare; se continua, esegui `hermes doctor` sull'host."
     unreachable: "⚠️ Il servizio del modello AI non è raggiungibile al momento — l'endpoint del modello configurato non è in esecuzione o è irraggiungibile. Attendi un momento e usa /retry; se persiste, esegui `hermes doctor` sull'host."
+    timeout: "⏱️ L'endpoint del modello non ha risposto entro il tempo limite. Controlla il servizio del modello e la connettività, poi usa /retry. Se persiste, esegui `hermes doctor` sull'host."
     connection_unknown: "⚠️ Hermes non è riuscito a raggiungere il servizio del modello AI (nessun altro dettaglio dall'SDK). Usa /retry per riprovare; se persiste, esegui `hermes doctor` sull'host."
     context_overflow: "⚠️ Questa conversazione è diventata troppo lunga perché io possa leggerla tutta insieme. Usa /compress per accorciare la cronologia, oppure /new per iniziare una nuova conversazione."
     usage_limit_resets: "⏱️ Il limite di utilizzo del servizio del modello AI è stato raggiunto; si azzera tra {window}. Dopo usa /retry, oppure /model per cambiare modello."
@@ -819,6 +820,8 @@ gateway:
     detail_undo_many: "Rimuove dalla cronologia gli ultimi {count} turni utente."
   hooks:
     command_blocked: "Il comando `/{command}` è stato bloccato da un hook."
+  start:
+    welcome: "👋 Pronto. Inviami un messaggio o usa /help per vedere l'elenco dei comandi."
   prompt_command:
     start_failed: "Impossibile avviare /{command} — riprova."
   learn:

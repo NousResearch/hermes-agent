@@ -10,6 +10,7 @@ from typing import Any, Callable, Optional
 
 from autoschedule.config.schema import AutoScheduleConfig, load_autoschedule_config
 from autoschedule.discovery.project_discovery import ProjectDiscoveryEngine
+from autoschedule.execution.tick_runner import TickOutcome, run_tick
 from autoschedule.discovery.task_discovery import TaskDiscoveryEngine
 from autoschedule.discovery.task_normalization import TaskNormalizer
 from autoschedule.intelligence.project_intelligence import ProjectIntelligenceEngine
@@ -400,6 +401,64 @@ class AutoScheduleScheduler:
                     job.agent_id = agent.agent_id
                     self.job_queue.update_job(job)
                     logger.info(f"Started job {job.job_id} on agent {agent.name}")
+
+        # Execute one runnable job behind all gates (tick-runner module:
+        # capacity → gated execution → verification → recovery).
+        self._execute_one_job()
+
+    def _execute_one_job(self) -> Optional[TickOutcome]:
+        """Run one queued job per tick; planning_only never executes.
+
+        The runner re-checks every execution gate (allow_shell, capacity) per
+        job; this method only adds the scheduler-level mode gate and reports
+        the outcome through the existing callbacks.
+        """
+        if self.autoschedule_config.mode == "planning_only":
+            return None
+        try:
+            outcome = run_tick(
+                self.autoschedule_config.execution,
+                queue=self.job_queue,
+                workload=self.workload_manager,
+                project_lookup=self._lookup_project,
+            )
+            if not outcome.ran:
+                logger.debug(f"Tick executed no job: {outcome.reason}")
+                return outcome
+
+            logger.info(
+                f"Tick ran job {outcome.job_id}: status={outcome.status}"
+                + (
+                    f", verified={outcome.verified}"
+                    if outcome.verified is not None
+                    else ""
+                )
+            )
+            job = self.job_queue.get_job(outcome.job_id) if outcome.job_id else None
+            if job is not None:
+                if job.status == JobStatus.COMPLETED:
+                    self._fire_callback(self._on_job_complete, job)
+                elif job.status in (JobStatus.FAILED, JobStatus.BLOCKED):
+                    self._fire_callback(self._on_job_fail, job, job.error or "")
+            return outcome
+        except Exception:
+            logger.exception("Tick execution failed")
+            return None
+
+    @staticmethod
+    def _fire_callback(callback, *args) -> None:
+        if callback is None:
+            return
+        try:
+            callback(*args)
+        except Exception as e:
+            logger.error(f"Callback failed: {e}")
+
+    def _lookup_project(self, job: ScheduledJob):
+        for project in self.project_discovery.discover_projects():
+            if project.project_id == job.project_id:
+                return project
+        return None
 
     def _build_prioritization_context(
         self, projects: list[Project], tasks: list[Task]

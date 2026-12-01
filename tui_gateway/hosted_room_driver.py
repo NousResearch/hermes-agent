@@ -648,12 +648,12 @@ class HostedRoomRuntime:
                 # own writes (which wakeup()) or an out-of-process write it must eventually
                 # notice: back the recheck off toward the idle ceiling instead of re-reading
                 # the store every poll on profiles that host nothing (#143256).
-                if self._wake.wait(delay):
-                    delay = self.poll_interval_seconds
-                elif self._idle_tick:
-                    delay = min(delay * 2.0, self.idle_poll_backoff_max_seconds)
-                else:
-                    delay = self.poll_interval_seconds
+                # A pass that found rooms (or failed) waits the base interval, whatever the idle
+                # streak before it reached; a wakeup ends the streak.
+                delay = delay if self._idle_tick else self.poll_interval_seconds
+                woke = self._wake.wait(delay)
+                delay = (min(delay * 2.0, self.idle_poll_backoff_max_seconds) if self._idle_tick and not woke
+                         else self.poll_interval_seconds)
         finally:
             while True:
                 with self._status_lock:

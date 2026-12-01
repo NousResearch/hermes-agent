@@ -213,3 +213,31 @@ def test_a_message_typed_during_the_wait_is_answered_after_the_waited_message():
         s.release.set()
 
     assert [t["user"] for t in s.turns[1:]] == [INTERRUPT, third]
+
+
+def test_a_turn_that_ends_between_abandonment_and_render_hands_its_steer_on_once():
+    """The worker the monitor gave up on can still finish before the render reads its result: the
+    leftover steer is delivered by whichever of the render and the next chat() sees it first, once."""
+    steer = "also check todo.md"
+    s = _Scenario()
+    p_loop, p_creds, p_route, p_init = s.patches()
+    settle = s.cli._chat_settle_turn
+
+    def worker_finishes_then_settle(turn):
+        s.agent.steer(steer)
+        s.release.set()
+        threading.Thread.join(s.worker, 5)  # the real join: the patched one passes at once here
+        return settle(turn)
+
+    try:
+        with p_loop, p_creds, p_route, p_init, patch.object(s.cli, "_chat_settle_turn", worker_finishes_then_settle):
+            s.cli.chat("long task that triggers compression")
+        assert not s.worker.is_alive()
+        assert s.cli._pending_input.get_nowait() == INTERRUPT
+        with p_loop, p_creds, p_route, p_init:
+            s.second_chat.set()
+            assert s.cli.chat(INTERRUPT) == "done"
+    finally:
+        s.release.set()
+
+    assert s.cli._pending_input_items() == [steer], "the leftover steer was queued twice"

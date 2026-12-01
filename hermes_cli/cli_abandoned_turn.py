@@ -90,14 +90,21 @@ def wait_for_abandoned_turn(cli) -> bool:
     if record.session_id == cli.session_id:
         adopt_turn_state(cli, record.turn, record.owner)
     # A /steer the stopping turn never absorbed (typed while this wait ran, or before it): its render
-    # already ran with no result, so hand it on here as the next turn, as _chat_render_turn does.
-    leftover_steer = record.turn.result.get("pending_steer") if record.turn.result else None
+    # may have run before the result existed, so hand it on here as the next turn.
+    deliver_leftover_steer(cli, record.turn)
+    return True
+
+
+def deliver_leftover_steer(cli, turn) -> None:
+    """Queue a /steer the turn finished before absorbing as the next user turn, once: the render and
+    the next ``chat()``'s wait both look, and an abandoned worker can finish between the two."""
+    leftover_steer = turn.result.pop("pending_steer", None) if turn.result else None
     if leftover_steer:
         from agent.i18n import t
+        from cli import _cprint
         preview = leftover_steer[:60] + ("..." if len(leftover_steer) > 60 else "")
         _cprint(f"\n{t('cli.chat.delivering_leftover_steer', preview=preview)}")
         cli._pending_input.put(leftover_steer)
-    return True
 
 
 def defer_message(cli, message, images, voice_input) -> None:

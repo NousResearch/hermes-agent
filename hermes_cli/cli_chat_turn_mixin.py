@@ -23,7 +23,8 @@ from typing import Optional
 from agent.i18n import t
 
 from hermes_cli.cli_abandoned_turn import (
-    AbandonedTurn, adopt_turn_state, defer_message, stamp_settled_session, wait_for_abandoned_turn,
+    AbandonedTurn, adopt_turn_state, defer_message, deliver_leftover_steer, stamp_settled_session,
+    wait_for_abandoned_turn,
 )
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
 
@@ -808,12 +809,7 @@ class CLIChatTurnMixin:
                 _cprint(f"\n{t('cli.chat.sending_after_interrupt', preview=preview)}")
             self._pending_input.put(payload)
 
-        # A /steer the agent finished before absorbing becomes the next user turn.
-        _leftover_steer = turn.result.get("pending_steer") if turn.result else None
-        if _leftover_steer:
-            preview = _leftover_steer[:60] + ("..." if len(_leftover_steer) > 60 else "")
-            _cprint(f"\n{t('cli.chat.delivering_leftover_steer', preview=preview)}")
-            self._pending_input.put(_leftover_steer)
+        deliver_leftover_steer(self, turn)  # a /steer the agent finished before absorbing
 
         return response
 

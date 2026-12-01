@@ -223,12 +223,13 @@ class FileSyncManager:
         per ``sync_interval`` unless *force* or ``HERMES_FORCE_FILE_SYNC=1``. Transactional:
         state is committed only if ALL operations succeed; on failure it rolls back so the
         next cycle retries everything."""
-        with self._transaction_lock, self._owner_scope():
-            self._sync_transaction(force=force)
+        with self._transaction_lock, self._owner_scope() as in_owner:
+            if in_owner:  # an unavailable owner config skips this cycle: never upload another profile
+                self._sync_transaction(force=force)
 
-    def _owner_scope(self):
+    def _owner_scope(self, *, teardown: bool = False):
         """Resolve get_files_fn, config and lock paths against the owning profile."""
-        return profile_home_scope(self._hermes_home)
+        return profile_home_scope(self._hermes_home, teardown=teardown)
 
     def _sync_transaction(self, *, force: bool = False) -> None:
         """Execute one sync cycle while holding the per-manager lock."""
@@ -325,8 +326,8 @@ class FileSyncManager:
         complete; concurrent gateway sandboxes are serialized via a file lock."""
         # teardown_in_progress: a GC pass inside this sync-back hands another env's cleanup off
         # instead of re-taking the .sync.lock flock this thread holds (#158591).
-        with self._transaction_lock, self._owner_scope(), teardown_in_progress():
-            # The home in effect: the owner's once bound, so the lock and the file mapping agree.
+        with self._transaction_lock, self._owner_scope(teardown=True), teardown_in_progress():
+            # The home in effect (the owner's once bound): the same home get_files_fn maps into.
             self._sync_back_transaction(hermes_home=hermes_home or get_hermes_home())
 
     def _sync_back_transaction(self, hermes_home: Path | None = None) -> None:

@@ -5,14 +5,7 @@ import json
 import threading
 from collections import OrderedDict
 
-
-POLICY_PREFIX = 'gateway.local_policy.v1:'
-# Must match idx_state_meta_local_lineage in persistence/sqlite/_schema_ddl.py (structurally,
-# not byte-for-byte: SQLite compares parsed expressions) or local_lineage_index falls back to a scan.
-LOCAL_LINEAGE_LEN_EXPR = (
-    "(CASE WHEN key GLOB '" + POLICY_PREFIX + "*' AND json_valid(value) "
-    "THEN json_array_length(value, '$.lineage') END)"
-)
+from persistence.sqlite._schema_ddl import LOCAL_LINEAGE_LEN_EXPR, POLICY_PREFIX
 
 
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'

@@ -27,18 +27,28 @@ _PRE_TOOL = [
 ]
 
 
-@pytest.mark.parametrize(("tally", "script", "flagged"), [
-    ({}, None, True),
-    ({"tool_calls_attempted": 1, "tool_calls_refused": 0}, None, None),  # a tool was dispatched
-    ({}, "consume_trigger.sh", None),  # the pre-run script already ran (and may have used its trigger)
-], ids=["pre-tool", "tool-dispatched", "pre-run-script"])
-def test_run_job_flags_only_a_pre_tool_locked_turn(tmp_path, tally, script, flagged):
+_SCOPED_MANUAL = {"manual_run_prompt": "scope this run to invoice 42"}
+_EXTRA_FIRE = {"fire_claim": {"at": "2026-01-01T00:00:00+00:00", "by": "m:1", "extra_slot": "2026-01-02T09:00:00+00:00"}}
+
+
+@pytest.mark.parametrize(("tally", "script", "fields", "flagged"), [
+    ({}, None, {}, True),
+    ({"tool_calls_attempted": 1, "tool_calls_refused": 0}, None, {}, None),  # a tool was dispatched
+    ({}, "consume_trigger.sh", {}, None),  # the pre-run script already ran (and may have used its trigger)
+    ({}, "monitor_source.sh", {"monitor": True}, None),  # the monitor stored the changed hash already
+    ({}, None, _SCOPED_MANUAL, None),  # completion consumes the one-fire prompt
+    ({}, None, _EXTRA_FIRE, None),  # a run-now keeps the pending slot a re-run would move
+], ids=["pre-tool", "tool-dispatched", "pre-run-script", "monitor-source", "scoped-manual", "extra-fire"])
+def test_run_job_flags_only_a_pre_tool_locked_turn(tmp_path, tally, script, fields, flagged):
     job = {"id": "storage-busy-job", "name": "test", "prompt": "hello", "model": "test-model"}
     if script:
-        scripts = get_hermes_home() / "scripts"
+        # The monitor source resolves under the run's profile home (patched below), the pre-run script under HERMES_HOME.
+        scripts = (tmp_path if fields.get("monitor") else get_hermes_home()) / "scripts"
         scripts.mkdir(parents=True, exist_ok=True)
         (scripts / script).write_text("#!/bin/sh\necho ready\n")
-        job["script"] = script
+        job["monitor_script" if fields.get("monitor") else "script"] = script
+    else:
+        job.update(fields)
     fake_db = MagicMock()
     fake_db.get_compression_tip.side_effect = lambda session_id: session_id
     seen = {}

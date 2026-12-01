@@ -68,38 +68,36 @@ def test_never_logged_in_is_debug_but_a_dead_credential_warns(caplog, monkeypatc
     assert "hermes model" in quiet  # the goal judge still gets the remediation text
 
 
-def test_resolver_no_login_error_is_debug_not_warning(caplog, monkeypatch, tmp_path):
-    """The resolver's own "never logged in" error carries ``code=nous_auth_missing``.
+def test_never_logged_in_vision_walk_logs_no_nous_warning(caplog, monkeypatch, tmp_path):
+    """The vision auto chain's Nous step (real resolver, no Nous login) must log no WARNING.
 
-    ``test_never_logged_in_is_debug_but_a_dead_credential_warns`` builds that error WITHOUT a code;
-    ``resolve_nous_access_token`` does not. A code alone therefore cannot mean "a credential existed
-    and failed", or every auto-route pass nags a user who never chose Nous.
+    The resolver raises "not logged in" WITH ``code=nous_auth_missing``; the walk then reaches the
+    ``_try_nous`` and ``resolve_provider_client`` summaries too, so all three sites are covered.
     """
     _reset(monkeypatch)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from hermes_cli.auth import resolve_nous_access_token
+    from agent.auxiliary_client import resolve_provider_client
 
-    with pytest.raises(AuthError) as raised:
-        resolve_nous_access_token()
-    assert raised.value.code == "nous_auth_missing", raised.value
+    with caplog.at_level(logging.DEBUG):
+        assert resolve_provider_client("nous", None, is_vision=True) == (None, None)
 
-    with caplog.at_level(logging.DEBUG, logger="agent.auxiliary_unavailable"):
-        detail = unavailable.record_nous_credential_failure(raised.value)
-
-    levels = {rec.levelno for rec in caplog.records if detail in rec.getMessage()}
-    assert levels == {logging.DEBUG}, caplog.records
+    assert "not logged into Nous Portal" in (unavailable.nous_credential_failure_detail() or "")
+    warned = [rec.getMessage() for rec in caplog.records if rec.levelno >= logging.WARNING and "Nous" in rec.getMessage()]
+    assert warned == []
 
 
-def test_dead_credential_with_missing_code_still_warns(caplog, monkeypatch):
-    """A ``nous_auth_missing*`` code with logged-in state IS a dead credential and must still warn.
+def _unreadable_auth_store(provider):
+    raise OSError("auth.json unreadable")
 
-    Guards the fix's other half: the missing-code family falls through to the persisted-state check
-    instead of being silenced outright. Patches the binding production reads (the function late-imports
-    ``get_provider_auth_state``, so the module attribute is the seam).
-    """
+
+@pytest.mark.parametrize("state_reader", [
+    lambda provider: {"tokens": {"access_token": "stale"}},
+    _unreadable_auth_store,
+], ids=["stored-login", "unreadable-store"])
+def test_dead_credential_with_missing_code_still_warns(caplog, monkeypatch, state_reader):
+    """A ``nous_auth_missing*`` code still warns when a login is stored, or the store can't be read."""
     _reset(monkeypatch)
-    monkeypatch.setattr("hermes_cli.auth.get_provider_auth_state",
-                        lambda provider: {"tokens": {"access_token": "stale"}})
+    monkeypatch.setattr("hermes_cli.auth.get_provider_auth_state", state_reader)
     dead = AuthError("Session expired and no refresh token is available.", provider="nous",
                      code="nous_auth_missing_refresh_token", relogin_required=True)
 

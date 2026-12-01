@@ -100,8 +100,8 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         self._last_nous_grant_check_ts = time.time()
         try:
             await send_nous_grant_notices(self)
-        except Exception as e:
-            logger.warning("Nous grant expiry notice pass failed: %s", e)
+        except Exception:  # health: allow BLE001 -- a failed notice pass must never stop housekeeping
+            logger.warning("Nous grant expiry notice pass failed", exc_info=True)
 
     def _cache_expiry_due_keys(self, skip=()) -> list[tuple[str, object, str]]:
         """Cached, idle, human-paced sessions at the cache edge as ``(key, agent, action)``: ``compact``

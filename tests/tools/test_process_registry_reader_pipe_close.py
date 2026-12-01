@@ -8,8 +8,8 @@ reconciling thread waits on the buffer lock the blocked read holds: the one-shot
 for hours, and its completion was never delivered.
 
 These cases drive the REAL Windows path - a real process tree, a real pipe, a real reader thread -
-so nothing about the host is faked: the sibling test covers the release contract with stubs, this
-one proves the symptom is gone.
+so nothing about the host is faked: the finisher leaves the reader's pipe alone, and the reader
+releases it itself once its read ends.
 """
 
 from __future__ import annotations
@@ -77,6 +77,10 @@ def test_the_one_shot_linger_completes_with_a_reader_owned_pipe(tmp_path, monkey
         assert session._completion_event.is_set(), "the completion must be published"
         # The pipe is still the reader's - closing it from the finisher is what deadlocked.
         assert not session.process.stdout.closed
+        # Once the descendant lets the pipe go, the reader's own finish releases it: no FD leak.
+        os.kill(grandchild_pid, signal.SIGTERM)
+        assert _wait_until(lambda: not reader.is_alive()), "the reader never saw EOF"
+        assert proc.stdout.closed, "the reader's finish left the pipe open"
     finally:
         if grandchild_pid:
             with contextlib.suppress(OSError, ProcessLookupError):

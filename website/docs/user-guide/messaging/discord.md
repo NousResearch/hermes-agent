@@ -25,6 +25,17 @@ Before setup, here's the part most people want to know: how Hermes behaves once 
 If you want a normal bot-help channel where people can talk to Hermes without tagging it every time, add that channel to `DISCORD_FREE_RESPONSE_CHANNELS`.
 :::
 
+### New chat button
+
+The configured Discord home channel gets a persistent **New chat** button.
+Clicking it creates a private thread, adds the requesting user, and starts an
+isolated Hermes session. The button survives gateway restarts and uses the same
+authorization checks as slash commands. Discord moderators can still access
+private threads.
+
+The bot needs View Channel, Create Private Threads, Manage Threads, and Send
+Messages in Threads. Configure the home channel with `DISCORD_HOME_CHANNEL`.
+
 ### Discord Gateway Model
 
 Hermes on Discord is not a webhook that replies statelessly. It runs through the full messaging gateway, which means each incoming message goes through:

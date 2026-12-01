@@ -253,7 +253,8 @@ def test_malformed_tool_reply_is_corrected_once_inside_same_acp_session(tmp_path
     assert json.loads(calls[0].function.arguments) == {"command": "df -h"}
 
 
-def test_native_permission_joins_prior_tool_update_to_id_only_request(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tool_access", [True, False])
+def test_native_permission_joins_prior_tool_update_to_id_only_request(tmp_path, monkeypatch, tool_access):
     seen = []
     monkeypatch.setattr("tools.approval.check_all_command_guards", lambda command, env: {"approved": True})
     monkeypatch.setattr("tools.approval.request_tool_approval",
@@ -271,10 +272,16 @@ def test_native_permission_joins_prior_tool_update_to_id_only_request(tmp_path, 
         decision = json.loads(sys.stdin.readline())
         assert decision["result"]["outcome"] == {"outcome":"selected","optionId":"once"}
 ''')
+    if not tool_access:
+        body = body.replace('{"outcome":"selected","optionId":"once"}', '{"outcome":"cancelled"}')
     command, *args = _server(tmp_path, body)
+    tools = [{"type":"function","function":{"name":"terminal","parameters":{"type":"object"}}}]
     reply = ACPClient(command=command, args=args, acp_cwd=str(tmp_path)).chat.completions.create(
         messages=[{"role":"user","content":"native disk check"}], timeout=30,
-        tools=[{"type":"function","function":{"name":"terminal","parameters":{"type":"object"}}}])
+        tools=tools if tool_access else None)
     assert reply.choices[0].message.content == "hello"
-    assert len(seen) == 1
-    assert '"command": "df -h"' in seen[0][1]
+    if tool_access:
+        assert len(seen) == 1
+        assert '"command": "df -h"' in seen[0][1]
+    else:
+        assert seen == []

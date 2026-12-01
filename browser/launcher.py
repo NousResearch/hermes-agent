@@ -246,8 +246,20 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]
     argv += [str(a) for a in extra_args]
     argv += configured
+    argv = _merge_disable_features(argv)
     argv.append("about:blank")
     return argv
+
+
+def _merge_disable_features(argv: list[str]) -> list[str]:
+    """Fold every ``--disable-features=`` switch into one: Chromium honours only the LAST, so a
+    user's ``browser.chromium_args`` entry would otherwise silently re-enable a feature a launch
+    mode needs off (the real profile's Keychain key, the base ``Translate``)."""
+    switch = "--disable-features="
+    features = [f for a in argv if a.startswith(switch) for f in a[len(switch):].split(",") if f]
+    if not features:
+        return argv
+    return [a for a in argv if not a.startswith(switch)] + [switch + ",".join(dict.fromkeys(features))]
 
 
 def _spawn_kwargs() -> dict[str, Any]:

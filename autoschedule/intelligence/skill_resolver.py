@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from autoschedule.models import Task, SkillTrustLevel, TaskType
+from autoschedule.models import Task, SkillTrustLevel, TaskType, verification_key
 from autoschedule.paths import hermes_subpath
 
 logger = logging.getLogger(__name__)
@@ -536,13 +536,17 @@ class SkillResolver:
         elif task.task_type == TaskType.REFACTORING:
             inferred.add("refactoring")
 
-        # Verification requirements
+        # Verification requirements — tolerate both VerificationType members
+        # and the plain strings task discovery actually stores ("unit-tests"):
+        # the model's dataclass does not coerce, and `vr.value` on a str crashed
+        # every planning cycle (the cycle-wide except swallowed it per task).
         for vr in task.verification_requirements:
-            if vr.value == "unit_tests":
+            vr_key = verification_key(vr)
+            if vr_key in ("unit_tests", "unit_test"):
                 inferred.add("testing")
-            elif vr.value == "lint":
+            elif vr_key == "lint":
                 inferred.add("code-review")
-            elif vr.value == "security_check":
+            elif vr_key == "security_check":
                 inferred.add("security")
 
         return inferred

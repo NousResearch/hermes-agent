@@ -9,7 +9,12 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from autoschedule.config.schema import ExecutionConfig, load_autoschedule_config
-from autoschedule.models import HarnessProfile, Task, TaskType
+from autoschedule.models import (
+    HarnessProfile,
+    Task,
+    TaskType,
+    verification_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -599,7 +604,7 @@ class HarnessResolver:
 
         # Check verification requirements
         for vr in task.verification_requirements:
-            if vr.value in ("typecheck", "lint", "build"):
+            if verification_key(vr) in ("type_check", "lint", "build"):
                 caps.append("terminal")
 
         return caps

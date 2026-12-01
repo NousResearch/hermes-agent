@@ -378,13 +378,42 @@ class JobQueue:
         )
 
 
-# Global job queue instance
+# Job queue instances — one per resolved Hermes home (see get_job_queue).
+_job_queues_by_home: dict[Path, JobQueue] = {}
+_job_queues_lock = threading.RLock()
+# Legacy single-slot fallback for an unresolvable home.
 _job_queue: Optional[JobQueue] = None
 
 
 def get_job_queue() -> JobQueue:
-    """Get or create the global job queue."""
+    """Get or create the job queue for the ACTIVE Hermes home.
+
+    Keyed by resolved home like the plugin managers (hermes_cli.plugins): a
+    single plain global made every profile in a multiplexed process write into
+    the FIRST home's database — including the wrong profile's jobs — and left a
+    stale path behind after a profile switch.
+    """
     global _job_queue
-    if _job_queue is None:
-        _job_queue = JobQueue()
-    return _job_queue
+    key = _active_home_key()
+    if key is not None:
+        with _job_queues_lock:
+            queue = _job_queues_by_home.get(key)
+            if queue is None:
+                queue = JobQueue()
+                _job_queues_by_home[key] = queue
+            return queue
+    # Unresolvable home (pathological): keep the legacy single-slot fallback.
+    with _job_queues_lock:
+        if _job_queue is None:
+            _job_queue = JobQueue()
+        return _job_queue
+
+
+def _active_home_key() -> Optional[Path]:
+    """Resolved active Hermes home as the per-home queue key, or None."""
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home()).expanduser().resolve()
+    except Exception:
+        return None

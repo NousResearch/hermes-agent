@@ -209,8 +209,13 @@ class AutoScheduleScheduler:
             f"{len(all_tasks)} raw tasks, {len(unique_tasks)} unique tasks"
         )
 
-    def _run_planning_cycle(self) -> SchedulerCycle:
-        """Run a full planning cycle."""
+    def _run_planning_cycle(self, enqueue: bool = True) -> SchedulerCycle:
+        """Run a full planning cycle.
+
+        ``enqueue=False`` plans without touching the durable queue: the dry-run
+        preview. Everything before the enqueue step is side-effect free, so the
+        two runs differ only in queue writes.
+        """
         cycle = SchedulerCycle(
             cycle_id=f"cycle_{uuid.uuid4().hex[:12]}",
             started_at=datetime.now(),
@@ -259,6 +264,7 @@ class AutoScheduleScheduler:
 
             # 7. Create plans and schedule jobs
             scheduled_count = 0
+            planned_count = 0
             for level in execution_order:
                 for task_id in level:
                     task = next((t for t in prioritized if t.task_id == task_id), None)
@@ -296,15 +302,25 @@ class AutoScheduleScheduler:
                         job.error = reason
                         logger.debug(f"Job {job.job_id} blocked: {reason}")
 
-                    # Enqueue
+                    # Enqueue — a dry run stops here: count what WOULD be queued.
+                    if not enqueue:
+                        planned_count += 1
+                        cycle.jobs_planned += 1
+                        continue
                     if self.job_queue.enqueue(job):
                         scheduled_count += 1
                         cycle.jobs_scheduled += 1
 
-            cycle.jobs_scheduled = scheduled_count
-            logger.info(
-                f"Planning cycle {cycle.cycle_id} complete: {scheduled_count} jobs scheduled"
-            )
+            if enqueue:
+                cycle.jobs_scheduled = scheduled_count
+                logger.info(
+                    f"Planning cycle {cycle.cycle_id} complete: {scheduled_count} jobs scheduled"
+                )
+            else:
+                logger.info(
+                    f"Dry-run planning cycle {cycle.cycle_id} complete: "
+                    f"{planned_count} jobs would be scheduled (no queue writes)"
+                )
 
         except Exception as e:
             logger.error(f"Planning cycle failed: {e}")
@@ -315,7 +331,11 @@ class AutoScheduleScheduler:
             cycle.total_duration_seconds = (
                 cycle.completed_at - cycle.started_at
             ).total_seconds()
-            cycle.status = "completed"
+            # A failed stay failed: the finally block used to overwrite
+            # status="failed" with "completed", so a crashed cycle reported
+            # success to every caller (and the cron script exited 0).
+            if cycle.status != "failed":
+                cycle.status = "completed"
 
             with self._lock:
                 self._cycles.append(cycle)
@@ -328,6 +348,21 @@ class AutoScheduleScheduler:
                     logger.error(f"Cycle complete callback failed: {e}")
 
         return cycle
+
+    def run_cycle(self, dry_run: bool = False) -> Optional[SchedulerCycle]:
+        """Run ONE planning cycle now and return it — the explicit entry point.
+
+        This is the seam a scheduled (cron) script job drives:
+        ``python -m autoschedule.run_cycle``. ``dry_run=True`` plans without
+        queue writes, so an operator can preview what WOULD be scheduled.
+
+        Returns ``None`` when AutoSchedule is disabled by configuration — a
+        normal state, not an error (the cron job stays a no-op until enabled).
+        """
+        if not self.autoschedule_config.enabled:
+            logger.info("AutoSchedule disabled by config; planning cycle skipped")
+            return None
+        return self._run_planning_cycle(enqueue=not dry_run)
 
     def _tick(self) -> None:
         """Scheduler tick - check running jobs, timeouts, etc."""

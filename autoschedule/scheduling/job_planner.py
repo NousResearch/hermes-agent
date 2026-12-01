@@ -24,6 +24,7 @@ from autoschedule.models import (
     VerificationType,
     AgentType,
     ModelTier,
+    verification_key,
 )
 from autoschedule.intelligence.harness_resolver import (
     HarnessResolver,
@@ -173,13 +174,14 @@ class JobPlanner:
 
         # Add verification steps
         for i, vr in enumerate(task.verification_requirements):
+            vr_key = verification_key(vr)  # str form of an enum or a stored string
             steps.append(
                 {
                     "step_id": f"step_{uuid.uuid4().hex[:8]}",
-                    "name": f"Run {vr.value.replace('_', ' ')}",
-                    "description": f"Execute {vr.value} verification",
+                    "name": f"Run {vr_key.replace('_', ' ')}",
+                    "description": f"Execute {vr_key} verification",
                     "type": "verify",
-                    "verification_type": vr.value,
+                    "verification_type": vr_key,
                     "estimated_minutes": 15,
                     "dependencies": [steps[-1]["step_id"]] if steps else [],
                 }

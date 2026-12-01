@@ -192,7 +192,15 @@ class Project:
 
 @dataclass
 class Task:
-    """Normalized task model."""
+    """Normalized task model.
+
+    ``verification_requirements`` is normalized in ``__post_init__``: discovery
+    stores plain strings ("unit-tests", "typecheck") while the typed API passes
+    VerificationType members. Consumers read ``vr.value`` and crashed on the
+    string form in three different modules (every planning cycle). Coercing at
+    the source fixes all readers at once; unknown spellings keep their canonical
+    key so tolerant readers (verification_key) still work.
+    """
 
     task_id: str
     project_id: str
@@ -211,7 +219,9 @@ class Task:
     required_capabilities: list[str] = field(default_factory=list)
     dependencies: list[str] = field(default_factory=list)  # task_ids
     constraints: list[str] = field(default_factory=list)
-    verification_requirements: list[VerificationType] = field(default_factory=list)
+    verification_requirements: list[VerificationType | str] = field(
+        default_factory=list
+    )  # normalized in __post_init__; unknown spellings stay canonical strings
     risk_level: str = "medium"
     requires_approval: bool = False
     priority_score: float = 0.0
@@ -220,6 +230,12 @@ class Task:
     created_at: datetime = field(default_factory=datetime.now)
     updated_at: datetime = field(default_factory=datetime.now)
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.verification_requirements = [
+            _coerce_verification_requirement(vr)
+            for vr in self.verification_requirements
+        ]
 
     @classmethod
     def create(
@@ -241,6 +257,38 @@ class Task:
             source_reference=source_reference,
             **kwargs,
         )
+
+
+_VR_ALIASES = {
+    # discovery spellings → canonical VerificationType values
+    "typecheck": "type_check",
+    "unittests": "unit_tests",
+    "securitycheck": "security_check",
+    "e2e": "e2e_tests",
+}
+
+
+def verification_key(vr) -> str:
+    """Canonical snake_case key for a verification requirement.
+
+    Task discovery stores plain strings ("unit-tests", "typecheck") while the
+    typed API passes VerificationType members. Consumers compared with
+    ``vr.value`` and crashed on the string form — every planning cycle failed
+    with ``'str' object has no attribute 'value'``. Both spellings normalize
+    here; the canonical form is the VerificationType value.
+    """
+    raw = vr.value if hasattr(vr, "value") else str(vr)
+    key = raw.strip().replace("-", "_").replace(" ", "_").lower()
+    return _VR_ALIASES.get(key, key)
+
+
+def _coerce_verification_requirement(vr) -> "VerificationType | str":
+    """Enum member when the spelling matches, else the canonical key string."""
+    key = verification_key(vr)
+    try:
+        return VerificationType(key)
+    except ValueError:
+        return key
 
 
 @dataclass
@@ -425,6 +473,8 @@ class SchedulerCycle:
     tasks_normalized: int = 0
     tasks_deduplicated: int = 0
     jobs_scheduled: int = 0
+    # Jobs a DRY-RUN cycle would have queued (planned, not written)
+    jobs_planned: int = 0
     jobs_executed: int = 0
     jobs_completed: int = 0
     jobs_failed: int = 0

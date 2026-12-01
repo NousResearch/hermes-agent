@@ -5,7 +5,13 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from autoschedule.models import ModelProfile, ModelTier, Task, TaskType
+from autoschedule.models import (
+    ModelProfile,
+    ModelTier,
+    Task,
+    TaskType,
+    verification_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -302,7 +308,7 @@ class ModelRouter:
 
         # Verification requirements
         for vr in task.verification_requirements:
-            if vr.value in ("typecheck", "lint"):
+            if verification_key(vr) in ("type_check", "lint"):
                 caps.append("coding")
 
         # Project context

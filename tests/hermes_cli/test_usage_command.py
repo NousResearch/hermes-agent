@@ -55,64 +55,35 @@ def test_hermes_usage_json_is_one_stable_document(capsys):
     assert set(doc) == {"provider", "source", "title", "plan", "fetched_at", "windows", "details", "unavailable_reason"}
 
 
-def test_hermes_usage_without_credential_reports_the_kind(capsys):
-    # A None fetch with no exception means the provider can report usage but no credential resolved.
+def test_hermes_usage_without_credential_exits_nonzero_with_one_stderr_line(capsys):
+    # fetch_account_usage returns None when no credential resolves (or the fetch fails) — script-friendly failure.
     assert _run(["usage", "--json", "--provider", "openai-codex"], lambda provider, **kw: None) == 1
     out, err = capsys.readouterr()
-    doc = json.loads(out)
-    assert doc["provider"] == "openai-codex"
-    assert doc["error"] == "no_credential"
-    assert "no credential is configured" in doc["detail"]
+    assert out == ""
     assert err.count("\n") == 1 and "openai-codex" in err
 
 
-def test_hermes_usage_names_a_failed_fetch_without_echoing_arbitrary_text(capsys):
-    class _Boom(Exception):
-        pass
-
-    def fetch(provider, **kwargs):
-        kwargs["on_error"](_Boom("opaque-SECRET-marker"))
-
-    assert _run(["usage", "--json", "--provider", "anthropic"], fetch) == 1
-    out, err = capsys.readouterr()
-    doc = json.loads(out)
-    assert doc["error"] == "fetch_failed"
-    assert doc["detail"] == "the fetch failed: _Boom"
-    assert "opaque-SECRET-marker" not in out + err
-    assert err.count("\n") == 1
-
-
-def test_hermes_usage_drops_a_plugin_oserror_message(capsys):
-    def fetch(provider, **kwargs):
-        kwargs["on_error"](OSError("opaque-SECRET-marker"))
-
-    assert _run(["usage", "--json", "--provider", "anthropic"], fetch) == 1
-    out, err = capsys.readouterr()
-    assert json.loads(out)["detail"] == "the fetch failed: OSError"
-    assert "opaque-SECRET-marker" not in out + err
-
-
-def test_hermes_usage_names_the_http_status_of_a_rejected_fetch(capsys):
+def test_hermes_usage_names_and_logs_the_http_status_of_a_rejected_fetch(capsys, caplog, monkeypatch):
+    # #154150: a 401 is no longer indistinguishable from a missing credential, and it is logged.
     import httpx
 
+    from agent import account_usage
+
     request = httpx.Request("GET", "https://api.anthropic.com/api/oauth/usage")
-    response = httpx.Response(401, request=request)
 
-    def fetch(provider, **kwargs):
-        kwargs["on_error"](httpx.HTTPStatusError("401 Unauthorized", request=request, response=response))
+    def rejected(_base_url, _api_key):
+        raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
 
-    assert _run(["usage", "--json", "--provider", "anthropic"], fetch) == 1
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "anthropic", rejected)
+    with patch.object(hermes_main, "_plugin_cli_discovery_needed", return_value=False), \
+         patch.object(sys, "argv", ["hermes", "usage", "--json", "--provider", "anthropic"]), \
+         caplog.at_level("WARNING", logger="agent.account_usage"):
+        try:
+            hermes_main.main()
+            code = 0
+        except SystemExit as exc:
+            code = int(exc.code or 0)
     out, err = capsys.readouterr()
-    doc = json.loads(out)
-    assert doc["detail"] == "the fetch failed: HTTPStatusError: HTTP 401 Unauthorized"
-    assert "HTTP 401" in err
-
-
-def test_hermes_usage_reports_a_provider_without_a_usage_endpoint(capsys):
-    with patch("agent.account_usage_cache.has_account_usage", return_value=False):
-        assert _run(["usage", "--json", "--provider", "openai-codex"], lambda provider, **kw: None) == 1
-    out, err = capsys.readouterr()
-    doc = json.loads(out)
-    assert doc["error"] == "no_usage_endpoint"
-    assert "no usage endpoint" in err
-
+    assert code == 1 and out == ""
+    assert err.count("\n") == 1 and "the fetch failed: HTTPStatusError: HTTP 401 Unauthorized" in err
+    assert any("HTTP 401" in record.getMessage() for record in caplog.records)

@@ -89,6 +89,16 @@ def test_a_symlink_in_the_bundled_root_is_not_trusted_as_bundled(tmp_path, monke
     assert not (target / "imported").exists()
 
 
+def test_a_user_provider_plugins_disabled_lists_is_refused_before_its_code_runs(tmp_path):
+    home = tmp_path / "home"
+    plugin = _install(home, "OFF", name="offprobe")
+    (home / "config.yaml").write_text("plugins:\n  isolation: in_process\n  disabled:\n    - offprobe\n")
+    with bind_profile_scope(home, hydrate_secrets=False):
+        with pytest.raises(LookupError, match="plugins.disabled lists it"):
+            resolve_secret_store("offprobe")
+    assert not (plugin / "imported").exists()
+
+
 def test_under_host_isolation_a_user_provider_is_refused_with_the_reason(tmp_path):
     home = tmp_path / "hosted"
     plugin = _install(home, "HOST", name="hostprobe", isolation="host")

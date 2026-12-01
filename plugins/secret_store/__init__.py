@@ -62,11 +62,15 @@ def find_provider_dir(name: str) -> Optional[Path]:
 
 def load_secret_store(name: str) -> Optional[SecretStoreProvider]:
     """Load a provider instance by name; ``None`` if not found or it fails to load. Raises
-    :class:`SecretStoreRefused` for a user provider under ``plugins.isolation: host``."""
+    :class:`SecretStoreRefused` for a user provider ``plugins.disabled`` lists or under
+    ``plugins.isolation: host``, before any of its code runs."""
     provider_dir = find_provider_dir(name)
     if not provider_dir:
         logger.debug("Secret store provider '%s' not found in bundled or user plugins", name)
         return None
+    if _loader.refused_as_disabled(name, provider_dir, bundled=_is_bundled(provider_dir),
+                                   kind="Secret store provider", logger=logger):
+        raise SecretStoreRefused(f"secret store provider {name!r} is turned off: plugins.disabled lists it")
     if not _is_bundled(provider_dir):
         from hermes_cli.plugin_isolation import in_process_import_refusal
         refusal = in_process_import_refusal(f"secret store provider {name!r}")

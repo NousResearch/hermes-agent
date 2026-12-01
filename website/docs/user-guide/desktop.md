@@ -644,7 +644,7 @@ By default the app starts and manages its own **local** backend. You can instead
 
 Everything connection-related lives on one settings page: **Settings → Gateways**. (Older builds split this across separate **Gateway** and **Connections** pages — those are now unified, and old `?tab=connections` deep links redirect to the unified page.)
 
-**Settings → Gateways → Connection mode** offers the alternatives to the local gateway:
+**Settings → Gateways → Primary gateway → Connection mode** offers the alternatives to the local gateway:
 
 - **Remote gateway** — enter the URL of a `hermes serve` backend you run yourself and sign in. This is the mode the rest of this section walks through.
 - **Hermes Cloud** — sign in once to Hermes Cloud and pick from the agents on your account; no URL to paste. The app discovers your agents (with an organization picker if your account spans several orgs), and connecting to one switches the session over automatically. The status bar shows the cloud connection while it's active.
@@ -653,7 +653,7 @@ Gateway connections are **machine-level**: the Gateways page manages which gatew
 
 ### The multi-connection registry
 
-Further down the same **Settings → Gateways** page, **Registered gateways** manages a named list of every Hermes gateway the app knows about — the local runtime, any number of remote gateways (LAN, Tailscale, internet), Hermes Cloud instances, and SSH hosts — all persisted together in one place. You can jump there from the plug button at the right end of the sidebar profile rail (**Connect another Hermes gateway…**) or via **⌘K → Gateways**. The full guide, including the union agent roster, `@name-device` handles, fleet-wide updates, and the plugin SDK surface, is at [Connecting Desktop to Many Hermes Instances](./multi-connection-desktop.md).
+Under **Settings → Gateways → Saved connections**, the registry manages a named list of every Hermes gateway the app knows about — the local runtime, any number of remote gateways (LAN, Tailscale, internet), Hermes Cloud instances, and SSH hosts — all persisted together in one place. You can jump there from the plug button at the right end of the sidebar profile rail (**Connect another Hermes gateway…**) or via **⌘K → Gateways**. The full guide, including the union agent roster, `@name-device` handles, fleet-wide updates, and the plugin SDK surface, is at [Connecting Desktop to Many Hermes Instances](./multi-connection-desktop.md).
 
 - **Every connection needs a unique name** (a device name such as "Homelab" or "Work laptop"). When the same profile name exists on several registered gateways, surfaces disambiguate it as `@profile-device` (e.g. `@research-homelab`).
 - **Switch gateways from the Sessions sidebar.** A named gateway selector appears when more than one gateway is registered and handles any registry size without making gateways look like profiles. The adjacent profile rail then shows only that gateway's agents and remembers the last profile used there; large profile sets condense independently.
@@ -718,28 +718,35 @@ The backend reads and writes your `.env` (API keys, secrets) and can run agent c
 
 ### In the app
 
-In **Settings → Gateways → Registered gateways**, click **Add connection**, then
-choose **Remote gateway**:
+There are two ways in, both under **Settings → Gateways**.
+
+**Add a saved connection** — **Saved connections → Add connection**, then choose **Remote gateway**:
 
 1. Enter a unique **Name** and the **Gateway URL**, such as
    `http://<backend-host>:9119` (reverse-proxy path prefixes such as `/hermes`
    work).
-2. Under **Authentication**, choose **Session token** or **Sign in**. These are
-   the only two controls. The registry does not expose separate username or password fields.
+2. Under **Authentication**, choose **Session token** (the default) or **Sign in**.
+   These are the only two controls; the form has no username or password fields.
    - **Session token** — paste the dashboard session token used for REST and
      WebSocket access. When editing a saved connection, leave the field blank
      to keep its existing token.
-   - **Sign in** (the OAuth path) — the app probes the entered gateway URL for
-     its advertised providers and labels the action accordingly: a normal
-     OAuth provider gets **Sign in with `<provider>`** and opens its browser
-     flow. If every advertised provider is a password-only provider, the
-     action stays the generic **Sign in** and opens the username/password
-     flow. If the probe fails or returns no providers, the label stays
-     **Sign in with your identity provider**; the app does not assume
-     password auth or invent username/password fields in the registry.
+   - **Sign in** — the app probes the entered gateway URL for its advertised
+     providers and labels the action to match. A username/password backend
+     gets a plain **Sign in** button ("This gateway uses a username and
+     password"); clicking it opens the backend's `/login` page in an app
+     window, where you enter the credentials from step 1. An OAuth backend gets
+     **Sign in with `<provider>`** (e.g. *Sign in with Nous Research*), which
+     runs that provider's browser sign-in. If the probe fails or returns no
+     providers, the label stays **Sign in with your identity provider**.
 3. Complete sign-in when using the **Sign in** option, then click
    **Save connection**. Use **Test** on the saved row to verify both its HTTP
    and WebSocket legs.
+
+**Switch the primary backend** — **Primary gateway → Connection mode → Remote gateway**
+replaces the app's own backend instead of adding a saved connection. Enter the
+**Remote URL**; the app probes it and shows the matching control by itself (a
+**Sign in** / **Sign in with `<provider>`** button for a gated backend, or a
+**Session token** field), then **Test remote** and **Save and reconnect**.
 
 For a non-interactive setup, set **both** `HERMES_DESKTOP_REMOTE_URL` and `HERMES_DESKTOP_REMOTE_TOKEN` before launching the app. That pair connects with session-token auth and overrides the saved connection; the Gateways panel shows an **env override** badge and its connection controls are read-only, so there is no in-app sign-in in this mode. Setting only the URL is an error.
 
@@ -747,11 +754,19 @@ For a non-interactive setup, set **both** `HERMES_DESKTOP_REMOTE_URL` and `HERME
 Sign-in proves who you are; it does not encrypt the connection. For any backend reachable beyond a trusted private network, put the dashboard behind HTTPS (WSS for the chat socket) with a valid TLS certificate, for example a reverse proxy. Keep plain `http://` URLs for loopback, LAN or VPN-only (e.g. Tailscale) backends.
 :::
 
-:::note Registered gateways and profile scope
-This covers the **Add connection** form: connections you register there live at the machine level, and switching profiles does not change their saved gateway URL or authentication method. A single [profile](./profiles.md) can still be pointed at its own remote backend separately, from the profile rail's **Connect to a remote host…** menu item; that per-profile override takes precedence for that profile.
+:::note Saved connections and profile scope
+Saved connections live at the machine level, and switching profiles does not change their saved gateway URL or authentication method. A single [profile](./profiles.md) can still be pointed at its own remote backend separately, from the profile rail's **Connect to a remote host…** menu item; that per-profile override takes precedence for that profile.
 :::
 
 ### Troubleshooting
+
+- **Sign-in fails with 401 / "Invalid credentials"** — the username or password doesn't match the backend's `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` / `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD`. The backend returns the same generic error for an unknown user and a wrong password (no enumeration oracle), so double-check both. Confirm the gate is on with `curl -s http://<host>:9119/api/status | jq '.auth_required, .auth_providers'` — it should report `true` and include `"basic"`.
+- **The sign-in label says “Sign in with your identity provider”** — provider probing failed or the gateway advertised no providers. This is a display fallback, not an authentication bypass: the backend still requires sign-in, and the app keeps the generic identity-provider sign-in path instead of guessing that the gateway uses password auth. Check the URL and reachability, then retry.
+- **Expected a username/password prompt** — pick **Sign in** (not **Session token**), and check that the entered gateway advertises only password-based providers (for the built-in provider, `/api/status` includes `"basic"` in `auth_providers`). The action then stays the generic **Sign in**, which opens the backend's `/login` page in an app window. If any advertised provider is not password-based, the provider-labelled sign-in path is used.
+- **Signed out on every restart** — set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a stable value. Without it the token-signing key is regenerated per boot, invalidating all sessions.
+- **Connection refused / times out** — the backend bound to `127.0.0.1` (the default) or a firewall/VPN is blocking the port. Bind to `0.0.0.0` or the tailscale IP and open the port to your trusted network.
+
+For the same setup from the web-dashboard angle, see [Web Dashboard → Connecting Hermes Desktop to a remote backend](./features/web-dashboard.md#connecting-hermes-desktop-to-a-remote-backend); the env vars are catalogued under [Environment Variables → Web Dashboard & Hermes Desktop](../reference/environment-variables.md#web-dashboard--hermes-desktop).
 
 ### Window context unavailable on Windows ARM64
 
@@ -765,14 +780,6 @@ emulation, or a custom build with a matching native binding. Changing the agent
 backend or granting macOS screen permissions cannot fix a missing Windows
 binding; enumeration runs on the computer hosting the desktop app. This
 diagnostic does not add native ARM64 window enumeration support.
-
-- **Sign-in fails with 401 / "Invalid credentials"** — the username or password doesn't match the backend's `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` / `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD`. The backend returns the same generic error for an unknown user and a wrong password (no enumeration oracle), so double-check both. Confirm the gate is on with `curl -s http://<host>:9119/api/status | jq '.auth_required, .auth_providers'` — it should report `true` and include `"basic"`.
-- **The sign-in label says “Sign in with your identity provider”** — provider probing failed or the gateway advertised no providers. This is a display fallback, not an authentication bypass: the backend still requires sign-in, and the app keeps the generic identity-provider sign-in path instead of guessing that the gateway uses password auth. Check the URL and reachability, then retry; no username/password fields should appear in the registry.
-- **Expected a username/password prompt** — pick **Sign in** (not **Session token**), and check that the entered gateway advertises only password-based providers (for the built-in provider, `/api/status` includes `"basic"` in `auth_providers`). The action then stays the generic **Sign in**, which opens the credential flow. If any advertised provider is not password-based, the provider-labelled sign-in path is used.
-- **Signed out on every restart** — set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a stable value. Without it the token-signing key is regenerated per boot, invalidating all sessions.
-- **Connection refused / times out** — the backend bound to `127.0.0.1` (the default) or a firewall/VPN is blocking the port. Bind to `0.0.0.0` or the tailscale IP and open the port to your trusted network.
-
-For the same setup from the web-dashboard angle, see [Web Dashboard → Connecting Hermes Desktop to a remote backend](./features/web-dashboard.md#connecting-hermes-desktop-to-a-remote-backend); the env vars are catalogued under [Environment Variables → Web Dashboard & Hermes Desktop](../reference/environment-variables.md#web-dashboard--hermes-desktop).
 
 ## Extending the desktop app
 

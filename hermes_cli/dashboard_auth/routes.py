@@ -33,8 +33,8 @@ from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
 from hermes_cli.dashboard_auth import (
-    get_provider, list_interactive_providers, list_providers, list_session_providers,
-    native_flow)
+    completed_callbacks, get_provider, list_interactive_providers, list_providers,
+    list_session_providers, native_flow)
 from hermes_cli.dashboard_auth import prefix as _prefix_mod
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import (
@@ -44,7 +44,8 @@ from hermes_cli.dashboard_auth.cookies import (
     parse_pkce_payload, read_pkce_cookie, read_session_cookies, set_pkce_cookie,
     set_session_cookies)
 from hermes_cli.dashboard_auth.login_page import (
-    render_login_html, render_native_provider_choice_html, render_private_launch_html)
+    render_login_html, render_native_provider_choice_html, render_native_sign_in_done_html,
+    render_private_launch_html)
 from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh, refresh_session_coalesced
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path)
@@ -430,6 +431,23 @@ async def auth_native_authorize(
     return resp
 
 
+def _repeated_callback(request: Request, state: str, parts: dict[str, str]):
+    """The answer to a callback whose sign-in already completed (``completed_callbacks``), or
+    ``None``. Never redeems the provider's single-use code again: a native sign-in's tab says the
+    app is signed in, a browser's goes to its landing page as the first callback did."""
+    native = completed_callbacks.completed(state)
+    if native is None:
+        return None
+    _log.info("dashboard-auth: repeated /auth/callback for a completed sign-in; not redeemed again")
+    if native:
+        resp = HTMLResponse(render_native_sign_in_done_html(), headers=_NO_STORE)
+    else:
+        landing = _validate_post_login_target(parts.get("next", "")) or "/"
+        resp = RedirectResponse(url=_externalize_post_login_target(landing, _prefix(request)), status_code=302)
+    _clear_pkce(resp, request)
+    return resp
+
+
 @router.get("/auth/callback", name="auth_callback")
 async def auth_callback(
     request: Request, code: str = "", state: str = "", error: str = "",
@@ -452,6 +470,8 @@ async def auth_callback(
     if not state or state != parts.get("state", ""):
         _login_failure(request, provider_name, "state_mismatch")
         raise _http(400, "OAuth state mismatch (CSRF check failed)")
+    if (repeat := _repeated_callback(request, state, parts)) is not None:
+        return repeat
     try:
         session = p.complete_login(
             code=code, state=state, code_verifier=parts.get("verifier", ""),
@@ -471,6 +491,7 @@ async def auth_callback(
     _clear_pkce(resp, request)
     # Clear the one-shot auto-SSO loop-guard so it never suppresses a future silent attempt.
     clear_sso_attempt_cookie(resp, prefix=_prefix(request), gateway=webapp_sign_in.cookie_gateway(request))
+    completed_callbacks.record(state, native=native)
     return resp
 
 

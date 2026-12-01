@@ -404,6 +404,23 @@ def render_private_launch_html() -> str:
     return _PRIVATE_LAUNCH_HTML
 
 
+# A repeat of a native sign-in's completed ``/auth/callback`` (``completed_callbacks``): the app
+# already has its sign-in, so the tab says so instead of the provider's invalid_grant error.
+_NATIVE_SIGN_IN_DONE_HTML = _render_notice_html(
+    title="Signed in — Hermes Agent",
+    heading="You're signed in",
+    body=(
+        "<p>This sign-in already finished in the Hermes app.</p>\n"
+        "<p>You can close this tab and return to the app.</p>"
+    ),
+)
+
+
+def render_native_sign_in_done_html() -> str:
+    """Return the notice-only HTML for a repeated native sign-in callback."""
+    return _NATIVE_SIGN_IN_DONE_HTML
+
+
 # Emitted ONLY when a ``supports_password`` provider is listed, so OAuth-only
 # login pages stay script-free. Plain string (not ``str.format``): braces are
 # literal. One delegated submit handler covers every form; the provider name

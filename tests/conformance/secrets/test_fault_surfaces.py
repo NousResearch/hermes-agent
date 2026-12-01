@@ -11,6 +11,7 @@ no trace of the record, raw or escaped, in any frame it can render.
 """
 
 import errno
+import json
 import logging
 import warnings
 
@@ -58,8 +59,9 @@ SEAMS = ("merge", "note", "save", "json-write", "serialization", "full-disk",
 def _break_the_seam(monkeypatch, seam, reached):
     """Make today's auth write fail at *seam*, naming the record in the failure it raises
     (the failure is today's code raising it, so nothing vouches its text)."""
+    import hermes_secret_port_local as local
     from utils import files as utils  # the module whose globals the writers resolve
-    from hermes_cli import auth
+    from hermes_cli import auth, guest_handoff
 
     def fail(*args, **kwargs):
         reached.append(True)
@@ -102,8 +104,8 @@ def _break_the_seam(monkeypatch, seam, reached):
         monkeypatch.setattr(utils.os, "chmod", chmod)
         return {}
     patches = {
-        "merge": (auth, "_store_provider_state"),
-        "note": (auth, "note_store_write"),
+        "merge": (local, "_merge_own"),
+        "note": (guest_handoff, "note_replacement"),  # the Nous guest handoff: a "nous" record's write
         "save": (auth, "_save_auth_store"),
         "json-write": (auth, "atomic_json_write"),
         "rename": (utils, "atomic_replace"),
@@ -141,13 +143,14 @@ def test_a_fault_at_each_seam_of_the_auth_write_publishes_nothing(tmp_path, monk
 
     monkeypatch.setattr(warnings, "warn", warned)
     raised = None
+    provider = "nous" if seam == "note" else "probe"
     try:
         with backend.bind("a"):
             if seam == "final-chmod":
-                store.set_auth("probe", record)  # today's writer swallows this fault
+                store.set_auth(provider, record)  # today's writer swallows this fault
             else:
                 with pytest.raises(SecretWriteFailed) as failed:
-                    store.set_auth("probe", record)
+                    store.set_auth(provider, record)
                 raised = failed.value
     finally:
         logging.getLogger().removeHandler(kept)
@@ -166,30 +169,27 @@ def test_a_fault_at_each_seam_of_the_auth_write_publishes_nothing(tmp_path, monk
         assert_no_frame_holds(_planted_here(raised), MARKER)
 
 
-def test_the_global_auth_stores_failed_load_is_logged_clean_of_the_record(tmp_path, monkeypatch):
-    """Today's global auth store loader logs a load failure with its live exception —
-    ``exc_info`` and all — and a record's write touches that path when the profile merges into
-    the global root's per-provider state. The kept log record is the real artifact the port's
-    structure answers: the load runs before the record is bound in any frame below the write,
-    so the kept exception's traceback unwinds no record-holding frame, however it is
-    rendered."""
-    from hermes_cli import auth
+def test_a_profiles_nous_write_never_reads_the_global_root_store(tmp_path, monkeypatch):
+    """Today's merge judges the Nous guest handoff on the profile's record, else the global root's
+    (``guest_handoff.note_store_write``). Through the port the root's record is another agent's: a
+    profile's write never reads the root store, so a guest only the root holds is never handed off
+    to this profile (and a root store that fails to load is never touched, nor logged)."""
+    from hermes_cli import auth, guest_handoff
+    from hermes_cli.anon_auth import ANON_AUTH_METHOD
     backend, _homes, _provider = local_backend(tmp_path, monkeypatch)
     store = backend.open("a")
     root = tmp_path / "global"
     root.mkdir()
-    (root / "auth.json").mkdir()  # today's loader cannot read it, and logs that with exc_info
+    (root / "auth.json").write_text(json.dumps({"version": 1, "providers": {
+        "nous": {"auth_method": ANON_AUTH_METHOD, "anon_token": "anon_root_guest"}}}), encoding="utf-8")
     monkeypatch.setattr(auth, "_global_auth_file_path", lambda: root / "auth.json")
     monkeypatch.setattr(auth, "_global_auth_store_cache", None)
-    kept = _KeepingHandler()
-    logging.getLogger().addHandler(kept)
-    try:
-        with backend.bind("a"):
-            store.set_auth("nous", {"token": MARKER})
-    finally:
-        logging.getLogger().removeHandler(kept)
-    assert kept.exceptions, "today's loader no longer logs the failed global load with its exception"
-    for kept_exc in kept.exceptions:
-        assert_no_frame_holds(_planted_here(kept_exc), MARKER)
-        for form in _plaintext_forms(MARKER):
-            assert form not in str(kept_exc) + repr(kept_exc) + repr(kept_exc.args)
+    root_reads, handed_off = [], []
+    original_root_load = auth._load_global_auth_store
+    monkeypatch.setattr(auth, "_load_global_auth_store",
+                        lambda *a, **kw: root_reads.append(True) or original_root_load(*a, **kw))
+    monkeypatch.setattr(guest_handoff, "note_replacement", lambda previous, new: handed_off.append(previous))
+    with backend.bind("a"):
+        store.set_auth("nous", {"token": MARKER})
+    assert root_reads == [], "the profile's write read the global root's auth store"
+    assert handed_off == [None], f"the write judged the handoff on another agent's record: {handed_off!r}"

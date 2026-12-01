@@ -518,6 +518,7 @@ def _local_set_auth_with(*, load_outside=False, copy_outside=False, merge_outsid
         if refusal is not None:
             del record
             raise refusal
+        import hermes_secret_port_local as local  # the merge looked up where tests patch it
         from hermes_cli import auth
         try:
             with auth._auth_store_lock():
@@ -526,10 +527,9 @@ def _local_set_auth_with(*, load_outside=False, copy_outside=False, merge_outsid
                 record_copy = (dict(record) if copy_outside
                                else self._run_writer("set_auth", provider, dict, record))
                 if merge_outside:
-                    auth._store_provider_state(store, provider, record_copy, set_active=False)
+                    local._merge_own(store, provider, record_copy)
                 else:
-                    self._run_writer("set_auth", provider, auth._store_provider_state,
-                                     store, provider, record_copy, set_active=False)
+                    self._run_writer("set_auth", provider, local._merge_own, store, provider, record_copy)
                 self._run_writer("set_auth", provider, auth._save_auth_store, store)
         finally:
             del record

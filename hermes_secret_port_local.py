@@ -37,6 +37,17 @@ def _enter(stack: ExitStack, lock: Callable[[], Any]) -> None:
     stack.enter_context(lock())
 
 
+def _merge_own(store: dict[str, Any], provider: str, record: dict[str, Any]) -> None:
+    """Today's merge of one record (``auth._store_provider_state``, no provider choice), except that
+    the Nous guest handoff is judged on this profile's own previous record: today's hook falls back
+    to the global root's (``guest_handoff.note_store_write``), which through the port is another
+    agent's, so a root-only guest is never handed off to this profile."""
+    from hermes_cli import auth, guest_handoff
+    if provider == "nous":
+        guest_handoff.note_replacement(auth._provider_state_in(store, provider), record)
+    auth._store_section(store, "providers")[provider] = record
+
+
 def _fresh_home_key(path: str | Path) -> str:
     """The canonical key of the directory *path* names now, resolved afresh."""
     return os.path.normcase(str(Path(path).expanduser().resolve(strict=False)))
@@ -253,8 +264,7 @@ class LocalSecretStore(SecretStore):
                 # record's own copy, the merge into the loaded store and the atomic save.
                 store = self._run_writer("set_auth", provider, auth._load_auth_store)
                 record_copy = self._run_writer("set_auth", provider, dict, record)
-                self._run_writer("set_auth", provider, auth._store_provider_state,
-                                 store, provider, record_copy, set_active=False)
+                self._run_writer("set_auth", provider, _merge_own, store, provider, record_copy)
                 self._run_writer("set_auth", provider, auth._save_auth_store, store)
             except SecretWriteFailed:
                 failed = True  # the port's own error, raised afresh once the lock is released

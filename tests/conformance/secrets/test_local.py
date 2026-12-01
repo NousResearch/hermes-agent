@@ -336,7 +336,7 @@ _WRITE_SEAMS = {"set": ("set", "hermes_cli.config.save_env_value"),
                 "set_auth": ("set_auth", "hermes_cli.auth._save_auth_store"),
                 "set_auth lock": ("set_auth", "hermes_cli.auth._auth_store_lock"),
                 "set_auth load": ("set_auth", "hermes_cli.auth._load_auth_store"),
-                "set_auth merge": ("set_auth", "hermes_cli.auth._store_provider_state")}
+                "set_auth merge": ("set_auth", "hermes_secret_port_local._merge_own")}
 
 
 @pytest.mark.parametrize("kind", _HOSTILE_CHANNELS)

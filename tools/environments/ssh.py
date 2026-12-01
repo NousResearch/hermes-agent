@@ -1,9 +1,11 @@
 """SSH remote execution environment with ControlMaster connection persistence."""
 
 import contextlib
+import contextvars
 import hashlib
 import logging
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -12,7 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Iterable
 
-from hermes_constants import socket_safe_tmpdir
+from hermes_constants import SCRATCH_DIR_MARKER_ENV, get_hermes_home, socket_safe_tmpdir
 from tools.environments.base import BaseEnvironment, EnvironmentConnectionError
 from tools.environments.base_output import _popen_bash
 from tools.environments.file_sync import (
@@ -45,7 +47,69 @@ def _sync_error(reason: str, subject: str, what: str = "the SSH connection") -> 
 # A control dir must leave room for ``/<16 hex>.sock`` plus the 17-byte suffix OpenSSH appends to
 # its temporary ControlMaster listener, inside macOS's 103 usable ``sun_path`` bytes (Linux: 107).
 _CONTROL_DIR_MAX_BYTES = 103 - len("/0123456789abcdef.sock") - 17
+_CONTROL_DIR_ENV = "HERMES_SSH_CONTROL_DIR"
 _SHORT_TMP_ROOT = "/tmp"  # no-tmp: ok — AF_UNIX sun_path budget; every dir under it is ownership-checked
+_SSH_CONTROL_BIND_RE = re.compile(r"unix_listener:\s+cannot bind to path\s+(.+?):\s")
+
+# Per-call (values, unset_names, [control_socket]) passed from SSHEnvironment.execute() across
+# BaseEnvironment's deadline worker thread (run_bounded_sync copies contextvars).
+_CALL_SSH_PLAN: contextvars.ContextVar[
+    tuple[dict[str, str], tuple[str, ...], list[Path]] | None
+] = contextvars.ContextVar("_hermes_ssh_call_plan", default=None)
+
+
+def _is_scratch_dir(path: Path | str) -> bool:
+    """True when *path* sits inside Hermes' auto-pruned cache/scratch directory."""
+    roots: list[Path] = []
+    marker = os.environ.get(SCRATCH_DIR_MARKER_ENV, "").strip()
+    if marker:
+        roots.append(Path(marker))
+    with contextlib.suppress(RuntimeError, OSError):
+        roots.append(get_hermes_home() / "cache" / "scratch")
+    if not roots:
+        return False
+    p = Path(path)
+    try:
+        resolved = p.resolve()
+    except OSError:
+        resolved = None
+    norm_path = os.path.normpath(os.fspath(p))
+    for root in roots:
+        if resolved is not None:
+            try:
+                resolved_root = root.resolve()
+                if resolved == resolved_root or resolved_root in resolved.parents:
+                    return True
+                continue
+            except OSError:
+                pass
+        norm_root = os.path.normpath(os.fspath(root))
+        if norm_path == norm_root or norm_path.startswith(norm_root + os.sep):
+            return True
+    return False
+
+
+def _is_control_socket_bind_error(
+    returncode: int | None,
+    output: str | None,
+    socket_path: Path | None = None,
+) -> bool:
+    """True when OpenSSH exited 255 with a unix_listener bind error matching *socket_path*."""
+    if returncode != 255 or not output:
+        return False
+    target = os.fspath(socket_path) if socket_path is not None else None
+    for line in output.splitlines():
+        match = _SSH_CONTROL_BIND_RE.search(line)
+        if not match:
+            continue
+        if target is None:
+            return True
+        bound_path = match.group(1).strip().strip('"')
+        if bound_path == target or (
+            bound_path.startswith(target + ".") and "/" not in bound_path[len(target) + 1:]
+        ):
+            return True
+    return False
 
 
 def _is_private_runtime_dir(path: str) -> bool:
@@ -61,24 +125,34 @@ def _is_private_runtime_dir(path: str) -> bool:
     return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077  # windows-footgun: ok — POSIX only (_SSH_MULTIPLEX)
 
 
-def _open_control_dir() -> tuple[Path, bool]:
+def _open_control_dir(*, exclude: Iterable[Path] = ()) -> tuple[Path, bool]:
     """Per-user ControlMaster socket dir that fits ``sun_path`` (#133436) and is proven ours (#80284).
 
-    Candidates, best first: ``$XDG_RUNTIME_DIR`` (per-user 0700), then a per-uid name under the
-    socket-safe temp root and under ``/tmp`` (a deep profile scratch TMPDIR does not fit). Those
-    names are predictable and the roots may be shared, so a candidate that is not a real directory
-    we own (pre-created by another user, or a planted symlink) is refused rather than adopted;
-    when every one is squatted, a fresh ``mkdtemp`` dir keeps the backend up. The flag is True
-    only for that fallback: it belongs to this instance alone and goes when the instance does."""
+    Candidates, best first: explicit ``$HERMES_SSH_CONTROL_DIR``, ``$XDG_RUNTIME_DIR`` (per-user
+    0700), then a per-uid name under a non-scratch socket-safe temp root and under ``/tmp`` (Hermes'
+    ``cache/scratch`` is auto-pruned after 24h idle and a deep profile scratch TMPDIR exceeds
+    ``sun_path``). Those names are predictable and the roots may be shared, so a candidate that is
+    not a real directory we own (pre-created by another user, or a planted symlink) is refused rather
+    than adopted; when every one is squatted, a fresh ``mkdtemp`` dir keeps the backend up. The flag
+    is True only for that fallback: it belongs to this instance alone and goes when the instance does."""
     if not _SSH_MULTIPLEX:  # no Unix-socket ControlMaster; %TEMP% is per-user
         return Path(ensure_owned_private_dir(Path(tempfile.gettempdir()) / "hermes-ssh")), False
     per_user = f"hermes-ssh-{os.getuid()}"  # windows-footgun: ok — POSIX only (_SSH_MULTIPLEX)
-    roots = list(dict.fromkeys(r for r in (socket_safe_tmpdir(), _SHORT_TMP_ROOT) if os.path.isdir(r)))
+    excluded = {os.path.normpath(os.fspath(p)) for p in exclude}
+    tmp_candidates = [r for r in (socket_safe_tmpdir(), _SHORT_TMP_ROOT) if os.path.isdir(r) and not _is_scratch_dir(r)]
+    if not tmp_candidates and os.path.isdir(_SHORT_TMP_ROOT):
+        tmp_candidates = [_SHORT_TMP_ROOT]
+    roots = list(dict.fromkeys(tmp_candidates))
     candidates = [Path(root) / per_user for root in roots]
-    xdg = os.environ.get("XDG_RUNTIME_DIR", "")
-    if os.path.isabs(xdg) and _is_private_runtime_dir(xdg):
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg and os.path.isabs(xdg) and not _is_scratch_dir(xdg) and _is_private_runtime_dir(xdg):
         candidates.insert(0, Path(xdg) / "hermes-ssh")
+    explicit = os.environ.get(_CONTROL_DIR_ENV, "").strip()
+    if explicit and os.path.isabs(explicit) and not _is_scratch_dir(explicit):
+        candidates.insert(0, Path(explicit))
     for candidate in candidates:
+        if os.path.normpath(os.fspath(candidate)) in excluded:
+            continue
         if len(os.fsencode(candidate)) > _CONTROL_DIR_MAX_BYTES:
             continue
         try:
@@ -123,6 +197,7 @@ class SSHEnvironment(BaseEnvironment):
         if probe_only:
             socket_key = f"{socket_key}:probe:{self._session_id}"
         _socket_id = hashlib.sha256(socket_key.encode()).hexdigest()[:16]
+        self._socket_id = _socket_id
         self.control_socket = self.control_dir / f"{_socket_id}.sock"
         self._sync_manager = None  # cleanup() reads it; set before anything below can raise
         try:
@@ -168,11 +243,101 @@ class SSHEnvironment(BaseEnvironment):
         flags = [port_flag, str(self.port)] if self.port != 22 else []
         return flags + (["-i", self.key_path] if self.key_path else [])
 
-    def _build_ssh_command(self, extra_args: list | None = None, send_env: Iterable[str] = ()) -> list:
+    def _set_control_dir(self, control_dir: Path, owns: bool) -> Path:
+        old_dir = getattr(self, "control_dir", None)
+        if getattr(self, "_owns_control_dir", False) and old_dir is not None and old_dir != control_dir:
+            shutil.rmtree(old_dir, ignore_errors=True)
+        self.control_dir = control_dir
+        self._owns_control_dir = owns
+        socket_id = getattr(self, "_socket_id", None) or Path(self.control_socket).stem
+        self.control_socket = control_dir / f"{socket_id}.sock"
+        return control_dir
+
+    def _ensure_control_dir(self) -> Path:
+        """Ensure the ControlMaster socket directory exists before spawning ssh/scp."""
+        if not _SSH_MULTIPLEX:
+            return self.control_dir
+        try:
+            return Path(ensure_owned_private_dir(self.control_dir))
+        except OSError:
+            return self._set_control_dir(*_open_control_dir())
+
+    def _reopen_control_dir(self) -> Path:
+        """Recreate or switch the ControlMaster directory after a listener bind failure."""
+        if not _SSH_MULTIPLEX:
+            return self.control_dir
+        current = Path(self.control_dir)
+        existed = current.exists()
+        if not existed and not _is_scratch_dir(current):
+            with contextlib.suppress(OSError):
+                return Path(ensure_owned_private_dir(current))
+        return self._set_control_dir(*_open_control_dir(exclude=(current,) if existed else ()))
+
+    def _control_master_is_alive(self, socket_path: Path) -> bool:
+        """Return True when the ControlMaster at *socket_path* responds to ``ssh -O check``."""
+        if not _SSH_MULTIPLEX:
+            return False
+        try:
+            st = socket_path.lstat()
+        except OSError:
+            return False
+        if not stat.S_ISSOCK(st.st_mode):
+            return False
+        cmd = ["ssh", "-o", f"ControlPath={socket_path}", "-O", "check"]
+        cmd.extend(self._target_flags("-p"))
+        cmd.append(f"{self.user}@{self.host}")
+        try:
+            res = subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return res.returncode == 0
+
+    def _handle_control_bind_failure(
+        self,
+        socket_path: Path,
+        returncode: int | None,
+        output: str | None,
+    ) -> None:
+        """Rebuild control dir and raise EnvironmentConnectionError on dead-master bind failure.
+
+        Never silently replays the remote command: a post-return probe cannot prove the remote
+        command did not already execute before the control dir or master disappeared. If the
+        ControlMaster at *socket_path* is still alive, the remote command itself exited 255 and
+        we return its result untouched without eviction.
+        """
+        if not (_SSH_MULTIPLEX and _is_control_socket_bind_error(returncode, output, socket_path)):
+            return
+        if self._control_master_is_alive(socket_path):
+            return
+        logger.warning(
+            "SSH control socket bind failed for %s; reopening control dir and evicting backend without replay",
+            self.control_dir,
+        )
+        self._reopen_control_dir()
+        detail = (output or "").strip()
+        raise EnvironmentConnectionError(
+            f"SSH control socket bind failed: {detail}",
+            retry_hint="SSH control socket directory was rebuilt and the stale backend will be evicted — retry the command.",
+        )
+
+    def _build_ssh_command(
+        self,
+        extra_args: list | None = None,
+        send_env: Iterable[str] = (),
+        *,
+        control_socket_box: list[Path] | None = None,
+    ) -> list:
         send_env = tuple(sorted(send_env))
         cmd = ["ssh"]
         if _SSH_MULTIPLEX:
-            cmd.extend(["-o", f"ControlPath={self._control_socket_for(send_env)}",
+            self._ensure_control_dir()
+            if control_socket_box is not None and control_socket_box[0].parent == self.control_dir:
+                socket_path = control_socket_box[0]
+            else:
+                socket_path = self._control_socket_for(send_env)
+                if control_socket_box is not None:
+                    control_socket_box[0] = socket_path
+            cmd.extend(["-o", f"ControlPath={socket_path}",
                         "-o", "ControlMaster=auto", "-o", "ControlPersist=300"])
         cmd.extend(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10"])
         # Names only; values ride the ssh client's own environment (never the remote command text).
@@ -184,7 +349,15 @@ class SSHEnvironment(BaseEnvironment):
 
     def _run_ssh(self, remote_cmd: str, timeout: float) -> subprocess.CompletedProcess:
         """Run one remote shell command over the multiplexed connection, capturing output."""
-        return run_capture(self._build_ssh_command() + [remote_cmd], timeout=timeout)
+        if _SSH_MULTIPLEX:
+            self._ensure_control_dir()
+        socket_box = [self._control_socket_for(())]
+        result = run_capture(
+            self._build_ssh_command(control_socket_box=socket_box) + [remote_cmd],
+            timeout=timeout,
+        )
+        self._handle_control_bind_failure(socket_box[0], result.returncode, result.stderr)
+        return result
 
     def _run_ssh_checked(self, remote_cmd: str, timeout: float, reason: str, subject: str) -> None:
         result = self._run_ssh(remote_cmd, timeout=timeout)
@@ -226,6 +399,8 @@ class SSHEnvironment(BaseEnvironment):
     def _scp_upload(self, host_path: str, remote_path: str) -> None:
         """Upload a single file via scp over ControlMaster."""
         self._run_ssh(f"mkdir -p {shlex.quote(str(Path(remote_path).parent))}", timeout=10)
+        if _SSH_MULTIPLEX:
+            self._ensure_control_dir()
         scp_cmd = ["scp"] + (["-o", f"ControlPath={self.control_socket}"] if _SSH_MULTIPLEX else [])
         scp_cmd += self._target_flags("-P") + [host_path, f"{self.user}@{self.host}:{remote_path}"]
         result = run_capture(scp_cmd, timeout=30)
@@ -332,6 +507,21 @@ class SSHEnvironment(BaseEnvironment):
         if self._sync_manager is not None:
             self._sync_manager.sync()  # rate-limited internally
 
+    def execute(self, command: str, cwd: str = "", **kwargs) -> dict:
+        values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
+        if _SSH_MULTIPLEX:
+            self._ensure_control_dir()
+        socket_box = [self._control_socket_for(tuple(sorted(values)))]
+        token = _CALL_SSH_PLAN.set((values, unset_names, socket_box))
+        try:
+            result = super().execute(command, cwd=cwd, **kwargs)
+        finally:
+            _CALL_SSH_PLAN.reset(token)
+        self._handle_control_bind_failure(
+            socket_box[0], result.get("returncode"), result.get("output"),
+        )
+        return result
+
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                   stdin_data: str | None = None) -> subprocess.Popen:
         """Forward the passthrough allowlist (skill ``required_environment_variables`` +
@@ -339,8 +529,15 @@ class SSHEnvironment(BaseEnvironment):
         client's env carries the values, so secrets never enter the remote ``bash -c`` argv. The
         remote sshd must ``AcceptEnv`` them (#14091). Profile-scoped names missing from the active
         scope are unset remotely so a shared host cannot serve another profile's value."""
-        values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
-        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(prepend_unset(cmd_string, unset_names)), login)
+        plan = _CALL_SSH_PLAN.get()
+        if plan is not None:
+            values, unset_names, socket_box = plan
+        else:
+            values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
+            socket_box = None
+        cmd = self._build_ssh_command(send_env=values, control_socket_box=socket_box) + bash_argv(
+            shlex.quote(prepend_unset(cmd_string, unset_names)), login,
+        )
         client_env = client_env_with(values)
         return _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
 

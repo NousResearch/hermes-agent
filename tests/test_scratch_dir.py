@@ -816,3 +816,21 @@ def test_prune_owner_lookup_survives_symlinked_scratch_and_drops_orphaned_mcp_he
             helper.kill()
             helper.wait(timeout=10)
 
+
+def test_prune_preserves_idle_hermes_ssh_control_dir(tmp_path):
+    """Defense-in-depth: old hermes-ssh control dirs under scratch are never pruned."""
+    scratch = get_scratch_dir(tmp_path, prune=False)
+    ssh_dir = scratch / "hermes-ssh"
+    uid_dir = scratch / (f"hermes-ssh-{os.getuid()}" if hasattr(os, "getuid") else "hermes-ssh-uid")
+    idle = scratch / "stale-job"
+    for path in (ssh_dir, uid_dir, idle):
+        path.mkdir()
+    ancient = time.time() - 30 * 3600
+    for path in (ssh_dir, uid_dir, idle):
+        os.utime(path, (ancient, ancient))
+    assert prune_scratch_dir(scratch) == 1
+    assert ssh_dir.is_dir()
+    if hasattr(os, "getuid"):
+        assert uid_dir.is_dir()
+    assert not idle.exists()
+

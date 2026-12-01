@@ -24,9 +24,9 @@
  *     the same host set is sent here too, and still works there;
  *   - the jar cookie's value is still the value that was refused: a sign-in
  *     that finished while the request was pending has replaced it;
- *   - the jar is the one the refused request itself used, never one looked up
- *     again when the refusal arrives;
- *   - no sign-in for this jar is running;
+ *   - the jar and the mirror are the ones the refused attempt itself used,
+ *     never ones looked up again when the refusal arrives;
+ *   - no sign-in for that jar is running;
  *   - nothing else that keeps cookies in that jar could own this host's
  *     cookies (legacyJarHostShared in oauth-partition.ts). A cookie carries no
  *     port: in the legacy shared jar a second gateway on the same host keeps
@@ -37,8 +37,18 @@
  * The mirror entry goes only with its jar cookie (or when the jar holds no
  * such cookie) and only while it still holds the refused value.
  *
- * Kept free of `electron` imports: main.ts injects the request, the mirror and
- * the login window; each attempt reports the jar it used.
+ * One owner per attempt. The connection list can change while a request is
+ * pending, and it decides which partition (and so which jar and which mirror)
+ * an address rides. Each attempt resolves its partition and that partition's
+ * jar together, builds its header from that partition's mirror and reports
+ * the pair; a refusal is handled against that pair only. Nothing is kept from
+ * a finished attempt: the mirror clear before the re-login and the seed after
+ * it look the owner up again, so they act on the jar the sign-in fills and the
+ * retry will send from. A sign-in that landed in a new partition is therefore
+ * never answered with the old partition's cookies.
+ *
+ * Kept free of `electron` imports: main.ts injects the request, the mirror,
+ * the owner lookup and the login window.
  */
 
 import { readJsonErrorBody, readStatusCode } from './api-transport'
@@ -59,22 +69,29 @@ export interface SessionCookieJar {
   remove(url: string, name: string): Promise<void>
 }
 
+/** A partition with its cookie jar (absent before the app can open a session). */
+export interface SessionCookieOwner {
+  jar?: SessionCookieJar
+  partition: string
+}
+
 export interface SessionCookieRecoveryDeps<T> {
   /**
-   * One network attempt. It reports the jar of the session it used, with the
-   * `Cookie` header it attached from the mirror ('' when the caller supplied
-   * its own or none was sent).
+   * One network attempt. It resolves its own owner, and reports it with the
+   * `Cookie` header it attached from that partition's mirror ('' when the
+   * caller supplied its own or none was sent).
    */
-  attempt: (noteSent: (cookieHeader: string, jar: SessionCookieJar) => void) => Promise<T>
+  attempt: (noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void) => Promise<T>
   log: (message: string) => void
   /** The silent re-login for a refused request; rejects when it did not sign in. */
   login: (origin: string) => Promise<unknown>
   /** True when another owner of cookies in `partition`'s jar could have set this host's cookies. */
   hostShared: (partition: string, url: string) => boolean
-  /** True while a sign-in for this jar and origin is in flight. */
-  loginRunning: (origin: string) => boolean
+  /** True while a sign-in for this partition's jar and origin is in flight. */
+  loginRunning: (partition: string, origin: string) => boolean
   mirror: Pick<RemoteSessionCookieStore, 'clear' | 'forget' | 'recordFromJar'>
-  partition: string
+  /** The owner this address resolves to right now. */
+  owner: () => SessionCookieOwner
 }
 
 /** The session-token cookies in a `Cookie` header Desktop built, name to value. */
@@ -157,29 +174,27 @@ export function requestWithSessionCookieRecovery<T>(
   deps: SessionCookieRecoveryDeps<T>
 ): Promise<T> {
   const origin = originKeyFor(url) ?? url
-  const { mirror, partition } = deps
-  // The jar the latest attempt sent from; the post-login seed reads the same one.
-  let usedJar: SessionCookieJar | undefined
+  const { mirror } = deps
 
   const attempt = async (): Promise<T> => {
-    let sentCookieHeader = ''
-    let sentFrom: SessionCookieJar | undefined
+    const sent: { header: string; owner?: SessionCookieOwner } = { header: '' }
 
     try {
-      return await deps.attempt((header, jar) => {
-        sentCookieHeader = header
-        sentFrom = usedJar = jar
+      return await deps.attempt((header, owner) => {
+        sent.header = header
+        sent.owner = owner
       })
     } catch (error) {
-      const gatePath = unreadSessionCookieNames(error, sentCookieHeader).length ? gateCookiePath(error) : null
+      const gatePath = unreadSessionCookieNames(error, sent.header).length ? gateCookiePath(error) : null
+      const { jar, partition } = sent.owner ?? { partition: '' }
 
       // A request that joins a running sign-in must not delete cookies under it.
-      if (gatePath && sentFrom && !deps.loginRunning(origin)) {
+      if (gatePath && jar && !deps.loginRunning(partition, origin)) {
         try {
           // On a shared host the refused cookie may be another gateway's working session.
           const removed = deps.hostShared(partition, url)
             ? 0
-            : await removeUnread(sentFrom, url, sessionCookiesIn(sentCookieHeader), gatePath, (name, value) =>
+            : await removeUnread(jar, url, sessionCookiesIn(sent.header), gatePath, (name, value) =>
                 mirror.forget(partition, url, name, value)
               )
 
@@ -197,10 +212,12 @@ export function requestWithSessionCookieRecovery<T>(
 
   return attempt().catch(error =>
     retryCookie401WithLogin(error, options, {
-      // One burst shares one clear: a joiner must not wipe the mirror the
-      // running window is about to fill.
+      // The mirror of the jar the sign-in is about to fill, looked up now. One
+      // burst shares one clear: a joiner must not wipe it under the running window.
       clearCookies: () => {
-        if (!deps.loginRunning(origin)) {
+        const { partition } = deps.owner()
+
+        if (!deps.loginRunning(partition, origin)) {
           mirror.clear(partition, url)
         }
       },
@@ -216,9 +233,12 @@ export function requestWithSessionCookieRecovery<T>(
         }
 
         // The retry must carry what the sign-in left in the jar: a valid cookie
-        // then recovers, and one the gateway does not read is proven unread.
+        // then recovers, and one the gateway does not read is proven unread. The
+        // owner is looked up now, as the retry will: never the refused attempt's.
         try {
-          mirror.recordFromJar(partition, origin, await usedJar?.get({ url: origin }))
+          const { jar, partition } = deps.owner()
+
+          mirror.recordFromJar(partition, origin, await jar?.get({ url: origin }))
         } catch (seedError) {
           deps.log(`Remote session cookie mirror capture failed: ${(seedError as Error)?.message || seedError}`)
         }

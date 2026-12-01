@@ -12,6 +12,7 @@ const HTTPS_ORIGIN = 'https://hermes.example.test'
 const TICKET_PATH = '/api/auth/ws-ticket'
 const TICKET_URL = `${ORIGIN}${TICKET_PATH}`
 const PARTITION = 'persist:hermes-remote-oauth-conn-a'
+const OTHER_PARTITION = 'persist:hermes-remote-oauth'
 const GATEWAY = '0123456789abcdef'
 
 interface FakeCookie {
@@ -109,8 +110,8 @@ function desktop(opts: {
   const origin = opts.origin ?? ORIGIN
   const ticketUrl = `${origin}${opts.mount ?? ''}${TICKET_PATH}`
   const jar = fakeJar(opts.jar, opts.slowJar)
-  // The jar a lookup for this address returns right now; the connection registry can change it.
-  let currentJar: FakeJar = jar
+  // The partition and jar a lookup for this address returns right now; the connection list can change it.
+  let current: { jar: FakeJar; partition: string } = { jar, partition: PARTITION }
   const mirror = new RemoteSessionCookieStore()
   const flights = new OauthLoginFlights()
   const sentCookieHeaders: (string | null)[] = []
@@ -119,11 +120,13 @@ function desktop(opts: {
   let networkAttachesJar = true
 
   const gateReads = (names: string[]) => names.some(opts.readsCookie)
-  const hasSessionCookie = async () => cookiesHaveSession(await currentJar.get({ url: origin }))
+  const hasSessionCookie = async () => cookiesHaveSession(await current.jar.get({ url: origin }))
 
-  const openLoginWindow = (background: boolean) =>
-    flights.run(loginFlightKey(PARTITION, origin), background ? 'background' : 'foreground', () => {
-      const session = currentJar
+  const openLoginWindow = (background: boolean) => {
+    // The sign-in resolves its own owner when it opens.
+    const { jar: session, partition } = current
+
+    return flights.run(loginFlightKey(partition, origin), background ? 'background' : 'foreground', () => {
       const signedIn = gateReads(session.cookies.map(c => c.name))
       const opened = fakeWindow(signedIn ? `${origin}/` : `${origin}/login`)
       windows.push(opened)
@@ -136,27 +139,31 @@ function desktop(opts: {
           isExpectedNavigationAbort: () => false,
           loadOptionsFor: () => undefined,
           log: () => {},
-          onLanded: () => void session.get({ url: origin }).then(found => mirror.recordFromJar(PARTITION, origin, found))
+          onLanded: () => void session.get({ url: origin }).then(found => mirror.recordFromJar(partition, origin, found))
         }
       )
     })
+  }
 
   const mintTicket = () =>
     requestWithSessionCookieRecovery(
       ticketUrl,
       { method: 'POST', replayOn401: true },
       {
-        attempt: async (noteSent?: (cookieHeader: string, jar: FakeJar) => void) => {
-          const session = currentJar
-          const explicit = mirror.cookieHeaderFor(PARTITION, ticketUrl)
+        attempt: async noteSent => {
+          // One owner per attempt: its partition, that partition's jar and mirror.
+          const own = current
+          const explicit = mirror.cookieHeaderFor(own.partition, ticketUrl)
 
-          noteSent?.(explicit ?? '', session)
+          noteSent(explicit ?? '', own)
           sentCookieHeaders.push(explicit)
 
-          const received = [
-            ...(explicit ? explicit.split('; ').map(pair => pair.split('=')[0]) : []),
-            ...(networkAttachesJar ? session.cookies.map(c => c.name) : [])
-          ]
+          // An explicit Cookie header replaces what the network stack would attach from the jar.
+          const received = explicit
+            ? explicit.split('; ').map(pair => pair.split('=')[0])
+            : networkAttachesJar
+              ? own.jar.cookies.map(c => c.name)
+              : []
 
           opts.whilePending?.(sentCookieHeaders.length)
 
@@ -169,9 +176,9 @@ function desktop(opts: {
         hostShared: () => opts.hostShared ?? false,
         log: () => {},
         login: () => openLoginWindow(true),
-        loginRunning: () => flights.isRunning(loginFlightKey(PARTITION, origin)),
+        loginRunning: partition => flights.isRunning(loginFlightKey(partition, origin)),
         mirror,
-        partition: PARTITION
+        owner: () => current
       }
     )
 
@@ -187,8 +194,8 @@ function desktop(opts: {
     dropJarFromNetwork: () => {
       networkAttachesJar = false
     },
-    lookUpJar: (next: FakeJar) => {
-      currentJar = next
+    lookUpJar: (next: FakeJar, partition = PARTITION) => {
+      current = { jar: next, partition }
     }
   }
 }
@@ -344,4 +351,28 @@ test('cookies of another gateway on a host the jar shares are kept when this gat
   expect(app.sentCookieHeaders).toEqual([null, `${names[0]}=a-at; ${names[1]}=a-rt`])
   expect(jarNames(app)).toEqual(names)
   expect(app.mirror.cookieHeaderFor(PARTITION, TICKET_URL)).toBe(`${names[0]}=a-at; ${names[1]}=a-rt`)
+})
+
+test('a sign-in that landed in another partition is retried with that partition\'s cookies', async () => {
+  const fresh = [`hermes_session_at_${GATEWAY}`, `hermes_session_rt_${GATEWAY}`]
+  // While the first attempt is pending the connection list changes: this address now rides
+  // another partition, and the sign-in for the refusal lands there.
+  const next = fakeJar([cookie(fresh[0], 'new-at'), cookie(fresh[1], 'new-rt')])
+
+  const app = desktop({
+    jar: [cookie('hermes_session_at', 'old-at'), cookie('hermes_session_rt', 'old-rt')],
+    readsCookie: name => name.endsWith(`_${GATEWAY}`),
+    whilePending: attempt => {
+      if (attempt === 1) {
+        app.lookUpJar(next, OTHER_PARTITION)
+      }
+    }
+  })
+
+  await expect(app.mintTicket()).resolves.toEqual({ ticket: 't-1' })
+
+  // The retry showed the gateway the new partition's cookies, not the ones the old jar still holds.
+  expect(app.sentCookieHeaders).toEqual([null, `${fresh[0]}=new-at; ${fresh[1]}=new-rt`])
+  expect(app.mirror.cookieHeaderFor(PARTITION, TICKET_URL)).toBeNull()
+  expect(jarNames(app)).toEqual(['hermes_session_at', 'hermes_session_rt'])
 })

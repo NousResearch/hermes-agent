@@ -28,7 +28,7 @@ from typing import Any, Callable, Optional
 from hermes_scope import LOCAL_TENANT, current_scope
 from hermes_secret_port import (
     LEVELS, SecretAdminRefused, SecretLevelRefused, SecretPinRefused, SecretStore, SecretStoreProvider,
-    write_failure,
+    SecretWriteFailed, write_failure,
 )
 
 
@@ -243,6 +243,7 @@ class LocalSecretStore(SecretStore):
             # port's fixed error. The lock is entered and closed explicitly, never by a ``with``, so
             # its ``__exit__`` is handed no exception at all — never a writer's.
             self._run_writer("set_auth", provider, _enter, lock, auth._auth_store_lock)
+            failed = False
             try:
                 # Every step that touches the record's bytes runs inside the writer boundary,
                 # inside the lock — the load first, so the store parses before the record is
@@ -255,8 +256,18 @@ class LocalSecretStore(SecretStore):
                 self._run_writer("set_auth", provider, auth._store_provider_state,
                                  store, provider, record_copy, set_active=False)
                 self._run_writer("set_auth", provider, auth._save_auth_store, store)
+            except SecretWriteFailed:
+                failed = True  # the port's own error, raised afresh once the lock is released
             finally:
-                self._run_writer("set_auth", provider, lock.close)
+                # Released whatever happened, an interrupt included (which propagates unchanged);
+                # a release that fails as well folds into the one fixed error below.
+                try:
+                    self._run_writer("set_auth", provider, lock.close)
+                except SecretWriteFailed:
+                    failed = True
+            if failed:
+                # Outside every handler: one fixed error, nothing chained to it.
+                raise write_failure("set_auth", provider) from None
         finally:
             # This frame's own bindings leave it as any error unwinds it: the record the
             # caller asked to store, the copy the write filed, and the loaded store holding

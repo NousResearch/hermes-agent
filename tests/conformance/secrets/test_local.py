@@ -467,6 +467,16 @@ def test_a_store_lock_that_fails_to_release_fails_as_the_ports_own_error(tmp_pat
     assert str(failed.value) == f"the credential write failed: set_auth {SEED_PROVIDER!r}"
     assert failed.value.__cause__ is None and failed.value.__context__ is None
 
+    def unsaved(*args, **kwargs):  # a step that fails too: still one error, nothing chained
+        raise OSError(28, "disk full")
+
+    monkeypatch.setattr("hermes_cli.auth._save_auth_store", unsaved)
+    with backend.bind("a"):
+        with pytest.raises(SecretWriteFailed) as failed:
+            store.set_auth(SEED_PROVIDER, {"token": "written"})
+    assert str(failed.value) == f"the credential write failed: set_auth {SEED_PROVIDER!r}"
+    assert failed.value.__cause__ is None and failed.value.__context__ is None
+
 
 def test_a_record_the_write_cannot_copy_fails_as_the_ports_own_error(tmp_path, monkeypatch):
     """The auth write copies the caller's record inside the same boundary as its writers, so a

@@ -380,6 +380,8 @@ class TestDoctorMemoryProviderSection:
             monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
             monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
             monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+            import agent.anthropic_credentials as _anth_creds
+            monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
         except Exception:
             pass
 
@@ -482,6 +484,8 @@ def test_run_doctor_accepts_named_provider_from_providers_section(monkeypatch, t
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except Exception:
         pass
 
@@ -525,6 +529,8 @@ def test_run_doctor_accepts_stable_key_when_provider_name_differs(
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except Exception:
         pass
 
@@ -566,6 +572,8 @@ def test_run_doctor_accepts_bare_custom_provider(monkeypatch, tmp_path):
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except Exception:
         pass
 
@@ -655,6 +663,8 @@ def test_run_doctor_accepts_hermes_provider_ids_that_catalog_aliases(
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except Exception:
         pass
 
@@ -701,6 +711,8 @@ def test_run_doctor_accepts_vendor_slugs_for_named_custom_provider(monkeypatch, 
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except Exception:
         pass
 
@@ -756,6 +768,8 @@ def test_run_doctor_vendor_slug_policy_for_openai_api_endpoint(
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except Exception:
         pass
 
@@ -799,6 +813,8 @@ def test_run_doctor_accepts_kimi_coding_cn_provider(monkeypatch, tmp_path):
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_auth_status", lambda provider: {"logged_in": True})
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except Exception:
         pass
 
@@ -838,6 +854,8 @@ def _doctor_env_for_browser(monkeypatch, tmp_path):
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except Exception:
         pass
 
@@ -941,6 +959,8 @@ def test_run_doctor_kimi_cn_env_is_detected_and_probe_is_null_safe(monkeypatch, 
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except Exception:
         pass
 
@@ -989,6 +1009,8 @@ def test_run_doctor_dashscope_retries_china_endpoint_after_intl_unauthorized(mon
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except ImportError:
         pass
 
@@ -1047,6 +1069,8 @@ def test_run_doctor_opencode_go_skips_invalid_models_probe(monkeypatch, tmp_path
         monkeypatch.setattr(_auth_mod, "get_nous_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
         monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+        import agent.anthropic_credentials as _anth_creds
+        monkeypatch.setattr(_anth_creds, "resolve_anthropic_token", lambda: "")
     except ImportError:
         pass
 

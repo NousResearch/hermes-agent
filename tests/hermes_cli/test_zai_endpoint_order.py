@@ -9,8 +9,13 @@ import pytest
 
 
 class _Resp:
-    def __init__(self, status_code):
+    def __init__(self, status_code, body=None):
         self.status_code = status_code
+        self._body = body or {}
+        self.text = json.dumps(self._body)
+
+    def json(self):
+        return self._body
 
 
 @pytest.fixture
@@ -74,7 +79,12 @@ def test_generic_pick_cached_by_the_old_order_is_probed_again(zai_home, monkeypa
     assert len(detections) == (0 if cached_id.startswith("coding-") else 1)
 
 
-def test_generic_pick_after_a_coding_plan_outage_is_probed_again(zai_home, monkeypatch):
+# An ordinary throttle whose request id happens to contain Z.AI's 1113 billing code is still a throttle.
+_THROTTLE_1113_IN_REQUEST_ID = {"error": {"code": "1302", "message": "Rate limit reached"}, "request_id": "2026120111134200"}
+
+
+@pytest.mark.parametrize(("outage_status", "outage_body"), [(503, None), (429, _THROTTLE_1113_IN_REQUEST_ID)])
+def test_generic_pick_after_a_coding_plan_outage_is_probed_again(zai_home, monkeypatch, outage_status, outage_body):
     """A throttled/down Coding Plan probe is no verdict: the wallet-billed winner is not kept for good."""
     import time as _time
     import hermes_cli.auth_zai_kimi as zai_kimi
@@ -82,7 +92,7 @@ def test_generic_pick_after_a_coding_plan_outage_is_probed_again(zai_home, monke
 
     coding_up = []
     monkeypatch.setattr(zai_kimi.httpx, "post",
-                        lambda url, **_kw: _Resp(200 if coding_up or "/coding/" not in url else 503))
+                        lambda url, **_kw: _Resp(200) if coding_up or "/coding/" not in url else _Resp(outage_status, outage_body))
     monkeypatch.setenv("GLM_API_KEY", "id.planandwallet")
     assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/paas/v4"
 

@@ -163,7 +163,11 @@ def load_root_config() -> dict[str, Any]:
     snapshot as if it were the root's.
     """
     root = get_default_hermes_root()
-    if worker_config_snapshot() is not None and get_hermes_home().resolve() != root.resolve():
-        raise RootConfigUnavailable("a managed worker serving a named profile cannot read the root config")
+    if worker_config_snapshot() is not None:
+        if get_hermes_home().resolve() != root.resolve():
+            raise RootConfigUnavailable("a managed worker serving a named profile cannot read the root config")
+        # Binding the root scope would read its live .env and config.yaml (secrets, terminal
+        # policy) that the worker is detached from; the snapshot read needs neither.
+        return _config.load_config()
     with bind_profile_scope(root, hydrate_secrets=False):
         return _config.load_config()

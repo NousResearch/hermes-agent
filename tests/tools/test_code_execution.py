@@ -1302,6 +1302,33 @@ class TestRpcSessionIdForwarding(unittest.TestCase):
         self.assertEqual(json.loads(raw), {"status": "ok"})
         self.assertEqual(captured.get("session_id"), "kernel-session")
 
+    def test_execute_code_session_id_falls_back_to_session_context(self):
+        """Without an explicit id, execute_code uses the legacy session context."""
+        captured = {}
+
+        def fake_kernel(code, **kwargs):
+            captured["session_id"] = kwargs.get("session_id")
+            return json.dumps({"status": "ok"})
+
+        with patch("tools.code_kernel.execute_in_session_kernel",
+                   side_effect=fake_kernel), \
+             patch("tools.approval.check_execute_code_guard",
+                   return_value={"approved": True}), \
+             patch("tools.terminal_tool._get_env_config",
+                   return_value={"env_type": "local"}), \
+             patch("tools.process_registry._is_supervised_gateway_process",
+                   return_value=False), \
+             patch("tools.code_execution_tool.get_session_env",
+                   return_value="context-session"):
+            raw = execute_code(
+                "print('hi')",
+                task_id="test-task",
+                enabled_tools=["read_file"],
+            )
+
+        self.assertEqual(json.loads(raw), {"status": "ok"})
+        self.assertEqual(captured.get("session_id"), "context-session")
+
 
 if __name__ == "__main__":
     unittest.main()

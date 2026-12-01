@@ -172,13 +172,14 @@ def _secret_values(home: Path) -> list[str]:
     values = {v for k, v in os.environ.items() if k.startswith(_SECRET_PREFIX)}
     from dotenv import dotenv_values
     from hermes_secret_routing import routed_profile_env
-    try:
-        # A store that keeps the profile's secrets off disk holds them in its view, not the file.
-        routed = routed_profile_env(home / ".env")
-        env = dotenv_values(home / ".env") if routed is None else routed
-        values |= {v for k, v in env.items() if k.startswith(_SECRET_PREFIX) and v}
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        _log.debug("backend migration: .env not readable for scrubbing: %s", type(exc).__name__)
+    # The file's values under any store (a log from before a store switch can hold them), and the view
+    # of a store that keeps the profile's secrets off disk: each collected even if the other fails.
+    for source, read in (("file", lambda: dotenv_values(home / ".env")),
+                         ("store", lambda: routed_profile_env(home / ".env") or {})):
+        try:
+            values |= {v for k, v in read().items() if k.startswith(_SECRET_PREFIX) and v}
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            _log.debug("backend migration: %s .env not readable for scrubbing: %s", source, type(exc).__name__)
     return sorted((v for v in values if v and len(v) >= 4), key=len, reverse=True)
 
 

@@ -47,3 +47,31 @@ def test_the_local_file_is_still_scrubbed(root):
     (target / ".env").write_text(f"{KEY}=file-scrub-marker\n", encoding="utf-8")
     out = _scrub({"log_tail": "error file-scrub-marker"}, _secret_values(target))["log_tail"]
     assert "file-scrub-marker" not in out
+
+
+def test_a_legacy_file_value_is_scrubbed_under_a_store(root, monkeypatch):
+    """A log written before the profile switched stores can hold the file's old value: scrub both."""
+    provider = MemoryViewProvider()
+    monkeypatch.setitem(routing._PROVIDERS, "memview", provider)
+    monkeypatch.setenv("HERMES_SECRET_STORE", "memview")
+    from hermes_cli.web_routers.backend_migration import _scrub, _secret_values
+    target = root / "profiles" / "ops"
+    target.mkdir(parents=True)
+    provider.seed_external(target, {KEY: "store-scrub-marker"})
+    (target / ".env").write_text(f"{KEY}=legacy-file-scrub-marker\n", encoding="utf-8")
+    out = _scrub({"log_tail": "error legacy-file-scrub-marker store-scrub-marker"}, _secret_values(target))["log_tail"]
+    assert "legacy-file-scrub-marker" not in out and "store-scrub-marker" not in out
+
+
+def test_an_unreadable_file_still_scrubs_the_store_value(root, monkeypatch):
+    """A legacy .env that is not UTF-8 must not stop the store's value being collected."""
+    provider = MemoryViewProvider()
+    monkeypatch.setitem(routing._PROVIDERS, "memview", provider)
+    monkeypatch.setenv("HERMES_SECRET_STORE", "memview")
+    from hermes_cli.web_routers.backend_migration import _scrub, _secret_values
+    target = root / "profiles" / "ops"
+    target.mkdir(parents=True)
+    provider.seed_external(target, {KEY: "store-scrub-marker"})
+    (target / ".env").write_bytes(b"\xff\xfeNOT_UTF8=\xff\n")
+    out = _scrub({"log_tail": "error store-scrub-marker"}, _secret_values(target))["log_tail"]
+    assert "store-scrub-marker" not in out

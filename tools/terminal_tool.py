@@ -1031,7 +1031,7 @@ from tools.terminal_tool_guards import (
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
-from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result
+from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result, model_facing_output
 
 
 def _resolve_notification_flag_conflict(*, notify_on_complete: bool, watch_patterns, background: bool) -> tuple:
@@ -1478,7 +1478,8 @@ def _run_foreground(
 
     if result.get("yielded_session_id"):  # handed to the background: no exit status yet
         return json.dumps({
-            "output": result.get("output", ""), "exit_code": None, "error": None,
+            "output": model_facing_output(command, result.get("output", ""), None, eff, env_type),
+            "exit_code": None, "error": None,
             "status": "yielded_to_background", "session_id": result["yielded_session_id"],
             "pid": result.get("pid"), "notify_on_complete": True, "note": _YIELDED_NOTE,
             **({"cwd_fallback": note} if (note := _cwd_fallback_note(result.get("cwd_fallback"))) else {}),

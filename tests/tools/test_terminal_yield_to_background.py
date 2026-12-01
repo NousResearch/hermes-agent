@@ -82,6 +82,35 @@ def test_redirect_mid_command_yields_it_to_background_without_killing_it(tmp_pat
     assert evt["session_id"] == r["session_id"]
 
 
+@pytest.mark.live_system_guard_bypass
+def test_yielded_output_gets_the_completed_result_processing(tmp_path, monkeypatch):
+    """Output printed before the yield reaches the model ANSI-stripped and redacted, exactly as
+    in a completed result: the early return used to hand back the raw capture (#160036)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    secret = "sk-proj-" + "Zq8xR2vT9mW4nB7kL1pS6dF3hJ0cY5gA"
+    res = {}
+
+    def worker():
+        res["result"] = json.loads(terminal_tool(
+            f"printf '\\033[31mkey {secret}\\033[0m\\n'; sleep 60", task_id="yield-redact", timeout=90))
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    time.sleep(1.5)
+    interrupt_mod.request_yield(t.ident)
+    t.join(timeout=15)
+    assert not t.is_alive(), "terminal tool still blocked on the command after the yield request"
+    r = res["result"]
+    try:
+        assert r["status"] == "yielded_to_background"
+        assert r["output"].startswith("key ") and secret not in r["output"], r["output"]
+        assert "\x1b" not in r["output"], r["output"]
+    finally:
+        assert process_registry.kill_process(r["session_id"])["status"] == "killed"
+    process_registry.completion_queue.get(timeout=5)
+
+
 def test_yield_request_without_steer_leaves_foreground_wait_alone():
     """No yield handler (internal env.execute consumers) -> the request is ignored and the
     command runs to completion; an unrelated stale yield bit must not leak into it either."""

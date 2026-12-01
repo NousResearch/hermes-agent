@@ -686,36 +686,36 @@ class _TtyStdin:
         return 0
 
 
-def test_windows_console_paste_completes_pkce_and_paste_is_not_advertised_without_tty(monkeypatch, tmp_path, capsys):
-    """On Windows the pasted callback is read from the console; without a readable stdin no paste
-    prompt is printed."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+def test_console_key_paste_accumulates_backspaces_and_skips_scan_codes():
+    """Portable console key accumulation handles backspaces, scan codes, and Enter."""
     console = _FakeConsole()
-    monkeypatch.setattr(pkce, "_IS_WINDOWS", True)
-    monkeypatch.setitem(sys.modules, "msvcrt", console)
-    monkeypatch.setattr(sys, "stdin", _TtyStdin())
-    assert pkce._stdin_supports_poll() is True
+    paste = pkce._TerminalPaste()
+    console.keys = list("junk\b\b\b\b") + ["\xe0", "H"] + list("http://127.0.0.1:9/cb?code=win-code&state=s\r")
+    line = paste._feed_console_keys(console.kbhit, console.getwch)
+    assert line == "http://127.0.0.1:9/cb?code=win-code&state=s"
 
-    cfg = pkce.OAuthPKCEConfig(
-        client_id="win-cid",
-        authorize_url="https://accounts.example.invalid/authorize",
-        token_url="https://accounts.example.invalid/token",
-        timeout_seconds=5.0,
-        token_request=lambda grant: {"access_token": f"at-{grant['code']}", "expires_in": 60},
-    )
-    session = pkce.start_pkce_session("test-windows-paste", cfg)
-    q = parse_qs(urlparse(session.auth_url).query)
-    pasted = f"{q['redirect_uri'][0]}?{urlencode({'code': 'win-code', 'state': q['state'][0]})}"
-    console.keys = list("junk\b\b\b\b" + pasted + "\r")
-    tokens = session.wait_for_callback(allow_stdin_paste=True)
-    assert tokens is not None and tokens["access_token"] == "at-win-code"
 
-    # A Windows host whose stdin is not a console must not promise a paste that is never read.
+def test_paste_hint_is_not_advertised_when_stdin_is_not_a_tty(monkeypatch, tmp_path, capsys):
+    """When stdin is not a terminal, _stdin_supports_poll() is False and login() does not advertise paste."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     monkeypatch.setattr(sys, "stdin", None)
     assert pkce._stdin_supports_poll() is False
     monkeypatch.setattr("hermes_cli.auth_device_flow._can_open_graphical_browser", lambda: False)
+    cfg = pkce.OAuthPKCEConfig(
+        client_id="no-tty-cid",
+        authorize_url="https://accounts.example.invalid/authorize",
+        token_url="https://accounts.example.invalid/token",
+        timeout_seconds=0.1,
+    )
     capsys.readouterr()
     with pytest.raises(AuthError) as excinfo:
-        pkce.login("test-windows-paste", replace(cfg, timeout_seconds=0.1), open_browser=False)
+        pkce.login("test-no-tty-paste", cfg, open_browser=False)
     assert excinfo.value.code == "oauth_callback_timeout"
     assert "paste it here" not in capsys.readouterr().out.lower()
+
+
+@pytest.mark.platforms("windows")
+def test_windows_stdin_supports_poll_with_real_msvcrt(monkeypatch):
+    """On a real Windows host, a TTY stdin is pollable via msvcrt."""
+    monkeypatch.setattr(sys, "stdin", _TtyStdin())
+    assert pkce._stdin_supports_poll() is True

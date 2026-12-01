@@ -43,6 +43,7 @@ _profile_pkce_poller = late("_profile_pkce_poller", "hermes_cli.web_server_oauth
 ALREADY_EXCHANGED = "oauth_already_exchanged"
 # Session keys (private: the poll route never reads them).
 _CLAIM = "_pkce_claimed"   # "submit" once a manual submit reserved completion
+_DEFERRED_FAILURE = "_pkce_deferred_failure"  # callback failure waiting for submit handoff
 _DONE = "_pkce_done"       # threading.Event, set once the owner settled the session
 _RESULT = "_pkce_result"   # the owner's /submit-shaped result
 _SAVING = "_pkce_saving"   # True while the owner runs on_complete outside the sessions lock
@@ -157,6 +158,10 @@ def _settle_failure(sess: dict[str, Any], status: str, message: str, *, owner: s
     with _oauth_sessions_lock:
         claimed = sess.get(_CLAIM)
         if (claimed and claimed != owner) or sess.get(_SAVING):
+            if owner == "callback" and claimed == "submit" and not sess.get(_SAVING):
+                # Callback won the exchange before submit noticed ALREADY_EXCHANGED; hand the
+                # failure over so submit publishes it once it transfers ownership to "callback".
+                sess[_DEFERRED_FAILURE] = (status, message)
             return _outcome(sess)
         if not sess.get("cancelled") and sess.get("status") == "pending":
             sess["status"] = status
@@ -239,6 +244,13 @@ async def submit(sess: dict[str, Any], code: str) -> dict[str, Any]:
         tokens = await asyncio.to_thread(_exchange)
     except Exception as exc:  # health: allow BLE001 -- HTTP boundary surfaces plugin OAuth errors to UI
         if _error_code(exc) == ALREADY_EXCHANGED:  # the loopback callback won the exchange
+            deferred: Optional[tuple[str, str]] = None
+            with _oauth_sessions_lock:
+                if sess.get(_CLAIM) == "submit":
+                    sess[_CLAIM] = "callback"
+                    deferred = sess.pop(_DEFERRED_FAILURE, None)
+            if deferred is not None:
+                return _settle_failure(sess, deferred[0], deferred[1], owner="callback")
             return await asyncio.to_thread(_await_owner, sess)
         _log.exception("oauth/submit: %s failed", sess.get("provider"))
         return _settle_failure(sess, "error", str(exc), owner="submit")

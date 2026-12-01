@@ -622,3 +622,22 @@ def test_a_relative_bound_agent_follows_a_retargeted_symlink(tmp_path, monkeypat
     with push_state(scope=relative):
         with pytest.raises(SecretPinRefused):  # and another profile once it is retargeted
             store.get("ANTHROPIC_API_KEY")
+
+
+# --- the store reads and writes the pinned profile's own files ---------------------------------
+
+
+def _owner_scope(home):
+    return Scope("local", str(home), Principal("owner"), owner=LOCAL_OWNER, can_administer=True)
+
+
+def test_a_named_profile_never_reads_the_root_profiles_auth_record(tmp_path, monkeypatch):
+    """Today's auth reader falls back per provider to the global root's ``auth.json``; through the
+    port that record is another agent's, and one only another agent holds looks missing."""
+    root = tmp_path / ".hermes"
+    named = root / "profiles" / "x"
+    named.mkdir(parents=True)
+    (root / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": {"token": "root"}}}))
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    with bind_state(_owner_scope(named)):
+        assert LocalSecretStoreProvider().open(named).get_auth("nous") is None

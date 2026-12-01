@@ -190,8 +190,8 @@ class LocalSecretStore(SecretStore):
     def get_auth(self, provider: str) -> Optional[dict[str, Any]]:
         self._pin()
         from hermes_cli import auth
-        # Today's reader: the profile's own auth.json first, then the global root per provider.
-        return auth._load_provider_state_with_source(auth._load_auth_store(), provider)[0]
+        # The profile's own auth.json only: the global root's record is another agent's.
+        return auth._provider_state_in(auth._load_auth_store(self.home / "auth.json"), provider)
 
     def set_auth(self, provider: str, record: dict[str, Any]) -> None:
         refusal = None

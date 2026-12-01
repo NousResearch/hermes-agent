@@ -340,13 +340,11 @@ class _TerminalPaste:
             return None
         return line
 
-    def _line_windows(self) -> Optional[str]:
-        import msvcrt
-
-        while msvcrt.kbhit():
-            char = msvcrt.getwch()
+    def _feed_console_keys(self, kbhit: Callable[[], bool], getwch: Callable[[], str]) -> Optional[str]:
+        while kbhit():
+            char = getwch()
             if char in ("\x00", "\xe0"):  # arrow/function key: discard its scan code
-                msvcrt.getwch()
+                getwch()
                 continue
             if char in ("\r", "\n"):
                 sys.stdout.write("\n")
@@ -359,6 +357,14 @@ class _TerminalPaste:
                 continue
             self._buffer.append(char)
             sys.stdout.write(char)
+        return None
+
+    def _line_windows(self) -> Optional[str]:
+        import msvcrt
+
+        line = self._feed_console_keys(msvcrt.kbhit, msvcrt.getwch)
+        if line is not None:
+            return line
         time.sleep(0.05)
         return None
 

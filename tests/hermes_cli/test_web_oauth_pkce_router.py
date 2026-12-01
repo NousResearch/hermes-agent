@@ -54,6 +54,7 @@ def pkce_app(monkeypatch, tmp_path, request):
     provider_name = f"test-pkce-router-{request.node.name[:24].replace('_', '-')}"
     hooks: dict[str, Any] = {
         "exchanges": [], "saves": [], "gate": None, "exchange_started": threading.Event(),
+        "exchange_error": None,
         "save_gate": None, "save_started": threading.Event(), "save_error": None,
     }
 
@@ -63,6 +64,8 @@ def pkce_app(monkeypatch, tmp_path, request):
         gate: threading.Event | None = hooks["gate"]
         if gate is not None:
             assert gate.wait(timeout=10.0)
+        if hooks["exchange_error"]:
+            raise RuntimeError(hooks["exchange_error"])
         return {"access_token": f"at-{grant['code']}", "refresh_token": "rt", "expires_in": 3600}
 
     def start_pkce() -> dict[str, Any]:
@@ -360,3 +363,34 @@ def test_account_card_presentation_metadata_passes_through_validated(pkce_app, r
     assert set(rows[bad]) == _BASE_ROW_KEYS
     assert set(rows[provider]) == _BASE_ROW_KEYS
     assert all(set(row) == _BASE_ROW_KEYS for pid, row in rows.items() if pid != rich)
+
+
+def test_submit_losing_to_failing_loopback_callback_publishes_error(pkce_app):
+    """When the loopback callback wins the exchange before a racing /submit arrives, and the
+    callback's token request then fails, both /poll and the waiting /submit must receive the
+    error instead of staying pending forever."""
+    client, provider, hooks = pkce_app
+    hooks["gate"] = threading.Event()
+    hooks["exchange_error"] = "token endpoint 502"
+    started = client.post(f"/api/providers/oauth/{provider}/start").json()
+    sid = started["session_id"]
+    urlopen(_callback_url(started, "code-loop-fail"), timeout=5).close()
+    assert hooks["exchange_started"].wait(timeout=10.0)
+
+    loser_waiting = _instrument_completion_wait(sid)
+    submit, submit_out, submit_done = _in_thread(lambda: client.post(
+        f"/api/providers/oauth/{provider}/submit",
+        json={"session_id": sid, "code": _callback_url(started, "code-paste")},
+    ))
+    wait_until(lambda: loser_waiting.is_set() or submit_done.is_set(), what="racing submit waiting on callback")
+    hooks["gate"].set()
+    submit.join(timeout=10.0)
+
+    assert submit_out["value"].status_code == 200
+    body = submit_out["value"].json()
+    assert body["ok"] is False
+    assert body["status"] == "error"
+    assert "token endpoint 502" in body["message"]
+    polled = wait_until(lambda: (p := _poll(client, provider, sid))["status"] != "pending" and p, what="error settled")
+    assert polled["status"] == "error"
+    assert "token endpoint 502" in polled["error_message"]

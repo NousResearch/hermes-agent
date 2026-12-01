@@ -305,7 +305,8 @@ class SQLiteRoutingRepository:
                                   live_session_ids: Optional[
                                       Callable[[frozenset[str]], Iterable[str]]] = None,
                                   skip_namespaces: Iterable[str] = (),
-                                  batch_rows: int = 500) -> RoutingOrphanGc:
+                                  batch_rows: int = 500,
+                                  routing_scope: Optional[str] = None) -> RoutingOrphanGc:
         """Drop routing rows that can no longer route (the orphan GC pass; SQLite housekeeping,
         not a ``RoutingRepository`` family verb — the in-memory contract reference models no
         ``updated_at`` stamp to age-gate on). A candidate is a routing row whose entry names a
@@ -323,12 +324,16 @@ class SQLiteRoutingRepository:
         marker, not on the caller's ordering. A scan with no candidates short-circuits: the probe
         is never called, so the healthy store never pays for the sibling sweep. Rows naming no
         session id (malformed or session-id-less entries) are never GC'd; sweeps and rewrites own
-        them. Candidates read in one transaction; each chunk marks its doomed pairs and deletes
-        them in the same write, so a pass interrupted between chunks leaves nothing
-        deleted-but-unmarked, and every write transaction stays far below the store's write
-        patience. ``horizon_s < 0`` or ``batch_rows < 1`` raises ``ValueError``. Returns the
-        counts, the delete-transaction count, the slowest chunk's wall time and the dropped
-        ``(routing_scope, session_key)`` pairs."""
+        them. Candidates read in one transaction — every scope when *routing_scope* is None, one
+        scope's rows when the caller binds the scope its own eviction can act on, so no pass ever
+        decides a foreign scope's route out of that scope's owner's hands; each chunk then marks
+        its doomed pairs and deletes the rows whose scanned session id still names them, in the
+        same write, so a pass interrupted between chunks leaves nothing deleted-but-unmarked, a
+        key re-routed mid-window keeps its fresh route, and every write transaction stays far
+        below the store's write patience. ``deleted`` and ``deleted_routes`` report the rows the
+        deletes affected, not the rows the scan doomed. ``horizon_s < 0`` or ``batch_rows < 1``
+        raises ``ValueError``. Returns the counts, the delete-transaction count, the slowest
+        chunk's wall time and the dropped ``(routing_scope, session_key)`` pairs."""
         if horizon_s < 0:
             raise ValueError(
                 f"horizon_s must be >= 0, got {horizon_s!r}: a negative horizon builds a future "
@@ -341,12 +346,15 @@ class SQLiteRoutingRepository:
         with translated():
             holder = self._store.holder()
             with holder._read_ctx() as conn:
-                candidates = [dict(r) for r in conn.execute(ORPHAN_ROUTE_CANDIDATES_SQL)]
+                candidates = [dict(r) for r in conn.execute(
+                    ORPHAN_ROUTE_CANDIDATES_SQL, {"routing_scope": routing_scope})]
                 if not candidates:
                     # The healthy store's common case: short-circuit inside the same read
                     # transaction — an empty scan has no liveness to answer, so the sibling
                     # sweep the production probe runs never fires.
-                    return RoutingOrphanGc(0, 0, 0, 0, 0, 0, 0.0, ())
+                    return RoutingOrphanGc(scanned=0, deleted=0, kept_live=0, kept_recent=0,
+                                           kept_namespace=0, chunks=0, slowest_chunk_s=0.0,
+                                           deleted_routes=())
                 # One read statement per candidate inside the SAME read transaction: the exact
                 # predicate every routing save applies, so GC and save can never disagree.
                 fenced = [bool(conn.execute("SELECT " + ROUTE_RETIRED_SQL,
@@ -377,15 +385,19 @@ class SQLiteRoutingRepository:
                 kept_recent += 1
         slowest = 0.0
         chunks = 0
+        deleted_routes: list[tuple[str, str]] = []
         for start in range(0, len(doomed), batch_rows):
             batch = doomed[start:start + batch_rows]
             started = time.monotonic()
             with translated():
-                self._store.holder()._execute_write(partial(fence_doomed_routes, batch=batch))
+                deleted_routes.extend(
+                    self._store.holder()._execute_write(partial(fence_doomed_routes, batch=batch)))
             slowest = max(slowest, time.monotonic() - started)
             chunks += 1
-        return RoutingOrphanGc(len(candidates), len(doomed), kept_live, kept_recent, kept_namespace,
-                               chunks, slowest, tuple(route[:2] for route in doomed))
+        return RoutingOrphanGc(scanned=len(candidates), deleted=len(deleted_routes),
+                               kept_live=kept_live, kept_recent=kept_recent,
+                               kept_namespace=kept_namespace, chunks=chunks,
+                               slowest_chunk_s=slowest, deleted_routes=tuple(deleted_routes))
 
     def prepare_topic_storage(self) -> None:
         with translated():

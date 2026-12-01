@@ -111,6 +111,58 @@ def test_gc_live_probe_sees_every_candidate_id_and_keeps_cross_profile_rows(stor
         ("one", "agent:b:local:dm:x", entry_json("in-b"))]
 
 
+def test_gc_scoped_to_one_routing_scope_judges_only_that_scope(store):
+    """The shared index holds several routing scopes (w1-02): the same session_key routes a live
+    row under 'alpha' and a dead one under 'beta'. A pass declared against 'beta' deletes only
+    'beta's row — its scan never speaks for 'alpha', and the delete carries the scope it decided
+    on. The unbound whole-index arm stays for callers that bind no scope."""
+    seed(store, [("alpha", "k", entry_json("sid-a"), TS_OLD),
+                 ("beta", "k", entry_json("sid-b"), TS_OLD)])
+    probe_seen: list[frozenset] = []
+
+    def probe(candidate_ids):
+        probe_seen.append(candidate_ids)
+        return {"sid-a"}  # 'alpha's id lives in a store this pass cannot see
+
+    outcome = store.routing.gc_orphan_routing_entries(
+        horizon_s=0, live_session_ids=probe, routing_scope="beta")
+
+    assert probe_seen == [frozenset({"sid-b"})]  # the scoped scan never sends 'alpha's id
+    assert (outcome.scanned, outcome.deleted, outcome.kept_live) == (1, 1, 0)
+    assert outcome.deleted_routes == (("beta", "k"),)
+    assert [(s, key, text) for s, key, text, _ts in read_rows(store)] == \
+        [("alpha", "k", entry_json("sid-a"))]
+
+    kept = store.routing.gc_orphan_routing_entries(
+        horizon_s=0, live_session_ids=lambda _ids: {"sid-a"}, routing_scope="alpha")
+    assert (kept.scanned, kept.deleted, kept.kept_live) == (1, 0, 1)  # 'alpha's own pass keeps it
+
+
+def test_gc_delete_rechecks_the_scanned_identity_and_counts_what_the_cursor_deleted(store):
+    """The re-route race (w1-03): a session.create lands between the scan and the chunk delete and
+    repoints g1 at a fresh live session. The delete carries the scanned id, so the fresh route
+    survives; ``deleted`` reports what the cursor affected, not the doomed list, and the spared
+    pair never reaches ``deleted_routes`` — the caller gets no eviction signal it must undo."""
+    sessions(store, "fresh")
+    seed(store, [("one", "agent:one:local:dm:g1", entry_json("ghost-1"), TS_OLD),
+                 ("one", "agent:one:local:dm:g2", entry_json("ghost-2"), TS_OLD)])
+
+    def probe(_ids):
+        # the mid-window re-route: the probe is the pass's own seam between scan and deletes
+        store.routing.upsert_routing_entry("agent:one:local:dm:g1", entry_json("fresh"),
+                                           routing_scope="one")
+        return set()
+
+    outcome = store.routing.gc_orphan_routing_entries(horizon_s=0, live_session_ids=probe)
+
+    assert (outcome.scanned, outcome.deleted, outcome.chunks) == (2, 1, 1)
+    assert outcome.deleted_routes == (("one", "agent:one:local:dm:g2"),)
+    assert [(s, key, text) for s, key, text, _ts in read_rows(store)] == \
+        [("one", "agent:one:local:dm:g1", entry_json("fresh"))]
+    # the failed CAS's marker names the OLD id: the fresh route the row now carries is unfenced
+    assert store.routing.route_retired("agent:one:local:dm:g1", entry_json("fresh")) is False
+
+
 def test_gc_deletes_in_batched_transactions_and_measures_them(store):
     """Receipt for the incident: 1,200 orphan rows GC in three bounded delete transactions, the
     slowest one far below the 20s write patience that the old fallback convoy blew through."""

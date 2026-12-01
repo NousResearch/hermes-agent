@@ -5,6 +5,7 @@ Endpoint predicates, payload conversion and credentials live in ``agent/anthropi
 message_convert,credentials}.py``; import them from there."""
 
 from pm import install_hint
+import bisect
 import logging
 import math
 import os
@@ -634,9 +635,10 @@ _OAUTH_PROTECTED_PATH_PATTERN = re.compile(
 # OPENING quote and a TRAILING colon mark identifiers; a sentence-final ``.`` or a possessive
 # ``'s`` is prose.
 _OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./\\:@'"`-])hermes-agent(?![\w/\\@:-]|\.\w)""")
-# A collapsed skills-index category lists bare skill names (``cat [names only]: a, hermes-agent``);
-# each is a ``skill_view`` key like the ``- name:`` rows above, so the whole line is kept verbatim.
-_OAUTH_SKILL_NAME_LIST_PATTERN = re.compile(r"(?m)^[^\n]*\[names only\]:[^\n]*$")
+# A collapsed skills-index category lists bare skill names (``cat [names only]: a, hermes-agent``)
+# and a skill without a description is a bare ``- hermes-agent`` row; each is a ``skill_view`` key
+# like the ``- name:`` rows above, so the whole line is kept verbatim.
+_OAUTH_SKILL_NAME_LIST_PATTERN = re.compile(r"(?m)^[^\n]*\[names only\]:[^\n]*$|^[ \t]*- hermes-agent[ \t]*$")
 
 
 def _rewrite_outside(protected: re.Pattern, text: str, rewrite) -> str:
@@ -649,15 +651,23 @@ def _rewrite_outside(protected: re.Pattern, text: str, rewrite) -> str:
     return "".join(parts)
 
 
+# An OPENING quote marks an identifier, as for the slug; a possessive ``'s`` is prose. A trailing
+# separator makes the name a path component (``"My Hermes Agent/notes"``).
+_OAUTH_BRAND_NAMES = "|".join(re.escape(old) for old, _new in _OAUTH_SYSTEM_REPLACEMENTS)
+_OAUTH_BRAND_PATTERN = re.compile(rf"""(?<!['"`])(?:{_OAUTH_BRAND_NAMES})(?![\\/])""")
+
+
 def _apply_oauth_system_replacements(text: str) -> str:
     """Rebrand prose while leaving filesystem path components dereferenceable."""
-    def rewrite_prose(prose: str) -> str:
-        for old, new in _OAUTH_SYSTEM_REPLACEMENTS:
-            # An OPENING quote marks an identifier, as for the slug; a possessive ``'s`` is prose.
-            prose = re.sub(rf"(?<!['\"`]){re.escape(old)}", new, prose)
-        return prose
+    protected = [m.span() for m in _OAUTH_PROTECTED_PATH_PATTERN.finditer(text)]
+    starts = [start for start, _end in protected]
+    names = dict(_OAUTH_SYSTEM_REPLACEMENTS)
 
-    return _rewrite_outside(_OAUTH_PROTECTED_PATH_PATTERN, text, rewrite_prose)
+    def rebrand(match: re.Match) -> str:
+        i = bisect.bisect_right(starts, match.start()) - 1
+        return match.group() if i >= 0 and match.start() < protected[i][1] else names[match.group()]
+
+    return _OAUTH_BRAND_PATTERN.sub(rebrand, text)
 
 
 def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_wire):

@@ -51,3 +51,21 @@ def test_a_supervisor_whose_spawn_has_not_returned_yet_is_still_not_an_mcp_child
     finally:
         supervisor.stdin.close()
         supervisor.wait(timeout=10)
+
+
+def test_a_child_read_inside_its_exec_window_is_not_an_mcp_child(monkeypatch):
+    """The kernel publishes a new process's argv only after its spawn's Popen has returned, so a
+    scan can read ``[]`` for the supervisor (CI: ``{pid} == set()`` on the test above). An
+    unidentifiable child must be skipped like a vanished one, never adopted for MCP teardown."""
+    import psutil
+
+    supervisor = process_identity._spawn_supervisor()
+    assert supervisor is not None
+    real = psutil.Process.cmdline
+    monkeypatch.setattr(psutil.Process, "cmdline",
+                        lambda self: [] if self.pid == supervisor.pid else real(self))
+    try:
+        assert mcp_tool_lifecycle._filter_mcp_children({supervisor.pid}) == set()
+    finally:
+        supervisor.stdin.close()
+        supervisor.wait(timeout=10)

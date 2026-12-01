@@ -379,23 +379,6 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     )
 
 
-def _response_output_tokens(response: Any) -> Optional[int]:
-    """Output tokens from an OpenAI- or Messages-shaped usage object (or dict), else None."""
-    usage = getattr(response, "usage", None)
-    if usage is None:
-        return None
-    for key in ("completion_tokens", "output_tokens"):
-        value = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
-        if isinstance(value, int):
-            return value
-    return None
-
-
-def _requested_output_cap(agent: Any, api_kwargs: Any) -> Optional[int]:
-    reader = getattr(agent, "_requested_output_cap_from_api_kwargs", None)
-    return reader(api_kwargs) if callable(reader) else None
-
-
 def _model_output_limit(agent: Any) -> Optional[int]:
     """The model's real max output tokens when Hermes knows it, else None: Claude on the Messages wire
     and on Bedrock Converse (the Converse builder sends that same ceiling when no cap is configured)."""
@@ -517,8 +500,9 @@ def recover_from_truncation(
     agent._vprint(f"{agent.log_prefix}⚠️  {_banner}", force=True, diagnostic=True)
     logger.info(
         "%sAPI call #%s truncated: finish_reason=%s out=%s cap=%s model=%s",
-        agent.log_prefix, api_call_count, finish_reason, _response_output_tokens(response),
-        _requested_output_cap(agent, api_kwargs), getattr(agent, "model", None),
+        agent.log_prefix, api_call_count, finish_reason,
+        normalize_usage(getattr(response, "usage", None), provider=agent.provider, api_mode=agent.api_mode).output_tokens,
+        agent._requested_output_cap_from_api_kwargs(api_kwargs), agent.model,
     )
 
     # #106260: a context-overflow error after partial delivery must not seed a

@@ -1,6 +1,6 @@
 """``scripts/check_secret_file_access.py``: every direct ``.env`` / ``auth.json`` site outside the
 router is listed per line with a reason, a path handed to a reader imported from the router is not
-a site, and the per-file count of listed lines only falls against the base."""
+a site, and against the base an allowlist change carries a reason on every line it lists."""
 
 import importlib.util
 import json

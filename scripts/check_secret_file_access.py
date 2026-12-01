@@ -239,7 +239,7 @@ def problems_in(current: dict[str, list[tuple[int, str]]], allow: dict, base_all
         if found or (ROOT / rel).exists():
             for text, n in (allowed - Counter(text for _lineno, text in found)).items():
                 problems.append(f"{rel}: {n} allowlisted line(s) no longer present ({text!r}): remove them "
-                                f"from {ALLOWLIST_REL} (the allowlist only falls)")
+                                f"from {ALLOWLIST_REL}")
         if any(not str(item.get("why") or "").strip() or item.get("why") == "TODO" for item in listed):
             problems.append(f"{rel}: every allowlisted line needs a reason")
     for rel, entry in sorted(allow.items()) if base_allow is not None else ():

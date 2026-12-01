@@ -172,7 +172,7 @@
     "@electron/asar": "4.1.1",
     "@electron/osx-sign": "2.4.0",
     "@electron/rebuild": "4.2.1",
-    "@playwright/test": "1.64.0",
+    "@playwright/test": "1.65.0",
     "@rolldown/plugin-babel": "0.2.4",
     "@tailwindcss/node": "4.3.3",
     "@testing-library/dom": "10.4.2",

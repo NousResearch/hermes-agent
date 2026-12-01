@@ -20,8 +20,9 @@ _QUOTED_DATA_RULES = frozenset({
 })
 # Commands whose arguments are data. Options that take a program are excluded by leaving the command
 # out (rg --pre, ag --pager) or by allowing only subcommands without one (git clone/fetch/pull/push take
-# --upload-pack/--receive-pack, git grep takes -O<pager>).
-_DATA_COMMANDS = frozenset({"echo", "printf", "grep", "egrep", "fgrep", "cd", "true"})
+# --upload-pack/--receive-pack, git grep takes -O<pager>). printf stays out: `printf -v 'a[$(cmd)]'`
+# evaluates the array subscript, so a quoted substitution there runs (and `-v` may itself be quoted).
+_DATA_COMMANDS = frozenset({"echo", "grep", "egrep", "fgrep", "cd", "true"})
 _DATA_SUBCOMMANDS = {
     "git": frozenset({"add", "commit", "tag", "log", "show", "notes", "status", "diff", "stash", "branch",
                       "switch", "checkout", "restore"}),

@@ -29,6 +29,7 @@ def test_quoted_mention_is_data(command):
     ("echo 'git clean -fdx' | sh", "git clean"),
     ('git commit -m "$(git clean -fdx)"', "git clean"),
     ("x='git clean -fdx'; $x", "git clean"),
+    ("printf -v 'a[$(hermes update)]' '%s' x", "hermes update"),
     ("sh -c 'hermes update'", "hermes update"),
     ("tmux new -d 'hermes update'", "hermes update"),
     ("echo 'hermes update' | xargs env", "hermes update"),

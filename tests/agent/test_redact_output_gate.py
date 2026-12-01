@@ -84,3 +84,18 @@ def test_gate_classifier_positives():
     assert output_is_credential_dump(YAML_LINE) is True
     assert output_is_credential_dump("") is False
     assert output_is_credential_dump("no secrets on this line\nnor this one") is False
+
+
+def test_case_insensitive_keyword_matching():
+    # Sabotage guard: dropping re.IGNORECASE must fail this suite. Uppercase and
+    # mixed-case key spellings carry secrets exactly like lowercase ones.
+    for line in (
+        '{"ACCESS_TOKEN": "sk-ant-0123456789abcdef012345"}',
+        "Refresh-Token: AbCdEf0123456789AbCdEf0123456789",
+        "Client-Secret = '0123456789abcdef0123456789abcdef'",
+        "PRIVATE_KEY: MIIEpAIBAAKCAQEA0123456789abcdefghij",
+        "Apikey=0123456789abcdef0123456789abcdef",
+    ):
+        assert output_is_credential_dump(line) is True, line
+        masked = redact_terminal_output(line + "\n", "python3 -c 'import auth'")
+        assert "0123456789abcdef" not in masked, masked

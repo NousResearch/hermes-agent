@@ -1,24 +1,24 @@
 name: everett-hermes
 title: Everett
 repo: https://github.com/raitoxlol/everett
-sha: b3457163d6b9f5c29a327ba69c11dc9924552278
+sha: 32c1b81d84357facdde66c2b3b266e49a1f11f4d
 subdir: plugins/everett-hermes
 description: >-
   Native Everett integration: per-session Everett tools, ID-only inbox pickup
   notices, shared core context, fallback session cards and an /everett command,
   so Hermes sessions can hand work to and answer other coding agents. Requires
-  the separately installed everett binary (v2.4.1+); opt-in live wake.
+  the separately installed everett binary (v2.5.0+); opt-in live wake.
 maintainer: raitoxlol
 tier: community
 category: automation
 requires_hermes: ">=0.20"
-docs_url: https://github.com/raitoxlol/everett/blob/b3457163d6b9f5c29a327ba69c11dc9924552278/plugins/everett-hermes/README.md
-version: "0.2.1"
+docs_url: https://github.com/raitoxlol/everett/blob/32c1b81d84357facdde66c2b3b266e49a1f11f4d/plugins/everett-hermes/README.md
+version: "0.2.2"
 platforms:
   - linux
   - macos
 known_issues:
-  - Needs the separate everett binary (v2.4.1+) on PATH and `everett login`; without it, tools return an install hint.
+  - Needs the separate everett binary (v2.5.0+) on PATH and `everett login`; without it, tools return an install hint.
   - live_wake cannot wake an idle shared session under plugins.isolation host; ordinary turns still surface inbox IDs.
 capabilities:
   provides_tools:
@@ -47,6 +47,7 @@ capabilities:
     - everett_broadcast
     - everett_tasks
   provides_hooks:
+    - pre_tool_call
     - on_session_start
     - on_session_end
     - on_session_finalize

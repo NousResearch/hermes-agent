@@ -920,13 +920,20 @@ class GatewayTurnPersistenceMixin:
         user's message stays in the chat as the greyed refused notice but leaves the model's replay
         (``_hmwa_retain_content_policy_refused_turn``); a replayed refused message re-trips the filter
         on every later turn. The reply is the refusal copy, not a /retry offer."""
+        store = self.async_session_store
         try:
             if prepared.message_text is not None and session_entry is not None:
-                if not await self.async_session_store.has_input_owner(
-                        prepared.persistence_session_id, prepared.persistence_owner):
-                    await self.async_session_store.append_to_transcript(
+                if not await store.has_input_owner(prepared.persistence_session_id, prepared.persistence_owner):
+                    await store.append_to_transcript(
                         session_entry.session_id, self._hmwa_user_transcript_entry(event, prepared, time.time()))
-                await self._hmwa_retain_content_policy_refused_turn(session_entry.session_id, session_key)
+                # This input's own row on the live continuation, never the newest user turn: that can
+                # be an earlier exchange, a mid-turn correction, or sit on a parent compression closed.
+                located = await store.live_input_row(prepared.persistence_session_id, prepared.persistence_owner)
+                if located is None:
+                    logger.warning("content-policy refusal: no active row for the refused input in %s; "
+                                   "the chat may stay locked until the user runs /undo", session_entry.session_id)
+                else:
+                    await self._hmwa_retain_content_policy_refused_turn(located[0], session_key, located[1])
         except Exception:
             logger.debug("Failed to retain the refused user message after agent exception", exc_info=True)
         from agent.api_error_summary import ApiErrorSummaryMixin

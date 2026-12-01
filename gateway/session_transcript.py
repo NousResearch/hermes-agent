@@ -634,6 +634,23 @@ class SessionTranscriptMixin:
         except Exception as e:
             raise TranscriptReadError(session_id) from e
 
+    def live_input_row(self, session_id: str, owner: str) -> Optional[tuple[str, int]]:
+        """``(live session id, row id)`` of this accepted input's ACTIVE user row on the canonical
+        live continuation (a compression child the entry has not caught up with included), or
+        ``None`` when no active row carries it. Refusal cleanup targets this exact row: the newest
+        user turn may be an earlier exchange (an internal notification's row is not one) or a
+        mid-turn correction."""
+        current = self._follow_reroutes(session_id)
+        store = self._persistence_for_session_id(current)
+        if not store:
+            return None
+        current = store.lineage.tip(current) or current
+        for row in reversed(store.messages.read_transcript(current)):
+            if row.role == "user" and not row.observed and (
+                    (row.display_metadata or {}).get("gateway_input_owner") == owner):
+                return current, row.id
+        return None
+
     def load_transcript(self, session_id: str) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the
         same routing writes use — the in-memory reroute map, then the durable compression tip —

@@ -2810,8 +2810,9 @@ def _compose_run_delivery(
     agent's own ``[CRON_FAILURE]`` evidence, delivered verbatim."""
     err = str(error) if error else ""
     runtime_error = "" if agent_declared else err  # An agent may quote a previous preflight error.
-    blocked_config_silent = BLOCKED_CONFIG_SILENT_MARKER in runtime_error
-    blocked_config = blocked_config_silent or BLOCKED_CONFIG_MARKER in runtime_error
+    # Head only (``_blocked_config_result``): a marker later in the text is captured output quoting it.
+    blocked_config_silent = runtime_error.startswith(BLOCKED_CONFIG_SILENT_MARKER)
+    blocked_config = blocked_config_silent or runtime_error.startswith(BLOCKED_CONFIG_MARKER)
     incident_acked = False
     failure_incident_id = None
     if blocked_config and not success:

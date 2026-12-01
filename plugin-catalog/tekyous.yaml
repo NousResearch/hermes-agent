@@ -1,0 +1,18 @@
+name: tekyous
+title: Tekyous
+repo: https://github.com/tekyous/agent-skills
+sha: db87aa5eff5b378b5c47a6953e394cbc00dffa64
+version: "1.3.5"
+description: "Tech stack recommendations, tool comparisons and tech stack diagrams through Tekyous's free MCP server (Streamable HTTP at https://mcp.tekyous.dev/mcp, no sign-in, no keys in config): search a curated catalogue of developer tools and stacks, get a stack picked for a project type and experience level, compare two or three tools with scores and pricing, and draw a project's stack as a diagram with every tool's logo, returned as a PNG for the README and a link that opens it editable in the Tekyous builder. Bundles two skills: tech-stack-recommendation and tech-stack-diagram. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector; every tool call goes to mcp.tekyous.dev, and a diagram's tool names and labels are rendered on Tekyous's servers (img.tekyous.dev), where anyone with its image or builder link can see it. The tech-stack-diagram skill can download the PNG into the repo and add it to the README, call the same server over HTTPS with curl when no MCP connection is available, and run its bundled offline encoder (skills/tech-stack-diagram/scripts/doc_link.py, Python standard library only, no network). All eight tools are annotated read-only and the package marks the server untrusted, so Hermes would ask before any tool that is not. No telemetry from the package. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Tekyous
+tier: community
+category: tools
+docs_url: https://tekyous.dev/agents
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

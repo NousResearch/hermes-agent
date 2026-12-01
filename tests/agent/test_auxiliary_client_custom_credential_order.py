@@ -195,7 +195,7 @@ def test_cached_client_lookup_never_selects_from_the_entry_pool(tmp_path, monkey
             selects.append(model)
             return SimpleNamespace(runtime_api_key=f"pooled-{len(selects)}")
 
-    monkeypatch.setattr(ac, "load_pool", lambda key: _Pool())
+    monkeypatch.setattr("agent.auxiliary_custom_credentials.load_pool", lambda key: _Pool())
     clients = [ac._get_cached_client("custom", model="m", base_url="https://proxy.example.test/v1")[0] for _ in range(3)]
 
     assert clients[0].api_key == "pooled-1"
@@ -253,6 +253,35 @@ def test_named_entry_sends_the_main_turn_key_when_a_pool_row_and_key_env_both_ex
 
     assert resolve_runtime_provider(requested="litellm")["api_key"] == "sk-route-pooled"
     assert client.api_key == "sk-route-pooled"
+
+
+def test_named_entry_side_task_follows_the_main_turn_row_of_a_round_robin_pool(tmp_path, monkeypatch):
+    """Under ``round_robin`` main's resolution moves the saved order past its pick, so a fresh aux ``select``
+    named the next row: the side task billed another key and rotated main's pool. The side task, built or
+    served from the client cache, sends the row the main turn runs on."""
+    import agent.auxiliary_client as ac
+    from agent.credential_pool import PooledCredential, custom_provider_pool_key_candidates, load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    url = "https://proxy.example.test/v1"
+    _declared_entry_home(tmp_path, monkeypatch, {"key_env": "ROUTE_KEY", "model": "m"})
+    monkeypatch.setenv("ROUTE_KEY", "sk-route-key-env")
+    pool_key = next(iter(custom_provider_pool_key_candidates(url, "litellm")))
+    config = yaml.safe_load((tmp_path / ".hermes" / "config.yaml").read_text())
+    (tmp_path / ".hermes" / "config.yaml").write_text(yaml.safe_dump(
+        {**config, "credential_pool_strategies": {pool_key: "round_robin"}}))
+    for idx, key in enumerate(("sk-row-a", "sk-row-b")):
+        load_pool(pool_key).add_entry(PooledCredential(
+            provider=pool_key, id=f"manual{idx}", label=key, auth_type="api_key", priority=idx,
+            source="manual", access_token=key, base_url=url))
+    sent = []
+    for _turn in range(2):
+        runtime = resolve_runtime_provider(requested="litellm")
+        built, _ = resolve_provider_client("litellm", "m", main_runtime=runtime)
+        cached, _ = ac._get_cached_client("litellm", "m", main_runtime=runtime)
+        sent.append((runtime["api_key"], built.api_key, cached.api_key))
+
+    assert sent == [("sk-row-a",) * 3, ("sk-row-b",) * 3]
 
 
 def test_url_matched_entry_follows_key_env_past_a_placeholder_and_a_cached_pool_change(tmp_path, monkeypatch):

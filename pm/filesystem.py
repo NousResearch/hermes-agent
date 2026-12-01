@@ -244,7 +244,7 @@ def durable_write_bytes(path: Path, data: bytes) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def inherit_parent_acl(path: Path) -> bool:
+def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
     """Windows: give a tree just moved into place the access rules of its new parent.
 
     ``tempfile`` folders on Python >= 3.13 carry a private, protected DACL (SYSTEM, Administrators,
@@ -256,12 +256,14 @@ def inherit_parent_acl(path: Path) -> bool:
     of the entries the children inherited from the staging folder. Explicit entries are kept.
 
     What the parent passes down may still leave the user without a usable tree: a grant of the
-    parent folder only, or one that reaches subfolders but no file. So the kernel decides: a probe
-    file two levels down (where every staged executable sits) is access-checked for read+execute
-    with this user's token stripped of Administrators, as the user's non-elevated processes run.
-    Only when that is denied does the root get one explicit inheritable entry for the user, with
-    the access that token has on the parent folder itself: never more than the parent gave the
-    user, and no other account's access changes.
+    parent folder only, or one that reaches subfolders but no file. So the kernel decides, without
+    writing into the tree: the descriptor a file two levels down would get (where every staged
+    executable sits; ``CreatePrivateObjectSecurityEx`` with this process as creator) is
+    access-checked for read+execute with this user's token stripped of Administrators, as the
+    user's non-elevated processes run. A ``staging`` folder must also let this process create
+    entries in it. Only when either is denied does the root get one explicit inheritable entry for
+    the user, with the access that token has on the parent folder itself: never more than the
+    parent gave the user, and no other account's access changes.
 
     Best effort, never raises: a volume without ACLs (FAT, some shares) keeps what it had. Returns
     whether the DACL was applied; always False off Windows.
@@ -272,7 +274,7 @@ def inherit_parent_acl(path: Path) -> bool:
     if not api.set_dacl(path, []):
         return False
     user = api.token_user_sid()
-    mask = api.access_owed(Path(path)) if user is not None else None
+    mask = api.access_owed(Path(path), staging=staging) if user is not None else None
     return api.set_dacl(path, [_allow_ace(user, mask)]) if mask else True
 
 
@@ -280,6 +282,7 @@ _ACCESS_ALLOWED = 0
 _OBJECT_INHERIT, _CONTAINER_INHERIT = 0x01, 0x02
 _FILE_READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
 _MAXIMUM_ALLOWED = 0x02000000
+_FILE_ADD_ENTRIES = 0x00000006  # FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
 _FILE_GENERIC_MAPPING = (0x00120089, 0x00120116, 0x001200A0, 0x001F01FF)  # read, write, execute, all
 
 
@@ -306,6 +309,10 @@ class _AclApi:
         advapi.GetFileSecurityW.argtypes = [wintypes.LPCWSTR, dword, ctypes.c_void_p, dword, ctypes.POINTER(dword)]
         advapi.AccessCheck.argtypes = [ctypes.c_void_p, handle, dword, ctypes.c_void_p, ctypes.c_void_p,
                                        ctypes.POINTER(dword), ctypes.POINTER(dword), ctypes.POINTER(wintypes.BOOL)]
+        advapi.CreatePrivateObjectSecurityEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                                         ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                                         wintypes.BOOL, wintypes.ULONG, handle, ctypes.c_void_p]
+        advapi.DestroyPrivateObjectSecurity.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
         kernel32.GetCurrentProcess.restype = handle
         kernel32.CloseHandle.argtypes = [handle]
         kernel32.LocalFree.argtypes = [ctypes.c_void_p]
@@ -371,16 +378,22 @@ class _AclApi:
             if admins:
                 self.kernel32.LocalFree(admins)
 
-    def granted(self, token, path: Path, desired: int) -> int | None:
-        """The access the kernel grants *token* on *path* for *desired* (0 when denied); None when it cannot tell."""
+    def _descriptor(self, path: Path):
+        """*path*'s owner, group and DACL as a self-relative descriptor buffer; None when unreadable."""
         from ctypes import wintypes
 
-        ctypes, info = self.ctypes, 0x1 | 0x2 | 0x4  # OWNER | GROUP | DACL
-        needed = wintypes.DWORD()
+        ctypes, info, needed = self.ctypes, 0x1 | 0x2 | 0x4, wintypes.DWORD()  # OWNER | GROUP | DACL
         self.advapi.GetFileSecurityW(os.fspath(path), info, None, 0, ctypes.byref(needed))
         descriptor = ctypes.create_string_buffer(max(needed.value, 1))
         if not self.advapi.GetFileSecurityW(os.fspath(path), info, descriptor, needed, ctypes.byref(needed)):
             return None
+        return descriptor
+
+    def _check(self, descriptor, token, desired: int) -> int | None:
+        """The access *descriptor* grants *token* for *desired* (0 when denied); None when it cannot tell."""
+        from ctypes import wintypes
+
+        ctypes = self.ctypes
         mapping = (wintypes.DWORD * 4)(*_FILE_GENERIC_MAPPING)
         privileges, privileges_size = ctypes.create_string_buffer(1024), wintypes.DWORD(1024)
         mask, status = wintypes.DWORD(), wintypes.BOOL()
@@ -389,41 +402,68 @@ class _AclApi:
             return None
         return mask.value if status.value else 0
 
-    def access_owed(self, root: Path) -> int | None:
-        """The access mask *root* must grant its user explicitly, or None when what it inherits suffices
-        (or the kernel cannot be asked)."""
-        token = self.standard_user_token()
+    def _grandchild_file_check(self, root_descriptor, creator, token) -> int | None:
+        """What *token* gets on a file two levels below a folder with *root_descriptor*, computed as the
+        kernel would for one *creator* makes there (inheritance, else the creator's default DACL)."""
+        from ctypes import wintypes
+
+        ctypes = self.ctypes
+        mapping = (wintypes.DWORD * 4)(*_FILE_GENERIC_MAPPING)
+        flags = 0x01 | 0x08 | 0x10  # SEF_DACL_AUTO_INHERIT | SEF_AVOID_PRIVILEGE_CHECK | SEF_AVOID_OWNER_CHECK
+        folder, file = ctypes.c_void_p(), ctypes.c_void_p()
+        try:
+            if not self.advapi.CreatePrivateObjectSecurityEx(root_descriptor, None, ctypes.byref(folder), None, True,
+                                                             flags, creator, mapping):
+                return None
+            if not self.advapi.CreatePrivateObjectSecurityEx(folder, None, ctypes.byref(file), None, False,
+                                                             flags, creator, mapping):
+                return None
+            return self._check(file, token, _FILE_READ_EXECUTE)
+        finally:
+            for descriptor in (file, folder):
+                if descriptor:
+                    self.advapi.DestroyPrivateObjectSecurity(ctypes.byref(descriptor))
+
+    def _own_impersonation_token(self):
+        from ctypes import wintypes
+
+        token, impersonation = self._process_token(0x0002 | 0x0008), wintypes.HANDLE()  # DUPLICATE | QUERY
         if token is None:
             return None
         try:
-            usable = self._probe_usable(token, root)
-            if usable is not False:
+            if not self.advapi.DuplicateToken(token, 2, self.ctypes.byref(impersonation)):  # SecurityImpersonation
                 return None
-            on_parent = self.granted(token, root.parent, _MAXIMUM_ALLOWED)
-            return None if on_parent is None else on_parent | _FILE_READ_EXECUTE
+            return impersonation
         finally:
             self.kernel32.CloseHandle(token)
 
-    def _probe_usable(self, token, root: Path) -> bool | None:
-        """Whether *token* may read and run a file two levels below *root*; a probe this process cannot
-        even create (nothing inherited grants it) is unusable too."""
-        probe_dir = root / f".acl-probe-{os.getpid()}-{time.monotonic_ns()}"
-        probe = probe_dir / "probe.exe"
+    def access_owed(self, root: Path, *, staging: bool) -> int | None:
+        """The access mask *root* must grant its user explicitly, or None when what it inherits suffices
+        (or the kernel cannot be asked)."""
+        tokens = [self.standard_user_token(), self._own_impersonation_token()]
         try:
-            probe_dir.mkdir()
-            probe.write_bytes(b"")
-        except PermissionError:
-            return False
-        except OSError:
-            return None
-        try:
-            granted = self.granted(token, probe, _FILE_READ_EXECUTE)
-            return None if granted is None else (granted & _FILE_READ_EXECUTE) == _FILE_READ_EXECUTE
+            standard, own = tokens
+            descriptor = self._descriptor(root)
+            if standard is None or own is None or descriptor is None:
+                return None
+            runs = self._grandchild_file_check(descriptor, own, standard)
+            if runs is None:
+                return None
+            usable = (runs & _FILE_READ_EXECUTE) == _FILE_READ_EXECUTE
+            if usable and staging:
+                writes = self._check(descriptor, own, _FILE_ADD_ENTRIES)
+                if writes is None:
+                    return None
+                usable = (writes & _FILE_ADD_ENTRIES) == _FILE_ADD_ENTRIES
+            if usable:
+                return None
+            parent = self._descriptor(root.parent)
+            on_parent = None if parent is None else self._check(parent, standard, _MAXIMUM_ALLOWED)
+            return None if on_parent is None else on_parent | _FILE_READ_EXECUTE
         finally:
-            # An antivirus scan of the new file can hold it for a moment; a probe it outlasts stays.
-            with suppress(OSError):
-                retry_held(probe.unlink)
-                retry_held(probe_dir.rmdir)
+            for token in tokens:
+                if token:
+                    self.kernel32.CloseHandle(token)
 
 
 def _allow_ace(sid: bytes, mask: int) -> bytes:

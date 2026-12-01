@@ -471,7 +471,7 @@ class Store:
         # non-elevated processes (#122935). Inheriting the store root's entries while the folder
         # is still empty fixes everything staged below it. Best effort: a volume without ACLs
         # has nothing to fix, and a refusal keeps mkdtemp's descriptor.
-        inherit_parent_acl(path)
+        inherit_parent_acl(path, staging=True)
         try:
             yield path
         finally:

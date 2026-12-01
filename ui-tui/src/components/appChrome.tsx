@@ -13,6 +13,7 @@ import { DEV_CREDITS_MODE } from '../config/env.js'
 import { faces } from '../content/faces.js'
 import { VERBS } from '../content/verbs.js'
 import { fmtDuration } from '../domain/messages.js'
+import { promptCacheLive, promptCacheTimeLeft, promptCacheWidestTimeLeft } from '../domain/usage.js'
 import { stickyPromptFromViewport } from '../domain/viewport.js'
 import { messages, t as tr } from '../i18n/runtime.js'
 import { buildSubagentTree, treeTotals, widthByDepth } from '../lib/subagentTree.js'
@@ -152,7 +153,7 @@ function FaceTicker({
   const isOccluded = useStore($isStatusRuleOccluded)
 
   // Pre-compute cadence + verb-visibility for the active style so an
-  // `/indicator` switch re-arms the interval (and skips the verb timer
+  // `/statusbar indicator` switch re-arms the interval (and skips the verb timer
   // for verb-less styles like `unicode`) without leaving the previous
   // timer dangling. A frozen override (idle compaction) always shows the
   // verb so "compacting…" is visible even in unicode style (#97239).
@@ -473,6 +474,74 @@ function IdleSince({ endedAt }: { endedAt: number }) {
   return `✓ ${fmtDuration(now - endedAt)}`
 }
 
+// The prompt cache's live/cold read-out: judged against the wall clock every second, so it flips to
+// cold at the deadline with no new frame (a keep-alive's `session.usage` moves the deadline on).
+function PromptCacheState({ t, warmUntil }: { t: Theme; warmUntil: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  const isOccluded = useStore($isStatusRuleOccluded)
+
+  useEffect(() => {
+    if (isOccluded) {
+      return
+    }
+
+    setNow(Date.now())
+    const id = setInterval(() => setNow(Date.now()), 1000)
+
+    return () => clearInterval(id)
+  }, [isOccluded, warmUntil])
+
+  const live = promptCacheLive(warmUntil, now)
+
+  return (
+    <Text color={live ? t.color.statusGood : t.color.statusWarn}>
+      {live ? `${tr('status.cacheLive')} ${promptCacheTimeLeft(warmUntil, now)}` : tr('status.cacheCold')}
+    </Text>
+  )
+}
+
+interface PauseSegmentsProps {
+  busy: boolean
+  fits: (width: number) => boolean
+  lastTurnEndedAt?: null | number
+  ok: (name: string) => boolean
+  segs: StatusBarSegments
+  t: Theme
+  warmUntil?: null | number
+}
+
+/** The two read-outs about the pause before your next message, each taking tail budget in turn (the
+ *  caller's priority order): the idle clock since the last final response (hidden while busy, where the
+ *  FaceTicker's elapsed tail covers the live turn, and before the first turn completes), then the prompt
+ *  cache's live/cold state (hidden while its window is unknown). Both share the duration breakpoint. */
+function pauseSegments({ busy, fits, lastTurnEndedAt, ok, segs, t, warmUntil }: PauseSegmentsProps): ReactNode {
+  const sep = stringWidth(' │ ')
+  const idleShown = segs.duration && !busy && lastTurnEndedAt != null
+  const showIdle = idleShown && fits(sep + stringWidth('✓ ') + MAX_DURATION_WIDTH)
+  const cacheKnown = segs.duration && ok('cache_state') && promptCacheLive(warmUntil, 0) !== undefined
+  // The countdown ticks on its own and can widen (`1m` → `<1m`), so reserve the widest label it reaches.
+  const liveLabel = cacheKnown ? `${tr('status.cacheLive')} ${promptCacheWidestTimeLeft(warmUntil!, Date.now())}` : ''
+  const cacheWidth = Math.max(stringWidth(liveLabel), stringWidth(tr('status.cacheCold')))
+  const showCache = cacheKnown && fits(sep + cacheWidth)
+
+  return (
+    <>
+      {showIdle ? (
+        <Text color={t.color.muted} wrap="truncate-end">
+          {' │ '}
+          <IdleSince endedAt={lastTurnEndedAt!} />
+        </Text>
+      ) : null}
+      {showCache ? (
+        <Text color={t.color.muted} wrap="truncate-end">
+          {' │ '}
+          <PromptCacheState t={t} warmUntil={warmUntil!} />
+        </Text>
+      ) : null}
+    </>
+  )
+}
+
 // `wire` is the level the route actually sends (session.info.reasoning_effort_wire):
 // a clamped Hermes step such as `ultra` reads `ultra→max`, like the CLI's
 // "ultra (sends max on this route)", never as a distinct wire level (#61634).
@@ -604,7 +673,7 @@ export function StatusRule({
 
   // Width of the must-keep left segments (indicator + model + context). They
   // are pinned (never shrink) and reserved so the cwd/branch on the right
-  // yields first. The busy face width depends on the active /indicator style
+  // yields first. The busy face width depends on the active /statusbar indicator style
   // (kaomoji is wide + verb; unicode is a bare 1-col spinner). When a notice
   // occupies the slot it reserves only `noticeReserve` (it shrinks/truncates).
   const slotWidth = busy
@@ -657,11 +726,7 @@ export function StatusRule({
   const showBar = !!bar && fits(SEP + stringWidth(`[${bar}] ${pct != null ? `${contextMark}${pct}%` : ''}`))
   const showDuration = segs.duration && ok('duration') && !!sessionStartedAt && fits(SEP + MAX_DURATION_WIDTH)
 
-  // Idle clock — time since the last final agent response. Hidden while busy
-  // (the FaceTicker's elapsed tail covers the live turn) and before the first
-  // turn completes. Shares the duration breakpoint and width reservation.
-  const showIdle =
-    segs.duration && !busy && lastTurnEndedAt != null && fits(SEP + stringWidth('✓ ') + MAX_DURATION_WIDTH)
+  const pause = pauseSegments({ busy, fits, lastTurnEndedAt, ok, segs, t, warmUntil: usage.cache_warm_until })
 
   const showCompressions =
     segs.compressions &&
@@ -794,12 +859,7 @@ export function StatusRule({
             <SessionDuration startedAt={sessionStartedAt!} />
           </Text>
         ) : null}
-        {showIdle ? (
-          <Text color={t.color.muted} wrap="truncate-end">
-            {' │ '}
-            <IdleSince endedAt={lastTurnEndedAt!} />
-          </Text>
-        ) : null}
+        {pause}
         {showCompressions ? (
           <Text color={t.color.muted} wrap="truncate-end">
             {' │ '}
@@ -987,7 +1047,7 @@ export function TranscriptScrollbar({ scrollRef, t }: TranscriptScrollbarProps) 
 
 interface StatusRuleProps {
   battery?: BatteryInfo | null
-  // Focus view (/focus) badge — display-only reduced-output indicator.
+  // Focus view (/verbose focus) badge — display-only reduced-output indicator.
   focusView?: boolean
   bgCount: number
   lastTurnEndedAt?: null | number

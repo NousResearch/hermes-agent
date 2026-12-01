@@ -234,6 +234,68 @@ def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_poller
     assert hard.halt_decision is None
 
 
+@pytest.mark.parametrize("tool_name, args", [
+    ("terminal", {"command": "check progress"}),
+    ("browser_exec", {"code": "page.scroll(); print(page.text())"}),
+    ("computer_use", {"action": "scroll", "direction": "down"}),
+    ("job_poll", {"id": "j1"}),
+    ("delegate_task", {"action": "list"}),
+    ("cronjob", {"action": "status", "job_id": "c1"}),
+    ("read_file", {"path": "growing.log"}),
+    ("read_terminal", {}),
+    ("read_window_below", {}),
+    ("kanban_show", {"task_id": "t1"}),
+    ("tool_search", {"query": "status"}),
+])
+def test_successful_replay_streak_spares_observation_and_resets_on_any_break(tool_name, args):
+    """#137170: changing-output observation never counts; for a state-changing call a failure, a
+    different call or a new turn restarts the streak, so only an unbroken replay is blocked."""
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    for i in range(8):
+        assert controller.before_call(tool_name, args).allows_execution
+        result = json.dumps({"output": f"progress {i}"})
+        controller.after_call(tool_name, args, result, failed=False)
+        assert controller.observe_call(tool_name, args, result).kind != "identical_success_streak"
+    assert controller.halt_decision is None
+
+    comment = {"task_id": "t1", "body": "approved"}
+
+    def replay(n: int) -> None:
+        for i in range(n):
+            assert controller.before_call("kanban_comment", comment).allows_execution
+            controller.after_call("kanban_comment", comment, json.dumps({"ok": True, "comment_id": i}), failed=False)
+
+    for interruption in ("failure", "other_call", "turn"):
+        replay(4)
+        if interruption == "turn":
+            controller.reset_for_turn()
+        else:
+            other = comment if interruption == "failure" else {"task_id": "t1", "body": "different"}
+            controller.before_call("kanban_comment", other)
+            controller.after_call("kanban_comment", other, '{"error": "x"}', failed=interruption == "failure")
+    replay(5)
+    blocked = controller.before_call("kanban_comment", comment)
+    assert (blocked.action, blocked.code, blocked.count) == ("block", "repeated_successful_call_block", 5)
+
+
+def test_tool_search_reissued_between_other_searches_is_bounded():
+    """#96247: one bridge query re-issued with an unchanged answer between other searches escapes
+    the consecutive streak and the cycle detector; the no-progress detector warns and then blocks."""
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
+    stuck = {"query": "recon outcome variance report"}
+    same_hits = json.dumps({"matches": ["mcp__a__recon_outstanding"], "total_available": 17})
+    decisions = []
+    for i in range(5):
+        assert controller.before_call("tool_search", stuck).allows_execution
+        decisions.append(controller.after_call("tool_search", stuck, same_hits, failed=False))
+        other = {"query": f"recon ledger {i}"}
+        controller.before_call("tool_search", other)
+        controller.after_call("tool_search", other, json.dumps({"matches": [f"m{i}"]}), failed=False)
+    assert decisions[1].code == "idempotent_no_progress_warning"
+    blocked = controller.before_call("tool_search", stuck)
+    assert (blocked.action, blocked.code) == ("block", "idempotent_no_progress_block")
+
+
 
 
 

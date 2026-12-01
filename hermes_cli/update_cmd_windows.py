@@ -282,6 +282,9 @@ def _hermes_holder_subcommand(cmdline: str) -> str | None:
         elif token.startswith("-"):
             i += 1
         else:
+            # ``dashboard password`` sets the sign-in and exits: never a dashboard server to scan, stop or reap.
+            if token.lower() == "dashboard" and tokens[i + 1:i + 2] and tokens[i + 1].lower() == "password":
+                return "dashboard-password"
             return token.lower()
     return None
 
@@ -1585,15 +1588,21 @@ def _resume_unless_torn(token: dict) -> None:
     if token.get("pause_id"):
         whole, why = pause_record.tree_is_whole(token)
         if not whole:
-            # Starting gateways now would boot them on a half-written tree or the pre-sync
-            # dependencies. The durable record keeps the obligation for the next launch, which
-            # runs after the interrupted-pull restore and the dependency sync.
+            # Starting gateways now would boot them on a half-written tree, or on the previous
+            # dependencies while a sync that has not failed yet is still owed (once it failed they
+            # start on that generation, see _deps_hold_resume). The durable record keeps the
+            # obligation for the next launch, which runs after the interrupted-pull restore and
+            # the dependency sync.
             print(f"  ⚠ Paused gateway(s) left stopped: {why}.\n"
                   "    The next `hermes` command (or `hermes update`) restarts them.")
             token["resume_needed"] = False
             token["resume_deferred"] = why
             pause_record.sync(token)
             return
+    if pause_record.runs_on_previous_dependencies():
+        # Before the resume: a partial failure raises, and the gateways it did start still need this.
+        print("  ⚠ The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies.\n"
+              "    Run `hermes update` again to finish it, then `hermes gateway restart` to load them.")
     try:
         _resume_paused_set(token)
     finally:

@@ -58,6 +58,9 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
     for name in ("__init__.py", "runtime_state.py"):
         shutil.copy2(source / "hermes_cli" / name, repo / "hermes_cli" / name)
     shutil.copy2(source / "hermes_constants.py", repo / "hermes_constants.py")
+    # The Windows launcher imports the payload's bootstrap before the entry
+    # point; the real one needs all of hermes_cli, which this fixture omits.
+    (repo / "hermes_bootstrap.py").write_text('"""Fixture payload bootstrap."""\n', encoding="utf-8")
     wheels = repo / "wheels"
     wheels.mkdir()
     witness = tmp_path / "inventory-python.json"
@@ -224,6 +227,9 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
     frontend = tmp_path / "web-product"
     frontend.mkdir()
     (frontend / "index.html").write_text("built web", encoding="utf-8")
+    webapp = tmp_path / "webapp-product"
+    webapp.mkdir()
+    (webapp / "index.html").write_text("built webapp", encoding="utf-8")
     with monkeypatch.context() as strict:
         def forbidden(*args, **kwargs):
             pytest.fail("strict finish entered dependency acquisition or a child process")
@@ -232,14 +238,16 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         strict.setattr(pm, "prepare_tools", forbidden)
         strict.setattr(pm, "stage_tools", forbidden)
         strict.setattr(subprocess, "run", forbidden)
-        assert native.finish_native(prepared, {"web": frontend}) == 0
+        assert native.finish_native(prepared, {"web": frontend, "webapp": webapp}) == 0
         (output / "hermes-agent/install-stamp.json").write_text('{"variant":"bundled"}', encoding="utf-8")
         (output / "manifest.json").write_text('{"variant":"bundled"}', encoding="utf-8")
         launcher = output / ("bin/probe.exe" if os.name == "nt" else "bin/probe")
         launcher.rename(launcher.with_name("renamed-launcher"))
         (frontend / "index.html").write_text("store web", encoding="utf-8")
-        assert native.finish_native(prepared, {"web": frontend}) == 0
+        (webapp / "index.html").write_text("store webapp", encoding="utf-8")
+        assert native.finish_native(prepared, {"web": frontend, "webapp": webapp}) == 0
     assert (output / "hermes-agent/hermes_cli/web_dist/index.html").read_text() == "store web"
+    assert (output / "hermes-agent/apps/desktop/dist-webapp/index.html").read_text() == "store webapp"
     assert calls[0]["all_extras"] is True
     assert calls[0]["cache"] == tmp_path / "cache"
     assert (output / "hermes-agent/pyproject.toml").is_file()
@@ -468,6 +476,16 @@ def test_staged_cache_skips_build_inputs_before_copying(tmp_path, monkeypatch, p
     assert all((cache / relative).read_bytes() == data for relative, data in {**waste, **kept}.items())
 
 
+def test_macos_bundles_leave_chromium_to_the_first_use_install():
+    """The browser tool installs PM's pinned Chromium on first use. Shipping it pushed the macOS update
+    ZIP past 1 GiB, which Squirrel.Mac before Electron 44.7 crashes on while downloading."""
+    mac = native._bundle_package_names("darwin-arm64")
+    assert "chromium" not in mac
+    assert {"python", "uv"} <= set(mac)
+    for target in ("win32-x64", "win32-arm64", "linux-x64"):
+        assert "chromium" in native._bundle_package_names(target)
+
+
 @pytest.mark.platforms("posix")
 def test_staged_cache_keeps_wheel_entries_as_links(tmp_path):
     """uv stores each cached wheel as a relative link into ``archive-v0/``. Following it
@@ -488,6 +506,106 @@ def test_staged_cache_keeps_wheel_entries_as_links(tmp_path):
     assert link.is_symlink(), "staging followed the wheel link and copied the archive again"
     assert os.readlink(link) == "../../../archive-v0/bucket"
     assert (link / "pkg" / "__init__.py").read_text(encoding="utf-8") == "shipped = True\n"
+
+
+@pytest.mark.platforms("posix")
+def test_cache_files_the_venv_holds_byte_for_byte_ship_as_links_into_it(tmp_path):
+    payload = tmp_path / "payload"
+    site = payload / "venv" / "lib" / "python3.14" / "site-packages"
+    bucket = payload / "uv-cache" / "archive-v0" / "bucket"
+    files = {
+        "pkg/core.py": (b"same bytes\n", b"same bytes\n"),
+        "pkg-1.0.dist-info/RECORD": (b"as in the wheel\n", b"as the installer rewrote it\n"),
+        "pkg-1.0.data/scripts/tool": (b"installed elsewhere\n", None),
+    }
+    for relative, (cached, installed) in files.items():
+        (bucket / relative).parent.mkdir(parents=True, exist_ok=True)
+        (bucket / relative).write_bytes(cached)
+        if installed is not None:
+            (site / relative).parent.mkdir(parents=True, exist_ok=True)
+            (site / relative).write_bytes(installed)
+
+    assert native.link_cache_to_venv(payload / "uv-cache", site) == 1
+
+    link = bucket / "pkg" / "core.py"
+    assert link.is_symlink() and not os.path.isabs(os.readlink(link))
+    assert link.resolve() == (site / "pkg" / "core.py").resolve()
+    for relative in ("pkg-1.0.dist-info/RECORD", "pkg-1.0.data/scripts/tool"):
+        assert not (bucket / relative).is_symlink()
+        assert (bucket / relative).read_bytes() == files[relative][0]
+    moved = tmp_path / "relocated"
+    payload.rename(moved)
+    assert (moved / "uv-cache" / "archive-v0" / "bucket" / "pkg" / "core.py").read_bytes() == b"same bytes\n"
+
+
+@pytest.mark.platforms("posix")
+def test_linked_payload_cache_seeds_an_offline_rebuild_without_the_payload(tmp_path, monkeypatch):
+    """An update replaces the payload whose venv the links point into; the machine cache the seed
+    filled from it must still rebuild a venv offline on its own."""
+    from pm import packages, paths
+    from tests.pm._fixtures import _wheel
+
+    uv = shutil.which("uv")
+    assert uv, "native bundle test requires uv"
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    wheel = _wheel(dist, "link_proof", extra={"link_proof/core.py": "VALUE = 'from the seeded cache'\n"})
+    index = dist / "simple" / "link-proof"
+    index.mkdir(parents=True)
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    (index / "index.html").write_text(f'<a href="../../{wheel.name}#sha256={digest}">{wheel.name}</a>',
+                                      encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        '[project]\nname="link-proof-app"\nversion="1.0"\nrequires-python=">=3.11"\n'
+        'dependencies=["link-proof==1.0"]\n[tool.uv]\npackage=false\n',
+        encoding="utf-8",
+    )
+    cache = tmp_path / "build-cache"
+    env = {**os.environ, "UV_CACHE_DIR": str(cache), "UV_NO_CONFIG": "1", "UV_PYTHON_DOWNLOADS": "never"}
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(dist)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    index_url = f"http://127.0.0.1:{server.server_port}/simple"
+    try:
+        for command in ([uv, "lock", "--python", sys.executable, "--index-url", index_url],
+                        [uv, "sync", "--python", sys.executable, "--frozen", "--index-url", index_url]):
+            built = subprocess.run(command, env=env, cwd=project, capture_output=True, text=True,
+                                   timeout=60, check=False)
+            assert built.returncode == 0, built.stderr
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    payload = tmp_path / "payload"
+    shutil.copytree(project / ".venv", payload / "venv", symlinks=True)
+    site = next((payload / "venv").glob("lib/python*/site-packages"))
+    native.stage_uv_cache(cache, payload / "uv-cache")
+    assert native.link_cache_to_venv(payload / "uv-cache", site) > 0
+    module = next((payload / "uv-cache" / "archive-v0").glob("*/link_proof/core.py"))
+    assert module.is_symlink() and module.resolve().is_relative_to(site.resolve())
+
+    (payload / "tools").mkdir()
+    monkeypatch.setattr(paths, "store_root", lambda: payload / "tools")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    machine = packages.uv_cache_dir()
+    assert machine.is_relative_to(tmp_path) and (machine / ".seeded").is_file()
+    for gone in (payload, cache, project / ".venv"):
+        shutil.rmtree(gone)
+
+    rebuilt = subprocess.run(
+        [uv, "sync", "--python", sys.executable, "--frozen", "--offline"],
+        env={**env, "UV_CACHE_DIR": str(machine)}, cwd=project,
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    probe = subprocess.run(
+        [str(project / ".venv" / "bin" / "python"), "-I", "-c", "import link_proof.core as c; print(c.VALUE)"],
+        cwd=tmp_path, capture_output=True, text=True, check=True, timeout=30,
+    )
+    assert probe.stdout.strip() == "from the seeded cache"
 
 
 SELF_BUILD_BACKEND = '''import os, zipfile
@@ -717,3 +835,249 @@ def test_native_dispatch_child_environment(tmp_path, monkeypatch, cache_source, 
     assert (cache / "reused").read_text(encoding="utf-8-sig") == "xx"
     assert all(not home.exists() for home in homes)
     assert dict(os.environ) == before
+
+
+@pytest.mark.require_symlinks
+def test_pack_uv_cache_archive_rejects_symlinks(tmp_path):
+    source = tmp_path / "uv-cache"
+    (source / "archive-v0" / "bucket").mkdir(parents=True)
+    (source / "archive-v0" / "bucket" / "file.py").write_text("ok\n", encoding="utf-8")
+    os.symlink("file.py", source / "archive-v0" / "bucket" / "link.py")
+    with pytest.raises(ValueError, match="symlink"):
+        native.pack_uv_cache_archive(source, tmp_path / "bad.hpkg")
+    assert not (tmp_path / "bad.hpkg").exists()
+
+
+def test_native_prepared_validates_windows_archive(tmp_path, monkeypatch):
+    """Windows native preparation ships uv-cache.hpkg instead of a loose directory, and
+    native_prepared validates the archive digest on win32 targets while rejecting mixed layouts."""
+    from scripts.build.inputs import AgentInputs, RESOURCE_ENV
+    from scripts.bundles import native_prepared
+
+    source = tmp_path / "uv-cache"
+    (source / "archive-v0" / "bucket").mkdir(parents=True)
+    (source / "archive-v0" / "bucket" / "file.py").write_text("ok\n", encoding="utf-8")
+
+    out = tmp_path / "win-payload"
+    for rel in ("hermes-agent/pyproject.toml", "tools/python/python.exe",
+                "venv/Lib/site-packages/marker.py", "pm-runtime/Lib/site-packages/marker.py",
+                "enabled-features.json"):
+        p = out / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('[project]\nname = "hermes-agent"\nversion = "0.1.0"\n' if rel.endswith(".toml") else "ok\n",
+                     encoding="utf-8")
+    (out / "pm-runtime" / "pm-runtime.json").write_text(
+        json.dumps({"python": "../tools/python/python.exe", "sitePackages": "Lib/site-packages"}),
+        encoding="utf-8",
+    )
+    for name in RESOURCE_ENV:
+        d = out / "hermes-agent" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "keep").write_text("ok\n", encoding="utf-8")
+    native.pack_uv_cache_archive(source, out / "uv-cache.hpkg")
+
+    inputs = AgentInputs(
+        project=out / "hermes-agent" / "pyproject.toml",
+        code=out / "hermes-agent",
+        repo="hermes-agent",
+        placement="contained",
+        target="win32-x64",
+        python=out / "tools" / "python" / "python.exe",
+        site_packages=out / "venv" / "Lib" / "site-packages",
+        environment=out / "venv",
+        tools=out / "tools",
+        pm_runtime=out / "pm-runtime",
+        ref="HEAD",
+        resources={name: out / "hermes-agent" / name for name in RESOURCE_ENV},
+        features=out / "enabled-features.json",
+    )
+    monkeypatch.setattr(native_prepared, "current_target", lambda: "win32-x64")
+    prepared = native_prepared.publish_prepared(out, tmp_path, "a" * 40, inputs)
+    loaded = native_prepared.load_prepared(prepared)
+    assert loaded.target == "win32-x64"
+
+    # Tampering with uv-cache.hpkg invalidates the prepared record.
+    (out / "uv-cache.hpkg").write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="prepared bytes changed"):
+        native_prepared.load_prepared(prepared)
+
+    # A loose cache beside the archive is a mixed layout, refused before anything is recorded.
+    (out / "uv-cache").mkdir()
+    with pytest.raises(ValueError, match="without loose uv-cache/"):
+        native_prepared.publish_prepared(out, tmp_path, "a" * 40, inputs)
+
+
+def test_pack_uv_cache_archive_packs_a_member_too_big_for_a_plain_zip_header(tmp_path, monkeypatch):
+    """zipfile picks a member's ZIP64 header from the size it is told before writing, so a cache
+    file past the plain header's 2 GiB limit must be announced up front or the pack aborts."""
+    import zipfile
+
+    source = tmp_path / "uv-cache"
+    bucket = source / "archive-v0" / "bucket"
+    bucket.mkdir(parents=True)
+    (bucket / "big.dll").write_bytes(b"x" * 8192)
+    (bucket / "small.py").write_bytes(b"ok\n")
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 4096)  # stands in for 2 GiB - 1
+
+    archive = tmp_path / "uv-cache.hpkg"
+    assert native.pack_uv_cache_archive(source, archive) == 2
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.read("archive-v0/bucket/big.dll") == b"x" * 8192
+        assert zf.read("archive-v0/bucket/small.py") == b"ok\n"
+
+
+def test_pack_uv_cache_archive_fails_when_a_cache_dir_cannot_be_listed(tmp_path, monkeypatch):
+    """``os.walk`` skips a directory it cannot list unless told otherwise. The archive would then
+    lack that subtree, and preparation deletes the loose cache it was packed from."""
+    for bucket in ("readable", "unlistable"):
+        (tmp_path / "uv-cache" / "archive-v0" / bucket).mkdir(parents=True)
+        (tmp_path / "uv-cache" / "archive-v0" / bucket / "module.py").write_text("ok\n", encoding="utf-8")
+    listing = os.scandir
+
+    def scandir(path="."):
+        if os.path.basename(path) == "unlistable":
+            raise PermissionError(13, "Permission denied", path)
+        return listing(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    archive = tmp_path / "uv-cache.hpkg"
+    with pytest.raises(PermissionError):
+        native.pack_uv_cache_archive(tmp_path / "uv-cache", archive)
+    assert not archive.exists()
+
+
+def _killed_pack(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Pack in a child that dies mid-write (``os._exit``, so no ``finally`` runs); return the
+    source, the payload directory and the partial file the child left there."""
+    source = tmp_path / "uv-cache"
+    (source / "archive-v0" / "bucket").mkdir(parents=True)
+    (source / "archive-v0" / "bucket" / "module.py").write_text("ok\n", encoding="utf-8")
+    out = tmp_path / "payload"
+    out.mkdir()
+    killed = subprocess.run(
+        [sys.executable, "-c",
+         "import os, shutil, sys\n"
+         "from pathlib import Path\n"
+         "from scripts.bundles import native\n"
+         "shutil.copyfileobj = lambda *args, **kwargs: os._exit(9)\n"
+         "native.pack_uv_cache_archive(Path(sys.argv[1]), Path(sys.argv[2]))\n",
+         str(source), str(out / "uv-cache.hpkg")],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, check=False)
+    assert killed.returncode == 9, killed.stderr
+    [partial] = out.iterdir()
+    return source, out, partial
+
+
+def test_repacking_after_a_killed_pack_leaves_only_the_archive(tmp_path):
+    """Desktop packaging ships the whole payload directory, so the partial archive a killed pack
+    leaves there must be gone once the next preparation packs again."""
+    source, out, _ = _killed_pack(tmp_path)
+
+    native.pack_uv_cache_archive(source, out / "uv-cache.hpkg")
+
+    assert [entry.name for entry in out.iterdir()] == ["uv-cache.hpkg"]
+
+
+def test_repacking_replaces_a_link_left_at_the_staging_name_without_writing_through_it(tmp_path):
+    """Whatever an earlier run left at the staging name is replaced, never opened for writing: a
+    link there would truncate the file it points to."""
+    source, out, partial = _killed_pack(tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"not the payload's\n")
+    partial.unlink()
+    os.link(outside, partial)
+
+    native.pack_uv_cache_archive(source, out / "uv-cache.hpkg")
+
+    assert outside.read_bytes() == b"not the payload's\n"
+    assert [entry.name for entry in out.iterdir()] == ["uv-cache.hpkg"]
+
+
+# Git for Windows builds x64 PortableGit under ucrt64/ and arm64 under clangarm64/.
+@pytest.mark.parametrize(("mingw", "target"), [("ucrt64", "win32-x64"), ("clangarm64", "win32-arm64")])
+def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_runtime_and_licenses(
+        tmp_path, mingw, target):
+    """PortableGit trimming removes only audited non-license files under usr/share/vim and
+    <mingw>/share/doc/git-doc, keeping bash.exe, git.exe, coreutils, zoneinfo, and all licenses."""
+    from pm.lock import Facts, Lockfile
+    from pm.store import current_target, tree_digest
+    from scripts.bundles.payload import record_tools
+
+    root = tmp_path / "payload"
+    store = root / "tools"
+    git_dir = store / f"git-2.56.1+1-{target}"
+    keep_files = [
+        "cmd/git.exe",
+        "usr/bin/bash.exe",
+        "usr/bin/sh.exe",
+        "usr/bin/ssh.exe",
+        f"{mingw}/libexec/git-core/git-remote-https.exe",
+        "usr/share/licenses/git/COPYING",
+        f"{mingw}/share/doc/xz/COPYING",
+        f"{mingw}/share/doc/xz/COPYING.GPLv2",
+        "usr/share/vim/vim92/LICENSE",
+        f"{mingw}/share/zoneinfo/UTC",
+        # Non-license siblings of the trimmed trees bound the allowlist.
+        "usr/share/perl5/core_perl/strict.pm",
+        f"{mingw}/share/doc/xz/README",
+    ]
+    drop_files = [
+        "usr/share/vim/vim92/doc/help.txt",
+        "usr/share/vim/vim92/syntax/python.vim",
+        f"{mingw}/share/doc/git-doc/git-commit.adoc",
+        f"{mingw}/share/doc/git-doc/RelNotes/2.56.0.adoc",
+    ]
+    for rel in keep_files + drop_files:
+        p = git_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(rel, encoding="utf-8")
+
+    facts_path = store / "facts.json"
+    untrimmed = tree_digest(git_dir)
+    facts_path.write_text(json.dumps({
+        "schema": 1,
+        "packages": {
+            "git": {
+                "entry": git_dir.name,
+                "version": "2.56.1+1",
+                "target": target,
+                "artifacts": ["a" * 64],
+                "digest": untrimmed,
+            }
+        },
+    }), encoding="utf-8")
+
+    removed = native.trim_portable_git(git_dir)
+    assert removed == len(drop_files)
+    for rel in drop_files:
+        assert not (git_dir / rel).exists(), f"should have been trimmed: {rel}"
+    for rel in keep_files:
+        assert (git_dir / rel).is_file(), f"must be preserved: {rel}"
+    # Empty trimmed subdirectory pruned cleanly.
+    assert not (git_dir / f"{mingw}/share/doc/git-doc").exists()
+
+    # Preparation trims before record_tools, which must publish the trimmed tree's
+    # digest rather than keep the staged (untrimmed) one.
+    lock = Lockfile(tmp_path / "lock.json")
+    lock.set_pin("git", "2.56.1+1", {current_target(): {
+        "url": "https://example.invalid/git.zip", "sha256": "a" * 64,
+    }})
+    lock.save()
+    record_tools(root, lock.path, current_target(), {"git": git_dir.name})
+    published = Facts(facts_path, strict=True).get("git")["digest"]
+    assert published == tree_digest(git_dir) != untrimmed
+
+
+@pytest.mark.platforms("posix")
+def test_trim_portable_git_leaves_a_symlinked_trim_root_and_its_target_alone(tmp_path):
+    """A trim root that is a link is skipped, so nothing outside the staged tree is deleted."""
+    outside = tmp_path / "outside"
+    (outside / "vim92").mkdir(parents=True)
+    (outside / "vim92" / "defaults.vim").write_text("outside", encoding="utf-8")
+    git_dir = tmp_path / "tools" / "git-2.56.1+1-win32-x64"
+    (git_dir / "usr/share").mkdir(parents=True)
+    (git_dir / "usr/share/vim").symlink_to(outside, target_is_directory=True)
+
+    assert native.trim_portable_git(git_dir) == 0
+    assert (outside / "vim92" / "defaults.vim").is_file()
+    assert (git_dir / "usr/share/vim").is_symlink()

@@ -20,7 +20,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
 from tools.context import hosted_tool_refusal, run_async
-from tools.schema_projection import project_tool_args_against_schema
+from tools.arg_projection import project_tool_args_against_schema
 
 logger = logging.getLogger(__name__)
 

@@ -11,7 +11,7 @@ import logging
 from typing import Any, Dict
 
 from tools.registry import registry
-from tools.schema_projection import project_tool_args_against_schema
+from tools.arg_projection import project_tool_args_against_schema
 from tools.schema_sanitizer import resolve_local_schema_ref
 
 # Logger name kept as "model_tools": these messages were always emitted under

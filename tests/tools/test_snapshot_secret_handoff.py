@@ -12,11 +12,13 @@ import glob
 import os
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tools.environments.base import shell_state_scope
 from tools.environments.local import LocalEnvironment
+from tools.environments import local_secret_handoff
 from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("posix")
@@ -95,3 +97,49 @@ def test_overlapping_commands_never_mix_one_dump_with_another(env, tmp_path):
     env.execute("export PAIR=B SERVICE_TOKEN=SYNTH-B")
     first.join()
     assert env.execute('echo "$PAIR $SERVICE_TOKEN"')["output"].strip() in {"A SYNTH-A", "B SYNTH-B"}
+
+
+@pytest.mark.parametrize("size", [513, 4096])
+def test_restore_pipe_returns_before_its_reader_starts(monkeypatch, size):
+    """Backpressure must not prevent the caller from starting the restore pipe's reader."""
+    payload = b"x" * size
+    reader_started = threading.Event()
+    writer_waiting = threading.Event()
+    returned = threading.Event()
+    pipe_ends = []
+    restored_fds = []
+
+    def make_pipe():
+        ends = os.pipe()
+        pipe_ends.append(ends)
+        return ends
+
+    def write_after_reader_starts(fd, data):
+        writer_waiting.set()
+        if not reader_started.wait(5):
+            raise TimeoutError("restore reader never started")
+        return os.write(fd, data)
+
+    monkeypatch.setattr(local_secret_handoff, "os", SimpleNamespace(
+        pipe=make_pipe, write=write_after_reader_starts, close=os.close))
+
+    def open_restore_pipe():
+        restored_fds.append(local_secret_handoff._pipe_with(payload))
+        returned.set()
+
+    caller = threading.Thread(target=open_restore_pipe, daemon=True)
+    caller.start()
+    try:
+        assert writer_waiting.wait(2), "restore writer did not start"
+        assert returned.wait(2), "pipe creation waited for a reader that cannot start yet"
+    finally:
+        # Also release and drain the original implementation after a failed assertion.
+        reader_started.set()
+        if pipe_ends:
+            with os.fdopen(pipe_ends[0][0], "rb") as stream:
+                restored = stream.read()
+        caller.join(2)
+
+    assert not caller.is_alive()
+    assert restored_fds == [pipe_ends[0][0]]
+    assert restored == payload

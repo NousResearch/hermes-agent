@@ -87,11 +87,9 @@ def _pipe_with(data: bytes) -> int:
         finally:
             os.close(write_fd)
 
-    if len(data) <= 4096:  # fits the pipe buffer on every POSIX host: no thread needed
-        feed()
-    else:
-        # health: allow HX012 -- writes bytes already in hand to a pipe; reads no scope, config or home
-        threading.Thread(target=feed, name="hermes-secret-restore", daemon=True).start()
+    # A fresh pipe may hold less than 4096 bytes; its reader starts only after we return.
+    # health: allow HX012 -- writes bytes already in hand to a pipe; reads no scope, config or home
+    threading.Thread(target=feed, name="hermes-secret-restore", daemon=True).start()
     return read_fd
 
 

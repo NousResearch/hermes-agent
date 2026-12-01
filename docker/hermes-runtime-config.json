@@ -23,6 +23,7 @@
     "security.allow_lazy_installs":  true,
     "skills.guard_agent_created":  true,
     "skills.write_approval":  false,
+    "skills.creation_nudge_interval":  50,
     "memory.write_approval":  false,
     "memory.provider":  "holographic",
     "plugins.auto_apply":  false,

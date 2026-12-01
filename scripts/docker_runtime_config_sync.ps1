@@ -45,6 +45,7 @@ $safeConfigKeys = @(
     'security.allow_lazy_installs',
     'skills.guard_agent_created',
     'skills.write_approval',
+    'skills.creation_nudge_interval',
     'memory.write_approval',
     'memory.provider',
     'plugins.auto_apply',

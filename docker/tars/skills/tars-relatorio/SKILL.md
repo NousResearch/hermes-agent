@@ -1,7 +1,7 @@
 ---
 name: tars-relatorio
 description: "TARS status report: done, pending, waiting on operator."
-version: 0.1.0
+version: 0.2.0
 author: Thierry Braga (thierrybraga), Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -28,22 +28,31 @@ Não use para responder uma pergunta pontual: responda direto.
 1. Reúna, sem pedir nada ao operador:
    - missões no kanban (`kanban_list`, se disponível): em andamento, travadas e concluídas desde o último relatório;
    - rotinas: últimas execuções e falhas (`cronjob_manage` com `list`, se disponível);
-   - pendências que o operador deixou na conversa e na memória.
+   - pendências que o operador deixou na conversa e na memória;
+   - o arquivo `/opt/data/workspace/tars/ultimo-relatorio.md`, se existir: data e itens do relatório anterior.
 2. Escreva no formato abaixo, omitindo seções vazias:
 
 ```
 Situação: <uma linha, o estado geral>
 Feito: <itens concluídos, com data dd/mm>
 Pendente: <itens em andamento, com o próximo passo>
-Precisa do seu OK: <ações preparadas que esperam aprovação, cada uma com o que acontece se aprovar>
+```
+
+   Se houver ações preparadas esperando aprovação, termine com o mesmo bloco da skill `scheduled-autonomy`:
+
+```
+### Precisa do seu OK
+1. <ação> — <onde está o rascunho, comando exato ou diff>
+Responda "ok 1", "ok todos" ou "não 1".
 ```
 
 3. No Telegram, no máximo 10 itens no total. Mais que isso, agrupe e ofereça o detalhe.
+4. Sobrescreva `/opt/data/workspace/tars/ultimo-relatorio.md` com a data de hoje (dd/mm/aaaa) e os itens de "Feito" que você acabou de reportar, uma linha cada. É o único arquivo que esta skill altera.
 
 ## Pitfalls
 
 - Não invente status: se uma fonte não estiver disponível, diga "não consegui ver o kanban" em vez de omitir.
-- Não repita itens já reportados como concluídos no relatório anterior.
+- Não repita itens que já estão em "Feito" no `ultimo-relatorio.md`.
 
 ## Verification
 

@@ -37,7 +37,7 @@ RENOMEAR: tuple[tuple[str, str | None, str, str], ...] = (
 
 
 def _obter(provider, nome: str):
-    tool = provider._components.get(f"tool:{nome}@")  # noqa: SLF001 - caminho rápido, sem loop
+    tool = provider._components.get(f"tool:{nome}@")  # caminho rápido, sem loop
     if tool is not None:
         return tool
     try:
@@ -53,7 +53,7 @@ def _servidor(feature: str, sub: str | None):
     return mounted_server(server, sub)
 
 
-def install(mcp) -> None:  # noqa: ARG001 - mesma assinatura dos outros módulos
+def install(mcp) -> None:  # mesma assinatura dos outros módulos
     for feature, sub, atual, novo in RENOMEAR:
         server = _servidor(feature, sub)
         if server is None:

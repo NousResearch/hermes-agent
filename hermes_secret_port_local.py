@@ -49,8 +49,9 @@ def _merge_own(store: dict[str, Any], provider: str, record: dict[str, Any]) -> 
 
 
 def _fresh_home_key(path: str | Path) -> str:
-    """The canonical key of the directory *path* names now, resolved afresh."""
-    return os.path.normcase(str(Path(path).expanduser().resolve(strict=False)))
+    """The canonical key of the directory *path* names now, resolved afresh. Literal, as
+    ``get_hermes_home()`` is: a bound home's ``~`` is a directory name (expanded at the input boundary)."""
+    return os.path.normcase(str(Path(path).resolve(strict=False)))
 
 
 def _home_key(path: str | Path) -> str:
@@ -61,9 +62,8 @@ def _home_key(path: str | Path) -> str:
     An absolute one keeps the process-wide remembered identity every per-turn check shares
     (#145022); a write resolves its agent and home afresh (:meth:`LocalSecretStore._pin`)."""
     from hermes_constants import hermes_home_key
-    expanded = Path(path).expanduser()
-    if not expanded.is_absolute():
-        return _fresh_home_key(expanded)
+    if not Path(path).is_absolute():
+        return _fresh_home_key(path)
     return hermes_home_key(path)
 
 

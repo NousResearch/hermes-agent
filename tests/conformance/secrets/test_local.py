@@ -820,6 +820,27 @@ def test_a_write_through_a_retargeted_absolute_home_link_is_refused(tmp_path):
     assert (x / ".env").read_text(encoding="utf-8") == "PROBE_KEY=x-value\n"
 
 
+def test_a_bound_home_spelled_with_a_tilde_is_the_directory_of_that_name(tmp_path, monkeypatch):
+    """A bound profile home is literal (``get_hermes_home()`` returns it unexpanded, so today's
+    writers open ``./~/x``): a store opened on ``$HOME/x`` serves neither a read nor a write
+    under a scope bound to ``~/x``, and nothing lands in the ``~`` directory."""
+    user_home, cwd = tmp_path / "user", tmp_path / "cwd"
+    (user_home / "x").mkdir(parents=True)
+    cwd.mkdir()
+    (user_home / "x" / ".env").write_text("PROBE_KEY=x-value\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.chdir(cwd)
+    store = LocalSecretStoreProvider().open(user_home / "x")
+    with bind_state(_owner_scope("~/x")):
+        for call in (lambda: store.get("PROBE_KEY"),
+                     lambda: store.set("PROBE_KEY", "rotated", level="agent"),
+                     lambda: store.set_auth("probe", {"token": "rotated"})):
+            with pytest.raises(SecretPinRefused):
+                call()
+    assert not (cwd / "~").exists()
+    assert (user_home / "x" / ".env").read_text(encoding="utf-8") == "PROBE_KEY=x-value\n"
+
+
 @pytest.mark.require_symlinks
 def test_a_write_from_a_retargeted_agent_link_into_its_old_profile_is_refused(tmp_path):
     """A bind that keeps profile X's home (``home_override=False``) under an agent link the process

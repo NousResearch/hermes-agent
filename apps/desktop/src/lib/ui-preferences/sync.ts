@@ -9,7 +9,7 @@ export type { UiPreferencesSnapshot, UiPreferencesWrite }
 
 /** The host's door to the machine store: preload IPC natively, `/api/ui-preferences` in a browser. */
 export interface UiPreferencesBridge {
-  /** Native only: the store as main read it before this window painted. */
+  /** The store as read before the app mounted (native preload or Webapp boot). */
   snapshot?: null | UiPreferencesSnapshot
   read(): Promise<UiPreferencesSnapshot>
   write(payload: UiPreferencesWrite): Promise<UiPreferencesSnapshot>

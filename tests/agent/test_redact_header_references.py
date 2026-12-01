@@ -13,18 +13,21 @@ _REFERENCES = "\n".join((
     'curl -H "x-api-key: ${SERVICE1_API_KEY}" https://api.example.com',
     "x-api-key: $(cat key.txt)",
     "x-api-key: <token>",
+    "x-api-key: {{ secrets.API_KEY }}",
     'req.Header.Set("Authorization: Bearer %s", tok)',
     r'rf"((?:Proxy-)?Authorization:\s*)([^\s\"\']+)"',
 ))
 
 
 def test_reference_header_values_survive_terminal_and_file_reads():
-    for redacted in (
-        redact_terminal_output(_REFERENCES, "cat deploy/config.txt", force=True),
-        redact_sensitive_text(_REFERENCES, force=True, file_read=True),
-        redact_sensitive_text(_REFERENCES, force=True),
-    ):
-        assert redacted == _REFERENCES
+    # Each line alone too: the blob's URLs skip the YAML pass a lone config line reaches.
+    for text in (_REFERENCES, *_REFERENCES.splitlines()):
+        for redacted in (
+            redact_terminal_output(text, "cat deploy/config.txt", force=True),
+            redact_sensitive_text(text, force=True, file_read=True),
+            redact_sensitive_text(text, force=True),
+        ):
+            assert redacted == text
 
 
 def test_literal_and_composite_header_values_stay_masked():

@@ -190,9 +190,8 @@ class ProcessSession:
     # cleanup retries the stop even after the session finished.
     _scope_stop_pending: bool = field(default=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock)
-    # Every reader cuts ``output_buffer`` (the rolling tail, poll/wait/heartbeat windows); a cut
-    # through a registered secret leaves a fragment no exact scrub matches, so values are masked on
-    # the way in. Built with the session, in the spawning tool's profile, not on the reader thread.
+    # Readers cut ``output_buffer``; a cut through a registered secret leaves a fragment no exact scrub
+    # matches, so values are masked on the way in. Built in the spawning tool's profile, not the reader's.
     _scrubber: ExactValueStreamScrubber = field(default_factory=ExactValueStreamScrubber, repr=False)
     _reader_thread: Optional[threading.Thread] = field(default=None, repr=False)
     _reader_finish_requested: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -221,8 +220,8 @@ class ProcessSession:
             self._append_locked(text)
         return True
 
-    def _append_locked(self, text: str) -> None:
-        text = self._scrubber.feed(text)
+    def _append_locked(self, text: str, *, final: bool = False) -> None:
+        text = self._scrubber.feed(text) + (self._scrubber.flush() if final else "")  # final: stream ended
         self.output_buffer += text
         self.total_output_chars += len(text)
         if len(self.output_buffer) > self.max_output_chars:
@@ -233,7 +232,7 @@ class ProcessSession:
         an env-close settlement, a reconcile) stands. Returns whether it recorded. Hold ``self._lock``."""
         if self.exited:
             return False
-        self._append_locked(self._scrubber.flush())  # the stream ended: nothing can complete a value now
+        self._append_locked("", final=True)
         self.exited, self.exit_code, self.completion_reason = True, exit_code, reason
         self.termination_source = source or self.termination_source
         return True
@@ -615,6 +614,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         with session._lock:
             if session.exited:
                 return
+            session._append_locked("", final=True)
             session.exited = True
         with self._lock:
             if session.id in self._running:
@@ -631,6 +631,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         scope-less entry is removed: poll/list must not report a collected exit.
         """
         with session._lock:
+            session._append_locked("", final=True)
             session.exited = True
         with self._lock:
             self._running.pop(session.id, None)
@@ -1782,6 +1783,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # Capture output, mark consumed, THEN expose ``exited`` to watcher tasks —
             # closes the delayed-notification race without losing the transcript.
             with session._lock:
+                session._append_locked("", final=True)
                 output = _completion_output(session)
                 if consume_output:
                     self._completion_consumed.add(session.id)

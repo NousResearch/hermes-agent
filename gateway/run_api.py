@@ -467,7 +467,11 @@ class GatewayRuntimeAPI:
         async def send_watched(message):
             nonlocal started, accepted
             started = True
-            accepted = accepted or message.get('type') == 'websocket.accept'
+            if not accepted and message.get('type') == 'websocket.accept':
+                # Every admitted session socket (native, browser, Webapp, mobile, worker), counted
+                # before the accept leaves: the s6 dependency-generation restart never runs under one.
+                self.runner._live_session_sockets = getattr(self.runner, '_live_session_sockets', 0) + 1
+                accepted = True
             await send(message)
 
         try:
@@ -483,6 +487,9 @@ class GatewayRuntimeAPI:
                              'after its handler had refused it' if started else 'with HTTP 500',
                              type(exc).__name__, exc, exc_info=True)
             raise
+        finally:
+            if accepted:
+                self.runner._live_session_sockets -= 1
 
     async def _serve(self, scope, receive, send):
         descriptor = getattr(self.runner, 'session_runtime_descriptor', None)

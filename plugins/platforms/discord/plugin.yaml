@@ -6,8 +6,9 @@ description: >
   Discord gateway adapter for Hermes Agent.
   Connects to Discord via the discord.py library and relays messages
   between Discord guilds/DMs and the Hermes agent. Supports voice mode,
-  slash commands, free-response channels, role-based DM auth, threads,
-  reactions, and channel skill bindings.
+  slash commands, free-response channels, role-based DM auth, private
+  conversation threads with a persistent New Chat button, reactions,
+  and channel skill bindings.
 author: NousResearch
 requires_env:
   - name: DISCORD_BOT_TOKEN
@@ -25,8 +26,8 @@ optional_env:
     prompt: "Allow all users? (true/false)"
     password: false
   - name: DISCORD_HOME_CHANNEL
-    description: "Default channel ID for cron / notification delivery"
-    prompt: "Home channel ID"
+    description: "Default channel ID for cron / notifications and the New Chat panel"
+    prompt: "Home / New Chat channel ID"
     password: false
   - name: DISCORD_HOME_CHANNEL_NAME
     description: "Display name for the Discord home channel"

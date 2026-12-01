@@ -25,7 +25,9 @@ INVITE_PERMISSION_BITS = {
     "Read Message History": 16,
     "Connect": 20,
     "Speak": 21,
+    "Manage Threads": 34,
     "Create Public Threads": 35,
+    "Create Private Threads": 36,
     "Send Messages in Threads": 38,
 }
 INVITE_PERMISSIONS = sum(1 << bit for bit in INVITE_PERMISSION_BITS.values())

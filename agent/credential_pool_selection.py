@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import random
+import threading
 from dataclasses import replace
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING
 
@@ -52,6 +53,81 @@ class CredentialPoolSelectionMixin:
         with _auth_store_lock():
             self._adopt_store_rows(_entry_ids(read_credential_pool(self.provider)), counters=counters)
             yield
+
+    @contextlib.contextmanager
+    def _refresh_locked(self, timeout_seconds: float) -> Iterator[None]:
+        """Hold the store locks a single-use refresh keeps across sync -> POST -> write-back, and the pool lock.
+
+        One order for the two: the pool lock outer, the store locks inner (``_persist``, ``_store_synced``, the 401
+        path's refresh). A deferred refresh (``select``'s pending entries, a rotation's replacement) comes in without
+        the pool lock and must never block on it while holding the store locks: the holder may be waiting for them,
+        and the two stalled until that waiter's flock timed out. So it waits for the store locks holding nothing (another
+        process's POST never stalls this pool), then only tries the pool lock; on a miss it lets go and waits for the
+        pool lock holding nothing. ``_post_outside_pool_lock`` keeps the same rule across the POST.
+        """
+        state = self.__dict__.setdefault("_refresh_tl", threading.local())
+        outer = getattr(state, "stores", None)
+        while True:
+            stores = self._enter_store_locks(timeout_seconds)
+            if self._lock.acquire(blocking=False):
+                break
+            stores.close()
+            with self._lock:  # the holder finishes, or reaches its store wait, which now succeeds
+                pass
+        state.stores, state.timeout = stores, timeout_seconds
+        try:
+            yield
+        finally:
+            self._lock.release()
+            state.stores.close()  # the stack ``_regain_pool_lock`` may have replaced
+            state.stores = outer
+
+    def _enter_store_locks(self, timeout_seconds: float) -> contextlib.ExitStack:
+        """The active store's lock, then root's when this profile borrows root's single-use rows."""
+        from agent.credential_pool import _pool_owner_lock
+        from hermes_cli.auth import _auth_store_lock
+        stores = contextlib.ExitStack()
+        try:
+            stores.enter_context(_auth_store_lock(timeout_seconds=timeout_seconds))
+            stores.enter_context(_pool_owner_lock(self.provider, timeout_seconds))
+        except BaseException:
+            stores.close()
+            raise
+        return stores
+
+    def _post_outside_pool_lock(self, entry: PooledCredential, post: Callable[[], PooledCredential]) -> PooledCredential:
+        """Run a refresh POST (``post`` returns the rotated entry) without the pool lock this refresh took.
+
+        Pool consumers keep working during the POST. Afterwards the pool lock is only tried: if a holder is waiting for
+        the store locks, the new pair is saved without the pool lock first (the spent token must never be the one on
+        disk once the store locks drop), then the locks are retaken in order. A caller that already held the pool lock
+        (the 401 path) keeps it throughout.
+        """
+        state = self.__dict__.get("_refresh_tl")
+        if state is None or getattr(state, "stores", None) is None:
+            return post()
+        self._lock.release()
+        try:
+            rotated = post()
+        except BaseException:
+            self._regain_pool_lock(state)
+            raise
+        if not self._lock.acquire(blocking=False):
+            from agent.credential_pool import _MARK_OK, persist_pool_entries
+            saved = replace(rotated, **_MARK_OK)
+            persist_pool_entries(self.provider, [saved.to_dict()], status_cleared_ids=[saved.id],
+                                 token_bases={saved.id: (entry.access_token, entry.refresh_token)})
+            self._sync_device_code_entry_to_auth_store(saved)
+            self._regain_pool_lock(state)
+        return rotated
+
+    def _regain_pool_lock(self, state: threading.local) -> None:
+        """Retake the pool lock released for a POST: drop the store locks, wait for it holding nothing, retake them."""
+        if self._lock.acquire(blocking=False):
+            return
+        state.stores.close()
+        self._lock.acquire()
+        state.stores = self._enter_store_locks(state.timeout)
 
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
         seen = self._store_seen

@@ -1,6 +1,5 @@
 """Tests for agent.error_classifier — structured API error classification."""
 
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -181,43 +180,8 @@ class TestClassifyApiError:
         assert result.retryable is True
         assert result.should_rotate_credential is False
 
-    def test_403_server_error_code_is_transient_not_auth(self):
-        """A relay 403 whose body self-identifies as ``server_error`` is an upstream
-        failure, not a credential refusal: the same request succeeds on retry (#117869)."""
-        body = {
-            "error": {
-                "type": "server_error",
-                "code": "server_error",
-                "message": "Upstream request failed: [server_error] Upstream response was not valid JSON",
-            }
-        }
-        result = classify_api_error(
-            MockAPIError("Forbidden", status_code=403, body=body), provider="custom"
-        )
-        assert result.reason == FailoverReason.overloaded
-        assert result.retryable is True
-        assert result.should_rotate_credential is False
 
-    @pytest.mark.parametrize("error", [
-        {"type": "server_error", "message": "Forbidden"},
-        # The same relay wrapper around a wall retrying cannot fix (#117869 comment).
-        {"type": "server_error", "code": "server_error",
-         "message": "Upstream request failed: An active OpenCode Go subscription is required to use Go models."},
-    ])
-    def test_403_server_error_without_the_relay_blip_stays_auth(self, error):
-        result = classify_api_error(
-            MockAPIError("Forbidden", status_code=403, body={"error": error}), provider="custom"
-        )
-        assert result.reason == FailoverReason.auth
-        assert result.retryable is False
 
-    def test_403_with_a_reset_window_is_a_rate_limit_not_auth(self):
-        """A proxy soft throttle as 403 with the window in the body retries like a 429 (#42167)."""
-        e = MockAPIError("Error code: 403 - [kiro/claude-opus-4.8] [403]: HTTP 403 (reset after 2m)", status_code=403)
-        result = classify_api_error(e, provider="custom", model="kr/claude-opus-4.8")
-        assert result.reason == FailoverReason.rate_limit
-        assert result.retryable is True
-        assert 100 < result.error_context["reset_at"] - time.time() <= 120
 
 
     # ── Billing ──

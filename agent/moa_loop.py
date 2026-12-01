@@ -270,7 +270,7 @@ def _slot_runtime(slot: dict[str, Any]) -> dict[str, Any]:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         rt = resolve_runtime_provider(requested=provider, target_model=model)
         out.update({k: rt[k] for k in ("base_url", "api_key", "api_mode") if rt.get(k)})
-        if rt.get("credential_pool") is not None and out.get("api_key"):
+        if _auxiliary_picks_pool_key(provider, rt):
             out[_POOL_OWNED_KEY] = True
         overrides = rt.get("request_overrides")
         extra_body = overrides.get("extra_body") if isinstance(overrides, dict) else None
@@ -283,6 +283,23 @@ def _slot_runtime(slot: dict[str, Any]) -> dict[str, Any]:
     with _runtime_cache_lock:
         _runtime_cache[cache_key] = (now, out)
     return out
+
+
+def _auxiliary_picks_pool_key(provider: str, rt: dict[str, Any]) -> bool:
+    """True when ``rt``'s key is the pick of a pool the auxiliary layer picks from the same way once the key is
+    left out: the pool is the slot provider's own (a bare ``custom`` slot can resolve a named endpoint's pool,
+    which the auxiliary layer would not look up for it), and every row serves the resolved endpoint (the
+    auxiliary pick is not endpoint-filtered, so a row bound elsewhere would have its key sent to this URL).
+    Anything else keeps the resolved key pinned, as before."""
+    pool = rt.get("credential_pool")
+    if pool is None or not rt.get("api_key"):
+        return False
+    from agent.auxiliary_client import _normalize_aux_provider
+    pool_provider = str(getattr(pool, "provider", "") or "")
+    if pool_provider.startswith("custom") or pool_provider != _normalize_aux_provider(provider):
+        return False
+    base = str(rt.get("base_url") or "").rstrip("/")
+    return all(str(entry.runtime_base_url or "").rstrip("/") == base for entry in pool.entries())
 
 
 def _call_runtime(runtime: dict[str, Any]) -> dict[str, Any]:

@@ -12,14 +12,7 @@ import runpy
 import sys
 from pathlib import Path
 
-
-def _current_name(name: str, moves: dict[str, str]) -> str:
-    parts = name.split(".")
-    for size in range(len(parts), 0, -1):
-        old = ".".join(parts[:size])
-        if old in moves:
-            return moves[old] + name[len(old):]
-    return name
+from hermes_agent.compat.finder import current_name
 
 
 def rebind_loaded_modules(package: str) -> None:
@@ -31,7 +24,7 @@ def rebind_loaded_modules(package: str) -> None:
         moves = runpy.run_path(str(Path(__file__).with_name("moves.py")))["MOVES"]
     moved_packages = tuple(f"{old}." for old, new in moves.items() if new == package)
     for name in [name for name in list(sys.modules) if name in moves or name.startswith(moved_packages)]:
-        module, current = sys.modules[name], _current_name(name, moves)
+        module, current = sys.modules[name], current_name(name, moves) or name
         # An old-path file that is forwarding here right now is still being loaded: it is not a module
         # the process held. A package object keeps its old search path, so only its modules are rebound.
         held = not hasattr(module, "__path__") and not getattr(module.__spec__, "_initializing", False)

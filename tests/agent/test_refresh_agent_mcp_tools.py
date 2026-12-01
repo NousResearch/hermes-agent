@@ -15,7 +15,7 @@ import types
 import pytest
 
 from tools.mcp import client as mcp_tool
-from tools import mcp_tool_agent as _mcp_agent
+from agent import tool_snapshot as _mcp_agent
 
 
 def _tool(name):

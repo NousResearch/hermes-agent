@@ -421,6 +421,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.environments.path_utils` | `terminal_backends.path_utils` |
 | `tools.environments.remote_common` | `terminal_backends.remote_common` |
 | `tools.file_tools_paths` | `terminal_backends.workspace_paths` |
+| `tools.hook_output_spill` | `agent.hook_output_spill` |
 | `tools.interrupt` | `tools.context` |
 | `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
 | `tools.mcp_tool` | `tools.mcp.client` |

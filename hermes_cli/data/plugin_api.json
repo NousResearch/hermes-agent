@@ -329,8 +329,8 @@
     {
       "source": "plugins/index.md § Read the root Hermes home's config",
       "entries": [
-        "hermes_cli.config_root:load_root_config",
-        "hermes_cli.config_root:RootConfigUnavailable"
+        "hermes_cli.config_effective:load_root_config",
+        "hermes_cli.config_effective:RootConfigUnavailable"
       ]
     }
   ]

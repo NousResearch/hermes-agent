@@ -312,3 +312,41 @@ def test_empty_main_beside_a_stale_wal_is_restored(tmp_path):
     update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
 
     assert _row_count(home / "state.db") == 5
+
+
+_LOCK_HOLDER = """
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+conn.execute("BEGIN EXCLUSIVE")
+print("locked", flush=True)
+sys.stdin.read()
+conn.rollback()
+"""
+
+
+def test_restored_db_locked_by_another_process_is_not_called_damaged(tmp_path, monkeypatch, capsys):
+    """A process that reopens state.db the moment it is back can hold it locked while the guard
+    checks the result: unreadable right now is deferred (#147938), never "missing tables"."""
+    from hermes_cli import backup_restore
+
+    home, _ = _damaged_home_with_old_snapshot(tmp_path)
+    real_restore, holders = backup_restore._safe_restore_db, []
+
+    def restore_then_lock(src, dst):
+        ok = real_restore(src, dst)
+        holder = subprocess.Popen([sys.executable, "-c", _LOCK_HOLDER, str(dst)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        holders.append(holder)
+        assert holder.stdout.readline().strip() == "locked"
+        return ok
+
+    monkeypatch.setattr(backup_restore, "_safe_restore_db", restore_then_lock)
+    try:
+        update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
+    finally:
+        for holder in holders:
+            holder.communicate(input="", timeout=30)
+
+    out = capsys.readouterr().out
+    assert "WAS replaced" not in out and "Auto-restored" in out, out
+    assert _row_count(home / "state.db") == 5

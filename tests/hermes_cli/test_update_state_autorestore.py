@@ -466,3 +466,16 @@ def test_damaged_main_file_readable_through_its_wal_is_never_rolled_back(
     out = capsys.readouterr().out
     assert _row_count(live_db_with_hot_wal) == OLD_ROWS, out
     assert "corrupted" not in out and "Auto-restore" not in out
+
+
+def test_short_main_file_served_by_a_large_wal_keeps_the_scan_limit(live_db_with_hot_wal):
+    """The bounded check is chosen by what SQLite will walk, not by the main file's 64 bytes: a
+    WAL serving more than ``max_bytes`` gets the cheap schema probe, not a full integrity_check."""
+    from hermes_cli.backup import verify_sqlite_integrity
+
+    with open(live_db_with_hot_wal, "r+b") as main_file:
+        main_file.truncate(64)
+
+    check = verify_sqlite_integrity(live_db_with_hot_wal, max_bytes=4096)
+
+    assert check["valid"] is True and "skipped PRAGMA integrity_check" in check["message"], check

@@ -514,8 +514,9 @@ def _print_restore_refused() -> None:
     print("    to salvage transcripts into a separate output.")
 
 
-def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[str]:
-    """The snapshot's tables SQLite cannot find in the restored state.db; every table when it cannot open it."""
+def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[str] | None:
+    """The snapshot's tables SQLite cannot find in the restored state.db; None when either cannot be read
+    right now (another process holding a lock proves nothing about the restore)."""
     from hermes_cli.sqlite_safe_read import connect_tracked
     from sqlite_support import read_only_db_uri
 
@@ -527,14 +528,9 @@ def _tables_missing_after_restore(state_path: Path, snap_state: Path) -> list[st
             conn.close()
 
     try:
-        wanted = tables(snap_state)
+        return sorted(tables(snap_state) - tables(state_path))
     except sqlite3.Error:
-        return []  # the snapshot verified before the restore; unreadable now proves nothing about state.db
-    try:
-        found = tables(state_path)
-    except sqlite3.Error:
-        found = set()
-    return sorted(wanted - found)
+        return None
 
 
 def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:
@@ -581,7 +577,8 @@ def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:
     print(f"    `hermes sessions recover --source {kept} --output <new-path> --allow-partial`")
     # The restore ran; only SQLite finding bad bytes in the result is a failure (#147938).
     restored = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
-    missing = _tables_missing_after_restore(state_path, snap_state) if restored.get("valid") is not False else []
+    # Only a result SQLite read cleanly is compared; a locked one (valid None) stays deferred (#147938).
+    missing = _tables_missing_after_restore(state_path, snap_state) if restored.get("valid") is True else None
     if restored.get("valid") is False or missing:
         problem = restored.get("message", "unknown error") if not missing else f"missing tables {', '.join(missing)}"
         # The snapshot is already published: say so, never imply nothing changed (#139012).

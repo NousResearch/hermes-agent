@@ -72,3 +72,21 @@ def test_generic_pick_cached_by_the_old_order_is_probed_again(zai_home, monkeypa
     assert auth.resolve_api_key_provider_credentials("zai")["base_url"] == expected
     assert auth.resolve_api_key_provider_credentials("zai")["base_url"] == expected
     assert len(detections) == (0 if cached_id.startswith("coding-") else 1)
+
+
+def test_generic_pick_after_a_coding_plan_outage_is_probed_again(zai_home, monkeypatch):
+    """A throttled/down Coding Plan probe is no verdict: the wallet-billed winner is not kept for good."""
+    import time as _time
+    import hermes_cli.auth_zai_kimi as zai_kimi
+    from hermes_cli.auth import resolve_api_key_provider_credentials
+
+    coding_up = []
+    monkeypatch.setattr(zai_kimi.httpx, "post",
+                        lambda url, **_kw: _Resp(200 if coding_up or "/coding/" not in url else 503))
+    monkeypatch.setenv("GLM_API_KEY", "id.planandwallet")
+    assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/paas/v4"
+
+    coding_up.append(1)
+    later = _time.time() + zai_kimi._ZAI_PROBE_FAILURE_TTL_SECONDS + 1
+    monkeypatch.setattr(zai_kimi.time, "time", lambda: later)
+    assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/coding/paas/v4"

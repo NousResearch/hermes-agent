@@ -222,6 +222,22 @@ model:
         assert client is not None
         assert provider == "anthropic"
 
+    def test_kimi_coding_plan_main_used(self, isolated_home, monkeypatch):
+        """The Kimi Coding Plan endpoint accepts images, so vision auto uses it (#18990)."""
+        _write_config(isolated_home, """
+model:
+  provider: kimi-coding
+  default: k3
+""")
+        monkeypatch.setenv("KIMI_API_KEY", "sk-kimi-" + "x" * 32)
+        _seed_models_dev(monkeypatch, {})
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        provider, client, model = resolve_vision_provider_client(provider="auto")
+        assert (provider, model) == ("kimi-coding", "k3")
+        assert "api.kimi.com/coding" in str(client.base_url)
+
     def test_unknown_capability_does_not_block(self, isolated_home, monkeypatch):
         """When models.dev has no entry, fall back to permissive (attempt the call).
 

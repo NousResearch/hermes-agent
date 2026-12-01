@@ -279,6 +279,19 @@ def _remove_mcp_server(name: str) -> bool:
     return True
 
 
+def remove_mcp_server_and_sign_out(name: str) -> bool:
+    """Remove ``name`` from config.yaml, then evict its cached OAuth provider and delete its saved
+    tokens, as ``hermes mcp remove`` does. Every remove surface (dashboard REST, gateway RPC, picker)
+    goes through here so none leaves a usable refresh token behind for a server the user removed.
+    True if the server existed; a token-cleanup failure raises after the config write."""
+    if not _remove_mcp_server(name):
+        return False
+    from tools.mcp.oauth_manager import get_manager
+
+    get_manager().remove(name)
+    return True
+
+
 def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
     """Replace the WHOLE ``mcp_servers`` map in config.yaml.
 

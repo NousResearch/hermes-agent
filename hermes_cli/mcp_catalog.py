@@ -411,10 +411,11 @@ def is_enabled(name: str) -> bool:
 
 
 def remove_server(name: str) -> bool:
-    """Drop ``mcp_servers.<name>`` from config.yaml (pruning an empty block). True if it existed."""
-    from hermes_cli.mcp_config import _remove_mcp_server
+    """Drop ``mcp_servers.<name>`` from config.yaml (pruning an empty block) and delete its saved
+    OAuth tokens. True if it existed."""
+    from hermes_cli.mcp_config import remove_mcp_server_and_sign_out
 
-    return _remove_mcp_server(name)
+    return remove_mcp_server_and_sign_out(name)
 
 
 def _say(msg: str, colour: str = Colors.GREEN) -> None:

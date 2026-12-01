@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) Cantidad no válida {value} — usa /undo o /undo N."
     removes_last_exchange: "Esto elimina del historial el último intercambio usuario/asistente."
     removes_last_turns: "Esto elimina del historial los últimos {count} turnos del usuario."
+  viewer_turn:
+    continued_on: "── continuado en {surface} ──"
+    continued_elsewhere: "── continuado en otro lugar ──"
   resume:
     tool_calls_one: "[{count} llamada a herramienta: {names}]"
     tool_calls_other: "[{count} llamadas a herramientas: {names}]"

@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) Líon neamhbhailí {value} — úsáid /undo nó /undo N."
     removes_last_exchange: "Baineann sé seo an malartú úsáideora/cúntóra is déanaí ón stair."
     removes_last_turns: "Baineann sé seo na {count} seal úsáideora is déanaí ón stair."
+  viewer_turn:
+    continued_on: "── ar lean ar {surface} ──"
+    continued_elsewhere: "── ar lean in áit eile ──"
   resume:
     tool_calls_one: "[{count} glao uirlise: {names}]"
     tool_calls_other: "[{count} glao uirlise: {names}]"

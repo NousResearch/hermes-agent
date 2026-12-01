@@ -1,3 +1,4 @@
+import { JsonRpcRequestChannel } from '@hermes/shared'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -141,6 +142,42 @@ describe('PromptOverlays', () => {
     expect(hasOpenServerRequest('sudo-1')).toBe(false)
     expect(request).not.toHaveBeenCalled()
     expect(notifyError).not.toHaveBeenCalled()
+  })
+
+  it('keeps a sudo card open when its socket dropped, then sends the password once it is back', async () => {
+    const channel = new JsonRpcRequestChannel()
+    const sent: string[] = []
+    const transport = { send: (text: string) => void sent.push(text) }
+
+    channel.attach(transport)
+    channel.onRequest(req => {
+      rememberServerRequest(req)
+      setSudoRequest({ requestId: req.id, sessionId: 's1' })
+    })
+    channel.handleFrame(JSON.stringify({ id: 'sudo-1', jsonrpc: '2.0', method: 'sudo', params: { session_id: 's1' } }))
+    channel.detach(new Error('socket closed'))
+
+    $activeSessionId.set('s1')
+    $gateway.set({ request: vi.fn() } as never)
+    renderPrompts()
+
+    fireEvent.change(screen.getByPlaceholderText('sudo password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    // Nothing reached a backend: the card stays up to answer again and says why.
+    await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+    expect(sent).toEqual([])
+    expect($sudoRequest.get()).toMatchObject({ requestId: 'sudo-1' })
+    expect(hasOpenServerRequest('sudo-1')).toBe(true)
+    expect(String(vi.mocked(notifyError).mock.calls[0][0])).toContain('Hermes is offline right now')
+
+    channel.attach(transport)
+    fireEvent.change(screen.getByPlaceholderText('sudo password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => expect($sudoRequest.get()).toBeNull())
+    expect(sent.map(frame => JSON.parse(frame))).toEqual([{ id: 'sudo-1', jsonrpc: '2.0', result: { value: 'pw' } }])
+    expect(hasOpenServerRequest('sudo-1')).toBe(false)
   })
 
   it('dismisses a stale sudo dialog when the gateway no longer has the request open', async () => {

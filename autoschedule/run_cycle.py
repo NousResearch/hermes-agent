@@ -16,11 +16,19 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from pathlib import Path
 from typing import Optional
+
+if __package__ in (None, ""):  # executed directly (the cron script job form)
+    # sys.path[0] is this package's directory, so `autoschedule.*` would not
+    # resolve; the repo root one level up is what an import needs.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from autoschedule.models import SchedulerCycle
 
 logger = logging.getLogger(__name__)
+
+JOB_NAME = "autoschedule-cycle"
 
 
 def run_once(dry_run: bool = False) -> Optional[SchedulerCycle]:
@@ -54,6 +62,62 @@ def format_report(cycle: SchedulerCycle) -> str:
     return "\n".join(lines)
 
 
+def install_cron_job(*, dry_run: bool = True) -> Optional[dict]:
+    """Create (or preview) the PAUSED cron script job that runs this module.
+
+    Phase-1 wiring from ``CRON_INTEGRATION.md``: one job, no agent turn, no
+    tools, delivered stdout — and PAUSED, because enabling scheduled autonomous
+    work stays an explicit operator action (repo policy). Idempotent by name:
+    a second call reports the existing job instead of duplicating it.
+
+    Returns the stored job dict, or ``None`` when AutoSchedule is disabled by
+    configuration (nothing to schedule) or with ``dry_run=True`` (nothing written).
+    """
+    from autoschedule.config.schema import load_autoschedule_config
+    from cron.jobs import create_job, list_jobs
+
+    config = load_autoschedule_config()
+    if not config.enabled:
+        print("autoschedule: disabled by config; no cron job to install")
+        return None
+
+    interval_minutes = max(1, int(config.scan_interval_minutes))
+    schedule = f"every {interval_minutes}m"  # interval form: no croniter needed
+    script_path = str(Path(__file__).resolve())
+
+    for job in list_jobs(include_disabled=True):
+        if job.get("name") == JOB_NAME:
+            # The store records pause state canonically as state/enabled.
+            is_paused = job.get("state") == "paused" or not job.get("enabled", True)
+            print(
+                f"autoschedule: cron job '{JOB_NAME}' already exists "
+                f"({'paused' if is_paused else 'active'}); nothing to do"
+            )
+            return None
+
+    if dry_run:
+        print(
+            f"autoschedule: would create cron job '{JOB_NAME}' "
+            f"({schedule}, no_agent script job, paused) running {script_path}"
+        )
+        return None
+
+    job = create_job(
+        prompt=None,
+        script=script_path,
+        schedule=schedule,
+        name=JOB_NAME,
+        no_agent=True,
+        enabled_toolsets=[],  # the cycle script runs no agent tools
+        paused=True,
+        repeat=None,
+    )
+    print(
+        f"autoschedule: created cron job '{JOB_NAME}' (paused) — enable it to start cycles"
+    )
+    return job
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m autoschedule.run_cycle",
@@ -64,7 +128,23 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="plan without writing to the durable job queue",
     )
+    parser.add_argument(
+        "--install",
+        action="store_true",
+        help="install the PAUSED cron script job for this cycle (writes to the cron store)",
+    )
+    parser.add_argument(
+        "--install-dry-run",
+        action="store_true",
+        help="preview the cron job --install would create, without writing",
+    )
     args = parser.parse_args(argv)
+
+    if args.install or args.install_dry_run:
+        install_cron_job(dry_run=not args.install)
+        # Created, already-exists, disabled-by-config and dry-run are all
+        # successful outcomes; a broken cron store raises (non-zero exit).
+        return 0
 
     cycle = run_once(dry_run=args.dry_run)
     if cycle is None:

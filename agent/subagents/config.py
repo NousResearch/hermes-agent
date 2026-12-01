@@ -207,9 +207,6 @@ def _reserve_session_children_budget(parent_agent, n_tasks: int) -> tuple[int, O
     """
     if n_tasks <= 0:
         return 0, None
-    # Late-import from the facade so monkeypatching agent.subagents.spawn._get_max_children_per_session
-    # is the seam (AGENTS.md: "Patch where production reads").
-    from agent.subagents.spawn import _get_max_children_per_session
     cap = _get_max_children_per_session()
     if cap == 0:
         return 0, None

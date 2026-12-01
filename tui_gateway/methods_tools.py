@@ -1253,7 +1253,7 @@ def _(rid, params: dict) -> dict:
 # ─── Tools / toolsets / agents ───────────────────────────────────────────────
 @_rpc("tools.show", 5034)
 def _(rid, params: dict) -> dict:
-    mt = _tools_mod("model_tools")
+    mt = _tools_mod("tools.schemas")
     session = _sessions.get(params.get("session_id", ""))
     enabled, disabled = _session_toolsets(session)
     # Pre-assembly list: /tools must also show tools deferred behind the tool_search bridge (as the CLI).

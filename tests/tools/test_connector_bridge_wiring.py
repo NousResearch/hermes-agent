@@ -518,9 +518,9 @@ def _connectors_on(monkeypatch, client_factory):
 
 
 def _tool_call(calls):
-    import model_tools
+    from tools import calls as call_path
 
-    return json.loads(model_tools.handle_function_call(
+    return json.loads(call_path.handle_function_call(
         "tool_call", {"calls": calls}, enabled_toolsets=["connections"], session_id="bridge-session",
         skip_pre_tool_call_hook=True, skip_tool_request_middleware=True,
         skip_tool_execution_middleware=True))

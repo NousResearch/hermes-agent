@@ -181,7 +181,7 @@ class CLIInfoMixin:
 
                 def _refresh_banner_snapshot() -> None:
                     try:
-                        from model_tools import get_toolset_for_tool
+                        from tools.schemas import get_toolset_for_tool
                         tools = get_tool_definitions(
                             enabled_toolsets=self.enabled_toolsets,
                             disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
@@ -196,7 +196,7 @@ class CLIInfoMixin:
                 ).start()
             else:
                 # Cold path: compute live, then persist the snapshot for the next launch.
-                from model_tools import get_toolset_for_tool
+                from tools.schemas import get_toolset_for_tool
                 tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets,
                                              disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
                 availability = compute_toolset_availability(self.enabled_toolsets)
@@ -429,7 +429,7 @@ class CLIInfoMixin:
             tools, get_toolset_for_tool = remote
         else:
             from cli import get_tool_definitions
-            from model_tools import get_toolset_for_tool
+            from tools.schemas import get_toolset_for_tool
             # Pre-assembly list: /tools is a discovery surface, so it must show the full catalog
             # including tools deferred behind the tool_search bridge (users verify MCP installs here).
             tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets,

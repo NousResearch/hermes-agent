@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-import model_tools
+from tools import calls as call_path
 from tools.registry import registry
 
 
@@ -39,25 +39,25 @@ def probe_tool():
 def test_closed_schema_refuses_unknown_keys_before_the_handler_runs(probe_tool):
     seen = probe_tool("mcp__probe__closed", additionalProperties=False)
 
-    result = json.loads(model_tools.handle_function_call("mcp__probe__closed", {"arguments": {"query": "hello"}}))
+    result = json.loads(call_path.handle_function_call("mcp__probe__closed", {"arguments": {"query": "hello"}}))
 
     assert seen == [], "handler must not run on a malformed call"
     assert "arguments" in result["error"] and "Valid parameters: query" in result["error"]
     assert "Do not wrap the arguments" in result["error"]
-    assert json.loads(model_tools.handle_function_call("mcp__probe__closed", {"query": "hello"})) == {
+    assert json.loads(call_path.handle_function_call("mcp__probe__closed", {"query": "hello"})) == {
         "ok": True, "query": "hello"}
 
     # A plugin's closed no-argument schema may omit ``properties``: that declares none.
     seen.clear()
     probe_tool("plugin_probe_noargs", toolset="probe-plugin", properties=False, additionalProperties=False)
-    refused = json.loads(model_tools.handle_function_call("plugin_probe_noargs", {"arguments": {"x": 1}}))
+    refused = json.loads(call_path.handle_function_call("plugin_probe_noargs", {"arguments": {"x": 1}}))
     assert seen == [] and "Valid parameters: none" in refused["error"]
-    assert json.loads(model_tools.handle_function_call("plugin_probe_noargs", {}))["ok"] is True
+    assert json.loads(call_path.handle_function_call("plugin_probe_noargs", {}))["ok"] is True
 
 
 def test_open_schema_still_admits_undeclared_keys(probe_tool):
     seen = probe_tool("mcp__probe__open")  # no additionalProperties: JSON Schema default is open
 
-    ok = json.loads(model_tools.handle_function_call("mcp__probe__open", {"query": "q", "cross_profile": True}))
+    ok = json.loads(call_path.handle_function_call("mcp__probe__open", {"query": "q", "cross_profile": True}))
 
     assert ok == {"ok": True, "query": "q"} and seen == [{"query": "q", "cross_profile": True}]

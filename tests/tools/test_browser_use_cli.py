@@ -141,9 +141,9 @@ class TestToolSurfaceSwap:
 
         entry = registry.get_entry("browser_exec")
         monkeypatch.setattr(entry, "check_fn", lambda: True)
-        import model_tools
+        from tools import schemas as tool_schemas
 
-        defs = model_tools.get_tool_definitions(
+        defs = tool_schemas.get_tool_definitions(
             enabled_toolsets=["browser"], quiet_mode=False
         )
         names = {t["function"]["name"] for t in defs}
@@ -154,9 +154,9 @@ class TestToolSurfaceSwap:
 
         entry = registry.get_entry("browser_exec")
         monkeypatch.setattr(entry, "check_fn", lambda: True)
-        import model_tools
+        from tools import schemas as tool_schemas
 
-        defs = model_tools.get_tool_definitions(
+        defs = tool_schemas.get_tool_definitions(
             enabled_toolsets=["browser", "terminal"], quiet_mode=False
         )
         names = {t["function"]["name"] for t in defs}

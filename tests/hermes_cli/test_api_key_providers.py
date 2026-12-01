@@ -690,7 +690,7 @@ class TestMinimaxOAuthProvider:
 
 
     def test_minimax_oauth_aux_model_registered(self):
-        import model_tools
+        import tools.schemas
         import providers
 
         profile = providers.get_provider_profile("minimax-oauth")

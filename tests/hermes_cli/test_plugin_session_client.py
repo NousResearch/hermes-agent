@@ -483,7 +483,7 @@ def test_the_ctx_session_accessors_answer_what_the_functions_answer(tmp_path, mo
     from agent.side_question import answer_side_question
     from hermes_cli import plugin_session
     from hermes_cli.plugins import PluginManager
-    from model_tools import handle_function_call
+    from tools.calls import handle_function_call
     from run_agent import AIAgent
     from tools.registry import registry
     from tools.skill_provenance import reset_current_write_origin, set_current_write_origin

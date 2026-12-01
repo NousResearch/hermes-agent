@@ -19,7 +19,7 @@ def test_first_party_model_routes_keep_capabilities_and_reasoning(monkeypatch, m
 
     monkeypatch.setattr(models_dev, "fetch_models_dev", lambda *a, **k: {})
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", lambda **k: SimpleNamespace())
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **k: [])
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **k: [])
     monkeypatch.setattr("hermes_cli.codex_models._read_default_model", lambda *a: None)
     monkeypatch.setattr("hermes_cli.codex_models._read_cache_models", lambda *a: [])
     monkeypatch.setattr(models, "fetch_api_models", lambda *a, **k: [model, "text-embedding-3-large"])

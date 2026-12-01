@@ -7,9 +7,10 @@ description: "Install Hermes Agent on Android from its signed Termux APT reposit
 # Hermes on Android with Termux
 
 :::danger Termux is currently broken
-The Termux stable channel is currently unpublished. A fix is in progress and will
-ship soon. Until then, the steps below use the canary channel, which installs
-and runs at prerelease quality.
+The Termux package does not work reliably right now. A fix is in progress and
+will ship soon. Until then, the steps below may fail or install a package that
+does not run. No stable Termux release has been published yet, so the steps
+use the `canary` channel; the `stable` URLs return 404.
 :::
 
 The Termux package runs Hermes on **aarch64 (arm64-v8a)** Android devices.

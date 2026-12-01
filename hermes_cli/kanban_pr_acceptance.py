@@ -42,7 +42,7 @@ def contract_accepts_pr(contract: str, pr_repo: str) -> bool:
     if contract == pr_repo:
         return True
     c_owner, _, c_name = contract.partition("/")
-    p_owner, _, p_name = pr_repo.partition("/")
+    _, _, p_name = pr_repo.partition("/")
     if not (c_name and p_name):
         return False
     return c_owner == _CONTRACT_OWNER_PLACEHOLDER and c_name == p_name

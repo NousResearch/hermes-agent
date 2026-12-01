@@ -416,7 +416,7 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
     if v["provider"]:
         try:
             from hermes_cli.runtime_provider import resolve_runtime_provider
-            runtime = runtime_provider.resolve_runtime_provider(requested=v["provider"], target_model=v["model"])
+            runtime = resolve_runtime_provider(requested=v["provider"], target_model=v["model"])
             request_overrides = dict(runtime.get("request_overrides") or {}) or None
 
         except Exception as exc:
@@ -437,7 +437,7 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
     try:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         endpoint = {"explicit_base_url": explicit_base_url} if explicit_base_url else {}
-        runtime = runtime_provider.resolve_runtime_provider(requested=configured_provider, target_model=v["model"], **endpoint)
+        runtime = resolve_runtime_provider(requested=configured_provider, target_model=v["model"], **endpoint)
     except Exception as exc:
         raise ValueError(
             f"Cannot resolve delegation provider '{configured_provider}': {exc}. "

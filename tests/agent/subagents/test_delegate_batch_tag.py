@@ -9,6 +9,7 @@ import types
 
 import pytest
 
+import agent.subagents.config as dt_config
 import agent.subagents.spawn as dt
 import agent.subagents.progress as dt_progress
 from agent.subagents.spawn import _build_child_progress_callback, format_batch_tag
@@ -20,7 +21,7 @@ def _fresh_ordinals(monkeypatch):
     monkeypatch.setattr(dt_progress, "_BATCH_ORDINALS", {})
     # Disable session children cap so batch attribution tests are not blocked
     # by the session-total budget (tested separately in test_delegate.py).
-    monkeypatch.setattr(dt, "_get_max_children_per_session", lambda: 0)
+    monkeypatch.setattr(dt_config, "_get_max_children_per_session", lambda: 0)
 
 
 def test_format_batch_tag_assigns_stable_ordinals_per_batch():

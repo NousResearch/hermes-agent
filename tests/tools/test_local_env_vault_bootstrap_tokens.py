@@ -5,6 +5,8 @@ and already stripped; the vault token outranks them and was not on any list, so 
 token to its own CLI explicitly (``_run_bws_list``, ``_op_child_env``), so no child of
 the generic spawn paths needs it."""
 
+from pathlib import Path
+
 import pytest
 
 from agent.secret_sources.base import SECRET_SOURCE_API_VERSION, FetchResult, SecretSource

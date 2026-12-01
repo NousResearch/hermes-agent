@@ -72,7 +72,7 @@ def test_secondary_worker_never_receives_the_launch_dashboard_login(tmp_path, mo
     root = tmp_path / '.hermes'
     beta = root / 'profiles' / 'beta'
     beta.mkdir(parents=True)
-    (beta / '.env').write_text('BETA_ONLY_TOKEN=beta-secret\n')
+    (beta / '.env').write_text('BETA_ONLY_TOKEN=beta-secret\n', encoding='utf-8')
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setenv('HERMES_HOME', str(root))
     for name, value in _DASHBOARD_LOGIN.items():
@@ -84,4 +84,3 @@ def test_secondary_worker_never_receives_the_launch_dashboard_login(tmp_path, mo
         set_multiplex_active(False)
     assert env['BETA_ONLY_TOKEN'] == 'beta-secret'
     assert not set(_DASHBOARD_LOGIN) & set(env)
-

@@ -676,6 +676,60 @@ Answer a canonical clarification with `request_id`, `execution_generation`, and
 resolve the same waiting tool; answering does not submit another inference turn.
 MCP trust-gate consent — a write-capable tool on a server configured `trust: untrusted` — surfaces the same way: the run emits an `approval.request` event and parks in `waiting_for_approval` until this endpoint resolves it (`once` runs the tool, `deny` blocks it).
 
+## Deliveries API (what a peer's message is doing here)
+
+### GET /v1/deliveries/\{delivery_id\}
+
+A turn this gateway hands to a live Bot Chat owner is admitted to that chat's queue and tracked by
+a `delivery_id`. That id comes back from `hermes peer dm` (both its 200 and its 202) and in a
+`hermes peer run`'s status; this endpoint is the only way to ask what became of it — still waiting
+behind other work, being worked on, parked on a prompt only a human can answer, or refused.
+
+Requires `author_id`: the author the delivery was sent as (`bot:<sender>`), the same label stamped
+on the receipt. It is **required** — a request without it answers HTTP 400 `invalid_params`.
+
+```bash
+curl -H "Authorization: Bearer $API_SERVER_KEY" \
+  "http://localhost:8642/v1/deliveries/$DELIVERY_ID?author_id=bot:alice"
+```
+
+```json
+{
+  "delivery_id": "9f2c…",
+  "state": "queued",
+  "admission_id": "adm_…",
+  "queue_position": 3,
+  "since": 1764547200.0,
+  "waiting_on": null
+}
+```
+
+- `state` — `queued` (admitted, nothing started), `working` (the owner's turn is running it),
+  `waiting_on_you` (that turn is parked on a prompt), `claimed` (held but not running — a receipt
+  being written, or a failed attempt about to be retried once), `failed`, `settled` (finished), or
+  `unknown`. This is the same vocabulary the in-chat delivery strip uses for the local fleet;
+  `settled` is the one extra word a remote sender needs, because that strip drops finished rows
+  instead of listing them.
+- `queue_position` — how many admissions sit ahead of this one in the target chat's FIFO (`0` = next
+  up). `null` unless the admission is still queued.
+- `since` — Unix seconds of the receipt's last change.
+- `waiting_on` — the kind of open prompt (`clarify` / `approval`), only on `waiting_on_you`.
+
+**State only.** The message and the reply never appear in the payload: the API key authenticates a
+listener, not a sender, so a body here would hand one peer another peer's conversation.
+
+**Authorization, and its limit.** The API layer has no principal concept — the bearer token is
+checked and nothing else, and `turn_author` is a memory-attribution label that grants nothing. The
+`author_id` check is therefore best-effort: it raises the bar from "anyone holding the API key may
+poll any delivery id" to "a caller must know both the uuid4 delivery id and its author id". An
+unknown id, a malformed id and another author's delivery all answer the same HTTP 404, so the route
+is not an oracle for which delivery ids exist. **It is not a principal boundary and must not be
+relied on as one.** A mailbox or store that cannot be read answers HTTP 503 `storage_unavailable`
+with `Retry-After`, never 404: a sender must not conclude its delivery vanished because a disk was
+busy.
+
+Advertised as `features.delivery_status` and `endpoints.delivery_status` in `/v1/capabilities`.
+
 ## Jobs API (background scheduled work)
 
 The server exposes a lightweight jobs CRUD surface for managing scheduled / background agent runs from a remote client. All endpoints are gated behind the same bearer auth.

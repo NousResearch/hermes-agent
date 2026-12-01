@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 _bedrock_runtime_client_cache: dict[tuple[str, Optional[float]], Any] = {}
 _bedrock_control_client_cache: dict[tuple[str, Optional[float]], Any] = {}
 # Mantle SigV4: one boto3 Session per profile home, reused while its credential inputs are unchanged.
-_bedrock_openai_session_cache: dict[str, tuple[tuple[tuple[str, str], ...], Any]] = {}
+_bedrock_openai_session_cache: dict[str, tuple[tuple[tuple[str, str], ...], tuple, Any]] = {}
 _bedrock_openai_session_lock = threading.Lock()  # guards the per-home lock table only
 _bedrock_openai_session_locks: dict[str, threading.Lock] = {}
 # Routed multiplex profiles: one client per (profile home, service, region, read_timeout). boto3 freezes
@@ -324,12 +324,26 @@ def _bedrock_openai_session():
         home_lock = _bedrock_openai_session_locks.setdefault(home_key, threading.Lock())
     with home_lock:  # per home: one profile's slow first fetch never stalls another's requests
         cached = _bedrock_openai_session_cache.get(home_key)
-        if cached is None or cached[0] != inputs:
+        if cached is None or cached[0] != inputs or cached[1] != _aws_files_identity(cached[2]):
             session = boto3.Session(**kwargs)
             session.get_credentials()  # first resolve under the lock: overlapping first requests fetch once
-            cached = (inputs, session)
+            cached = (inputs, _aws_files_identity(session), session)
             _bedrock_openai_session_cache[home_key] = cached
-    return cached[1]
+    return cached[2]
+
+
+def _aws_files_identity(session) -> tuple:
+    """Identity of the shared credentials/config files *session* read. Static keys from them are
+    non-refreshing Credentials a reused Session keeps forever, so a rotation in place rebuilds it;
+    SSO / credential_process sessions keep their reuse while those files are unchanged."""
+    identity = []
+    for var in ("credentials_file", "config_file"):
+        try:
+            st = os.stat(os.path.expanduser(str(session._session.get_config_variable(var) or "")))
+            identity.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError:
+            identity.append(None)
+    return tuple(identity)
 
 
 class BedrockOpenAISigV4Auth(httpx.Auth):

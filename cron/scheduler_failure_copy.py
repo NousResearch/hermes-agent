@@ -145,8 +145,9 @@ def inactivity_notice(job_name: str, job_id: str) -> str:
 
 
 def script_failed_notice(job_name: str, job_id: str, detail: str = "") -> str:
-    """A job's script (or monitor source) failed for a reason other than a timeout: the job never
-    ran, no model was involved.
+    """A job's script (or monitor source) failed for a reason other than a timeout before any
+    model was invoked. A ``no_agent`` script may have run partway (it IS the job), so the copy
+    never claims the job did not start.
 
     Deliberately does NOT echo the captured output. A crashed script's text always carries a
     traceback, and therefore whatever the script put on its own command line: a monitor shelling out
@@ -158,10 +159,10 @@ def script_failed_notice(job_name: str, job_id: str, detail: str = "") -> str:
     if detail and detail[-1] not in ".!?":
         detail += "."
     head = (
-        f"⚠️ Cron '{job_name}' failed: {detail} The job never ran — no model was invoked."
+        f"⚠️ Cron '{job_name}' failed: {detail} No model was invoked."
         if detail
-        else f"⚠️ Cron '{job_name}' failed: its script or monitor source failed, so the job never "
-             f"ran. No model was invoked."
+        else f"⚠️ Cron '{job_name}' failed: its script or monitor source did not finish "
+             f"successfully. No model was invoked."
     )
     return (
         f"{head} The captured output is in {cron_output_dir_display(job_id)} "

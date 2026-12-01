@@ -98,7 +98,7 @@ def test_crashed_monitor_script_is_not_a_provider_failure_and_its_output_stays_l
     assert ok is False and error.startswith("Script exited with code 1"), error
     text, *_ = _compose_run_delivery(
         job, success=False, error=error, final_response=final_response, output_file=tmp_path / "o.md")
-    assert "never ran" in text and "No model was invoked" in text, text
+    assert "No model was invoked" in text and "did not finish successfully" in text, text
     assert "model service" not in text and "sign in" not in text.lower(), text
     assert "secret-token" not in text and "Traceback" not in text, text
     assert f"{display_hermes_home()}/cron/output/ab12cd34/" in text, text
@@ -110,15 +110,17 @@ def test_source_shapes_stay_local_while_real_provider_failures_keep_their_notice
     echoed), while an actual provider timeout or 401 keeps the provider copy."""
     _no_chain(monkeypatch)
     body = '#!/usr/bin/env bash\nTOKEN=x\ncurl -H "Authorization: Bearer $TOKEN" https://ghcr.io  # HTTP 401'
-    for text in (
-        f"Script not found: /h/.hermes/scripts/{body}. Cron scripts are looked up only here.",
-        f"Script execution failed: {OSError(63, 'File name too long', body)}",
-        "monitor_url fetch failed: Client error '429 Too Many Requests' for url 'https://api.github.com/x'",
-        "Script cancelled: cron fire ownership was lost",
-    ):
-        msg = _summarize_cron_failure_for_delivery(JOB, text)
-        assert "never ran" in msg and "model service" not in msg, (text, msg)
-        assert "Authorization" not in msg and "429" not in msg, (text, msg)
+    for job in (JOB, {**JOB, "no_agent": True}):  # a no_agent script may have run partway
+        for text in (
+            f"Script not found: /h/.hermes/scripts/{body}. Cron scripts are looked up only here.",
+            f"Script execution failed: {OSError(63, 'File name too long', body)}",
+            "monitor_url fetch failed: Client error '429 Too Many Requests' for url 'https://x.test/'",
+            "Script exited with code 1\nstderr:\ncurl -u user:secret-token failed",
+        ):
+            msg = _summarize_cron_failure_for_delivery(job, text)
+            assert "No model was invoked" in msg and "never ran" not in msg, (text, msg)
+            assert "model service" not in msg, (text, msg)
+            assert "Authorization" not in msg and "429" not in msg and "secret-token" not in msg, msg
     found = _summarize_cron_failure_for_delivery(
         JOB, "Script not found: /h/.hermes/scripts/x.py. Cron scripts are looked up only here.")
     assert "Script not found: /h/.hermes/scripts/x.py." in found and "looked up" not in found, found

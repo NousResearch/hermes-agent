@@ -766,7 +766,7 @@ def test_native_refresh_idp_outage_reaches_the_audit_log(gated_client):
         assert r.status_code == 503, r.text
 
     log_path = get_hermes_home() / "logs" / "dashboard-auth.log"
-    raw = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
+    raw = log_path.read_text(encoding="utf-8-sig") if log_path.exists() else ""
     assert canary not in raw
     records = [json.loads(line) for line in raw.splitlines()]
     failures = [rec for rec in records

@@ -185,7 +185,7 @@ def _check_mcp_security(should_fix: bool, f: Finding) -> None:
 @doctor_check()
 def _check_env_file(should_fix: bool, f: Finding) -> None:
     """Managed scope plus ~/.hermes/.env presence and provider credentials."""
-    from hermes_cli.config import read_user_config_raw
+    from hermes_cli.config_effective import load_user_config_effective
     from hermes_cli.doctor import HERMES_HOME, PROJECT_ROOT, _DHH
     managed_scope_check()
     env_path = HERMES_HOME / '.env'
@@ -198,7 +198,7 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
             content = env_path.read_text(encoding="latin-1")
         if _has_provider_env_config(content):
             check_ok("API key or custom endpoint configured")
-        elif source := _config_credential_source(read_user_config_raw(HERMES_HOME / "config.yaml")):
+        elif source := _config_credential_source(load_user_config_effective(HERMES_HOME / "config.yaml")):
             check_ok("API key or custom endpoint configured", f"(from {source})")
         else:
             check_warn(f"No API key found in {_DHH}/.env or config.yaml")
@@ -331,16 +331,16 @@ def _config_credential_source(cfg: dict) -> str:
     model_cfg = cfg.get("model")
     if not isinstance(model_cfg, dict):
         model_cfg = {}
-    model_key_env = str(model_cfg.get("key_env") or "").strip()
-    if str(model_cfg.get("api_key") or "").strip() or (model_key_env and str(get_env_value(model_key_env) or "").strip()):
-        return "model in config.yaml"
     provider_raw = str(model_cfg.get("provider") or "").strip()
     _, custom_providers, *_ = _known_provider_ids(cfg)
+    # A named entry's route reads the entry's own credential, never model.api_key / model.key_env.
     field = _custom_entry_field_reader(cfg, provider_raw.lower(), custom_providers)
-    if field is not None:
-        key_env = field("key_env") or field("api_key_env")
-        if field("api_key") or field("key_cmd") or (key_env and str(get_env_value(key_env) or "").strip()):
-            return f"provider '{provider_raw}' in config.yaml"
+    source = f"provider '{provider_raw}' in config.yaml"
+    if field is None:
+        field, source = (lambda name: str(model_cfg.get(name) or "").strip()), "model in config.yaml"
+    key_env = field("key_env") or field("api_key_env")
+    if field("api_key") or field("key_cmd") or (key_env and str(get_env_value(key_env) or "").strip()):
+        return source
     from hermes_cli import auth
     for label, getter in _OAUTH_STATUS_GETTERS:
         with warn_on_error(""):

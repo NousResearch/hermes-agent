@@ -685,3 +685,71 @@ async def test_passkey_required_stops_retries_at_startup_and_during_polling(pass
     assert adapter.fatal_error_code == ("whatsapp_bridge_exited" if retryable else "whatsapp_passkey_required")
     if not retryable:
         assert "hermes whatsapp --passkey-browser" in adapter.fatal_error_message
+
+
+# ---------------------------------------------------------------------------
+# Bridge exit after a WhatsApp logout
+# ---------------------------------------------------------------------------
+
+
+class TestLoggedOutBridgeExit:
+    """A bridge that exits because WhatsApp unlinked the device needs a new pairing, so the
+    adapter reports a non-retryable fatal error and the reconnect watcher stands down (#80088)."""
+
+    @staticmethod
+    def _exited_bridge(returncode):
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = returncode
+        mock_proc.returncode = returncode
+        return mock_proc
+
+    @pytest.mark.asyncio
+    async def test_runtime_exit_parks_the_only_platform_and_keeps_the_gateway_up(self, tmp_path):
+        """WhatsApp alone: the logout parks it, and the gateway stays up degraded for cron and
+        local clients, with no service restart verdict that would only respawn the same logout."""
+        from gateway.config import GatewayConfig, PlatformConfig
+        from gateway.run import GatewayRunner
+        from plugins.platforms.whatsapp.adapter import LOGGED_OUT_EXIT
+
+        runner = GatewayRunner(GatewayConfig(
+            platforms={Platform.WHATSAPP: PlatformConfig(enabled=True)}, sessions_dir=tmp_path / "sessions",
+        ))
+        runner.stop = AsyncMock()
+        adapter = _make_adapter()
+        adapter.disconnect = AsyncMock()
+        adapter.set_fatal_error_handler(runner._handle_adapter_fatal_error)
+        adapter._running = True
+        adapter._bridge_log_fh = MagicMock()
+        adapter._bridge_process = self._exited_bridge(LOGGED_OUT_EXIT)
+        runner.adapters = {Platform.WHATSAPP: adapter}
+        runner.delivery_router.adapters = runner.adapters
+
+        assert await adapter._check_managed_bridge_exit() is not None
+        assert adapter.fatal_error_code == "whatsapp_logged_out"
+        assert adapter.fatal_error_retryable is False
+        assert runner.adapters == {} and Platform.WHATSAPP not in runner._failed_platforms
+        runner.stop.assert_not_awaited()
+        assert runner.should_exit_with_failure is False
+        assert runner._serving_state() == "degraded"
+
+    @pytest.mark.asyncio
+    async def test_exit_during_connect_is_non_retryable(self):
+        from plugins.platforms.whatsapp.adapter import LOGGED_OUT_EXIT
+
+        adapter = _make_adapter()
+        adapter._bridge_process = self._exited_bridge(LOGGED_OUT_EXIT)
+
+        with patch("plugins.platforms.whatsapp.adapter.asyncio.sleep", new_callable=AsyncMock):
+            assert await adapter._wait_for_bridge() is False
+        assert adapter.fatal_error_code == "whatsapp_logged_out"
+        assert adapter.fatal_error_retryable is False
+
+    @pytest.mark.asyncio
+    async def test_crash_during_connect_stays_retryable(self):
+        adapter = _make_adapter()
+        adapter._bridge_process = self._exited_bridge(1)
+
+        with patch("plugins.platforms.whatsapp.adapter.asyncio.sleep", new_callable=AsyncMock):
+            assert await adapter._wait_for_bridge() is False
+        assert adapter.fatal_error_code == "whatsapp_bridge_exited"
+        assert adapter.fatal_error_retryable is True

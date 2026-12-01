@@ -5,9 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import random
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -58,29 +56,6 @@ def child_env():
     return hermes_child_env(CHILD_ENV_KEYS)
 
 
-def listen_port():
-    """A free loopback port below the kernel's ephemeral range, for a daemon to bind later.
-
-    A ``bind(('127.0.0.1', 0))`` pick sits in the ephemeral range, which every other test's
-    ``bind(0)`` and every outbound connect's source port draw from; on a 32-worker CI runner one
-    of them takes it before the daemon binds (or rebinds after a crash) -> EADDRINUSE.
-    Ports below the range are only handed out by explicit binds like this one.
-    """
-    try:
-        low = int(Path('/proc/sys/net/ipv4/ip_local_port_range').read_text(encoding='ascii').split()[0])
-    except (OSError, ValueError, IndexError):
-        low = 49152  # macOS/Windows default ephemeral floor
-    low = min(low, 32768)
-    picker = random.SystemRandom()
-    for _ in range(100):
-        port = picker.randrange(max(1024, low - 12000), low)
-        with socket.socket() as sock:
-            try:
-                sock.bind(('127.0.0.1', port))
-            except OSError:
-                continue
-        return port
-    raise RuntimeError('no free loopback port below the ephemeral range')
 
 
 async def rpc(ws, method, **params):

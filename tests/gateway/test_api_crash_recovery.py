@@ -9,7 +9,8 @@ import threading
 
 import aiohttp
 
-from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, Model, listen_port
+from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, Model
+from tests.loopback_ports import listen_port
 from tests.waiting import async_wait_until
 
 

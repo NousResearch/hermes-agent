@@ -46,7 +46,7 @@ INDEX = "<!doctype html><html><body>WEBAPP_BUNDLE</body></html>"
 
 def free_port() -> int:
     """A port the child gateway binds later: picked below the ephemeral range (see ``listen_port``)."""
-    from tests.gateway.fixtures.local_recovery_probe import listen_port
+    from tests.loopback_ports import listen_port
 
     return listen_port()
 

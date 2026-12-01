@@ -11,7 +11,8 @@ import time
 
 import aiohttp
 
-from tests.gateway.fixtures.local_recovery_probe import daemon, Model, listen_port
+from tests.gateway.fixtures.local_recovery_probe import daemon, Model
+from tests.loopback_ports import listen_port
 from tests.fixtures.child_env import hermes_child_env
 
 

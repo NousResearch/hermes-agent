@@ -10,8 +10,9 @@ import time
 
 import aiohttp
 
-from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon, listen_port
+from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon
 from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
+from tests.loopback_ports import listen_port
 from tests.waiting import async_wait_until
 
 

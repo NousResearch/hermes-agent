@@ -10,7 +10,8 @@ import threading
 import aiohttp
 import httpx
 import pytest
-from tests.gateway.fixtures.local_recovery_probe import daemon, Model, websocket, rpc, listen_port
+from tests.gateway.fixtures.local_recovery_probe import daemon, Model, websocket, rpc
+from tests.loopback_ports import listen_port
 from tests.gateway.test_native_http_auth import ticket, headers as native_headers
 from tests.waiting import async_wait_until
 from tests.fixtures.child_env import hermes_child_env

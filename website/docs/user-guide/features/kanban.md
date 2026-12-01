@@ -1028,6 +1028,9 @@ The concurrency caps — `kanban.max_in_progress`, `kanban.max_in_progress_per_p
 `kanban.dispatch_interval_seconds` **without restarting the gateway** (a restart interrupts every
 in-flight worker). A changed cap logs one line naming the old and new value. Lowering a cap never
 stops a running worker: the dispatcher stops spawning until the running count is back under it.
+A read the dispatcher cannot trust keeps the current caps and logs one warning: a `config.yaml`
+that is empty or unreadable (as when an editor is mid-save), a `kanban` section that is not a
+mapping, or a cap that is not a whole number. So a `max_spawn: 0` pause holds through a save.
 The interval, failure limit, stale timeout, orphan reconcile and default assignee settings are
 read once at gateway start.
 

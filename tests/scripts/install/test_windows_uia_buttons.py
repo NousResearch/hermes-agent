@@ -26,17 +26,17 @@ import pytest
 
 pytestmark = pytest.mark.platforms("windows")
 HELPER = Path(__file__).resolve().parents[3] / "tests" / "install" / "e2e-assets" / "windows-uia-buttons.ps1"
-NAVIGATION = ["^Check now$", "^Open settings$", "^About$", "choose a provider later"]
 
 
 def _ps_array(items: list[str]) -> str:
     return "@(" + ", ".join("'" + item.replace("'", "''") + "'" for item in items) + ")"
 
 
-def _pick(names: list[str], patterns: list[str]) -> str:
+def _pick(names: list[str], patterns: list[str] | None = None) -> str:
     """Name and 1-based tree position of the button Find-InvokableButton returns, or 'none'."""
     powershell = shutil.which("powershell")
     assert powershell, "Windows PowerShell 5.1 is part of every supported Windows"
+    patterns_expr = "(Get-UpdateNavigationPatterns)" if patterns is None else _ps_array(patterns)
     script = (
         "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; "
         f". '{HELPER}'; "
@@ -45,7 +45,7 @@ def _pick(names: list[str], patterns: list[str]) -> str:
         "[pscustomobject]@{ Id = $i + 1; Current = [pscustomobject]@{ Name = $names[$i] } } }); "
         "$root = [pscustomobject]@{ Buttons = $buttons }; "
         "$root | Add-Member -MemberType ScriptMethod -Name FindAll -Value { param($scope, $condition) $this.Buttons }; "
-        f"$hit = Find-InvokableButton -Root $root -Patterns {_ps_array(patterns)}; "
+        f"$hit = Find-InvokableButton -Root $root -Patterns {patterns_expr}; "
         "if ($hit) { \"$($hit.Name)#$($hit.Element.Id)\" } else { 'none' }"
     )
     result = subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -57,13 +57,23 @@ def _pick(names: list[str], patterns: list[str]) -> str:
 def test_about_page_presses_check_now_ahead_of_the_sidebar_about_entry():
     about_page = ["Close settings", "Plugins", "About", "Collapse: About", "Version & updates",
                   "Uninstall", "About", "Check now", "Search Ctrl K"]
-    assert _pick(about_page, NAVIGATION) == "Check now#8"
+    assert _pick(about_page) == "Check now#8"
 
 
 def test_main_window_opens_settings_and_a_shared_pattern_keeps_tree_order():
-    assert _pick(["Minimize", "New chat", "Open settings"], NAVIGATION) == "Open settings#3"
-    assert _pick(["Close settings", "About", "Collapse: About", "About"], NAVIGATION) == "About#2"
-    assert _pick(["Minimize", "Close"], NAVIGATION) == "none"
+    assert _pick(["Minimize", "New chat", "Open settings"]) == "Open settings#3"
+    assert _pick(["Close settings", "About", "Collapse: About", "About"]) == "About#2"
+    assert _pick(["Minimize", "Close"]) == "none"
+
+
+def test_redesigned_shell_opens_settings_then_about_and_updates_then_checks():
+    assert _pick(["Minimize", "Chats", "Agents", "Settings"]) == "Settings#4"
+    # While Settings is open, the left rail keeps "Settings" visible; clicking it would collapse
+    # the panel instead of opening About & Updates.
+    settings_page = ["Minimize", "Chats", "Settings", "Account & Plan", "Appearance", "About & Updates", "Advanced"]
+    assert _pick(settings_page) == "About & Updates#6"
+    about_page = ["Minimize", "Chats", "Settings", "Account & Plan", "About & Updates", "Check for updates", "What’s new"]
+    assert _pick(about_page) == "Check for updates#6"
 
 
 APP_INSTALLER = ["^Update$", "^Install$", "^(Reinstall|Update) .*"]

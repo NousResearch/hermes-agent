@@ -432,7 +432,7 @@ def _unreadable_page_refusal(task_id: str, no_page_error: str) -> dict[str, Any]
     if _page_backend(task_id) is None:
         # health: allow PLC0415 -- browser.session loads the config module; tool registration imports this file
         from browser.session import session_for_task
-        if session_for_task(task_id).get("lightpanda"):
+        if (session_for_task(task_id).get("features") or {}).get("lightpanda"):
             return {"success": False, "error_type": "engine_unsupported",
                     "error": ("browser_vault cannot read or fill pages on the Lightpanda engine. Set "
                               "browser.engine to auto (Chromium) to use saved logins.")}

@@ -1297,7 +1297,7 @@ def _restart_one_systemd_gateway_unit(
     """Restart one active systemd gateway/serve unit: graceful SIGUSR1 drain, then forced restart.
 
     Appends settled names to ``restarted_services`` and failures to ``failed_or_stale_units``; a
-    unit deliberately not restarted also goes to ``left_running`` (name -> MainPID, 0 if unread).
+    unit left on its stale ``ExecStart`` also goes to ``left_running`` (name -> MainPID, 0 if unread).
     """
     check = _systemctl(scope_cmd + ["is-active", svc_name], timeout=5)
     if check.stdout.strip() != "active":
@@ -1310,7 +1310,7 @@ def _restart_one_systemd_gateway_unit(
     if _needs_sudo(scope) and (unit_home := stale_system_unit_home(svc_name, scope)) is not None:
         failed_or_stale_units.append(svc_name)
         warn_stale_system_unit_left_running(svc_name, unit_home)
-        if left_running is not None:  # fleet verification must not drain it into the same respawn
+        if left_running is not None:
             left_running[svc_name] = _unit_main_pid(scope_cmd, svc_name)
         return
 
@@ -1836,8 +1836,12 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
         if out.failed_or_stale_units:
             # Owed restart (C3): verification records the follow-up; the /update marker stays committed.
             out.incomplete = True
-        # A left-running unit already printed its own root repair; the generic advice would boot it.
-        out.unrestarted_units = [u for u in out.failed_or_stale_units if u not in out.left_running_units]
+        # A left-running unit printed its own root repair; generic systemctl advice would boot it.
+        # One occurrence each: a same-named user unit that failed keeps its advice.
+        out.unrestarted_units = list(out.failed_or_stale_units)
+        for unit in out.left_running_units:
+            if unit in out.unrestarted_units:
+                out.unrestarted_units.remove(unit)
         out.record_receipt()
         _force_kill_stuck_gateways(out.killed_pids)
 

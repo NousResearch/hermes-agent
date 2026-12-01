@@ -1,4 +1,5 @@
-"""#151375: a non-root ``hermes update`` must not restart a system unit that launches the old runtime."""
+"""#151375: before the drain, a non-root ``hermes update`` leaves running its own system unit whose
+``ExecStart`` differs from the generated one."""
 import getpass
 from types import SimpleNamespace
 
@@ -6,7 +7,7 @@ import pytest
 
 from hermes_cli import gateway as gateway_mod
 from hermes_cli import update_cmd_fleet as fleet
-from hermes_cli.update_cmd_stale_survivors import signal_stale_fleet_survivors
+from hermes_cli.update_cmd_stale_survivors import signal_stale_fleet_survivors, stale_system_unit_home
 
 LEGACY_EXEC = "ExecStart=/home/u/.hermes/hermes-agent/venv/bin/python -m hermes_cli.main gateway run --replace"
 MAIN_PID = 4321
@@ -61,6 +62,32 @@ def test_stale_exec_start_is_left_running_and_reported(tmp_path, monkeypatch, ca
 
 
 @pytest.mark.platforms("linux")
+def test_unreadable_left_running_main_pid_signals_no_stale_gateway(tmp_path, monkeypatch, capsys):
+    """Without that unit's MainPID any stale row may be its gateway, so none is drained."""
+    svc, out, _mutating, drained = _restart_installed_unit(
+        tmp_path, monkeypatch, lambda line: LEGACY_EXEC if line.startswith("ExecStart=") else line)
+    out.left_running_units[svc] = 0
+    monkeypatch.setattr(fleet, "_unit_main_pid", lambda *_a: 0)
+    rows = [{"profile": p, "pid": pid, "state": "stale", "code_sha": "a" * 40}
+            for p, pid in (("default", MAIN_PID), ("coder", 777))]
+
+    assert signal_stale_fleet_survivors(rows, out, 1.0) == []
+    assert drained == []
+    assert "MainPID of a unit left on its old command could not be read" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("linux")
+def test_comparison_failure_before_the_unit_read_restarts_as_before(monkeypatch, caplog):
+    def unreadable_service_name():
+        raise OSError("boom")
+
+    monkeypatch.setattr(gateway_mod, "get_service_name", unreadable_service_name)
+
+    assert stale_system_unit_home("hermes-gateway", "system") is None
+    assert "Could not compare hermes-gateway" in caplog.text
+
+
+@pytest.mark.platforms("linux")
 def test_drift_outside_exec_start_still_restarts(tmp_path, monkeypatch):
     svc, out, mutating, drained = _restart_installed_unit(
         tmp_path, monkeypatch, lambda line: line.replace("RestartSec=5", "RestartSec=30"))
@@ -88,7 +115,7 @@ def test_left_running_unit_gets_no_generic_systemctl_restart_advice(monkeypatch)
     from hermes_cli import gateway
 
     def restart_units(restarted, failed, _scoped, _budget, _pending, left_running):
-        failed.append("hermes-gateway")
+        failed.extend(["hermes-gateway", "hermes-gateway"])  # a failed user unit, then the system one
         left_running["hermes-gateway"] = MAIN_PID
 
     monkeypatch.setattr(gateway, "find_gateway_pids", lambda **kw: [MAIN_PID])
@@ -104,4 +131,4 @@ def test_left_running_unit_gets_no_generic_systemctl_restart_advice(monkeypatch)
     restart = fleet._restart_gateway_fleet_after_update(SimpleNamespace(runtimes=[]), gateway_mode=False)
 
     assert (restart.failed_or_stale_units, restart.unrestarted_units, restart.incomplete) == (
-        ["hermes-gateway"], [], True)
+        ["hermes-gateway", "hermes-gateway"], ["hermes-gateway"], True)

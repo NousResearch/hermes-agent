@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Optional, Tuple, Union
 
 from tools.mcp.common import _core
+from tools.mcp import project_scope as _project_scope
 
 ServerKey = str | tuple[str, str]
 
@@ -88,6 +89,9 @@ def rekey_unscoped_connections(scope: str) -> None:
             bare = {k for k in keys if isinstance(k, str)}
             keys.difference_update(bare)
             keys.update((scope, k) for k in bare)
+        # The project clones follow their baseline, or the pre-multiplex ones (live children) are
+        # stranded until a wildcard shutdown reaps them (#151827 port, review finding 3).
+        orphaned_clones = _project_scope.rekey_unscoped(scope)
         # The owner and the tools follow the key: status, config pruning and /reload mcp select by
         # owner == scope, and teardown deregisters from the owner's overlay, not the global map.
         tool_names = []
@@ -99,6 +103,8 @@ def rekey_unscoped_connections(scope: str) -> None:
         for key in set(_core._servers) | set(_core._lazy_server_tool_names):
             if _key_scope(key) == scope:
                 _core._server_tool_scopes.setdefault(key, set()).add(scope)
+    for clone in orphaned_clones:  # never shut a clone down under _core._lock
+        _project_scope._discard_orphan_clone(clone, clone.name, clone._scoped_cwd)
     from tools.mcp.costs import rekey_unscoped
     rekey_unscoped(scope)  # chats' spend totals follow their server's policy key
     registry.move_to_scope(tool_names, scope)

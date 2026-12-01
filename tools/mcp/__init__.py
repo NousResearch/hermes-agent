@@ -20,6 +20,7 @@ load the rest. Modules:
 - ``events``: the MCP Events client and webhook delivery.
 - ``costs``: declared per-tool costs and the per-chat spend tally.
 - ``scope``: connection-ledger keys under a profile multiplexer.
+- ``project_scope``: per-project stdio clones of a connection, picked per call from the session cwd.
 - ``node_abi``: stdio servers whose native addon was built for another Node.js.
 - ``oauth`` / ``oauth_manager`` / ``oauth_provider`` / ``oauth_device`` / ``dashboard_oauth``: the
   OAuth 2.1 client, per-server OAuth state, SDK provider customisations, device login, and the

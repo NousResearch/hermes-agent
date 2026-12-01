@@ -170,6 +170,7 @@ class GatewayNotificationOwnershipMixin:
                     return "retry", session_id, None
                 if restored != session_id:
                     return "terminal", session_id, row
+                return deliver(session_id, row)
             config = row.model_config
             if session_id == current_session_id:
                 if not is_delegate_child_row({"model_config": config, "created_source": row.created_source}):
@@ -184,11 +185,17 @@ class GatewayNotificationOwnershipMixin:
                 current_session_id, session_id = "", parent
                 continue
             # A hop compressed into the current route is its conversation (a resumed delegate run), as
-            # admission rules: climbing past it would reach the parent the run was spawned from.
+            # admission rules: climbing past it would reach the parent the run was spawned from. A tip no
+            # chat owns is a stale capture the turn heals off, so it is checked as the current route.
             if current_session_id and row.end_reason == "compression":
                 try:
                     if await store.aio.lineage.tip(session_id) == current_session_id:
-                        return deliver(session_id, row)
+                        tip = await store.aio.sessions.get(current_session_id)
+                        if tip is None or not is_delegate_child_row(
+                                {"model_config": tip.model_config, "created_source": tip.created_source}):
+                            return deliver(session_id, row)
+                        session_id = current_session_id
+                        continue
                 except Exception:
                     logger.debug("Completion compression lookup failed for %s", session_id, exc_info=True)
                     return "retry", session_id, None

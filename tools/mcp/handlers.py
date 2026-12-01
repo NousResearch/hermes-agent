@@ -18,7 +18,7 @@ from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp import loop as _loop
-from tools.mcp.scope import _foreign_admission
+from tools.mcp.scope import _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission
 from tools.mcp.content import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -241,8 +241,10 @@ async def _refuse_unconsented_write(server_name: str, tool_name: str) -> str:
 
 
 def _never_reached_server(exc: BaseException) -> bool:
-    """A failed attempt that ran nothing: the stdio child was dead before dispatch, or a 401 (always pre-dispatch)."""
-    return (isinstance(exc, _StdioChildExited) and not exc.in_flight) or _is_auth_error(exc)
+    """A failed attempt that ran nothing: the stdio child was dead before dispatch, the adoption lapsed
+    before the session was selected, or a 401 (always pre-dispatch)."""
+    return (isinstance(exc, _StdioChildExited) and not exc.in_flight) or isinstance(exc, _AdmissionLapsed) \
+        or _is_auth_error(exc)
 
 
 def _ask_for_call(server_name: str, tool_name: str, charge, booked: Optional[list], *,
@@ -580,7 +582,14 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
                 inner.close()
                 lapsed.append(key)
                 return None
-            return await inner
+            token = _call_admission.set(admitted)  # re-checked where the attempt selects the session
+            try:
+                return await inner
+            except _AdmissionLapsed:
+                lapsed.append(key)
+                return None
+            finally:
+                _call_admission.reset(token)
         guard = guarded()
         made.append((inner, guard, started))
         return guard
@@ -974,6 +983,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     server, server_name, op, retry_safe=read_only):
                 if still_cleared and _core._tool_read_only_hints.get(hint_key, {}).get(tool_name) is not True:
                     return await _refuse_unconsented_write(server_name, tool_name)
+                _check_call_admission(server)  # after the lock: the session read below is this identity's
                 result = await _call_tool_racing_stdio_death(
                     server, server_name, tool_name, args, _on_progress if report is not None else None)
             if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy
@@ -1025,6 +1035,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
 
             async def _call():
                 async with server._rpc_lock:
+                    _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)
             return _dispatch(

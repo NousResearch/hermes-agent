@@ -105,3 +105,27 @@ def test_call_that_selected_the_adopted_connection_is_refused_once_detached(adop
 
     assert adopted.dispatched == []
     assert "NOT run" in json.loads(result)["error"]
+
+
+def test_call_queued_on_the_rpc_lock_is_refused_when_the_owner_reconnects_meanwhile(adopted, monkeypatch) -> None:
+    """The identity is judged where the call selects the session, after the RPC lock: a call
+    admitted while another RPC held the lock must not run on the owner's reconnected session."""
+    from tools.mcp import loop as _loop
+
+    server = adopted.server
+
+    async def reconnect_while_queued(factory):
+        await server._rpc_lock.acquire()  # another RPC (or the owner's discovery) holds the lock
+        call = asyncio.ensure_future(factory())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        server._resolved_identity = "owner-reconnected-with-another-identity"
+        server._rpc_lock.release()
+        return await call
+    monkeypatch.setattr(_loop, "_run_on_mcp_loop",
+                        lambda factory, timeout=None: asyncio.run(reconnect_while_queued(factory)))
+
+    result = adopted.handler({})
+
+    assert adopted.dispatched == [], "the queued call ran on the owner's reconnected session"
+    assert "NOT run" in json.loads(result)["error"]

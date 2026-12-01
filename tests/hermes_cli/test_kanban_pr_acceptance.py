@@ -333,6 +333,43 @@ def test_gh_env_empty_transport_var_in_assignee_env_clears_the_inherited_one(tmp
     assert "GH_TOKEN" not in env and env["GH_CONFIG_DIR"] == str(assignee_home / "gh")
 
 
+@pytest.mark.platforms("posix")
+def test_launchd_minimal_path_still_finds_gh_and_reports_real_checks(github, tmp_path, monkeypatch):
+    """A launchd/cron-started gateway carries PATH=/usr/bin:/bin:/usr/sbin:/sbin, where a
+    homebrew-installed gh is invisible: FileNotFoundError was swallowed into
+    classification=infra with checks:[]/head_sha:null in ~0.1s, so a merged PR never passed
+    acceptance. The validator must resolve gh through the standard bin dirs fallback and,
+    when it truly cannot, say so explicitly instead of hinting at gh auth."""
+    from hermes_cli import kanban_pr_acceptance as kpa
+
+    shim_bin = str(tmp_path / "bin")  # the fixture's gh, now OFF PATH
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    monkeypatch.setattr(kpa, "_GH_FALLBACK_DIRS", (shim_bin,))
+    with connect() as conn:
+        tid = kb.create_task(conn, title="launchd", completion_contract="acme/repo")
+        assert kb.complete_task(conn, tid, result="done",
+                                metadata={"published_pr": "https://github.com/acme/repo/pull/7"})
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'",
+            (tid,)).fetchone()[0])
+    assert receipt["classification"] == "success"
+    assert receipt["head_sha"] == "a" * 40
+    assert receipt["checks"][0]["id"] == 42  # real GitHub evidence, not the collapsed checks:[]
+
+    # Unresolvable gh is an explicit host fault, never the generic auth-hint receipt.
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    monkeypatch.setattr(kpa, "_GH_FALLBACK_DIRS", ())
+    with connect() as conn:
+        tid = kb.create_task(conn, title="no-gh", completion_contract="acme/repo")
+        assert not kb.complete_task(conn, tid, result="done",
+                                    metadata={"published_pr": "https://github.com/acme/repo/pull/7"})
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'",
+            (tid,)).fetchone()[0])
+    assert receipt["classification"] == "infra"
+    assert "cannot run on this host" in receipt["detail"]
+
+
 def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, monkeypatch):
     """A card assigned to a profile that no longer exists must not run gh as the completing
     process's ambient login: classification `auth` naming the profile, gh never invoked."""

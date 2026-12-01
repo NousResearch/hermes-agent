@@ -18,8 +18,14 @@ import time
 from typing import Any
 
 from agent.cache_bounds import evict_oldest
+from agent.command_token_source import materialize_probe_api_key
 from agent.credential_persistence import fingerprint_secret_value
 from agent.model_metadata_memo_keys import endpoint_memo_key
+from hermes_cli.config import get_config_path, load_config
+from hermes_cli.config_backend import ConfigBackendUnavailable, config_cache_version_or_none
+from hermes_cli.config_providers import get_custom_provider_extra_headers
+from hermes_cli.runtime_provider_custom import _is_model_base_url, _named_entry_probe_key, _owning_entry, _rp, main_endpoint_probe_selection
+from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +38,6 @@ _resolved: dict[tuple[str, str], tuple[float, Any, str, dict[str, str]]] = {}
 
 
 def _configured_key(model_cfg: dict[str, Any], base_url: str) -> str:
-    from hermes_cli.runtime_provider_custom import _named_entry_probe_key, _owning_entry, _rp, main_endpoint_probe_selection
-
     own = main_endpoint_probe_selection(model_cfg, base_url)
     if own is not None:  # "" = the runtime sends no saved key here (keyless row, key_cmd source)
         return own
@@ -43,9 +47,6 @@ def _configured_key(model_cfg: dict[str, Any], base_url: str) -> str:
 
 
 def _configured_headers(cfg: dict[str, Any], model_cfg: dict[str, Any], base_url: str) -> dict[str, str]:
-    from hermes_cli.config_providers import get_custom_provider_extra_headers
-    from hermes_cli.runtime_provider_custom import _is_model_base_url
-
     headers: dict[str, str] = {}
     if _is_model_base_url(model_cfg, base_url):
         for name in ("default_headers", "extra_headers"):
@@ -57,16 +58,12 @@ def _configured_headers(cfg: dict[str, Any], model_cfg: dict[str, Any], base_url
 
 
 def _resolve(base_url: str) -> tuple[str, dict[str, str]]:
-    from hermes_cli.config import get_config_path, load_config
-    from hermes_cli.config_backend import ConfigBackendUnavailable, config_cache_version_or_none
-    from hermes_constants import get_hermes_home
-
-    slot = (str(get_hermes_home()), base_url.strip().rstrip("/"))
-    version, now = config_cache_version_or_none(get_config_path()), time.monotonic()
-    hit = _resolved.get(slot)
-    if hit is not None and hit[1] == version and now - hit[0] < _TTL_SECONDS:
-        return hit[2], hit[3]
-    try:
+    slot, now = (str(get_hermes_home()), base_url.strip().rstrip("/")), time.monotonic()
+    try:  # a remote config backend's version read can raise its outage (a SystemExit) too
+        version = config_cache_version_or_none(get_config_path())
+        hit = _resolved.get(slot)
+        if hit is not None and hit[1] == version and now - hit[0] < _TTL_SECONDS:
+            return hit[2], hit[3]
         cfg = load_config()
         raw = cfg.get("model")
         model_cfg: dict[str, Any] = raw if isinstance(raw, dict) else {}
@@ -88,8 +85,6 @@ def probe_api_key(api_key: object, base_url: str) -> object:
 
 def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
     """Headers for a metadata probe of *base_url*: the bearer of :func:`probe_api_key` plus configured headers."""
-    from agent.command_token_source import materialize_probe_api_key
-
     token = materialize_probe_api_key(probe_api_key(api_key, base_url))
     headers = _resolve(base_url)[1] if base_url else {}
     return {**({"Authorization": f"Bearer {token}"} if token else {}), **headers}

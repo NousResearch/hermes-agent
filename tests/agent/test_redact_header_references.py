@@ -10,6 +10,8 @@ _REFERENCES = "\n".join((
     'curl -H "x-api-key: $TOKEN" https://api.example.com',
     'curl -H "api-key: $(cat k.txt)" https://api.example.com',
     "x-api-key: ${K}",
+    "x-api-key: $(cat key.txt)",
+    "x-api-key: <token>",
     'req.Header.Set("Authorization: Bearer %s", tok)',
     r'rf"((?:Proxy-)?Authorization:\s*)([^\s\"\']+)"',
 ))
@@ -32,8 +34,10 @@ def test_literal_and_composite_header_values_stay_masked():
         f"Authorization: Bearer ${{X}}{literal}",
         f'curl -H "x-api-key: {literal}" https://api.example.com',
         f'curl -H "x-api-key: $(echo {literal})" https://api.example.com',
+        f'curl -H "x-api-key: ${{API_KEY:-{literal}}}" https://api.example.com',
+        f'curl -H "x-api-key: $(printf {literal[:20]})" https://api.example.com',
         f"INFO upstream x-api-key: ${literal}",
     ):
         for redacted in (redact_sensitive_text(text, force=True),
                          redact_sensitive_text(text, force=True, file_read=True)):
-            assert literal not in redacted, text
+            assert literal[:20] not in redacted, text

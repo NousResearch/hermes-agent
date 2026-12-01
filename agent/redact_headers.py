@@ -12,22 +12,39 @@ import re
 # command or config the agent reads back and then copies (#96529, #133402, #141960). A full
 # match keeps it fail-closed: ``${X}opaque…`` still masks. A bare ``$NAME`` counts only in
 # env-var case, because a ``$``-led mixed-case run in a log line is a value (``$opaqueValue…``).
-# A trailing run of closers (a JS template's backtick, the enclosing literal's ``)``/``}``)
-# carries no secret.
+# ``${…}`` holds a name path only, never a ``:-default``. A trailing run of closers (a JS
+# template's backtick, the enclosing literal's ``)``/``}``) carries no secret.
+_NAME_PATH = r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*"
 _REFERENCE_VALUE_RE = re.compile(
-    r"(?:\\?\$\{[^{}\s]{1,128}\}"  # ${VAR}, ${VAR:-x}, ${env:VAR}, n8n ${$env.KEY}
+    rf"(?:\\?\$\{{(?:env:)?{_NAME_PATH}\}}"  # ${VAR}, ${env:VAR}, ${opts.key}, n8n ${$env.KEY}
     r"|\$[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*"  # $API_KEY, PowerShell $env:KEY
-    r"|\$\((?:(?![^)\r\n]{0,128}?[\w-]{24})[^()\r\n]{1,128}\)|[a-z][\w./-]{0,24})"  # $(cat key.txt), never $(echo <literal>)
+    r"|\$\((?:[^()\r\n]{1,128}\)|[a-z][\w./-]{0,24})"  # $(cat key.txt); space-bounded: ``$(cat``
     r"|\{\{(?:[^{}\r\n]{1,128}\}\}|[\w.$-]{0,64})|\{[A-Za-z_][\w.]*\}"  # {{ secrets.KEY }}, f-string {token}
     r"|<[A-Za-z][\w.-]*>|%(?:\([A-Za-z_]\w*\))?s|%[A-Z_][A-Z0-9_]*%"  # <token>, %s, %API_KEY%
     r"|(?:\$env|process\.env|import\.meta\.env)\.[A-Za-z_]\w*"
     r")[`)\]},;]*"
 )
+_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{8,}")
+
+
+def _carries_literal(text: str) -> bool:
+    """A 16+ alnum run, or an 8+ one with a digit, is literal key material even inside
+    ``$(printf …)`` / ``{{ "…" }}`` / ``<…>``; variable names split at ``_`` and ``.``."""
+    return any(len(run) >= 16 or not run.isalpha() for run in _ALNUM_RUN_RE.findall(text))
 
 
 def is_reference_value(value: str) -> bool:
     """True when a header value is a reference or placeholder, not a literal credential."""
-    return _REFERENCE_VALUE_RE.fullmatch(value.strip().strip("\"'")) is not None
+    value = value.strip().strip("\"'")
+    return _REFERENCE_VALUE_RE.fullmatch(value) is not None and not _carries_literal(value)
+
+
+def _reference_at(text: str, pos: int) -> bool:
+    """A reference starts at ``pos`` and ends at a word boundary: the inline pass's value
+    class stops inside ``$(cat key.txt)`` and ``<token>`` before the reference does."""
+    m = _REFERENCE_VALUE_RE.match(text, pos)
+    return (m is not None and (m.end() == len(text) or text[m.end()] in " \t\r\n\"'")
+            and not _carries_literal(m.group(0)))
 
 
 # Authorization / Proxy-Authorization, any scheme or bare credential; header
@@ -203,7 +220,7 @@ def _redact_inline_secret_header(m: re.Match) -> str:
     before = m.string[max(0, m.start() - 32):m.start()]
     if re.search(r"(?:-H|--header)(?:[ \t]*|=)[\"']?$", before, re.IGNORECASE):
         return m.group(0)
-    if is_reference_value(m.group(2)):
+    if is_reference_value(m.group(2)) or _reference_at(m.string, m.start(2)):
         return m.group(0)
     return m.group(1) + "***"
 

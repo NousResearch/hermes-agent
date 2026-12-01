@@ -20,6 +20,7 @@ import { type GetTargetScrollTop, useStickToBottom } from 'use-stick-to-bottom'
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useI18n } from '@/i18n'
+import { $codexLayout } from '@/store/codex-layout'
 import { messagePaintWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
 import {
@@ -530,6 +531,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   )
 
   const { t } = useI18n()
+  const codexLayout = useStore($codexLayout)
   // Row structure is memoized on the STRUCTURAL signature only, so streaming
   // part-appends can't churn group identity (that would defeat the rows memo
   // below on every tick). Weights are folded in separately for the budget.
@@ -1628,6 +1630,57 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         data-slot="aui_thread-viewport"
         ref={scrollRef as React.RefCallback<HTMLDivElement>}
       >
+        {renderEmpty ? (
+          <div
+            className={cn(
+              'mx-auto grid h-full w-full grid-rows-[minmax(0,1fr)_auto] min-w-0 gap-(--conversation-turn-gap) px-6 py-8',
+              codexLayout ? 'max-w-(--conversation-width)' : 'max-w-(--composer-width)'
+            )}
+            data-slot="aui_thread-content"
+            style={
+              {
+                '--thread-content-max-width': codexLayout ? 'var(--conversation-width)' : 'var(--composer-width)'
+              } as CSSProperties
+            }
+          >
+            {emptyPlaceholder}
+          </div>
+        ) : (
+          <div
+            className={cn(
+              'mx-auto flex w-full min-w-0 flex-col px-6',
+              codexLayout ? 'max-w-(--conversation-width)' : 'max-w-(--composer-width)',
+              threadContentTopPad
+            )}
+            data-slot="aui_thread-content"
+            ref={contentRef as React.RefCallback<HTMLDivElement>}
+            style={
+              {
+                '--thread-content-max-width': codexLayout ? 'var(--conversation-width)' : 'var(--composer-width)'
+              } as CSSProperties
+            }
+          >
+            {(hiddenCount > 0 || olderAvailable) && (
+              <button
+                className="mx-auto mb-(--conversation-turn-gap) rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground"
+                onClick={showEarlier}
+                type="button"
+              >
+                {t.assistant.thread.showEarlier}
+              </button>
+            )}
+            {rows}
+            {loadingIndicator}
+            {clampToComposer && (
+              <div
+                aria-hidden="true"
+                className="shrink-0"
+                data-slot="aui_composer-clearance"
+                style={{ height: 'var(--thread-last-message-clearance)' }}
+              />
+            )}
+          </div>
+        )}
         <div
           className={cn(
             'mx-auto flex min-h-full w-full max-w-(--composer-width) min-w-0 flex-col px-6',

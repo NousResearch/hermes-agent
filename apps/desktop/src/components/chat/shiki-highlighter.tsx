@@ -6,7 +6,6 @@ import { type FC, lazy, Suspense, useMemo } from 'react'
 import { hasHttpUrlHost } from '@/app/chat/composer/url-refs'
 import { referenceRe, unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { CodeCard, CodeCardBody } from '@/components/chat/code-card'
-import { ExpandableBlock } from '@/components/chat/expandable-block'
 // Theme constants live in shiki-config (dependency-free) so the lazy shiki
 // chunk can import them without pulling this module into the shiki bundle.
 import { SHIKI_COLOR_REPLACEMENTS } from '@/components/chat/shiki-config'
@@ -198,6 +197,13 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
         text={() => copyableCodeText(content)}
       />
       <CodeCardBody className="[&_pre]:px-3 [&_pre]:py-2.5">
+        <Pre className="aui-shiki m-0 max-w-none overflow-x-auto overflow-y-visible bg-transparent p-0">
+          {plain ? (
+            <PlainCode code={content} />
+          ) : (
+            <LazyShiki code={content} colorReplacements={SHIKI_COLOR_REPLACEMENTS} language={language || 'text'} />
+          )}
+        </Pre>
         <ExpandableBlock>
           {/* In the browser host the fence is sized to its longest line, so
               ExpandableBlock scrolls it sideways in place and draws its fade.

@@ -875,6 +875,8 @@ export interface Translations extends NoticeTranslations {
       fileBrowserDesc: string
       vibeHeartsTitle: string
       vibeHeartsDesc: string
+      codexLayoutTitle: string
+      codexLayoutDesc: string
       embedsTitle: string
       embedsDesc: string
       embedsAsk: string

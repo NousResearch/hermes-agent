@@ -225,7 +225,7 @@ def _cmd_test(args) -> None:
     print(f"Firing {len(specs)} hook(s) for event '{event}':\n")
     for spec in specs:
         print(f"  → {spec.command}")
-        _print_run_result(shell_hooks.run_once(spec, payload))
+        _print_run_result(shell_hooks.run_once(spec, payload), spec.event)
         print()
 
 
@@ -242,7 +242,7 @@ def _run_failure(result: dict[str, Any], event: str) -> str | None:
     return f"{reason} — stderr: {_truncate(stderr.splitlines()[-1], 200)}" if stderr else reason
 
 
-def _print_run_result(result: dict[str, Any]) -> None:
+def _print_run_result(result: dict[str, Any], event: str) -> None:
     if result.get("error"):
         print(f"      ✗ error: {result['error']}")
     elif result.get("timed_out"):
@@ -253,6 +253,8 @@ def _print_run_result(result: dict[str, Any]) -> None:
             text = (result.get(stream) or "").strip()
             if text:
                 print(f"      {stream}: {_truncate(text, 400)}")
+        if failure := _run_failure(result, event):
+            print(f"      ✗ hook {failure}")
     # run_once always sets ``parsed`` (agent/shell_hooks.py::_evaluate_result), so it is available even
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).

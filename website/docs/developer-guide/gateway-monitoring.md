@@ -385,7 +385,7 @@ next beat without waiting out the minute.
   last beat that says it is not running, with the state `draining`. One attempt
   with a three-second limit, never retried, and skipped while a wait or a
   back-off is running or within the silence after a goodbye. The stop does not
-  wait for it; the process's exit does, so a stopped gateway can exit up to
+  wait for it; the process's exit does, so a stopped gateway can exit about
   three seconds later when the sender lock, the status read or the receiver is
   slow to answer. A gateway that ends
   without stopping (`SIGKILL`, a crash) sends none.

@@ -433,6 +433,9 @@ kanban:
 #   - Gateway/messaging/cron: Uses terminal.cwd here; legacy .env cwd values are deprecated
 cron:
   catch_up_missed: true  # False skips past-grace recurring misses after planned downtime.
+  # gateway_health_gate: true          # False disables the headless-tick pre-flight gateway health ping.
+  # gateway_health_timeout_ms: 200     # Total wall-clock budget (50-5000 ms) for discovery + GET /health.
+  # gateway_health_skip_threshold: 3   # Consecutive skipped ticks before opening one outage alert.
 
 terminal:
   backend: "local"

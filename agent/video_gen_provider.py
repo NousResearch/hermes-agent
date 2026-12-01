@@ -47,7 +47,9 @@ class VideoGenProvider(CatalogProviderBase):
     def capabilities(self) -> dict[str, Any]:
         """Supported features (keys below, all optional) used for soft validation,
         capability-gated params in the dynamic ``video_generate`` schema, and the
-        picker. Default fails closed: text-only, no optional features."""
+        picker. Default fails closed: text-only, no optional features. Optional
+        ``description_notes`` (list of str) are appended to the ``video_generate``
+        description as ``- <note>`` lines, for backend-specific usage the model needs."""
         return {
             "modalities": ["text"], "aspect_ratios": list(COMMON_ASPECT_RATIOS),
             "resolutions": list(COMMON_RESOLUTIONS), "max_duration": 10, "min_duration": 1,

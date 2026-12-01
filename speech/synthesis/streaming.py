@@ -415,7 +415,7 @@ class XAIStreamer(StreamingTTSProvider):
     @staticmethod
     def available() -> bool:
         try:
-            from tools.xai_http import resolve_xai_http_credentials
+            from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- inside the try: an auth failure reads as xAI unavailable
             # Same ordering as the sync path: the subscription OAuth bearer
             # authorizes but 403s on metered TTS, so an explicit key wins (#87045).
             return bool(str(resolve_xai_http_credentials(prefer_api_key=True).get("api_key") or "").strip())
@@ -483,7 +483,7 @@ class XAIStreamer(StreamingTTSProvider):
         import websockets
 
         from speech.synthesis.providers import DEFAULT_XAI_LANGUAGE, DEFAULT_XAI_VOICE_ID
-        from tools.xai_http import resolve_xai_http_credentials
+        from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- call-time import keeps the auth stack off this module's import path
         api_key = str(resolve_xai_http_credentials(prefer_api_key=True).get("api_key") or "").strip()
         if not api_key:
             raise RuntimeError("No xAI credentials for streaming TTS")

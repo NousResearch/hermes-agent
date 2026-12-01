@@ -1183,7 +1183,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             from tools.process_registry import process_registry
             process_depth = process_registry.completion_queue.qsize()
         with suppress(Exception):
-            from tools.async_delegation import active_count
+            from agent.subagents.background import active_count
             active_delegations = active_count()
         return active_api_runs, process_depth, active_delegations
 
@@ -3545,10 +3545,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     def _turn_runtime_metadata(
         self, agent: Any, *, route: Optional[dict[str, Any]], requested_runtime: Optional[dict[str, Any]],
-        route_source: str, confirmed_runtime_lock: bool) -> dict[str, Any]:
+        route_source: str, confirmed_runtime_lock: bool, resolved_runtime: Optional[dict] = None) -> dict[str, Any]:
         """Sanitized actual-vs-requested runtime for a finished turn; raises RuntimeError when a
         confirmed model lock's provider/model differs from what the agent actually ran with."""
-        runtime = dict(getattr(agent, "_hermes_api_runtime", {}) or {})
+        runtime = dict(resolved_runtime or getattr(agent, "_hermes_api_runtime", {}) or {})
         raw_provider = getattr(agent, "provider", "")
         raw_model = getattr(agent, "model", "")
         actual_provider = self._clean_runtime_id(raw_provider, max_len=80) if isinstance(raw_provider, str) else ""

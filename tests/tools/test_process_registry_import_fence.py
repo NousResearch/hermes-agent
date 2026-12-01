@@ -43,7 +43,7 @@ async def test_gateway_startup_restores_pending_delegation_completions(tmp_path,
     """The gateway authority is the owner that rehydrates durable completions, at startup."""
     from unittest.mock import MagicMock
     import gateway.run as gateway_run
-    import tools.async_delegation as ad
+    import agent.subagents.background as ad
     from tools.process_registry import process_registry
 
     monkeypatch.setattr(ad, "_scope", lambda: profile_scope(home=tmp_path))

@@ -385,11 +385,14 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
 
     @staticmethod
     def _classify(role: str, has_tool_calls: bool, finish_reason: Optional[str]) -> Any:
-        """A transcript's last row as a lifecycle status: an error finish wins, then a trailing user or tool row or pending tool calls read interrupted."""
+        """A transcript's last row as a lifecycle status: an error finish wins, then an interrupted finish, a trailing user or tool row or pending tool calls read interrupted."""
         from persistence.conversation.sessions import ERROR_FINISH_REASONS, SessionLifecycleStatus
 
-        if (finish_reason or "").strip().lower() in ERROR_FINISH_REASONS:
+        finish = (finish_reason or "").strip().lower()
+        if finish in ERROR_FINISH_REASONS:
             return SessionLifecycleStatus.ERROR
+        if finish == "interrupted":
+            return SessionLifecycleStatus.INTERRUPTED
         normalized = (role or "").strip().lower()
         if normalized in {"user", "tool"} or (normalized == "assistant" and has_tool_calls):
             return SessionLifecycleStatus.INTERRUPTED

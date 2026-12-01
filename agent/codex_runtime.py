@@ -92,8 +92,8 @@ def _prune_zero_event_retry_payload(api_kwargs: dict, attempt: int, attempts: in
     policy -- bounded preview + recoverable ``<persisted-output>`` reference -- and ONE log line
     records the size delta. When nothing is prunable the resend is logged as unchanged. The
     caller's kwargs are never mutated; only the retried wire payload changes."""
-    from tools.budget_config import DEFAULT_BUDGET
-    from tools.tool_result_storage import maybe_persist_tool_result
+    from tools.results import DEFAULT_BUDGET
+    from tools.results import maybe_persist_tool_result
 
     items = api_kwargs.get("input")
     if not isinstance(items, list):

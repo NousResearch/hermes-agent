@@ -1159,6 +1159,7 @@ from hermes_cli.anon_sign_in import (
     Waiting,
     _default_persist_guard,
     format_wait_line,
+    holds_signed_in_account,
     run_sign_in,
 )
 from hermes_cli.anon_sign_in_cli import (

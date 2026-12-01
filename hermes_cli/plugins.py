@@ -44,8 +44,8 @@ from hermes_cli.plugins_manifest import (
 )
 from hermes_cli.plugins_discovery import (
     ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
-    discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, resolve_manifest_winners,
-    scan_directory,
+    discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, plugin_tree_signature,
+    resolve_manifest_winners, scan_directory,
 )
 from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
@@ -237,6 +237,7 @@ class LoadedPlugin:
     commands_registered: list[str] = field(default_factory=list)
     enabled: bool = False
     error: Optional[str] = None
+    load_failed: bool = False  # its import or register() raised or overran its deadline
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
 
@@ -287,6 +288,9 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._saw_home = os.path.isdir(self.home_path)
         self._discovery_lock = threading.RLock()
         self._discovered: bool = False
+        # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
+        # before the first.
+        self.tree_signature: Optional[tuple] = None
         # True once a discovery re-applied plugin secret sources for this home: the per-home snapshot and
         # the installed scope may then hold plugin-supplied names, and a later discovery that finds NO
         # enabled plugin source (plugin removed / disabled) must still reconcile once to drop them.
@@ -455,6 +459,13 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         registered = self._tui_message_injector
         return registered is not None and bool(registered[1](**kwargs))
 
+    def tree_changed(self) -> bool:
+        """Whether the plugin tree differs from the one the last sweep ran against. Read under this
+        manager's own home, as the sweep reads it: the signature carries manifest paths, so a read under
+        another spelling of the directory (a relative ``HERMES_HOME``, a link) would never compare equal."""
+        with _plugin_home_scope(self.owner_home):
+            return self.tree_signature != plugin_tree_signature()
+
     def discover_and_load(self, force: bool = False) -> None:
         """Scan all plugin sources and load each plugin found; ``force`` unloads first so config
         changes / new bundled backends become visible in long-lived sessions."""
@@ -475,6 +486,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before
             # (boot: everything; a mid-run install/enable: just the newcomer), keyed on the pre-sweep set.
             loaded_before = frozenset(k for k, p in self._plugins.items() if not p.error and not p.deferred)
+            # Read before the scan: a tree that moves while the sweep runs differs at the next compare.
+            self.tree_signature = plugin_tree_signature()
             if force:
                 self.unload()  # the ledger owns teardown of process-global registries
             if env_var_enabled("HERMES_SAFE_MODE"):
@@ -1198,6 +1211,15 @@ def plugin_command_absent_nowait(name: str) -> bool:
     """True when this home's plugins are loaded and none registered command *name*. Never discovers
     (discovery runs every plugin's ``register()``, which needs the caller's profile scope)."""
     return _loaded_registry_nowait(lambda manager: name not in manager._plugin_commands)
+
+
+def failed_plugin_loads_nowait() -> Optional[list[LoadedPlugin]]:
+    """``PluginManager.failed_loads()`` once this home's plugins are loaded; None while that is unknown
+    (no sweep finished, the last one raised, or another thread's sweep holds the discovery lock; the
+    sweeping thread itself would see its partial registry). Safe on an event loop."""
+    failed: list[LoadedPlugin] = []
+    loaded = _loaded_registry_nowait(lambda manager: failed.extend(manager.failed_loads()) or True)
+    return failed if loaded else None
 
 
 def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:

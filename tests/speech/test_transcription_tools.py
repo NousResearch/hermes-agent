@@ -834,10 +834,10 @@ class TestTranscribeAudioMistralDispatch:
 
 @pytest.fixture
 def mock_xai_http_module():
-    """Inject a fake tools.xai_http module for testing."""
+    """Inject a fake hermes_cli.auth_xai module for testing."""
     fake_module = MagicMock()
-    fake_module.hermes_xai_user_agent = MagicMock(return_value="hermes-xai/test")
-    with patch.dict("sys.modules", {"tools.xai_http": fake_module}):
+    with patch.dict("sys.modules", {"hermes_cli.auth_xai": fake_module}), \
+         patch("speech.transcription.cloud.hermes_user_agent", return_value="hermes-xai/test"):
         yield fake_module
 
 

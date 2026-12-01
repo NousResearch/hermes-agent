@@ -16,7 +16,7 @@ from typing import IO, Callable, Protocol
 
 from hermes_constants import get_hermes_home
 from tools.environments.fd_wait import open_fd_waiter
-from tools.tool_output_truncate import head_tail_split, truncation_notice
+from tools.results import head_tail_split, truncation_notice
 from hermes_cli._subprocess_compat import windows_hide_flags
 
 # Sentinel capacity for full-fidelity capture: large enough that the collector
@@ -211,12 +211,12 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "")
     if not bounded_capture:
         return _BoundedOutputCollector(_UNBOUNDED_CAPTURE_CHARS, control_marker=control_marker)
     try:
-        from tools.tool_output_limits import get_max_bytes
+        from tools.results import get_max_bytes
         capture_limit = get_max_bytes()
     except Exception:
         capture_limit = 50_000
     spill_path = None
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if not host_feature_enabled("tool_host_artifacts"):  # a hosted agent's output is never teed here
         return _BoundedOutputCollector(capture_limit, control_marker=control_marker)
     try:

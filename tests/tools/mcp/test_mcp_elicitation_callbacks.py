@@ -31,7 +31,7 @@ def _form_params(message="please confirm"):
 
 
 def _capture_thread_callbacks():
-    from tools.thread_context import capture_thread_callbacks
+    from tools.context import capture_thread_callbacks
 
     return capture_thread_callbacks()
 

@@ -465,6 +465,11 @@
     "kind": "bare_which"
   },
   {
+    "path": "tools/environments/local.py",
+    "symbol": "LocalEnvironment._force_kill_process",
+    "kind": "bare_which"
+  },
+  {
     "path": "tools/environments/ssh.py",
     "symbol": "_ensure_ssh_available",
     "kind": "bare_which"
@@ -490,18 +495,23 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_build_systemd_scope_argv",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_stop_systemd_unit",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_systemd_run_user_scope_available",
+    "kind": "bare_which"
+  },
+  {
+    "path": "gateway/systemd_scope.py",
+    "symbol": "list_systemd_user_scope_units",
     "kind": "bare_which"
   },
   {

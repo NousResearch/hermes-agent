@@ -10,7 +10,7 @@ import pytest
 def roster(monkeypatch, tmp_path):
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
-    from tools import delegate_tool_registry as reg
+    from agent.subagents import registry as reg
     from tui_gateway import server
 
     db = open_persistence(profile_scope(home=tmp_path))

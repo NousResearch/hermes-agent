@@ -42,9 +42,19 @@ def _adopt_gateway_toolsets(cli, store):
 def _gateway_launch(cli):
     """This run's explicit launch flags as gateway ``session.create`` policy (main handed them to AIAgent)."""
     explicit_model = getattr(cli, "_explicit_model_override", False)
-    provider = getattr(cli, "_explicit_provider", None)
-    return {"model": cli.model if explicit_model else None,
-            "provider": provider if explicit_model and provider not in {None, "", "auto"} else None,
+    # Without -m only a TYPED `--provider` is a pick (a config-default alias's provider is the gateway's to
+    # resolve), and only for a NEW session: on a resume the frozen route stands. Its model is never sent:
+    # the owner fills the entry default, which must not be alias-decoded like a typed -m.
+    provider = getattr(cli, "_explicit_provider" if explicit_model else "_typed_provider", None)
+    resumed = getattr(cli, "_resumed", False)
+    if provider in {"", "auto"} or (not explicit_model and resumed):
+        provider = None
+    model = cli.model if explicit_model else None
+    alias_route = None if explicit_model or resumed else getattr(cli, "_default_alias_route", None)
+    if alias_route:
+        model, provider = alias_route["model"], alias_route["provider"]
+    return {"model": model,
+            "provider": provider,
             "api_key": getattr(cli, "_explicit_api_key", None),
             "base_url": getattr(cli, "_explicit_base_url", None),
             # Only a typed -t; the gateway resolves the profile default and the coding posture (#138670).
@@ -252,6 +262,11 @@ class CLIInitMixin:
         self._explicit_api_key = api_key or _startup_api_key_override or None
         self._typed_api_key = api_key or None  # a startup resume it cannot bind is refused; an alias's falls back
         self._explicit_base_url = base_url or _startup_base_url_override or None
+        # A URL-bearing `model.default` alias already sends its endpoint (and key) as launch policy, so its
+        # model and provider go with them: the owner never decodes a model beside an explicit endpoint.
+        self._default_alias_route = (
+            {"model": self.model, "provider": _startup_provider_override or None}
+            if _startup_base_url_override and not (model or provider or base_url) else None)
 
         # Resolved lazily at use-time via _ensure_runtime_credentials().
         self.requested_provider = (
@@ -261,6 +276,7 @@ class CLIInitMixin:
         # Only a provider the command line chose is gateway launch policy: the config default is the
         # gateway's to resolve, and a resume compares launch policy against the session's frozen route.
         self._explicit_provider = _moa_provider_override or provider or _startup_provider_override or None
+        self._typed_provider = provider or None  # `--provider` itself: the only pick a launch without -m sends
         # `--provider <custom>` without `-m` uses that entry's default_model, else the global
         # default goes to the custom endpoint and the compressor gets the wrong context length.
         # Explicit `-m` still wins. See #86978.

@@ -171,10 +171,6 @@ class ToolEntry:
     # shapes, wrong-tool guards). tools/arg_validation.py never flags them, and a call that
     # carries one is left for the handler to judge instead of the required-argument check.
     compat_args: frozenset = frozenset()
-    # Explicit opt-in to strip schema-undeclared top-level arguments immediately before the
-    # handler. Most tools keep the warn-and-run contract because their handlers can answer
-    # an unknown key more precisely than a projection can.
-    project_unknown_args: bool = False
     # Required arguments whose absence the handler answers with its own guidance; the generic
     # refusal leaves those to it.
     self_checked_args: frozenset = frozenset()
@@ -185,6 +181,11 @@ class ToolEntry:
     # Platforms a plugin tool's toolset defaults on for (empty: every platform). On the entry so the
     # restore path brings it back with the handler it was registered with.
     default_platforms: frozenset = frozenset()
+
+    # Explicit opt-in to strip schema-undeclared top-level arguments immediately before the
+    # handler. Most tools keep the warn-and-run contract because their handlers can answer
+    # an unknown key more precisely than a projection can.
+    project_unknown_args: bool = False
 
 
 class _PluginOverridePolicy:
@@ -787,8 +788,8 @@ class ToolRegistry:
         dynamic_schema_overrides: Callable | None = None, override: bool = False,
         scope: Optional[str] = None, execution_timeout: float | None = None,
         compat_args: Iterable[str] = (), self_checked_args: Iterable[str] = (),
-        project_unknown_args: bool = False,
-        deadline_floor: Callable | None = None, default_platforms: Iterable[str] = ()):
+        deadline_floor: Callable | None = None, default_platforms: Iterable[str] = (),
+        project_unknown_args: bool = False):
         """Register a tool (called at import time by each tool file). ``override=True`` is an
         explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
         browser backend); without it, cross-toolset shadowing is rejected."""

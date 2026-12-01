@@ -512,6 +512,15 @@ def _capture_launch_environ() -> None:
             _LAUNCH_ENVIRON = dict(os.environ)
 
 
+def disown_launch_value(name: str) -> None:
+    """Hand *name* to ``.env``: a save, a removal, or a reload that reads it there ends its launch claim,
+    even when the value matches what the process was launched with — or deleting the line later would
+    keep it, unlike the same line present at startup (``_LOADED_DOTENV_KEYS``)."""
+    with _DOTENV_LOCK:
+        if _LAUNCH_ENVIRON is not None:
+            _LAUNCH_ENVIRON.pop(name, None)
+
+
 def launch_supplied(name: str) -> bool:
     """Whether ``os.environ[name]`` still holds the value this process was launched with (before its first
     dotenv load; credential cleanup by ``_sanitize_loaded_credentials`` included). A value set or replaced

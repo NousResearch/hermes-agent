@@ -19,13 +19,13 @@ def _jwt(offset_seconds: int) -> str:
     return f"{_b64({'alg': 'none'})}.{_b64({'exp': int(time.time()) + offset_seconds})}.sig"
 
 
-def _home(tmp_path, monkeypatch, entry: dict):
+def _home(tmp_path, monkeypatch, entry: dict, *more: dict):
     from hermes_cli import codex_models
 
     home = tmp_path / "hermes"
     home.mkdir()
     (home / "auth.json").write_text(
-        json.dumps({"version": 1, "credential_pool": {"openai-codex": [entry]}}), encoding="utf-8")
+        json.dumps({"version": 1, "credential_pool": {"openai-codex": [entry, *more]}}), encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
     seen: list = []
@@ -65,3 +65,20 @@ def test_expired_token_in_cooldown_does_not_list_live(tmp_path, monkeypatch):
 
     assert seen == []
     assert models and "live-only-slug" not in models
+
+
+def test_expired_first_cooling_row_falls_through_to_a_live_one(tmp_path, monkeypatch):
+    from hermes_cli.codex_models import codex_catalog_credential_identity
+    from hermes_cli.models import _codex_catalog
+
+    cooling = {"last_status": "exhausted", "last_error_code": 429,
+               "last_error_reason": "usage_limit_reached", "last_error_reset_at": time.time() + 3 * 86400}
+    live = _jwt(86400)
+    seen = _home(tmp_path, monkeypatch, _entry(_jwt(-60), **cooling),
+                 {**_entry(live, **cooling), "id": "e1", "base_url": "https://gw.example/v1"})
+
+    models = _codex_catalog("openai-codex", True)
+
+    assert seen == [live]
+    assert "live-only-slug" in models
+    assert codex_catalog_credential_identity() != "missing"

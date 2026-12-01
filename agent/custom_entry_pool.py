@@ -231,7 +231,8 @@ def _entry_holds_credential(entry: dict[str, Any], literal: str, key_env: str) -
     from agent.credential_pool import get_env_prefer_dotenv
     if str(entry.get("key_cmd") or "").strip():
         return False
-    entry_literal, entry_env = _literal_key(entry), _key_env_name(entry)
+    # The entry's raw ``api_key`` is what its ``config:<name>`` pool row carries, unresolved or not.
+    entry_literal, entry_env = str(entry.get("api_key") or "").strip(), _key_env_name(entry)
     if not literal and not entry_literal and key_env and entry_env == key_env:
         return True
     key = literal or (get_env_prefer_dotenv(key_env).strip() if key_env else "")
@@ -261,9 +262,11 @@ def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool
     if isinstance(owner, dict) and owner.get("name") and isinstance(pool_key, str):
         # The recorded owner's pool, and only while that entry still serves the snapshot's address:
         # a moved entry's pool would swap the primary onto its new host.
+        # Identified by its durable ``providers.<key>`` when it has one, so a display-name edit keeps it.
         from agent.credential_pool import CUSTOM_POOL_PREFIX, credential_pool_matches_provider
+        identity = f"{CUSTOM_POOL_PREFIX}{str(owner.get('provider_key') or '').strip() or owner['name']}"
         return pool_key.strip().lower() in _pool_keys_for_custom_entry(owner["name"], owner) and (
-            credential_pool_matches_provider(pool, f"{CUSTOM_POOL_PREFIX}{owner['name']}", base_url=snap.get("base_url")))
+            credential_pool_matches_provider(pool, identity, base_url=snap.get("base_url")))
     return pool_matches_runtime(pool, snap.get("provider"), snap.get("requested_provider"), str(snap.get("base_url") or ""))
 
 

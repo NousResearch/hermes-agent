@@ -64,7 +64,7 @@ def source_child_env() -> dict[str, str]:
 
 class ErrorKind(str, Enum):
     """Failure taxonomy for :class:`FetchResult.error`; lets the orchestrator apply
-    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT, never AUTH_FAILED)."""
+    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT/RATE_LIMITED, never AUTH_FAILED)."""
 
     NOT_CONFIGURED = "not_configured"    # enabled but missing token/project/map
     BINARY_MISSING = "binary_missing"    # helper CLI not found / not installed
@@ -131,6 +131,7 @@ _GENERIC_REMEDIATION = {
     ErrorKind.AUTH_EXPIRED: "Credentials expired — run `hermes secrets {name} setup` to re-authenticate.",
     ErrorKind.NETWORK: "Network problem reaching the secrets backend — check connectivity and retry.",
     ErrorKind.TIMEOUT: "Backend was slow — raise secrets.{name}.timeout_seconds if this recurs.",
+    ErrorKind.RATE_LIMITED: "Backend rate-limited the fetch — stagger restarts of profiles sharing one account.",
 }
 
 

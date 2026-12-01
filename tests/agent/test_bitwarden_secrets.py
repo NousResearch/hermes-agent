@@ -407,6 +407,68 @@ def test_stale_fallback_skipped_on_auth_failure(monkeypatch, tmp_path):
         )
 
 
+_429_STDERR = ('Error:\n   0: Received error message from server: [429 Too Many Requests] '
+               '{"object":"error","message":"Slow down! Too many requests. Try again in 1s."}')
+_AUTH_REJECT = '[400 Bad Request] {"error":"invalid_client"}'
+
+
+@pytest.mark.parametrize(("stderr", "bws_calls", "served_stale"), [
+    # Rate limit: bounded retries honouring the server hint, then the stale cache.
+    (_429_STDERR, 3, True),
+    ("Error:\n   0: Received error message from server: [503 Service Unavailable]", 1, True),
+    ("Error:\n   0: Received error message from server: [502 Bad Gateway]", 1, True),
+    # An auth reject in the same dump as a transient marker fails closed.
+    (f"Error:\n   0: request timed out\n   1: {_AUTH_REJECT}", 1, False),
+    # ...also when the reject sits past the 200-char excerpt kept in the message.
+    (f"Error:\n   0: error sending request: connection {'[ctx] ' * 40}\n   1: {_AUTH_REJECT}", 1, False),
+], ids=["429", "503", "502", "timeout+auth", "auth-past-excerpt"])
+def test_transient_bws_failures_serve_stale_cache_auth_rejects_never_do(
+        monkeypatch, tmp_path, stderr, bws_calls, served_stale):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    fake_binary = tmp_path / "bws"
+    fake_binary.write_text("", encoding="utf-8")
+    _seed_stale_disk_cache(home, secrets={"K1": "v-old"}, age_seconds=3600)
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: calls.append(a) or mock.Mock(
+        returncode=1, stdout="", stderr=stderr))
+    sleeps = []
+    monkeypatch.setattr(bw.time, "sleep", sleeps.append)
+
+    def fetch():
+        return bw.fetch_bitwarden_secrets(access_token="0.t", project_id=PROJECT_ID,
+                                          binary=fake_binary, cache_ttl_seconds=300, home_path=home)
+
+    if served_stale:
+        secrets, warnings = fetch()
+        assert secrets == {"K1": "v-old"}
+        assert "stale disk cache" in warnings[0]
+    else:
+        with pytest.raises(RuntimeError, match="bws exited 1"):
+            fetch()
+    assert len(calls) == bws_calls
+    assert sleeps == [1.5] * (bws_calls - 1)
+
+
+def test_rate_limited_fetch_recovers_on_retry_through_the_source(monkeypatch, tmp_path):
+    """BitwardenSource.fetch (the startup entry point) still applies secrets when the
+    first `bws secret list` of a multi-profile boot burst is answered with a 429."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("BWS_ACCESS_TOKEN", "0.t")
+    monkeypatch.setattr(bw, "find_bws", lambda install_if_missing=True: tmp_path / "bws")
+    answers = iter([mock.Mock(returncode=1, stdout="", stderr=_429_STDERR),
+                    mock.Mock(returncode=0, stdout=_fake_bws_payload([{"key": "K1", "value": "v1"}]),
+                              stderr="")])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: next(answers))
+    monkeypatch.setattr(bw.time, "sleep", lambda s: None)
+
+    result = bw.BitwardenSource().fetch({"project_id": PROJECT_ID, "cache_ttl_seconds": 0}, home)
+
+    assert result.error is None
+    assert result.secrets == {"K1": "v1"}
+
+
 
 
 # ---------------------------------------------------------------------------

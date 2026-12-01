@@ -312,6 +312,12 @@ def decompose_task(
     task, reason = _load_triage_task(task_id)
     if task is None:
         return DecomposeOutcome(task_id, False, reason)
+    # decompose_triage_task refuses a second graph for the same root, so asking the aux LLM
+    # first only pays for a reply the DB will reject (#109566). Check before paying. This also
+    # refuses a fanout=false reply for such a card; `kanban specify` is the way to rewrite it.
+    with kbc.connect_closing() as conn:
+        if _decomposed_ids(conn, [task_id]):
+            return DecomposeOutcome(task_id, False, ALREADY_DECOMPOSED)
 
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
@@ -336,8 +342,33 @@ def decompose_task(
     return _apply_fanout(task_id, parsed, routing, audit_author)
 
 
-def list_triage_ids(*, tenant: Optional[str] = None) -> list[str]:
-    """Return task ids currently in the triage column."""
+def list_triage_ids(*, tenant: Optional[str] = None, exclude_decomposed: bool = False) -> list[str]:
+    """Return task ids currently in the triage column.
+
+    ``exclude_decomposed`` drops cards that already have a committed graph (typically a root the
+    block-loop breaker parked back in triage). The gateway tick sets it so those cards spend
+    neither an aux call nor a per-tick slot; ``decompose --all`` keeps them and reports why.
+    The filter applies after the 1000-row page, as the listing always has.
+    """
     with kbc.connect_closing() as conn:
         rows = kb.list_tasks(conn, status="triage", tenant=tenant, limit=1000)
-    return [row.id for row in rows]
+        settled = _decomposed_ids(conn, [row.id for row in rows]) if exclude_decomposed else set()
+    return [row.id for row in rows if row.id not in settled]
+
+
+ALREADY_DECOMPOSED = "task already decomposed; a second graph is refused (specify or move it by hand)"
+
+
+def _decomposed_ids(conn, task_ids: list[str]) -> set[str]:
+    """The subset of ``task_ids`` with a ``decomposed`` event: the same predicate
+    ``decompose_triage_task`` uses to refuse a second fan-out."""
+    found: set[str] = set()
+    for start in range(0, len(task_ids), 500):  # stay under SQLite's host-parameter limit
+        chunk = task_ids[start:start + 500]
+        rows = conn.execute(
+            "SELECT DISTINCT task_id FROM task_events WHERE kind = 'decomposed' "
+            f"AND task_id IN ({','.join('?' * len(chunk))})",
+            chunk,
+        ).fetchall()
+        found.update(row[0] for row in rows)
+    return found

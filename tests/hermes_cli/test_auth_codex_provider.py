@@ -472,12 +472,16 @@ def _expired_codex_jwt(exp: int = 1000000000) -> str:
     return f"header.{payload}.sig"
 
 
-def _deny_singleton_refresh(monkeypatch, *, relogin: bool = True) -> None:
+def _deny_singleton_refresh(monkeypatch, *, relogin: bool = True) -> list:
     """Make the singleton refresh fail like the wire would: terminally (invalid_grant, relogin)
-    or transiently (a 429 throttle whose stored token is still valid)."""
+    or transiently (a 429 throttle whose stored token is still valid). Returns the refresh tokens
+    sent; this process starts with no remembered rejections."""
     from hermes_cli.auth import CODEX_RATE_LIMITED_CODE
+    monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_GRANTS", set(), raising=False)
+    sent: list = []
 
     def _fail(access_token, refresh_token, *, timeout_seconds=20.0, **_kwargs):
+        sent.append(refresh_token)
         raise AuthError(
             "Codex token refresh failed: Invalid refresh token." if relogin
             else "OpenAI is rate-limiting Codex login requests (HTTP 429).",
@@ -485,6 +489,7 @@ def _deny_singleton_refresh(monkeypatch, *, relogin: bool = True) -> None:
             code="codex_invalid_grant" if relogin else CODEX_RATE_LIMITED_CODE,
             relogin_required=relogin)
     monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", _fail)
+    return sent
 
 
 def _codex_singleton_state(access_token, refresh_token) -> dict:
@@ -517,12 +522,15 @@ def test_terminal_singleton_refresh_failure_uses_healthy_pool_row(tmp_path, monk
     }), encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
-    _deny_singleton_refresh(monkeypatch, relogin=True)
+    sent = _deny_singleton_refresh(monkeypatch, relogin=True)
 
     resolved = resolve_codex_runtime_credentials()
     assert resolved["api_key"] == survivor
     assert resolved["source"] == "credential_pool"
     assert resolved["base_url"]  # routed per the row/host rule, not left empty
+    # Later lookups go straight to the survivor: the rejected refresh token is never re-sent.
+    assert [resolve_codex_runtime_credentials()["api_key"] for _ in range(2)] == [survivor, survivor]
+    assert sent == ["rejected" + "-rt"]
 
     # Resolution is read-only for the dead grant: no overwrite, no blanket quarantine.
     on_disk = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))

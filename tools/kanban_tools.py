@@ -418,6 +418,11 @@ def _merge_artifacts(metadata: Any, artifacts: list[str]) -> dict:
     metadata = _coerce_metadata(metadata)
     metadata = {} if metadata is None else metadata
     existing = metadata.get("artifacts")
+    if isinstance(existing, str):
+        # A bare string is a one-path declaration — the shape the top-level
+        # ``artifacts`` argument already accepts — so fold it into the merge
+        # below instead of letting the ``else`` branch overwrite (and drop) it.
+        existing = [existing]
     if isinstance(existing, (list, tuple)):
         merged = (str(item).strip() for item in [*existing, *artifacts])
         metadata["artifacts"] = list(dict.fromkeys(s for s in merged if s))

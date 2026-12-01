@@ -253,6 +253,55 @@ def test_metadata_json_string_non_object_still_rejected(worker_env, bad):
         assert kb.get_task(conn, worker_env).status == "running"
 
 
+def test_complete_stages_string_metadata_artifact(worker_env):
+    """``metadata["artifacts"]`` as a bare string is a one-path declaration:
+    the shape accepted for the top-level ``artifacts`` argument must stage the
+    same way, instead of silently staging nothing and dropping the file from
+    the completed-event payload."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_workspace as kbw
+    from tools import kanban_tools as kt
+
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, worker_env)
+        ws = kbw.resolve_workspace(task)
+        kbw.set_workspace_path(conn, worker_env, ws)
+    artifact = ws / "report.md"
+    artifact.write_text("hi", encoding="utf-8")
+
+    out = kt._handle_complete({
+        "summary": "done",
+        "metadata": {"artifacts": str(artifact)},
+    })
+    d = json.loads(out)
+    assert d["ok"] is True, d
+    assert [(a["filename"], a["uploaded_by"]) for a in d["attachments"]] == [
+        ("report.md", "kanban_complete")]
+
+
+def test_merge_artifacts_folds_string_metadata_into_argument_paths():
+    """Both shapes at once: the string declared in metadata must merge with the
+    argument list, not be overwritten by it — the sibling case, one level down,
+    of the loose-metadata coercion this module accepts above."""
+    from tools import kanban_tools as kt
+
+    merged = kt._merge_artifacts({"artifacts": "from-metadata.md"}, ["from-argument.md"])
+    assert merged["artifacts"] == ["from-metadata.md", "from-argument.md"]
+
+    deduped = kt._merge_artifacts({"artifacts": "same.md"}, ["same.md"])
+    assert deduped["artifacts"] == ["same.md"]
+
+
+def test_completed_event_payload_promotes_string_metadata_artifact():
+    """The notifier uploads from the event payload, so a string declaration has
+    to survive the promotion step as well."""
+    from hermes_cli import kanban_db as kb
+
+    payload = kb._completed_event_payload(None, "done", [], {"artifacts": "logs/out.txt"})
+    assert payload["artifacts"] == ["logs/out.txt"]
+
+
 def test_complete_retry_with_empty_created_cards_succeeds(worker_env):
     """After a phantom rejection, retrying kanban_complete with
     created_cards=[] (the documented escape hatch) must complete the

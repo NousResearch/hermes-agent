@@ -1,5 +1,5 @@
-"""#151375: before the drain, a non-root ``hermes update`` leaves running its own system unit whose
-``ExecStart`` differs from the generated one."""
+"""#151375: before the commit point and the drain, a non-root ``hermes update`` leaves running its own
+system unit whose ``ExecStart`` differs from the generated one."""
 import getpass
 from types import SimpleNamespace
 
@@ -60,9 +60,10 @@ def test_stale_exec_start_is_left_running_and_reported(tmp_path, monkeypatch, ca
 
 @pytest.mark.platforms("linux")
 def test_stale_survivor_escalation_skips_only_the_left_running_units_gateways(tmp_path, monkeypatch):
-    """Fleet verification sees the untouched gateway on the old SHA. Draining any process in that
-    unit's cgroup (its MainPID, or one systemd respawned since) respawns the stale ExecStart; a
-    stale manual gateway is still drained, as before; an unreadable cgroup counts as the unit's."""
+    """Fleet verification sees the untouched gateway on the old SHA. Draining the gateway in that
+    unit's cgroup (its MainPID, or one systemd respawned since) lets systemd respawn the stale
+    ExecStart; a stale manual gateway is still drained, as before; an unreadable cgroup counts as
+    the unit's."""
     from hermes_cli import update_cmd_posix_pause as pause
 
     svc, out, _mutating, drained = _restart_installed_unit(

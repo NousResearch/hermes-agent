@@ -1012,14 +1012,17 @@ class SessionStore(
             # A local or API route the authority holds by receipt is never stale: a stamped row is
             # reopened by its next admitted turn, never replaced (#140642).
             tip = self._compression_tip_for_session_id(sid)
-            unbound = self._local_receipt_target(observed) is None and not self._api_bound(observed)
-            stale = self._is_session_ended_in_db(sid) and unbound
+            ended = self._is_session_ended_in_db(sid)
+            tip_moved = bool(tip and tip != sid)
+            unbound = ((ended or tip_moved) and self._local_receipt_target(observed) is None
+                       and not self._api_bound(observed))
+            stale = ended and unbound
             reset_reason = self._route_reset_reason(observed)
             checks = _RouteChecks(
                 sid, tip, stale, reset_reason,
                 # The heal below moves the route onto the tip, so a worker row that compressed while the
                 # route still named it is judged on its continuation, which inherits created_source.
-                bool(tip and tip != sid and unbound and self._is_delegate_child_in_db(tip, session_key)),
+                bool(tip_moved and unbound and self._is_delegate_child_in_db(tip, session_key)),
                 # Read before any mutation: a failed read raises with the route untouched, so the
                 # next message retries the proof instead of forking the chat into a fresh session.
                 delegate_owner=(self._poisoned_route_owner(session_key, sid)

@@ -86,8 +86,11 @@ def test_picker_catalog_force_refresh_performs_zero_token_posts(sub_env, tmp_pat
     assert post.call_count == 0  # a fresh token must not be re-minted on a catalog open
 
 
-def test_picker_catalog_fingerprint_stable_across_fetch(sub_env, tmp_path):
+def test_picker_catalog_fingerprint_stable_across_fetch(sub_env, tmp_path, monkeypatch):
     import os
+    # The fingerprint reads catalog_credential_files ("~/.qwen/...") via HOME; align HOME to
+    # the fixture so the pin is hermetic (never the operator's live file) and discriminating.
+    monkeypatch.setenv("HOME", str(tmp_path))
     path = _write_creds(tmp_path)
     # Age the file so any refresh write bumps its mtime into a new fingerprint bucket.
     old = time.time() - 1000

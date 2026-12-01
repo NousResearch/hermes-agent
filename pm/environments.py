@@ -371,6 +371,17 @@ def own_install_state_dir(project_root: Path) -> Path:
     return installs_root() / install_key(project_root)
 
 
+def committed_venv_under(project_root: Path, home: Path) -> Path | None:
+    """``own_state_committed_venv`` as a process started with ``HERMES_HOME=home`` would see it.
+
+    A client that starts a daemon for a home asks this before it picks the daemon's interpreter:
+    the daemon selects from that home's root, whatever home the client runs under. Raises
+    ``RuntimeError`` like ``committed_venv``.
+    """
+    state = get_default_hermes_root(home=home) / "installs" / install_key(project_root)
+    return _read_recorded_venv(state) or payload_venv(project_root)
+
+
 def _read_recorded_venv(state: Path) -> Path | None:
     path = state / "facts.json"
     try:

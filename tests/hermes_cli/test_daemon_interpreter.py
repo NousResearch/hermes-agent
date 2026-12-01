@@ -17,6 +17,22 @@ def _recording_interpreter(path, witness):
     path.chmod(0o700)
 
 
+def _commit_an_environment(root):
+    """A dependency environment committed for this install under the Hermes root *root*, as PM
+    records one after a sync."""
+    from pathlib import Path
+
+    from hermes_cli._startup_fast import project_root_str
+    from pm.environments import install_key
+    state = root / "installs" / install_key(Path(project_root_str()))
+    generation = state / "environments" / "g1"
+    generation.mkdir(parents=True)
+    (generation / "pyvenv.cfg").write_text(f"version = {sys.version_info[0]}.{sys.version_info[1]}.0\n",
+                                           encoding="utf-8")
+    (state / "facts.json").write_text(json.dumps({"packages": {"venv": {"environment": str(generation)}}}),
+                                      encoding="utf-8")
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike  # stub interpreters record their path then exit; reaped below
 def test_unmanaged_daemon_boots_on_the_committed_python(tmp_path, monkeypatch):
@@ -32,6 +48,7 @@ def test_unmanaged_daemon_boots_on_the_committed_python(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "executable", str(client))
     home = tmp_path / "home"
     home.mkdir(mode=0o700)
+    _commit_an_environment(home)
 
     child = start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 5)
     try:
@@ -41,6 +58,67 @@ def test_unmanaged_daemon_boots_on_the_committed_python(tmp_path, monkeypatch):
             child.kill()
             child.wait(timeout=5)
     assert witness.read_text(encoding="utf-8").strip() == str(store / "py" / "bin" / "python3")
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike  # stub interpreters record their path then exit; reaped below
+def test_an_install_with_nothing_committed_keeps_the_clients_interpreter(tmp_path, monkeypatch):
+    """A checkout that runs on its own environment, on a computer whose tool store records a Python
+    (an installed Hermes beside it, or ``HERMES_RUNTIME_DIR``): nothing is committed for this install,
+    so the bare store Python would exit with nothing to import. The client's interpreter carries the
+    packages."""
+    from hermes_cli import gateway_runtime_start as start
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "py"}}}), encoding="utf-8")
+    witness = tmp_path / "ran.txt"
+    _recording_interpreter(store / "py" / "bin" / "python3", witness)
+    client = tmp_path / "checkout-venv" / "bin" / "python"
+    _recording_interpreter(client, witness)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    monkeypatch.setattr(sys, "executable", str(client))
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+
+    child = start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 5)
+    try:
+        assert child.wait(timeout=10) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+    assert witness.read_text(encoding="utf-8").strip() == str(client)
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike  # stub interpreters record their path then exit; reaped below
+def test_the_daemons_home_decides_not_the_clients(tmp_path, monkeypatch):
+    """The daemon selects its environment under the root of the home it is started for. An
+    environment committed under the client's own root is not one the daemon will find there."""
+    from hermes_constants import get_default_hermes_root
+
+    from hermes_cli import gateway_runtime_start as start
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "py"}}}), encoding="utf-8")
+    witness = tmp_path / "ran.txt"
+    _recording_interpreter(store / "py" / "bin" / "python3", witness)
+    client = tmp_path / "checkout-venv" / "bin" / "python"
+    _recording_interpreter(client, witness)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    monkeypatch.setattr(sys, "executable", str(client))
+    _commit_an_environment(get_default_hermes_root())
+    home = tmp_path / "another-root"
+    home.mkdir(mode=0o700)
+
+    child = start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 5)
+    try:
+        assert child.wait(timeout=10) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+    assert witness.read_text(encoding="utf-8").strip() == str(client)
 
 
 @pytest.mark.platforms("linux")

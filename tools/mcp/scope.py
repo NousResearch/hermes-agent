@@ -16,6 +16,7 @@ whose own scope has none.
 
 from __future__ import annotations
 
+import contextvars
 from typing import Optional, Tuple, Union
 
 from tools.mcp.common import _core
@@ -80,6 +81,25 @@ def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None
         if _key_scope(key) == scope or _core._server_scope_keys.get(key) == scope:
             return None
         return key, _core._server_adopted_identities.get(key, {}).get(scope)
+
+
+class _AdmissionLapsed(Exception):
+    """The adopted connection no longer carries the identity this call was admitted under."""
+
+
+_UNGUARDED = object()
+# The identity digest the running foreign call was admitted under (``_UNGUARDED`` for a scope's own
+# connection). Set by ``tools.mcp.handlers._run_admitted`` around the attempt, read at session selection.
+_call_admission: contextvars.ContextVar = contextvars.ContextVar("mcp_call_admission", default=_UNGUARDED)
+
+
+def _check_call_admission(server) -> None:
+    """Raise :class:`_AdmissionLapsed` unless *server* still carries the identity the running foreign
+    call was admitted under. Called with no await before the call reads ``server.session``, i.e.
+    after any ``_rpc_lock`` wait: a reconnect publishes its digest before its session (#133722)."""
+    admitted = _call_admission.get()
+    if admitted is not _UNGUARDED and (admitted is None or getattr(server, "_resolved_identity", None) != admitted):
+        raise _AdmissionLapsed(getattr(server, "name", ""))
 
 
 # Ledgers keyed by connection key (``tools.mcp.client``).

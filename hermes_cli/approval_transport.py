@@ -111,6 +111,8 @@ def invoke_approval_transport(
     loop. A callback must return before the host timeout; late results are discarded and cannot
     authorize another request.
     """
+    if timeout_seconds <= 0:
+        return _deny("timeout")
     if not _transport_worker_slots.acquire(blocking=False):
         logger.warning("Approval transport worker capacity exhausted")
         return _deny("busy")
@@ -123,6 +125,8 @@ def invoke_approval_transport(
 
     def _run() -> None:
         try:
+            if time.monotonic() >= deadline:
+                return
             value = present(request)
             if inspect.isawaitable(value):
                 value = asyncio.run(_await_value(value))

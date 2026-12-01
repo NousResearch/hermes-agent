@@ -170,14 +170,25 @@ def _anthropic_gateway_key(base: str, key: str) -> str:
     return anthropic_foundry_key(_model_cfg(), base) if base_url_host_matches(base, "azure.com") else key
 
 
+def _is_anthropic_error_400(r) -> bool:
+    """A 400 proves route + auth only when the Messages API itself sent it (``{"type": "error",
+    "error": {...}}``); a proxy's HTML "Bad Host" 400 never reached Anthropic at all."""
+    try:
+        body = r.json()
+    except ValueError:
+        return False
+    return r.status_code == 400 and isinstance(body, dict) and body.get("type") == "error" and isinstance(body.get("error"), dict)
+
+
 def _probe_anthropic_gateway(name: str, base: str, key: str) -> ProbeResult:
     """The runtime posts to <base>/v1/messages there and gateways commonly have no GET /v1/models
-    (#66756); probing api.anthropic.com instead 401s a gateway token as "invalid API key" (#143023)."""
+    (#66756); probing api.anthropic.com instead 401s a gateway token as "invalid API key" (#143023).
+    *key* is already the one chat sends to *base* (:func:`_anthropic_gateway_key`)."""
     host = urlsplit(base).hostname or base
-    if not (key := _anthropic_gateway_key(base, key)):
+    if not key:
         return _row(name, "fail", f"(no key configured for {host})")
     r = _anthropic_messages_probe(base, key)
-    if r.status_code in (200, 400):  # an Anthropic-shaped 400 still proves route + auth
+    if r.status_code == 200 or _is_anthropic_error_400(r):
         return _row(name, "ok", f"({host})")
     if r.status_code in (401, 403):
         return _row(name, "fail", f"({host} rejected the key: HTTP {r.status_code})")
@@ -187,15 +198,17 @@ def _probe_anthropic_gateway(name: str, base: str, key: str) -> ProbeResult:
 def _probe_anthropic() -> ProbeResult:
     name = "Anthropic API"
     from hermes_cli.auth import get_anthropic_key
+    from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
     key = get_anthropic_key()
-    if not key:
-        return _skip(name)
     base = _anthropic_probe_base()
     try:
         import httpx
-        from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
         if _is_third_party_anthropic_endpoint(base):
-            return _probe_anthropic_gateway(name, base, key)
+            # The route's key may be its owning entry's or Foundry's, with no ANTHROPIC_* key set at all.
+            route_key = _anthropic_gateway_key(base, key)
+            return _probe_anthropic_gateway(name, base, route_key) if key or route_key else _skip(name)
+        if not key:
+            return _skip(name)
         from agent.anthropic_adapter import _COMMON_BETAS, _OAUTH_ONLY_BETAS, _CONTEXT_1M_BETA
         from agent.anthropic_credentials import _is_oauth_token
         is_oauth = _is_oauth_token(key)
@@ -226,7 +239,7 @@ def _probe_apikey_provider(pname, env_vars, default_url, base_env, supports_heal
         if base.rstrip("/").endswith("/anthropic"):
             # Anthropic-only gateway (no OpenAI-compat sibling, so no /models): probe the route the runtime uses.
             r = _anthropic_messages_probe(base, key)
-            if r.status_code == 400:  # Anthropic-shaped 400 still proves route + auth (#66756)
+            if _is_anthropic_error_400(r):  # still proves route + auth (#66756)
                 return _row(pname, "ok", label=label)
             if r.status_code == 403:
                 return _row(pname, "fail", "(access denied)", [f"Check {env_vars[0]} in .env"], label=label)

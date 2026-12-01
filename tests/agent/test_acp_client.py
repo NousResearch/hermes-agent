@@ -312,11 +312,15 @@ def test_text_only_response_never_requests_tools_or_protocol_correction(tmp_path
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_mixed_response_keeps_valid_calls_when_only_bad_call_is_corrected(tmp_path, stream):
+@pytest.mark.parametrize("repeat_equivalent", [False, True])
+def test_mixed_response_keeps_valid_calls_when_only_bad_call_is_corrected(tmp_path, stream, repeat_equivalent):
     original = (
         '<tool_call>{"id":"kept","function":{"name":"memory","arguments":"{}"}}</tool_call>\n'
         '<terminal_call>{"command":"df -h"}</terminal_call>')
     corrected = '<tool_call>{"id":"kept","function":{"name":"terminal","arguments":{"command":"df -h"}}}</tool_call>'
+    if repeat_equivalent:
+        # Same decoded arguments with a new ID and different whitespace must not repeat the action.
+        corrected = '<tool_call>{"id":"repeat","function":{"name":"memory","arguments":"{ }"}}</tool_call>\n' + corrected
     body = _CATALOG_SERVER.replace("for line in sys.stdin:", "turn = 0\nfor line in sys.stdin:")
     body = body.replace('elif method == "session/prompt":',
                         'elif method == "session/prompt":\n        turn += 1\n'

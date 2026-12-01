@@ -568,3 +568,51 @@ def test_hardline_blocks_before_selected_transport(monkeypatch):
 
     assert result["approved"] is False
     assert calls == []
+
+
+def test_selected_transport_rechecks_host_deadline_after_pre_hook(monkeypatch):
+    from tools import approval
+    manager = PluginManager()
+    _context(manager).register_approval_transport("phone", lambda request: request.respond("once"))
+    _configure_manual_guard(monkeypatch, approval, manager)
+    now = [100.0]
+    monkeypatch.setattr(approval_context.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"timeout": 300})
+
+    def hook(event, **kwargs):
+        if event == "pre_approval_request":
+            now[0] = 102.0
+
+    monkeypatch.setattr(approval_context, "_fire_approval_hook", hook)
+    with approval_context.bounded_approval_deadline(101.0):
+        result = approval_prompt._present_with_selected_transport(
+            command="df -h", description="disk check", pattern_key="native",
+            pattern_keys=["native"], session_key="session-a", surface="cli",
+            allow_session=True, allow_permanent=True)
+    assert result["choice"] == "deny"
+    assert result["failure"] == "timeout"
+
+
+def test_legacy_input_thread_join_uses_remaining_host_budget(monkeypatch):
+    from tools import approval_context, approval_prompt
+    now = [100.0]
+    monkeypatch.setattr(approval_context.time, "monotonic", lambda: now[0])
+    waits = []
+
+    class WaitingInputThread:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            now[0] = 100.5
+
+        def join(self, timeout):
+            waits.append(timeout)
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(approval_prompt.threading, "Thread", WaitingInputThread)
+    with approval_context.bounded_approval_deadline(101.0):
+        assert approval_prompt._read_choice("Allow?", 300) is None
+    assert waits == [0.5]

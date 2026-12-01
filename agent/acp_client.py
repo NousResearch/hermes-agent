@@ -60,8 +60,8 @@ _PROMPT_PREAMBLE = (
     "and sends the result in the next conversation transcript. Do not execute it yourself or invent the result.",
     "Native ACP tools may be used for other operations under their own permissions. "
     "If permission is denied, do not delegate or retry via another tool to bypass it.",
-    'Example tool request: <tool_call>{"id":"call_1","type":"function",'
-    '"function":{"name":"terminal","arguments":"{\\"command\\":\\"df -h\\"}"}}</tool_call>',
+    'Tool-call syntax (placeholders only, never execute this example): <tool_call>{"id":"call_1","type":"function",'
+    '"function":{"name":"TOOL_NAME_FROM_SCHEMA","arguments":"{\\"ARGUMENT_FROM_SCHEMA\\":\\"VALUE_FOR_CURRENT_TASK\\"}"}}</tool_call>',
     "Never invent alternate XML tags such as <terminal_call> or separate <arguments> blocks. "
     "A Hermes tool has NOT run until a Hermes tool result appears in the transcript.",
     "If no tool is needed, answer normally.",
@@ -689,9 +689,17 @@ class ACPClient:
                     "Return corrected requests using exactly this JSON structure, substituting "
                     "the tool name and JSON-encoded arguments from the available schemas: "
                     '<tool_call>{"id":"call_1","type":"function","function":'
-                    '{"name":"terminal","arguments":"{\\"command\\":\\"df -h\\"}"}}</tool_call>. '
+                    '{"name":"TOOL_NAME_FROM_SCHEMA","arguments":"{\\"ARGUMENT_FROM_SCHEMA\\":\\"VALUE_FOR_CURRENT_TASK\\"}"}}</tool_call>. '
                     f"Return only corrected tool-call blocks, then end your reply.\nMalformed response remainder:\n{remaining}",
         }]}
+
+    @staticmethod
+    def _tool_request_identity(call) -> tuple[str, str]:
+        try:
+            arguments = json.dumps(json.loads(call.function.arguments), sort_keys=True, separators=(",", ":"))
+        except ValueError:
+            arguments = call.function.arguments
+        return call.function.name, arguments
 
     @staticmethod
     def _merge_tool_repair(original: str, correction: str) -> str:
@@ -702,11 +710,11 @@ class ACPClient:
         corrected_calls, cleaned = _extract_tool_calls_from_text(correction)
         if not corrected_calls:
             raise RuntimeError("ACP agent did not return a corrected Hermes tool request.")
-        known = {(c.function.name, c.function.arguments) for c in original_calls}
+        known = {ACPClient._tool_request_identity(c) for c in original_calls}
         calls = original_calls[:]
         used_ids = {c.id for c in calls}
         for call in corrected_calls:
-            if (call.function.name, call.function.arguments) in known:
+            if ACPClient._tool_request_identity(call) in known:
                 continue
             call_id = call.id
             ordinal = len(calls) + 1

@@ -92,7 +92,7 @@ def _read_choice(prompt: str, timeout_seconds: int) -> str | None:
 
     thread = threading.Thread(target=get_input, daemon=True)
     thread.start()
-    thread.join(timeout=timeout_seconds)
+    thread.join(timeout=_ctx.cap_approval_timeout(timeout_seconds))
     return None if thread.is_alive() else result["choice"]
 
 
@@ -244,7 +244,7 @@ def _present_with_selected_transport(*, command: str, description: str, pattern_
     with human_input_request("approval", prompt=request.command, session_key=session_key) as human, \
             human_wait_window(session_key):
         result = invoke_approval_transport(
-            registered.present, request, timeout_seconds=timeout_seconds,
+            registered.present, request, timeout_seconds=_ctx.cap_approval_timeout(timeout_seconds),
             on_poll=activity_heartbeat("waiting for plugin approval transport"),
             is_interrupted=is_interrupted,
         )

@@ -11,6 +11,7 @@ import logging
 from typing import Any, Dict
 
 from tools.registry import registry
+from tools.schema_projection import project_tool_args_against_schema
 from tools.schema_sanitizer import resolve_local_schema_ref
 
 # Logger name kept as "model_tools": these messages were always emitted under
@@ -36,33 +37,11 @@ def project_tool_args(
     selected the handler. Explicit compatibility arguments from that same
     entry remain accepted, including legacy aliases and wrong-tool guards.
     """
-    if not args or not isinstance(args, dict):
-        return args
-
     if schema is None:
         schema = registry.get_schema(tool_name)
-    if not schema:
-        return args
-
-    params = schema.get("parameters") or {}
-    properties = params.get("properties") or {}
-
-    # JSON Schema: missing additionalProperties defaults to True (allow extra).
-    # Only strip when a schema explicitly forbids them.
-    if params.get("additionalProperties") is not False:
-        return args
-
-    declared = set(properties.keys()).union(compat_args)
-    unknown = set(args.keys()) - declared
-    if not unknown:
-        return args
-
-    logger.warning(
-        "project_tool_args: stripped unknown arguments for %s: %s",
-        tool_name, ", ".join(sorted(unknown)),
+    return project_tool_args_against_schema(
+        tool_name, args, schema=schema, compat_args=compat_args,
     )
-    return {k: v for k, v in args.items() if k in declared}
-
 
 def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Coerce string-typed args to their JSON-Schema types; originals kept on failure."""

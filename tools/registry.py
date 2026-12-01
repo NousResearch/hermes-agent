@@ -20,6 +20,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
 from tools.context import hosted_tool_refusal, run_async
+from tools.schema_projection import project_tool_args_against_schema
 
 logger = logging.getLogger(__name__)
 
@@ -1030,9 +1031,7 @@ class ToolRegistry:
         # are stripped just before the handler receives them.  The schema is
         # taken from the already scope-resolved entry so projection always
         # matches the handler that will execute.
-        from tools.arg_coercion import project_tool_args
-
-        args = project_tool_args(name, args, schema=entry.schema, compat_args=entry.compat_args)
+        args = project_tool_args_against_schema(name, args, schema=entry.schema, compat_args=entry.compat_args)
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``

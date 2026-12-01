@@ -294,15 +294,26 @@ def env_file_exists(env_path: Path) -> bool:
     return True  # an authoritative empty profile still occupies the dotenv layer
 
 
+#: Home key -> (snapshot version, the values the store's current publication put in os.environ).
 _PUBLICATIONS: dict[str, tuple[int, dict[str, str]]] = {}
-_PUBLISHED_NAMES: dict[str, set[str]] = {}
+#: Home key -> every name the store ever published there, revoked ones too. Both maps are replaced,
+#: never mutated, so they are read without ``_PUBLISH_LOCK``: publication holds that lock across the
+#: loader, which takes the config lock a secret read can already hold.
+_PUBLISHED_NAMES: dict[str, frozenset[str]] = {}
 
 
 def published_env_names(home):
     """Store-owned launch names, including revoked ones: never a frozen-env fallback."""
     from hermes_constants import hermes_home_key
-    with _PUBLISH_LOCK:
-        return set(_PUBLISHED_NAMES.get(hermes_home_key(home), ()))
+    return set(_PUBLISHED_NAMES.get(hermes_home_key(home), ()))
+
+
+def published_env_value(home, name: str) -> Optional[str]:
+    """The value the store's current publication in *home* put in ``os.environ`` for *name*: None once
+    a reload no longer publishes it (that reload dropped the mirror)."""
+    from hermes_constants import hermes_home_key
+    cell = _PUBLICATIONS.get(hermes_home_key(home))
+    return None if cell is None else cell[1].get(name)
 
 _PUBLISH_LOCK = threading.RLock()
 
@@ -365,7 +376,7 @@ def publish(snapshot, *, home, consumer=None, loader=None, **kwargs):
             result = loader(**kwargs)
             values = {k: _as_published(k, v) for k, v in new.items() if not stays_local(provider, k)}
             _PUBLICATIONS[key] = (snapshot.version, values)
-            _PUBLISHED_NAMES.setdefault(key, set()).update(values)
+            _PUBLISHED_NAMES[key] = _PUBLISHED_NAMES.get(key, frozenset()) | frozenset(values)
             return result
 
 

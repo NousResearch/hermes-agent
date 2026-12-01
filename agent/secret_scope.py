@@ -246,6 +246,19 @@ def _environ_or(name: str, default: Optional[str]) -> Optional[str]:
     return val if val is not None else default
 
 
+def _store_published(name: str, bound) -> bool:
+    """Whether ``os.environ``'s *name* is the selected store's mirror for the bound profile (the value its
+    current publication there holds): never a launch-env credential to fall back on, so a revoked key stays
+    revoked until the reload that drops the mirror. After that reload any value under the name is
+    another layer's (a project ``.env``'s, the launch env's) and falls through."""
+    from hermes_secret_routing import published_env_value, routed_provider
+    live = os.environ.get(name)
+    if live is None or routed_provider() is None:
+        return False
+    from hermes_constants import get_hermes_home
+    return live == published_env_value(bound.profile_home or get_hermes_home(), name)
+
+
 def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
     """Resolve a credential by env-var name, honoring the active profile scope.
 
@@ -263,7 +276,7 @@ def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
         val = bound.mapping.get(name)
         if val is not None:
             return val
-        return default if serves_routed_profile() else _environ_or(name, default)
+        return default if serves_routed_profile() or _store_published(name, bound) else _environ_or(name, default)
     if is_multiplex_active():
         launch_scope = _LAUNCH_BODY_SCOPE.get()
         if launch_scope is not None:

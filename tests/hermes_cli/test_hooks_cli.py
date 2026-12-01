@@ -201,6 +201,29 @@ class TestHooksDoctor:
         assert "not allowlisted" in out.lower()
         assert "skipped JSON smoke test" in out
 
+    @pytest.mark.platforms("linux")
+    @pytest.mark.parametrize("event, body, healthy", [
+        ("pre_llm_call", "echo 'ModuleNotFoundError: yaml' >&2\nexit 1", False),  # #162259
+        ("pre_llm_call", "printf '{}\\n'\nexit 2", False),  # exit 2 only blocks on a blocking event
+        ("pre_llm_call", "kill -TERM $$", False),
+        ("pre_tool_call", "printf '{}\\n'\nexit 2", True),  # a guard's block directive is not a failure
+    ], ids=["crash", "exit2-nonblocking", "signal", "exit2-block"])
+    def test_smoke_test_fails_a_hook_that_exits_nonzero(self, tmp_path, event, body, healthy):
+        """A hook that crashed on the synthetic payload rendered ✓ 'ran clean' and 'All shell hooks
+        look healthy' because doctor printed the exit code but never checked it (#162259)."""
+        script = _hook_script(tmp_path, f"#!/usr/bin/env bash\n{body}\n")
+        shell_hooks._record_approval(event, str(script))
+        cfg = {"hooks": {event: [{"matcher": "terminal", "command": str(script)}]}}
+        with patch("hermes_cli.config.load_config", return_value=cfg):
+            out = _run(SimpleNamespace(hooks_action="doctor"))
+        assert ("All shell hooks look healthy." in out) is healthy, out
+        if not healthy:
+            assert "1 issue(s) found" in out and "✗ on synthetic payload" in out, out
+        if body.startswith("echo"):
+            assert "exited with code 1" in out and "ModuleNotFoundError: yaml" in out, out
+        if body.startswith("kill"):
+            assert "killed by signal 15" in out, out
+
 
 def test_print_run_result_shows_decision_for_error_and_timeout():
     """A failing hook's decision must be printed, not hidden by early returns (#115968).

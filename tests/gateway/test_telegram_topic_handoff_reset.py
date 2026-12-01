@@ -59,7 +59,7 @@ async def test_handoff_suspended_after_its_switch_does_not_undo_a_newer_reset(tm
 
 
 @pytest.mark.asyncio
-async def test_reset_during_handoff_bind_is_not_overwritten_by_it(tmp_path):
+async def test_reset_during_handoff_bind_is_not_overwritten_by_it(tmp_path, monkeypatch):
     """A /new that switches the route while a handoff holds the bind lock (route checked, write not
     yet done) binds after it: the topic ends on the /new session and the handoff fails (#156538)."""
     from gateway import run_topics
@@ -84,8 +84,31 @@ async def test_reset_during_handoff_bind_is_not_overwritten_by_it(tmp_path):
     runner._hm_stop_owner_turn = AsyncMock()
     runner._cleanup_old_agent_for_reset = AsyncMock()
     runner._fire_session_reset_hooks = AsyncMock()
-    checked, go = threading.Event(), threading.Event()
-    lookup = db.routing.get_topic_binding_for_session
+    checked, go, reached = threading.Event(), threading.Event(), threading.Event()
+    lookup, record = db.routing.get_topic_binding_for_session, runner._record_telegram_topic_binding
+
+    class _ObservedLock:  # marks /new reaching its bind while the handoff holds the lock
+        def __init__(self):
+            self.inner = threading.Lock()
+
+        def locked(self):
+            return self.inner.locked()
+
+        def __enter__(self):
+            if self.inner.locked():
+                reached.set()
+            self.inner.acquire()
+
+        def __exit__(self, *exc):
+            self.inner.release()
+
+    def record_reset_binding(source, entry, **kw):  # /new's unguarded binding write, once done
+        record(source, entry, **kw)
+        if entry.session_id == "fresh":
+            reached.set()
+
+    monkeypatch.setattr(run_topics, "_TOPIC_SWITCH_BIND_LOCK", _ObservedLock())
+    runner._record_telegram_topic_binding = record_reset_binding
 
     def park_inside_bind_lock(**kw):  # the handoff's move lookup: route checked, write next
         if run_topics._TOPIC_SWITCH_BIND_LOCK.locked() and not checked.is_set():
@@ -99,7 +122,7 @@ async def test_reset_during_handoff_bind_is_not_overwritten_by_it(tmp_path):
     assert await asyncio.to_thread(checked.wait, 10)
     reset_task = asyncio.create_task(runner._handle_reset_command(_make_event("/new", thread_id=THREAD)))
     await asyncio.wait_for(reset_done.wait(), 10)
-    await asyncio.wait({reset_task}, timeout=1)  # unguarded, /new writes its binding here
+    assert await asyncio.to_thread(reached.wait, 10)  # /new is at its binding write (or waiting on the lock)
     go.set()
 
     await asyncio.wait_for(reset_task, 10)

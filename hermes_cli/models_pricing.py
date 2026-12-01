@@ -335,11 +335,8 @@ def _remember_usage_basis(cache_key: str, value: Any) -> None:
 def nous_usage_basis() -> Optional[dict[str, str]]:
     """``{"model_id", "name"}`` the caller's cached Nous catalog was priced against (window plans), or
     None. Cache-only: reads what the last ``/v1/models`` fetch for the current credential returned."""
-    try:
-        from hermes_cli.models import _pricing_profile_key
-        cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), "nous"))
-    except Exception:
-        return None
+    from hermes_cli.models import _pricing_profile_key
+    cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), "nous"))
     if cache_key is None or _cached_catalog(cache_key) is None:
         return None
     return _usage_basis_by_catalog.get(cache_key)

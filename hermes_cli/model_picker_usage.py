@@ -287,12 +287,9 @@ def usage_chip_label(model_id: str, pricing: Optional[dict[str, dict[str, Any]]]
 
 def usage_basis() -> Optional[dict[str, str]]:
     """``{"model_id", "name"}``: the base model the gateway priced this caller's Nous catalog against (sent
-    beside ``data``, never on a row), or None. Cache-only; never raises."""
-    try:
-        from hermes_cli.models_pricing import nous_usage_basis
-        return nous_usage_basis()
-    except Exception:
-        return None
+    beside ``data``, never on a row), or None. Cache-only."""
+    from hermes_cli.models_pricing import nous_usage_basis
+    return nous_usage_basis()
 
 
 def basis_line(model_ids: list[str], pricing: Optional[dict[str, dict[str, Any]]], lang: Optional[str] = None,

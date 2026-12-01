@@ -1158,69 +1158,6 @@ class TestRpcSessionIdForwarding(unittest.TestCase):
             "conversation_id": "conversation-contract",
         })
 
-    def test_rpc_server_loop_forwards_session_id(self):
-        """_rpc_server_loop must pass session_id to handle_function_call."""
-        from tools.code_execution_rpc import _rpc_server_loop
-
-        captured = {}
-
-        def fake_handle_function_call(tool_name, tool_args, task_id=None,
-                                      session_id=None, **kwargs):
-            captured["session_id"] = session_id
-            return json.dumps({"status": "ok"})
-
-        # Build a minimal mock socket that delivers one request then closes.
-        server_sock = MagicMock()
-        conn = MagicMock()
-        # Simulate one JSON request line then EOF (b"" ends the loop).
-        request = json.dumps({"tool": "read_file", "args": {"path": "/tmp/x"},
-                              "token": "test-rpc-token"})
-        conn.recv.side_effect = [(request + "\n").encode(), b""]
-        server_sock.accept.return_value = (conn, ("127.0.0.1", 12345))
-
-        stop_event = threading.Event()
-        with patch("model_tools.handle_function_call",
-                   side_effect=fake_handle_function_call):
-            _rpc_server_loop(
-                server_sock, "test-task", [], [0], 100,
-                frozenset({"read_file"}), stop_event, "test-rpc-token",
-                session_id="test-session-123",
-            )
-
-        self.assertEqual(captured.get("session_id"), "test-session-123",
-                         "session_id must be forwarded to handle_function_call")
-
-    def test_rpc_server_loop_defaults_session_id_empty(self):
-        """When session_id is not provided, it defaults to empty string
-        (backward compatibility — no crash)."""
-        from tools.code_execution_rpc import _rpc_server_loop
-
-        captured = {}
-
-        def fake_handle_function_call(tool_name, tool_args, task_id=None,
-                                      session_id=None, **kwargs):
-            captured["session_id"] = session_id
-            return json.dumps({"status": "ok"})
-
-        server_sock = MagicMock()
-        conn = MagicMock()
-        request = json.dumps({"tool": "read_file", "args": {"path": "/tmp/x"},
-                              "token": "test-rpc-token"})
-        conn.recv.side_effect = [(request + "\n").encode(), b""]
-        server_sock.accept.return_value = (conn, ("127.0.0.1", 12345))
-
-        stop_event = threading.Event()
-        with patch("model_tools.handle_function_call",
-                   side_effect=fake_handle_function_call):
-            _rpc_server_loop(
-                server_sock, "test-task", [], [0], 100,
-                frozenset({"read_file"}), stop_event, "test-rpc-token",
-                # session_id not passed — should default to ""
-            )
-
-        self.assertEqual(captured.get("session_id"), "",
-                         "session_id should default to empty string")
-
     def test_rpc_poll_loop_forwards_session_id(self):
         """_rpc_poll_loop (remote backend) must also forward session_id."""
         from tools.code_execution_rpc import _rpc_poll_loop

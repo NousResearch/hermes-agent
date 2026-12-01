@@ -33,6 +33,57 @@ def _origin_json(source) -> Optional[str]:
 class SessionRecoveryMixin:
     """SessionStore durable-row recovery and the SQLite side of routing transitions."""
 
+    def _poisoned_route_owner(self, session_key: str, session_id: str) -> Optional[dict[str, Any]]:
+        """The chat session a delegate child took *session_key*'s route from, reopened, or None.
+
+        Before #136225 a child's completion re-pinned the chat route onto the child with
+        ``switch_session``, which ended the chat's own session ``session_switch``. The route self-heal
+        now moves the chat off the child (``_is_session_ended_in_db``), but peer recovery refuses that
+        ended row and the user got a fresh conversation. The owner is proven only when: the child's
+        ``_delegate_from`` chain reaches a non-delegate row on this same route key; that row is live or
+        ended ``session_switch`` after the child started (the takeover's own stamp, not an earlier
+        boundary); and no other chat row on the key started after it (a later /new or /resume makes
+        that one the conversation, so the chat gets a fresh session as before). The owner is reopened
+        here, before the caller touches the route: a store failure raises with the route unchanged, so
+        the next message retries the proof rather than forking the chat. The child's row is untouched.
+        """
+        from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS
+        from gateway.session_lifecycle import is_delegate_child_row
+        from persistence import STORE_FAILURES
+        from persistence.conversation.sessions import SessionQuery, SessionWindow
+        store = self._persistence_for_key(session_key)
+        if store is None:
+            return None
+        try:
+            child = store.sessions.get(session_id)
+        except STORE_FAILURES:
+            return None  # unclassified: an ordinary stale route keeps main's tolerant recovery
+        if child is None or not is_delegate_child_row(child.as_session_row()):
+            return None
+        chain, row = {session_id}, child
+        while row is not None and is_delegate_child_row(row.as_session_row()):
+            parent = row.model_config.get("_delegate_from")
+            if not isinstance(parent, str) or parent in chain or len(chain) > _MAX_DELEGATE_PROVENANCE_HOPS:
+                return None
+            chain.add(parent)
+            row = store.sessions.get(parent)
+        if row is None or row.session_key != session_key or row.started_at > child.started_at:
+            return None
+        if row.ended_at is not None and (row.end_reason != "session_switch" or row.ended_at < child.started_at):
+            return None
+        on_key = store.sessions.list_sessions(
+            SessionQuery(session_key=session_key, include_children=True, project_compression_tips=False,
+                         include_archived=True, include_hidden=True),
+            SessionWindow(limit=None), compact_rows=True)
+        if any(other.session.session_id not in chain and other.session.started_at > row.started_at
+               and not is_delegate_child_row(other.session.as_session_row()) for other in on_key):
+            return None
+        store.sessions.reopen(row.session_id)
+        logger.warning("gateway.session: route %r was taken over by delegate session %s; handing it back "
+                       "to its chat session %s", session_key, session_id, row.session_id)
+        return {"id": row.session_id, "started_at": row.started_at, "last_activity_at": row.last_activity_at,
+                "message_count": row.message_count}
+
     def _resolve_profile_for_key(self, source: Optional[SessionSource] = None) -> Optional[str]:
         """Profile namespace for session keys: None when multiplexing is off (legacy
         ``agent:main``), else the pinned identity's runtime profile, ``source.profile`` or the

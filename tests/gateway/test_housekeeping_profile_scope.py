@@ -280,6 +280,66 @@ def test_single_profile_credential_chores_run_once_against_the_process_home(two_
     assert {k: [h for h, _ in v] for k, v in seen.items()} == {"curator": [a.name]}
 
 
+def _record_checkpoint_prunes(monkeypatch, homes, retention):
+    """Give each home a checkpoint base and its own ``checkpoints:`` config; record every real
+    prune as (checkpoint base, retention_days) instead of running git."""
+    from agent.checkpoints import maintenance
+
+    for home in homes:
+        (home / "checkpoints").mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text(
+            "checkpoints:\n"
+            "  auto_prune: true\n"
+            f"  retention_days: {retention[home.name]}\n"
+            "  min_interval_hours: 24\n",
+            encoding="utf-8")
+    pruned: list = []
+
+    def _prune(*, retention_days, checkpoint_base, **_kw):
+        pruned.append((checkpoint_base, retention_days))
+        return {"scanned": 0, "deleted_orphan": 0, "deleted_stale": 0, "errors": 0, "bytes_freed": 0}
+
+    monkeypatch.setattr(maintenance, "prune_checkpoints", _prune)
+    return pruned
+
+
+def test_multiplexed_checkpoint_prune_tick_prunes_every_served_profile_store(two_homes, monkeypatch):
+    """The checkpoint prune reaches each served profile's OWN store, under its OWN
+    ``checkpoints:`` config, and writes that store's own ``.last_prune``.
+
+    Registered bare, the chore resolved ``get_hermes_home()/checkpoints`` to the launch home on
+    every tick: a served profile's store was never pruned or gc'd and grew past
+    ``max_total_size_mb`` without bound (#145267). The 24h marker is per store, so 60 ticks
+    still cost one real prune per store.
+    """
+    from agent.secret_scope import set_multiplex_active
+
+    a, b = two_homes
+    pruned = _record_checkpoint_prunes(monkeypatch, (a, b), {a.name: 7, b.name: 3})
+
+    set_multiplex_active(True)
+    try:
+        _run_60_ticks(SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True)))
+    finally:
+        set_multiplex_active(False)
+
+    assert pruned == [(a / "checkpoints", 7), (b / "checkpoints", 3)], "a served store was never pruned"
+    assert (a / "checkpoints" / ".last_prune").exists()
+    assert (b / "checkpoints" / ".last_prune").exists()
+
+
+def test_single_profile_checkpoint_prune_tick_prunes_only_the_process_home(two_homes, monkeypatch):
+    """Control: multiplex off, the chore runs once per marker interval against the process home;
+    the named profile directory on disk is not visited."""
+    a, b = two_homes
+    pruned = _record_checkpoint_prunes(monkeypatch, (a, b), {a.name: 7, b.name: 3})
+
+    _run_60_ticks(SimpleNamespace(config=SimpleNamespace(multiplex_profiles=False)))
+
+    assert pruned == [(a / "checkpoints", 7)]
+    assert not (b / "checkpoints" / ".last_prune").exists()
+
+
 def test_multiplexed_plugin_update_check_visits_every_served_profiles_plugins(two_homes, monkeypatch):
     """The plugin update check runs once per served profile, against THAT profile's plugins dir
     and marker, under that profile's ``plugins:`` config. Unscoped it checked the launch home's

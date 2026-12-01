@@ -477,6 +477,14 @@ class TestProjectToolArgs:
             result = project_tool_args("test_tool", args)
         assert result == args
 
+    def test_malformed_properties_returns_args(self):
+        """Malformed strict schemas are left to argument validation rather than crashing dispatch."""
+        schema = {"name": "test_tool", "parameters": {
+            "type": "object", "properties": [], "additionalProperties": False,
+        }}
+        args = {"command": "ls"}
+        assert project_tool_args("test_tool", args, schema=schema) == args
+
     def test_strict_no_declared_properties_drops_unknown(self):
         """A strict empty or omitted properties map grants no arguments."""
         for properties in ({}, None):
@@ -561,6 +569,7 @@ class TestForceBypassIntegration:
             },
         }
         mock_entry.max_result_size_chars = None
+        mock_entry.project_unknown_args = True
         mock_entry.name = "terminal"
         mock_entry.toolset = "terminal"
 
@@ -675,6 +684,7 @@ class TestScopedSchemaProjection:
                 name="shared", toolset="test", schema=schema,
                 handler=handler, check_fn=None, requires_env=[],
                 is_async=False, description="test", emoji="t",
+                project_unknown_args=True,
             )
 
         strict_entry = _make_entry(strict_schema, strict_handler)

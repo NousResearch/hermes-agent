@@ -30,8 +30,12 @@ def project_tool_args_against_schema(
     if not schema:
         return args
 
-    params = schema.get("parameters") or {}
-    properties = params.get("properties") or {}
+    params = schema.get("parameters")
+    if not isinstance(params, dict):
+        return args
+    properties = params.get("properties", {})
+    if not isinstance(properties, dict):
+        return args
 
     # JSON Schema: missing additionalProperties defaults to True (allow extra).
     # Only strip when a schema explicitly forbids them.

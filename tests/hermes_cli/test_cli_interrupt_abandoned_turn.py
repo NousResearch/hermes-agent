@@ -34,7 +34,7 @@ class _Scenario:
     there: the base clears the old turn's interrupt from the lease wait, the fix joins the old worker.
     """
 
-    def __init__(self, rotate_to=None):
+    def __init__(self, rotate_to=None, steer_during_wait=None):
         from hermes_state import SessionDB
         from run_agent import AIAgent
 
@@ -55,6 +55,7 @@ class _Scenario:
         self.worker = None
         self.rotate_to = rotate_to  # compression published a child session before the monitor gave up
         self.overlapped = False
+        self.steer_during_wait = steer_during_wait  # a /steer typed while the next chat() waits
         clear = self.agent.clear_interrupt
 
         def clear_interrupt(*args, **kwargs):
@@ -77,6 +78,8 @@ class _Scenario:
         def joined(timeout=None):
             if not self.second_chat.is_set():
                 return None  # chat()'s 10 s post-interrupt wait passes at once: the worker outlives it
+            if self.steer_during_wait and not self.release.is_set():
+                self.agent.steer(self.steer_during_wait)
             self.release.set()
             return join(timeout)
 
@@ -87,8 +90,10 @@ class _Scenario:
         self.release.wait()
         stopped = bool(agent._interrupt_requested)
         self.turns[0]["stopped_by_interrupt"] = stopped
-        return {"final_response": "", "messages": list(COMPRESSED), "api_calls": 1,
-                "completed": not stopped, "interrupted": stopped}
+        result = {"final_response": "", "messages": list(COMPRESSED), "api_calls": 1,
+                  "completed": not stopped, "interrupted": stopped}
+        leftover = agent._drain_leftover_steer()  # what agent/turn_finalizer.py hands back
+        return {**result, "pending_steer": leftover} if leftover else result
 
     def patches(self):
         cli = self.cli
@@ -147,3 +152,22 @@ def test_wedged_turn_keeps_its_stop_and_the_message_stays_queued():
             assert any("Waiting for the interrupted turn" in line for line in printed)
     finally:
         s.release.set()
+
+
+def test_a_steer_the_stopping_turn_never_absorbed_still_reaches_the_model():
+    """A /steer typed while chat() waits lands on the stopping turn, whose finalizer hands it back in
+    ``pending_steer`` after its render already ran: it is queued as the next turn, never dropped."""
+    steer = "also check todo.md"
+    s = _Scenario(steer_during_wait=steer)
+    p_loop, p_creds, p_route, p_init = s.patches()
+    try:
+        with p_loop, p_creds, p_route, p_init:
+            s.cli.chat("long task that triggers compression")
+            pending = s.cli._pending_input.get_nowait()
+            s.second_chat.set()
+            assert s.cli.chat(pending) == "done"
+    finally:
+        s.release.set()
+
+    assert [t["user"] for t in s.turns[1:]] == [INTERRUPT]
+    assert s.cli._pending_input_items() == [steer], "the steer the stopping turn handed back was dropped"

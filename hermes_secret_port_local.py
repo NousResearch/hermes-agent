@@ -21,7 +21,8 @@ error, never a silent fallback onto the agent level.
 from __future__ import annotations
 
 import os
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -35,6 +36,14 @@ from hermes_secret_port import (
 def _enter(stack: ExitStack, lock: Callable[[], Any]) -> None:
     """Take the lock *lock* opens onto *stack*, to be released by closing the stack."""
     stack.enter_context(lock())
+
+
+def _env_lock(env_path: Path) -> Callable[[], Any]:
+    """Today's ``.env`` write lock for *env_path*, for a write to hold around its boundary: the
+    ``.env`` writers re-enter it through a plain null context (``hermes_cli.config._env_write_lock``),
+    so a writer's failure reaches the boundary inside the lock and the lock's exit never handles it."""
+    from hermes_cli.config import _env_write_lock
+    return partial(_env_write_lock, env_path)
 
 
 def _merge_own(store: dict[str, Any], provider: str, record: dict[str, Any]) -> None:
@@ -75,16 +84,15 @@ class LocalSecretStore(SecretStore):
     that can fail (the pin, the level, today's write lock) runs before the value (or record)
     is bound in any frame below the write method, and the write itself — the only code that
     binds the value — runs through :meth:`_run_writer`, the one boundary this class puts
-    around every writer it calls. The boundary's ``try`` sits inside every context manager
-    this backend holds around a writer (today's auth store lock, held across the load, the
-    merge and the save), so a writer's failure is caught before the lock's machinery unwinds
-    it: an ``__exit__`` hands the exception it is given to the generator it wraps and assigns
-    its ``__traceback__``, and a hostile writer's attribute hook would otherwise run right
-    there, while the record is still bound in the frames being unwound. Today's ``.env``
-    writers (``save_env_value``, ``remove_env_value``) take their own file lock inside
-    themselves, so that lock's exit is part of the writer: it re-raises the failure without
-    reading or logging it, and the boundary still receives it unread, but an attribute hook on
-    the writer's own exception would run there. The boundary records only
+    around every writer it calls. The boundary's ``try`` sits inside every lock a write holds
+    — today's auth store lock, held across the load, the merge and the save, and today's
+    ``.env`` lock, held around ``save_env_value`` / ``remove_env_value``, which re-enter it
+    through a plain null context — so a writer's failure is caught before any lock's machinery
+    unwinds it: an ``__exit__`` hands the exception it is given to the generator it wraps and
+    assigns its ``__traceback__``, and a hostile writer's attribute hook would otherwise run
+    right there, while the value (or record) is still bound in the frames being unwound. Each
+    lock is taken and released through the boundary too (:meth:`_run_locked`), never by a
+    ``with``, so its ``__exit__`` is handed no exception at all. The boundary records only
     that the write failed — it never reads the writer's exception, whose every attribute is
     text the failing code chose and a channel a hostile writer can carry the value through
     (an errno property that raises with the value it saw, an errno too large for Python to
@@ -150,9 +158,10 @@ class LocalSecretStore(SecretStore):
         """The one boundary every writer call crosses — today's ``save_env_value`` /
         ``remove_env_value``, the ``hermes_cli.auth`` store's load, merge and save, the copy
         of the record a write files: the only method that calls a writer, always from inside
-        any lock this backend takes around it, so a writer's failure is caught before it
-        reaches that lock's ``__exit__`` (a lock the writer takes inside itself, as the ``.env``
-        writers do, is the writer's own code; see the class docstring). The handler
+        every lock the write holds (the ``.env`` writers re-enter today's ``.env`` lock through
+        a plain null context), so a writer's failure is caught before it reaches any lock's
+        ``__exit__`` — a hostile exception's attribute hook must never be evaluated while the
+        value (or record) is still bound in a frame below this one. The handler
         records only that the write failed: the writer's exception — its message, type,
         errno, notes, group members, every attribute writer text — is never read and is gone
         with its traceback when the block exits. The value (or record) reached this frame
@@ -173,6 +182,29 @@ class LocalSecretStore(SecretStore):
             raise write_failure(operation, key) from None
         return result
 
+    def _run_locked(self, operation: str, key: str, lock: Callable[[], Any], *steps: tuple[Any, ...]) -> list[Any]:
+        """Run each ``(writer, *args)`` step through :meth:`_run_writer` while holding *lock*, taken
+        and released through the boundary as well and never by a ``with``: its ``__exit__`` is
+        handed no exception, never a writer's. A failed step or release raises one fixed error,
+        nothing chained, once the lock is released; an interrupt propagates unchanged. The steps,
+        and the value they carry, leave this frame before anything is raised out of it."""
+        held, results, failed = ExitStack(), [], False
+        try:
+            self._run_writer(operation, key, _enter, held, lock)
+            for step in steps:
+                results.append(self._run_writer(operation, key, *step))
+        except SecretWriteFailed:
+            failed = True
+        finally:
+            step = steps = ()
+            try:
+                self._run_writer(operation, key, held.close)
+            except SecretWriteFailed:
+                failed = True
+        if failed:
+            raise write_failure(operation, key) from None
+        return results
+
     def set(self, name: str, value: str, *, level: str) -> None:
         refusal = None
         try:
@@ -191,12 +223,12 @@ class LocalSecretStore(SecretStore):
         if refusal is not None:
             del value
             raise refusal
-        from hermes_cli.config import save_env_value
+        from hermes_cli.config import get_env_path, save_env_value
         try:
             # The write itself — the only code that binds the value (the writer runs inside
-            # _run_writer, below this frame), and this frame's own binding leaves it as any
-            # error unwinds it, however the write fails.
-            self._run_writer("set", name, save_env_value, name, value)
+            # _run_writer, below this frame, with today's .env lock held around it), and this
+            # frame's own binding leaves it as any error unwinds it, however the write fails.
+            self._run_locked("set", name, _env_lock(get_env_path()), (save_env_value, name, value))
         finally:
             del value
 
@@ -215,18 +247,22 @@ class LocalSecretStore(SecretStore):
         del level
         if refusal is not None:
             raise refusal
-        from hermes_cli.config import remove_env_value
+        from hermes_cli.config import get_env_path, remove_env_value
         # The delete is a write the same way a set is: today's writer reads the file, drops
         # the key from the lines it holds and replaces the file atomically, so its failure —
         # a disk that fills at the replace, with the stored secrets still bound in the
-        # writer's own frames — is caught inside the same boundary and replaced by the
-        # port's fixed error, never read and never the error the caller sees. The bool is the
-        # view's, read before and after: a launch-environment-only name has no .env line and the
-        # writer drops it from the live environment, but a frozen launch snapshot (multiplexing)
-        # still serves it, and that delete removed nothing the view reads.
-        had = self._run_writer("delete", name, self._in_view, name)
-        self._run_writer("delete", name, remove_env_value, name)
-        return had and not self._run_writer("delete", name, self._in_view, name)
+        # writer's own frames — is caught inside the same boundary, inside today's .env lock,
+        # and replaced by the port's fixed error, never read and never the error the caller
+        # sees. A home that does not exist holds no .env to rewrite, and taking the lock would
+        # create it. The bool is the view's, read before and after under the same lock: a
+        # launch-environment-only name has no .env line and the writer drops it from the live
+        # environment, but a frozen launch snapshot (multiplexing) still serves it, and that
+        # delete removed nothing the view reads.
+        env_path = get_env_path()
+        lock = _env_lock(env_path) if self._run_writer("delete", name, env_path.parent.is_dir) else nullcontext
+        had, _removed, still = self._run_locked("delete", name, lock, (self._in_view, name),
+                                                (remove_env_value, name), (self._in_view, name))
+        return had and not still
 
     def _in_view(self, name: str) -> bool:
         return name in self._resolved()

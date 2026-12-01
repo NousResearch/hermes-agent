@@ -323,9 +323,15 @@ def _planted_here(exc: BaseException) -> BaseException:
 #: writer sits on, monkeypatched by the hostile-writer tests (the delete's writer included: a
 #: delete is a write the same way a set is, and so is its read of the view it reports on; the
 #: auth write's load and merge as well as its save). A writer called anywhere but through the
-#: write's boundary surfaces its own failure here, in place of the port's fixed one.
+#: write's boundary surfaces its own failure here, in place of the port's fixed one. The ``.env``
+#: rows also break today's writer from inside, at its atomic replace (under the ``.env`` lock it
+#: takes itself), and the taking of that lock.
 _WRITE_SEAMS = {"set": ("set", "hermes_cli.config.save_env_value"),
+                "set lock": ("set", "hermes_cli.config._env_write_lock"),
+                "set replace": ("set", "hermes_cli.config.atomic_replace"),
                 "delete": ("delete", "hermes_cli.config.remove_env_value"),
+                "delete lock": ("delete", "hermes_cli.config._env_write_lock"),
+                "delete replace": ("delete", "hermes_cli.config.atomic_replace"),
                 "delete view": ("delete", "tui_gateway.launch_profile_policy.owner_secret_scope"),
                 "set_auth": ("set_auth", "hermes_cli.auth._save_auth_store"),
                 "set_auth lock": ("set_auth", "hermes_cli.auth._auth_store_lock"),
@@ -385,8 +391,9 @@ def test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own(tmp
 
 @pytest.mark.parametrize("seam", sorted(_WRITE_SEAMS))
 def test_a_writers_exception_never_reaches_a_context_managers_exit(tmp_path, monkeypatch, seam):
-    """A context manager the store holds across a write — today's auth store lock — unwinds a
-    failed write by handing the writer's exception to the generator it wraps: ``__exit__``
+    """A context manager held across a write — today's auth store lock, and today's ``.env``
+    lock, which the ``.env`` writers take inside themselves — unwinds a failed write by handing
+    the writer's exception to the generator it wraps: ``__exit__``
     throws it in and then assigns its ``__traceback__``, and a hostile exception's attribute
     hook runs right there, while the value (or record) is still bound in the frames being
     unwound — an observer's log handler it reaches keeps the live exception, and the

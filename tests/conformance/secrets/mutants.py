@@ -40,7 +40,8 @@ read-modify-write propagates the stored secrets in its own frames; and
 and ``local_merges_the_auth_record_outside_the_boundary`` each run one step of the auth write as a
 direct call, so that step's failure surfaces in place of the port's fixed error, as
 ``local_delete_reads_the_view_outside_the_boundary`` does with the delete's read of the view it
-reports on. Against the
+reports on; ``local_takes_the_env_lock_inside_the_boundary`` holds no ``.env`` lock around a set's
+or a delete's boundary, so today's writer's own lock exit handles its failure. Against the
 leveled reference backend: ``reference_reads_ignore_tenant`` drops the tenant half of the pin,
 ``reference_writes_skip_the_administration_check`` drops the administration check,
 ``reference_owner_wide_resolves_everywhere`` resolves another owner's entries,
@@ -512,6 +513,16 @@ def local_takes_the_auth_lock_outside_the_boundary(monkeypatch):
     monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with())
 
 
+def local_takes_the_env_lock_inside_the_boundary(monkeypatch):
+    """A set or a delete holds no ``.env`` lock around its boundary, so today's writer takes that
+    lock inside the boundary itself: a failure at the writer's atomic replace reaches the lock's
+    ``__exit__``, which assigns the exception's ``__traceback__`` while the writer's frames still
+    bind the value (or the stored lines)."""
+    from contextlib import nullcontext
+    import hermes_secret_port_local as local
+    monkeypatch.setattr(local, "_env_lock", lambda env_path: nullcontext)
+
+
 def local_loads_the_auth_store_outside_the_boundary(monkeypatch):
     """The auth write loads today's store with a direct call inside the lock: a load that fails
     surfaces its own error, whatever text it carries, in place of the port's fixed one."""
@@ -923,6 +934,10 @@ MUTANTS = {
         local_takes_the_auth_lock_outside_the_boundary,
         "tests/conformance/secrets/test_local.py::"
         "test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own[set_auth lock-message]"),
+    "local_takes_the_env_lock_inside_the_boundary": (
+        local_takes_the_env_lock_inside_the_boundary,
+        "tests/conformance/secrets/test_local.py::"
+        "test_a_writers_exception_never_reaches_a_context_managers_exit[set replace]"),
     "local_loads_the_auth_store_outside_the_boundary": (
         local_loads_the_auth_store_outside_the_boundary,
         "tests/conformance/secrets/test_local.py::"

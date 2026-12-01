@@ -43,11 +43,12 @@ pass — an implementation never mutates any frame it does not own. Every load a
 that can fail — the pin, the level, the write lock, the store a record's write merges into —
 runs BEFORE the value (or record) is bound in any frame below the port's own write method,
 and the write itself — the only code that binds the value — runs through the backend's one
-writer boundary, the private helper that calls every writer: its ``try`` sits inside any
-lock the backend takes around a writer, so a writer's failure is caught before that lock's
-``__exit__`` is handed it (an ``__exit__`` assigns the exception's ``__traceback__``, and a
-hostile writer's attribute hook would otherwise run while the record is still bound in the
-frames being unwound; a lock a writer takes inside itself is the writer's own code), and the
+writer boundary, the private helper that calls every writer: its ``try`` sits inside every
+lock the write holds, so a writer's failure is caught before any lock's ``__exit__`` is
+handed it (an ``__exit__`` assigns the exception's ``__traceback__``, and a hostile writer's
+attribute hook would otherwise run while the record is still bound in the frames being
+unwound; a backend whose writers take their own lock holds that lock around the boundary
+itself, as the local backend does with today's ``.env`` lock), and the
 boundary calls nothing that logs with the live exception
 (``exc_info``): another component's log handler may keep the record and render its
 traceback frames later. The port's own refusals keep the messages the port wrote for them,

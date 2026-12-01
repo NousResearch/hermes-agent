@@ -308,9 +308,21 @@ def _config_credential_source(cfg: dict) -> str:
         provider = resolve_provider(provider_raw or "auto")
     except AuthError:  # no provider configured, or an unknown name (_validate_model_config reports that)
         return ""
+    # Local-server aliases (ollama, vllm, llamacpp, local) resolve to custom, and LM Studio runs
+    # keyless on loopback: the runtime accepts both without a key.
+    if provider in {"custom", "lmstudio"} and _keyless_local_endpoint_ok(provider, base_url, provider_raw):
+        return f"custom endpoint {base_url}" if base_url else f"local {provider} endpoint"
     if provider != "custom" and _provider_credential_present(provider):
         return f"for provider '{provider}'"
     return ""
+
+
+def _keyless_local_endpoint_ok(provider: str, base_url: str, provider_raw: str) -> bool:
+    from hermes_cli.runtime_provider import _config_base_url_trustworthy_for_bare_custom, _loopback_hostname
+    from utils import base_url_hostname
+    if provider == "custom":
+        return _config_base_url_trustworthy_for_bare_custom(base_url, provider_raw)
+    return not base_url or _loopback_hostname(base_url_hostname(base_url))
 
 
 def _check_custom_provider_key_env(cfg: dict, provider_raw: str, issues: list) -> None:

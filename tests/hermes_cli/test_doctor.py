@@ -1754,9 +1754,12 @@ _INLINE_KEY_CONFIG = (
         ('{"model": {"provider": "gemini"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
         ('{"model": {"provider": "openrouter"}}', _TEMPLATE_ENV, False, "pool"),
         ('{"model": {"provider": "custom", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "ollama", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "lmstudio", "base_url": "http://127.0.0.1:1234/v1"}}', _TEMPLATE_ENV, False, True),
     ],
     ids=["commented-template-and-base-url-only", "inline-config-key", "oauth-login", "env-key",
-         "registry-key-outside-the-old-name-list", "another-providers-key", "pool-only-key", "keyless-local-endpoint"],
+         "registry-key-outside-the-old-name-list", "another-providers-key", "pool-only-key", "keyless-local-endpoint",
+         "keyless-local-server-alias", "keyless-lmstudio"],
 )
 def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
     monkeypatch, tmp_path, config_text, env_text, nous_logged_in, configured,

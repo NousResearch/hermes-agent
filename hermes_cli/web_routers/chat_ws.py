@@ -276,9 +276,8 @@ async def console_ws(ws: WebSocket) -> None:
     async def run_command(line: str, *, confirmed: bool, command_id: int) -> None:
         nonlocal active_task
         # A command is work a retiring backend must wait for (or refuse), like an agent turn.
-        with retirement.work() as admitted:
-            if admitted:
-                return await run_admitted_command(line, confirmed=confirmed, command_id=command_id)
+        if retirement.acquire():
+            return await run_admitted_command(line, confirmed=confirmed, command_id=command_id)
         if command_id == command_generation:
             active_task = None
         await out.error_then_complete("Hermes is restarting; run the command again in a moment.", line, command_id,
@@ -287,9 +286,16 @@ async def console_ws(ws: WebSocket) -> None:
     async def run_admitted_command(line: str, *, confirmed: bool, command_id: int) -> None:
         nonlocal active_task, pending_confirmation, command_generation
         scope = InterruptScope()
-        worker = _get_console_executor().submit(
-            _execute_console_line, engine, line, confirmed=confirmed, profile=profile, scope=scope,
-        )
+        try:
+            worker = _get_console_executor().submit(
+                _execute_console_line, engine, line, confirmed=confirmed, profile=profile, scope=scope,
+            )
+        except BaseException:
+            retirement.release()
+            raise
+        # The worker thread, not this waiter, owns the admission: a timed-out or cancelled command
+        # whose thread is still running keeps a retiring backend waiting until the thread ends.
+        worker.add_done_callback(lambda _worker: retirement.release())
         try:
             result = await _wait_for_console_worker(worker)
         except asyncio.CancelledError:
@@ -302,7 +308,7 @@ async def console_ws(ws: WebSocket) -> None:
                 await out.error_then_complete(
                     "Command timed out. Hermes Console returned to the prompt.", line, command_id, "timeout",
                 )
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- any command failure ends at its prompt; traceback logged
             if command_id == command_generation:
                 pending_confirmation = None
                 _log.exception("console command failed")

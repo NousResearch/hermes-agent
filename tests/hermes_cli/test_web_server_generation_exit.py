@@ -259,3 +259,47 @@ def test_an_open_browser_connection_holds_the_dashboard(tmp_path, fence, monkeyp
     assert _retire_once(tmp_path, fence) is False
     sockets.on_close()
     assert user_session_open() == ""
+
+
+def test_a_console_command_outliving_its_timeout_still_holds_the_dashboard(tmp_path, fence, monkeypatch):
+    """The console gives up waiting on a command after its timeout, but the command's thread may run
+    on: that thread, not the abandoned wait, decides when the dashboard may retire."""
+    import threading
+
+    from starlette.testclient import TestClient
+
+    from hermes_cli import web_server
+    from hermes_cli.console_engine import ConsoleResult, HermesConsoleEngine
+    from hermes_cli.web_routers import chat_ws
+
+    monkeypatch.setattr(chat_ws, "_CONSOLE_COMMAND_TIMEOUT_SECONDS", 0.03)
+    monkeypatch.setattr(chat_ws, "_CONSOLE_UNWIND_TIMEOUT_SECONDS", 0.03)
+    monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
+    monkeypatch.setattr(web_server.app.state, "bound_host", None, raising=False)
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def execute(self, line, *, confirmed=False):  # ignores the interrupt, like a blocking install
+        started.set()
+        try:
+            assert release.wait(30)
+            return ConsoleResult("ok", command=line)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(HermesConsoleEngine, "execute", execute)
+    client = TestClient(web_server.app)
+    try:
+        with client.websocket_connect("/api/console?token=" + web_server._SESSION_TOKEN) as ws:
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json({"type": "input", "line": "status"})
+            assert started.wait(10)
+            assert ws.receive_json()["type"] == "error"
+            assert ws.receive_json()["status"] == "timeout"
+        assert not finished.is_set()
+        assert _retire_once(tmp_path, fence) is False, f"live console thread lost admission: {fence.active_count()}"
+        release.set()
+        wait_until(lambda: fence.active_count() == 0, timeout=30, what="the thread's admission to be released")
+        assert _retire_once(tmp_path, fence) is True
+    finally:
+        release.set()
+        client.close()

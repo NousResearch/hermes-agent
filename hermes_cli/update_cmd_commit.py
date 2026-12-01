@@ -101,7 +101,7 @@ POST_MOVE_MODULES = (
     "hermes_cli.update_cmd_fleet_unit_budget",
     "hermes_cli.update_serve_obligations",
     "pm.lock",
-    "tools.environments.local",
+    "terminal_backends.local",
 )
 
 

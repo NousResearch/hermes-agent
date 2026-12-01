@@ -54,7 +54,7 @@ def _check_vault_available() -> bool:
     agent can offer to remember a login the first time it meets a form; hiding the tool until an item
     exists meant nobody ever discovered the feature. Deferral keeps that presence nearly free."""
     from agent.browser_page_registry import list_providers
-    from tools.browser_session_cdp import get_cdp_override_raw
+    from browser.session_cdp import get_cdp_override_raw
     from tools.browser_use_cli import browser_exec_available
     return bool(browser_exec_available() or get_cdp_override_raw() or list_providers())
 
@@ -241,13 +241,13 @@ def _ensure_supervisor(task_id: str):
     """The supervisor for ``task_id`` (browser_exec attaches one on every call), attaching one on demand to
     the task's session CDP endpoint when none is running. None when no endpoint is known; a fill then
     refuses rather than touching argv."""
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+    from browser.supervisor import SUPERVISOR_REGISTRY
 
     supervisor = SUPERVISOR_REGISTRY.get(task_id)
     if supervisor is not None:
         return supervisor
-    from tools.browser_session import session_for_task
-    from tools.browser_session_cdp import get_dialog_policy_config, resolve_cdp_override
+    from browser.session import session_for_task
+    from browser.session_cdp import get_dialog_policy_config, resolve_cdp_override
 
     cdp_url = str(session_for_task(task_id).get("cdp_url") or "")
     if not cdp_url:
@@ -327,7 +327,7 @@ def _human_lease_refusal(task_id: str) -> Optional[dict[str, Any]]:
     from tools.browser_vault_preview import active_page
     if active_page() is not None or not _bot_desktop_browser_session(task_id):
         return None
-    from tools.bot_desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease
     try:
         _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as exc:
@@ -1218,7 +1218,7 @@ def _confirm_payment_fill(label: str, origin: str) -> bool:
     """Human confirmation before a card is written into a page: a prompt injection that reaches a checkout
     must not be able to spend. Routes through the approval surface of the active session (gateway button
     round-trip or CLI panel); headless sessions cannot confirm and the fill is refused."""
-    from tools.approval_prompt import request_elicitation_consent
+    from approval.prompt import request_elicitation_consent
 
     return request_elicitation_consent(
         f"Fill payment card '{label}' on {origin}",
@@ -1263,7 +1263,7 @@ BROWSER_VAULT_SCHEMA = {
 
 
 def _bot_desktop_browser_session(task_id: Optional[str]) -> bool:
-    from tools.browser_session import session_for_task, shares_bot_desktop_browser
+    from browser.session import session_for_task, shares_bot_desktop_browser
     return shares_bot_desktop_browser(session_for_task(task_id))
 
 
@@ -1275,7 +1275,7 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
     One exception: removing an operation's own stamps (``_stamps_removed``) still runs after a
     takeover. It reads and writes no value, moves no focus and fires no event, and the stamps carry
     a per-operation name that nothing else would ever remove."""
-    from tools.browser_session import run_fenced, session_for_task
+    from browser.session import run_fenced, session_for_task
 
     res = run_fenced(session_for_task(task_id), lambda: {"raw": fn()})
     return res["raw"] if "raw" in res else json.dumps(res)

@@ -244,7 +244,7 @@ def test_model_is_never_an_agent_choice(matrix_env):
     """No generation tool advertises a ``model`` parameter, and a ``model`` smuggled into the call
     is ignored: the configured ``video_gen.model`` is what reaches the provider request."""
     import tools.video_generation_tool as vt
-    import tools.xai_video_tools as xt
+    import plugins.video_gen.xai as xt
     home, fal_calls, _ = matrix_env
 
     result = _invoke_tool(

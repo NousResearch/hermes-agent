@@ -56,7 +56,7 @@ def source_child_env() -> dict[str, str]:
     ONLY the per-fetch view under multiplex, so no sibling profile's secrets leak."""
     source_env = get_source_environment()
     if source_env is os.environ:
-        from tools.environments.local import build_subprocess_env
+        from terminal_backends.local import build_subprocess_env
 
         return build_subprocess_env(scrub_secrets=False, inherit_profile_home=False)
     return dict(source_env)

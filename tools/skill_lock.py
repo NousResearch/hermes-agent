@@ -239,7 +239,7 @@ _XARGS_OPTIONS_WITH_ARG = frozenset({"-n", "-I", "-L", "-P", "-d", "-E", "-s", "
 
 
 def _strip_wrappers(argv: list[str]) -> list[str]:
-    from tools.self_repo_guard import _WRAPPER_OPTIONS_WITH_ARG
+    from approval.detection.self_repo_guard import _WRAPPER_OPTIONS_WITH_ARG
     while argv:
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
             argv = argv[1:]

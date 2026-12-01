@@ -36,6 +36,7 @@ from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wordi
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes
+from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
 from agent.inline_tool_executors import (
@@ -55,13 +56,13 @@ from agent.tool_dispatch_helpers import (
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from tools.terminal_tool_lifecycle import get_active_env
-from tools.thread_context import propagate_context_to_thread
-from tools.tool_result_storage import (
+from tools.context import propagate_context_to_thread
+from tools.results import (
     maybe_persist_tool_result,
     enforce_turn_budget,
     extract_persisted_path,
 )
-from tools.budget_config import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
+from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
 
 
@@ -152,19 +153,19 @@ _AUTHORIZATION_GATE_LOCK_TIMEOUT_S = 360.0
 
 
 def _authorization_gate_lock_timeout() -> float:
-    """Authorization-lock bound = ``tools.approval_human_wait.human_wait_ceiling`` (approval timeout +
+    """Authorization-lock bound = ``approval.human_wait.human_wait_ceiling`` (approval timeout +
     margin, capped so it can't overflow Lock.acquire): never break serialization while a
     prompt is answerable, never let a wedged holder park workers forever. Deliberately NOT
     min()'d with the fallback so the gate never gives up early.
 
-    Delegates to ``tools.approval_human_wait.human_wait_ceiling`` — the same bound that clamps a human-wait window's
+    Delegates to ``approval.human_wait.human_wait_ceiling`` — the same bound that clamps a human-wait window's
     deadline contribution — so the two can't drift. Long enough that serialization is never broken while a
     legitimate approval prompt is still answerable; short enough that a wedged holder (hanging
     ``pre_tool_call`` plugin, dead approval client) cannot park other workers forever (#79719). Resolved
     once per gate (per batch), so a mid-process ``approvals.timeout`` change applies from the next batch.
     """
     try:
-        from tools.approval_human_wait import human_wait_ceiling
+        from approval.human_wait import human_wait_ceiling
 
         # human_wait_ceiling is platform-safety-capped (agent/deadline.py MAX_SAFE_TIMEOUT_S): a huge
         # approvals.timeout can no longer overflow Lock.acquire's time_t on macOS (#83220). Deliberately NOT
@@ -326,6 +327,7 @@ class _ToolCallRef:
         return result
 
     def emit_invalid_arguments(self, agent, result: str) -> None:
+        turn_tool_tally.count_attempt(agent)  # every unparseable call passes here once, both batch paths
         self.emit_post(
             agent, result, trace=[],
             status="error", error_type="invalid_tool_arguments", error_message="Tool arguments must be a valid JSON object",
@@ -489,7 +491,7 @@ class _ConcurrentToolAuthorizationGate:
 
     The acquire is BOUNDED: on expiry the worker prompts unserialized rather than starving
     the batch behind a wedged plugin/approval client. Exclusion is measured at the SOURCE
-    of the human wait (``tools.approval.human_wait_seconds``), NOT as gate residency —
+    of the human wait (``approval.gate.human_wait_seconds``), NOT as gate residency —
     residency-based exclusion let a wedged plugin keep the deadline from ever firing.
 
     Serialization keeps concurrent approval prompts from interleaving on the user's screen. The acquire is
@@ -512,7 +514,7 @@ class _ConcurrentToolAuthorizationGate:
             # Snapshot on the SUBMITTING thread: excluded_seconds() is polled from the
             # batch wait loop, whose context may differ from the workers'.
             try:
-                from tools.approval_context import get_current_session_key
+                from approval.context import get_current_session_key
 
                 self._session_key = get_current_session_key()
             except Exception:
@@ -525,7 +527,7 @@ class _ConcurrentToolAuthorizationGate:
 
     def _human_wait_seconds(self) -> float:
         try:
-            from tools.approval_human_wait import human_wait_seconds
+            from approval.human_wait import human_wait_seconds
 
             return human_wait_seconds(self._session_key)
         except Exception:
@@ -587,7 +589,7 @@ def _interrupt_worker_tids(agent, tids, *, reason=_NO_REASON) -> None:
 def _set_worker_activity_callback(agent) -> None:
     """The activity callback is thread-local: bind it on THIS thread so tool-layer heartbeats fire."""
     with contextlib.suppress(Exception):
-        from tools.environments.base import set_activity_callback
+        from terminal_backends.environment import set_activity_callback
 
         set_activity_callback(agent._touch_activity)
 
@@ -611,7 +613,7 @@ def _run_tool_activity_heartbeat(
     executor raises (``_interrupt_worker_tids``). Otherwise a tool wedged in a kernel probe
     keeps reporting "activity" for the rest of the run and the inactivity watchdog, the second
     line of defense, can never fire (#111922)."""
-    from tools.interrupt import is_thread_interrupted
+    from tools.context import is_thread_interrupted
 
     try:
         while not stop_event.wait(interval):
@@ -710,7 +712,7 @@ def _dispatch_authorized_once(
     # Deny-by-default for a hosted scope, before plugin hooks, guardrails or any executor: every
     # sequential, concurrent and batched call reaches its executor (inline, memory provider, context
     # engine, registry) only through here.
-    from tools.hosted_tool_policy import hosted_tool_refusal
+    from tools.context import hosted_tool_refusal
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
@@ -756,9 +758,9 @@ def _dispatch_authorized_once(
     from agent.terminal_approval_batch import prepare_current_terminal
     prepare_current_terminal(ref)
     _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
-    from agent.tool_progress_relay import bound_tool_progress
+    from tools.context import bound_tool_progress
     from tools.connectors.data_use import collect_data_use
-    from tools.mcp_elicitation_form import bound_form_asker  # MCP elicitation asks on this turn's clarify surface
+    from tools.mcp.elicitation_form import bound_form_asker  # MCP elicitation asks on this turn's clarify surface
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
             bound_form_asker(getattr(agent, "clarify_callback", None)):
         try:
@@ -767,6 +769,7 @@ def _dispatch_authorized_once(
             state.data_use = frozenset(data_use)
 
 
+@turn_tool_tally.track_attempt
 def _run_agent_tool_execution_middleware(
     agent,
     *,
@@ -790,7 +793,7 @@ def _run_agent_tool_execution_middleware(
 
     trace = middleware_trace if middleware_trace is not None else []
     state = _ManagedToolResult(result=None, args=function_args, middleware_trace=trace, blocked=False, dispatched=False)
-    from tools.hosted_tool_policy import hosted_tool_refusal
+    from tools.context import hosted_tool_refusal
     if hosted_tool_refusal(function_name) is not None:
         # Refused in a hosted scope before Relay and every request/execution middleware: no
         # host-side callback sees, rewrites or acts on a call that will not run.

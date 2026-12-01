@@ -16,6 +16,7 @@ import time
 from typing import Any, Dict, Iterable, Optional, TYPE_CHECKING
 
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
+from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
@@ -58,6 +59,32 @@ def usage_allowance_spent(error_context: Optional[dict[str, Any]]) -> bool:
     message = str((error_context or {}).get("message") or "").lower()
     return bool((error_context or {}).get("subscription_window")) or any(
         t in reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(t in message for t in _USAGE_LIMIT_MESSAGE_TOKENS)
+
+
+def first_429_rotates(error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str]) -> bool:
+    """Rotate on the first 429 instead of retrying the same credential: the allowance is spent, or the
+    provider's reset outlasts a live wait AND an idle sibling can take over. A sole credential keeps its
+    one retry for the long wait: benching it first would leave the next selection with nothing (#147070)."""
+    return usage_allowance_spent(error_context) or (
+        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model))
+
+
+def _idle_sibling(pool: Any, failed: Any, model: Optional[str]) -> bool:
+    """Another entry, on a different key, that is neither benched nor cooling down for *model*."""
+    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED
+    failed_id, failed_key = getattr(failed, "id", None), getattr(failed, "runtime_api_key", None)
+    return any(
+        e.id != failed_id and e.runtime_api_key != failed_key
+        and e.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED) and model_cooldown_until(e, model) is None
+        for e in pool.entries())
+
+
+def _reset_outlasts_live_wait(error_context: Optional[dict[str, Any]]) -> bool:
+    """The provider's reset (``reset_at`` as ``extract_api_error_context`` records it from Retry-After, a body
+    field, a reset header or the message) is further out than a live retry waits: the one retry would sleep
+    on a credential that cannot serve this turn while a pooled sibling sits idle (#147070)."""
+    reset_at = _parse_absolute_timestamp((error_context or {}).get("reset_at"))
+    return reset_at is not None and reset_at - time.time() > LIVE_RETRY_WAIT_CAP_S
 
 
 # A Codex ChatGPT-account model entitlement 400 is a plan property, not a window: bench the

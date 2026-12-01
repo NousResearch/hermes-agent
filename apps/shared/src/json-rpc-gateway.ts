@@ -42,7 +42,7 @@ export interface GatewayClientOptions {
 const ANY = '*'
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 // `approval.respond` rides the SAME deadline the backend grants the user to
-// answer: tools/approval_context.py reads `approvals.timeout` (default 300s —
+// answer: approval/context.py reads `approvals.timeout` (default 300s —
 // gateway push notifications may not be seen for minutes). A shorter client
 // timeout races that window: answer at t=130s and the frontend has already
 // rejected its own RPC while the backend happily applies the decision — the

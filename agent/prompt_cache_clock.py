@@ -709,17 +709,23 @@ def _saved_route_changed(event: CacheEvent, saved: tuple[Any, Any, Any]) -> bool
                 or (provider and ev_provider != "custom" and provider != ev_provider))
 
 
-def stored_cache_window(raw_clock: Any, *, session_id: str, generation: Optional[int],
-                        saved_route: tuple[Any, Any, Any] = (None, None, None)) -> Optional[dict[str, Any]]:
-    """:func:`cache_window_payload` for a session with no live agent, from its saved column, checked
-    against the session's persisted ``(provider, base_url, model)``."""
+def _stored_window(raw_clock: Any, *, session_id: str, generation: Optional[int],
+                   saved_route: tuple[Any, Any, Any]) -> Optional[CacheWindow]:
     event = event_from_json(raw_clock)
     if event is None:
         return None
     reason = _invalid_reason(event, session_id=session_id, generation=generation, route=None)
     if reason is None and _saved_route_changed(event, saved_route):
         reason = "route_changed"
-    return asdict(_unknown(reason, event) if reason else _window(event))
+    return _unknown(reason, event) if reason else _window(event)
+
+
+def stored_cache_window(raw_clock: Any, *, session_id: str, generation: Optional[int],
+                        saved_route: tuple[Any, Any, Any] = (None, None, None)) -> Optional[dict[str, Any]]:
+    """:func:`cache_window_payload` for a session with no live agent, from its saved column, checked
+    against the session's persisted ``(provider, base_url, model)``."""
+    window = _stored_window(raw_clock, session_id=session_id, generation=generation, saved_route=saved_route)
+    return asdict(window) if window is not None else None
 
 
 def cache_window_payload(agent: Any) -> Optional[dict[str, Any]]:
@@ -837,3 +843,61 @@ def prompt_cache_is_cold(agent: Any, *, now: float | None = None) -> bool:
         return True
     return (in_flight is None and window is not None and window.confidence in (PROVEN, DECLARED)
             and cache_certainly_cold(window, now=now))
+
+
+# The next request writes the whole prefix afresh: nothing it sends was cached on its route.
+_REWRITTEN_REASONS = frozenset({"compacted", "route_changed", "session_rotated"})
+
+
+def prompt_cache_warm_until(agent: Any) -> Optional[float]:
+    """When the session's prompt cache goes cold (epoch seconds), for the live/cold indicator the status
+    bars and ``/usage`` show: the window's estimated end, where ``/context`` says expired, pushed on by a
+    keep-alive still awaiting its reply. ``0.0`` when the next request certainly rewrites the prefix
+    (compaction, route switch, new session); None when no cache was touched or its lifetime is unknown
+    (an unknown route, a local server with no expiry), so surfaces show nothing rather than guess."""
+    from agent.prompt_cache_lifecycle.warmer import cache_touch_snapshot
+
+    return _warm_until(*cache_touch_snapshot(agent))
+
+
+def stored_prompt_cache_warm_until(raw_clock: Any, *, session_id: str, generation: Optional[int],
+                                   saved_route: tuple[Any, Any, Any] = (None, None, None)) -> Optional[float]:
+    """:func:`prompt_cache_warm_until` for a session no agent holds yet (a resume after a restart), from
+    its saved clock: a viewer reopening an old session sees live or cold before it sends anything."""
+    return _warm_until(_stored_window(raw_clock, session_id=session_id, generation=generation,
+                                      saved_route=saved_route), None)
+
+
+def _warm_until(window: Optional[CacheWindow], in_flight: Optional[float]) -> Optional[float]:
+    if window is None:
+        return None
+    if window.confidence == UNKNOWN:
+        return 0.0 if window.reason in _REWRITTEN_REASONS else None
+    if window.estimated_until is None:
+        return None
+    end = float(window.estimated_until)
+    if in_flight is not None:
+        end = max(end, in_flight + TTL_SECONDS.get(window.tier or "", 0))
+    return end
+
+
+def render_prompt_cache_state(warm_until: Any, *, now: Optional[float] = None) -> Optional[str]:
+    """``/usage``'s one line: the cache is live (and for how long) or cold; None when unknown."""
+    from agent.i18n import t
+
+    if not isinstance(warm_until, (int, float)) or isinstance(warm_until, bool):
+        return None
+    remaining = float(warm_until) - (time.time() if now is None else now)
+    if remaining <= 0:
+        return t("gateway.usage.cache_cold")
+    return t("gateway.usage.cache_live", remaining=_duration(remaining), until=_clock(warm_until))
+
+
+def prompt_cache_time_left(warm_until: float, *, now: Optional[float] = None) -> str:
+    """The status bars' remaining time beside ``● live``: whole minutes (``4m``, ``1h 5m``), ``<1m`` in the
+    last minute, so a bar repaints once a minute. Same rule as ``promptCacheTimeLeft`` in ``apps/shared``."""
+    remaining = int(float(warm_until) - (time.time() if now is None else now))
+    if remaining < 60:
+        return "<1m"
+    hours, minutes = divmod(remaining // 60, 60)
+    return f"{hours}h {minutes}m" if hours and minutes else f"{hours}h" if hours else f"{minutes}m"

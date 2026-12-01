@@ -10,7 +10,7 @@ import pytest
 
 from tests.gateway.test_completion_admission import pending
 from tests.gateway.test_session_end_delegations import _PROCESS, _admissions, _deliver, _local, _notes
-from tools import async_delegation as delegation
+from agent.subagents import background as delegation
 from gateway.session_authority import admission_row
 from persistence_assembly import close_stores_under
 from tests.fixtures.storage_read import session_row, transcript_rows

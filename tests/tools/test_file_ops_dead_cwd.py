@@ -13,9 +13,9 @@ import time
 
 import pytest
 
-from tools.environments.base import BaseEnvironment
-from tools.environments.base_output import _pipe_stdin
-from tools.environments.local import LocalEnvironment
+from terminal_backends.environment import BaseEnvironment
+from terminal_backends.environment_output import _pipe_stdin
+from terminal_backends.local import LocalEnvironment
 from tools.file_operations import ShellFileOperations
 from tests.waiting import wait_until
 

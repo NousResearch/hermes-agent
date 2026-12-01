@@ -82,7 +82,7 @@ def _approval_mode_of(config: dict[str, Any]) -> str:
     broadcast comparison use in-memory documents: re-reading through the config cache after
     a save can serve the pre-save document when the replacement file collides on the
     (mtime_ns, size) cache key, suppressing the broadcast exactly when the mode changed."""
-    from tools.approval_context import _normalize_approval_mode
+    from approval.context import _normalize_approval_mode
     approvals = config.get("approvals")
     default_mode = (DEFAULT_CONFIG.get("approvals") or {}).get("mode", "manual")
     mode = approvals.get("mode", default_mode) if isinstance(approvals, dict) else default_mode

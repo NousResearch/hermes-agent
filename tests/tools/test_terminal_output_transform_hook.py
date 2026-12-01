@@ -7,7 +7,7 @@ import pytest
 
 import hermes_cli.plugins as plugins_mod
 import tools.terminal_tool as terminal_tool_module
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 _UNSET = object()
@@ -97,7 +97,7 @@ def test_large_process_output_is_bounded_before_sudo_and_plugin_hooks(
     monkeypatch, tmp_path
 ):
     limit = 10_000
-    monkeypatch.setattr("tools.tool_output_limits.get_max_bytes", lambda: limit)
+    monkeypatch.setattr("tools.results.get_max_bytes", lambda: limit)
     monkeypatch.setattr(
         terminal_tool_module, "_get_env_config", lambda: _make_env_config(tmp_path)
     )

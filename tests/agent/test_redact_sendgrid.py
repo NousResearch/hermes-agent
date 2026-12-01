@@ -37,9 +37,10 @@ def test_short_lookalike_kept():
 
 @pytest.mark.parametrize("line", [
     "        rebound = SG.rebound_binding_fields(",
+    "value = SG.rebound_binding_fields",
     "x = SG.selector_unchanged(a)",
     "value = SG.REBOUND_BINDING_FIELDS",
-    "SG.reboundBindingFieldsX(a)",
+    "SG.reboundBindingFieldsXX(a)",
 ])
 def test_code_using_an_sg_alias_kept(line):
     for out in _outputs(line):

@@ -167,11 +167,11 @@ _PREFIX_PATTERNS = [
     r"sk_live_[A-Za-z0-9]{10,}",        # Stripe secret key (live)
     r"sk_test_[A-Za-z0-9]{10,}",        # Stripe secret key (test)
     r"rk_live_[A-Za-z0-9]{10,}",        # Stripe restricted key
-    # SendGrid API key: ``SG.`` + 22-char key id + ``.`` + secret (43 chars; any 10+ masks). A bare
+    # SendGrid API key: ``SG.`` + key id (22 chars; 22+ masks) + ``.`` + secret (43; 10+ masks). A bare
     # key id still masks, unless it reads as code: a snake_case or UPPER_SNAKE name, or a call
-    # (``SG.rebound_binding_fields(``, #161417).
-    r"SG\.(?:[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{10,}|(?![a-z0-9_]{22}(?![A-Za-z0-9_-]))"
-    r"(?![A-Z0-9_]{22}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{22}(?!\())",
+    # (``SG.rebound_binding_fields(``, #161417). Shorter ``SG.attr`` names are never a key.
+    r"SG\.(?:[A-Za-z0-9_-]{22,}\.[A-Za-z0-9_-]{10,}|(?![a-z0-9_]{22,}(?![A-Za-z0-9_-]))"
+    r"(?![A-Z0-9_]{22,}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{22,}(?!\())",
     r"hf_[A-Za-z0-9]{10,}",             # HuggingFace token
     r"r8_[A-Za-z0-9]{10,}",             # Replicate API token
     r"npm_[A-Za-z0-9]{10,}",            # npm access token

@@ -213,3 +213,37 @@ class TestFill:
             out = json.loads(browser_vault_tool.browser_vault_save_login(task_id="t"))
         assert [m.origin for m in store.list_items()] == ["https://bank.example"]
         _refused_before_resolution(out["fill"], backend, page)
+
+
+class _UnboundSupervisor(_FakePage):
+    """A supervisor that is attached but holds no page it can read (Lightpanda's single page)."""
+
+    def __init__(self):
+        super().__init__("", [])
+
+    def focus_page(self, origin, accept=None) -> dict:
+        return {"ok": False, "error": "no open page"}
+
+    def evaluate_runtime(self, expression: str, *, session_id=None, **kwargs) -> dict:
+        return {"ok": False, "error": "supervisor has no attached page session"}
+
+
+@pytest.mark.parametrize(("session", "supervisor", "error_type"), [
+    ({}, None, "supervisor_required"),  # no CDP endpoint at all (direct Browser Use Cloud)
+    ({"lightpanda": True}, _UnboundSupervisor(), "engine_unsupported"),
+])
+def test_a_browser_the_vault_cannot_read_is_named_instead_of_asking_for_the_open_page(vault, session, supervisor,
+                                                                                      error_type):
+    """#132492, #157904: the login page is open, but the vault cannot reach or read the browser; the refusal
+    names that, not "navigate to the login page first", and nothing is resolved."""
+    from tools import browser_vault_tool
+
+    store, backend, _ = vault
+    meta = _login(store, otp=False)
+    with patch("browser.session.session_for_task", return_value=session), \
+            patch.object(browser_vault_tool, "_ensure_supervisor", return_value=supervisor):
+        filled = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
+        saved = json.loads(browser_vault_tool.browser_vault_save_login(task_id="t"))
+    assert (filled["success"], filled["error_type"]) == (False, error_type)
+    assert (saved["success"], saved["error_type"]) == (False, error_type)
+    assert backend.resolved == []

@@ -255,58 +255,19 @@ _VENDOR_SLUG_PROVIDERS = {
 }
 
 
-def _custom_provider_entry_for(provider: str, custom_providers: list) -> dict | None:
-    """The ``providers:`` / ``custom_providers`` entry that ``model.provider`` names.
-
-    Matches through the same alias set the runtime resolver uses, so a display name, the
-    ``providers.<key>`` mapping key and its ``custom:<key>`` form all resolve to the entry.
-    """
-    wanted = str(provider or "").strip().lower()
-    if not wanted:
+def _custom_entry_field_reader(cfg: dict, provider: str):
+    """``field(name) -> str`` over the raw config entry the runtime routes ``model.provider`` through
+    (``named_custom_provider_config_path``: ``providers:`` first, then the legacy list), else None."""
+    if provider.strip().lower() in {"", "auto", "custom"}:
         return None
-    aliases_fn = None
-    with warn_on_error(""):
-        from hermes_cli.providers import custom_provider_aliases as aliases_fn
-    for entry in custom_providers or []:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("name") or "").strip()
-        provider_key = str(entry.get("provider_key") or "").strip()
-        aliases: set = set()
-        if aliases_fn is not None:
-            with warn_on_error(""):
-                aliases = {str(a).strip().lower() for a in aliases_fn(name or provider_key, provider_key)}
-        aliases.update(a.lower() for a in (name, provider_key) if a)
-        if wanted in aliases:
-            return entry
-    return None
-
-
-def _custom_entry_field_reader(cfg: dict, provider: str, custom_providers: list):
-    """``field(name) -> str`` over the custom entry ``model.provider`` names, else None.
-
-    The compatibility view normalises the ``providers:`` mapping and does not carry every key
-    (key_cmd is read from the raw entry at runtime), so the raw mapping is consulted too before a
-    key is called absent.
-    """
-    if not provider or provider in {"auto", "custom"} or not custom_providers:
+    from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+    path = named_custom_provider_config_path(provider, cfg)
+    if not path:
         return None
-    entry = _custom_provider_entry_for(provider, custom_providers)
-    if entry is None:
+    entry = (cfg.get(path[0]) or {})[path[1]]
+    if not isinstance(entry, dict):
         return None
-    raw_entry: dict = {}
-    raw_key = str(entry.get("provider_key") or entry.get("name") or "").strip()
-    raw_providers = cfg.get("providers")
-    if raw_key and isinstance(raw_providers, dict):
-        for cand_key, cand in raw_providers.items():
-            if isinstance(cand, dict) and str(cand_key).strip().lower() == raw_key.lower():
-                raw_entry = cand
-                break
-
-    def _field(name: str) -> str:
-        return str(entry.get(name) or raw_entry.get(name) or "").strip()
-
-    return _field
+    return lambda name: str(entry.get(name) or "").strip()
 
 
 # The refresh-free login snapshots the "Auth Providers" section prints (doctor never refreshes a token).
@@ -332,12 +293,12 @@ def _config_credential_source(cfg: dict) -> str:
     if not isinstance(model_cfg, dict):
         model_cfg = {}
     provider_raw = str(model_cfg.get("provider") or "").strip()
-    _, custom_providers, *_ = _known_provider_ids(cfg)
     # A named entry's route reads the entry's own credential, never model.api_key / model.key_env.
-    field = _custom_entry_field_reader(cfg, provider_raw.lower(), custom_providers)
+    field = _custom_entry_field_reader(cfg, provider_raw)
     source = f"provider '{provider_raw}' in config.yaml"
     if field is None:
-        field, source = (lambda name: str(model_cfg.get(name) or "").strip()), "model in config.yaml"
+        # The bare route reads model.api_key / model.key_env only; key_cmd lives on provider entries.
+        field, source = (lambda name: "" if name == "key_cmd" else str(model_cfg.get(name) or "").strip()), "model in config.yaml"
     key_env = field("key_env") or field("api_key_env")
     if field("api_key") or field("key_cmd") or (key_env and str(get_env_value(key_env) or "").strip()):
         return source
@@ -352,8 +313,7 @@ def _config_credential_source(cfg: dict) -> str:
     return ""
 
 
-def _check_custom_provider_key_env(cfg: dict, provider: str, provider_raw: str,
-                                   custom_providers: list, issues: list) -> None:
+def _check_custom_provider_key_env(cfg: dict, provider_raw: str, issues: list) -> None:
     """A named custom provider whose ``key_env`` names an unset variable.
 
     Named providers are not in PROVIDER_REGISTRY, so ``_provider_has_credentials`` skips them
@@ -363,7 +323,7 @@ def _check_custom_provider_key_env(cfg: dict, provider: str, provider_raw: str,
     """
     from hermes_cli.config import get_env_value
     from hermes_cli.doctor import _DHH
-    _field = _custom_entry_field_reader(cfg, provider, custom_providers)
+    _field = _custom_entry_field_reader(cfg, provider_raw)
     if _field is None:
         return
     key_env = _field("key_env") or _field("api_key_env")
@@ -453,7 +413,7 @@ def _validate_model_config(config_path, issues: list) -> None:
                                 f"No credentials found for provider '{runtime_provider}'. Run 'hermes setup' or set the provider's "
                                 f"API key in {_DHH}/.env, or switch providers with 'hermes config set model.provider <name>'", issues)
     with warn_on_error(""):
-        _check_custom_provider_key_env(cfg, provider, provider_raw, custom_providers, issues)
+        _check_custom_provider_key_env(cfg, provider_raw, issues)
 
 
 def _warn_builtin_name_owned_by_entry(provider_raw: str, providers, issues: list) -> None:

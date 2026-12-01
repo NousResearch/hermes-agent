@@ -343,7 +343,7 @@ def _deps_hold_resume(root: Path) -> bool:
     did before the pause was durable, and a currency the probe cannot establish never holds it
     either — the restarted gateway's own launch syncs or reports the remedy. Nor once a sync of
     these inputs has failed (the update's dependency step or a launch's): the next launch only
-    retries it, and every launch meanwhile runs on the previous dependency generation, so the set
+    retries it, and a launch whose sync fails runs on the previous dependency generation, so the set
     resumes on that generation instead of staying stopped where no other command runs (#145470).
     """
     if (os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")

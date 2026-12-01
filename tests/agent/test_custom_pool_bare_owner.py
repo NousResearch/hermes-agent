@@ -1,0 +1,57 @@
+"""A bare ``provider: custom`` model and a named custom provider on one base_url are two accounts:
+neither may seed, resolve, keep or restore the other's credential-pool key (#124527, #124593)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+URL = "https://llm.example/v1"
+MAIN_KEY = "main-key-AAAA1111"
+SECOND_KEY = "second-key-BBBB2222"
+
+
+def _home(tmp_path, monkeypatch, config):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for var in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "OPENAI_BASE_URL", "CUSTOM_BASE_URL", "OPENROUTER_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
+    (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+
+
+def test_named_key_env_provider_never_gets_the_main_models_key(tmp_path, monkeypatch):
+    """The issue's config: the model's key must not be seeded into the named provider's pool."""
+    monkeypatch.setenv("SECOND_KEY", SECOND_KEY)
+    _home(tmp_path, monkeypatch, {
+        "model": {"provider": "custom", "base_url": URL, "default": "m", "api_key": MAIN_KEY},
+        "providers": {"second": {"name": "Second account", "api": URL, "key_env": "SECOND_KEY", "default_model": "m"}},
+    })
+    from agent.credential_pool import load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    assert resolve_runtime_provider(requested="second")["api_key"] == SECOND_KEY
+    assert resolve_runtime_provider(requested="custom")["api_key"] == MAIN_KEY
+    assert MAIN_KEY not in {row.access_token for row in load_pool("custom:second-account").entries()}
+
+
+@pytest.mark.parametrize(("requested", "key", "pool"), [("custom", MAIN_KEY, "custom:own"),
+                                                         ("Second", SECOND_KEY, "custom:second")])
+def test_agent_keeps_its_own_pool_when_a_sibling_is_listed_first(tmp_path, monkeypatch, requested, key, pool):
+    """AIAgent built from the resolver keeps the runtime's own pool past the init gate."""
+    _home(tmp_path, monkeypatch, {
+        "model": {"provider": "custom", "base_url": URL, "default": "m", "api_key": MAIN_KEY},
+        "custom_providers": [{"name": "Second", "base_url": URL, "api_key": SECOND_KEY},
+                             {"name": "Own", "base_url": URL, "api_key": MAIN_KEY}],
+    })
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from run_agent import AIAgent
+
+    rt = resolve_runtime_provider(requested=requested)
+    agent = AIAgent(model="m", provider=rt["provider"], base_url=rt["base_url"], api_key=rt["api_key"],
+                    api_mode=rt.get("api_mode"), requested_provider=rt.get("requested_provider") or requested,
+                    credential_pool=rt.get("credential_pool"), quiet_mode=True, skip_context_files=True,
+                    skip_memory=True)
+    assert agent.api_key == key
+    assert getattr(agent._credential_pool, "provider", None) == pool

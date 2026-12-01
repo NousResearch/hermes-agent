@@ -105,8 +105,13 @@ def _run_in_job(job: int, source: str, pid_file: Path) -> tuple[subprocess.Popen
 
     driver = subprocess.Popen([_PYTHON, "-I", "-c", source, str(pid_file)], cwd=str(pid_file.parent),
                               creationflags=CREATE_SUSPENDED)
-    assign_to_job(job, driver)
-    resume_suspended_child(driver)
+    try:
+        assign_to_job(job, driver)
+        resume_suspended_child(driver)
+    except BaseException:
+        driver.kill()  # outside the job, closing it would not reach the suspended driver
+        driver.wait(10)
+        raise
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline and driver.poll() is None:
         if pid_file.exists():

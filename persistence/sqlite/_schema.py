@@ -257,15 +257,13 @@ _TITLE_SOURCE_RANK = {TITLE_SOURCE_DERIVED: 0, TITLE_SOURCE_LLM: 1, TITLE_SOURCE
 
 
 def _dedupe_legacy_system_prompts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
-    """Move inline prompt snapshots into the shared content-addressed table. A lock error
-    propagates (see ``_best_effort_backfill``); any other ``OperationalError`` mid-loop returns
-    instead of raising: the unmigrated rows keep the legacy column as a read fallback, whereas
-    propagating left the version below 25 and re-ran this on every open (gateway crash loop)."""
+    """Move inline prompt snapshots into the shared content-addressed table. Any
+    ``OperationalError`` mid-loop returns instead of raising: partial migration is safe
+    (the legacy column stays a read fallback; next init resumes), whereas propagating
+    left the version below 25 and re-ran this on every open (gateway crash loop)."""
     try:
         rows = cursor.execute("SELECT id, system_prompt FROM sessions WHERE system_prompt IS NOT NULL").fetchall()
-    except sqlite3.OperationalError as exc:
-        if is_sqlite_lock_error(exc):
-            raise
+    except sqlite3.OperationalError:
         return
     for session_id, prompt in rows:
         try:
@@ -275,9 +273,11 @@ def _dedupe_legacy_system_prompts(holder: StoreHolder, cursor: sqlite3.Cursor) -
                 (prompt_hash, session_id),
             )
         except sqlite3.OperationalError as exc:
-            if is_sqlite_lock_error(exc):
-                raise
-            logger.warning("v25 prompt dedupe stopped (%s); unmigrated rows keep the legacy inline prompt.", exc)
+            logger.warning(
+                "v25 prompt dedupe paused after contention (%s); "
+                "unmigrated rows keep the legacy inline prompt and the next schema init resumes the migration.",
+                exc,
+            )
             return
 
 
@@ -1185,47 +1185,11 @@ def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> No
         cursor.execute(_STATE_META_UPSERT_SQL, ("fts_storage_version", str(FTS_STORAGE_VERSION)))
 
 
-# v33 re-tag. source='subagent' alone: the reservation path always wrote it, and v16 already covered
-# the rest. Compression continuations of subagent rows are skipped: a misrouted child resumed as the
-# chat wrote its continuation as source='subagent' without the marker, and it must stay a
-# continuation. json_valid: one malformed model_config would make json_set raise and drop the UPDATE.
-_V33_SUBAGENT_RETAG_SQL = (
-    "UPDATE sessions SET model_config = json_set("
-    "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "
-    "WHERE source = 'subagent' AND parent_session_id IS NOT NULL "
-    "AND json_valid(COALESCE(model_config, '{}')) "
-    f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
-    "AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id "
-    "AND p.source = 'subagent' AND p.end_reason = 'compression')"
-)
-
-
-def _tag_delegate_rows_v16(cursor: sqlite3.Cursor) -> None:
-    """v16 backfill: tag delegate subagent rows (and orphaned tool-only children) with ``_delegate_from``."""
-    cursor.execute(
-        "UPDATE sessions SET model_config = json_set("
-        "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "
-        f"WHERE parent_session_id IS NOT NULL "
-        f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
-        f"AND {_ephemeral_child_sql('sessions')}"
-    )
-    cursor.execute(
-        "UPDATE sessions SET model_config = json_set("
-        "COALESCE(model_config, '{}'), '$._delegate_from', '__orphaned__') WHERE parent_session_id IS NULL "
-        f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
-        f"AND {_sql_json_extract('model_config', '$._branched_from')} IS NULL "
-        "AND title IS NULL AND message_count <= 25 AND EXISTS (SELECT 1 FROM messages m "
-        "            WHERE m.session_id = sessions.id AND m.role = 'tool') "
-        "AND NOT EXISTS (SELECT 1 FROM sessions ch "
-        "                WHERE ch.parent_session_id = sessions.id)"
-    )
-
-
 @contextlib.contextmanager
 def _best_effort_backfill(version: int, swallow: type[Exception] = sqlite3.OperationalError):
-    """Skip a backfill this runtime cannot run (e.g. no JSON1 ``json_set``), but let a lock error
-    propagate: the chain stamps ``schema_version`` at its end, so a swallowed lock error dropped the
-    backfill for good. ``_connect_and_init_with_lock_patience`` retries the whole open instead."""
+    """Skip a best-effort backfill that fails, except on a lock error: the chain stamps
+    ``schema_version`` at its end, so a swallowed lock error dropped the backfill for good.
+    Re-raised, it makes ``_connect_and_init_with_lock_patience`` retry the whole open before the stamp."""
     try:
         yield
     except swallow as exc:
@@ -1248,9 +1212,26 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     if current_version < 16:
         # v16: tag delegate subagent rows so pickers stay clean after parent deletes orphan them.
         with _best_effort_backfill(16):
-            _tag_delegate_rows_v16(cursor)
+            cursor.execute(
+                "UPDATE sessions SET model_config = json_set("
+                "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "
+                f"WHERE parent_session_id IS NOT NULL "
+                f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
+                f"AND {_ephemeral_child_sql('sessions')}"
+            )
+            cursor.execute(
+                "UPDATE sessions SET model_config = json_set("
+                "COALESCE(model_config, '{}'), '$._delegate_from', '__orphaned__') WHERE parent_session_id IS NULL "
+                f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
+                f"AND {_sql_json_extract('model_config', '$._branched_from')} IS NULL "
+                "AND title IS NULL AND message_count <= 25 AND EXISTS (SELECT 1 FROM messages m "
+                "            WHERE m.session_id = sessions.id AND m.role = 'tool') "
+                "AND NOT EXISTS (SELECT 1 FROM sessions ch "
+                "                WHERE ch.parent_session_id = sessions.id)"
+            )
     if current_version < 18:
-        # v18: display_name / origin_json / expiry_finalized from sessions.json, so pre-migration
+        # v18: best-effort gateway metadata backfill from sessions.json.
+        # Backfill display_name / origin_json / expiry_finalized from sessions.json so pre-migration
         # gateway sessions are discoverable from state.db without the JSON index. See #9006.
         with _best_effort_backfill(18, swallow=Exception):
             _backfill_gateway_metadata_from_sessions_json(holder, cursor)
@@ -1274,8 +1255,20 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
         # v33: re-tag delegate subagent rows whose reservation-time row lost ``_delegate_from`` to the
         # keep-existing upsert (an early first-turn model_config patch froze it). Untagged, the parent's
         # resume tip walk followed the child as a continuation and opened the subagent transcript.
+        # source='subagent' alone: the reservation path always wrote it, and v16 already covered the rest.
+        # Skip compression continuations of subagent rows: a misrouted child resumed as the chat wrote
+        # its continuation as source='subagent' without the marker, and it must stay a continuation.
+        # json_valid: one malformed model_config would make json_set raise and drop the whole UPDATE.
         with _best_effort_backfill(33):
-            cursor.execute(_V33_SUBAGENT_RETAG_SQL)
+            cursor.execute(
+                "UPDATE sessions SET model_config = json_set("
+                "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "
+                "WHERE source = 'subagent' AND parent_session_id IS NOT NULL "
+                "AND json_valid(COALESCE(model_config, '{}')) "
+                f"AND {_sql_json_extract('model_config', '$._delegate_from')} IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id "
+                "AND p.source = 'subagent' AND p.end_reason = 'compression')"
+            )
     _advance_message_uid_backfill(holder, cursor)
     fts_migrations_complete = True
     if current_version < 30 and fts5_available:

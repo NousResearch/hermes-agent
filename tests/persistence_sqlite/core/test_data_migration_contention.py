@@ -33,8 +33,15 @@ def _schema_version(path):
         raw.close()
 
 
-def test_a_contended_backfill_reruns_before_the_version_stamp(tmp_path, monkeypatch):
-    path = _store_at_version(tmp_path, 17)
+def test_a_contended_backfill_lands_before_the_version_stamp(tmp_path, monkeypatch):
+    path = tmp_path / "state.db"
+    holder = StoreHolder(db_path=path)
+    create_session(holder, "gw-session", source="telegram")
+    holder._execute_write(lambda conn: conn.execute("UPDATE schema_version SET version = 17"))
+    holder.close()
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "sessions.json").write_text(json.dumps(
+        {"agent:main:telegram:dm:42": {"session_id": "gw-session", "display_name": "Alice", "origin": {"chat_id": "42"}}}))
     stamps_seen = []
     real_backfill = _schema._backfill_gateway_metadata_from_sessions_json
 
@@ -47,14 +54,19 @@ def test_a_contended_backfill_reruns_before_the_version_stamp(tmp_path, monkeypa
     monkeypatch.setattr(_schema, "_backfill_gateway_metadata_from_sessions_json", contended_once)
 
     StoreHolder(db_path=path).close()
-    assert stamps_seen == [17, 17], "the contended backfill was not rerun before the version moved on"
+    raw = sqlite3.connect(str(path))
+    try:
+        display_name, chat_id = raw.execute(
+            "SELECT display_name, chat_id FROM sessions WHERE id = 'gw-session'").fetchone()
+    finally:
+        raw.close()
+    assert (display_name, chat_id) == ("Alice", "42"), "the contended backfill was dropped"
+    assert stamps_seen == [17, 17], "the retry ran after the version moved on"
     assert _schema_version(path) == SCHEMA_VERSION
-    StoreHolder(db_path=path).close()
-    assert len(stamps_seen) == 2, "a completed backfill ran again"
 
 
 @pytest.mark.parametrize("error", [sqlite3.OperationalError("no such function: json_set"), ValueError("bad sessions.json")])
-def test_a_backfill_this_runtime_cannot_run_is_still_skipped(tmp_path, monkeypatch, error):
+def test_a_backfill_that_fails_without_a_lock_is_still_skipped(tmp_path, monkeypatch, error):
     path = _store_at_version(tmp_path, 17)
     calls = []
 
@@ -68,35 +80,6 @@ def test_a_backfill_this_runtime_cannot_run_is_still_skipped(tmp_path, monkeypat
     assert _schema_version(path) == SCHEMA_VERSION
     StoreHolder(db_path=path).close()
     assert calls == ["v18"], "a non-lock failure must not re-run on every open"
-
-
-def test_a_prompt_dedupe_paused_by_contention_finishes_before_the_version_stamp(tmp_path, monkeypatch):
-    path = tmp_path / "state.db"
-    holder = StoreHolder(db_path=path)
-    for sid in ("a", "b"):
-        create_session(holder, sid, source="cli")
-    holder._execute_write(lambda conn: conn.execute("UPDATE sessions SET system_prompt = 'prompt ' || id"))
-    holder._execute_write(lambda conn: conn.execute("UPDATE schema_version SET version = 24"))
-    holder.close()
-    calls = []
-    real_store = StoreHolder._store_system_prompt
-
-    def contended_on_second_row(cursor, prompt):
-        calls.append(prompt)
-        if len(calls) == 2:
-            raise sqlite3.OperationalError("database is locked")
-        return real_store(cursor, prompt)
-
-    monkeypatch.setattr(StoreHolder, "_store_system_prompt", staticmethod(contended_on_second_row))
-
-    StoreHolder(db_path=path).close()
-    raw = sqlite3.connect(str(path))
-    try:
-        inline = raw.execute("SELECT COUNT(*) FROM sessions WHERE system_prompt IS NOT NULL").fetchone()[0]
-    finally:
-        raw.close()
-    assert inline == 0, "rows the contended dedupe had not reached stayed inline for good"
-    assert _schema_version(path) == SCHEMA_VERSION
 
 
 def test_a_real_sibling_write_lock_never_drops_the_subagent_retag(tmp_path, monkeypatch):

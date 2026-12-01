@@ -42,3 +42,13 @@ def test_literal_and_composite_header_values_stay_masked():
         for redacted in (redact_sensitive_text(text, force=True),
                          redact_sensitive_text(text, force=True, file_read=True)):
             assert literal[:20] not in redacted, text
+
+
+def test_substitution_whose_arguments_are_the_value_stays_masked():
+    short = "ab-cd-ef-gh-ij-kl"  # no alnum run long enough to look opaque
+    for text in (f'curl -H "x-api-key: $(printf {short})" https://api.example.com',
+                 f"curl -H 'api-key: $(echo -n {short})' https://api.example.com",
+                 f"x-api-key: $(printf %s {short})"):
+        for redacted in (redact_sensitive_text(text, force=True),
+                         redact_terminal_output(text, "cat run.sh", force=True)):
+            assert short not in redacted, text

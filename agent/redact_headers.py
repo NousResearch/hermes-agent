@@ -17,12 +17,15 @@ import re
 # name arm needs no such check (``${SERVICE1_API_KEY}``). A trailing run of closers (a JS
 # template's backtick, the enclosing literal's ``)``/``}``) carries no secret.
 _NAME_PATH = r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*"
+# ``$(…)`` counts only when it runs a command that fetches the secret from elsewhere: the
+# arguments of ``$(printf ab-cd-ef)`` / ``$(echo …)`` ARE the value.
+_SECRET_READER = r"(?:cat|op|pass|gopass|gcloud|gh|vault|security|secret-tool|printenv)(?![\w.-])"
 _REFERENCE_VALUE_RE = re.compile(
     rf"(?:(?P<name>\\?\$\{{(?:env:)?{_NAME_PATH}\}}"  # ${VAR}, ${env:VAR}, ${opts.key}, n8n ${$env.KEY}
     r"|\$[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*"  # $API_KEY, PowerShell $env:KEY
     r"|\{[A-Za-z_][\w.]*\}|%(?:\([A-Za-z_]\w*\))?s|%[A-Z_][A-Z0-9_]*%"  # f-string {token}, %s, %API_KEY%
     r"|(?:\$env|process\.env|import\.meta\.env)\.[A-Za-z_]\w*)"
-    r"|\$\((?:[^()\r\n]{1,128}\)|[a-z][\w./-]{0,24})"  # $(cat key.txt); space-bounded: ``$(cat``
+    rf"|\$\({_SECRET_READER}(?:[ \t][^()\r\n]{{0,120}})?\)|\$\({_SECRET_READER}"  # $(cat key.txt); bare ``$(cat``
     r"|\{\{(?:[^{}\r\n]{1,128}\}\}|[\w.$-]{0,64})|<[A-Za-z][\w.-]*>"  # {{ secrets.KEY }}, <token>
     r")[`)\]},;]*"
 )

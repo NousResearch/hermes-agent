@@ -1,4 +1,9 @@
 import { isMissingHealthEndpointError } from './backend-health'
+import {
+  isDispatchProbeTimeout,
+  pooledDispatchProbeGuard,
+  type PooledDispatchProbeGuard
+} from './pooled-dispatch-policy'
 
 export const REMOTE_LIVENESS_TIMEOUT_MS = 10_000
 // Dispatch is synchronous user intent: a cached descriptor must prove its
@@ -108,6 +113,9 @@ interface EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection extends
   ) => Promise<unknown>
   reconnect: () => Promise<TConnection>
   retire: (error: unknown) => Promise<void> | void
+  /** Pool key (`conn:hermes::atlas`) or base URL for skip/cooldown. */
+  scopeKey?: string
+  guard?: PooledDispatchProbeGuard
 }
 
 /**
@@ -265,17 +273,28 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
   confirmDelay = sleepBeforeConfirm,
   connectionPromise,
   currentConnectionPromise,
+  guard = pooledDispatchProbeGuard,
   log,
   now = Date.now,
   probe,
   reconnect,
-  retire
+  retire,
+  scopeKey
 }: EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>): Promise<TConnection> {
   let connection: TConnection
+  let scope = scopeKey || ''
 
   try {
     connection = await connectionPromise
     const startedAt = now()
+    scope = scopeKey || String(connection.baseUrl || '')
+    const skip = scope ? guard.skipReason(scope) : null
+
+    if (skip) {
+      log?.(`Pooled remote dispatch probe skipped for "${scope}" (${skip})`)
+
+      return connection
+    }
 
     if (currentConnectionPromise() !== connectionPromise) {
       return reconnect()
@@ -334,12 +353,20 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
       )
     }
 
+    if (scope) {
+      guard.recordSuccess(scope)
+    }
+
     dispatchAnswers.set(connectionPromise, answeredCount(connectionPromise) + 1)
   } catch (error) {
     if (error instanceof InconclusiveDispatchProbeError) {
       log?.(`Pooled remote dispatch probe inconclusive (${error.message})`)
 
       throw error
+    }
+
+    if (scope && isDispatchProbeTimeout(error)) {
+      guard.recordFailure(scope)
     }
 
     if (currentConnectionPromise() === connectionPromise) {

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
-# Toolsets a one-shot session never gets (``toolsets.session_disabled_toolsets(oneshot=True)``): the toolset is
+# Toolsets a one-shot session never gets (``tools.toolsets.session_disabled_toolsets(oneshot=True)``): the toolset is
 # the surface gate, so the tool list, the tool_search bridge and delegate children all lose them together.
 ONESHOT_DISABLED_TOOLSETS = ("clarify",)
 

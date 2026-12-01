@@ -1479,7 +1479,7 @@ _LIST_TOOLS_USAGE = """
 def _print_tool_listing() -> None:
     """``--list_tools``: print toolsets (basic / composite / scenario / legacy), every tool, and usage examples."""
     from model_tools import get_all_tool_names, get_available_toolsets
-    from toolsets import get_all_toolsets, get_toolset_info
+    from tools.toolsets import get_all_toolsets, get_toolset_info
 
     print("📋 Available Tools & Toolsets:")
     print("-" * 50)

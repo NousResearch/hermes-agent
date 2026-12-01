@@ -123,7 +123,6 @@ hermes-agent/
 ├── run_agent.py              # Clase AIAgent — bucle de conversación central, despacho de herramientas, persistencia de sesión
 ├── cli.py                    # Clase HermesCLI — TUI interactiva, integración prompt_toolkit
 ├── model_tools.py            # Orquestación de herramientas (capa delgada sobre tools/registry.py)
-├── toolsets.py               # Agrupaciones y presets de herramientas (hermes-cli, hermes-telegram, etc.)
 ├── persistence/              # Contratos de almacenamiento; persistence/sqlite/ es el backend SQLite (búsqueda FTS5, títulos de sesión)
 ├── persistence_assembly.py   # open_persistence(): la única entrada al almacén de un perfil
 ├── batch_runner.py           # Procesamiento en lote paralelo para generación de trayectorias
@@ -296,7 +295,7 @@ a `_TOOL_MODULES` en `tools/registry.py`. `discover_builtin_tools()` importa exa
 lista cuando `model_tools` se carga, y `just check` falla cuando un archivo con una llamada de
 nivel superior `registry.register(...)` no está en ella.
 
-Todavía debes añadir el nombre de la herramienta a la lista apropiada en `toolsets.py`
+Todavía debes añadir el nombre de la herramienta a la lista apropiada en `tools/toolsets.py`
 (por ejemplo `_HERMES_CORE_TOOLS` o un toolset dedicado); de lo contrario la herramienta
 se registra pero nunca se expone al agente.
 

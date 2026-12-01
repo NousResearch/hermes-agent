@@ -20,7 +20,7 @@ class TestBlankSlateMinimalToolsets:
         share a tool with a kept toolset — it would silently strip that tool
         from the blank-slate agent (#57315, #58281).
         """
-        from toolsets import resolve_toolset
+        from tools.toolsets import resolve_toolset
         cfg = {}
         _blank_slate_minimal_toolsets(cfg)
         kept_tools = set()

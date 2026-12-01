@@ -242,7 +242,7 @@ def test_a_bare_hermes_qqbot_row_reads_as_its_core_tools_without_the_plugin():
 
 def test_an_mcp_server_named_hermes_qqbot_does_not_shadow_the_old_preset(monkeypatch):
     """The static bundle won over a same-named MCP toolset on main; the left-core preset still does."""
-    import toolsets
+    from tools import toolsets
     from hermes_cli import tools_config
     real = toolsets.resolve_toolset
     monkeypatch.setattr(toolsets, "resolve_toolset",
@@ -303,7 +303,7 @@ def test_saved_qqbot_preset_still_selects_core_tools_at_runtime(monkeypatch, col
     from cron.scheduler import _resolve_cron_enabled_toolsets
     from model_tools import _select_tool_names
     from tools.registry import ToolRegistry
-    from toolsets import _resolve_toolset_memo
+    from tools.toolsets import _resolve_toolset_memo
 
     registry = ToolRegistry()
     monkeypatch.setattr("tools.registry.registry", registry)

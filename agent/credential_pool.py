@@ -2826,14 +2826,14 @@ def _prune_stale_seeded_entries(
 
 
 def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[bool, set[str]]:
-    """Seed a custom endpoint pool from custom_providers config and model config."""
+    """Seed a custom endpoint pool from config; a placeholder api_key beside key_env/key_cmd is never seeded."""
     seed = _Seeder(pool_key, entries)
 
     cp_config = _get_custom_provider_config(pool_key)
     if cp_config:
         api_key = str(cp_config.get("api_key") or "").strip()
         name = str(cp_config.get("name") or "").strip()
-        if api_key:
+        if api_key and (auth_mod.has_usable_secret(api_key) or not any(cp_config.get(k) for k in ("key_env", "api_key_env", "key_cmd"))):
             seed.upsert(f"config:{name}", {
                 "auth_type": AUTH_TYPE_API_KEY,
                 "access_token": api_key,

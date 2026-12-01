@@ -413,6 +413,9 @@ def _cmd_list(args, *, persistence=None):
 # -- export -----------------------------------------------------------------
 
 def _cmd_export(args, *, persistence=None):
+    if getattr(args, "only", None) and getattr(args, "delete_after_verified", False):
+        print("--only cannot be combined with --delete-after-verified.")
+        return 1
     from hermes_cli.session_filters import build_prune_filters
     filters = None
     if _any_filter_args(args):
@@ -500,15 +503,22 @@ def _cmd_export(args, *, persistence=None):
 
 
 def _render_only(args, sessions):
-    """--only user-prompts: one prompt record per line (jsonl) or headed sections (md)."""
+    """Render a filtered transcript view."""
+    if args.format == "html":
+        return _render_html(args, sessions)
     from hermes_cli.session_export import export_record_count, render_sessions_export
-    rendered = render_sessions_export(sessions, fmt="markdown" if args.format == "md" else "jsonl", only=args.only)
+    rendered = render_sessions_export(
+        sessions, fmt="markdown" if args.format == "md" else "jsonl", only=args.only
+    )
     count, noun = export_record_count(sessions, only=args.only)
     return rendered, f"Exported {count} {noun}{'' if count == 1 else 's'} to {args.output}"
 
 
 def _render_html(args, sessions):
     """One self-contained file (single session, or multi-session with sidebar)."""
+    if getattr(args, "only", None) == "dialogue":
+        from hermes_cli.session_export import project_dialogue_session
+        sessions = [project_dialogue_session(session) for session in sessions]
     from hermes_cli.session_export_html import generate_html_export, generate_multi_session_html_export
     single = len(sessions) == 1
     content = generate_html_export(sessions[0]) if single else generate_multi_session_html_export(sessions)
@@ -523,7 +533,12 @@ def _render_jsonl(args, sessions):
 #: kind -> (usage error when the --output/--format combination is unusable, renderer)
 _FLAT_EXPORTERS = {
     "only": (
-        lambda a: a.format not in ("jsonl", "md"), "--only user-prompts supports --format jsonl or md.", _render_only
+        lambda a: ((a.format == "html" and (not a.output or a.output == "-"))
+                   or (a.format not in ("jsonl", "md") if a.only == "user-prompts"
+                       else a.format not in ("md", "html"))),
+        "--only user-prompts supports --format jsonl or md; --only dialogue supports --format md or html. "
+        "HTML also requires an output file path.",
+        _render_only,
     ),
     "html": (lambda a: not a.output or a.output == "-", "HTML export requires an output file path.", _render_html),
     "jsonl": (lambda a: not a.output, "JSONL export requires an output path (use - for stdout).", _render_jsonl),
@@ -1498,7 +1513,8 @@ def cmd_sessions(args, sessions_parser=None):
     from hermes_constants import get_hermes_home
     # Verified deletion is an explicit mutation, not a read-only export.
     deleting_export = (
-        action == "export" and getattr(args, "delete_after_verified", False)
+        action == "export" and not getattr(args, "only", None)
+        and getattr(args, "delete_after_verified", False)
         and getattr(args, "yes", False) and getattr(args, "session_id", None)
         and getattr(args, "format", None) in ("md", "qmd")
     )

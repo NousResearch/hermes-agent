@@ -33,11 +33,15 @@ minimumReleaseAge: 20160
 # minimumReleaseAgeExcludePrune stays off: it would run on every install and rewrite this tracked
 # file on users' machines.
 minimumReleaseAgeExclude:
+  - cross-spawn@7.1.2  # GHSA-ghv9-86vm-4v8m: fixes the vulnerable 7.0.x line
   - electron@44.10.2  # CVE-2026-111497 (Node2Shell, CISA KEV): 44.9.3 bundles vulnerable Node 24.22.0; 44.10.2 bundles 24.22.2
   - pele@1.13.0  # the desktop diagram swap was parity-checked on it (math labels need 1.8.0+)
 
 overrides:
   '@electron/osx-sign>isbinaryfile': 5.0.7
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
+  glob@^10: 14.0.6
+  glob@^13: 14.0.6
   lodash: 4.18.1
   protobufjs: '^8.7.1'
   brace-expansion: 5.0.12

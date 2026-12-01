@@ -94,12 +94,31 @@ def route_retired_sql(entry_expr: str = ":entry", ns_expr: str = ":ns") -> str:
 
 ROUTE_RETIRED_SQL = route_retired_sql()
 
-# The keys of a whole save that the predicate retires, judged for every wanted route in ONE read:
-# ``:wanted`` is a JSON array of {key, entry, ns}, so a full save costs one statement instead of one
-# per route. ``route_retired_many_params`` binds it beside the predicate's own names.
+# A whole-index save runs as a fixed handful of set statements over ``:wanted``, a JSON array of
+# {key, entry, ns} routes (``route_save_batches``), never one statement or fetched row per route:
+# CPython's sqlite3 releases the GIL around every step, so a per-route round trip costs a GIL
+# handoff under the write lock, and with CPU-busy sibling threads that turned a sub-second save
+# into tens of seconds of held writer (#156978, #159886).
+_W_KEY, _W_ENTRY = "json_extract(w.value, '$.key')", "json_extract(w.value, '$.entry')"
+
+# The keys of one batch the predicate retires, as ONE JSON-array row.
 ROUTE_RETIRED_MANY_SQL = (
-    "SELECT json_extract(w.value, '$.key') FROM json_each(:wanted) w WHERE "
-    + route_retired_sql("json_extract(w.value, '$.entry')", "json_extract(w.value, '$.ns')"))
+    f"SELECT json_group_array({_W_KEY}) FROM json_each(:wanted) w WHERE "
+    + route_retired_sql(_W_ENTRY, "json_extract(w.value, '$.ns')"))
+
+# Rows of the scope that leave it: keys the save does not send (:keys, a JSON array of every sent
+# key) and keys it sends but the predicate retires (:retired).
+ROUTE_SAVE_DELETE_SQL = """DELETE FROM gateway_routing WHERE scope = :scope
+    AND (session_key NOT IN (SELECT value FROM json_each(:keys))
+         OR session_key IN (SELECT value FROM json_each(:retired)))"""
+
+# One batch's surviving routes; a row whose payload is unchanged is not rewritten (it keeps its stamp).
+ROUTE_SAVE_UPSERT_SQL = f"""INSERT INTO gateway_routing (scope, session_key, entry_json, updated_at)
+    SELECT :scope, {_W_KEY}, {_W_ENTRY}, :now FROM json_each(:wanted) w
+    WHERE {_W_KEY} NOT IN (SELECT value FROM json_each(:retired))
+    ON CONFLICT(scope, session_key) DO UPDATE SET
+        entry_json = excluded.entry_json, updated_at = excluded.updated_at
+    WHERE gateway_routing.entry_json IS NOT excluded.entry_json"""
 
 
 def route_retired_params(session_key, entry_json, now):
@@ -108,11 +127,17 @@ def route_retired_params(session_key, entry_json, now):
             'retired_prefix': RETIRED_PREFIX, 'fence_prefix': ROUTE_FENCE_PREFIX}
 
 
-def route_retired_many_params(routes, now):
-    """The named parameters of ``ROUTE_RETIRED_MANY_SQL`` for ``(session_key, entry_json)`` *routes*."""
-    return {'wanted': json.dumps([{'key': key, 'entry': entry, 'ns': route_namespace(key)}
-                                  for key, entry in routes]),
-            'now': now, 'horizon': RETRY_HORIZON_S,
+def route_save_batches(routes, size):
+    """``(session_key, entry_json)`` *routes* as ``:wanted`` JSON arrays of at most *size* routes each.
+    Bounded batches keep ``json_each`` from materialising the whole index at once."""
+    return [json.dumps([{'key': key, 'entry': entry, 'ns': route_namespace(key)}
+                        for key, entry in routes[start:start + size]])
+            for start in range(0, len(routes), size)]
+
+
+def route_retired_many_params(wanted, now):
+    """The named parameters of ``ROUTE_RETIRED_MANY_SQL`` for one ``route_save_batches`` batch."""
+    return {'wanted': wanted, 'now': now, 'horizon': RETRY_HORIZON_S,
             'retired_prefix': RETIRED_PREFIX, 'fence_prefix': ROUTE_FENCE_PREFIX}
 
 

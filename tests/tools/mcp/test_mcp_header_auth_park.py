@@ -213,3 +213,30 @@ def test_network_park_keeps_probing_on_schedule(monkeypatch):
             await asyncio.wait_for(run, 10)
 
     asyncio.run(scenario())
+
+
+def test_headerless_server_403_keeps_probing_on_schedule(guarded_server, monkeypatch):
+    """No configured header credential was sent, so a 403 (a gateway blip, an mTLS-only edge) is no
+    verdict on credentials: the parked server keeps its scheduled self-probes."""
+    from tools.mcp.config import _load_mcp_config
+
+    url, journal = guarded_server("text", 403)
+    _write_config({"url": url})
+    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
+    state = {"wakes": 0}
+
+    async def scenario():
+        cfg = _load_mcp_config()["srv"]
+        task = _Task("srv", state)
+        monkeypatch.setitem(mcp_tool._servers, "srv", task)
+        run = asyncio.ensure_future(task.run(cfg))
+        try:
+            await async_wait_until(lambda: task._was_parked, what="the server to park")
+            n = _count(journal, "POST 403")
+            await async_wait_until(lambda: _count(journal, "POST 403") > n, what="a scheduled probe while parked")
+            assert task._header_auth_park is None
+        finally:
+            await task.shutdown()
+            await asyncio.wait_for(run, 10)
+
+    asyncio.run(scenario())

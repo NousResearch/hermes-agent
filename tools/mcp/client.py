@@ -444,6 +444,7 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         # Digest of the connection inputs a header-authenticated HTTP server got 401/403 with; while set,
         # unattended park wakes are skipped as long as the inputs on disk are unchanged (see _arm_header_auth_park).
         self._header_auth_park: Optional[str] = None
+        self._sends_header_credentials = False  # whether the current HTTP attempt carries configured headers
         # Digest of the resolved inputs the transport last connected with; a cross-profile adopter
         # must resolve the same digest in its own scope. None until the transport publishes it.
         self._resolved_identity: Optional[str] = None

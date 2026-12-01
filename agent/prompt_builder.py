@@ -269,8 +269,7 @@ HOSTED_ARTIFACTS_PUBLISH_GUIDANCE = (
     "Don't call artifact_create or artifact_update unless the user asks you to publish, save or upload "
     "something as a page, or to change one that is already published. When something you made looks worth "
     "keeping or sharing, you may suggest saving it as a page they can open and share, once and in one short "
-    "sentence, then wait for their yes before calling artifact_create. Use ::preview for quick throwaway "
-    "visuals. "
+    "sentence, then wait for their yes before calling artifact_create. "
 )
 HOSTED_ARTIFACTS_DESKTOP_GUIDANCE = (
     "For a page the user may want to keep or share (anything they call an artifact, page, site, app, game, "
@@ -295,10 +294,21 @@ HOSTED_ARTIFACTS_GUIDANCE = (
     "on that card, so when you set up a job that publishes artifacts, tell them that. "
     "Artifacts are private by default, and only the user changes who can see one, on its share page. When "
     "they ask you to share one, call artifact_share with what they asked for (org, members, groups or "
-    "emails): Hermes doesn't apply it but shows them a Share button that opens a Share panel with what "
-    "they asked for filled in, so tell them to click it and finish there; there is no need to confirm in chat "
-    "first. If it holds personal data, point that out and offer to remove personal data first. Taking "
-    "access away (making it private again) is applied directly."
+    "emails). "
+)
+_HOSTED_ARTIFACTS_SHARE_TAIL = (
+    "; there is no need to confirm in chat first. If it holds personal data, point that out and offer to "
+    "remove personal data first. Taking access away (making it private again) is applied directly."
+)
+# What a share the agent asked for turns into: the desktop draws a Share button on the artifact's card;
+# every other surface shows the share page's link (tools.hosted_artifacts.ShareLink).
+HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE = (
+    "Hermes doesn't apply it but shows them a Share button that opens a Share panel with what they asked for "
+    "filled in, so tell them to click it and finish there" + _HOSTED_ARTIFACTS_SHARE_TAIL
+)
+HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE = (
+    "Hermes doesn't apply it but shows them a link to its share page with what they asked for filled in, so "
+    "tell them to open that link and confirm there" + _HOSTED_ARTIFACTS_SHARE_TAIL
 )
 HOSTED_ARTIFACTS_SURFACE_HINTS = {
     "desktop": "This app shows a card with its link for each artifact you create, update or show.",
@@ -312,8 +322,10 @@ def hosted_artifacts_guidance(platform: str | None) -> str:
     """The artifact tools' guidance for a session on *platform* (``desktop``, ``cli``, ``tui`` or a chat)."""
     name = (platform or "").lower().strip()
     surface = HOSTED_ARTIFACTS_SURFACE_HINTS.get(name, HOSTED_ARTIFACTS_LINK_HINT)
-    first = HOSTED_ARTIFACTS_DESKTOP_GUIDANCE if name == "desktop" else HOSTED_ARTIFACTS_PUBLISH_GUIDANCE
-    return f"{surface} {first}{HOSTED_ARTIFACTS_GUIDANCE}"
+    desktop = name == "desktop"
+    first = HOSTED_ARTIFACTS_DESKTOP_GUIDANCE if desktop else HOSTED_ARTIFACTS_PUBLISH_GUIDANCE
+    share = HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE if desktop else HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE
+    return f"{surface} {first}{HOSTED_ARTIFACTS_GUIDANCE}{share}"
 
 KANBAN_GUIDANCE = (
     "# Kanban task execution protocol\n"

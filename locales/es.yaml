@@ -643,6 +643,7 @@ gateway:
   exec_approval:
     header: "Hermes quiere ejecutar un comando que necesita tu aprobación"
     reason_label: "Por qué se marcó"
+    upload_reason_label: "Cómo responder"
     default_reason: "comando peligroso"
     smart_deny_line: "DENEGACIÓN inteligente: la anulación del propietario aplica solo a esta operación."
     smart_deny_heading: "⚠️ **DENEGACIÓN inteligente — anulación del propietario para una sola operación:**"

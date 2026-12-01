@@ -12,6 +12,8 @@ from agent.prompt_builder import (
     HOSTED_ARTIFACTS_GUIDANCE,
     HOSTED_ARTIFACTS_LINK_HINT,
     HOSTED_ARTIFACTS_PUBLISH_GUIDANCE,
+    HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE,
+    HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE,
     HOSTED_ARTIFACTS_SURFACE_HINTS,
 )
 from agent.system_prompt import _tool_guidance_block, build_system_prompt_parts
@@ -67,7 +69,8 @@ def test_surfaces_without_local_pages_publish_only_when_asked(platform):
     assert "Don't call artifact_create or artifact_update unless the user asks" in text
     assert "suggest saving it as a page" in text and "once and in one short sentence" in text
     assert "wait for their yes before calling artifact_create" in text
-    assert "::preview for quick throwaway visuals" in text
+    # Only the desktop draws ::preview; anywhere else the directive would print as literal text.
+    assert "::preview" not in block
 
 
 def test_desktop_keeps_pages_local_and_says_once_they_can_be_shared():
@@ -86,12 +89,26 @@ def test_desktop_keeps_pages_local_and_says_once_they_can_be_shared():
 
 
 def test_hint_guards_sharing():
-    # Who changes sharing: only the user, on the share page Hermes's Share button opens.
+    # Who changes sharing: only the user, on the share page.
     text = HOSTED_ARTIFACTS_GUIDANCE
     assert "private by default" in text and "artifact_share" in text
-    assert "only the user changes who can see one" in text and "Share button" in text
-    assert "remove personal data first" in text
-    assert "invite_url" not in text  # Hermes draws the share link itself
+    assert "only the user changes who can see one" in text
+    for share in (HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE, HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE):
+        assert "remove personal data first" in share and "applied directly" in share
+        assert "invite_url" not in share  # Hermes draws the share link itself
+
+
+@pytest.mark.parametrize("platform, share, other", [
+    ("desktop", HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE, HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE),
+    ("cli", HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE, HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE),
+    ("tui", HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE, HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE),
+    ("telegram", HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE, HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE),
+])
+def test_share_handoff_is_described_as_each_surface_shows_it(platform, share, other):
+    # Only the desktop draws a Share button; every other surface shows the share page's link.
+    block = _tool_guidance_block(_agent(ARTIFACT_TOOLS, platform)) or ""
+    assert share in block and other not in block
+    assert ("Share button" in block) == (platform == "desktop")
 
 
 def test_hint_covers_upload_cards_denials_and_scheduled_jobs():

@@ -643,6 +643,7 @@ gateway:
   exec_approval:
     header: "Hermes があなたの承認が必要なコマンドを実行しようとしています"
     reason_label: "フラグの理由"
+    upload_reason_label: "回答方法"
     default_reason: "危険なコマンド"
     smart_deny_line: "スマート DENY: オーナーによる上書きはこの 1 回の操作にのみ適用されます。"
     smart_deny_heading: "⚠️ **スマート DENY — 1 回の操作に限ったオーナーの上書き:**"

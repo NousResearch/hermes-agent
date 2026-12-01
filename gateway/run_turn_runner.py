@@ -25,7 +25,7 @@ from agent.replay_cleanup import canonicalize_replay_history
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
-from gateway.platforms.base_exec_approval import ea_default_reason_text
+from gateway.platforms.base_exec_approval import approval_card_copy, card_copy_for, ea_default_reason_text
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
@@ -58,6 +58,14 @@ def _settled_result(fut, outcome: str):
         return fut.result(timeout=0)
     except Exception:  # health: allow BLE001 -- already classified and logged by _approval_send_outcome
         return None
+
+
+async def _with_card_copy(copy: Optional[tuple[str, str]], send: Any) -> Any:
+    """Run *send()* (an adapter's approval-card send) with *copy* in force: the card renders on the
+    event loop, where the agent thread's context does not reach. *send* is called only here, so a
+    schedule that fails and closes this coroutine leaves no unawaited send behind."""
+    with approval_card_copy(copy):
+        return await send()
 
 
 def _renders_exec_approval_buttons(adapter_cls: type) -> bool:
@@ -816,15 +824,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         cmd = _redact_approval_command(approval_data.get("command", ""))
         desc = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
         flags = {k: approval_data.get(k, d) for k, d in (("allow_permanent", True), ("allow_session", True), ("smart_denied", False))}
+        # An upload is not a command: its card is headed by its own question (base_exec_approval.card_copy_for).
+        copy = card_copy_for(approval_data)
         # Check the *class*, not the instance — MagicMock auto-creates attributes in tests.
         if _renders_exec_approval_buttons(type(adapter)):
             try:
                 fut = self._schedule(
-                    adapter.send_exec_approval(
+                    _with_card_copy(copy, lambda: adapter.send_exec_approval(
                         chat_id=ctx._status_chat_id, command=cmd, session_key=ctx.session_key or "",
                         description=desc, metadata=ctx._status_thread_metadata,
                         request_id=approval_data.get("request_id"), **flags,
-                    ),
+                    )),
                     "send_exec_approval scheduling error",
                 )
                 if fut is None:
@@ -887,8 +897,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 logger.warning("Button-based approval failed, falling back to text: %s", e)
         # Plain-text prompt with the adapter's typed prefix (e.g. `!approve`): typed "/" is blocked
         # in Slack threads and reserved by Matrix clients.
-        msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),
-                                   cmd, desc, getattr(adapter, "typed_command_prefix", "/"), **flags)
+        with approval_card_copy(copy):
+            msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "",
+                                       approval_data.get("request_id"), cmd, desc,
+                                       getattr(adapter, "typed_command_prefix", "/"), **flags)
         try:
             # Mark as approval prompt: WeCom routes it through the control lane and Telegram pushes it
             # in "important" mode (#132516). Never ``notify`` — A2A reads that as the turn-final reply.

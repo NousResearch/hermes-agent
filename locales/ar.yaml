@@ -643,6 +643,7 @@ gateway:
   exec_approval:
     header: "يريد Hermes تشغيل أمر يحتاج إلى موافقتك"
     reason_label: "سبب التنبيه"
+    upload_reason_label: "طريقة الرد"
     default_reason: "أمر خطير"
     smart_deny_line: "رفض ذكي: تجاوز المالك ينطبق على هذه العملية وحدها."
     smart_deny_heading: "⚠️ **رفض ذكي — تجاوز المالك لعملية واحدة:**"

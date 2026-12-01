@@ -646,6 +646,7 @@ gateway:
   exec_approval:
     header: "A Hermes olyan parancsot futtatna, amihez a jóváhagyásod kell"
     reason_label: "Miért lett megjelölve"
+    upload_reason_label: "Válaszlehetőségek"
     default_reason: "veszélyes parancs"
     smart_deny_line: "Okos ELUTASÍTÁS: a tulajdonosi felülbírálás csak erre az egy műveletre vonatkozik."
     smart_deny_heading: "⚠️ **Okos ELUTASÍTÁS — tulajdonosi felülbírálás egy műveletre:**"

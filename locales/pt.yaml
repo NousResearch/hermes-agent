@@ -643,6 +643,7 @@ gateway:
   exec_approval:
     header: "O Hermes quer executar um comando que precisa da sua aprovação"
     reason_label: "Motivo da sinalização"
+    upload_reason_label: "Como responder"
     default_reason: "comando perigoso"
     smart_deny_line: "NEGAR inteligente: a exceção do proprietário vale apenas para esta operação."
     smart_deny_heading: "⚠️ **NEGAR inteligente — exceção do proprietário para uma operação:**"

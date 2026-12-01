@@ -15,8 +15,10 @@ No imports from ``gateway.platforms.base`` or ``gateway.run`` — both import th
 
 from __future__ import annotations
 
+import contextvars
 import re
-from typing import Any, Optional
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional
 
 from agent.i18n import t
 
@@ -29,15 +31,47 @@ APPROVAL_TIMED_OUT_NOTICE = (
     "⌛ Approval timed out after {window} — the command was NOT run. "
     "Ask me to try again if you still want it, or raise approvals.timeout in config.yaml.")
 
+# The heading and note label of the card being rendered, when it asks about something that is not a
+# command (``approval_card_copy``). Read by the two accessors below, so every adapter's own markup
+# around them, and the plain-text prompts, follow without knowing about it.
+_CARD_COPY: contextvars.ContextVar[Optional[tuple[str, str]]] = contextvars.ContextVar(
+    "exec_approval_card_copy", default=None)
+
 
 def ea_header_text() -> str:
-    """Localized ``EA_HEADER_TEXT``."""
-    return t("gateway.exec_approval.header")
+    """Localized ``EA_HEADER_TEXT``, or the heading of the non-command card being rendered."""
+    copy = _CARD_COPY.get()
+    return copy[0] if copy else t("gateway.exec_approval.header")
 
 
 def ea_reason_label_text() -> str:
-    """Localized ``EA_REASON_LABEL_TEXT``."""
-    return t("gateway.exec_approval.reason_label")
+    """Localized ``EA_REASON_LABEL_TEXT``, or the note label of the non-command card being rendered."""
+    copy = _CARD_COPY.get()
+    return copy[1] if copy else t("gateway.exec_approval.reason_label")
+
+
+def card_copy_for(approval_data: dict) -> Optional[tuple[str, str]]:
+    """``(heading, note label)`` for an approval that is not a command, else None. A hosted artifact
+    upload (``tools.hosted_artifacts.UPLOAD_KIND_*``) is headed by its own question ("Save this as a
+    page you can share?") rather than "wants to run a command", and its note (the description, which
+    says how to answer) is not labelled as why a command was flagged."""
+    from tools.hosted_artifacts import UPLOAD_KIND_CREATE, UPLOAD_KIND_UPDATE
+
+    title = approval_data.get("title")
+    if approval_data.get("kind") not in (UPLOAD_KIND_CREATE, UPLOAD_KIND_UPDATE) or not isinstance(title, str):
+        return None
+    heading = " ".join(title.split())
+    return (heading, t("gateway.exec_approval.upload_reason_label")) if heading else None
+
+
+@contextmanager
+def approval_card_copy(copy: Optional[tuple[str, str]]) -> Iterator[None]:
+    """Render the card inside this block with *copy* (``card_copy_for``); None changes nothing."""
+    token = _CARD_COPY.set(copy)
+    try:
+        yield
+    finally:
+        _CARD_COPY.reset(token)
 
 
 def ea_smart_deny_line_text() -> str:

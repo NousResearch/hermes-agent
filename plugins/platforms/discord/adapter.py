@@ -313,6 +313,7 @@ from gateway.platforms.base import (
     cache_document_from_bytes_async, SUPPORTED_DOCUMENT_TYPES, _TEXT_INJECT_EXTENSIONS,
     _prefix_within_utf16_limit, utf16_len, validate_inbound_media_size,
 )
+from gateway.platforms.base_exec_approval import ea_header_text, ea_reason_label_text
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from utils.url_safety import is_safe_url
 from gateway.platforms._shared import (
@@ -5417,7 +5418,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     # class constants: the wording comes from the catalog for the language active at send time.
     @property
     def _EA_HEADER(self) -> str:
-        return (f"⚠️ **{t('gateway.exec_approval.header')}**\n\n"
+        return (f"⚠️ **{ea_header_text()}**\n\n"
                 f"{t('platform.discord.approval.question')}\n\n"
                 f"**{t('platform.discord.approval.requested_command_label')}**\n")
 
@@ -5426,7 +5427,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     @property
     def _EA_REASON_LABEL(self) -> str:
-        return f"**{t('gateway.exec_approval.reason_label')}:** "
+        return f"**{ea_reason_label_text()}:** "
 
     @property
     def _EA_SMART_DENY_LINE(self) -> str:
@@ -5465,7 +5466,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             if mention_content:
                 content = f"{mention_content}\n{content}"
             embed = discord.Embed(
-                title=_truncate_discord_component_text(f"⚠️ {t('gateway.exec_approval.header')}", _DISCORD_EMBED_TITLE_LIMIT),
+                title=_truncate_discord_component_text(f"⚠️ {ea_header_text()}", _DISCORD_EMBED_TITLE_LIMIT),
                 color=discord.Color.orange(),
             )
             send_kwargs: dict[str, Any] = {"content": content, "embed": embed, "view": view}

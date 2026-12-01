@@ -643,6 +643,7 @@ gateway:
   exec_approval:
     header: "Hermes가 승인이 필요한 명령을 실행하려고 해요"
     reason_label: "표시된 이유"
+    upload_reason_label: "응답 방법"
     default_reason: "위험한 명령"
     smart_deny_line: "스마트 거부: 소유자 재정의는 이 작업 한 번에만 적용돼요."
     smart_deny_heading: "⚠️ **스마트 거부 — 한 번의 작업에 대한 소유자 재정의:**"

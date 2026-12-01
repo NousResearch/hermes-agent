@@ -643,6 +643,7 @@ gateway:
   exec_approval:
     header: "Hermes vuole eseguire un comando che richiede il tuo OK"
     reason_label: "Motivo della segnalazione"
+    upload_reason_label: "Come rispondere"
     default_reason: "comando pericoloso"
     smart_deny_line: "DENY intelligente: l'override del proprietario vale solo per questa singola operazione."
     smart_deny_heading: "⚠️ **DENY intelligente — override del proprietario per una sola operazione:**"

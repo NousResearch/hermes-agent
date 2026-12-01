@@ -643,6 +643,7 @@ gateway:
   exec_approval:
     header: "Hermes хочет выполнить команду, требующую вашего одобрения"
     reason_label: "Почему помечена"
+    upload_reason_label: "Как ответить"
     default_reason: "опасная команда"
     smart_deny_line: "Умный DENY: переопределение владельца действует только на эту одну операцию."
     smart_deny_heading: "⚠️ **Умный DENY — переопределение владельца на одну операцию:**"

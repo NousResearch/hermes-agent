@@ -643,6 +643,7 @@ gateway:
   exec_approval:
     header: "Hermes 想要运行一条需要你确认的命令"
     reason_label: "标记原因"
+    upload_reason_label: "如何回复"
     default_reason: "危险命令"
     smart_deny_line: "智能拒绝：所有者覆盖仅对本次操作生效。"
     smart_deny_heading: "⚠️ **智能拒绝——所有者对单次操作的覆盖：**"

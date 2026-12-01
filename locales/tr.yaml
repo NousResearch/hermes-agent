@@ -643,6 +643,7 @@ gateway:
   exec_approval:
     header: "Hermes, onayınızı gerektiren bir komut çalıştırmak istiyor"
     reason_label: "İşaretlenme nedeni"
+    upload_reason_label: "Nasıl yanıtlanır"
     default_reason: "tehlikeli komut"
     smart_deny_line: "Akıllı REDDET: sahip geçersiz kılması yalnızca bu tek işlem için geçerlidir."
     smart_deny_heading: "⚠️ **Akıllı REDDET — tek işlem için sahip geçersiz kılması:**"

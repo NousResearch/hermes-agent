@@ -30,4 +30,5 @@ _CALLBACK_PARAMS = (
     "interim_assistant_callback",
     "status_callback", "notice_callback", "notice_clear_callback",
     "event_callback", "reaction_callback", "tool_gen_callback",
+    "suggest_actions_callback",
 )

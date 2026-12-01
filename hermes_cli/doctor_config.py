@@ -267,6 +267,9 @@ def _custom_entry_field_reader(cfg: dict, provider: str):
     entry = (cfg.get(path[0]) or {})[path[1]]
     if not isinstance(entry, dict):
         return None
+    if path[0] == "custom_providers":  # legacy camelCase spellings (apiKey, keyEnv) normalize as the runtime reads them
+        from hermes_cli.config_providers import _normalize_custom_provider_entry
+        entry = {**entry, **(_normalize_custom_provider_entry(entry) or {})}
     return lambda name: str(entry.get(name) or "").strip()
 
 

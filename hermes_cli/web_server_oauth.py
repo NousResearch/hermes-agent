@@ -42,18 +42,26 @@ def _token_status(source: str, source_label: str, creds: dict[str, Any]) -> dict
     }
 
 
-def _is_hermes_owned_anthropic_login(row: Any) -> bool:
-    """A pooled sign-in this card owns: an OAuth row Hermes minted (``hermes auth add anthropic``).
+def is_hermes_minted_anthropic_oauth(row: Any) -> bool:
+    """A pooled OAuth row Hermes minted (``hermes auth add anthropic``, the PKCE file's seed): the rows
+    this card's sign-in is made of, and the only rows its disconnect removes.
 
-    ``claude_code`` rows belong to the claude-code card and ``env:*`` rows to the env-var leg
-    below (which keeps their "remove it under Keys" hint); a row marked dead or whose access
-    token has expired with nothing to refresh it is not a usable login."""
-    from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_DEAD
+    ``claude_code`` rows belong to the claude-code card, ``env:*`` rows to the env-var leg below (which
+    keeps their "remove it under Keys" hint), and API-key rows to Keys."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH
 
-    if not isinstance(row, dict) or not row.get("access_token") or row.get("auth_type") != AUTH_TYPE_OAUTH:
+    if not isinstance(row, dict) or row.get("auth_type") != AUTH_TYPE_OAUTH:
         return False
     source = str(row.get("source") or "")
-    if source == "claude_code" or source.startswith("env:") or row.get("last_status") == STATUS_DEAD:
+    return source != "claude_code" and not source.startswith("env:")
+
+
+def _is_hermes_owned_anthropic_login(row: Any) -> bool:
+    """A usable pooled sign-in this card owns: a Hermes-minted OAuth row with an access token, not
+    marked dead, and not expired with nothing to refresh it."""
+    from agent.credential_pool import STATUS_DEAD
+
+    if not is_hermes_minted_anthropic_oauth(row) or not row.get("access_token") or row.get("last_status") == STATUS_DEAD:
         return False
     expires_at_ms = row.get("expires_at_ms")
     expired = isinstance(expires_at_ms, (int, float)) and expires_at_ms <= time.time() * 1000

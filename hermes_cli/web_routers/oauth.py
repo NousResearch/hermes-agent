@@ -692,7 +692,11 @@ def _reject_if_not_disconnectable(provider: dict[str, Any], status: dict[str, An
 
 
 def _clear_anthropic_auth() -> bool:
-    """Clear only the Hermes-managed PKCE file and auth-store entry (never ~/.claude/*)."""
+    """Clear the Hermes-managed PKCE file and the pool's Hermes-minted OAuth rows (never ~/.claude/*).
+
+    The card names one sign-in, so its delete removes that sign-in: API-key rows (``hermes auth add
+    anthropic --type api-key``), ``claude_code`` and env-seeded rows stay. Only when nothing is left
+    in the Anthropic pool does the whole auth-store entry go, as before."""
     cleared = False
     try:
         from agent.anthropic_credentials import _get_hermes_oauth_file
@@ -704,8 +708,17 @@ def _clear_anthropic_auth() -> bool:
         _log.exception("disconnect anthropic OAuth file failed")
         raise
     try:
-        from hermes_cli.auth import clear_provider_auth
-        cleared = clear_provider_auth("anthropic") or cleared
+        from hermes_cli.auth import clear_provider_auth, read_credential_pool, write_credential_pool
+        from hermes_cli.web_server_oauth import is_hermes_minted_anthropic_oauth
+        rows = read_credential_pool("anthropic")
+        minted = {str(row["id"]) for row in rows if is_hermes_minted_anthropic_oauth(row) and row.get("id")}
+        kept = [row for row in rows if not (isinstance(row, dict) and str(row.get("id")) in minted)]
+        if kept:
+            if minted:
+                write_credential_pool("anthropic", kept, removed_ids=minted)
+                cleared = True
+        else:
+            cleared = clear_provider_auth("anthropic") or cleared
     except Exception:
         _log.exception("disconnect anthropic auth store failed")
         raise

@@ -737,32 +737,80 @@ export function createReconnectScheduler(startFn, {
   return scheduleReconnect;
 }
 
+/** Compare two `[major, minor, patch]` WhatsApp Web versions numerically. */
+export function compareWaVersions(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 /**
- * Version resolution guard. fetchLatestBaileysVersion() is a plain fetch to
- * raw.githubusercontent.com with no AbortSignal; a stalled connection can
- * pend forever and wedge the reconnect path (the scheduler above cannot
- * retry past an await that never settles). Bound the fetch and fall back to
- * the last known-good version, or the Baileys default before first success.
+ * Version resolution guard. Asks every source at once and connects with the
+ * newest build any of them reports.
+ *
+ * One source is not enough: fetchLatestBaileysVersion() reads a JSON file in
+ * the Baileys GitHub repo that is only bumped when someone commits it, and it
+ * answers `isLatest: true` whether or not WhatsApp still accepts that build.
+ * When WhatsApp raises its minimum, every connect closes with 405 while that
+ * fetch keeps "succeeding". fetchLatestWaWebVersion() reads web.whatsapp.com
+ * itself, so taking the highest answer follows WhatsApp without a pin.
+ *
+ * Each fetch is bounded: they are plain fetches with no AbortSignal, and a
+ * stalled one used to wedge the reconnect path (the scheduler above cannot
+ * retry past an await that never settles). An answer with `isLatest: false`
+ * is the build bundled in the library, which is what the fetchers return on
+ * failure, so it is ignored. The newest version seen so far is cached and
+ * reused when no source answers; before any success the resolver returns
+ * null and callers fall back to the Baileys default.
  */
-export function createVersionResolver(fetchVersionFn, {
+export function createVersionResolver(fetchVersionFns, {
   timeoutMs = 15000,
   log = console.log,
 } = {}) {
+  const fetchers = Array.isArray(fetchVersionFns) ? fetchVersionFns : [fetchVersionFns];
   let cachedVersion = null;
-  return async function resolveVersion() {
+
+  const bounded = async (fetchVersionFn) => {
     let timer = null;
     try {
-      const { version } = await Promise.race([
+      return await Promise.race([
         fetchVersionFn(),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('version fetch timed out')), timeoutMs);
         }),
       ]);
-      cachedVersion = version;
-    } catch (err) {
-      log(`⚠️  Baileys version fetch failed (${err?.message || err}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
     } finally {
       if (timer) clearTimeout(timer);
+    }
+  };
+
+  return async function resolveVersion() {
+    const results = await Promise.allSettled(fetchers.map(bounded));
+    const answers = [];
+    const failures = [];
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        failures.push(result.reason?.message || String(result.reason));
+      } else if (!Array.isArray(result.value?.version) || result.value.isLatest === false) {
+        failures.push(result.value?.error?.message || 'stale or missing version');
+      } else {
+        answers.push(result.value.version);
+      }
+    }
+
+    if (answers.length === 0) {
+      log(`⚠️  WhatsApp Web version fetch failed (${failures.join('; ')}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
+      return cachedVersion;
+    }
+
+    const newest = answers.reduce((best, v) => (compareWaVersions(v, best) > 0 ? v : best));
+    if (!cachedVersion || compareWaVersions(newest, cachedVersion) > 0) {
+      if (answers.length > 1 && answers.some(v => compareWaVersions(v, newest) !== 0)) {
+        log(`ℹ️  WhatsApp Web version sources disagree (${answers.map(v => v.join('.')).join(', ')}); using ${newest.join('.')}.`);
+      }
+      cachedVersion = newest;
     }
     return cachedVersion;
   };

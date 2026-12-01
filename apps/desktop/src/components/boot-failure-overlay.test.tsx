@@ -551,4 +551,29 @@ describe('BootFailureOverlay', () => {
       restoreCloud()
     }
   })
+
+  it('falls back to window.location.reload() on Webapp Retry when no in-place boot handler is registered', async () => {
+    const reload = vi.fn()
+    const resetBootstrap = vi.fn(async () => ({ ok: true }))
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...window.location, reload }
+    })
+
+    const restore = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin }, { resetBootstrap })
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+      expect(resetBootstrap).not.toHaveBeenCalled()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      Object.defineProperty(window, 'location', originalLocation)
+      restore()
+    }
+  })
 })

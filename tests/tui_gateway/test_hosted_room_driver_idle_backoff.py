@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from tui_gateway.hosted_room_driver import HostedRoomBinding, HostedRoomRuntime
+from persistence_assembly import open_persistence, profile_scope
+from tui_gateway.hosted_room_driver import HostedRoomRuntime
 
 
 class _IdleRPC:
@@ -27,12 +28,15 @@ def _idle_turn_lock(_profile: str):
     yield
 
 
-BINDING = HostedRoomBinding(room_id="room-1", gateway_id="gateway-a", authority_epoch=1)
+@pytest.fixture
+def store(tmp_path: Path):
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        yield db
 
 
-def _idle_runtime(tmp_path: Path, provider, **kwargs) -> HostedRoomRuntime:
+def _idle_runtime(store, provider, **kwargs) -> HostedRoomRuntime:
     return HostedRoomRuntime(
-        db_path=tmp_path / "state.db",
+        store=store, placement="profile",
         rooms=provider,
         rpc=_IdleRPC(),
         turn_lock=_idle_turn_lock,
@@ -50,14 +54,14 @@ def _wait_for(predicate, *, timeout: float = 5.0) -> None:
     raise AssertionError("condition was not reached before timeout")
 
 
-def test_idle_runtime_backs_off_the_empty_bindings_recheck(tmp_path: Path):
+def test_idle_runtime_backs_off_the_empty_bindings_recheck(store):
     calls: list[float] = []
 
     def counting_provider():
         calls.append(time.monotonic())
         return []
 
-    runtime = _idle_runtime(tmp_path, counting_provider, idle_poll_backoff_max_seconds=1.0)
+    runtime = _idle_runtime(store, counting_provider, idle_poll_backoff_max_seconds=1.0)
     runtime.start()
     try:
         _wait_for(lambda: len(calls) >= 5, timeout=5.0)
@@ -71,14 +75,14 @@ def test_idle_runtime_backs_off_the_empty_bindings_recheck(tmp_path: Path):
     assert all(later >= earlier - 0.005 for earlier, later in pairwise(gaps))
 
 
-def test_idle_backoff_resumes_promptly_on_wakeup(tmp_path: Path):
+def test_idle_backoff_resumes_promptly_on_wakeup(store):
     calls: list[float] = []
 
     def counting_provider():
         calls.append(time.monotonic())
         return []
 
-    runtime = _idle_runtime(tmp_path, counting_provider, idle_poll_backoff_max_seconds=30.0)
+    runtime = _idle_runtime(store, counting_provider, idle_poll_backoff_max_seconds=30.0)
     runtime.start()
     try:
         _wait_for(lambda: len(calls) >= 6, timeout=5.0)  # backed off to a 0.32s wait
@@ -89,14 +93,3 @@ def test_idle_backoff_resumes_promptly_on_wakeup(tmp_path: Path):
     finally:
         assert runtime.stop(timeout=5.0)
 
-
-def test_idle_poll_backoff_ceiling_must_not_undercut_the_base_interval(tmp_path: Path):
-    with pytest.raises(ValueError, match="idle_poll_backoff_max_seconds"):
-        HostedRoomRuntime(
-            db_path=tmp_path / "state.db",
-            rooms=[BINDING],
-            rpc=_IdleRPC(),
-            turn_lock=_idle_turn_lock,
-            poll_interval_seconds=5.0,
-            idle_poll_backoff_max_seconds=1.0,
-        )

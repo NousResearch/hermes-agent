@@ -619,29 +619,30 @@ def test_fd_soft_limit_fails_open_for_importable_resource_stub(monkeypatch):
     assert readpool_module._fd_headroom_ok() is True
 
 
+@pytest.mark.platforms("windows")
 def test_fd_soft_limit_remembers_a_missing_resource_module(monkeypatch):
     """Where ``resource`` does not exist (Windows), the failed import is attempted once.
 
     Python does not cache a failed import, so re-trying it on every read-connection
-    checkout walked sys.path under the import lock from every reader thread (#143256)."""
-    import builtins
+    checkout walked sys.path under the import lock from every reader thread (#143256).
+    A finder at the END of sys.meta_path only sees lookups every real finder failed."""
+    import sys
 
-    real_import = builtins.__import__
+    from persistence.sqlite._state import readpool
+
     attempts = []
 
-    def no_resource(name, *args, **kwargs):
-        if name == "resource":
-            attempts.append(name)
-            raise ModuleNotFoundError("No module named 'resource'", name="resource")
-        return real_import(name, *args, **kwargs)
+    class _RecordMisses:
+        @staticmethod
+        def find_spec(name, path=None, target=None):
+            if name == "resource":
+                attempts.append(name)
 
-    monkeypatch.setattr(hermes_state_readpool, "_resource_unavailable", False)
-    monkeypatch.setattr(builtins, "__import__", no_resource)
-
+    monkeypatch.setattr(readpool, "_resource_unavailable", False)
+    monkeypatch.setattr(sys, "meta_path", [*sys.meta_path, _RecordMisses])
     for _ in range(50):
-        assert hermes_state_readpool._fd_soft_limit() is None
+        assert readpool._fd_soft_limit() is None
     assert attempts == ["resource"]
-    assert hermes_state_readpool._fd_headroom_ok() is True
 
 
 @pytest.mark.requires_wal

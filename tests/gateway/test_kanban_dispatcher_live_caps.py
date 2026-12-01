@@ -144,3 +144,19 @@ def test_the_gateway_loop_applies_a_cap_edit_and_stays_quiet_otherwise(tmp_path,
         "kanban dispatcher: max_in_progress=3",
         "kanban dispatcher: max_in_progress 3 -> 9 (config changed; applies without a restart)",
     ]
+
+
+def test_a_managed_null_override_does_not_block_a_later_pause(tmp_path, monkeypatch):
+    """A managed ``max_in_progress: null`` legitimately replaces the file's value; reading that as
+    a half-saved load would reject every later refresh, so a new ``max_spawn: 0`` pause never lands."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("kanban:\n  max_in_progress: null\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    cfg_path = _home(tmp_path, monkeypatch, "kanban:\n  max_in_progress: 3\n")
+    settings = kwd._resolve_dispatcher_settings(load_config().get("kanban", {}), kb)
+    dispatcher = kwd._KanbanDispatcher(MagicMock(), settings)
+
+    _write(cfg_path, "kanban:\n  max_in_progress: 3\n  max_spawn: 0\n")
+    dispatcher.refresh_caps(load_config)
+    assert settings.max_spawn == 0

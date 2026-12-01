@@ -803,7 +803,7 @@ export const zhOverrides = {
         '设置聊天消息和输入框的文字方向。“自动”根据每段的第一个字母判断；混合文本排列不对时，可手动选择方向。代码始终从左到右显示。',
       textDirection: { auto: '自动', rtl: '从右到左', ltr: '从左到右' },
       introSplashTitle: '开场标识',
-      introSplashDesc: '空白对话中显示的字标和提示语。',
+      introSplashDesc: '空白对话中显示的标志和提示语。',
       modelPricingTitle: '模型价格',
       modelPricingDesc: '在模型选择器中显示每百万 token 的输入、输出和缓存读取价格。',
       reactionsTitle: '消息回应',

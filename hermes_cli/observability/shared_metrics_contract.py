@@ -143,7 +143,7 @@ SKILL_LIFECYCLE_ACTIONS = frozenset({
 SKILL_PROVENANCES = frozenset({"agent_created", "external", "installed", "local", "unknown"})
 SKILL_REUSE_STATES = frozenset({"first_use", "reused"})
 SKILL_POST_PATCH_STATES = frozenset({"no_new_patch", "not_applicable", "reused_after_patch"})
-CLIENT_OS_FAMILIES = frozenset({"linux", "macos", "unknown", "windows"})
+CLIENT_OS_FAMILIES = frozenset({"android", "linux", "macos", "unknown", "windows"})
 CLIENT_ARCHITECTURES = frozenset({"arm", "arm64", "unknown", "x86", "x86_64"})
 CLIENT_INSTALL_METHODS = frozenset({
     "apt", "docker", "git", "home-manager", "homebrew", "microsoft-store", "nixos", "pip", "unknown",
@@ -797,7 +797,9 @@ _ARCHITECTURE_ALIASES = {
     "aarch64": "arm64", "arm64": "arm64",
     "i386": "x86", "i486": "x86", "i586": "x86", "i686": "x86", "x86": "x86",
 }
-_OS_FAMILIES = {"darwin": "macos", "linux": "linux", "macos": "macos", "windows": "windows"}
+_OS_FAMILIES = {
+    "android": "android", "darwin": "macos", "linux": "linux", "macos": "macos", "windows": "windows",
+}
 
 
 def _norm(value: Any) -> str:

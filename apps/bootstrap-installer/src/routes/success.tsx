@@ -1,8 +1,8 @@
 import { AlertCircle } from 'lucide-react'
 import { useState } from 'react'
-import { type CSSProperties } from 'react'
 
 import { HackeryButton } from '../components/hackery-button'
+import { Wing } from '../components/wing'
 import { LaunchStillOpenError } from '../lib/launch'
 import { launchHermesDesktop } from '../store'
 
@@ -12,9 +12,8 @@ interface LaunchFailure {
 }
 
 /*
- * Success screen. HERMES AGENT wordmark stays as the visual anchor
- * (same Collapse Bold treatment as Welcome + the desktop chat intro),
- * with a status line below.
+ * Success screen. The brand wing stays as the visual anchor (as on Welcome
+ * and the desktop chat intro), with the status as the heading below it.
  *
  * Launching the desktop can fail (e.g. Stage-Desktop was skipped and
  * Hermes.exe doesn't exist). We catch the Tauri error and surface it
@@ -46,21 +45,9 @@ export default function Success() {
   return (
     <div className="hermes-fade-in flex h-full flex-col items-center justify-center gap-8 px-12 py-10">
       <div className="w-full max-w-2xl min-w-0 text-center">
-        <p
-          className="fit-text mx-auto mb-4 w-full font-['Collapse'] font-bold uppercase leading-[0.9] tracking-[0.08em] text-midground mix-blend-plus-lighter dark:text-foreground/90"
-          style={
-            {
-              '--fit-text-line-height': '0.9',
-              '--fit-text-max': '5rem',
-              '--fit-text-min': '2.25rem'
-            } as CSSProperties
-          }
-        >
-          <span>
-            <span>Hermes is ready</span>
-          </span>
-          <span aria-hidden="true">Hermes is ready</span>
-        </p>
+        <Wing className="mb-6" />
+
+        <h1 className="mb-2 text-xl font-semibold tracking-tight text-foreground">Hermes is ready</h1>
 
         <p className="m-0 text-center text-base leading-normal tracking-tight text-muted-foreground">
           You can launch from here, or any time from your terminal with{' '}

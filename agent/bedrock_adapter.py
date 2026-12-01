@@ -1351,24 +1351,39 @@ def _apply_converse_reasoning(kwargs: dict, inference_config: dict, model: str, 
             inference_config[key] = value
 
 
+def claude_output_ceiling(model: str) -> Optional[int]:
+    """Claude's max output tokens for a Converse model id (bare, regional/global profile, or an
+    application-profile ARN wrapping Claude), else None: other vendors keep Bedrock's own default."""
+    from agent.anthropic_adapter import _get_anthropic_max_output
+
+    if _APPLICATION_PROFILE_ARN_RE.search(model or ""):
+        model = _resolve_inference_profile_model_id(model)  # cached; the profile ARN names no model
+    return _get_anthropic_max_output(model) if "claude" in (model or "").lower() else None
+
+
 def build_converse_kwargs(
     model: str, messages: list[dict], tools: Optional[list[dict]] = None, max_tokens: Optional[int] = 4096,
     temperature: Optional[float] = None, top_p: Optional[float] = None,
     stop_sequences: Optional[list[str]] = None, guardrail_config: Optional[dict] = None,
     reasoning_config: Optional[dict] = None, prompt_cache: bool = True,
 ) -> dict[str, Any]:
-    """Build kwargs for ``bedrock-runtime.converse()`` / ``converse_stream()``. ``max_tokens=None`` omits
-    ``maxTokens`` (model maximum; default stays 4096). cachePoint markers go on system, tools and the
-    second-newest message (survives as the tail grows — mirrors Anthropic system_and_3), each only if the
-    model supports caching and Bedrock has not rejected that placement. ``reasoning_config`` becomes the
-    model's ``additionalModelRequestFields`` reasoning switch (Claude ``thinking``, Nova 2 ``reasoningConfig``)."""
+    """Build kwargs for ``bedrock-runtime.converse()`` / ``converse_stream()``. ``max_tokens=None`` sends
+    the Claude output ceiling for Claude models and omits ``maxTokens`` for every other vendor: an omitted
+    ``maxTokens`` is NOT "model maximum" on Converse — Bedrock applies its own 4096 default, and with
+    thinking billed as output that ends a Claude turn with ``stopReason=max_tokens``. cachePoint markers
+    go on system, tools and the second-newest message (survives as the tail grows — mirrors Anthropic
+    system_and_3), each only if the model supports caching and Bedrock has not rejected that placement.
+    ``reasoning_config`` becomes the model's ``additionalModelRequestFields`` reasoning switch (Claude
+    ``thinking``, Nova 2 ``reasoningConfig``)."""
+    from agent.anthropic_adapter import _forbids_sampling_params
     system_prompt, converse_messages = convert_messages_to_converse(messages, model=model)
     cache_at = {p for p in CACHE_POINT_PLACEMENTS if cache_point_allowed(model, p)} if prompt_cache and _model_supports_prompt_cache(model) else set()
+    if max_tokens is None:
+        max_tokens = claude_output_ceiling(model)  # same ceiling the Messages wire sends; None off Claude
     inference_config: dict[str, Any] = {} if max_tokens is None else {"maxTokens": max_tokens}
     kwargs: dict[str, Any] = {"modelId": model, "messages": converse_messages, "inferenceConfig": inference_config}
     if system_prompt:
         kwargs["system"] = system_prompt + [dict(_CACHE_POINT)] if "system" in cache_at else system_prompt
-    from agent.anthropic_adapter import _forbids_sampling_params
     if not _forbids_sampling_params(model) and not _BEDROCK_XAI_GROK_NO_SAMPLING_RE.match(model or ""):
         inference_config.update({k: v for k, v in (("temperature", temperature), ("topP", top_p)) if v is not None})
     if stop_sequences:

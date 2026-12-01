@@ -39,10 +39,13 @@ def _resolve_kimi_base_url(api_key: str, default_url: str, env_override: str) ->
 _ZAI_CODING_PROBE_MODELS = ["glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-5.1", "glm-5v-turbo", "glm-4.7"]
 ZAI_ENDPOINTS = [
     # (id, base_url, probe_models, label)
-    ("global",        "https://api.z.ai/api/paas/v4",        ["glm-5"],   "Global"),
-    ("cn",            "https://open.bigmodel.cn/api/paas/v4", ["glm-5"],   "China"),
-    ("coding-global", "https://api.z.ai/api/coding/paas/v4",  _ZAI_CODING_PROBE_MODELS, "Global (Coding Plan)"),
+    # Coding Plan endpoints probed first: Z.AI keys authenticate against both generic and coding
+    # endpoints, so the first 200 wins, and probing generic first silently routes Coding Plan
+    # keys to pay-as-you-go billing instead of the subscription quota (#42536).
     ("coding-cn",     "https://open.bigmodel.cn/api/coding/paas/v4", _ZAI_CODING_PROBE_MODELS, "China (Coding Plan)"),
+    ("coding-global", "https://api.z.ai/api/coding/paas/v4",  _ZAI_CODING_PROBE_MODELS, "Global (Coding Plan)"),
+    ("cn",            "https://open.bigmodel.cn/api/paas/v4", ["glm-5"],   "China"),
+    ("global",        "https://api.z.ai/api/paas/v4",        ["glm-5"],   "Global"),
 ]
 
 

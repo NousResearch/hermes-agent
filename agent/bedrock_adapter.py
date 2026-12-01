@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import traceback
 from contextlib import suppress
@@ -30,7 +31,9 @@ logger = logging.getLogger(__name__)
 # different ``timeout_seconds`` overrides in one region need two clients (None = botocore default).
 _bedrock_runtime_client_cache: dict[tuple[str, Optional[float]], Any] = {}
 _bedrock_control_client_cache: dict[tuple[str, Optional[float]], Any] = {}
-_bedrock_openai_session_cache: dict[tuple[str, str, tuple[tuple[str, str], ...]], Any] = {}
+# Mantle SigV4: one boto3 Session per profile home, reused while its credential inputs are unchanged.
+_bedrock_openai_session_cache: dict[str, tuple[tuple[tuple[str, str], ...], Any]] = {}
+_bedrock_openai_session_lock = threading.Lock()
 # Routed multiplex profiles: one client per (profile home, service, region, read_timeout). boto3 freezes
 # the credential chain into the client too, so a region-only slot would sign profile B's calls with A's keys.
 _bedrock_clients_by_home: dict[tuple[str, str, str, Optional[float]], Any] = {}
@@ -210,11 +213,6 @@ def reset_client_cache():
     _DEFAULT_WINDOW_WARNED.clear()
 
 
-def invalidate_bedrock_openai_sessions():
-    """Drop cached Mantle SigV4 sessions after the AWS credential environment changes."""
-    _bedrock_openai_session_cache.clear()
-
-
 def invalidate_runtime_client(region: str) -> bool:
     """Evict one region's cached ``bedrock-runtime`` clients, every read timeout (stale HTTP pool);
     True if any was evicted."""
@@ -302,6 +300,33 @@ def resolve_bedrock_bearer_token(env: Optional[dict[str, str]] = None) -> str:
     return (os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "") or "").strip()
 
 
+# Ambient inputs boto3.Session() reads when the scoped kwargs leave the chain open.
+_AWS_AMBIENT_CREDENTIAL_ENV: tuple[str, ...] = (
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+)
+
+
+def _bedrock_openai_session():
+    """The Mantle signer's boto3 Session, reused across requests like the cached Converse client's.
+
+    A fresh Session per request has a fresh credential resolver, so SSO / credential_process users
+    paid one role-credential fetch per model call and lost botocore's refresh grace (#129720).
+    The slot is per profile home and is rebuilt when the scoped kwargs or the ambient AWS env change,
+    so a multiplexed profile never signs with another profile's Session."""
+    from hermes_constants import get_hermes_home_override, hermes_home_key
+    kwargs = scoped_aws_session_kwargs()
+    home_key = hermes_home_key() if get_hermes_home_override() is not None else ""
+    inputs = tuple(sorted(kwargs.items())) + tuple((var, os.environ.get(var, "")) for var in _AWS_AMBIENT_CREDENTIAL_ENV)
+    boto3 = _require_boto3()
+    with _bedrock_openai_session_lock:  # concurrent first requests share one resolver
+        cached = _bedrock_openai_session_cache.get(home_key)
+        if cached is None or cached[0] != inputs:
+            cached = (inputs, boto3.Session(**kwargs))
+            _bedrock_openai_session_cache[home_key] = cached
+    return cached[1]
+
+
 class BedrockOpenAISigV4Auth(httpx.Auth):
     """httpx auth hook that SigV4-signs Bedrock Mantle OpenAI requests."""
 
@@ -311,18 +336,10 @@ class BedrockOpenAISigV4Auth(httpx.Auth):
         self.region = (region or "").strip() or resolve_bedrock_runtime_region()
         self.service = service
 
-    def auth_flow(self, request):  # pragma: no cover - exercised by live call
+    def auth_flow(self, request):
         from botocore.auth import SigV4Auth
         from botocore.awsrequest import AWSRequest
-        from hermes_constants import get_hermes_home_override, hermes_home_key
-        kwargs = scoped_aws_session_kwargs()
-        home_key = hermes_home_key() if get_hermes_home_override() is not None else ""
-        cache_key = (home_key, self.region, tuple(sorted(kwargs.items())))
-        session = _bedrock_openai_session_cache.get(cache_key)
-        if session is None:
-            session = _require_boto3().Session(**kwargs)
-            _bedrock_openai_session_cache[cache_key] = session
-        credentials = session.get_credentials()
+        credentials = _bedrock_openai_session().get_credentials()
         if credentials is None:
             raise RuntimeError(
                 "No AWS credentials available for Bedrock OpenAI Responses. "

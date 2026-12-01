@@ -154,5 +154,6 @@ def test_sudo_wrong_password_failure_matches_all_rejection_forms():
         "sudo: a password is required",
         "sudo: no tty present",
         "apt-get install -y ripgrep",
+        "Oct 26 10:00:01 host sudo: alice : 1 incorrect password attempt ; TTY=pts/0",
     ):
         assert not terminal_tool_sudo._sudo_wrong_password_failure(output), output

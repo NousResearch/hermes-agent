@@ -61,6 +61,42 @@ def test_nopasswd_probe_runs_sudo_n_inside_backend_only_when_supported(
         assert run.call_args.args[0] == "sudo -n true"
 
 
+@pytest.mark.parametrize(
+    ("returncode", "output", "rejected"),
+    [
+        (1, "Sorry, try again.\nsudo: no password was provided\nsudo: 1 incorrect password attempt\n", True),
+        (0, "", False),
+        (1, "Sorry, user alice may not run sudo on host.\n", False),
+    ],
+)
+def test_prompted_sudo_password_is_checked_in_backend_before_use(monkeypatch, returncode, output, rejected):
+    """A typo'd password must not be cached: sudo words the rejection in the user's locale,
+    so the backend checks it first with a C-locale ``sudo -v`` (no target program)."""
+    monkeypatch.delenv("SUDO_PASSWORD", raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    terminal_tool_sudo._reset_cached_sudo_passwords()
+    env = _TestableEnv()
+    monkeypatch.setattr(env, "_sudo_nopasswd_works", lambda: False)
+    monkeypatch.setattr(env, "_sudo_askpass_supported", lambda: False)
+    monkeypatch.setattr(terminal_tool_sudo, "_prompt_for_sudo_password", lambda *a, **k: "typo")
+    run = MagicMock(return_value=object())
+    monkeypatch.setattr(env, "_run_bash", run)
+    monkeypatch.setattr(env, "_wait_for_process", MagicMock(return_value={"returncode": returncode, "output": output}))
+
+    command, sudo_stdin = env._prepare_command("sudo true")
+
+    assert run.call_args.args[0] == "LC_ALL=C sudo -S -k -p '' -v"
+    assert run.call_args.kwargs["stdin_data"] == "typo\n"
+    if rejected:
+        assert sudo_stdin is None
+        assert command.endswith("\nsudo true") and "sudo rejected that password" in command
+        assert terminal_tool_sudo._get_cached_sudo_password() == ""
+    else:
+        assert sudo_stdin == "typo\n"
+        assert terminal_tool_sudo._get_cached_sudo_password() == "typo"
+    terminal_tool_sudo._reset_cached_sudo_passwords()
+
+
 class TestBoundedOutputCollector:
     def test_large_stream_retains_bounded_head_and_tail(self):
         collector = _BoundedOutputCollector(1_000)

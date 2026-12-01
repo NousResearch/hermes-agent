@@ -115,11 +115,19 @@ def _handle_sudo_failure(output: str, env_type: str) -> str:
 # "Authentication failed, try again." under its own prefix, so a fixed English substring
 # missed the first rejection and the wrong password stayed cached.
 _SUDO_WRONG_PASSWORD_RE = re.compile(
-    r"incorrect (?:password|authentication) attempts?"
-    r"|sudo: authentication failed"
-    r"|authentication failed, try again"
-    r"|sorry, try again",
-    re.IGNORECASE,
+    # Anchored to the start of a line: sudo's own diagnostics start there, while a log line
+    # quoting an old rejection (``sudo cat /var/log/auth.log``) carries a timestamp first.
+    r"^[ \t]*(?:sudo(?:-rs)?:[ \t]*(?:(?:maximum[ \t]+)?\d+[ \t]+)?"
+    r"(?:incorrect (?:password|authentication) attempts?|authentication failed)"
+    r"|(?:sudo(?:-rs)?:[ \t]*)?(?:sorry|authentication failed), try again)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+# Printed before a command whose just-prompted sudo password was rejected (see _transform_sudo_command).
+_SUDO_REJECTED_NOTE = (
+    "printf '%s\\n' 'hermes: sudo rejected that password, so it was not used or cached;"
+    " the next sudo command asks again.' >&2\n"
 )
 
 
@@ -462,6 +470,7 @@ def _transform_sudo_command(
     sudo_nopasswd_check: Callable[[], bool] | None = None,
     *,
     askpass_supported: Callable[[], bool] | None = None,
+    sudo_password_rejected: Callable[[str], bool] | None = None,
 ) -> tuple[str | None, str | None]:
     """Rewrite command-position ``sudo`` executables to ``sudo -S -p ''`` when a password is available (shared by every
     execution environment). Returns ``(command, sudo_stdin)``: ``sudo_stdin`` is one password
@@ -474,6 +483,9 @@ def _transform_sudo_command(
     an interactive prompt (45s timeout, cached on success) when a UI is reachable.
     ``sudo_nopasswd_check`` (supplied by ``BaseEnvironment``) runs ``sudo -n true`` inside the
     selected backend; a True result skips the prompt and the ``-S`` rewrite entirely.
+    ``sudo_password_rejected`` (also from ``BaseEnvironment``) checks a just-prompted password
+    with ``sudo -v`` in that backend; a rejected one is neither cached nor sent, and the command
+    runs as if the prompt was skipped, after a note saying so.
     ``askpass_supported`` (also from ``BaseEnvironment``) is asked only once a password is
     available: when it returns True and no counted sudo carries its own stdin/askpass option,
     the result is ``terminal_tool_sudo_askpass.build_prologue`` + the askpass rewrite, with ONE
@@ -510,6 +522,10 @@ def _transform_sudo_command(
         if sudo_nopasswd_check is not None and sudo_nopasswd_check():
             return command, None
         sudo_password = _prompt_for_sudo_password(timeout_seconds=45, command=command)
+        if sudo_password and sudo_password_rejected is not None and sudo_password_rejected(sudo_password):
+            # Checked before the command runs because sudo words its rejection in the user's
+            # locale, which the output matcher cannot read: never cache or send it.
+            return _SUDO_REJECTED_NOTE + command, None
         if sudo_password:
             _set_cached_sudo_password(sudo_password)
 

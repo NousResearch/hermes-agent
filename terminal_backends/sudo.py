@@ -4,6 +4,7 @@ password cache, /dev/tty prompt, the quote-aware shell scanner behind the real-s
 Split out of ``tools/terminal_tool.py``; every public/patched name is re-imported there so
 ``tools.terminal_tool.<name>`` keeps resolving (and monkeypatching) as before."""
 
+import hashlib
 import logging
 import os
 import platform
@@ -16,6 +17,8 @@ import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 
+from agent.redact_secret_sources import publish_secret_source_values
+from hermes_constants import get_hermes_home
 from terminal_backends.sudo_askpass import SUDO_ASKPASS_PREFIX, SUDO_ASKPASS_SUFFIX
 from utils import env_var_enabled
 
@@ -74,6 +77,17 @@ def _reset_cached_sudo_passwords() -> None:
     """Clear all cached sudo passwords (tests / process teardown)."""
     with _sudo_password_cache_lock:
         _sudo_password_cache.clear()
+
+
+def _register_piped_sudo_password(password: str) -> None:
+    """Mask *password* by exact value in every later output of the owning profile (tool results,
+    transcript, logs). ``sudo -S`` reads its line only when it authenticates: with a cached
+    timestamp the line stays on stdin, and whatever reads stdin next (``cat``, ``read``) prints it.
+    One origin per distinct password, never unregistered: a wrong password is usually one typo off
+    the real one, and a background process can still print a leftover line after the cache entry
+    is dropped. Repeats of the same password publish the same origin, so nothing grows per call."""
+    origin = "sudo-password:" + hashlib.sha256(password.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    publish_secret_source_values(get_hermes_home(), {"SUDO_PASSWORD": password}, origin=origin)
 
 
 def _in_delegated_child_context() -> bool:
@@ -517,6 +531,8 @@ def _transform_sudo_command(
             _set_cached_sudo_password(sudo_password)
 
     if has_configured_password or sudo_password:
+        # Registered before the line reaches stdin, so no output of this command can carry it unmasked.
+        _register_piped_sudo_password(sudo_password)
         from terminal_backends.sudo_askpass import (
             SUDO_ASKPASS_TIMEOUT_TOKEN, build_prologue, has_background_sudo, has_own_stdin_or_askpass,
             sudo_command_words,

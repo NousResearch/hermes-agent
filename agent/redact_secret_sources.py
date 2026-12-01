@@ -7,9 +7,12 @@ each home's applied values here whenever it publishes that home's snapshot, and 
 ``redact_sensitive_text`` caller plus the tool-result builder scrub them by exact substring.
 
 Keyed by ``hermes_home_key`` so a multiplex gateway never scrubs profile B's output with profile
-A's values (which would also confirm to B that the bytes exist). A publish REPLACES the home's set:
-the size tracks the configured sources instead of growing with every re-pull, and nothing is
-evicted while it is still applied. Memory only: never persisted or logged.
+A's values (which would also confirm to B that the bytes exist), and by publisher ``origin`` so
+each publisher owns its own set: the terminal tool publishes the sudo password it pipes to
+``sudo -S`` (a line sudo leaves unread is printed by whatever reads stdin next), and a secret-source
+re-pull never unregisters it. A publish REPLACES that origin's set: the size tracks what is applied
+instead of growing with every re-pull, and nothing is evicted while it is still applied. Memory
+only: never persisted or logged.
 """
 
 from __future__ import annotations
@@ -44,10 +47,12 @@ _PLAIN_WORD_OR_HOST_RE = re.compile(r"[A-Za-z][a-z]*|[a-z0-9-]+(?:\.[a-z0-9-]+)+
 _PEM_ARMOR = "-----BEGIN "
 _SECRET_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
 
-# home key -> its registered exact values, longest first; or, until a scrub first reads it, the applied
-# ``{name: value}`` map. Classifying imports agent.redact, which latches security.redact_secrets at import,
+SECRET_SOURCES_ORIGIN = "secret-sources"
+
+# (home key, origin) -> its registered exact values, longest first; or, until a scrub first reads it,
+# the applied ``{name: value}`` map. Classifying imports agent.redact, which latches security.redact_secrets at import,
 # and startup publishes from load_hermes_dotenv BEFORE hermes_cli/main.py bridges that setting.
-_VALUES_BY_HOME: dict[str, tuple[str, ...] | dict[str, str]] = {}
+_VALUES_BY_HOME: dict[tuple[str, str], tuple[str, ...] | dict[str, str]] = {}
 _LOCK = threading.Lock()
 
 
@@ -116,13 +121,14 @@ def _exact_forms(values: dict[str, str]) -> tuple[str, ...]:
     return tuple(sorted(exact, key=len, reverse=True))
 
 
-def publish_secret_source_values(hermes_home: str | Path, values: dict[str, str]) -> None:
-    """Replace ``hermes_home``'s registered values with the ones its sources just applied (classified by
-    the first scrub that reads them, see ``_VALUES_BY_HOME``)."""
+def publish_secret_source_values(hermes_home: str | Path, values: dict[str, str], *,
+                                 origin: str = SECRET_SOURCES_ORIGIN) -> None:
+    """Replace ``hermes_home``'s values from *origin* with the ones it just applied (classified by the
+    first scrub that reads them, see ``_VALUES_BY_HOME``)."""
     from hermes_constants import hermes_home_key
 
     applied = {name: value for name, value in values.items() if isinstance(value, str)}
-    key = hermes_home_key(hermes_home)
+    key = (hermes_home_key(hermes_home), origin)
     with _LOCK:
         if applied:
             _VALUES_BY_HOME[key] = applied
@@ -130,7 +136,7 @@ def publish_secret_source_values(hermes_home: str | Path, values: dict[str, str]
             _VALUES_BY_HOME.pop(key, None)
 
 
-def _registered(key: str) -> tuple[str, ...]:
+def _registered(key: tuple[str, str]) -> tuple[str, ...]:
     entry = _VALUES_BY_HOME.get(key, ())
     while isinstance(entry, dict):
         exact = _exact_forms(entry)  # outside the lock: the first call imports agent.redact
@@ -151,7 +157,13 @@ def redact_secret_source_values(text: str) -> str:
         return text
     from hermes_constants import hermes_home_key
 
-    for value in _registered(hermes_home_key()):
+    home = hermes_home_key()
+    with _LOCK:
+        keys = [key for key in _VALUES_BY_HOME if key[0] == home]
+    values = [value for key in keys for value in _registered(key)]
+    if len(keys) > 1:  # longest first across origins too
+        values.sort(key=len, reverse=True)
+    for value in values:
         if value in text:
             text = text.replace(value, REDACTED_SECRET_SOURCE_VALUE)
     return text

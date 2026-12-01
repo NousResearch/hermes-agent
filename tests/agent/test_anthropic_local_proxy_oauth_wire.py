@@ -1,0 +1,33 @@
+"""Regression for #148400: the ``anthropic`` provider's OAuth token behind a local proxy.
+
+``anthropic_route_is_oauth`` already shapes the request BODY as OAuth for this route, so the client
+the agent builds must carry the matching wire identity (Bearer + Claude Code user agent) instead of
+``x-api-key``. A third-party provider's key on the same proxy URL keeps ``x-api-key``.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+
+from agent.agent_init import _init_anthropic_client
+
+
+def _headers(client) -> dict:
+    from anthropic._models import FinalRequestOptions
+
+    raw = client._build_headers(FinalRequestOptions(method="post", url="/v1/messages", json_data={}))
+    return {k.lower(): v for k, v in dict(raw).items()}
+
+
+@pytest.mark.parametrize(("provider", "oauth"), [("anthropic", True), ("custom", False)])
+def test_agent_client_for_local_proxy_oauth_token_matches_the_body_shape(monkeypatch, provider, oauth):
+    pytest.importorskip("anthropic")
+    monkeypatch.setattr("agent.anthropic_adapter._claude_code_version_cache", "0.0.0")
+    token = "sk-" + "ant-" + "oat01-" + "X" * 24
+    agent = SimpleNamespace(provider=provider, model="claude-test", quiet_mode=True)
+    _init_anthropic_client(agent, token, "http://127.0.0.1:8787", None)
+    headers = _headers(agent._anthropic_client)
+    assert agent._is_anthropic_oauth is oauth
+    assert (headers.get("authorization") == "Bearer " + token) is oauth
+    assert (headers.get("x-api-key") == token) is (not oauth)
+    assert ("claude-code/" in headers.get("user-agent", "")) is oauth

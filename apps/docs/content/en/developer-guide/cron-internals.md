@@ -143,6 +143,22 @@ shows "finished; delivery is still in progress".
 
 Older jobs may have a single `skill` field instead of the `skills` array. The scheduler normalizes this at load time — single `skill` is promoted to `skills: [skill]`.
 
+## Pre-flight gateway health gate
+
+Headless ticks (`hermes cron tick`, system crontab, an external worker — `tick(headless=True)`) answer one bounded question before any job dispatches: is the gateway healthy enough to run agent jobs right now? `cron/scheduler_tick.py::_tick_admitted` calls `cron/gateway_health_gate.py::filter_due_jobs` after the due scan and before `_advance_or_drop_recurring`, right where the legacy refuse-gate ran (`cron/scheduler_gateway_gate.py` is a thin re-export for compatibility).
+
+**The probe.** One per tick, one shared wall-clock budget (`cron.gateway_health_timeout_ms`, default 200 ms, range 50-5000): discovery gets the first slice (`discover_gateway_endpoint(home, timeout <= 0.1)`), then the HTTP ping gets whatever remains — `GET <endpoint.api_origin>/health`, single attempt, no retries. The endpoint comes from the discovery result, never from config. Verdict classification:
+
+- **healthy** — HTTP 200, body parses as a JSON object, `status == "ok"` (case-insensitive) -> dispatch proceeds.
+- **degraded** — HTTP 200 with a missing/non-string `status`, or a non-`ok` `status`, or a non-ready discovery state (`starting`/`draining`/`restart_wait`/`inaccessible`/`rejected`) -> skip (no ping in the discovery case: a control-confirmed busy owner is a positive degraded verdict).
+- **unreachable** — discovery absent/error, `api_origin` missing/unparseable, transport error, non-2xx, non-JSON body, or the budget ran out -> skip.
+
+The gate never raises out of the tick; any exception maps to unreachable. `cron.gateway_health_gate: false` disables it (jobs dispatch unconditionally).
+
+**Skip semantics.** Every agent job held back this tick (`no_agent` jobs are never held back) — `job["last_fire_error"] = {at, reason: "gateway_unavailable", detail}` — loses its dispatch marks (`pending_slot` dropped, `run_claim` cleared), writes NO execution row (no `create_execution`, no missed-occurrence row, no `mark_job_run`), and `next_run_at` is NOT advanced; the jobs stay due and fire on the next healthy tick. One log line per tick (`Cron tick for <home> skipped N agent job(s) (<ids>): <reason>`).
+
+**Outage lifecycle.** A durable per-home record (`<cron_dir>/gateway_gate_state.json`, tmp + rename, mode 0o600) counts consecutive skipped ticks — once per tick, not per job — and records `last_verdict`/`last_reason`/`last_skip_at`/`skipped_job_ids`. When the counter reaches `cron.gateway_health_skip_threshold` (default 3, integer >= 1): `alert_open` flips to true and persists BEFORE the alert — ONE consolidated alert per outage episode (log line plus a home-channel notice via the gateway-side watcher `gateway/cron_gateway_health_notices.py`), and per-job skip notices stop until recovery (`per_job_notifications_suppressed()`). An already-open alert does not re-fire on subsequent skipped ticks. A healthy verdict resets the counter to 0, clears stale `gateway_unavailable` stamps (other reasons untouched), records `last_episode` (`skip_ticks` + accumulated `job_ids` + `recovered_at`), and emits one recovered notice via the same watcher (deferred a short stability window so a flap posts no notice pair). A corrupt or missing state file is treated as a fresh home; a failed state write is logged and swallowed.
+
 ## Scheduler Runtime
 
 ### Tick Cycle

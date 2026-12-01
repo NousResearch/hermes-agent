@@ -96,17 +96,14 @@ def load_secret_store(name: str) -> Optional[SecretStoreProvider]:
 
 
 def _manifest_name(provider_dir: Path) -> Optional[str]:
-    """``name`` from the provider's ``plugin.yaml`` (what the general gate checks against the
-    catalog's recall list), or ``None`` when it has none it can read."""
-    from hermes_yaml import YAMLError
-    from utils import fast_safe_load
-    try:
-        with open(provider_dir / "plugin.yaml", encoding="utf-8-sig") as f:
-            meta = fast_safe_load(f)
-    except (OSError, ValueError, YAMLError):
-        return None
-    name = meta.get("name") if isinstance(meta, dict) else None
-    return name if isinstance(name, str) and name else None
+    """The provider's native manifest ``name`` (what the general gate checks against the catalog's
+    recall list), read as discovery reads it: ``plugin.yaml``, else ``plugin.yml``. ``None``
+    without a manifest that parses."""
+    from hermes_cli.plugins_manifest import parse_manifest_file
+    manifest_file = next((f for f in (provider_dir / "plugin.yaml", provider_dir / "plugin.yml") if f.exists()),
+                         None)
+    manifest = parse_manifest_file(manifest_file, provider_dir, "user", "") if manifest_file else None
+    return manifest.name if manifest else None
 
 
 def _is_bundled(provider_dir: Path) -> bool:

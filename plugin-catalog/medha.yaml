@@ -13,7 +13,7 @@ docs_url: https://github.com/BorjaIP/medha/tree/8583c7b170d49d6bbc1ae4e3094aace5
 readme: true
 platforms: [linux, macos]
 known_issues:
-  - "Medha reads one vault: the one named in ~/.config/medha/config.md (or MEDHA_VAULT). With no config, every tool answers with the path it looked for instead of guessing a vault."
+  - "One vault at a time: the plugin works on the vault named in ~/.config/medha/config.md (or MEDHA_VAULT). A second vault means editing that file, because guessing which vault you meant is worse than asking."
 capabilities:
   provides_tools: [medha_list, medha_add, medha_start, medha_done, medha_status]
   provides_hooks: []

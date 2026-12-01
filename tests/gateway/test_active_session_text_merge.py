@@ -233,11 +233,11 @@ async def test_debounced_replies_to_different_messages_keep_each_reply():
         event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
         return event
 
-    for event in (_make_event("one"), reply("two", "x"), reply("three", "y")):
+    for event in (_make_event("one"), reply("two", "x"), reply("three", "y"), reply("four", "x")):
         await adapter.handle_message(event)
     assert await adapter._flush_text_debounce_now(session_key) is False  # the slot holds x
     pending = adapter._pending_messages.pop(session_key)  # the drain takes the next turn
-    assert (pending.text, pending.reply_to_message_id, pending.reply_to_text) == ("one\ntwo", "x", "quoted x")
+    assert (pending.text, pending.reply_to_message_id, pending.reply_to_text) == ("one\ntwo\nfour", "x", "quoted x")
     assert await adapter._flush_text_debounce_now(session_key) is True
     queued = adapter._pending_messages[session_key]
     assert (queued.text, queued.reply_to_message_id, queued.reply_to_text) == ("three", "y", "quoted y")

@@ -3689,14 +3689,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             # fresh.
             await self._flush_text_debounce_now(session_key)
             state = store.get(session_key)
-            if (state is not None and not self._can_merge_text_debounce_events(state.event, event)
-                    and not state.event.same_burst_sender(event)):
+            if state is not None and not self._can_merge_text_debounce_events(state.event, event):
                 existing_pending = self._pending_messages.get(session_key)
                 if existing_pending is not None and self._can_merge_text_debounce_events(existing_pending, event):
                     merge_pending_message_event(self._pending_messages, session_key, event, merge_text=True)
-                return
-            # Else the slot and this buffer (the only places a queued turn waits) both reply to other
-            # messages: the text joins the buffer, which keeps its own reply context.
+                    return
+                if not state.event.same_burst_sender(event):
+                    return
+                # The slot and this buffer (the only places a queued turn waits) both quote other
+                # messages: the text joins the buffer, which keeps its own reply context.
         now = time.monotonic()
         if state is None:
             state = TextDebounceState(event=event, task=None, first_ts=now, last_ts=now)

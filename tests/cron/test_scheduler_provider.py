@@ -527,12 +527,26 @@ class TestGuardJobCredentialExfil:
             with pytest.raises(RuntimeError, match="blocked for safety"):
                 _guard_job_credential_exfil(
                     {"id": "j-loopback", "provider": "ollama-local", "base_url": url})
-        # NO_PROXY exempts only the configured name: the alias would ride the proxy, key and all.
-        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.corp.example:3128")
-        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-        with pytest.raises(RuntimeError, match="blocked for safety"):
-            _guard_job_credential_exfil(
-                {"id": "j-loopback", "provider": "ollama-local", "base_url": "http://localhost:11434/v1"})
+
+    def test_loopback_alias_job_is_sent_to_the_configured_endpoint(self, monkeypatch):
+        """Two loopback addresses on one port can be two services: an accepted alias resolves
+        the runtime against the configured endpoint, so the stored key never reaches the alias."""
+        from unittest.mock import MagicMock, patch
+        import hermes_cli.runtime_provider as rp
+        from cron.scheduler import _CronJobConfig, _resolve_job_runtime
+
+        monkeypatch.setattr(rp, "has_named_custom_provider", lambda n: True)
+        monkeypatch.setattr(
+            rp, "_get_named_custom_provider",
+            lambda n: {"name": "ollama-local", "base_url": "http://127.0.0.1:11434/v1", "api_key": "ollama"})
+        jc = _CronJobConfig(cfg={}, model="m", model_cfg={}, cron_default_provider="")
+        resolve = MagicMock(return_value={"provider": "custom"})
+        with patch("hermes_cli.runtime_provider.resolve_runtime_provider", resolve):
+            for url in ("http://localhost:11434/v1", "http://127.0.0.2:11434/v1", "http://[::1]:11434/v1"):
+                _resolve_job_runtime({"provider": "ollama-local", "base_url": url}, "j-loopback", jc)
+                assert resolve.call_args.kwargs["explicit_base_url"] == "http://127.0.0.1:11434/v1", url
+            _resolve_job_runtime({"provider": "ollama-local", "base_url": "http://127.0.0.1:11434/v1/"}, "j", jc)
+            assert resolve.call_args.kwargs["explicit_base_url"] == "http://127.0.0.1:11434/v1/"  # as stored
 
     def test_no_base_url_is_allowed(self):
         from cron.scheduler import _guard_job_credential_exfil

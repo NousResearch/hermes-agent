@@ -421,3 +421,24 @@ def test_multiplexer_and_migrate_preflight_follow_the_same_exclusivity_declarati
         platform_registry.unregister("pushlane")
     assert (claim is not None) is exclusive
     assert len(findings) == (1 if exclusive else 0)
+
+
+def test_a_shareable_first_holder_does_not_hide_two_exclusive_holders(home):
+    """Three profiles hold one credential; the first declares ``credential_exclusive=False`` in its own
+    plugin scope and takes no claim, so the next two still collide and the duplicate is reported
+    between them, as the multiplexer parks the third."""
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from hermes_cli.profiles import get_profile_dir
+    homes = {"default": home, "alpha": get_profile_dir("alpha"), "beta": get_profile_dir("beta")}
+    for name, profile_home in homes.items():
+        profile_home.mkdir(parents=True, exist_ok=True)
+        _push_plugin(profile_home, False if name == "default" else None)
+        (profile_home / "config.yaml").write_text(
+            yaml.safe_dump({"model": {"default": "gpt-5", "provider": "openai"},
+                            "plugins": {"enabled": ["pushlane"]}}), encoding="utf-8")
+    platform = Platform("pushlane")
+    cfg = GatewayConfig(platforms={platform: PlatformConfig(enabled=True, token="same-install-key")})
+
+    findings = gm.duplicate_credential_lines([(name, cfg) for name in homes], homes)
+
+    assert len(findings) == 1 and "Profiles 'alpha' and 'beta'" in findings[0]

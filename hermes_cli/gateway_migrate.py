@@ -494,23 +494,41 @@ def _credential_key_names(platform_value: str) -> str:
     return "/".join(names) or f"the {platform_value} token"
 
 
-def _shareable_credential(platform_value: str, owner: str, name: str, homes: dict[str, Path]) -> bool:
-    """Either profile declares ``credential_exclusive=False`` for the platform (read in its own plugin
-    scope): its adapter takes no claim, so the multiplexer parks neither. Resolved only for a duplicate."""
-    from hermes_cli.profile_channels import non_exclusive_platforms
-    return any(non_exclusive_platforms(homes.get(profile), [platform_value]) for profile in (owner, name))
+class _ExclusiveClaims:
+    """Which profile's adapter claims a platform credential: one declaring ``credential_exclusive=False``
+    (read in its own plugin scope, cached) takes no claim, like ``GatewayRunner._adapter_credential_claim``.
+    Asked only once two profiles hold the same credential, so a host without duplicates imports nothing."""
+
+    def __init__(self, homes: dict[str, Path]) -> None:
+        self._homes = homes
+        self._known: dict[tuple[str, str], bool] = {}
+
+    def claims(self, platform_value: str, profile: str) -> bool:
+        key = (platform_value, profile)
+        if key not in self._known:
+            from hermes_cli.profile_channels import non_exclusive_platforms
+            self._known[key] = not non_exclusive_platforms(self._homes.get(profile), [platform_value])
+        return self._known[key]
+
+    def parking_owner(self, platform_value: str, holders: list[str]) -> Optional[str]:
+        """The earlier holder that parks ``holders[-1]``: the first one that claims, when the last claims too."""
+        if not self.claims(platform_value, holders[-1]):
+            return None
+        return next((p for p in holders[:-1] if self.claims(platform_value, p)), None)
 
 
 def duplicate_credential_lines(configs: list[tuple[str, object]], homes: Optional[dict[str, Path]] = None) -> list[str]:
     """One finding per platform credential two profiles both hold, with the remedy. The SINGLE
     source for the migrate preflight, ``hermes doctor`` and ``hermes gateway status``, so all three
     name the same duplicates the same way: profile names + key names only, never a value or hash."""
-    owners: dict[tuple, str] = {}
+    holders: dict[tuple, list[str]] = {}
+    exclusive = _ExclusiveClaims(homes or {})
     lines: list[str] = []
     for name, cfg in configs:  # default first: it wins the claim, like at multiplexer startup
         for claim, platform_value in _credential_claims(cfg).items():
-            owner = owners.setdefault(claim, name)
-            if owner == name or _shareable_credential(platform_value, owner, name, homes or {}):
+            holders.setdefault(claim, []).append(name)
+            owner = exclusive.parking_owner(platform_value, holders[claim]) if len(holders[claim]) > 1 else None
+            if owner is None:
                 continue
             key = _credential_key_names(platform_value)
             lines.append(

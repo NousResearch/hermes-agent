@@ -15,13 +15,19 @@ _POOL = {
                     "source": "manual", "access_token": "sk-or-v1-" + "a" * 40}],
     "deepseek": [{"id": "ds1", "label": "main", "auth_type": "api_key", "priority": 0,
                   "source": "manual", "access_token": "sk-" + "b" * 32}],
+    "anthropic": [{"id": "an1", "label": "main", "auth_type": "api_key", "priority": 0,
+                   "source": "manual", "access_token": "sk-ant-api03-" + "e" * 40}],
+    # A persisted env reference whose variable is gone carries no secret: still "not set".
+    "zai": [{"id": "z1", "label": "GLM_API_KEY", "auth_type": "api_key", "priority": 0,
+             "source": "env:GLM_API_KEY", "access_token": ""}],
 }
 
 
 @pytest.fixture
 def pool_only_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    for var in ("OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"):
+    for var in ("OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY",
+                "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(var, raising=False)
     (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": _POOL}), encoding="utf-8")
     return tmp_path
@@ -42,7 +48,7 @@ def test_status_and_debug_rows_count_pool_credentials(pool_only_home, capsys):
     rows = {line.split()[0]: line for line in capsys.readouterr().out.splitlines() if line.startswith("  ")}
     debug = {line.split()[0]: line for line in dump._api_key_lines(show_keys=False)}
 
-    assert "✓ (auth pool)" in rows["OpenRouter"] and "✓ (auth pool)" in rows["DeepSeek"]
+    assert all("✓ (auth pool)" in rows[name] for name in ("OpenRouter", "DeepSeek", "Anthropic"))
     assert debug["deepseek"].endswith("set (auth pool)")
-    # A provider with neither an env var nor a pool entry still reads as missing.
+    # A provider whose only pool row is an emptied env reference still reads as missing.
     assert "✗" in rows["Z.AI"] and debug["zai"].endswith("not set")

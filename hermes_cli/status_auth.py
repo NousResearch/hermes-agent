@@ -95,7 +95,8 @@ def _render_api_keys(ctx):
     # Anthropic uses the dedicated lookup (it also resolves OAuth tokens).
     for name, env_ref in (*_API_KEYS.items(), ("Anthropic", get_anthropic_key)):
         value = env_ref() if callable(env_ref) else _status._first_env_value(env_ref)
-        if not value and not callable(env_ref) and pool_holds_credential_for(env_ref):
+        pool_env = "ANTHROPIC_API_KEY" if callable(env_ref) else env_ref
+        if not value and pool_holds_credential_for(pool_env):
             _status._row(name, True, "(auth pool)")
             continue
         _status._row(name, bool(value), config.redact_key(value))

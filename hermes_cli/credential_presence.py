@@ -28,6 +28,12 @@ def pool_provider_for_env(env_var: str) -> str:
     return next((pid for pid, cfg in PROVIDER_REGISTRY.items() if env_var in cfg.api_key_env_vars), "")
 
 
+def _entry_has_secret(entry) -> bool:
+    # A persisted ``env:VAR`` reference outlives the variable with no secret in it; a row in an
+    # exhaustion cooldown still holds its key, so it counts.
+    return any(isinstance(token, str) and token.strip() for token in (entry.access_token, entry.agent_key))
+
+
 def pool_holds_credential_for(env_vars: str | Iterable[str]) -> bool:
     """True when the credential pool has an entry for the provider behind any of ``env_vars``."""
     from agent.credential_pool import load_pool
@@ -35,7 +41,7 @@ def pool_holds_credential_for(env_vars: str | Iterable[str]) -> bool:
     names = (env_vars,) if isinstance(env_vars, str) else tuple(env_vars)
     pool_ids = dict.fromkeys(pid for pid in map(pool_provider_for_env, names) if pid)
     try:
-        return any(load_pool(pid).has_credentials() for pid in pool_ids)
+        return any(_entry_has_secret(entry) for pid in pool_ids for entry in load_pool(pid).entries())
     except Exception:  # an unreadable auth.json must not crash a diagnostic report
         logger.warning("credential pool unreadable; reporting env-only key status", exc_info=True)
         return False

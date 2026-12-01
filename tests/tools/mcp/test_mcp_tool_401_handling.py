@@ -113,80 +113,66 @@ def test_call_tool_handler_non_auth_error_still_generic(monkeypatch, tmp_path):
         mcp_tool._server_error_counts.pop("srv", None)
 
 
-def test_anonymous_server_401_asks_for_sign_in_not_reauth(monkeypatch, tmp_path):
-    """A server configured with only ``url`` (no ``auth: oauth``, no headers) that 401s on tools/call
-    is the MCP runtime-auth shape: the model must be told to set up sign-in, not to "re-authenticate"
-    credentials that never existed. A header-authenticated server is told its static credential was refused."""
+def test_folded_tools_call_401_asks_only_its_own_call_for_sign_in(monkeypatch, tmp_path):
+    """mcp >= 2.0 folds a 401 on tools/call into a generic INTERNAL_ERROR MCPError (#121285). The owned
+    client's response hook sees the status; only the call whose own request was refused gets the sign-in
+    error. A concurrent call of another tool that fails for another reason, and a 401 on the background
+    GET stream, stay generic failures."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp.handlers import _handle_auth_error_and_retry
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
-    from mcp.client.auth import OAuthFlowError
-    from tools.mcp import client as mcp_tool
-
-    reset_manager_for_tests()
-
-    async def _h401(name, token=None):
-        return False
-    monkeypatch.setattr(get_manager(), "handle_401", _h401)
-    _mcp_loop._ensure_mcp_loop()
-
-    def _server(config):
-        server = MagicMock()
-        server.name = "anon"
-        server._config = config
-        server._auth_type = (config.get("auth") or "")
-        return server
-
-    try:
-        mcp_tool._servers["anon"] = _server({"url": "https://hyper3d.example/mcp"})
-        parsed = json.loads(_handle_auth_error_and_retry("anon", OAuthFlowError("401"), lambda: None, "call"))
-        assert parsed["needs_reauth"] is True
-        assert "anonymously" in parsed["error"] and "hermes mcp login anon" in parsed["error"]
-
-        mcp_tool._servers["anon"] = _server({"url": "https://api.example/mcp", "headers": {"Authorization": "x"}})
-        parsed = json.loads(_handle_auth_error_and_retry("anon", OAuthFlowError("401"), lambda: None, "call"))
-        assert "anonymously" not in parsed["error"] and "static headers" in parsed["error"]
-    finally:
-        mcp_tool._servers.pop("anon", None)
-        mcp_tool._server_error_counts.pop("anon", None)
-
-
-def test_swallowed_401_from_transport_hook_is_treated_as_auth_error(monkeypatch, tmp_path):
-    """mcp >= 2.0 Streamable HTTP folds a 401 on tools/call into a generic INTERNAL_ERROR MCPError. The owned
-    httpx client's hook records the 401 on the server task; the auth recoverer consumes it exactly once."""
-    import time
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp.handlers import _handle_auth_error_and_retry
-    from tools.mcp.errors import _make_unauthorized_recorder
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
     from mcp.shared.exceptions import MCPError
     from mcp.types import INTERNAL_ERROR
     from tools.mcp import client as mcp_tool
+    from tools.mcp.common import _core
+    from tools.mcp.errors import _make_http_rejection_recorder
+    from tools.mcp.handlers import _make_tool_handler
+    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
 
     reset_manager_for_tests()
-
-    async def _h401(name, token=None):
-        return False
-    monkeypatch.setattr(get_manager(), "handle_401", _h401)
-    _mcp_loop._ensure_mcp_loop()
-
+    httpx = _core.sdk_httpx()
     server = MagicMock()
     server.name = "anon"
     server._config = {"url": "https://hyper3d.example/mcp"}
     server._auth_type = ""
-    server._unauthorized_at = 0.0
-    generic = MCPError(INTERNAL_ERROR, "Server returned an error response")
+    server._http_rejection = {}
+    statuses = {"locked": 401, "broken": 500}
+
+    async def _wire(method, tool=None):  # one request through a real client carrying the production hook
+        transport = httpx.MockTransport(lambda req: httpx.Response(statuses.get(tool, 401), request=req))
+        async with httpx.AsyncClient(transport=transport, event_hooks={
+                "response": [_make_http_rejection_recorder(server._http_rejection)]}) as client:
+            if method == "GET":
+                await client.get("https://hyper3d.example/mcp")
+            else:
+                await client.post("https://hyper3d.example/mcp", json={
+                    "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": tool, "arguments": {}}})
+
+    async def _call_tool(name, arguments=None, **kw):
+        if name == "broken":  # a concurrent 401 for another tool and a GET-stream 401 land while this call fails
+            await _wire("POST", "locked")
+            await _wire("GET")
+        await _wire("POST", name)
+        raise MCPError(INTERNAL_ERROR, "Server returned an error response")
+
+    server.session = MagicMock()
+    server.session.call_tool = _call_tool
+    server._reconnect_event = MagicMock()
+    server._ready = MagicMock()
+    server._ready.is_set.return_value = True
+    mcp_tool._servers["anon"] = server
+    mcp_tool._server_trust_levels["anon"] = "full"
+    mcp_tool._server_error_counts.pop("anon", None)
+    _mcp_loop._ensure_mcp_loop()
+
+    async def _h401(name, token=None):
+        return False
+    monkeypatch.setattr(get_manager(), "handle_401", _h401)
     try:
-        mcp_tool._servers["anon"] = server
-        # No 401 observed on the wire: the generic error is NOT an auth error.
-        assert _handle_auth_error_and_retry("anon", generic, lambda: None, "call") is None
-        # The transport hook saw a 401 -> the same generic error becomes the sign-in error, once.
-        asyncio.run(_make_unauthorized_recorder(server)(MagicMock(status_code=401)))
-        assert server._unauthorized_at > 0 and time.monotonic() - server._unauthorized_at < 5
-        parsed = json.loads(_handle_auth_error_and_retry("anon", generic, lambda: None, "call"))
-        assert parsed["needs_reauth"] is True and "anonymously" in parsed["error"]
-        assert server._unauthorized_at == 0.0
-        assert _handle_auth_error_and_retry("anon", generic, lambda: None, "call") is None
+        broken = json.loads(_make_tool_handler("anon", "broken", 10.0)({}))
+        assert "needs_reauth" not in broken and "Server returned an error response" in broken["error"], broken
+        locked = json.loads(_make_tool_handler("anon", "locked", 10.0)({}))
+        assert locked.get("needs_reauth") is True, locked
+        assert "anonymously" in locked["error"] and "hermes mcp login anon" in locked["error"], locked
     finally:
         mcp_tool._servers.pop("anon", None)
+        mcp_tool._server_trust_levels.pop("anon", None)
         mcp_tool._server_error_counts.pop("anon", None)

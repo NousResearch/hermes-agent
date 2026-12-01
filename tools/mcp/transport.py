@@ -597,9 +597,7 @@ class MCPServerTransportMixin:
         inner_transport = httpx.AsyncHTTPTransport(verify=ssl_verify, **_present(cert=client_cert))
         client_kwargs: dict = {"follow_redirects": True, "timeout": httpx.Timeout(float(connect_timeout), read=300.0),
                                **({"headers": headers} if headers else {}),
-                               # With OAuth attached the SDK's auth flow owns 401s; anonymous servers need the recorder.
-                               "event_hooks": {"response": [_make_http_rejection_recorder(self._http_rejection)]
-                                               + ([] if oauth_auth is not None else [_make_unauthorized_recorder(self)])},
+                               "event_hooks": {"response": [_make_http_rejection_recorder(self._http_rejection)]},
                                "transport": _make_mcp_body_cap_transport(httpx, inner_transport),
                                **_present(mounts=_mcp_proxy_mounts(httpx, url, ssl_verify, client_cert, self.name),
                                           auth=oauth_auth)}

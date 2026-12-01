@@ -155,7 +155,9 @@ tool name in the listing, it can skip `tool_search` and go straight to
 When a server is too large to list by name, its summary line keeps the
 first word of its tool names with counts (`Domains: camara (25), saude (12),
 …`), so the model knows which word to search with. The domains are dropped
-only when even that line does not fit the listing budget.
+only when even that line does not fit the listing budget. To make those
+domains findable in the user's own words, give the server
+[`search_aliases`](./mcp.md#search-aliases-for-deferred-tools).
 
 You can also flip the legacy boolean shape:
 

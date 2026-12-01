@@ -101,3 +101,27 @@ def test_validation_error_echoes_only_the_failing_property():
                                                         {"uf": "MG", "ano": "dois mil"}))
     assert set(wrong_type["parameters"]["properties"]) == {"ano"}
     assert wrong_type["parameters"]["required"] == ["uf"]
+
+
+def test_server_search_aliases_reach_tools_by_prefix(monkeypatch):
+    """``mcp_servers.<server>.search_aliases`` indexes extra words for every tool whose own
+    name starts with the prefix, so "gasolina" finds the ANP tool whose text never says it."""
+    import hermes_cli.config
+    from tools.tool_search_catalog import build_catalog, search_catalog
+
+    defs = _register("mcp-ptalias", [
+        _td("mcp__ptalias__anp_precos_revenda", "Série histórica de preços de revenda."),
+        _td("mcp__ptalias__ana_buscar_estacoes", "Busca estações por código ou rio."),
+    ])
+    monkeypatch.setattr(hermes_cli.config, "load_config_readonly", lambda: {"mcp_servers": {
+        "ptalias": {"search_aliases": {"anp": "petróleo gasolina diesel combustíveis",
+                                       "ana": "água chuva vazão"}}}})
+
+    catalog = build_catalog(defs)
+
+    assert [e.name for e in search_catalog(catalog, "preço da gasolina", limit=3)] == [
+        "mcp__ptalias__anp_precos_revenda"]
+    assert [e.name for e in search_catalog(catalog, "vazão do rio", limit=3)] == [
+        "mcp__ptalias__ana_buscar_estacoes"]
+    # Index-only: the model-facing description is unchanged.
+    assert catalog[0].description == "Série histórica de preços de revenda."

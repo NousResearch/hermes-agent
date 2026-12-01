@@ -4,6 +4,7 @@ defs plus the budgeted, byte-stable catalog listing embedded in the bridge."""
 from __future__ import annotations
 
 import functools
+import logging
 import math
 import re
 import threading
@@ -13,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 import snowballstemmer
+
+logger = logging.getLogger("tools.tool_search")
 
 # Reserved bridge names: a user/plugin/MCP tool may not take them (registry override
 # protection rejects such registrations).
@@ -136,9 +139,41 @@ def _classify_source(name: str) -> tuple[str, str]:
     return ("mcp" if toolset.startswith("mcp-") else "plugin", toolset)
 
 
+def _tool_domain(name: str) -> str:
+    """First word of a tool's own name: ``mcp__mcp_brasil__camara_despesas`` -> ``camara``."""
+    return name.rsplit("__", 1)[-1].split("_", 1)[0].lower()
+
+
+def _server_search_aliases(source_name: str) -> dict[str, str]:
+    """``mcp_servers.<server>.search_aliases`` for an MCP toolset: tool-name prefix -> extra
+    words indexed for every tool whose own name starts with it ("anp" -> "petróleo gás
+    combustíveis"). Index-only: the words never reach the model. {} when unset or malformed."""
+    if not source_name.startswith("mcp-"):
+        return {}
+    try:
+        from hermes_cli.config import load_config_readonly  # health: allow PLC0415 -- same lazy config read as tools.tool_search._config_from_loader (tests patch it; config imports tools)
+        server = ((load_config_readonly() or {}).get("mcp_servers") or {}).get(source_name[4:])
+        raw = server.get("search_aliases") if isinstance(server, dict) else None
+    except Exception:  # health: allow BLE001 -- a config read must never fail a bridge call
+        logger.debug("search_aliases lookup failed for %s", source_name, exc_info=True)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(prefix).strip().lower(): words for prefix, words in raw.items()
+            if isinstance(words, str) and str(prefix).strip()}
+
+
+def _alias_text(name: str, aliases: dict[str, str]) -> str:
+    """The alias words of every prefix the tool's own name starts with (``tce`` and ``tce_sp``)."""
+    own = name.rsplit("__", 1)[-1].lower()
+    return " ".join(words for prefix, words in sorted(aliases.items())
+                    if own == prefix or own.startswith(prefix + "_"))
+
+
 def build_catalog(tool_defs: list[dict[str, Any]]) -> list[CatalogEntry]:
     """Build the deferred-tool catalog from the deferrable subset of tool-defs."""
     catalog: list[CatalogEntry] = []
+    aliases_by_source: dict[str, dict[str, str]] = {}
     for td in tool_defs:
         fn = _fn(td)
         name = fn.get("name", "")
@@ -147,9 +182,14 @@ def build_catalog(tool_defs: list[dict[str, Any]]) -> list[CatalogEntry]:
         source, source_name = _classify_source(name)
         # Index the human-facing label ("linear", not "mcp-linear").
         source_label = _listing_group_label(source_name) if source_name else ""
+        if source_name not in aliases_by_source:
+            aliases_by_source[source_name] = _server_search_aliases(source_name)
+        text = _entry_search_text(td, source_label)
+        if aliases_by_source[source_name]:
+            text = f"{text} {_alias_text(name, aliases_by_source[source_name])}"
         catalog.append(CatalogEntry(
             name=name, description=fn.get("description", "") or "", schema=td, source=source,
-            source_name=source_name, _tokens=_tokenize(_entry_search_text(td, source_label))))
+            source_name=source_name, _tokens=_tokenize(text)))
     return catalog
 
 
@@ -388,7 +428,7 @@ def _tool_domains(names: Any) -> str:
     """``"anvisa (5), camara (25), …"``: the first word of each tool's own name (after an
     ``mcp__<server>__`` prefix), with counts, sorted. Empty when the names share one word or
     spread over too many to help (each tool its own word)."""
-    counts = Counter(name.rsplit("__", 1)[-1].split("_", 1)[0].lower() for name in names)
+    counts = Counter(_tool_domain(name) for name in names)
     counts.pop("", None)
     total = sum(counts.values())
     if not _MIN_LISTED_DOMAINS <= len(counts) <= min(_MAX_LISTED_DOMAINS, total // 2):

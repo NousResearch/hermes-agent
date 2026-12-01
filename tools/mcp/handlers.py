@@ -7,7 +7,7 @@ import contextvars
 import inspect
 import json
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -24,7 +24,8 @@ from tools.mcp.content import (
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
-    _auth_error_detail, _is_auth_error, _is_session_expired_error, _mcp_call_failed_message)
+    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _mcp_call_failed_message)
+from tools.mcp.liveness import liveness_for
 
 logger = logging.getLogger("tools.mcp.client")
 _MISSING = object()
@@ -35,14 +36,17 @@ _NEEDS_REAUTH_MSG = (
     "MCP server '{s}' requires re-authentication.{detail} Run `hermes mcp login {s}` (or delete the tokens file under "
     "~/.hermes/mcp-tokens/ and restart). Do NOT retry this tool — ask the user to re-authenticate.")
 # A server that served initialize/tools/list anonymously but 401s on tools/call (the MCP auth spec's
-# runtime challenge, e.g. Hyper3D): no OAuth is configured, so "re-authenticate" would mislead.
+# runtime challenge): no OAuth is configured, so "re-authenticate" would mislead.
 _NEEDS_SIGNIN_MSG = (
     "MCP server '{s}' accepted the connection anonymously but rejected this call with 401 — it requires "
     "sign-in. Run `hermes mcp login {s}` to set up OAuth for it. Do NOT retry this tool — ask the user to sign in.")
 _BAD_TOKEN_MSG = (
     "MCP server '{s}' rejected this call with 401: the configured static headers (bearer token / API key) "
     "were refused. Do NOT retry this tool — ask the user to check the credential in `mcp_servers.{s}.headers`.")
-_AUTH_FAILURE_MSG_BY_SHAPE = {"anonymous": _NEEDS_SIGNIN_MSG, "headers": _BAD_TOKEN_MSG}
+_APP_TOKEN_MSG = (
+    "MCP server '{s}' rejected this call with 401: the access token its app published was refused. Do NOT retry "
+    "this tool — ask the user to restart the app (or reconnect it in Hermes), then try again.")
+_AUTH_FAILURE_MSG_BY_SHAPE = {"anonymous": _NEEDS_SIGNIN_MSG, "headers": _BAD_TOKEN_MSG, "app": _APP_TOKEN_MSG}
 _STDIO_NO_RESPAWN_MSG = (
     "MCP server '{s}' stdio subprocess had exited (this is not a timeout — the call never reached the server). A "
     "respawn was requested but no fresh session came back within {t:.0f}s. Wait a few seconds before retrying; if it "
@@ -454,27 +458,21 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
                    needs_reauth=True, server=server_name)
 
 
-def _claim_tool_call_401(server: Any, tool_name: str, since: float) -> bool:
-    """True (once) when the owned httpx client saw a 401 on a ``tools/call`` of *tool_name* at or after
-    *since* (this call's start). mcp >= 2.0 Streamable HTTP reports that 401 only as a generic
-    INTERNAL_ERROR, so the status survives only in the response hook's queue
-    (:func:`~tools.mcp.errors._make_http_rejection_recorder`). Matching the tool and the call's own window
-    keeps a concurrent call's 401, or one from an earlier call, from relabelling this failure."""
-    sink = getattr(server, "_http_rejection", None)
-    queued = sink.get("tools_call_401") if isinstance(sink, dict) else None
-    # Snapshot + remove by value: the hook appends and trims on the MCP loop thread meanwhile.
-    for entry in list(queued or ()):
-        if entry[1] == tool_name and entry[0] >= since:
-            with suppress(ValueError):  # already trimmed by the hook: still this call's 401
-                queued.remove(entry)
-            return True
-    return False
+def _claim_tool_call_401(statuses: dict) -> bool:
+    """True (once) when one of this call's own ``tools/call`` requests ENDED on 401. mcp >= 2.0 Streamable
+    HTTP reports that 401 only as a generic INTERNAL_ERROR, so the status survives only in *statuses*, which
+    the response hook (:func:`~tools.mcp.errors._make_http_rejection_recorder`) fills per JSON-RPC id. A 401
+    the OAuth flow recovered was overwritten by the resent leg's status, so a later 500 on it stays a plain
+    failure: an auth retry there would re-run a tool that may already have run."""
+    refused = 401 in statuses.values()
+    statuses.clear()
+    return refused
 
 
 def _http_auth_shape(server_name: str) -> Optional[str]:
-    """How a registered HTTP server authenticates: ``"oauth"``, ``"headers"`` (static bearer/API key) or
-    ``"anonymous"`` (url only — a 401 is a first sign-in request, not an expired credential); None when
-    the server is unknown or not HTTP."""
+    """How a registered HTTP server authenticates: ``"oauth"``, ``"app"`` (bearer read from its app's runtime
+    file at connect), ``"headers"`` (static bearer/API key) or ``"anonymous"`` (url only — a 401 is a first
+    sign-in request, not an expired credential); None when the server is unknown or not HTTP."""
     with _core._lock:
         srv = _core._servers.get(_resolve_server_key(server_name))
     config = getattr(srv, "_config", None)
@@ -482,6 +480,8 @@ def _http_auth_shape(server_name: str) -> Optional[str]:
         return None
     if getattr(srv, "_auth_type", "") == "oauth":
         return "oauth"
+    if liveness_for(server_name).kind == "server_json":
+        return "app"
     return "headers" if config.get("headers") else "anonymous"
 
 
@@ -1021,7 +1021,10 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         # per-thread prompt callbacks travel next to the contextvars snapshot.
         turn_callbacks = capture_thread_callbacks()
 
+        statuses: dict = {}  # this call's tools/call responses by JSON-RPC id (_claim_tool_call_401)
+
         async def _call(still_cleared: bool):
+            _TOOL_CALL_STATUSES.set(statuses)  # local to this attempt's task; its POSTs inherit it
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 if still_cleared and _core._tool_read_only_hints.get(hint_key, {}).get(tool_name) is not True:
@@ -1052,7 +1055,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
 
         session_expired = partial(_handle_session_expired_and_retry, call_may_have_side_effects=not read_only)
         auth = partial(_handle_auth_error_and_retry,
-                       swallowed_401=partial(_claim_tool_call_401, server, tool_name, time.monotonic()))
+                       swallowed_401=partial(_claim_tool_call_401, statuses))
         text = _dispatch(
             server_name, server, op, _attempt, tool_timeout,
             (_handle_stdio_child_exited_and_retry, auth, session_expired),

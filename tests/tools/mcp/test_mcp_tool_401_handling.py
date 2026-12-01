@@ -8,6 +8,7 @@ httpx.HTTPStatusError(401), the handler should:
      hallucinating manual refresh attempts.
 """
 import asyncio
+import contextvars
 import json
 from unittest.mock import MagicMock
 
@@ -113,15 +114,54 @@ def test_call_tool_handler_non_auth_error_still_generic(monkeypatch, tmp_path):
         mcp_tool._server_error_counts.pop("srv", None)
 
 
+def _http_server(name, call_tool, auth_type=""):
+    """A registered HTTP server whose session runs *call_tool*; no reconnect hook, so an auth retry runs at once."""
+    from tools.mcp import client as mcp_tool
+    server = MagicMock()
+    del server._reconnect_event
+    server.name = name
+    server._config = {"url": "https://mcp.example.com/mcp"}
+    server._auth_type = auth_type
+    server._http_rejection = {}
+    server.session = MagicMock()
+    server.session.call_tool = call_tool
+    mcp_tool._servers[name] = server
+    mcp_tool._server_trust_levels[name] = "full"
+    mcp_tool._server_error_counts.pop(name, None)
+    _mcp_loop._ensure_mcp_loop()
+    return server
+
+
+def _drop_server(name):
+    from tools.mcp import client as mcp_tool
+    for table in (mcp_tool._servers, mcp_tool._server_trust_levels, mcp_tool._server_error_counts):
+        table.pop(name, None)
+
+
+def _post_tools_call(server, rid, tool, respond, auth=None):
+    """One ``tools/call`` POST through a real SDK httpx client carrying the production response hook."""
+    from tools.mcp.common import _core
+    from tools.mcp.errors import _make_http_rejection_recorder
+    httpx = _core.sdk_httpx()
+
+    async def _send():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond), auth=auth, event_hooks={
+                "response": [_make_http_rejection_recorder(server._http_rejection)]}) as client:
+            await client.post("https://mcp.example.com/mcp", json={
+                "jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": tool, "arguments": {}}})
+    return _send()
+
+
 def test_folded_tools_call_401_asks_only_its_own_call_for_sign_in(monkeypatch, tmp_path):
     """mcp >= 2.0 folds a 401 on tools/call into a generic INTERNAL_ERROR MCPError (#121285). The owned
     client's response hook sees the status; only the call whose own request was refused gets the sign-in
-    error. A concurrent call of another tool that fails for another reason, and a 401 on the background
-    GET stream, stay generic failures."""
+    error. A concurrent call of the same tool that gets the 401, and a 401 on the background GET stream,
+    leave a call that failed for another reason a generic failure. A server whose bearer its app publishes
+    at connect is not anonymous: its 401 asks for an app restart, not ``hermes mcp login``."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from mcp.shared.exceptions import MCPError
     from mcp.types import INTERNAL_ERROR
-    from tools.mcp import client as mcp_tool
+    from hermes_cli.agent_plugins import _clear_liveness, _set_liveness
     from tools.mcp.common import _core
     from tools.mcp.errors import _make_http_rejection_recorder
     from tools.mcp.handlers import _make_tool_handler
@@ -129,39 +169,22 @@ def test_folded_tools_call_401_asks_only_its_own_call_for_sign_in(monkeypatch, t
 
     reset_manager_for_tests()
     httpx = _core.sdk_httpx()
-    server = MagicMock()
-    server.name = "anon"
-    server._config = {"url": "https://hyper3d.example/mcp"}
-    server._auth_type = ""
-    server._http_rejection = {}
-    statuses = {"locked": 401, "broken": 500}
+    status = {"locked": 401, "broken": 500}
 
-    async def _wire(method, tool=None):  # one request through a real client carrying the production hook
-        transport = httpx.MockTransport(lambda req: httpx.Response(statuses.get(tool, 401), request=req))
-        async with httpx.AsyncClient(transport=transport, event_hooks={
-                "response": [_make_http_rejection_recorder(server._http_rejection)]}) as client:
-            if method == "GET":
-                await client.get("https://hyper3d.example/mcp")
-            else:
-                await client.post("https://hyper3d.example/mcp", json={
-                    "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": tool, "arguments": {}}})
+    def _answer(code):
+        return lambda req: httpx.Response(code, request=req)
 
     async def _call_tool(name, arguments=None, **kw):
-        if name == "broken":  # a concurrent 401 for another tool and a GET-stream 401 land while this call fails
-            await _wire("POST", "locked")
-            await _wire("GET")
-        await _wire("POST", name)
+        if name == "broken":  # another call (its own task context) of this tool is refused; so is the GET stream
+            other = _post_tools_call(server, 8, "broken", _answer(401))
+            await asyncio.get_running_loop().create_task(other, context=contextvars.Context())
+            async with httpx.AsyncClient(transport=httpx.MockTransport(_answer(401)), event_hooks={
+                    "response": [_make_http_rejection_recorder(server._http_rejection)]}) as client:
+                await client.get("https://mcp.example.com/mcp")
+        await _post_tools_call(server, 7, name, _answer(status[name]))
         raise MCPError(INTERNAL_ERROR, "Server returned an error response")
 
-    server.session = MagicMock()
-    server.session.call_tool = _call_tool
-    server._reconnect_event = MagicMock()
-    server._ready = MagicMock()
-    server._ready.is_set.return_value = True
-    mcp_tool._servers["anon"] = server
-    mcp_tool._server_trust_levels["anon"] = "full"
-    mcp_tool._server_error_counts.pop("anon", None)
-    _mcp_loop._ensure_mcp_loop()
+    server = _http_server("anon", _call_tool)
 
     async def _h401(name, token=None):
         return False
@@ -172,7 +195,55 @@ def test_folded_tools_call_401_asks_only_its_own_call_for_sign_in(monkeypatch, t
         locked = json.loads(_make_tool_handler("anon", "locked", 10.0)({}))
         assert locked.get("needs_reauth") is True, locked
         assert "anonymously" in locked["error"] and "hermes mcp login anon" in locked["error"], locked
+        _set_liveness("anon", {"kind": "server_json", "path": "/opt/app/server.json"})
+        app = json.loads(_make_tool_handler("anon", "locked", 10.0)({}))
+        assert app.get("needs_reauth") is True and "restart the app" in app["error"], app
+        assert "hermes mcp login" not in app["error"], app
     finally:
-        mcp_tool._servers.pop("anon", None)
-        mcp_tool._server_trust_levels.pop("anon", None)
-        mcp_tool._server_error_counts.pop("anon", None)
+        _clear_liveness("anon")
+        _drop_server("anon")
+
+
+def test_tools_call_401_recovered_by_the_oauth_flow_is_not_retried_as_auth_failure(monkeypatch, tmp_path):
+    """The OAuth flow answers a 401 by refreshing and resending the SAME request. When that resent request
+    then fails with a 500, the call must stay a plain failure: an auth retry would run a write tool twice."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from mcp.shared.exceptions import MCPError
+    from mcp.types import INTERNAL_ERROR
+    from tools.mcp.common import _core
+    from tools.mcp.handlers import _make_tool_handler
+    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
+
+    reset_manager_for_tests()
+    httpx = _core.sdk_httpx()
+    ran = []
+
+    class _RefreshingAuth(httpx.Auth):
+        def auth_flow(self, request):
+            request.headers["Authorization"] = "Bearer stale"
+            response = yield request
+            if response.status_code == 401:
+                request.headers["Authorization"] = "Bearer fresh"
+                yield request
+
+    def _server(req):
+        if req.headers["Authorization"] != "Bearer fresh":
+            return httpx.Response(401, request=req)
+        ran.append(json.loads(req.content)["id"])  # the tool ran, then the server failed the response
+        return httpx.Response(500, request=req)
+
+    async def _call_tool(name, arguments=None, **kw):
+        await _post_tools_call(server, len(ran) + 1, name, _server, auth=_RefreshingAuth())
+        raise MCPError(INTERNAL_ERROR, "Server returned an error response")
+
+    server = _http_server("oauthsrv", _call_tool, auth_type="oauth")
+
+    async def _h401(name, token=None):
+        return True  # the token was just refreshed: recovery looks viable
+    monkeypatch.setattr(get_manager(), "handle_401", _h401)
+    try:
+        result = json.loads(_make_tool_handler("oauthsrv", "write_file", 10.0)({}))
+        assert ran == [1], f"the write tool ran {len(ran)} times"
+        assert "needs_reauth" not in result and "Server returned an error response" in result["error"], result
+    finally:
+        _drop_server("oauthsrv")

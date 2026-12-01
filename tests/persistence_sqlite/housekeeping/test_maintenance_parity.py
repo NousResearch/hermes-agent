@@ -84,15 +84,13 @@ def test_session_projection_digest_matches_legacy_probe(seeded):
     assert maintenance.session_projection_revision() is None
     digest = maintenance.session_projection_digest()
     assert digest is not None and digest[0] == SESSION_PROJECTION_FIELDS
-    _, watched_digest = _session_db_content_sig(store.store_path)
-    assert digest == watched_digest
+    assert digest == _session_db_content_sig(store.store_path)
     # The activity columns the heartbeat restamps are not part of it; a projected column is.
     store.holder()._write_sql("UPDATE sessions SET last_activity_at = ? WHERE id = 'old-a'", (NOW,))
     assert maintenance.session_projection_digest(busy_timeout_s=1.0) == digest
     store.holder()._write_sql("UPDATE sessions SET title = 'renamed' WHERE id = 'old-a'")
     changed = maintenance.session_projection_digest()
-    _, watched_changed = _session_db_content_sig(store.store_path)
-    assert changed != digest and changed == watched_changed
+    assert changed != digest and changed == _session_db_content_sig(store.store_path)
     # The read connection's own busy budget is restored after the probe.
     with store.holder()._read_ctx() as conn:
         budget = conn.execute("PRAGMA busy_timeout").fetchone()[0]

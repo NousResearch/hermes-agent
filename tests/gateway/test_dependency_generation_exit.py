@@ -101,3 +101,28 @@ def test_an_attached_client_or_an_unreadable_probe_keeps_the_gateway():
         Runner(), poll_s=0, reason_fn=lambda root: "pinned", blocker_fn=lambda runner: "client attaching",
         max_polls=4))
     assert stops == []
+
+
+def test_a_browser_or_webapp_session_socket_holds_the_gateway():
+    """Browser, Webapp and mobile sockets reach the dashboard app without a native grant; each still
+    counts while it is open, and stops counting when it closes."""
+    from gateway.run_api import GatewayRuntimeAPI
+
+    runner = SimpleNamespace(_draining=False, session_runtime_descriptor={"state": "ready"})
+    seen = []
+
+    async def dashboard_app(scope, receive, send):
+        await send({"type": "websocket.accept"})
+        seen.append(dge.restart_blocker(runner))
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        pass
+
+    scope = {"type": "websocket", "path": "/api/ws", "headers": [(b"origin", b"http://localhost")],
+             "query_string": b"", "client": ("127.0.0.1", 12345), "scheme": "ws"}
+    asyncio.run(GatewayRuntimeAPI(dashboard_app, runner, SimpleNamespace(state=SimpleNamespace()))(scope, receive, send))
+    assert seen == ["1 session socket(s) open"]
+    assert runner._live_session_sockets == 0

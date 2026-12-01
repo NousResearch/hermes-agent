@@ -230,7 +230,7 @@ class _UnboundSupervisor(_FakePage):
 
 @pytest.mark.parametrize(("session", "supervisor", "error_type"), [
     ({}, None, "supervisor_required"),  # no CDP endpoint at all (direct Browser Use Cloud)
-    ({"lightpanda": True}, _UnboundSupervisor(), "engine_unsupported"),
+    ({"features": {"local": True, "lightpanda": True}}, _UnboundSupervisor(), "engine_unsupported"),
 ])
 def test_a_browser_the_vault_cannot_read_is_named_instead_of_asking_for_the_open_page(vault, session, supervisor,
                                                                                       error_type):

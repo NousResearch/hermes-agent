@@ -1,6 +1,7 @@
 """Job Planner - converts tasks into executable plans with dependency graphs."""
 
 import logging
+import sys
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -89,6 +90,39 @@ class JobPlanner:
 
         # Determine verification plan
         verification_plan = self._determine_verification_plan(task, project_context)
+
+        # Executable verification commands appended AFTER the verification plan
+        # is known — the gated commands the executor runs
+        # (autoschedule/execution/job_executor.py). Runner-owned LIST commands
+        # only (never shell strings), each behind the "shell" capability, so an
+        # unconfigured install (allow_shell=False) refuses before running.
+        # Only commands valid in any Python project root are emitted;
+        # project-specific builds are not guessed.
+        verification_commands = {
+            "unit_tests": [sys.executable, "-m", "pytest", "-q"],
+            "lint": [sys.executable, "-m", "ruff", "check", "."],
+        }
+        seen_command_steps = {
+            tuple(step.get("command") or [])
+            for step in steps
+            if isinstance(step, dict) and step.get("type") == "command"
+        }
+        for vr_key in {verification_key(vr) for vr in verification_plan}:
+            command = verification_commands.get(vr_key)
+            if command is None or tuple(command) in seen_command_steps:
+                continue
+            steps.append(
+                {
+                    "step_id": f"step_{uuid.uuid4().hex[:8]}",
+                    "name": f"Run {vr_key.replace('_', ' ')} (command)",
+                    "description": f"Execute the {vr_key} command in the project root",
+                    "type": "command",
+                    "command": command,
+                    "capability": "shell",
+                    "estimated_minutes": 15,
+                    "dependencies": [steps[-1]["step_id"]] if steps else [],
+                }
+            )
 
         # Determine acceptance criteria
         acceptance_criteria = self._extract_acceptance_criteria(task)
@@ -499,14 +533,19 @@ class JobPlanner:
     def _determine_verification_plan(
         self, task: Task, project_context: Optional[dict[str, Any]] = None
     ) -> list[VerificationType]:
-        """Determine verification plan for a task."""
+        """Determine verification plan for a task.
+
+        The configured defaults apply to EVERY task type: only feature/bug/
+        refactor tasks used to receive them, so a documentation, security or
+        unknown-type task shipped with no verification at all — a fail-open
+        coverage gap. Explicit requirements still take precedence and the
+        defaults merely fill the remainder.
+        """
         plan = list(task.verification_requirements)
 
-        # Add defaults based on task type
-        if task.task_type in (TaskType.FEATURE, TaskType.BUG, TaskType.REFACTORING):
-            for vt in self.config.default_verification:
-                if vt not in plan:
-                    plan.append(vt)
+        for vt in self.config.default_verification:
+            if vt not in plan:
+                plan.append(vt)
 
         return plan
 

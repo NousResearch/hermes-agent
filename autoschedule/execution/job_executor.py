@@ -1,9 +1,10 @@
 """Gated execution of a queued job's plan steps — the missing link after planning.
 
-The planner emits DESCRIPTIVE steps (inspect/implement/verify/...): nothing in
-a generated plan is executable yet. Only steps that carry an explicit,
-runner-owned command run, and only when the operator's ExecutionConfig grants
-the capability that step needs. Everything else REFUSES — a job with nothing
+The planner emits DESCRIPTIVE steps (inspect/implement/verify/...) plus, for
+each verification requirement it knows a runner-owned command for, an explicit
+"command" step (gated behind the "shell" capability). Only steps that carry an
+explicit command run, and only when the operator's ExecutionConfig grants the
+capability that step needs. Everything else REFUSES — a job with nothing
 executable must not look executed (the same fail-closed rule the harness
 contracts follow).
 

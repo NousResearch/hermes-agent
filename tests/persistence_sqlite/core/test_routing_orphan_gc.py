@@ -17,14 +17,21 @@ import asyncio
 import json
 import logging
 import time
-from types import SimpleNamespace
 
 import pytest
 
 from persistence import SessionId
 from persistence.conversation.sessions import NewSession
 from persistence.sqlite.gateway._routes import route_fence_key
-from persistence_assembly import open_persistence, profile_scope
+from persistence_assembly import open_persistence, profile_scope, store_location
+from tests.helpers.durable import (
+    ChunkInterrupt,
+    ChunkTimeout,
+    CountingStore,
+    RaisingStore,
+    fresh_process_repo_gc,
+    housekeeping_runner,
+)
 from tests.helpers.routing import conn, entry_json, read_rows, seed, sessions
 
 TS_OLD = 1699999980.0  # decades old next to the test clock: past every horizon used here
@@ -65,9 +72,9 @@ def test_gc_drops_orphans_and_keeps_live_and_unnameable(store):
 
 def test_gc_age_gates_unmarked_candidates_and_deletes_a_fenced_row_at_any_age(store):
     seed(store, [("one", "agent:one:a:old", entry_json("gone-old"), TS_OLD),
-                 ("one", "agent:one:a:young", entry_json("gone-young"), time.time())])
+                  ("one", "agent:one:a:young", entry_json("gone-young"), time.time())])
     # A live fence over a freshly (directly) seeded row: the fence proves the retirement, so the
-    # age gate must not protect it. (``fence_retired_routes`` also drops existing matches, hence
+    # age gate must not protect it. (``retire_gateway_routes`` also drops existing matches, hence
     # fencing first and seeding the row after.)
     store.routing.fence_retired_routes(["drop"], namespace="one")
     seed(store, [("one", "agent:one:a:drop", entry_json("drop"), time.time())])
@@ -119,7 +126,7 @@ def test_gc_live_probe_sees_every_candidate_id_and_keeps_cross_profile_rows(stor
     probe receives the whole candidate id set once and its answer keeps those routes."""
     sessions(store_b, "in-b")
     seed(store, [("one", "agent:b:local:dm:x", entry_json("in-b"), TS_OLD),
-                 ("one", "agent:b:local:dm:y", entry_json("nope"), TS_OLD)])
+                  ("one", "agent:b:local:dm:y", entry_json("nope"), TS_OLD)])
     seen: list[frozenset] = []
 
     def probe(candidate_ids):
@@ -173,7 +180,7 @@ def test_gc_delete_rechecks_the_scanned_identity_and_counts_what_the_cursor_dele
     def probe(_ids):
         # the mid-window re-route: the probe is the pass's own seam between scan and deletes
         store.routing.upsert_routing_entry("agent:one:local:dm:g1", entry_json("fresh"),
-                                           routing_scope="one")
+                                         routing_scope="one")
         return set()
 
     outcome = store.routing.gc_orphan_routing_entries(horizon_s=0, live_session_ids=probe)
@@ -190,7 +197,7 @@ def test_gc_deletes_in_batched_transactions_and_measures_them(store):
     """Receipt for the incident: 1,200 orphan rows GC in three bounded delete transactions, the
     slowest one far below the 20s write patience that the old fallback convoy blew through."""
     seed(store, [(f"s{i % 3}", f"agent:main:local:dm:{i}", entry_json(f"ghost-{i}"), TS_OLD)
-                 for i in range(1200)])
+                  for i in range(1200)])
 
     outcome = store.routing.gc_orphan_routing_entries(horizon_s=3600, batch_rows=500)
 
@@ -212,32 +219,31 @@ def test_gc_validates_its_age_and_batch_arguments(store):
         store.routing.gc_orphan_routing_entries(horizon_s=0, batch_rows=0)
 
 
-class _ChunkTimeout(Exception):
-    """The writer-mutex timeout of the convoy repro, raised at the chunk boundary."""
+def test_gc_converges_across_an_interrupted_pass_and_a_fresh_process(store):
+    """Repeat, interruption, re-run (w2-10): 600 stale un-marked rows at the shipped batch
+    size, a pass that dies on chunk 3, and then everything the NEXT process does. The
+    interrupted pass is resumable because each committed chunk carries its own marker —
+    a chunked write, not one table-sized transaction — so chunks 1-2 stick and chunk 3
+    left nothing behind. A fresh interpreter finishes the job (the remainder drops: no
+    session rows, no live probe, every row past the horizon), the immediate extra pass
+    reports zero scanned and zero deleted (the short-circuit the re-run arm needs), and
+    the table the same fresh process reads back is empty."""
+    seed(store, [(f"s{i // 200}", f"agent:one:local:dm:{i}", entry_json(f"ghost-{i}"), TS_OLD)
+                 for i in range(600)])
 
+    with ChunkInterrupt(store, fail_nth=3) as interrupted:
+        with pytest.raises(ChunkTimeout):
+            store.routing.gc_orphan_routing_entries(horizon_s=3600, batch_rows=200)
+    assert interrupted.chunks == 3  # chunk 3 never began: its rows all remain
 
-class _InterruptedChunks:
-    """Dies inside the Nth GC chunk transaction. ``_execute_write`` owns the commit, so a chunk
-    that never began leaves neither its delete nor its marker behind."""
-
-    def __init__(self, store, fail_nth: int) -> None:
-        self._holder = store.routing._store.holder()
-        self._real = self._holder._execute_write
-        self._fail_nth = fail_nth
-        self.chunks = 0
-
-    def __enter__(self):
-        def _counting(fn, **kwargs):
-            self.chunks += 1
-            if self.chunks == self._fail_nth:
-                raise _ChunkTimeout(f"chunk {self.chunks} died")
-            return self._real(fn, **kwargs)
-        self._holder._execute_write = _counting
-        return self
-
-    def __exit__(self, *_exc):
-        self._holder._execute_write = self._real
-        return False
+    out = fresh_process_repo_gc(store_location(store.scope), passes=2, horizon_s=3600, batch_rows=200)
+    assert out["passes"] == [
+        {"scanned": 200, "deleted": 200, "kept_live": 0, "kept_recent": 0,
+         "kept_namespace": 0, "chunks": 1},
+        {"scanned": 0, "deleted": 0, "kept_live": 0, "kept_recent": 0,
+         "kept_namespace": 0, "chunks": 0},
+    ]
+    assert out["rows"] == []
 
 
 def test_interrupted_gc_pass_cannot_be_re_minted_by_the_next_rewrite(store):
@@ -249,8 +255,8 @@ def test_interrupted_gc_pass_cannot_be_re_minted_by_the_next_rewrite(store):
     seed(store, [("one", "agent:one:local:dm:g1", entry_json("ghost-1"), TS_OLD),
                  ("one", "agent:one:local:dm:g2", entry_json("ghost-2"), TS_OLD)])
 
-    with _InterruptedChunks(store, fail_nth=2) as interrupted:
-        with pytest.raises(_ChunkTimeout):
+    with ChunkInterrupt(store, fail_nth=2) as interrupted:
+        with pytest.raises(ChunkTimeout):
             store.routing.gc_orphan_routing_entries(horizon_s=3600, batch_rows=1)
     assert interrupted.chunks == 2
 
@@ -271,8 +277,8 @@ def test_interrupted_gc_pass_cannot_be_re_minted_by_the_next_rewrite(store):
     assert read_rows(store) == []
     # the marker is the sweep's expiring form: the accepted cost is one horizon of un-routable,
     # not a permanent fence over an id the store may one day hold again
-    with conn(store) as db:
-        db.execute(
+    with conn(store) as raw:
+        raw.execute(
             "UPDATE state_meta SET value = ? WHERE key = ?",
             (json.dumps({"retired_at": TS_OLD, "expires": True}),
              route_fence_key("one", "ghost-1")))
@@ -327,7 +333,9 @@ def test_gc_liveness_parameter_is_callable_only(store):
 
 
 def _wrapper_store(tmp_path, monkeypatch):
-    """A ``SessionStore`` over the test's launch root, the shape the gateway e2e uses."""
+    """A ``SessionStore`` over the test's launch root, the shape the gateway e2e uses.
+    The ambient default DB joins the routing store (the harness note in
+    ``tests.helpers.durable.make_store``): the pass must see the session rows too."""
     import hermes_constants
 
     from gateway.config import GatewayConfig
@@ -417,7 +425,7 @@ def test_wrapper_gc_keep_for_a_corrupt_sibling_speaks_the_namespace_slot(tmp_pat
             key, json.dumps({**proto, "session_key": key, "session_id": session_id,
                              "origin": None}),
             routing_scope=store._routing_scope())
-        with conn(store) as raw:
+        with conn(db) as raw:
             raw.execute("UPDATE gateway_routing SET updated_at = ? WHERE session_key = ?",
                         (1.0, key))
 
@@ -439,53 +447,16 @@ def test_wrapper_gc_keep_for_a_corrupt_sibling_speaks_the_namespace_slot(tmp_pat
 
 # ── watcher lease ─────────────────────────────────────────────────────────────
 # The 6h cadence clock is the pass's scheduler in gateway/run_watchers.py. It lives in this
-# suite because the lease is a GC-pass property; the falsifier cluster folds the outcome INFO
-# into one line and moves the harness to tests/helpers/durable.py.
-
-
-class _RaisingStore:
-    def gc_orphan_routes(self, **_kwargs):
-        raise TypeError("'function' object is not iterable")
-
-
-class _CountingStore:
-    def __init__(self, deleted: int):
-        self.deleted = deleted
-        self.calls = 0
-
-    def gc_orphan_routes(self, **_kwargs):
-        self.calls += 1
-        return self.deleted
-
-
-def _watchdog_runner(session_store):
-    """Minimal ``GatewayRunner`` for one ``_session_housekeeping`` call: the GC block's own
-    attributes, with the cache sweeps the same housekeeping pass runs stubbed to no-ops and the
-    prune silenced (``session_store_max_age_days`` unset reads 0)."""
-    from gateway.run_watchers import GatewaySessionWatchersMixin
-
-    class _Runner(GatewaySessionWatchersMixin):
-        def __init__(self):
-            self.session_store = session_store
-            self.config = SimpleNamespace()
-
-        def _sweep_idle_cached_agents(self):
-            return 0
-
-        async def _compact_idle_sessions_before_cache_expiry(self):
-            return None
-
-        def _sweep_agent_cache_under_pressure(self):
-            return None
-
-    return _Runner()
+# suite because the lease is a GC-pass property; the runner harness and the store proxies
+# ride in tests/helpers/durable.py so the watcher-leg cadence suite (u5) pins the same
+# block against a real store.
 
 
 def test_gc_lease_stamps_only_on_a_returned_pass_and_failures_warn(caplog):
     """A pass that raised must not burn the 6h lease — the failure retries at the next
     housekeeping tick — and must not hide at DEBUG: the swallow once made a GC that crashed on
     every run indistinguishable from a healthy store."""
-    runner = _watchdog_runner(_RaisingStore())
+    runner = housekeeping_runner(RaisingStore())
     caplog.set_level(logging.DEBUG, logger="gateway.run")
     asyncio.run(runner._session_housekeeping())
 
@@ -493,11 +464,10 @@ def test_gc_lease_stamps_only_on_a_returned_pass_and_failures_warn(caplog):
     assert [r.levelname for r in caplog.records
             if "Routing orphan GC failed" in r.getMessage()] == ["WARNING"]  # base: DEBUG
 
-    ok = _CountingStore(deleted=0)
+    ok = CountingStore(deleted=0)
     runner.session_store = ok
     asyncio.run(runner._session_housekeeping())
     assert ok.calls == 1  # the failed pass leased nothing: the next tick retried
     assert runner._last_routing_orphan_gc_ts == pytest.approx(time.time(), abs=5)
     asyncio.run(runner._session_housekeeping())
     assert ok.calls == 1  # and the returned pass did lease
-

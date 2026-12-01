@@ -24,18 +24,18 @@ from cron.jobs import (
 )
 from cron.scheduler import tick
 
-# The completion tail (mark_job_run -> quota_hold / unreachable_retry / occurrences, finish_execution
-# -> incidents / sqlite_util) runs minutes after a job started. Its late imports are the one seam a
-# process spanning an in-place `hermes update` crosses on MIXED code: the new file on disk against
-# this process's cached siblings (`cannot import name 'safe_strftime' from 'hermes_time'`), after
-# the output was written and before it was delivered or recorded. Load them with the package so
-# the whole bookkeeping path is pinned to the generation this process booted on.
-from cron import (  # noqa: E402, F401
-    incidents, lifecycle_guard, notepad, occurrences, quota_hold, scheduler_failure_copy,
-    unreachable_retry,
+# Everything a run does after its body (status + next run, execution ledger, incidents, failure
+# copy, response/media repair, the worker's delivery queue) runs minutes after the job started. A
+# process spanning an in-place `hermes update` would resolve a first-time import there against the
+# NEW file on disk while its cached siblings are OLD (`cannot import name ...`), after the output
+# was written and before it was recorded or delivered. Load that tail with the package so it stays
+# on the generation this process booted on (tests/cron/test_completion_tail_imports.py).
+from cron import (
+    delivery_outcome, delivery_queue, incidents, lifecycle_guard, notepad, occurrences, quota_hold,
+    scheduler_authority, scheduler_failure_copy, scheduler_worker_failure, unreachable_retry,
 )
-from gateway import response_filters  # noqa: E402, F401
-from hermes_cli import sqlite_util  # noqa: E402, F401
+from gateway import media_policy, media_repair, response_filters
+from hermes_cli import sqlite_util
 
 __all__ = [
     "JOBS_FILE",

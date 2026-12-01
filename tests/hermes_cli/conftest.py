@@ -6,6 +6,30 @@ import pytest
 
 
 @pytest.fixture
+def git_accepts_ref():
+    """Return a predicate that asks git itself whether a branch name is legal.
+
+    Branch-name rules belong to git. Tests that assert on generated or repaired
+    refs call this instead of re-encoding the rules, so they cannot drift from
+    ``git check-ref-format`` (and can never silently agree with a wrong regex).
+    """
+    import shutil
+    import subprocess
+
+    def accepts(ref: str) -> bool:
+        if shutil.which("git") is None:  # pragma: no cover - git is a hard dependency elsewhere
+            pytest.skip("git not installed")
+        return (
+            subprocess.run(
+                ["git", "check-ref-format", "--branch", ref], capture_output=True, check=False
+            ).returncode
+            == 0
+        )
+
+    return accepts
+
+
+@pytest.fixture
 def all_assignees_spawnable(monkeypatch):
     """Pretend every assignee maps to a real Hermes profile.
 

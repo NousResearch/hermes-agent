@@ -536,7 +536,7 @@ def _foreign_unreachable(user_data_dir: str) -> str:
             f"no browser runs there any more, delete {os.path.join(user_data_dir, 'SingletonLock')}.")
 
 
-def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare,
+def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare, verify,
                   **launch) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
     """Attach to, or launch, shared profile ``udd``'s one Chromium as ONE step under the profile's cross-process
     lock: of two processes starting it at once the later waits, then attaches (a second launch would wipe the
@@ -560,7 +560,11 @@ def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare,
             failure = prepare() if prepare is not None else None
             if failure:
                 return None, failure
-            return _launch_owned(key, executable, udd, ephemeral=False, home_key=home_key, **launch)
+            launched, err = _launch_owned(key, executable, udd, ephemeral=False, home_key=home_key, **launch)
+            if launched is not None and verify is not None and (refused := verify(launched)):
+                _discard_fresh_launch(key, launched)
+                return None, refused
+            return launched, err
         with _lock:  # registered under the lock too: another key's stop must see this key as its heir
             _browsers[key] = attached
     return attached, None
@@ -570,6 +574,7 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
                     ephemeral: bool = True, headed: Optional[bool] = None, extra_args=(),
                     env: Optional[dict] = None, timeout: Optional[float] = None, sandbox_bypass: bool = True,
                     prepare: Optional[Callable[[], Optional[str]]] = None,
+                    verify: Optional[Callable[[LaunchedBrowser], Optional[str]]] = None,
                     ) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
     """Start (or reuse) the Chromium for ``key``; ``(browser, None)`` or ``(None, error)``.
 
@@ -580,7 +585,9 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
     user's real browser) never gets the host's sandbox-bypass flags. ``prepare`` (a persistent dir only) runs
     right before a fresh launch, inside the same cross-process step, never when attaching: a profile copy
     written there can neither race another process's copy nor land under a browser that just came up; a
-    message it returns is the launch's error, as is."""
+    message it returns is the launch's error, as is. ``verify`` (a persistent dir only) checks a fresh launch
+    in that same step, before another process can attach; a message it returns stops that browser and is the
+    launch's error."""
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
     from hermes_constants import hermes_home_key
     if (refused := run_elsewhere_refusal()) is not None:  # that backend writes browser.executable_path
@@ -607,7 +614,7 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
                       sandbox_bypass=sandbox_bypass)
         if ephemeral:  # a per-process dir: nobody else starts or attaches to it
             return _launch_owned(key, executable, udd, ephemeral=True, home_key=home_key, **launch)
-        return _start_shared(key, executable, udd, home_key, prepare, **launch)
+        return _start_shared(key, executable, udd, home_key, prepare, verify, **launch)
 
 
 def _key_lock(key: str) -> threading.Lock:
@@ -657,6 +664,16 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
         _procs[key] = proc
     logger.info("browser: launched Chromium pid %s for %s (port %s)", proc.pid, key, found[0])
     return browser, None
+
+
+def _discard_fresh_launch(key: str, browser: LaunchedBrowser) -> None:
+    """Stop a launch its ``verify`` refused. Still inside the profile's cross-process step, so nobody else holds
+    it, and ``stop_browser`` would take that step's lock a second time."""
+    with _lock:
+        proc = _procs.get(key)
+    _terminate(browser.pid, browser.start_time, proc)
+    with _lock:
+        _forget(key, browser)
 
 
 def _abandon_launch(proc: subprocess.Popen, starting: LaunchedBrowser) -> None:

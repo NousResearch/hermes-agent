@@ -1,17 +1,18 @@
-"""Queries the current public S2ID disaster records for Hermes/Telegram."""
+"""Defesa Civil: registros públicos de desastres do S2ID (Atlas Digital/MIDR), resumidos por período e local."""
 
 from __future__ import annotations
 
 import asyncio
 import csv
 import os
-import tempfile
 import unicodedata
-import urllib.request
 from collections import Counter
 from pathlib import Path
 
 from fastmcp import Context
+
+import _http
+from _background import preparar
 
 
 DATA_URL = (
@@ -20,11 +21,10 @@ DATA_URL = (
 )
 DATA_SOURCE = "https://dados.gov.br/dados/conjuntos-dados/1aabd419-5677-4fa2-a0e3-a1a3e1a42234"
 ATLAS_SOURCE = "https://atlasdigital.mdr.gov.br/paginas/downloads.xhtml"
-CACHE_PATH = Path("/var/lib/mcp-brasil/datasets/defesa_civil_s2id_1991_2025.csv")
+CACHE_PATH = Path(os.environ.get("MCP_BRASIL_DATASET_CACHE_DIR", "/var/lib/mcp-brasil/datasets")) / "defesa_civil_s2id_1991_2025.csv"
 MIN_YEAR = 1991
 MAX_YEAR = 2025
 DEFAULT_START_YEAR = 2021
-_cache_lock = asyncio.Lock()
 _UF_CODES = set("AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO".split())
 _DISASTER_ALIASES = {
     "alagamento": "inundac", "alagamentos": "inundac", "enchente": "inundac",
@@ -42,29 +42,14 @@ def _fold(value: str) -> str:
 def _download_dataset() -> None:
     if CACHE_PATH.is_file() and CACHE_PATH.stat().st_size > 50_000_000:
         return
-    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    request = urllib.request.Request(DATA_URL, headers={"User-Agent": "MCP-Brasil-Defesa-Civil/1.0"})
-    temp_path = None
-    try:
-        with urllib.request.urlopen(request, timeout=180) as response:
-            content_length = int(response.headers.get("Content-Length") or 0)
-            if content_length and content_length < 50_000_000:
-                raise RuntimeError("O arquivo recebido é menor que a base esperada do Atlas S2ID.")
-            with tempfile.NamedTemporaryFile(dir=CACHE_PATH.parent, suffix=".part", delete=False) as target:
-                temp_path = Path(target.name)
-                while chunk := response.read(1024 * 1024):
-                    target.write(chunk)
-        if temp_path.stat().st_size < 50_000_000:
-            raise RuntimeError("Download incompleto da base pública do S2ID.")
-        os.replace(temp_path, CACHE_PATH)
-    finally:
-        if temp_path is not None and temp_path.exists():
-            temp_path.unlink()
+    _http.download(DATA_URL, CACHE_PATH, timeout=180, min_bytes=50_000_000)
 
 
 async def _ensure_dataset() -> None:
-    async with _cache_lock:
-        await asyncio.to_thread(_download_dataset)
+    """Base S2ID (>50 MB) baixada uma vez, em segundo plano na primeira consulta."""
+    if CACHE_PATH.is_file() and CACHE_PATH.stat().st_size > 50_000_000:
+        return
+    await preparar("s2id", "do S2ID (Defesa Civil)", _download_dataset)
 
 
 def _number(value: str | None) -> int:
@@ -162,7 +147,7 @@ def _format_results(
     return "\n".join(lines)
 
 
-def register_defesa_civil_tools(mcp) -> None:
+def install(mcp) -> None:
     @mcp.tool(name="defesa_civil_consultar_desastres_s2id")
     async def consultar_desastres_s2id(
         ctx: Context,

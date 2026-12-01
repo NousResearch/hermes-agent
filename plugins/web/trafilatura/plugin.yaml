@@ -1,0 +1,7 @@
+name: web-trafilatura
+version: 1.0.0
+description: "Local text extraction with Trafilatura (no API key). The page is fetched by Hermes and parsed in an isolated interpreter (TRAFILATURA_PYTHON, default /opt/trafilatura/bin/python)."
+author: TARS
+kind: backend
+provides_web_providers:
+  - trafilatura

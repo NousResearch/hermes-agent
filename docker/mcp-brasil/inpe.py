@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import json
 import re
@@ -15,6 +14,9 @@ from datetime import date, timedelta
 from html.parser import HTMLParser
 
 from fastmcp import Context
+
+import _http
+from _compat import feature_server, replace_tools
 
 
 FOCUS_DIR = "https://dataserver-coids.inpe.br/queimadas/queimadas/focos/csv/diario/Brasil/"
@@ -70,14 +72,8 @@ class _DirectoryLinks(HTMLParser):
                 self.names.append(match.group(1))
 
 
-def _request_bytes(url: str, timeout: int = 50) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "MCP-Brasil-INPE/1.0"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read()
-
-
 async def _fetch_bytes(url: str, timeout: int = 50) -> bytes:
-    return await asyncio.to_thread(_request_bytes, url, timeout)
+    return await _http.aget_bytes(url, timeout=timeout)
 
 
 async def _available_focus_dates() -> list[str]:
@@ -186,15 +182,12 @@ def _source_line(url: str) -> str:
     return f"Fonte: [INPE / TerraBrasilis]({url})"
 
 
-def register_inpe_tools(mcp) -> None:
+def install(mcp) -> None:
     """Replace the legacy 404 endpoints and keep the original tool contracts."""
-    provider = next(
-        item for item in mcp.providers
-        if any(getattr(transform, "_prefix", None) == "inpe" for transform in item._transforms)
-    )
-    server = provider._inner.server
-    for name in ("buscar_focos_queimadas", "consultar_desmatamento", "alertas_deter", "dados_satelite"):
-        server.remove_tool(name)
+    server = feature_server("inpe")
+    if server is None:
+        return
+    replace_tools(server, "inpe", ("buscar_focos_queimadas", "consultar_desmatamento", "alertas_deter", "dados_satelite"))
 
     @server.tool(name="buscar_focos_queimadas")
     async def buscar_focos_queimadas(
@@ -219,7 +212,7 @@ def register_inpe_tools(mcp) -> None:
             rows, sources, period = await _focus_rows(state, data_inicio, data_fim, satelite)
         except ValueError as exc:
             return str(exc)
-        except (OSError, urllib.error.URLError, RuntimeError, csv.Error) as exc:
+        except (OSError, urllib.error.URLError, RuntimeError, csv.Error):
             return f"Não foi possível consultar os CSVs oficiais de focos do INPE no momento. {_source_line(FOCUS_INDEX)}"
         label = f" · UF {state}" if state else ""
         label += f" · {satelite}" if satelite else ""
@@ -237,7 +230,7 @@ def register_inpe_tools(mcp) -> None:
                 f"Risco: {_format_number(row.get('risco_fogo'))} · FRP: {_format_number(row.get('frp'))} MW"
             )
         if len(rows) > len(selected):
-            lines.append(f"Exibindo {len(selected)} de {len(rows)} focos encontrados.")
+            lines.append(f"Exibindo {len(selected)} de {len(rows)} focos encontrados; aumente limite (até 100) ou filtre por estado/satélite.")
         lines.append(f"Fonte: [CSV do INPE]({sources[0]}) · [dados abertos]({FOCUS_INDEX})")
         return "\n\n".join(lines)
 

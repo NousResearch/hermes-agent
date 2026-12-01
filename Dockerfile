@@ -303,7 +303,8 @@ RUN python3 -m pm.build_env --source /opt/hermes --python /usr/local/bin/python3
     --cache /opt/hermes/uv-cache \
     --out /opt/hermes/.venv --no-install-project --sealed --record-selection \
     --extra all --extra messaging --extra otlp --extra anthropic --extra bedrock --extra stt-whisper \
-    --extra azure-identity --extra matrix --extra google-chat --extra fal --extra documents
+    --extra azure-identity --extra matrix --extra google-chat --extra fal --extra documents \
+    --extra ddgs --extra exa
 
 # Icons render on the runtime environment: Pillow and resvg-py are core
 # dependencies. A stage of its own so the frontend stage keeps building its
@@ -363,6 +364,12 @@ FROM python_deps AS runtime
 COPY --from=frontend_build /opt/products/typescript /opt/hermes/node_modules/typescript
 RUN mkdir -p /opt/hermes/node_modules/.bin && \
     ln -s ../typescript/bin/tsc /opt/hermes/node_modules/.bin/tsc
+
+# TARS: Trafilatura (web.extract_backend: trafilatura) in its own venv, outside the sealed Hermes venv.
+# plugins/web/trafilatura runs it as a subprocess (TRAFILATURA_PYTHON); Hermes does the HTTP fetch.
+RUN /usr/bin/python3 -m venv /opt/trafilatura && \
+    /opt/trafilatura/bin/python -m pip install --no-cache-dir --disable-pip-version-check "trafilatura==2.3.1" && \
+    /opt/trafilatura/bin/python -c "import trafilatura; print('trafilatura', trafilatura.__version__)"
 
 # ---------- Photon iMessage sidecar deps (baked, NS-606) ----------
 # The photon plugin's Node sidecar needs its own node_modules

@@ -24,6 +24,23 @@ _NEWS_QUERY_TERMS = (
     "ai news", "space news",
 )
 
+# CVEs and security advisories: adds the "it" category (NVD, GitHub, StackOverflow); official sources
+# (nvd.nist.gov, cve.org, cisa.gov, cert.br, vendor advisories) are boosted by hostnames in settings.yml.
+_SECURITY_QUERY_TERMS = (
+    "cve", "cves", "cwe", "vulnerabilidade", "vulnerabilidades", "vulnerability", "vulnerabilities",
+    "exploit", "exploits", "zero day", "0day", "patch de seguranca", "security advisory", "advisory",
+    "boletim de seguranca", "aviso de seguranca", "ransomware", "malware", "cisa kev", "kev", "cvss",
+    "ciberseguranca", "cybersecurity", "rce", "falha de seguranca",
+)
+
+_SCIENCE_QUERY_TERMS = (
+    "artigo cientifico", "artigos cientificos", "paper", "papers", "preprint", "arxiv", "pubmed", "scielo",
+    "doi", "revisao sistematica", "meta analise", "metanalise", "systematic review", "peer reviewed",
+    "revisado por pares", "literatura cientifica", "ensaio clinico", "clinical trial", "estudo cientifico",
+)
+
+_CVE_ID = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
+
 _TIME_RANGE_TERMS = {
     "day": ("today", "hoje", "last 24 hours", "ultimas 24 horas", "ultima hora", "breaking", "latest"),
     "week": ("this week", "esta semana", "last week", "semana passada"),
@@ -42,6 +59,23 @@ def _query_requests_news(query: str) -> bool:
     """Use SearXNG's news category only when the request clearly asks for current reporting."""
     normalized = _normalize_query(query)
     return any(re.search(rf"\b{re.escape(term)}\b", normalized) for term in _NEWS_QUERY_TERMS)
+
+
+def _has_term(query: str, terms: tuple[str, ...]) -> bool:
+    normalized = _normalize_query(query)
+    return any(re.search(rf"\b{re.escape(term)}\b", normalized) for term in terms)
+
+
+def _query_categories(query: str) -> str | None:
+    """SearXNG categories for the query's intent; None keeps the instance default (general)."""
+    categories = []
+    if _query_requests_news(query):
+        categories.append("news")
+    if _CVE_ID.search(query) or _has_term(query, _SECURITY_QUERY_TERMS):
+        categories.append("it")
+    if _has_term(query, _SCIENCE_QUERY_TERMS):
+        categories.append("science")
+    return ",".join(["general", *categories]) if categories else None
 
 
 def _query_time_range(query: str) -> str | None:
@@ -65,8 +99,8 @@ class SearXNGWebSearchProvider(BaseWebSearchProvider):
         if not base_url:
             return search_fail("SEARXNG_URL is not set")
         params = {"q": query, "format": "json", "pageno": 1}
-        if _query_requests_news(query):
-            params["categories"] = "general,news"
+        if categories := _query_categories(query):
+            params["categories"] = categories
         if time_range := _query_time_range(query):
             params["time_range"] = time_range
         data, failure = http_get_json(

@@ -206,3 +206,45 @@ def test_vercel_snapshot_store_lands_in_owning_profile(tmp_path):
     _in_fresh_thread(lambda: _cleanup_env(env))
 
     _assert_store_in_owner(owner, "vercel_sandbox_snapshots.json", "task-1", "snap-reviewer")
+
+
+def test_teardown_runs_when_the_owner_profile_cannot_be_bound(tmp_path, monkeypatch, caplog):
+    """A config-backend outage raises ``ConfigBackendUnavailable`` (a ``SystemExit``) while the owner
+    is bound; the sandbox must still be torn down, and the reaper thread must survive."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from tools.environments import teardown_scope
+
+    def unavailable(home, **_kw):
+        raise ConfigBackendUnavailable("remote config is unreachable")
+
+    monkeypatch.setattr(teardown_scope, "bind_profile_scope", unavailable)
+    owner = _profile_home(tmp_path)
+    env = _in_owner(owner, _RecordingEnv)
+
+    _in_fresh_thread(lambda: _teardown_env(env, "task-1"))
+
+    assert len(env.seen) == 1
+    assert "running it unbound" in caplog.text
+
+
+def test_handed_off_cleanup_of_a_launch_home_env_binds_that_profile():
+    """The finalizer worker starts with an empty context; a launch-home env's cleanup there still
+    runs in its profile's scope (secrets and terminal policy), as it did inline."""
+    from hermes_scope import current_scope
+
+    seen = []
+
+    class _LoopCollected(_RecordingEnv):
+        def cleanup(self):
+            scope = current_scope()
+            seen.append(None if scope is None else Path(scope.agent).resolve())
+
+    async def drop():
+        env = _LoopCollected()
+        del env  # collected on the loop thread: handed to a finalizer worker
+
+    from tools.environments import teardown_scope
+    asyncio.run(drop())
+    assert teardown_scope.wait_for_finalizers(timeout=10)
+
+    assert seen == [get_hermes_home().resolve()]

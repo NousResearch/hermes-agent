@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from agent.secret_scope import UnscopedSecretError, get_secret, is_multiplex_active
+from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -131,14 +131,21 @@ def _env_source_suppressed(provider_id: str, env_var: str) -> bool:
         return False
 
 
+def _own_pool_row_ids(auth_store: dict[str, Any], pool_key: str) -> set[str]:
+    """Row ids *auth_store* itself holds for *pool_key* (no global-root fallback)."""
+    pool = auth_store.get("credential_pool")
+    rows = pool.get(pool_key) if isinstance(pool, dict) else None
+    return {r.get("id") for r in rows if isinstance(r, dict) and r.get("id")} if isinstance(rows, list) else set()
+
+
 def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = "",
                             env_getter=None) -> str:
     """Resolve a voice-provider API key (single owner for STT/TTS lookup). Order: explicit
     ``config_value`` -> profile secret scope / env -> ``.env`` via ``env_getter`` (or
     ``hermes_cli.config.get_env_value``) -> credential pool for ``provider_id``. Under an
     active multiplex turn the profile scope is authoritative for env/.env, and the pool is read
-    only when the active profile's own auth.json holds rows for it (never the global-root
-    fallback another profile owns, #156913). Never raises. The env/.env tier is skipped
+    only for a bound scope and only the active profile's own auth.json rows (never the
+    global-root fallback another profile owns, #156913). Never raises. The env/.env tier is skipped
     entirely while ``env:<env_var>`` is suppressed for ``provider_id`` (#116155).
 
     Resolution order (fixes #68003 — keys added via ``hermes auth add <provider>`` were invisible to the
@@ -153,19 +160,23 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
     multiplexed = is_multiplex_active()
     if not env_suppressed and not multiplexed:
         key = str(env_getter(env_var) or "").strip() if env_getter else _dotenv_value(env_var)
-    if key or not provider_id:
+    # An unscoped multiplexed read has no owning profile: no pool may answer it.
+    if key or not provider_id or (multiplexed and current_secret_scope() is None):
         return key
     try:
         # health: allow PLC0415 -- credential_pool pulls in hermes_cli.config/auth; tool registration imports this module
-        from agent.credential_pool import _load_auth_store, _store_owns_pool_provider, load_pool
+        from agent.credential_pool import _load_auth_store, load_pool
         # config.yaml ``providers.<name>`` entries are pooled under ``custom:<name>``. Multiplexed:
-        # only rows in the ACTIVE profile's own auth.json, never the global-root fallback (another
-        # profile's account).
+        # the chosen row must be one of the ACTIVE profile's own auth.json rows, checked after
+        # selection so a row removed mid-read cannot hand over the global-root fallback.
         for pool_key in (provider_id, f"custom:{provider_id}"):
-            if multiplexed and not _store_owns_pool_provider(_load_auth_store(), pool_key):
+            own_ids = _own_pool_row_ids(_load_auth_store(), pool_key) if multiplexed else None
+            if own_ids is not None and not own_ids:
                 continue
             pool = load_pool(pool_key)
             entry = pool.peek() if pool is not None and pool.has_credentials() else None
+            if own_ids is not None and getattr(entry, "id", None) not in own_ids:
+                continue
             key = str(getattr(entry, "runtime_api_key", "") or getattr(entry, "access_token", "")
                       or "").strip()
             if key:

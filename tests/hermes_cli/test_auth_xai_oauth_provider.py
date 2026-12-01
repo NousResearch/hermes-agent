@@ -294,6 +294,27 @@ def test_xai_retired_endpoint_match_preserves_url_components(monkeypatch):
         assert _xai_resolve_token_endpoint(endpoint, 20.0) == endpoint
 
 
+def test_resolve_xai_runtime_credentials_skips_dead_pool_rows(tmp_path, monkeypatch):
+    """A pool row the credential pool marked DEAD is never handed out by the raw-store fallback."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    live = _jwt_with_exp(int(time.time()) + 2 * 60 * 60)
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": {},
+        "credential_pool": {"xai-oauth": [
+            {"id": "dead", "access_token": "revoked-access", "refresh_token": "revoked-refresh",
+             "last_status": "dead"},
+            {"id": "live", "access_token": live, "refresh_token": "rt-live", "last_status": "ok"},
+        ]},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    creds = resolve_xai_oauth_runtime_credentials(refresh_if_expiring=False)
+
+    assert creds["api_key"] == live
+
+
 # ---------------------------------------------------------------------------
 # Inference base-URL host guard (xai-oauth bearer leak protection)
 #

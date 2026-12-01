@@ -812,6 +812,9 @@ _SUDO_STDIN_BLOCK = [
     "sudo -''S whoami",
     "sudo -u root sudo -S whoami",
     "chroot /tmp sudo -S whoami",
+    # Wrappers the command-word walk has no grammar for still run sudo
+    "xargs sudo -S whoami",
+    "nice -n 5 xargs -n1 sudo -S whoami",
 ]
 
 _SUDO_STDIN_ALLOW = [

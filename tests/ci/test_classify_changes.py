@@ -365,16 +365,16 @@ CASES = {
     # Real SSH/Docker backend lane: the backends, the terminal tool, the real tests
     # and their sshd harness start it; neighbouring tools code does not.
     "ssh backend → remote_backends": (
-        ["tools/environments/ssh.py"], _lanes(python=True, scan=True, remote_backends=True)),
+        ["terminal_backends/ssh.py"], _lanes(python=True, scan=True, remote_backends=True)),
     "docker backend → remote_backends": (
-        ["tools/environments/docker.py"], _lanes(python=True, scan=True, remote_backends=True)),
+        ["terminal_backends/docker.py"], _lanes(python=True, scan=True, remote_backends=True)),
     "terminal tool sibling → remote_backends": (
-        ["tools/terminal_tool_backends.py"], _lanes(python=True, scan=True, remote_backends=True)),
+        ["terminal_backends/backends.py"], _lanes(python=True, scan=True, remote_backends=True)),
     "real docker backend test → remote_backends": (
         ["tests/tools/test_docker_backend_real.py"],
         _lanes(python=True, python_prod=False, scan=True, remote_backends=True)),
     "mocked docker unit test → no remote_backends": (
-        ["tests/tools/test_docker_environment.py"], _lanes(python=True, python_prod=False, scan=True)),
+        ["tests/terminal_backends/test_docker_environment.py"], _lanes(python=True, python_prod=False, scan=True)),
     "sshd harness → remote_backends": (
         ["scripts/ci/start_test_sshd.sh"], _lanes(python=True, remote_backends=True)),
     "sshd container setup → remote_backends": (
@@ -386,7 +386,7 @@ CASES = {
         ["tests/e2e/core/sqlite/test_torture.py"],
         _lanes(python=True, python_prod=False, scan=True, e2e=True),
     ),
-    "state db → e2e": (["hermes_state_wal.py"], _lanes(python=True, scan=True, e2e=True)),
+    "state db → e2e": (["persistence/sqlite/_state/wal.py"], _lanes(python=True, scan=True, e2e=True)),
     "upgrade suite → e2e_upgrade, not e2e": (
         ["tests/e2e/core/upgrade/pm/test_pm_lifecycle.py"],
         _lanes(python=True, python_prod=False, scan=True, e2e_upgrade=True),

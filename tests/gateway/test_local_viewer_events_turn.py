@@ -233,8 +233,8 @@ def test_messaging_tool_events_carry_no_diff_or_todo_frame():
 def test_prompts_carry_the_gateway_wait_window_only_for_local_viewers(monkeypatch, platform):
     from gateway.session_pending_controls import PendingControls
     import threading
-    monkeypatch.setattr('tools.approval_context._get_approval_timeout', lambda: 90)
-    monkeypatch.setattr('tools.clarify_gateway.get_clarify_timeout', lambda: 600)
+    monkeypatch.setattr('approval.context._get_approval_timeout', lambda: 90)
+    monkeypatch.setattr('approval.clarify_gateway.get_clarify_timeout', lambda: 600)
     published = []
     events = SimpleNamespace(lock=threading.RLock(), publish=lambda sid, prompt, event_type: published.append((event_type, prompt)))
     controls = PendingControls(events)
@@ -380,8 +380,8 @@ def test_progress_publishes_subagent_lifecycle_events_for_local_viewers():
     """TUI-4: ``_ChildProgressRelay`` events reach the viewer stream on ``Platform.LOCAL`` (including registered background children descending from the spawning turn's agent after the turn settles, without borrowing a later turn's execution identity) and never on messaging platforms."""
     import weakref
     from gateway.session_events import SessionEvents
-    from tools.delegate_tool_progress import _build_child_progress_callback
-    from tools.delegate_tool_registry import _register_subagent, _unregister_subagent
+    from agent.subagents.progress import _build_child_progress_callback
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
     from tui_gateway.contracts.registry import EVENTS
 
     class _Parent:
@@ -535,7 +535,7 @@ def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
     import weakref
     from gateway.run_turn import GatewayTurnMixin
     from gateway.session_ancillary import _owner_objects, subagent_records
-    from tools.delegate_tool_registry import _register_subagent, _unregister_subagent
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
 
     class Parent:
         pass
@@ -591,7 +591,7 @@ def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
         # After a replacement parent is built, and through _owner_objects when no resident parent is cached, only the matching (db_a, route-a) fallback child is returned.
         assert [r['subagent_id'] for r in subagent_records(replacement)] == ['fallback-child']
         authority_a = SimpleNamespace(
-            db=db_a, runner=SimpleNamespace(), agent=lambda ref: None,
+            persistence=db_a, runner=SimpleNamespace(), agent=lambda ref: None,
             store=SimpleNamespace(_entries={'route-a': SimpleNamespace(session_id='same-parent')}),
             sessions={'same-parent': SimpleNamespace(route='route-a', source=SimpleNamespace(platform=Platform.TELEGRAM))})
         ref = SimpleNamespace(profile_id='p', session_id='same-parent')
@@ -614,18 +614,16 @@ def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
         # Ancestry is walked backward from the live session on the real store, so an orphaned closed sibling under a compressed parent never hides the evicted parent's children.
         import tempfile
         from pathlib import Path
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_session
         with tempfile.TemporaryDirectory() as tmp:
-            real_db = SessionDB(db_path=Path(tmp) / 'state.db')
+            real_db = open_persistence(profile_scope(home=Path(tmp)))
             with real_db:
-                real_db.create_session('same-parent', source='cli')
-                real_db.end_session('same-parent', 'compression')
-                real_db.create_session('orphan', source='cli', parent_session_id='same-parent')
-                real_db.end_session('orphan', 'ws_orphan_reap')
-                real_db.create_session('live', source='cli', parent_session_id='same-parent')
-                real_db.end_session('live', 'compression')
-                real_db.create_session('tip', source='cli', parent_session_id='live')
-                real_db.create_session('elsewhere', source='cli')
+                seed_session(real_db, 'same-parent', 'cli', end_reason='compression')
+                seed_session(real_db, 'orphan', 'cli', parent_session_id='same-parent', end_reason='ws_orphan_reap')
+                seed_session(real_db, 'live', 'cli', parent_session_id='same-parent', end_reason='compression')
+                seed_session(real_db, 'tip', 'cli', parent_session_id='live')
+                seed_session(real_db, 'elsewhere', 'cli')
                 original._session_db = real_db
                 assert [r['subagent_id'] for r in subagent_records(None, session_id='tip', session_db=real_db, route='route-a')] == ['fallback-child']
                 assert subagent_records(None, session_id='elsewhere', session_db=real_db, route='route-a') == []
@@ -641,7 +639,7 @@ def test_subagent_roster_survives_a_parent_rebuild():
     keeps the child; another conversation or another profile's DB never sees it."""
     import weakref
     from gateway.session_ancillary import subagent_records
-    from tools.delegate_tool_registry import _register_subagent, _unregister_subagent
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
 
     class Parent:
         pass

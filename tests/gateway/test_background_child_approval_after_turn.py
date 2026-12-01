@@ -24,7 +24,8 @@ from gateway.platforms.base import SendResult
 from gateway.run_turn_runner import TurnRunner
 from gateway.session import SessionSource
 from gateway.turn_context import TurnContext
-from tools import approval, async_delegation as ad
+from agent.subagents import background as ad
+from approval import gate as approval
 
 SESSION = "agent:main:telegram:dm:111"
 
@@ -90,7 +91,6 @@ def gate(monkeypatch):
     approval.unregister_gateway_notify(SESSION)
     with approval._lock:
         approval._gateway_queues.pop(SESSION, None)
-        approval._pending.pop(SESSION, None)
 
 
 def _turn(platform: Platform, adapter: _Adapter, loop: asyncio.AbstractEventLoop) -> TurnRunner:
@@ -215,7 +215,6 @@ def test_child_without_a_chat_fails_closed_instead_of_pending(gate):
         assert decisions[0]["outcome"] == "notify_failed"
         assert adapter.calls == []
         assert not approval.has_blocking_approval(SESSION)
-        assert SESSION not in approval._pending
     finally:
         ask.set()
         loop.call_soon_threadsafe(loop.stop)

@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gateway.config import PlatformConfig
-from plugins.teams_pipeline.models import TeamsMeetingRef, TeamsMeetingSummaryPayload
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
 
 
@@ -360,8 +359,9 @@ class TestTeamsConnect:
 
 
 def _make_summary_payload():
-    return TeamsMeetingSummaryPayload(
-        meeting_ref=TeamsMeetingRef(meeting_id="meeting-123"),
+    # The writer reads the payload by attribute; the teams-pipeline plugin owns the real model.
+    return SimpleNamespace(
+        meeting_ref=SimpleNamespace(meeting_id="meeting-123"),
         title="Weekly Sync",
         summary="Discussed launch readiness.",
         key_decisions=["Proceed with staged rollout."],
@@ -371,6 +371,23 @@ def _make_summary_payload():
 
 
 class TestTeamsSummaryWriter:
+
+    @pytest.mark.anyio
+    async def test_graph_delivery_without_a_graph_client_names_the_plugin(self):
+        """With no teams-pipeline plugin (no client, no factory) Graph mode fails with the fix, not an ImportError."""
+        writer = TeamsSummaryWriter()
+        with pytest.raises(ValueError, match="teams-pipeline"):
+            await writer.write_summary(_make_summary_payload(),
+                                       {"delivery_mode": "graph", "team_id": "t", "channel_id": "c"})
+
+    @pytest.mark.anyio
+    async def test_graph_client_factory_gets_the_resolved_access_token(self):
+        tokens = []
+        client = SimpleNamespace(post_json=AsyncMock(return_value={"id": "m1"}))
+        writer = TeamsSummaryWriter(graph_client_factory=lambda token: tokens.append(token) or client)
+        result = await writer.write_summary(_make_summary_payload(),
+                                            {"delivery_mode": "graph", "chat_id": "chat-1", "access_token": "tok"})
+        assert tokens == ["tok"] and result["message_id"] == "m1"
 
     @pytest.mark.anyio
     async def test_graph_delivery_posts_to_channel(self):
@@ -780,16 +797,16 @@ class TestTeamsBotFrameworkAttachments:
                 captured["headers"] = headers or {}
                 return _FakeStreamCtx(_FakeStreamResponse())
 
-        with patch("tools.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
-             patch("tools.url_safety.is_safe_url", lambda url: True):
+        with patch("utils.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
+             patch("utils.url_safety.is_safe_url", lambda url: True):
             # BF host: bearer attached
             data = await adapter._fetch_attachment_bytes("https://smba.trafficmanager.net/emea/v3/attachments/x")
         assert captured["headers"].get("Authorization") == "Bearer the-token"
         assert data == b"\x89PNG fake"
 
         adapter._get_botframework_token = AsyncMock(return_value="the-token")
-        with patch("tools.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
-             patch("tools.url_safety.is_safe_url", lambda url: True):
+        with patch("utils.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
+             patch("utils.url_safety.is_safe_url", lambda url: True):
             # Attacker lookalike host: NO bearer (exact-match allowlist)
             await adapter._fetch_attachment_bytes("https://evil-trafficmanager.net/steal")
         assert "Authorization" not in captured["headers"], (
@@ -929,8 +946,8 @@ class TestTeamsBotFrameworkAttachments:
                 captured["headers"] = headers or {}
                 return _FakeStreamCtx(_FakeStreamResponse())
 
-        with patch("tools.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
-             patch("tools.url_safety.is_safe_url", lambda url: True):
+        with patch("utils.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
+             patch("utils.url_safety.is_safe_url", lambda url: True):
             with pytest.raises(_httpx.HTTPStatusError):
                 await adapter._fetch_attachment_bytes("https://smba.trafficmanager.net/v3/attachments/x")
         assert "Authorization" not in captured["headers"]
@@ -1168,7 +1185,7 @@ async def test_expired_approval_click_keeps_the_request():
     ctx = MagicMock()
     ctx.activity.value.action.data = {"hermes_action": "approve_once", "session_key": "s1",
                                       "cmd": "rm -rf ./build", "desc": "dangerous deletion"}
-    with patch("tools.approval.has_blocking_approval", return_value=False):
+    with patch("approval.gate.has_blocking_approval", return_value=False):
         body = await adapter._on_card_action(ctx)
     texts = " ".join(str(block.text) for block in body)
     assert "rm -rf ./build" in texts and "dangerous deletion" in texts
@@ -1187,8 +1204,8 @@ async def test_resolved_card_shows_the_prompts_full_command_preview():
         await adapter.send_exec_approval(chat_id="c1", command=command, session_key="s1", description="flagged")
     ctx = MagicMock()
     ctx.activity.value.action.data = buttons[0]["data"]
-    with patch("tools.approval.has_blocking_approval", return_value=True), \
-            patch("tools.approval.resolve_gateway_approval", return_value=1):
+    with patch("approval.gate.has_blocking_approval", return_value=True), \
+            patch("approval.gate.resolve_gateway_approval", return_value=1):
         body = await adapter._on_card_action(ctx)
     assert command in " ".join(str(block.text) for block in body)
 

@@ -1277,17 +1277,20 @@ def _run_approval_gate(
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
     pattern_keys: list[str] | None = None,
+    honor_bypass: bool = True,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
 
-    Order: yolo bypass → session-cache short-circuit → interactive/gateway/unattended branch →
-    prompt → persistence. Input-shape checks (hardline, allowlist, pattern detection) are the
-    caller's job. ``fail_closed_when_no_human``: a non-interactive, non-gateway context with no
-    unattended context and no ask bridge BLOCKS instead of auto-approving, so a
-    plugin-flagged action never runs ungated. An active unattended context resolves
-    first: any deny blocks, and an approve (including ``single_query_mode: approve``)
-    skips that fail-closed branch.
+    Order: yolo bypass (skipped when ``honor_bypass`` is false) → session-cache short-circuit →
+    interactive/gateway/unattended branch → prompt → persistence. Input-shape checks (hardline,
+    allowlist, pattern detection) are the caller's job. ``fail_closed_when_no_human``: a
+    non-interactive, non-gateway context with no unattended context and no ask bridge BLOCKS
+    instead of auto-approving, so a plugin-flagged action never runs ungated. An active
+    unattended context resolves first: any deny blocks, and an approve (including
+    ``single_query_mode: approve``) skips that fail-closed branch.
+    ``honor_bypass=False`` is for a risk class the session bypass does not cover (computer_use
+    foreground delivery). A previous session or always grant for the same pattern key still counts.
     Unattended deny text is ``ctx.block_message(subject, noun, advice)`` unless the caller passes
     an explicit ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys``
     (default ``[pattern_key]``) are what a session/always answer persists.
@@ -1296,7 +1299,7 @@ def _run_approval_gate(
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
     # guards honour it, so every action routed through this gate (computer_use, plugin rules, SSH-config writes,
     # dangerous-pattern prompts) must too, or "off" still prompts on those surfaces.
-    if _yolo_active() or approval_context._get_approval_mode() == "off":
+    if honor_bypass and (_yolo_active() or approval_context._get_approval_mode() == "off"):
         return _approved()
     session_key = get_current_session_key()
     if is_approved(session_key, pattern_key):

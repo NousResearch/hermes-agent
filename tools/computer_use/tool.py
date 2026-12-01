@@ -287,8 +287,8 @@ def _shutdown_backend_atexit() -> None:
 # ── Dispatch ────────────────────────────────────────────────────────────────
 def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     """Main entry point (tools.registry): a JSON string (text-only) or a dict marked `_multimodal`. Order: hard
-    blocks (_reject_unsafe) -> approval scopes (destructive action, then 'bring_to_front' — persistent focus is a
-    separate visible side effect with its own scope) -> backend -> dispatch under the session call lock."""
+    blocks (_reject_unsafe) -> foreground policy (ask survives yolo) -> approval scopes (destructive action, then
+    'bring_to_front') -> move the target off the cursor's display -> dispatch under the session call lock."""
     action = (args.get("action") or "").strip().lower()
     if not action:
         return json.dumps({"error": "missing `action`"})
@@ -310,10 +310,16 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
     if (err := _reject_unsafe(action, args)) is not None:
         return err
+    from tools.computer_use.display_safety import is_foreground_delivery, judge_foreground
+    verdict = judge_foreground(action, args, human_present=_foreground_human_present())
+    if verdict.error is not None:
+        return verdict.error
+    foreground = is_foreground_delivery(action, args)
     scopes = ([action] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
         ["bring_to_front"] if args.get("bring_to_front") or (action == "focus_app" and args.get("raise_window")) else [])
     for scope in scopes:
-        if (err := _request_approval(scope, args)) is not None:
+        if (err := _request_approval(
+                scope, args, resist_bypass=verdict.resist_bypass, foreground=foreground)) is not None:
             return err
     # Acquire separately so startup errors retain the install hint; the stack
     # releases the admitted call lock on every dispatch return or exception.
@@ -346,6 +352,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
             _fence()  # input actions never receive fence=; refuse before the device op starts
+            _avoid_active_display(backend, action, args)
             result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
             _fence()
             return result
@@ -355,32 +362,85 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         logger.exception("computer_use %s failed", action)
         return json.dumps({"error": f"{action} failed: {e}"})
 
-def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
+def _foreground_human_present() -> bool:
+    """True when a person can answer a foreground prompt for this call.
+
+    Cron, single-query, and unattended platforms count as absent even if a CLI
+    callback is registered: nobody is waiting on it.
+    """
+    from approval.context import _no_user_can_answer
+    from approval.gate import _presence
+    if _no_user_can_answer():
+        return False
+    _, is_cli, is_gateway, is_ask = _presence(_approval_callback)
+    return bool(is_cli or is_gateway or is_ask)
+
+
+def _avoid_active_display(backend, action: str, args: dict[str, Any]) -> None:
+    """Move the target window off the cursor's display. Never fails the action."""
+    spec = _ACTIONS.get(action)
+    if spec is None or not (spec.input or action in ("capture", "focus_app")):
+        return
+    try:
+        from tools.computer_use.display_safety import avoid_active_display
+        app, pid = _window_target(spec, args, backend)
+        avoid_active_display(app=app, pid=pid, platform=sys.platform)
+    except Exception:
+        logger.debug("computer_use display avoidance skipped", exc_info=True)
+
+
+def _window_target(spec, args: dict[str, Any], backend) -> tuple[str, int]:
+    """App name and pid the move should follow. Input uses the sticky target."""
+    if spec.input:
+        app = str(getattr(backend, "_last_app", "") or "").strip()
+        pid = getattr(backend, "_active_pid", 0)
+        return app, pid if isinstance(pid, int) and pid > 0 else 0
+    app = args.get("app")
+    pid = args.get("pid")
+    return (
+        app.strip() if isinstance(app, str) else "",
+        pid if isinstance(pid, int) and pid > 0 else 0,
+    )
+
+
+def _request_approval(
+    action: str, args: dict[str, Any], *, resist_bypass: bool = False,
+    foreground: Optional[bool] = None,
+) -> Optional[str]:
     """None if approved, else a JSON error string. The decision (yolo bypass, session/permanent grants, CLI prompt,
     gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``approval.gate``'s shared gate,
     so a computer_use grant is one store entry like any terminal pattern. Scope key ``cua:<action>:<mode>``:
     foreground delivery is a visible focus change, so a background ``session`` grant must NOT cover it (#67052).
+    ``resist_bypass`` keeps that prompt when yolo or ``approvals.mode: off`` would otherwise skip it.
+    ``foreground`` forces the foreground key for every scope of a raising call (``raise_window`` has no
+    ``delivery_mode`` of its own).
     """
     from approval.gate import _run_approval_gate
+    from tools.computer_use.display_safety import is_foreground_delivery
 
-    mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
+    if foreground is None:
+        foreground = is_foreground_delivery(action, args)
+    mode = "foreground" if foreground else "background"
     description = f"Allow computer_use to perform `{action}`?"
     result = _run_approval_gate(
         pattern_key=f"cua:{action}:{mode}", description=description,
-        display_target=f"computer_use: {_summarize_action(action, args)}", approval_callback=_approval_callback,
+        display_target=f"computer_use: {_summarize_action(action, args, foreground=foreground)}",
+        approval_callback=_approval_callback,
         subject=f"computer_use `{action}` requires approval", noun="desktop actions",
         advice="Find an alternative approach that avoids driving the desktop.",
         autoapprove_log_prefix="computer_use action in non-interactive non-gateway context",
         fail_closed_when_no_human=True,
         no_human_block_message=(f"BLOCKED: computer_use `{action}` requires approval but no interactive user or "
                                 "gateway is present to approve it."),
+        honor_bypass=not resist_bypass,
     )
     if result.get("approved"):
         return None
     return json.dumps({"error": result.get("message") or "denied by user", "action": action})
 
-def _summarize_action(action: str, args: dict[str, Any]) -> str:
-    fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""
+def _summarize_action(action: str, args: dict[str, Any], *, foreground: bool = False) -> str:
+    raising = foreground or args.get("delivery_mode") == "foreground"
+    fg = " [FOREGROUND — briefly raises the window / changes focus]" if raising else ""
     return _ACTIONS.get(action, _ActionSpec(None)).summarize(action, args, fg)
 
 # --- handlers: (backend, action, args, **delivery) -> ActionResult (_dispatch applies the follow-up capture) or a

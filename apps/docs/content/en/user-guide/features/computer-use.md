@@ -492,6 +492,34 @@ computer_use:
   capability_manifest: ""          # capability manifest path, required for bounded
 ```
 
+### Sharing the machine
+
+Foreground delivery (`delivery_mode: foreground`, `bring_to_front`, or
+`focus_app` with `raise_window`) takes the cursor and keyboard. That is a
+different risk from a background click, so `computer_use.foreground` still
+asks even when the session is in yolo or approvals are off. A previous
+"session" or "always" answer for that same action still counts. Cron,
+`hermes -q`, and other sessions with nobody present are refused instead.
+
+On a Mac with more than one display, `computer_use.avoid_active_display`
+moves the target window off the display that holds the pointer before Hermes
+captures or acts. The move does not activate the app or warp the pointer.
+One display, a window that is already on another display, and an Open/Save
+sheet (those cannot be repositioned) are left alone. AX cannot place a
+window above the main menu bar, so a display that extends above the main one
+gets the window at the menu-bar line with the height shrunk to fit.
+
+```yaml
+computer_use:
+  foreground: ask                 # ask (default) | allow | deny
+  avoid_active_display: true      # macOS; move off the display under the pointer
+  agent_displays: []              # optional names, first match wins
+```
+
+`allow` restores today's bypass for foreground calls. `deny` refuses them
+before the driver runs. `computer_use.agent_displays` takes NSScreen names
+such as `LG FULL HD (2)`, in the order you want them tried.
+
 On Linux, native Wayland support remains an explicit opt-in. Hermes passes the
 opt-in to every cua-driver process, including gateway sessions, only when that
 process also has `WAYLAND_DISPLAY`:

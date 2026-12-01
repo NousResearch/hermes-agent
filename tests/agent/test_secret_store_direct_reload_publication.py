@@ -146,7 +146,11 @@ def test_a_value_replaced_before_its_load_records_is_not_the_stores(store, monke
 
     monkeypatch.setattr(env_loader, "_sanitize_loaded_credentials", replaced_then_sanitize)
     _direct_load(home)
-    assert KEY not in routing.published_env_names(home)
+    assert routing.published_env_value(home, KEY) is None
+    monkeypatch.setattr(env_loader, "_sanitize_loaded_credentials", sanitize)
+    _serve(provider, home, {})
+    _direct_load(home)
+    assert os.environ.get(KEY) == "set-by-another-writer"
 
 
 def test_project_and_bootstrap_values_are_never_store_publications(store, tmp_path):

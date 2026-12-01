@@ -206,3 +206,25 @@ def test_publications_reloads_and_lock_holders_never_deadlock(store, tmp_path):
     for thread in threads:
         thread.join(60)
     assert not any(thread.is_alive() for thread in threads)
+
+
+def test_a_name_a_layer_overtook_is_still_never_a_frozen_launch_fallback(store, tmp_path, monkeypatch):
+    """The launch env is captured while a store reload holds before recording, and a managed load then
+    writes the same bytes: the frozen copy is the store's value all the same, so once the managed line
+    is gone and the store revokes the name, the launch scope must not serve it."""
+    from tui_gateway import launch_profile_policy
+    provider, home = store
+    _serve(provider, home, {KEY: "same"})
+    managed = tmp_path / "managed.env"
+
+    def capture_then_managed():
+        launch_profile_policy.capture_launch_env()
+        _layer(managed, f"{KEY}=same\n", managed=True)
+
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
+    _run_held(monkeypatch, lambda: _direct_load(home), capture_then_managed)
+    managed.write_text("", encoding="utf-8")
+    _serve(provider, home, {})
+    _direct_load(home)
+    assert KEY not in launch_profile_policy._build_launch_secret_scope(home)
+

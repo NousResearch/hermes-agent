@@ -425,7 +425,9 @@ def record_profile_publication(read: ProfileRead, written: Mapping[str, str], or
     the load's place in the write order, taken under that lock and stamped on every name any dotenv
     load writes. Recorded: the store's names this load wrote (never a bootstrap name) that it is still
     the last dotenv writer of, where ``os.environ`` still holds them as the sanitizer left them; a name
-    another layer has written since, even with the same bytes, is that layer's. A load that wrote before
+    another layer has written since, even with the same bytes, is that layer's. Every store name it
+    wrote joins :func:`published_env_names` all the same: a launch capture taken meanwhile may hold
+    the store's value, which must never come back as a frozen-env fallback. A load that wrote before
     the one already recorded does not replace it, whichever store either read: it only drops its own
     writes that record does not own (the newer view does not serve them). Otherwise the previous
     record's names this read no longer serves are retired (:func:`_retire_unserved`). Everything is
@@ -434,14 +436,13 @@ def record_profile_publication(read: ProfileRead, written: Mapping[str, str], or
     from hermes_constants import hermes_home_key
     key = hermes_home_key(read.home)
     with _PUBLISH_LOCK, dotenv_publication_lock():
+        stored = {name: value for name, value in written.items() if not stays_local(read.provider, name)}
         values = {}
-        for name, value in written.items():
-            if stays_local(read.provider, name):
-                continue
+        for name, value in stored.items():
             published = _as_published(name, value)
             if dotenv_last_write_order(name) == order and os.environ.get(name) == published:
                 values[name] = published
-        _PUBLISHED_NAMES[key] = _PUBLISHED_NAMES.get(key, frozenset()) | frozenset(values)
+        _PUBLISHED_NAMES[key] = _PUBLISHED_NAMES.get(key, frozenset()) | frozenset(stored)
         cell = _PUBLICATIONS.get(key)
         if cell is not None and cell.order > order:
             for name in values.keys() - cell.values.keys():

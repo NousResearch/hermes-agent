@@ -992,7 +992,7 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     BOTH endpoints; only Update/Add write text and feed the binary-document
     guard; Delete and Move act on the directory entry (``entry_paths``).
     """
-    from tools.path_security import has_traversal_component
+    from utils.path_safety import has_traversal_component
 
     headers = [(m.group(3), m.group(2) in ("Update", "Add")) for m in _V4A_SINGLE_HEADER_RE.finditer(patch)]
     headers += [(g, False) for m in _V4A_MOVE_HEADER_RE.finditer(patch) for g in (m.group(2), m.group(3))]

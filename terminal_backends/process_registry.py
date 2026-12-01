@@ -111,7 +111,7 @@ def _not_found(session_id: str) -> dict:
 
 def _output_tail(session: "ProcessSession", n: int) -> str:
     """Last *n* chars of the session output with ANSI sequences stripped."""
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
 
     return strip_ansi(session.output_buffer[-n:])
 
@@ -1605,7 +1605,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
     def read_log(self, session_id: str, offset: int | None = None, limit: int = 200) -> dict:
         """Read the full output log with optional pagination by lines."""
-        from tools.ansi_strip import strip_ansi
+        from utils.text import strip_ansi
 
         session = self.get(session_id)
         if session is None:

@@ -130,6 +130,9 @@ REQUIRED_NAMES: dict[str, str] = {
     "hermes_state_common": "module",  # v0.22.7..v0.23.1: the updater reads its text, see REQUIRED_TEXT
     "model_tools": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10
     "run_agent": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10
+    # A process that outlives the update and ran no command before it imports this lazily on its next
+    # terminal call. On v0.21.6..v0.23.1 utils is one file, so this file cannot reach utils.text there.
+    "tools.ansi_strip": "module",  # v0.21.6..v0.23.5: tools/terminal_tool_result.py:247@v0.23.5
     # A process that outlives the update imports these lazily on its next turn, message, tool call or human
     # prompt. tools.approval and tools.clarify_gateway are also on the published plugin API.
     "tools.approval": "module",  # v0.21.6..v0.23.5: gateway/run_turn_runner.py:1081@v0.23.5; plugins: hermes_cli/data/plugin_api.json:157
@@ -192,6 +195,9 @@ REQUIRED_NAMES: dict[str, str] = {
     "tools.mcp_elicitation_form": "module",  # v0.23.2..v0.23.5: agent/tool_executor.py:761@v0.23.5
     "tools.mcp_oauth": "module",  # v0.21.6..v0.23.5: hermes_cli/mcp_startup.py:201@v0.23.5
     "tools.mcp_tool_discovery": "module",  # v0.21.6..v0.23.5: acp_adapter/server.py:477@v0.23.5
+    # A process that outlives the update imports this lazily on its next skill_view or V4A patch call. On
+    # v0.21.6..v0.23.1 utils is one file, so this file cannot reach utils.path_safety there.
+    "tools.path_security": "module",  # v0.21.6..v0.23.5: tools/skills_tool.py:107@v0.23.5
     "tools.plugin_guard": "module",  # v0.21.6..v0.23.1: hermes_cli/plugins_cmd.py:209@v0.23.1
     "tools.process_registry": "module",  # v0.21.6..v0.23.5: gateway/run.py:2601@v0.23.5
     "tools.process_registry_awaiting": "module",  # v0.22.3..v0.23.5: tools/process_registry.py:2536@v0.23.5

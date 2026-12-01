@@ -231,26 +231,24 @@ class CredentialPoolSelectionMixin:
         an expired bearer and gives up; the refresh runs outside the pool lock like ``select``'s deferred refresh,
         and only the entry finally returned is counted as used. An entry whose refresh fails is skipped.
         """
-        tried = set(exclude_ids)
+        tried, refreshed_ids = set(exclude_ids), set()
         while True:
+            # Every pass re-reads the live rows: a row removed or benched during the refresh is never returned.
             with self._lock:
                 available = [e for e in self._available_entries(clear_expired=True, model=model)[0]
                              if e.id not in tried]
                 entry = self._strategy_pick(available) if available else None
-                if entry is None or not self._entry_needs_refresh(entry):
+                if entry is None:
+                    self._current_id = None
+                    self._log_no_available_entries()
+                    return None
+                if entry.id in refreshed_ids or not self._entry_needs_refresh(entry):
+                    self._last_no_entries_log_at = None
+                    entry = self._record_pick(entry, available)
                     break
-            refreshed = self._refresh_entry(entry, force=False)
-            if refreshed is not None:
-                entry = refreshed
-                break
-            tried.add(entry.id)
-        with self._lock:
-            if entry is None:
-                self._current_id = None
-                self._log_no_available_entries()
-                return None
-            self._last_no_entries_log_at = None
-            entry = self._record_pick(entry, available)
+            if self._refresh_entry(entry, force=False) is None:
+                tried.add(entry.id)
+            refreshed_ids.add(entry.id)
         logger.info("credential pool: rotated to %s", entry.label or entry.id[:8])
         return entry
 

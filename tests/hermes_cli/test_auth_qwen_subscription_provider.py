@@ -257,6 +257,17 @@ def test_refresh_network_failure(sub_env):
     assert exc.value.code == "qwen_subscription_refresh_failed"
 
 
+def test_refresh_invalid_json_terminates(sub_env):
+    # A WAF HTML challenge (HTTP 200, non-JSON) must terminate as an AuthError inside the
+    # contract, not leak a raw ValueError out of the 401 recovery path (sibling of the
+    # device-poll and picker invalid-JSON guards).
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(200, text="<html>challenge</html>")):
+        with pytest.raises(AuthError) as exc:
+            _refresh_qwen_subscription_tokens(_make_subscription_creds())
+    assert exc.value.code == "qwen_subscription_refresh_invalid_json"
+
+
 # ---------------------------------------------------------------------------
 # Runtime resolution / status
 # ---------------------------------------------------------------------------

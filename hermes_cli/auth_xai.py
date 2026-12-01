@@ -43,6 +43,7 @@ def _token_pair(tokens: Any) -> tuple[str, str]:
 def _xai_oauth_state_from_store(auth_store: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Return usable xAI OAuth state from provider state or credential pool."""
     from hermes_cli.auth import _load_provider_state
+    from agent.credential_pool import STATUS_DEAD  # health: allow PLC0415 -- credential_pool imports hermes_cli.auth at module top
     state = _load_provider_state(auth_store, "xai-oauth")
     if isinstance(state, dict) and all(_token_pair(state.get("tokens"))):
         return state
@@ -52,6 +53,10 @@ def _xai_oauth_state_from_store(auth_store: dict[str, Any]) -> Optional[dict[str
     for entry in entries if isinstance(entries, list) else ():
         access_token, refresh_token = _token_pair(entry)
         if not access_token or not refresh_token:
+            continue
+        # Raw-store fallback must not resurrect a grant the pool marked terminally dead;
+        # exhausted and other nonterminal rows keep their existing behavior.
+        if entry.get("last_status") == STATUS_DEAD:
             continue
         merged = dict(state or {})
         merged["tokens"] = {

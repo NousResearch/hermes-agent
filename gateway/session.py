@@ -1085,7 +1085,7 @@ class SessionStore(
                 # A route a delegate child took over goes back to the chat it was taken from. It stays
                 # on the child until _route_restore has reopened the owner row, so a failed reopen leaves
                 # it for a retry. A heal onto the child's compression tip is undone first: the owner was
-                # proven from the child, and a retry starting from the tip could not prove it again.
+                # proven from the child, and a retry from a tip that lost the marker could not prove it.
                 if healed:
                     entry.session_id = checks.session_id
                 decision.restore_owner, decision.restore_from = checks.delegate_owner, entry.session_id

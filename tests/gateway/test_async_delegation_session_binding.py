@@ -130,7 +130,7 @@ class TestGatewayPinningFailsClosed:
             {"sess_cont": {"id": "sess_cont", "source": "telegram", "created_source": "subagent",
                            "model_config": ownership}}
         )
-        verdict, owner, _row = await runner._lookup_completion_owner("sess_cont", "")
+        verdict, owner, _row = await runner._lookup_completion_owner("sess_cont", "", "")
         assert (verdict, owner) == ("deliver", "sess_cont")
         self._assert_no_route_change(runner)
 

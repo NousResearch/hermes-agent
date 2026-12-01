@@ -675,7 +675,7 @@ class TestExecuteCodeDeferredToolsSchema(unittest.TestCase):
                        return_value={"execute_code", "terminal", "read_file", "web_search", "web_extract"}), \
                  patch("model_tools.registry.get_definitions", return_value=self._fake_tool_defs()), \
                  patch("tools.tool_search.load_config", return_value=cfg), \
-                 patch("tools.hosted_tool_policy.hosted_tool_refusal",
+                 patch("tools.context.hosted_tool_refusal",
                        side_effect=lambda name: "refused" if name == "web_search" else None):
                 defs = model_tools.get_tool_definitions(quiet_mode=True)
         finally:

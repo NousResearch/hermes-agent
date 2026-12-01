@@ -84,7 +84,7 @@ def test_requested_identity_keeps_the_live_endpoint_contract(keyed_provider_conf
 def test_delegation_keeps_an_existing_named_runtime():
     """An explicit current identity inherits its live bundle without catalog re-resolution."""
     from types import SimpleNamespace
-    from tools.delegate_tool_config import _resolve_delegation_credentials
+    from agent.subagents.config import _resolve_delegation_credentials
 
     parent = SimpleNamespace(
         provider="custom", requested_provider=CANONICAL, model=MODEL,

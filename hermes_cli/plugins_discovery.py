@@ -19,7 +19,7 @@ from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import VALID_CAPABILITY_IDS
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
 from hermes_cli.plugins_manifest import (
-    PluginManifest, _detect_kind_from_source, manifest_key, _resolve_module_source,
+    PluginManifest, _detect_kind_from_source, manifest_key, _resolve_module_source, note_discovery_read_error,
     parse_manifest_file, portable_plugin_manifest,
 )
 from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, manifest_identity, plugin_listed
@@ -54,37 +54,13 @@ def plugin_discovery_suppressed() -> bool:
     return _discovery_suppressed.get()
 
 
-# Set by the sweep (``record_discovery_read_errors``): the readers below fail open (an unreadable
-# directory or config.yaml reads as "nothing there"), so the sweep would otherwise report a complete
-# verdict it never saw (#162096). A contextvar so a probe reading the same helpers records nothing.
-_read_errors: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
-    "hermes_plugin_discovery_read_errors", default=None)
-
-
-@contextlib.contextmanager
-def record_discovery_read_errors():
-    """Collect, in order and once each, the read errors the discovery helpers hit inside the block."""
-    errors: list[str] = []
-    token = _read_errors.set(errors)
-    try:
-        yield errors
-    finally:
-        _read_errors.reset(token)
-
-
-def _note_read_error(text: str) -> None:
-    errors = _read_errors.get()
-    if errors is not None and text not in errors:
-        errors.append(text)
-
-
 def _plugins_config_list(key: str) -> Any:
     """``plugins.<key>`` from the loaded config; a config.yaml that could not be READ (not one with bad
     YAML, which needs an edit) is a read error, since its fallback hides the operator's lists."""
     from hermes_cli.config import load_config
     config = load_config()
     if isinstance(read_error := getattr(config, "read_error", None), OSError):
-        _note_read_error(f"config.yaml could not be read: {read_error}")
+        note_discovery_read_error(f"config.yaml could not be read: {read_error}")
     return cfg_get(config, "plugins", key)
 
 
@@ -144,7 +120,6 @@ def _get_disabled_plugins() -> set:
         return set(disabled) if isinstance(disabled, list) else set()
     except Exception as exc:
         logger.warning("plugins.disabled could not be read: %s", exc, exc_info=True)
-        _note_read_error(f"plugins.disabled could not be read: {exc}")
         return set()
 
 
@@ -157,7 +132,6 @@ def _get_enabled_plugins() -> Optional[set]:
         return set(enabled) if isinstance(enabled, list) else None
     except Exception as exc:
         logger.warning("plugins.enabled could not be read: %s", exc, exc_info=True)
-        _note_read_error(f"plugins.enabled could not be read: {exc}")
         return None
 
 
@@ -185,7 +159,7 @@ def scan_directory(
         children = sorted(path.iterdir())
     except OSError as exc:
         logger.warning("Skipping unreadable plugin directory %s: %s", path, exc)
-        _note_read_error(f"plugin directory {path} could not be read: {exc}")
+        note_discovery_read_error(f"plugin directory {path} could not be read: {exc}")
         return manifests
     for child in children:
         if is_skipped_plugin_dir(child.name):
@@ -203,7 +177,7 @@ def scan_directory(
             # stat() raises (not "False") on an unsearchable directory — Windows ACLs (WinError 5) or a
             # mode-000 dir; one such plugin must not abort discovery for every other plugin (#111804).
             logger.warning("Skipping unreadable plugin directory %s: %s", child, exc)
-            _note_read_error(f"plugin directory {child} could not be read: {exc}")
+            note_discovery_read_error(f"plugin directory {child} could not be read: {exc}")
             continue
         if manifest_file is not None:
             manifest = parse_manifest_file(manifest_file, child, source, prefix)
@@ -214,6 +188,8 @@ def scan_directory(
                 manifests.append(portable_plugin_manifest(child, source, prefix))
             except Exception as exc:
                 logger.warning("Failed to parse %s: %s", portable_file, exc)
+                if isinstance(exc, OSError):
+                    note_discovery_read_error(f"plugin manifest {portable_file} could not be read: {exc}")
         elif depth >= 1:
             logger.debug("Skipping %s (no plugin.yaml, depth cap reached)", child)
         else:

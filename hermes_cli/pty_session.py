@@ -550,6 +550,12 @@ class PtySessionRegistry:
         for session in sessions:
             await session.close()
 
+    def open_count(self) -> int:
+        """Terminals this registry holds (attached or kept alive for a reattach), plus one mid-spawn.
+
+        Read from other threads: a ``len`` and a flag read, never an iteration."""
+        return len(self._sessions) + (1 if self._spawn_lock.locked() else 0)
+
     def detach(self, key: str, ws) -> None:
         s = self._sessions.get(key)
         if s is not None:

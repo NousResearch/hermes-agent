@@ -314,7 +314,7 @@ def _display_text(value: Any, limit: int = _USAGE_BASIS_TEXT_MAX) -> str:
     non-string or when nothing printable is left."""
     if not isinstance(value, str):
         return ""
-    from tools.ansi_strip import sanitize_display_text, strip_unicode_tags
+    from utils.text import sanitize_display_text, strip_unicode_tags
     text = " ".join(strip_unicode_tags(sanitize_display_text(value)).split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 

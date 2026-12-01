@@ -1078,13 +1078,16 @@ class SessionStore(
                 entry, snapshot_sid, checks.canonical_id if checks else None
             )
             checked = entry.session_id == snapshot_sid
-            stale_hit = (checked and checks.is_stale) or bool(
-                healed and checks.tip_is_delegate_child and entry.session_id == checks.canonical_id)
+            stale_hit = checks is not None and ((checked and checks.is_stale) or bool(
+                healed and checks.tip_is_delegate_child and entry.session_id == checks.canonical_id))
             reset_reason = checks.reset_reason if checked else None
             if stale_hit and checks and checks.delegate_owner and not reset_reason:
                 # A route a delegate child took over goes back to the chat it was taken from. It stays
-                # in place until _route_restore has reopened the owner row, so a failed reopen leaves
-                # it for a retry.
+                # on the child until _route_restore has reopened the owner row, so a failed reopen leaves
+                # it for a retry. A heal onto the child's compression tip is undone first: the owner was
+                # proven from the child, and a retry starting from the tip could not prove it again.
+                if healed:
+                    entry.session_id = checks.session_id
                 decision.restore_owner, decision.restore_from = checks.delegate_owner, entry.session_id
                 return decision
             if stale_hit:

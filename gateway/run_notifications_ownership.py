@@ -127,7 +127,8 @@ class GatewayNotificationOwnershipMixin:
     async def _lookup_completion_owner(self, session_id: str, current_session_id: str = ""):
         """Nonmutating delegation proof shared by preflight and route resolution.
 
-        A current route is an explicit ownership boundary, not a route to repair.
+        A current route is an ownership boundary unless it names a subagent row no chat owns: the
+        turn's route heal moves off such a row, so the walk climbs past it the same way.
         Generic parent pointers also describe compression and branches; only
         ``_delegate_from`` authorizes walking out of an execution transcript.
         """

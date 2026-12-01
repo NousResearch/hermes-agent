@@ -75,6 +75,11 @@ def test_permission_refusal_wearing_a_billing_code_is_policy_blocked(type_name, 
         _combo_denial("permission_error", "budget_exceeded", "Budget limit exceeded (monthly limit)"),
         FailoverReason.billing, "custom",
     ),
+    # The 403 billing branch's own wall wording (not only _BILLING_PATTERNS) keeps reading as billing.
+    (
+        _combo_denial("permission_error", "insufficient_quota", "API key limit exceeded."),
+        FailoverReason.billing, "custom",
+    ),
     # Without a structured permission claim the 403 keeps its previous reading.
     (
         _combo_denial("invalid_request_error", "forbidden", "Forbidden"),

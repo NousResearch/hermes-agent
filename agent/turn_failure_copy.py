@@ -315,6 +315,9 @@ FAILURE_CAUSE_GLOSS: dict[str, str] = {
     FailoverReason.auth_permanent.value: "the AI model service rejected the sign-in",
     FailoverReason.upstream_blocked.value: "a firewall/CDN in front of the AI model service blocked the request",
     FailoverReason.region_blocked.value: "the AI model service does not serve requests from this region",
+    FailoverReason.reasoning_configuration.value: (
+        "the AI model service does not allow the configured reasoning level for this model"
+    ),
     FailoverReason.guardrail_blocked.value: "the AI model service's prompt-injection guardrail rejected the request",
     FailoverReason.model_not_found.value: "the model {subject} uses was not found at the AI model service",
     FailoverReason.content_policy_blocked.value: "the AI model service's safety filter rejected the request",

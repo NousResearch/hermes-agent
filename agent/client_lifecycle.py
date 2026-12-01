@@ -960,7 +960,7 @@ class ClientLifecycleMixin:
             credential_id = (pool.entry_id_for_api_key(key_hint) if key_hint else None) or getattr(
                 self, "_credential_pool_entry_id", None)
             entry = refresh_bound_entry(pool, credential_id) if credential_id else None
-        except Exception as exc:  # a broken pool must not fail the request; keep the bound key
+        except Exception as exc:  # health: allow BLE001 -- a broken pool must not fail the request; logged with traceback
             log = logger.debug if getattr(self, "_anthropic_pool_refresh_warned", False) else logger.warning
             self._anthropic_pool_refresh_warned = True
             log("Anthropic pool credential refresh failed (%s); keeping the current key. "

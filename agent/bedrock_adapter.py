@@ -326,8 +326,9 @@ def _bedrock_openai_session():
         cached = _bedrock_openai_session_cache.get(home_key)
         if cached is None or cached[0] != inputs or cached[1] != _aws_files_identity(cached[2]):
             session = boto3.Session(**kwargs)
+            identity = _aws_files_identity(session)  # before the fetch: a rotation mid-fetch rebuilds next time
             session.get_credentials()  # first resolve under the lock: overlapping first requests fetch once
-            cached = (inputs, _aws_files_identity(session), session)
+            cached = (inputs, identity, session)
             _bedrock_openai_session_cache[home_key] = cached
     return cached[2]
 

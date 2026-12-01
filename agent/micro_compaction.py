@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
 from session_rules.turns import _content_text_for_contains, record_absorbed_message
+from agent.message_metadata import typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
 
 # Log name parity with the origin module.
@@ -180,13 +181,17 @@ class MicroCompactionMixin:
         return estimate_tokens_rough(self._micro_compact_rolling_summary) >= self._micro_compact_defrag_threshold_tokens
 
     def _micro_language_reference(self, messages: list[dict[str, Any]]) -> str:
-        """The newest real user message (protected tail included: a language switch counts), serialized
-        (redacted) and capped; "" when none."""
+        """The newest real user message (protected tail included: a language switch counts) as the user
+        typed it, redacted and capped; "" when none. A ``/skill`` turn's English activation note and
+        skill body are not the user's words, so they never fill the sample (``_typed_user_text``)."""
+        cc = _cc()
         for message in reversed(messages):
-            if (isinstance(message, dict) and message.get("role") == "user"
-                    and not self._is_synthetic_compression_user_turn(message)
-                    and _content_text_for_contains(message.get("content")).strip()):
-                return self._serialize_for_summary([message])[:_LANGUAGE_REFERENCE_CHARS]
+            if not (isinstance(message, dict) and message.get("role") == "user"
+                    and not self._is_synthetic_compression_user_turn(message)):
+                continue
+            typed = typed_ask_text(message) or cc._typed_user_text(_content_text_for_contains(message.get("content")))
+            if typed.strip():
+                return cc._redact_compaction_text(typed.strip())[:_LANGUAGE_REFERENCE_CHARS]
         return ""
 
     def _defrag_rolling_summary(self, messages: list[dict[str, Any]]) -> bool:

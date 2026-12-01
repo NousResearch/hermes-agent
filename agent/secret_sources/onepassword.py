@@ -215,6 +215,18 @@ def _missing_binary_error(binary_path: str) -> str:
             "(https://developer.1password.com/docs/cli/get-started/) or set secrets.onepassword.binary_path.")
 
 
+def skip_reason(name: str, *, token_env: str, override_existing: bool, preserve: frozenset) -> str:
+    """Why ``name`` is never applied, decided before any ``op`` call; ``""`` when it would be.
+    The one guard ``sync --apply`` and the ``sync`` dry-run share, so both fetch the same refs."""
+    if name == token_env:
+        return "token var"
+    if is_launch_only_env_key(name):
+        return "launch-only"
+    if os.environ.get(name) and not overrides_existing(name, override_existing, preserve):
+        return "already set"
+    return ""
+
+
 def apply_onepassword_secrets(
     *, enabled: bool, env: Optional[dict[str, str]] = None, account: str = "",
     service_account_token_env: str = _DEFAULT_TOKEN_ENV, binary_path: str = "",
@@ -234,9 +246,8 @@ def apply_onepassword_secrets(
     result.warnings.extend(warnings)
 
     def _guarded(name: str) -> bool:
-        """True when ``name`` must not be applied (token var, launch-only key, or env already set)."""
-        return (name == service_account_token_env or is_launch_only_env_key(name)
-                or (not overrides_existing(name, override_existing, preserve) and bool(os.environ.get(name))))
+        return bool(skip_reason(name, token_env=service_account_token_env,
+                                override_existing=override_existing, preserve=preserve))
 
     result.skipped.extend(n for n in valid if _guarded(n))
     refs_to_fetch = {n: ref for n, ref in valid.items() if not _guarded(n)}

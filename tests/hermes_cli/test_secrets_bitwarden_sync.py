@@ -85,20 +85,23 @@ def test_preserve_existing_wins_over_the_default_override_in_preview_and_apply(s
     assert _action(sync_env, "EXISTING_VAR") == "[dim]skip (already set)[/dim]"
 
 
+@pytest.mark.parametrize("kept_by", ["preserve_existing", "override_existing"])
 @pytest.mark.parametrize("apply", [False, True])
-def test_onepassword_sync_honours_preserve_existing_in_preview_and_apply(monkeypatch, tmp_path, apply):
-    """The same startup rule binds ``hermes secrets onepassword sync``: a preserved name is
-    neither advertised as an override nor replaced."""
+def test_onepassword_sync_honours_preserve_existing_in_preview_and_apply(monkeypatch, apply, kept_by):
+    """The same startup rule binds ``hermes secrets onepassword sync``: a kept name is neither
+    advertised as an override nor replaced, and neither the preview nor --apply resolves it,
+    so a missing ``op`` fails neither."""
     from agent.secret_sources import onepassword as op_src
     from hermes_cli import onepassword_secrets_cli as op_cli
-    cfg = {"secrets": {"preserve_existing": ["EXISTING_VAR"], "onepassword": {
-        "enabled": True, "env": {"EXISTING_VAR": "op://V/I/F"}}}}
+    op_cfg = {"enabled": True, "env": {"EXISTING_VAR": "op://V/I/F"}}
+    cfg = {"secrets": {"onepassword": op_cfg}}
+    if kept_by == "preserve_existing":
+        cfg["secrets"]["preserve_existing"] = ["EXISTING_VAR"]
+    else:
+        op_cfg["override_existing"] = False
     monkeypatch.setattr(op_cli, "load_config", lambda: cfg)
     monkeypatch.setenv("EXISTING_VAR", "mine")
-    monkeypatch.setattr(op_src, "fetch_onepassword_secrets", lambda **kw: ({"EXISTING_VAR": "from-1p"}, []))
-    fake_op = tmp_path / "op"
-    fake_op.write_text("")
-    monkeypatch.setattr(op_src, "find_op", lambda binary_path="": fake_op)
+    monkeypatch.setattr(op_src, "find_op", lambda binary_path="": None)  # no op installed
     monkeypatch.setattr(op_src.subprocess, "run", mock.Mock(side_effect=AssertionError("op must not run")))
     rows = {}
     monkeypatch.setattr(op_cli, "print_table", lambda console, headers, r, warnings=(): rows.update(r))

@@ -42,7 +42,12 @@ def _spawn_daemon(tmp_path: Path, tag: dict) -> subprocess.Popen:
 
     proc = subprocess.Popen([sys.executable, "-m", "browser_harness.daemon"], cwd=str(tmp_path / "pkgroot"),
                             stdin=subprocess.DEVNULL, start_new_session=True, env={**os.environ, **tag})
-    wait_until(lambda: "browser_harness.daemon" in psutil.Process(proc.pid).cmdline(), what="the daemon's exec")
+    try:
+        wait_until(lambda: "browser_harness.daemon" in psutil.Process(proc.pid).cmdline(), what="the daemon's exec")
+    except BaseException:
+        proc.kill()  # no caller ever sees proc, so nothing else would reap the detached stand-in
+        proc.wait()
+        raise
     return proc
 
 

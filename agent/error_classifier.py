@@ -16,6 +16,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
+from agent.retry_utils import reset_delay_from_message
+
 logger = logging.getLogger(__name__)
 
 # Synthetic code for the OpenAI SDK rejecting a provider's SSE ``data:`` field
@@ -1370,8 +1372,10 @@ def _status_403(c: _Ctx) -> Verdict:
     if is_workspace_reasoning_rejection(c.code) or is_workspace_reasoning_rejection(c.msg):
         return _V_REASONING_CONFIGURATION
     # A proxy soft throttle names its reset window in the 403 body ("HTTP 403 (reset after
-    # 2m)", #42167): the key is fine and the window reopens, so it is the 429 rate limit.
-    reset = _rate_limit_reset_seconds(c.msg, c.body, c.headers)
+    # 2m)", #42167): the key is fine and the window reopens, so it is the 429 rate limit. Only
+    # the message grammar counts: a structured ``retry_after`` on a permission refusal (Nous
+    # fairshare bodies) is not the refusal saying it will lift.
+    reset = reset_delay_from_message(c.msg)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
     if c.code in _403_TRANSIENT_CODES:

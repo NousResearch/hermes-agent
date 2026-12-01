@@ -143,6 +143,32 @@ def test_valid_fire_forwards_to_gateway(monkeypatch):
         client.close()
 
 
+def test_forwarded_fire_names_the_slot_nas_armed(monkeypatch):
+    """The gateway can only refuse a redelivered slot it is told about: the dashboard route hands
+    NAS's ``fire_at`` to the gateway hand-off together with the job id and bearer."""
+    forwarded = []
+
+    async def fake_forward(profile, job_id, authorization, **kwargs):
+        forwarded.append((job_id, kwargs))
+        return 200, {"status": "duplicate", "job_id": job_id}
+
+    monkeypatch.setattr(
+        "plugins.cron_providers.chronos.verify.get_fire_verifier",
+        lambda: (lambda **kw: {"purpose": "cron_fire"}),
+    )
+    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
+    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
+    client, pa, ph = _client(auth_required=True)
+    try:
+        resp = client.post("/api/cron/fire", headers={"Authorization": "Bearer nas-jwt"},
+                           json={"job_id": "j1", "fire_at": "2026-12-01T09:00:00+00:00"})
+        assert (resp.status_code, resp.json().get("status")) == (200, "duplicate")
+        assert forwarded == [("j1", {"fire_at": "2026-12-01T09:00:00+00:00"})]
+    finally:
+        _restore(pa, ph)
+        client.close()
+
+
 def test_gateway_unreachable_503_for_nas_retry(monkeypatch):
     """Gateway down (scale-to-zero wake window / restart) -> 503 so NAS
     retries per the Chronos contract. Deliberately NO local-execution

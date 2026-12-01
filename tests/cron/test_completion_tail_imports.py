@@ -28,10 +28,10 @@ os.makedirs(os.path.join(home, "scripts"), exist_ok=True)
 with open(os.path.join(home, "scripts", "job.py"), "w") as f:
     f.write("print('report body')\n" + ("raise SystemExit(3)\n" if fail else ""))
 import cron
-import cron.delivery_queue
 import cron.scheduler as sched
 # A platform target goes through the worker's queue to a gateway; none runs here, so don't wait 5 min.
-cron.delivery_queue.DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS = 1
+# Reached through sys.modules, not imported: `import cron` must already have loaded the queue.
+sys.modules["cron.delivery_queue"].DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS = 1
 from cron.executions import create_execution, get_execution
 from cron.jobs import create_job, get_job
 

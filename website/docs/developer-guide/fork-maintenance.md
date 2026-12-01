@@ -46,3 +46,15 @@ The checked-in `docker/hermes-runtime-config.json` is an allowlisted snapshot of
 - Commit only reviewed source, docs and the safe allowlisted config snapshot. A model ID or provider name is safe to share; API keys, tokens, account identifiers, private URLs and profile-specific allowlists are not.
 - The original `%USERPROFILE%\.hermes` folder is a migration backup only. Do not point the running Compose services back to it.
 - Docker Desktop bind mounts cross the Windows/WSL boundary, and OneDrive sync can rewrite files under it; both can corrupt SQLite WAL state. Prefer a checkout outside OneDrive, and switch `/opt/data` to a named volume if session databases show corruption.
+
+## TARS persona and routines
+
+`docker/SOUL.md` carries the TARS persona (pt-BR). The image seeds it into `/opt/data/SOUL.md` only on first boot, so an existing `.hermes-docker/` keeps its current file. `docker/tars-cron-jobs.json` defines the morning briefing (weekdays 07:30) and the weekly review (Sunday 18:00, `weekly-review-planning` skill), both in `America/Sao_Paulo` and delivered to the Telegram home channel. They build on the upstream `morning-brief` and `weekly-review` automation blueprints.
+
+`just tars-setup` (`scripts/tars_setup.ps1`) consolidates both into the running gateway without overwriting state:
+
+- `SOUL.md` is installed only when missing or still the stock Hermes default. A customized file is left alone unless `-ForceSoul`, which keeps a timestamped backup first.
+- Each routine is created **paused**, and skipped when a job with the same name already exists. Test it with `hermes cron run <id>`, then `hermes cron resume <id>`.
+- `-EnableKanban` initializes the board and enables the `kanban` toolset on Telegram, so long tasks become cards whose completion is reported back in the same chat. `kanban.review_dispatch: false` lives in the safe config snapshot: personal tasks are reviewed by the operator, not by the SDLC review skill.
+
+Telegram delivery needs `TELEGRAM_HOME_CHANNEL` in `.hermes-docker/.env`; without it cron preflight blocks the job once (`blocked_config`) without spending tokens. Routine runs keep `approvals.cron_mode: deny`, so they report and recommend but never take approval-gated actions.

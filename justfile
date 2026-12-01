@@ -81,6 +81,10 @@ lint-docker:
 sync-docker-runtime-config direction:
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/docker_runtime_config_sync.ps1 -Direction {{direction}}
 
+# Install the TARS persona and paused cron routines into the running Windows gateway (never overwrites)
+tars-setup *args:
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/tars_setup.ps1 {{args}}
+
 # Validate every plugin-catalog entry's structure (no clone, no install)
 [group('check')]
 check-plugin-catalog:

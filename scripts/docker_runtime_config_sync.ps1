@@ -49,7 +49,8 @@ $safeConfigKeys = @(
     'tool_loop_guardrails.hard_stop_after.same_tool_failure',
     'tool_loop_guardrails.hard_stop_after.idempotent_no_progress',
     'tool_loop_guardrails.loop_caps.max_web_searches',
-    'tool_loop_guardrails.loop_caps.max_subagents'
+    'tool_loop_guardrails.loop_caps.max_subagents',
+    'kanban.review_dispatch'
 )
 
 function Invoke-HermesConfig {

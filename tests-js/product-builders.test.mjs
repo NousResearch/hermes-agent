@@ -393,6 +393,8 @@ function webappSource(source) {
   put(source, 'apps/desktop/package.json', '{"name":"desktop","type":"module"}')
   put(source, 'apps/desktop/index.html', '<html><body><script type="module" src="/src/main.ts"></script></body></html>')
   put(source, 'apps/desktop/src/main.ts', 'import { answer } from "../../shared/src/value"; document.body.textContent = answer;')
+  put(source, 'apps/desktop/scripts/preload-main-bundle.mjs',
+    readFileSync(path.join(repo, 'apps/desktop/scripts/preload-main-bundle.mjs'), 'utf8'))
   put(source, 'apps/shared/package.json', '{"name":"shared"}')
   put(source, 'apps/shared/src/value.ts', 'export const answer: string = "browser renderer";')
   put(source, 'web/package.json', '{"name":"web"}')
@@ -556,10 +558,6 @@ test('Webapp builds preload the dynamic main bundle and its static CSS without p
   put(source, 'apps/desktop/src/heavy.ts', `export const heavy = "${'h'.repeat(4096)}"\n`)
   put(source, 'apps/desktop/src/lazy.ts', `export const lazy = "${'l'.repeat(8192)}"\n`)
   put(source, 'apps/desktop/src/main.ts', 'import "./styles.css"\nimport { heavy } from "./heavy"\nexport const loadLazy = () => import("./lazy")\ndocument.body.textContent = heavy\n')
-  const pluginSrc = path.join(repo, 'apps/desktop/scripts/preload-main-bundle.mjs')
-  if (existsSync(pluginSrc)) {
-    put(source, 'apps/desktop/scripts/preload-main-bundle.mjs', readFileSync(pluginSrc, 'utf8'))
-  }
   dependency(workspace, '', 'vite')
   mirrorWebappInputs(source, workspace)
   await buildWebapp({ source, workspace, out })
@@ -574,4 +572,20 @@ test('Webapp builds preload the dynamic main bundle and its static CSS without p
   expect(html).toContain(`<link rel="preload" as="style" crossorigin href="./${mainCss}">`)
   expect(html).not.toContain('<link rel="stylesheet"')
   expect(html).not.toContain(lazyChunk.file)
+}, 60_000)
+
+test('a Webapp checkout without its preload plugin fails the build, whatever its Vite config is named', async () => {
+  const { buildWebapp } = await import('../scripts/build/webapp.mjs')
+  const { mirrorWebappInputs } = await import('../apps/desktop/scripts/build-webapp.mjs')
+  const base = fixture()
+  const source = path.join(base, 'source')
+  const workspace = path.join(base, 'workspace')
+  const out = path.join(source, 'apps/desktop/dist-webapp')
+  webappSource(source)
+  put(source, 'apps/desktop/vite.config.mjs', 'export default { base: "./" }\n')
+  rmSync(path.join(source, 'apps/desktop/scripts/preload-main-bundle.mjs'))
+  dependency(workspace, '', 'vite')
+  mirrorWebappInputs(source, workspace)
+  await expect(buildWebapp({ source, workspace, out })).rejects.toThrow(/preload-main-bundle\.mjs/)
+  expect(existsSync(path.join(out, 'index.html'))).toBe(false)
 }, 60_000)

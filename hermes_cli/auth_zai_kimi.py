@@ -39,14 +39,17 @@ def _resolve_kimi_base_url(api_key: str, default_url: str, env_override: str) ->
 _ZAI_CODING_PROBE_MODELS = ["glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-5.1", "glm-5v-turbo", "glm-4.7"]
 ZAI_ENDPOINTS = [
     # (id, base_url, probe_models, label)
-    # Coding Plan endpoints probed first: Z.AI keys authenticate against both generic and coding
-    # endpoints, so the first 200 wins, and probing generic first silently routes Coding Plan
-    # keys to pay-as-you-go billing instead of the subscription quota (#42536).
-    ("coding-cn",     "https://open.bigmodel.cn/api/coding/paas/v4", _ZAI_CODING_PROBE_MODELS, "China (Coding Plan)"),
+    # Coding Plan endpoints first: one key authenticates on both, and the generic endpoint bills
+    # the wallet even while plan quota remains (docs.z.ai/devpack/notice/api-key-management); an
+    # account with no plan is billed the same on either (#42536). Global stays ahead of China.
     ("coding-global", "https://api.z.ai/api/coding/paas/v4",  _ZAI_CODING_PROBE_MODELS, "Global (Coding Plan)"),
-    ("cn",            "https://open.bigmodel.cn/api/paas/v4", ["glm-5"],   "China"),
+    ("coding-cn",     "https://open.bigmodel.cn/api/coding/paas/v4", _ZAI_CODING_PROBE_MODELS, "China (Coding Plan)"),
     ("global",        "https://api.z.ai/api/paas/v4",        ["glm-5"],   "Global"),
+    ("cn",            "https://open.bigmodel.cn/api/paas/v4", ["glm-5"],   "China"),
 ]
+# Stamped on each detection; a generic endpoint cached without it was picked by the old
+# generic-first order and is probed once more.
+_ZAI_PROBE_ORDER = "coding-first"
 
 
 def _probe_single_zai_endpoint(api_key: str, endpoint: tuple, timeout: float) -> Optional[dict[str, str]]:
@@ -120,25 +123,28 @@ def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> 
     key_hash = hashlib.sha256(api_key.encode()).hexdigest()[:16]
     state = _load_provider_state(_load_auth_store(), "zai") or {}
     cached = state.get("detected_endpoint")
-    if isinstance(cached, dict) and cached.get("base_url") and cached.get("key_hash", "") == key_hash:
-        logger.debug("Z.AI: using cached endpoint %s", cached["base_url"])
-        return cached["base_url"]
+    known = cached.get("base_url") if isinstance(cached, dict) and cached.get("key_hash", "") == key_hash else ""
+    if known and (cached.get("probe_order") == _ZAI_PROBE_ORDER or str(cached.get("endpoint_id", "")).startswith("coding-")):
+        logger.debug("Z.AI: using cached endpoint %s", known)
+        return known
+    # A stale generic pick still beats the registry default while its re-probe fails.
+    fallback = known or default_url
     # Only a success is persisted, so a failing key (429/401 on every endpoint) would re-run the
     # four chat-completion probes on every credential-pool load — dozens of times per picker open.
     if _zai_probe_failed_until.get(key_hash, 0.0) > time.time():
-        return default_url
+        return fallback
 
     # Probe — may take up to ~8s per endpoint.
     detected = detect_zai_endpoint(api_key)
     if not (detected and detected.get("base_url")):
-        logger.debug("Z.AI: probe failed, falling back to default %s", default_url)
+        logger.debug("Z.AI: probe failed, falling back to %s", fallback)
         _zai_probe_failed_until[key_hash] = time.time() + _ZAI_PROBE_FAILURE_TTL_SECONDS
-        return default_url
+        return fallback
 
     detected_endpoint = {
         "base_url": detected["base_url"], "endpoint_id": detected.get("id", ""),
         "model": detected.get("model", ""), "label": detected.get("label", ""),
-        "key_hash": key_hash,
+        "key_hash": key_hash, "probe_order": _ZAI_PROBE_ORDER,
     }
     # Persist failure must not break resolution; worst case the next start re-probes.
     try:

@@ -203,15 +203,20 @@ def _is_xai_origin_host(host: str) -> bool:
 
 
 def _xai_url_problem(url: str) -> tuple[Optional[str], str]:
-    """``(problem, host)`` — problem is ``"authority"``, ``"scheme"``, ``"host"``, ``"origin"`` or
-    None when *url* is HTTPS on x.ai. An ``"authority"`` problem reports no host: it may hold userinfo."""
-    parsed = urlparse(url)
+    """``(problem, host)`` — problem is ``"malformed"``, ``"authority"``, ``"scheme"``, ``"host"``,
+    ``"origin"`` or None when *url* is HTTPS on x.ai. Only ``"origin"`` reports a host; every other
+    diagnostic stays URL-free, since a string that fails to parse as a URL can still hold a password."""
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+    except ValueError:  # e.g. an unclosed IPv6 bracket after ``user:pass@``
+        return "malformed", ""
     # HTTP clients disagree on where a backslash or userinfo ends the authority (Requests sends
     # ``https://evil\\@api.x.ai`` to ``evil``), so an ambiguous authority is never on-origin. Checked
     # first so no diagnostic echoes a URL whose userinfo can be a credential.
     if "\\" in url or "@" in parsed.netloc:
         return "authority", ""
-    host = (parsed.hostname or "").lower()
+    host = (hostname or "").lower()
     if parsed.scheme != "https":
         return "scheme", host
     if not host:
@@ -235,8 +240,9 @@ def _xai_validate_oauth_endpoint(url: str, *, field: str) -> str:
             f"xAI OIDC discovery {field} has userinfo or a backslash in its authority, so it is "
             f"not on the xAI origin; re-authenticate with `hermes model` to re-fetch."
         ),
-        "scheme": f"xAI OIDC discovery returned a non-HTTPS {field}: {url!r}.",
-        "host": f"xAI OIDC discovery {field} is missing a hostname: {url!r}.",
+        "malformed": f"xAI OIDC discovery {field} is not a valid URL.",
+        "scheme": f"xAI OIDC discovery returned a non-HTTPS {field}.",
+        "host": f"xAI OIDC discovery {field} is missing a hostname.",
         "origin": (
             f"xAI OIDC discovery {field} host {host!r} is not on the xAI origin "
             f"(expected x.ai or a *.x.ai subdomain). Refusing to use a cached "
@@ -247,6 +253,21 @@ def _xai_validate_oauth_endpoint(url: str, *, field: str) -> str:
     raise _xai_err(message, "xai_discovery_invalid")
 
 
+# Only the origin warning names the URL: its authority parsed cleanly with no userinfo.
+_XAI_BASE_URL_REJECTIONS = {
+    "malformed": "Ignoring malformed xAI base_url override; using %(fallback)s instead.",
+    "authority": ("Refusing xAI base_url override with userinfo or a backslash in its authority "
+                  "(the xai-oauth bearer could reach another host); falling back to %(fallback)s."),
+    "scheme": ("Refusing non-HTTPS xAI base_url override (xai-oauth bearer would "
+               "be sent in cleartext); falling back to %(fallback)s."),
+    "host": "Ignoring xAI base_url override with no hostname; using %(fallback)s instead.",
+    "origin": ("Refusing xAI base_url override %(candidate)r — host %(host)r is not on the xAI origin "
+               "(expected x.ai or a *.x.ai subdomain). The xai-oauth bearer is only "
+               "valid against xAI's inference API; sending it elsewhere would leak "
+               "the credential. Falling back to %(fallback)s."),
+}
+
+
 def _xai_validate_inference_base_url(value: str, *, fallback: str) -> str:
     """Pin the OAuth inference base_url to ``*.x.ai``; warn and use *fallback* on rejection.
 
@@ -255,34 +276,10 @@ def _xai_validate_inference_base_url(value: str, *, fallback: str) -> str:
     candidate = (value or "").strip().rstrip("/")
     if not candidate:
         return fallback
-    try:
-        problem, host = _xai_url_problem(candidate)
-    except Exception:
-        logger.warning("Ignoring malformed xAI base_url override %r; using %s instead.", candidate, fallback)
-        return fallback
+    problem, host = _xai_url_problem(candidate)
     if problem is None:
         return candidate
-    if problem == "authority":
-        logger.warning(
-            "Refusing xAI base_url override with userinfo or a backslash in its authority "
-            "(the xai-oauth bearer could reach another host); falling back to %s.", fallback,
-        )
-    elif problem == "scheme":
-        logger.warning(
-            "Refusing non-HTTPS xAI base_url override %r (xai-oauth bearer would "
-            "be sent in cleartext); falling back to %s.",
-            candidate, fallback,
-        )
-    elif problem == "host":
-        logger.warning("Ignoring xAI base_url override %r with no hostname; using %s instead.", candidate, fallback)
-    else:
-        logger.warning(
-            "Refusing xAI base_url override %r — host %r is not on the xAI origin "
-            "(expected x.ai or a *.x.ai subdomain). The xai-oauth bearer is only "
-            "valid against xAI's inference API; sending it elsewhere would leak "
-            "the credential. Falling back to %s.",
-            candidate, host, fallback,
-        )
+    logger.warning(_XAI_BASE_URL_REJECTIONS[problem], {"candidate": candidate, "host": host, "fallback": fallback})
     return fallback
 
 

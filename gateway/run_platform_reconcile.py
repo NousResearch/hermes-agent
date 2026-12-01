@@ -210,7 +210,12 @@ def _read_dotenv(home: Path) -> dict:
 def _credential_print(home: Path) -> str:
     """Digest of ``home``'s ``.env``: the layer a platform's credentials arrive in (``hermes config set``,
     the dashboard / Desktop save, an edit). Only its change re-runs the plugin recovery, so other config
-    writes never re-attempt an install that keeps failing."""
+    writes never re-attempt an install that keeps failing. A store that keeps the profile's secrets off
+    disk is that layer: its view is digested, as a credential arriving there never touches the file."""
+    from hermes_secret_routing import routed_profile_env
+    routed = routed_profile_env(home / ".env")
+    if routed is not None:
+        return hashlib.sha256(json.dumps(sorted(routed.items())).encode("utf-8")).hexdigest()
     try:
         return hashlib.sha256((home / ".env").read_bytes()).hexdigest()
     except OSError:

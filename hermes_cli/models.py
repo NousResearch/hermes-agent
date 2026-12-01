@@ -2110,11 +2110,8 @@ def _fetch_anthropic_models(
     """Sorted model ids from the Anthropic /v1/models endpoint, or None. Credentials: explicit
     ``api_key``, else ``anthropic_discovery_token`` (the Foundry key at azure.com, else env / OAuth /
     Claude Code), else (off Foundry) a read-only API-key credential_pool entry."""
-    try:
-        from agent.anthropic_credentials import _is_oauth_token
-    except ImportError:
-        return None
-
+    from agent.anthropic_credentials import _is_oauth_token
+    from hermes_cli.config import get_custom_provider_extra_headers
     from hermes_cli.runtime_provider import anthropic_discovery_token  # Foundry: never the OAuth token (#154242)
     resolved_base_url, token = base_url, anthropic_discovery_token(api_key, base_url)
     if token == "":
@@ -2135,12 +2132,9 @@ def _fetch_anthropic_models(
 
     url = _anthropic_models_url(resolved_base_url)
     try:
-        from hermes_cli.config import get_custom_provider_extra_headers
-
-        # Match inference's endpoint-scoped headers, using the pool endpoint if it won
-        # credential resolution. Reuse the same headers for retries and every page.
+        # Inference's route-scoped extra_headers (anthropic-workspace-id, ...) ride every page and
+        # retry; "anthropic-beta" is canonicalized so the retry below edits the configured value.
         for key, value in get_custom_provider_extra_headers(resolved_base_url or "https://api.anthropic.com").items():
-            # Canonicalize the retry-managed header; HTTP field names are case-insensitive.
             headers["anthropic-beta" if key.lower() == "anthropic-beta" else key] = value
         try:
             data = _get_json(url, timeout=timeout, headers=headers)
@@ -2155,10 +2149,8 @@ def _fetch_anthropic_models(
                 body_text = ""
             if not ("long context beta" in body_text and "not yet available" in body_text):
                 raise
-            headers["anthropic-beta"] = ",".join(
-                beta.strip() for beta in headers.get("anthropic-beta", "").split(",")
-                if beta.strip() and beta.strip() != _CONTEXT_1M_BETA
-            )
+            kept = (beta.strip() for beta in headers.get("anthropic-beta", "").split(","))
+            headers["anthropic-beta"] = ",".join(beta for beta in kept if beta and beta != _CONTEXT_1M_BETA)
             data = _get_json(url, timeout=timeout, headers=headers)
         models = [m["id"] for m in data.get("data", []) if m.get("id")]
         seen_cursors: set[str] = set()

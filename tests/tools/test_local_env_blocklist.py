@@ -54,7 +54,7 @@ AUXILIARY_VISION_API_KEY AUXILIARY_WEB_EXTRACT_API_KEY AUXILIARY_APPROVAL_API_KE
 AUXILIARY_MY_PLUGIN_TASK_API_KEY AUXILIARY_VISION_BASE_URL AUXILIARY_COMPRESSION_BASE_URL
 GATEWAY_RELAY_SECRET GATEWAY_RELAY_DELIVERY_KEY GATEWAY_RELAY_SESSION_TOKEN
 HERMES_MODEL_API_KEY HERMES_DELEGATION_API_KEY HERMES_CUSTOM_LOCALHOST_8080_API_KEY
-HERMES_PROVIDER_ACME_1A2B3C4D_API_KEY
+HERMES_PROVIDER_ACME_1A2B3C4D_API_KEY GATEWAY_RELAY_SLEEP_URL GATEWAY_STATUS_REPORT_URL
 """.split()
 OPERATOR_ALLOWED = """
 AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_REGION
@@ -1620,3 +1620,15 @@ class TestSanePathIncludesHomebrew:
             result = _make_run_env({})
         assert result["Path"] == windows_env["Path"]
         assert "PATH" not in result
+
+
+@pytest.mark.usefixtures("child_env")
+@pytest.mark.parametrize("builder", ["foreground", "nonterminal"])
+def test_deleted_memory_provider_keys_stay_out_of_children(monkeypatch, builder):
+    """ByteRover/RetainDB lost their OPTIONAL_ENV_VARS rows when they left core for Hermes Labs, but a
+    profile's .env still loads their keys: children must not inherit them."""
+    names = ["BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL"]
+    for name in names:
+        monkeypatch.setenv(name, "fake-" + name)
+    env = local._make_run_env({}) if builder == "foreground" else local.hermes_subprocess_env()
+    assert observe_child(env, names) == dict.fromkeys(names)

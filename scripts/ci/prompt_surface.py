@@ -98,6 +98,16 @@ def _pin_environment() -> None:
     # The toolchain probe line reports the host's python/node/pip; it is environment, not code.
     from tools import env_probe
     env_probe.get_environment_probe_line = lambda **_k: ""  # type: ignore[assignment]
+    # Workspace detection walks up from the cwd; the throwaway home sits under the host's temp
+    # dir, whose ancestors (on Windows the real user profile, which may hold a package.json or
+    # a git repo) are the host's, not the code's. Only roots inside the throwaway home count.
+    from agent import coding_context
+    home = Path(os.environ["HOME"]).resolve()
+    for name in ("_marker_root", "_git_root"):
+        def inside_home(cwd, _find=getattr(coding_context, name)):
+            root = _find(cwd)
+            return root if root is not None and root.is_relative_to(home) else None
+        setattr(coding_context, name, inside_home)
 
 
 class _ImportFailures(logging.Handler):
@@ -133,6 +143,18 @@ def _scrub(text: str, home: Path) -> str:
     return text
 
 
+def _scrub_obj(obj, home: Path):
+    """``_scrub`` every string in a JSON value (a path inside ``json.dumps`` output has its
+    Windows backslashes escaped, so scrubbing the serialized text would miss it)."""
+    if isinstance(obj, str):
+        return _scrub(obj, home)
+    if isinstance(obj, list):
+        return [_scrub_obj(v, home) for v in obj]
+    if isinstance(obj, dict):
+        return {_scrub_obj(k, home): _scrub_obj(v, home) for k, v in obj.items()}
+    return obj
+
+
 def _enabled_toolsets(platform: str) -> list[str]:
     if platform in TUI_GATEWAY_PLATFORMS:
         from tui_gateway.server import _load_enabled_toolsets
@@ -158,7 +180,7 @@ def _render_surface(home: Path, platform: str, model: str, code: bool) -> tuple[
         session_id=SESSION_ID, enabled_toolsets=_enabled_toolsets(platform),
     )
     tiers = {tier: _scrub(text, home) for tier, text in build_system_prompt_parts(agent).items()}
-    tools = json.loads(_scrub(json.dumps(agent.tools), home))
+    tools = _scrub_obj(json.loads(json.dumps(agent.tools)), home)
     return tiers, {t["function"]["name"]: t["function"] for t in tools}
 
 
@@ -215,6 +237,7 @@ def render(out: Path) -> int:
     """Render into *out* from a fresh child process and home, so nothing from the caller's
     environment, config or imported modules reaches the bytes."""
     with tempfile.TemporaryDirectory(prefix="prompt-surface-") as tmp:
+        tmp = str(Path(tmp).resolve())  # the child scrubs the resolved home; macOS temp dirs sit behind a symlink
         home = Path(tmp) / "home"
         home.mkdir()
         staging = Path(tmp) / "out"
@@ -222,6 +245,8 @@ def render(out: Path) -> int:
             "PATH": os.environ.get("PATH", ""), "HOME": str(home), "HERMES_HOME": str(home / ".hermes"),
             "TZ": "UTC", "LANG": "C.UTF-8", "PYTHONHASHSEED": "0", "PYTHONPATH": str(ROOT),
             "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1",
+            # Windows resolves ``Path.home()`` from USERPROFILE, never HOME.
+            "USERPROFILE": str(home),
         }
         # Windows: the native hermes binary (and Path.home()) resolve the home from
         # USERPROFILE/LOCALAPPDATA, not from HOME. Without them the child cannot

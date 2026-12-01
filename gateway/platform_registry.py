@@ -159,6 +159,10 @@ class PlatformEntry:
     target_ref_syntax_fn: Optional[Callable[[str], Any]] = None
     # ``gateway.platforms.send_targets.StandaloneSendPolicy`` or None (generic send routing).
     standalone_send: Optional[Any] = None
+    # ``(extra config key, default port)`` for an adapter that binds a host TCP port (WeCom callback):
+    # ``gateway.config.platform_binds_port`` (multiplex shared listener, migration blockers) reads it;
+    # the dashboard reads the port actually bound from runtime status instead. () = binds no port.
+    listen_port: tuple = ()
     # --- dashboard ---
     # Channels-page card metadata (hermes_cli/web_server_messaging.py, Desktop + web dashboard).
     # Every field defaults to "not declared": the card then falls back to ``label`` / ``install_hint``
@@ -550,6 +554,12 @@ class PlatformRegistry:
                 logger.warning(failure_msg, entry.label, e)
                 return False
         deps_ok = _probe(entry.check_fn, "Platform '%s' check_fn raised: %s")
+        if not deps_ok:
+            from hermes_cli.plugins_loader import adopt_published_dependencies
+            if adopt_published_dependencies():
+                # The plugin's dependencies were published after this process booted (a gateway-start or
+                # mid-run install): its adapter can be built now, without a restart.
+                deps_ok = _probe(entry.check_fn, "Platform '%s' check_fn raised: %s")
         if not deps_ok and entry.ensure_deps_fn is not None:
             # The ONE place the active installer runs: the platform is enabled+configured
             # and about to connect, so an install is what the user wants.

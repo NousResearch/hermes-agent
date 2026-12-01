@@ -1,14 +1,12 @@
 {
   "cli-code.claude": {
     "prompt_tokens": {
-      "context": 134,
-      "stable": 1940,
-      "volatile": 1268
+      "context": 0,
+      "stable": 1335,
+      "volatile": 1665
     },
-    "tool_tokens": 9563,
+    "tool_tokens": 8139,
     "tools": [
-      "browser_cdp",
-      "browser_dialog",
       "browser_exec",
       "clarify",
       "delegate_task",
@@ -24,7 +22,6 @@
       "tool_call",
       "tool_describe",
       "tool_search",
-      "vision_analyze",
       "web_extract",
       "web_search",
       "write_file"
@@ -34,12 +31,10 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1335,
-      "volatile": 1268
+      "volatile": 1665
     },
-    "tool_tokens": 9563,
+    "tool_tokens": 8139,
     "tools": [
-      "browser_cdp",
-      "browser_dialog",
       "browser_exec",
       "clarify",
       "delegate_task",
@@ -55,7 +50,6 @@
       "tool_call",
       "tool_describe",
       "tool_search",
-      "vision_analyze",
       "web_extract",
       "web_search",
       "write_file"
@@ -65,12 +59,10 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1757,
-      "volatile": 1266
+      "volatile": 1663
     },
-    "tool_tokens": 9563,
+    "tool_tokens": 8139,
     "tools": [
-      "browser_cdp",
-      "browser_dialog",
       "browser_exec",
       "clarify",
       "delegate_task",
@@ -86,7 +78,6 @@
       "tool_call",
       "tool_describe",
       "tool_search",
-      "vision_analyze",
       "web_extract",
       "web_search",
       "write_file"
@@ -96,12 +87,10 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 2530,
-      "volatile": 1264
+      "volatile": 1661
     },
-    "tool_tokens": 9718,
+    "tool_tokens": 8295,
     "tools": [
-      "browser_cdp",
-      "browser_dialog",
       "browser_exec",
       "clarify",
       "delegate_task",
@@ -117,7 +106,6 @@
       "tool_call",
       "tool_describe",
       "tool_search",
-      "vision_analyze",
       "web_extract",
       "web_search",
       "write_file"
@@ -127,12 +115,10 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1335,
-      "volatile": 1268
+      "volatile": 1664
     },
-    "tool_tokens": 9563,
+    "tool_tokens": 8139,
     "tools": [
-      "browser_cdp",
-      "browser_dialog",
       "browser_exec",
       "clarify",
       "delegate_task",
@@ -148,7 +134,6 @@
       "tool_call",
       "tool_describe",
       "tool_search",
-      "vision_analyze",
       "web_extract",
       "web_search",
       "write_file"
@@ -158,12 +143,10 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1322,
-      "volatile": 1268
+      "volatile": 1665
     },
-    "tool_tokens": 9563,
+    "tool_tokens": 8139,
     "tools": [
-      "browser_cdp",
-      "browser_dialog",
       "browser_exec",
       "clarify",
       "delegate_task",
@@ -179,7 +162,6 @@
       "tool_call",
       "tool_describe",
       "tool_search",
-      "vision_analyze",
       "web_extract",
       "web_search",
       "write_file"
@@ -189,19 +171,16 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1605,
-      "volatile": 1269
+      "volatile": 1666
     },
-    "tool_tokens": 10218,
+    "tool_tokens": 8411,
     "tools": [
-      "browser_cdp",
-      "browser_dialog",
       "browser_exec",
       "clarify",
       "delegate_task",
       "execute_code",
       "memory",
       "patch",
-      "react_to_message",
       "read_file",
       "search_files",
       "skill_manage",
@@ -211,7 +190,6 @@
       "tool_call",
       "tool_describe",
       "tool_search",
-      "vision_analyze",
       "web_extract",
       "web_search",
       "write_file"
@@ -221,12 +199,10 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1354,
-      "volatile": 1269
+      "volatile": 1666
     },
-    "tool_tokens": 9563,
+    "tool_tokens": 8139,
     "tools": [
-      "browser_cdp",
-      "browser_dialog",
       "browser_exec",
       "clarify",
       "delegate_task",
@@ -242,7 +218,6 @@
       "tool_call",
       "tool_describe",
       "tool_search",
-      "vision_analyze",
       "web_extract",
       "web_search",
       "write_file"
@@ -252,12 +227,10 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1441,
-      "volatile": 1269
+      "volatile": 1666
     },
-    "tool_tokens": 9563,
+    "tool_tokens": 8139,
     "tools": [
-      "browser_cdp",
-      "browser_dialog",
       "browser_exec",
       "clarify",
       "delegate_task",
@@ -273,7 +246,6 @@
       "tool_call",
       "tool_describe",
       "tool_search",
-      "vision_analyze",
       "web_extract",
       "web_search",
       "write_file"

@@ -483,7 +483,7 @@ gateway:
     cache_unknown_runtime: "Cache du prompt : inconnu (ce runtime fixe ses propres options de cache, que Hermes ne peut pas observer)."
     cache_unknown_storage: "Cache du prompt : inconnu (le stockage de la session n'a pas pu être lu)."
     cache_warming_off: "Keep-alives : désactivés (deux ratés)."
-    cache_tier_pending: "Niveau : 5m jusqu’à la première pause de plus de 5 minutes, puis 1h."
+    cache_tier_pending: "Niveau : 5m jusqu’à la première expiration du cache de 5 minutes, puis 1h."
     cache_learned: "Appris : {rule}."
     cache_confidence:
       proven: "prouvé"
@@ -1742,21 +1742,9 @@ platform:
       expired: "Cette demande a expiré — renvoyez votre message."
     standalone:
       attachments_not_deliverable: "[{count} pièce(s) jointe(s) générée(s) ; non transmissible(s) depuis cron]"
-  wecom:
-    media:
-      kind_image: "Image"
-      kind_video: "Vidéo"
-      kind_voice: "Message vocal"
-      file_too_large: "La taille du fichier ({size_mb} Mo) dépasse la limite de 20 Mo de WeCom et il ne peut pas être envoyé. Essayez de compresser le fichier ou de réduire sa taille."
-      voice_format_downgraded: "Le format vocal {content_type} n'est pas pris en charge (WeCom n'accepte que l'AMR) ; envoyé sous forme de fichier à la place."
-      size_downgraded: "La taille de {label} ({size_mb} Mo) dépasse la limite de {cap} ; envoyé sous forme de fichier à la place."
   email:
     image_line: "Image : {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Réflexion"
-      done: "🥳Terminé"
   irc:
     quit_message: "Hermes Agent s'arrête"
     standalone_quit: "livré"

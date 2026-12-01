@@ -1346,13 +1346,18 @@ def resume_suspended_child(proc: subprocess.Popen) -> None:
 
 
 def _bind_to_kill_on_close_job(proc: subprocess.Popen) -> None:
+    assign_to_job(update_tree_job(), proc)
+
+
+def assign_to_job(job: int, proc: subprocess.Popen) -> None:
+    """Windows: put ``proc`` (created :data:`CREATE_SUSPENDED`) in ``job``; raises ``OSError``."""
     import ctypes
     from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
-    if not kernel32.AssignProcessToJobObject(update_tree_job(), int(proc._handle)):
+    if not kernel32.AssignProcessToJobObject(job, int(proc._handle)):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
@@ -1361,6 +1366,14 @@ def update_tree_job() -> int:
     closed: the handle closes when this process dies, killing every process still in it)."""
     if _JOBS:
         return _JOBS[0]
+    job = new_kill_on_close_job(0x0800)  # JOB_OBJECT_LIMIT_BREAKAWAY_OK
+    _JOBS.append(job)  # never closed: the handle closes when this process dies, killing the tree
+    return job
+
+
+def new_kill_on_close_job(limit_flags: int) -> int:
+    """Windows: a new unnamed KILL_ON_JOB_CLOSE job with ``limit_flags`` added; raises ``OSError``.
+    The caller owns the handle; closing it kills every process still in the job."""
     import ctypes
     from ctypes import wintypes
 
@@ -1386,13 +1399,11 @@ def update_tree_job() -> int:
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
     limits = _Extended()
-    # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK
-    limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x0800
+    limits.BasicLimitInformation.LimitFlags = 0x2000 | limit_flags  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
         error = ctypes.get_last_error()
         kernel32.CloseHandle(job)
         raise ctypes.WinError(error)
-    _JOBS.append(job)  # never closed: the handle closes when this process dies, killing the tree
     return job
 
 

@@ -65,3 +65,87 @@ def test_a_local_image_saved_after_a_store_was_selected_is_refused(tmp_path, mon
         assert isinstance(refused, routing.AuthRouteChanged)
     finally:
         routing.reset_for_tests()
+
+
+UNUSABLE = {"malformed": "{not json", "non-object": "[1, 2]"}
+
+
+@pytest.fixture
+def local_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_SECRET_STORE", raising=False)
+    for name in ("PHOTON_PROJECT_ID", "PHOTON_PROJECT_SECRET", "PHOTON_DASHBOARD_PROJECT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    routing.reset_for_tests()
+    yield home
+    routing.reset_for_tests()
+
+
+@pytest.mark.parametrize("content", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_a_status_read_of_an_unusable_file_reads_as_no_sign_in(local_home, content):
+    from plugins.platforms.photon import auth as photon_auth
+    (local_home / "auth.json").write_text(content, encoding="utf-8")
+    assert photon_auth.load_photon_token() is None
+    assert photon_auth.load_dashboard_project_id() is None
+    assert photon_auth.load_user_numbers() == (None, None)
+
+
+def test_a_first_sign_in_creates_the_file_under_the_local_store(local_home):
+    import json
+    from plugins.platforms.photon import auth as photon_auth
+    photon_auth.store_photon_token("first-photon")
+    on_disk = json.loads((local_home / "auth.json").read_text(encoding="utf-8"))
+    assert on_disk["credential_pool"]["photon"][0]["access_token"] == "first-photon"
+    assert photon_auth.load_photon_token() == "first-photon"
+
+
+@pytest.mark.parametrize("content", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_a_sign_in_never_replaces_an_unusable_file(local_home, content):
+    from plugins.platforms.photon import auth as photon_auth
+    (local_home / "auth.json").write_text(content, encoding="utf-8")
+    refused = None
+    try:
+        photon_auth.store_photon_token("would-replace-the-file")
+    except ValueError as exc:  # the refusal under test
+        refused = exc
+    assert (local_home / "auth.json").read_text(encoding="utf-8") == content
+    assert refused is not None
+
+
+@pytest.mark.parametrize("content", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_an_unusable_local_file_then_a_store_selection_leaves_the_store_whole(local_home, monkeypatch, content):
+    """The local file cannot be read; a reload selects a store before the save. The empty image must
+    not be diffed against the store's view, which deletes every record the store holds."""
+    from plugins.platforms.photon import auth as photon_auth
+    provider = MemoryViewProvider()
+    monkeypatch.setitem(routing._PROVIDERS, "memview", provider)
+    provider.write_view(local_home, auth={"anthropic": {"api_key": "store-only"}})
+    (local_home / "auth.json").write_text(content, encoding="utf-8")
+    loaded = routing.auth_json_for_update
+
+    def load_then_select_the_store(path):
+        try:
+            return loaded(path)
+        finally:
+            monkeypatch.setenv("HERMES_SECRET_STORE", "memview")
+
+    monkeypatch.setattr(routing, "auth_json_for_update", load_then_select_the_store)
+    refused = None
+    try:
+        photon_auth.store_photon_token("would-wipe-the-store")
+    except ValueError as exc:  # the refusal under test
+        refused = exc
+    assert provider.remote[provider._key(local_home)]["auth"] == {"anthropic": {"api_key": "store-only"}}
+    assert (local_home / "auth.json").read_text(encoding="utf-8") == content
+    assert refused is not None
+
+
+@pytest.mark.parametrize("content", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_clearing_the_token_from_an_unusable_file_refuses_and_leaves_it(local_home, content):
+    from plugins.platforms.photon import auth as photon_auth
+    (local_home / "auth.json").write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        photon_auth.clear_photon_token()
+    assert (local_home / "auth.json").read_text(encoding="utf-8") == content

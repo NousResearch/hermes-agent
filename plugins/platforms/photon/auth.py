@@ -56,15 +56,27 @@ def _auth_json_path() -> Path:
     return get_hermes_home() / "auth.json"
 
 
-def _load_auth() -> dict[str, Any]:
+def _load_auth_for_update() -> dict[str, Any]:
+    """``auth.json`` for a read-modify-write: the selected store's view, or the file (an absent file
+    is an empty one). An unreadable, malformed or non-object file raises instead of reading as
+    empty, since saving that empty image would replace the file, or, once a store is selected,
+    remove the store's records."""
     from hermes_secret_port.routing import auth_json_for_update  # the selected secret store's view, or the file
     path = _auth_json_path()
+    data = auth_json_for_update(path)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} does not hold a JSON object; not updating it")
+    return data
+
+
+def _load_auth() -> dict[str, Any]:
+    """``auth.json`` for a read: :func:`_load_auth_for_update`, but an unreadable or malformed file
+    reads as empty, so a status check still starts."""
     try:
-        data = auth_json_for_update(path)
-    except (OSError, json.JSONDecodeError) as e:
-        logger.warning("photon: could not read %s: %s", path, e)
+        return _load_auth_for_update()
+    except (OSError, ValueError) as e:  # json.JSONDecodeError is a ValueError
+        logger.warning("photon: could not read auth.json: %s", e)
         return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _save_auth(data: dict[str, Any]) -> None:
@@ -109,7 +121,7 @@ def _store_pool_record(key: str, record: dict[str, Any]) -> None:
     """Replace ``credential_pool.<key>`` with ``[record]`` under the cross-process lock."""
     from hermes_cli.auth import _auth_store_lock
     with _auth_store_lock():
-        auth = _load_auth()
+        auth = _load_auth_for_update()
         auth.setdefault("credential_pool", {})[key] = [record]
         _save_auth(auth)
 
@@ -130,7 +142,7 @@ def store_photon_token(token: str) -> None:
 
 def clear_photon_token() -> None:
     """Remove any stored Photon dashboard token (before re-authentication)."""
-    auth = _load_auth()
+    auth = _load_auth_for_update()
     pool = auth.get("credential_pool", {})
     photon = pool.get("photon", [])
     if isinstance(photon, list) and photon:

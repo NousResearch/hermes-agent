@@ -54,6 +54,7 @@ def pkce_app(monkeypatch, tmp_path, request):
     provider_name = f"test-pkce-router-{request.node.name[:24].replace('_', '-')}"
     hooks: dict[str, Any] = {
         "exchanges": [], "saves": [], "gate": None, "exchange_started": threading.Event(),
+        "save_gate": None, "save_started": threading.Event(), "save_error": None,
     }
 
     def token_request(grant: dict[str, str]) -> dict[str, Any]:
@@ -77,6 +78,12 @@ def pkce_app(monkeypatch, tmp_path, request):
         )
 
         def on_complete(tokens: dict[str, Any]) -> dict[str, Any]:
+            hooks["save_started"].set()
+            save_gate: threading.Event | None = hooks["save_gate"]
+            if save_gate is not None:
+                assert save_gate.wait(timeout=10.0)
+            if hooks["save_error"]:
+                raise RuntimeError(hooks["save_error"])
             hooks["saves"].append((tokens["access_token"], _home()))
             return {"account_email": "owner@example.com"}
 
@@ -227,3 +234,129 @@ def test_submit_losing_to_loopback_callback_keeps_callback_tokens(pkce_app):
     assert polled["status"] == "approved", polled
     assert hooks["saves"] == [("at-code-loop", _home())]
     assert submit_out["value"] == {"ok": True, "status": "approved", "account_email": "owner@example.com"}
+
+
+def _submit(client, provider: str, started: dict[str, Any], code: str):
+    r = client.post(f"/api/providers/oauth/{provider}/submit",
+                    json={"session_id": started["session_id"], "code": _callback_url(started, code)})
+    return r.status_code, r.json()
+
+
+def test_on_complete_does_not_hold_sessions_lock_for_unrelated_sessions(pkce_app):
+    """While session A's on_complete is blocked, /poll and DELETE on unrelated session B answer
+    without waiting for it, and A keeps reporting ``pending`` until its save settles."""
+    client, provider, hooks = pkce_app
+    hooks["save_gate"] = threading.Event()
+    a = client.post(f"/api/providers/oauth/{provider}/start").json()
+    b = client.post(f"/api/providers/oauth/{provider}/start").json()
+    submit_a, a_out, _ = _in_thread(lambda: _submit(client, provider, a, "code-a"))
+    assert hooks["save_started"].wait(timeout=10.0)
+
+    def unrelated_calls():
+        return (_poll(client, provider, a["session_id"])["status"],
+                _poll(client, provider, b["session_id"])["status"],
+                client.delete(f"/api/providers/oauth/sessions/{b['session_id']}").json())
+
+    _t, b_out, b_done = _in_thread(unrelated_calls)
+    # Session A's save is still gated: these calls can only finish if the sessions lock is free.
+    assert b_done.wait(timeout=10.0), "poll/cancel on B blocked behind A's on_complete"
+    assert not hooks["save_gate"].is_set()
+    assert b_out["value"] == ("pending", "pending", {"ok": True, "session_id": b["session_id"]})
+    hooks["save_gate"].set()
+    submit_a.join(timeout=10.0)
+    assert a_out["value"] == (200, {"ok": True, "status": "approved", "account_email": "owner@example.com"})
+    assert _poll(client, provider, a["session_id"])["status"] == "approved"
+
+
+def test_cancel_before_save_skips_on_complete_and_activation(pkce_app, monkeypatch):
+    """A cancel landing during the exchange (before on_complete) saves nothing, activates nothing,
+    and /submit reports ``{ok: False, status: "cancelled"}``."""
+    client, provider, hooks = pkce_app
+    activated: list[str] = []
+    monkeypatch.setattr(hermes_cli.auth, "mark_provider_active_if_unset", activated.append)
+    hooks["gate"] = threading.Event()
+    started = client.post(f"/api/providers/oauth/{provider}/start").json()
+    submit, out, _ = _in_thread(lambda: _submit(client, provider, started, "code-cancel"))
+    assert hooks["exchange_started"].wait(timeout=10.0)
+    assert client.delete(f"/api/providers/oauth/sessions/{started['session_id']}").json()["ok"] is True
+    hooks["gate"].set()
+    submit.join(timeout=10.0)
+    status_code, body = out["value"]
+    assert status_code == 200
+    assert body["ok"] is False and body["status"] == "cancelled" and body["message"]
+    assert not hooks["save_started"].is_set()
+    assert hooks["saves"] == [] and activated == []
+
+
+def test_submit_contract_reports_error_and_repeat_approved(pkce_app):
+    """/submit always answers ``{ok, status, ...}``: a failed save is ``ok False / error`` with the
+    message; a repeat submit after approval reports the approved winner instead of a 409."""
+    client, provider, hooks = pkce_app
+    hooks["save_error"] = "disk full"
+    failed = client.post(f"/api/providers/oauth/{provider}/start").json()
+    assert _submit(client, provider, failed, "code-err") == (
+        200, {"ok": False, "status": "error", "message": "disk full"})
+    assert _poll(client, provider, failed["session_id"])["status"] == "error"
+
+    hooks["save_error"] = None
+    started = client.post(f"/api/providers/oauth/{provider}/start").json()
+    approved = (200, {"ok": True, "status": "approved", "account_email": "owner@example.com"})
+    assert _submit(client, provider, started, "code-ok") == approved
+    assert _submit(client, provider, started, "code-again") == approved
+    assert [code for code, _home_dir in hooks["exchanges"]] == ["code-err", "code-ok"]
+
+
+_BASE_ROW_KEYS = {
+    "id", "name", "flow", "cli_command", "docs_url", "disconnect_hint", "disconnect_command",
+    "disconnectable", "status",
+}
+
+
+def test_account_card_presentation_metadata_passes_through_validated(pkce_app, request):
+    """Optional ``account_card`` presentation keys reach GET /api/providers/oauth (non-http(s)
+    URLs dropped); a provider that declares none gains no extra keys."""
+    client, provider, _hooks = pkce_app
+    rich = f"{provider}-card"
+    register_provider(ProviderProfile(
+        name=rich, display_name="Rich Card", auth_type="oauth_external",
+        base_url="https://api.example.invalid/v1",
+        account_card={
+            "name": "Rich Card", "flow": "external", "split_sign_out": True,
+            "subtitle": "Sub", "plan_notice": "Plan", "sign_in_label": "In", "sign_out_label": "Out",
+            "sign_out_confirm": "Sure?", "disconnect_label": "Disconnect", "disconnect_confirm": "Really?",
+            "connections_label": "Manage", "connections_url": "https://accounts.example.invalid/connections",
+            "links": [
+                {"label": "Plans", "url": "https://example.invalid/plans"},
+                {"label": "Bad", "url": "javascript:alert(1)"},
+                {"label": "Docs", "url": "http://example.invalid/docs"},
+                {"url": "https://example.invalid/no-label"},
+            ],
+        },
+    ))
+    bad = f"{provider}-bad"
+    register_provider(ProviderProfile(
+        name=bad, display_name="Bad Card", auth_type="oauth_external",
+        base_url="https://api.example.invalid/v1",
+        account_card={"name": "Bad Card", "connections_url": "file:///etc/passwd",
+                      "links": [{"label": "x", "url": "ftp://example.invalid"}], "split_sign_out": False,
+                      "subtitle": "  "},
+    ))
+    for name in (rich, bad):
+        request.addfinalizer(lambda name=name: (
+            providers._REGISTRY.pop(name, None),
+            hermes_cli.auth.PROVIDER_REGISTRY.pop(name, None),
+            hermes_cli.auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name),
+        ))
+    rows = {p["id"]: p for p in client.get("/api/providers/oauth").json()["providers"]}
+    extras = {k: v for k, v in rows[rich].items() if k not in _BASE_ROW_KEYS}
+    assert extras == {
+        "split_sign_out": True, "subtitle": "Sub", "plan_notice": "Plan", "sign_in_label": "In",
+        "sign_out_label": "Out", "sign_out_confirm": "Sure?", "disconnect_label": "Disconnect",
+        "disconnect_confirm": "Really?", "connections_label": "Manage",
+        "connections_url": "https://accounts.example.invalid/connections",
+        "links": [{"label": "Plans", "url": "https://example.invalid/plans"},
+                  {"label": "Docs", "url": "http://example.invalid/docs"}],
+    }
+    assert set(rows[bad]) == _BASE_ROW_KEYS
+    assert set(rows[provider]) == _BASE_ROW_KEYS
+    assert all(set(row) == _BASE_ROW_KEYS for pid, row in rows.items() if pid != rich)

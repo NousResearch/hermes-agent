@@ -12,7 +12,10 @@ request validation and response shaping:
   resulting tokens settles the session (``approved``), exactly once. A duplicate ``/submit``, or a
   caller that loses the exchange to the other path, never writes the session: it waits for the
   owner's result and reports it. A submit that starts first reserves completion, which also stops
-  the loopback wait.
+  the loopback wait;
+- the owner claims the save under ``_oauth_sessions_lock`` but runs ``on_complete`` and provider
+  activation with that lock released, so ``/poll`` and ``DELETE`` on other sessions never wait for
+  a plugin's credential write. The session reads ``pending`` until the save settles it.
 
 It also carries the account disconnect those provider plugins declare (``disconnect_account``).
 """
@@ -42,6 +45,44 @@ ALREADY_EXCHANGED = "oauth_already_exchanged"
 _CLAIM = "_pkce_claimed"   # "submit" once a manual submit reserved completion
 _DONE = "_pkce_done"       # threading.Event, set once the owner settled the session
 _RESULT = "_pkce_result"   # the owner's /submit-shaped result
+_SAVING = "_pkce_saving"   # True while the owner runs on_complete outside the sessions lock
+
+# Optional Accounts-card presentation keys a provider profile may declare in ``account_card``;
+# each passes through ``GET /api/providers/oauth`` only when set (and, for URLs, http(s)).
+_CARD_TEXT_KEYS = (
+    "subtitle", "plan_notice", "connections_label", "sign_in_label", "sign_out_label",
+    "sign_out_confirm", "disconnect_label", "disconnect_confirm",
+)
+
+
+def _http_url(value: Any) -> Optional[str]:
+    if isinstance(value, str) and value.strip().lower().startswith(("https://", "http://")):
+        return value.strip()
+    return None
+
+
+def account_card_extras(card: dict[str, Any]) -> dict[str, Any]:
+    """The validated optional presentation metadata from a profile's ``account_card`` (empty
+    when it declares none, so cards without these keys are unchanged)."""
+    extras: dict[str, Any] = {}
+    if card.get("split_sign_out") is True:
+        extras["split_sign_out"] = True
+    for key in _CARD_TEXT_KEYS:
+        value = card.get(key)
+        if isinstance(value, str) and value.strip():
+            extras[key] = value.strip()
+    url = _http_url(card.get("connections_url"))
+    if url:
+        extras["connections_url"] = url
+    links = [
+        {"label": item["label"].strip(), "url": _http_url(item.get("url"))}
+        for item in (card.get("links") if isinstance(card.get("links"), list) else [])
+        if isinstance(item, dict) and isinstance(item.get("label"), str) and item["label"].strip()
+        and _http_url(item.get("url"))
+    ]
+    if links:
+        extras["links"] = links
+    return extras
 
 
 def pkce_login_profile(provider_id: str):
@@ -92,7 +133,9 @@ def close(sess: dict[str, Any]) -> None:
 
 def _outcome(sess: dict[str, Any]) -> dict[str, Any]:
     """The session's current verdict as a /submit body. Caller holds ``_oauth_sessions_lock``."""
-    status = "cancelled" if sess.get("cancelled") else sess.get("status")
+    status = sess.get("status")
+    if status != "approved" and sess.get("cancelled"):
+        status = "cancelled"  # a save that finished stays approved even if a cancel landed during it
     if status == "approved":
         return {"ok": True, "status": "approved", "account_email": sess.get("account_email")}
     message = sess.get("error_message") or (
@@ -113,7 +156,7 @@ def _settle_failure(sess: dict[str, Any], status: str, message: str, *, owner: s
     """Mark a still-pending session failed, unless another owner reserved completion or it settled."""
     with _oauth_sessions_lock:
         claimed = sess.get(_CLAIM)
-        if claimed and claimed != owner:
+        if (claimed and claimed != owner) or sess.get(_SAVING):
             return _outcome(sess)
         if not sess.get("cancelled") and sess.get("status") == "pending":
             sess["status"] = status
@@ -124,29 +167,38 @@ def _settle_failure(sess: dict[str, Any], status: str, message: str, *, owner: s
 def finish(sess: dict[str, Any], tokens: dict[str, Any]) -> dict[str, Any]:
     """Persist the exchanged tokens in the owning profile and approve the session, exactly once.
 
-    Only the single successful exchanger reaches here. The profile scope is entered before the
-    sessions lock, as in every other saver; the cancellation check and the save share that lock.
+    Only the single successful exchanger reaches here. It claims the save under the sessions lock
+    (a session cancelled before this point is never saved or activated), then runs ``on_complete``
+    and activation under the owning profile's scope only, and re-takes the sessions lock to settle.
     """
-    on_complete = sess.get("_on_pkce_complete")
-    with _profile_scope(sess.get("profile")), _oauth_sessions_lock:
-        if sess.get("cancelled"):
-            if sess.get("status") == "pending":
+    with _oauth_sessions_lock:
+        if sess.get("cancelled") or sess.get("status") != "pending" or sess.get(_SAVING):
+            if sess.get("cancelled") and sess.get("status") == "pending" and not sess.get(_SAVING):
                 sess["status"] = "cancelled"
-        elif sess.get("status") == "pending":
-            try:
-                meta: dict[str, Any] = dict(on_complete(tokens) or {}) if callable(on_complete) else {}
-                from hermes_cli.auth import mark_provider_active_if_unset
+            return _publish(sess)
+        sess[_SAVING] = True  # status stays "pending" for /poll until the save settles
+    on_complete = sess.get("_on_pkce_complete")
+    meta: dict[str, Any] = {}
+    error: Optional[Exception] = None
+    try:
+        with _profile_scope(sess.get("profile")):
+            meta = dict(on_complete(tokens) or {}) if callable(on_complete) else {}
+            from hermes_cli.auth import mark_provider_active_if_unset
 
-                mark_provider_active_if_unset(sess["provider"])
-            except Exception as exc:  # health: allow BLE001 -- plugin save errors surface on the session
-                _log.exception("oauth/pkce: %s credential save failed", sess.get("provider"))
-                sess["status"], sess["error_message"] = "error", str(exc)
-            else:
-                email = meta.get("account_email") or meta.get("email")
-                if email:
-                    sess["account_email"] = email
-                sess["status"] = "approved"
-                _log.info("oauth/pkce: %s login completed (session=%s)", sess.get("provider"), sess.get("session_id"))
+            mark_provider_active_if_unset(sess["provider"])
+    except Exception as exc:  # health: allow BLE001 -- plugin save errors surface on the session
+        _log.exception("oauth/pkce: %s credential save failed", sess.get("provider"))
+        error = exc
+    with _oauth_sessions_lock:
+        sess.pop(_SAVING, None)
+        if error is not None:
+            sess["status"], sess["error_message"] = "error", str(error)
+        else:
+            email = meta.get("account_email") or meta.get("email")
+            if email:
+                sess["account_email"] = email
+            sess["status"] = "approved"
+            _log.info("oauth/pkce: %s login completed (session=%s)", sess.get("provider"), sess.get("session_id"))
         return _publish(sess)
 
 
@@ -155,7 +207,7 @@ def _await_owner(sess: dict[str, Any]) -> dict[str, Any]:
     with _oauth_sessions_lock:
         if sess.get(_RESULT) is not None:
             return dict(sess[_RESULT])
-        if sess.get("cancelled") or sess.get("status") != "pending":
+        if sess.get("status") != "pending" or (sess.get("cancelled") and not sess.get(_SAVING)):
             return _outcome(sess)
         done = sess.get(_DONE)
         remaining = max(1.0, float(sess.get("expires_at") or 0) - time.time())

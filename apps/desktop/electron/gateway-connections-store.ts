@@ -271,17 +271,28 @@ export function plainSecrets(
     return secret
   }
 
-  const withPlainSecrets = <T extends { headers?: unknown; token?: unknown }>(entry: T, id: string): T => {
+  const convertMap = (map: unknown, id: string, field: string) =>
+    map && typeof map === 'object' && !Array.isArray(map)
+      ? Object.fromEntries(Object.entries(map).map(([name, secret]) => [name, convert(secret, id, `${field}.${name}`)]))
+      : undefined
+
+  const withPlainSecrets = <T extends { headers?: unknown; ownerTokens?: unknown; token?: unknown }>(
+    entry: T,
+    id: string
+  ): T => {
     const next = { ...entry }
 
     if (entry.token !== undefined) {
       next.token = convert(entry.token, id, 'token')
     }
 
-    if (entry.headers && typeof entry.headers === 'object' && !Array.isArray(entry.headers)) {
-      next.headers = Object.fromEntries(
-        Object.entries(entry.headers).map(([name, secret]) => [name, convert(secret, id, `headers.${name}`)])
-      )
+    // Per-owner SSH reuse tokens (#142454) are secrets of the same kind.
+    for (const field of ['headers', 'ownerTokens'] as const) {
+      const plain = convertMap(entry[field], id, field)
+
+      if (plain) {
+        next[field] = plain
+      }
     }
 
     return next

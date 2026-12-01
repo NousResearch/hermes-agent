@@ -149,14 +149,23 @@ def test_load_root_config_reads_root_keys_and_secrets_from_inside_a_profile_scop
     assert url == "https://root.example.test/cb"
 
 
+# The worker is detached from the home's live files: an audit hook records every open() of the
+# root's config.yaml / .env during the call and the probe prints how many it saw.
 _WORKER_PROBE = """
+import os, sys
+root = os.path.realpath(os.environ["HERMES_HOME"])
+watched = {os.path.join(root, "config.yaml"), os.path.join(root, ".env")}
+opened = []
 from agent.safe_worker_policy import _bind_worker_config
 _bind_worker_config({"myplugin": {"callback_url": "https://session-snapshot.example.test/cb"}})
 from hermes_cli.config_effective import RootConfigUnavailable, load_root_config
+sys.addaudithook(lambda event, args: opened.append(1) if event == "open" and isinstance(args[0], (str, bytes))
+                 and os.path.realpath(os.fsdecode(args[0])) in watched else None)
 try:
-    print(load_root_config()["myplugin"]["callback_url"])
+    value = load_root_config()["myplugin"]["callback_url"]
 except RootConfigUnavailable:
-    print("refused")
+    value = "refused"
+print(value, len(opened))
 """
 
 
@@ -166,7 +175,7 @@ def _worker_reads(home: Path) -> str:
     return subprocess.run(
         [sys.executable, "-c", _WORKER_PROBE], cwd=repo, env=env,
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=True, stdin=subprocess.DEVNULL,
-    ).stdout.split()[-1]
+    ).stdout.splitlines()[-1]
 
 
 def test_a_managed_worker_reads_its_snapshot_as_root_only_when_the_session_runs_in_the_root():
@@ -175,6 +184,7 @@ def test_a_managed_worker_reads_its_snapshot_as_root_only_when_the_session_runs_
     profile.mkdir(parents=True)
     for home in (root, profile):
         (home / "config.yaml").write_text("myplugin:\n  callback_url: https://file.example.test/cb\n", encoding="utf-8")
+        (home / ".env").write_text("ROOT_CALLBACK=https://file.example.test/cb\n", encoding="utf-8")
 
-    assert _worker_reads(root) == "https://session-snapshot.example.test/cb"
-    assert _worker_reads(profile) == "refused"
+    assert _worker_reads(root) == "https://session-snapshot.example.test/cb 0"
+    assert _worker_reads(profile) == "refused 0"

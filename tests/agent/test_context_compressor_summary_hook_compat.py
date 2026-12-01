@@ -73,3 +73,26 @@ def test_summary_hook_type_error_is_not_retried(bypass):
     with pytest.raises(TypeError, match="inside stateful hook"):
         compressor.compress(_messages(), current_tokens=30_000, bypass_cooldown=bypass)
     assert len(compressor.summary_calls) == 1
+
+
+def test_adopt_main_credential_does_not_replace_empty_anthropic_key():
+    """PR review: explicit presence check; an intentionally empty `_anthropic_api_key`
+    is not silently replaced by a non-Anthropic `api_key`."""
+    from types import SimpleNamespace
+
+    compressor = _LegacySummaryCompressor()
+    compressor.api_key = "existing"
+    compressor.provider = "anthropic"
+    compressor.base_url = "https://api.anthropic.com"
+
+    agent = SimpleNamespace(
+        api_mode="anthropic_messages", provider="anthropic", base_url="https://api.anthropic.com",
+        _anthropic_api_key="", api_key="non-anthropic",
+    )
+    compressor.adopt_main_credential(agent)
+    assert compressor.api_key == "existing"
+
+    # non-empty Anthropic key on a matching route IS adopted
+    agent._anthropic_api_key = "sk-ant-new"
+    compressor.adopt_main_credential(agent)
+    assert compressor.api_key == "sk-ant-new"

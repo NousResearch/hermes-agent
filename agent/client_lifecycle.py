@@ -849,16 +849,19 @@ class ClientLifecycleMixin:
     def _token_is_another_pool_seat(self, token: str) -> bool:
         """``resolve_anthropic_token`` answers with the pool's FIRST available seat, not the one this
         agent leases: once a rotated-away seat's 401 bench runs out, adopting it would swap the live key
-        for the revoked one and undo the rotation (#138469). Read the store the resolver just read."""
+        for the revoked one and undo the rotation (#138469). Read a read-only snapshot of the store the
+        resolver just read (``load_pool`` would seed/prune/persist); fail closed if it cannot be read."""
         leased = getattr(self, "_credential_pool_entry_id", None)
         if getattr(self, "_credential_pool", None) is None or not leased:
             return False
         try:
-            from agent.credential_pool import load_pool
-            seats = load_pool("anthropic").entries()
+            from agent.credential_pool import PooledCredential
+            from hermes_cli.auth import read_credential_pool
+            raw = read_credential_pool("anthropic")
+            seats = [PooledCredential.from_dict("anthropic", p) for p in raw if isinstance(p, dict)]
         except Exception:
             logger.debug("Anthropic pool read for credential refresh failed", exc_info=True)
-            return False
+            return True
         return any(seat.id != leased and seat.runtime_api_key == token for seat in seats)
 
     def _try_refresh_anthropic_client_credentials(self) -> bool:

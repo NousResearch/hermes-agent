@@ -42,7 +42,12 @@ class SummaryDispatchMixin:
         from hermes_cli.route_identity import normalize_route_base_url
 
         anthropic = getattr(agent, "api_mode", None) == "anthropic_messages"
-        live = getattr(agent, "_anthropic_api_key" if anthropic else "api_key", None) or getattr(agent, "api_key", None)
+        key_attr = "_anthropic_api_key" if anthropic else "api_key"
+        # Explicit presence check: an intentionally empty key is not silently replaced by api_key;
+        # only a missing/None attribute falls back.
+        live = getattr(agent, key_attr, None)
+        if live is None:
+            live = getattr(agent, "api_key", None)
         if not live or live == self.api_key:
             return
         same_provider = str(self.provider or "").strip().lower() == str(getattr(agent, "provider", "") or "").strip().lower()

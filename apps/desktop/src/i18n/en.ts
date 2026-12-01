@@ -4751,6 +4751,7 @@ export const en: Translations = {
     gatewayDisconnected: 'Hermes is offline right now. Reconnect, then send it again.',
     reconnect: 'Reconnect',
     sudoSendFailed: 'Could not send sudo password',
+    sudoRequestClosed: 'The command stopped waiting for the password. Run it again.',
     secretSendFailed: 'Could not send secret',
     sudoTitle: 'Administrator password',
     sudoDesc:

@@ -5417,6 +5417,7 @@ export const esOverrides = {
     gatewayDisconnected: 'Hermes está sin conexión ahora mismo. Reconéctate y vuelve a enviarlo.',
     reconnect: 'Reconectar',
     sudoSendFailed: 'No se pudo enviar la contraseña sudo',
+    sudoRequestClosed: 'El comando dejó de esperar la contraseña. Ejecútalo de nuevo.',
     secretSendFailed: 'No se pudo enviar el secreto',
     sudoTitle: 'Contraseña de administrador',
     sudoDesc:

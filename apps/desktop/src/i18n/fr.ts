@@ -5441,6 +5441,7 @@ export const frOverrides = {
     gatewayDisconnected: "La Gateway Hermes n'est pas connectée",
     reconnect: 'Se reconnecter',
     sudoSendFailed: "Impossible d'envoyer le mot de passe sudo",
+    sudoRequestClosed: "La commande n'attend plus le mot de passe. Relancez-la.",
     secretSendFailed: "Impossible d'envoyer le secret",
     sudoTitle: 'Mot de passe administrateur',
     sudoDesc:

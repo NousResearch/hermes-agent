@@ -83,7 +83,7 @@ function SudoDialog({ sessionId }: { sessionId: string | null }) {
         // The request already expired or was answered elsewhere: a typed password went nowhere,
         // so say so instead of closing as if it had been sent. A cancel needs no answer.
         if (!delivered && value) {
-          notifyError(new Error(copy.sudoSendFailed), copy.sudoSendFailed)
+          notifyError(new Error(copy.sudoRequestClosed), copy.sudoSendFailed)
         }
 
         triggerHaptic('submit')
@@ -99,7 +99,7 @@ function SudoDialog({ sessionId }: { sessionId: string | null }) {
         setSubmitting(false)
       }
     },
-    [copy.gatewayDisconnected, copy.sudoSendFailed, gateway, request]
+    [copy.gatewayDisconnected, copy.sudoRequestClosed, copy.sudoSendFailed, gateway, request]
   )
 
   // Cancel → empty password. The backend treats an empty sudo response as a

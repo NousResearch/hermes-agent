@@ -40,7 +40,8 @@ def test_dispatch_projects_with_scope_resolved_schema():
     strict_handler.__module__ = "tools.test"
     loose_handler = MagicMock(return_value='{"ok": true}')
     loose_handler.__module__ = "tools.test"
-    reg._tools["shared"] = _entry("shared", _schema(additional=True), loose_handler)
+    reg._tools["shared"] = _entry(
+        "shared", _schema(additional=True), loose_handler, project_unknown_args=True)
     reg._scoped_tools["profile_A"] = {
         "shared": _entry("shared", _schema(additional=False), strict_handler, project_unknown_args=True)
     }

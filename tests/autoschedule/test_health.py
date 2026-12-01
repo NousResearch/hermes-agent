@@ -8,6 +8,7 @@ seconds of subprocess time per unit test.
 from __future__ import annotations
 
 import subprocess
+import sys
 from types import SimpleNamespace
 
 from autoschedule.health import (
@@ -15,6 +16,7 @@ from autoschedule.health import (
     HealthReport,
     default_checks,
     format_health,
+    monitor_command,
     run_health,
 )
 
@@ -81,6 +83,18 @@ def test_a_hanging_or_broken_runner_fails_only_its_own_check():
     broken = [r for r in report.results if not r.ok]
     assert len(broken) == 1
     assert "runner failed" in broken[0].detail
+
+
+def test_monitor_command_is_the_real_entry_point():
+    """The doc and any installed monitor job must run THIS argv.
+
+    One string in code means the monitor paragraph cannot drift from the entry
+    point; a monitor that runs something else would prove nothing about gates.
+    """
+    command = monitor_command()
+
+    assert command[0] == sys.executable
+    assert command[1:] == ["-m", "autoschedule.run_cycle", "--health"]
 
 
 def test_empty_report_is_not_ok():

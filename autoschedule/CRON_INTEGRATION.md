@@ -14,6 +14,23 @@ and `cron/job_definition.py` at commit 8fc0374447).
   width, diff-able) plus the next runnable job exactly as `get_next_job()` would
   hand it to the tick. This is what a phase-1 monitor (or a human) reads; it
   consults no gate and writes nothing.
+- `python -m autoschedule.run_cycle --jobs [--limit N]` — read-only job rows
+  (all statuses) with the durable error collapsed to one line: the answer to
+  "why is a job blocked", which counts alone cannot give.
+- `python -m autoschedule.run_cycle --health` — the repo's own quality gates
+  over THIS package (ruff check, ruff format, the `ty` type-gate) as one
+  verdict; a red gate exits non-zero, which is the cron-monitor contract. The
+  argv a monitor job runs comes from `autoschedule.health.monitor_command()` —
+  the doc and the job share that string instead of transcribing it.
+
+## Phase-1 monitor (available, install stays an operator action)
+
+The monitor is a SECOND cron job (script job, same seam as the cycle) whose
+stdout is the health verdict and whose non-zero exit feeds the cron error path.
+The docstring's one-job contract stays: a monitor job is created only when the
+operator decides to, with the argv from `monitor_command()` and the same PAUSED
+default — installing scheduled work is an operator action, not a side effect of
+developing the feature.
 
 ## Goal
 

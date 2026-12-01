@@ -5,11 +5,16 @@ had to know all three invocations — and a cron monitor had no single verdict t
 watch. This bundles them into bounded subprocess runs and returns one compact
 report; it never writes, never consults an execution gate, and a runner that
 hangs is bounded like every other subprocess in this package.
+
+Also carries :func:`monitor_command` — the argv a cron phase-1 monitor runs —
+so the design doc and any installed monitor job share one string with the code
+instead of transcribing it.
 """
 
 from __future__ import annotations
 
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -97,6 +102,15 @@ def run_health(
                 CheckResult(name=name, ok=False, detail=f"runner failed: {exc}")
             )
     return report
+
+
+def monitor_command() -> list[str]:
+    """The argv a cron phase-1 monitor runs — one source, doc + job share it.
+
+    Keeping the string here means the CRON_INTEGRATION monitor paragraph and
+    any installed monitor job cannot drift apart from the real entry point.
+    """
+    return [sys.executable, "-m", "autoschedule.run_cycle", "--health"]
 
 
 def format_health(report: HealthReport) -> str:

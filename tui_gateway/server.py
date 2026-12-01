@@ -1307,7 +1307,7 @@ def _get_usage(agent) -> dict:
     usage.update(status_bar_extras(agent))
     # Live count of background/async subagents (CLI status bar ⛓ parity, same async_delegation registry).
     with contextlib.suppress(Exception):
-        from tools.async_delegation import active_count as _async_active_count
+        from agent.subagents.background import active_count as _async_active_count
         usage["active_subagents"] = _async_active_count()
     # Dev-only live credits-spent readout, gated on HERMES_DEV_CREDITS so the payload stays clean otherwise.
     if is_truthy_value(os.environ.get("HERMES_DEV_CREDITS")):
@@ -1508,7 +1508,7 @@ def _session_info(agent, session: dict | None = None) -> dict:
             info["skills"] = get_available_skills()
     info["mcp_servers"] = []
     with contextlib.suppress(Exception):
-        from tools.mcp_tool_discovery import get_mcp_status
+        from tools.mcp.discovery import get_mcp_status
         info["mcp_servers"] = get_mcp_status()
     with contextlib.suppress(Exception):
         info["system_prompt"] = (
@@ -1796,7 +1796,7 @@ def _pet_is_cancelled(token: str) -> bool:
         return token in _pet_cancelled
 
 
-# ── Spawn-tree snapshots: the TUI owns subagent state (/agents overlay; registry in tools/delegate_tool), posts
+# ── Spawn-tree snapshots: the TUI owns subagent state (/agents overlay; registry in agent/subagents/registry.py), posts
 # the final tree on turn-complete and /replay fetches by session_id + filename. Layout: spawn-trees/<sid>/<ts>.json
 
 
@@ -1878,24 +1878,6 @@ def _start_usage_ticker(sid: str, agent, interval: float = 1.0) -> tuple[threadi
 
 
 # ── Methods: tools & system ──────────────────────────────────────────
-
-
-def _session_processes(session: dict) -> list:
-    """Background processes owned by this session (registry session_key match)."""
-    # Drain completion notifications that arrived during this turn. The background poller handles
-    # between-turn delivery; this is the safety net for events that arrived mid-turn. Ownership filter
-    # (#42674, #35652): a turn finishing in session B must not consume an event that belongs to session A.
-    # The registry requeues every addressed event this session cannot positively claim; the poller then
-    # delivers it to a live owner or drops an orphan.
-    from tools.process_registry import process_registry
-    key = str(session.get("session_key") or "")
-    owned = []
-    for entry in process_registry.list_sessions():
-        proc = process_registry.get(entry["session_id"])
-        if proc is not None and str(getattr(proc, "session_key", "") or "") == key:
-            entry["output_tail"] = (proc.output_buffer or "")[-4000:]  # the 200-char list preview is too thin for the viewer
-            owned.append(entry)
-    return owned
 
 
 # Serialize reload.mcp (runs on the pool): overlapping shutdown+discover pairs would leave the registry half-built.
@@ -1994,6 +1976,7 @@ from . import (
     methods_config_set as _methods_config_set, methods_images as _methods_images,
     methods_profiles as _methods_profiles, methods_prompt as _methods_prompt, methods_session as _methods_session,
     methods_tools as _methods_tools, methods_tools_plugin_servers as _methods_tools_plugin_servers,
+    methods_tools_processes as _methods_tools_processes,
     methods_projects as _methods_projects, methods_session_foreign as _methods_session_foreign,
     methods_session_control as _methods_session_control, methods_subagents as _methods_subagents,
     methods_vault as _methods_vault, methods_free_tier as _methods_free_tier,
@@ -2009,7 +1992,8 @@ for _m in (
     _prompt_attachments, _session_history, _agent_callbacks, _session_auto_continue, _plugin_inject, _rpc_dispatch,
     _methods_complete_helpers, _methods_slash, _methods_voice, _methods_browser,
     _methods_session, _methods_prompt, _methods_config,
-    _methods_config_set, _methods_complete, _methods_tools, _methods_tools_plugin_servers, _methods_profiles, _methods_images,
+    _methods_config_set, _methods_complete, _methods_tools, _methods_tools_plugin_servers, _methods_tools_processes,
+    _methods_profiles, _methods_images,
     _methods_bot_relay, _prompt_turn, _billing_view, _methods_projects, _methods_session_foreign,
     _methods_session_control, _methods_subagents, _methods_vault, _methods_free_tier, _methods_connectors,
     _methods_connectors_account, _methods_display, _methods_display_watch, _methods_onboarding,

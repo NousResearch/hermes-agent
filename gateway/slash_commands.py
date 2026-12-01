@@ -505,7 +505,7 @@ class GatewaySlashCommandsMixin(
 
         # No running agent anywhere for this scope. Background delegations the session dispatched in an
         # earlier turn still count as "active": stop them; each returns as an interrupted completion.
-        from tools.async_delegation import interrupt_for_session
+        from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
                                             parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
         if (killed := await stop_chat_processes(processes)) or interrupted:

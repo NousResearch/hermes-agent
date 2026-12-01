@@ -1663,7 +1663,7 @@ class PhotonAdapter(BasePlatformAdapter):
         if self._http_client is None:
             raise RuntimeError("Photon adapter not connected")
         # Fresh client per call so this is safe from a worker thread with its own loop
-        # (send_message_tool via _run_async); the inbound loop keeps using _http_client.
+        # (send_message_tool via run_async); the inbound loop keeps using _http_client.
         async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
             resp = await client.post(self._sidecar_url(path), json=body, headers=self._sidecar_headers())
         if resp.status_code != 200:

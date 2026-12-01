@@ -55,7 +55,7 @@ def test_missing_key_raises(monkeypatch, tmp_path):
 def test_defaults_are_a_hosted_model_and_a_real_voice(tmp_path, captured_speech):
     """``voice`` is mandatory server-side (no default), so the handler always sends one."""
     from tools.tts_tool import _generate_mittwald_tts
-    from tools.tts_tool_openai import MITTWALD_TTS_VOICES
+    from speech.synthesis.openai_compatible import MITTWALD_TTS_VOICES
 
     _generate_mittwald_tts("hallo", str(tmp_path / "out.mp3"), {})
 
@@ -142,19 +142,19 @@ class TestMittwaldLanguageMapping:
         ("German", "German"), ("german", "German"), ("Beijing_Dialect", "Beijing_Dialect"),
         ("", None), (None, None), ("  ", None)])
     def test_mapping(self, value, expected):
-        from tools.tts_tool_openai import _mittwald_tts_language
+        from speech.synthesis.openai_compatible import _mittwald_tts_language
 
         assert _mittwald_tts_language(value) == expected
 
     def test_unknown_language_warns_but_is_still_sent(self, caplog):
-        from tools.tts_tool_openai import _mittwald_tts_language
+        from speech.synthesis.openai_compatible import _mittwald_tts_language
 
         with caplog.at_level("WARNING", logger="tools.tts_tool"):
             assert _mittwald_tts_language("Klingon") == "Klingon"
         assert "Klingon" in caplog.text
 
     def test_documented_values_are_all_accepted(self):
-        from tools.tts_tool_openai import MITTWALD_TTS_LANGUAGES, _mittwald_tts_language
+        from speech.synthesis.openai_compatible import MITTWALD_TTS_LANGUAGES, _mittwald_tts_language
 
         for language in MITTWALD_TTS_LANGUAGES:
             assert _mittwald_tts_language(language) == language
@@ -181,7 +181,7 @@ class TestMittwaldWiring:
 
     def test_name_is_reserved_for_the_builtin(self):
         from agent.tts_registry import _BUILTIN_NAMES
-        from tools.tts_command_provider import BUILTIN_TTS_PROVIDERS
+        from speech.command_provider import BUILTIN_TTS_PROVIDERS
 
         assert "mittwald" in BUILTIN_TTS_PROVIDERS
         assert "mittwald" in _BUILTIN_NAMES

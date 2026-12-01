@@ -17,7 +17,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 # Stale-module bridge: this module binds ``utils.mkstemp_beside`` at import time, so a fresh
 # import in a post-pull updater process (pre-handoff purge keeps root modules cached) dies
@@ -564,16 +564,60 @@ def _count_session_rows(path: Path) -> Optional[tuple[int, int]]:
     return None if isinstance(admin, AdminUnsupported) else admin.session_row_counts()
 
 
+def _count_kanban_rows(path: Path) -> Optional[tuple[int, int]]:
+    """Return ``(tasks, task_events)`` stored in a Kanban database *path*.
+
+    Read-only and best effort. ``None`` keeps the import's existing fail-open
+    behavior for SQLite files whose schema is not a Kanban board.
+    """
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(read_only_db_uri(path), uri=True)  # health: allow HX015 -- read-only row count of an import target, closed before the restore writes
+    except sqlite3.Error:
+        return None
+    try:
+        tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        events = conn.execute("SELECT COUNT(*) FROM task_events").fetchone()[0]
+        return int(tasks), int(events)
+    except (sqlite3.Error, TypeError, ValueError):
+        return None
+    finally:
+        conn.close()
+
+
+def _print_replaced_data_warnings(
+    db_shrunk: list[tuple[str, tuple[int, int], tuple[int, int]]],
+    kanban_shrunk: list[tuple[str, tuple[int, int], tuple[int, int]]],
+    recovery_hint: Callable[[], str],
+) -> None:
+    """Report overwritten session and Kanban history without blocking an older restore."""
+    # The backup predates work that is now overwritten. Say so: the reported
+    # incident was twelve sessions disappearing with nothing logged anywhere
+    # (issue #100960); a Kanban board loses cards the same way (#137157).
+    for rows, title, units in (
+        (db_shrunk, "Session data", ("session(s)", "message(s)")),
+        (kanban_shrunk, "Kanban board data", ("task(s)", "event(s)")),
+    ):
+        if not rows:
+            continue
+        print(f"\n  ⚠ {title} replaced by older backup contents:")
+        for rel, before, after in rows:
+            print(f"    {rel}: {before[0]} {units[0]} / {before[1]} {units[1]} -> {after[0]} / {after[1]}")
+        print(f"    Anything recorded after the backup was taken is not in it. {recovery_hint()}")
+
+
 def _import_db_member(
     zf: zipfile.ZipFile,
     member: str,
     target: Path,
     new_file_mode: Optional[int] = None,
-) -> None:
+    count_staged: Optional[Callable[[Path], Any]] = None,
+) -> Any:
     from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
     try:
         with exclusive_maintenance([target.absolute().parent, target.resolve().parent]):
-            _import_db_member_exclusive(zf, member, target, new_file_mode)
+            return _import_db_member_exclusive(zf, member, target, new_file_mode, count_staged)
     except OwnershipConflict as exc:
         raise OSError(str(exc)) from exc
 
@@ -583,7 +627,8 @@ def _import_db_member_exclusive(
     member: str,
     target: Path,
     new_file_mode: Optional[int] = None,
-) -> None:
+    count_staged: Optional[Callable[[Path], Any]] = None,
+) -> Any:
     """Publish a SQLite ``.db`` member onto *target* without replacing its inode.
 
     ``_extract_member_atomically`` publishes with a rename.  For an ordinary
@@ -602,7 +647,10 @@ def _import_db_member_exclusive(
     on the imported data, and the sidecars are handled there.
 
     Raises ``OSError`` when the database could not be replaced safely, so the
-    caller reports a skipped file instead of counting a silent success.
+    caller reports a skipped file instead of counting a silent success. Returns
+    ``count_staged`` applied to the restored copy (the archive's bytes, not the
+    live file a writer may have refilled since); ``None`` without a counter or
+    when no live database was replaced.
     """
     if not target.exists():
         # "Missing" is not "unheld": a gateway or dashboard that had the database open when it
@@ -617,7 +665,7 @@ def _import_db_member_exclusive(
                 "leave them writing an invisible database. Stop those processes and re-run the import."
             )
         _extract_member_atomically(zf, member, target, new_file_mode)
-        return
+        return None
 
     # The database keeps its own mode/ownership: the bytes come from the
     # archive but the file does not, so the archive has no say in either.
@@ -652,11 +700,14 @@ def _import_db_member_exclusive(
             )
         restore_file_owner(target, owner)
         restore_file_mode(target, mode)
+        return count_staged(Path(tmp_name)) if count_staged else None
     finally:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
+        # The staged count opens the copy read-only, which can leave its own -shm beside it.
+        for leftover in (tmp_name, f"{tmp_name}-wal", f"{tmp_name}-shm"):
+            try:
+                os.unlink(leftover)
+            except OSError:
+                pass
 
 
 def _get_config_path_value(data: dict[str, Any], dotted: tuple[str, ...]) -> Any:

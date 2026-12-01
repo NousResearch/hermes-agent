@@ -984,6 +984,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             lock_acquired = True
         except Exception as e:
             logger.warning("[%s] Could not acquire session lock (non-fatal): %s", self.name, e)
+        self._register_lid_mapping_dir(self._profile_home, self._session_path)
         try:
             if not await asyncio.to_thread(self._ensure_bridge_deps, bridge_path.parent):
                 return False

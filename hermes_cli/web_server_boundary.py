@@ -26,6 +26,22 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 _DESKTOP_ATTACHMENT_WS_MAX_BYTES = 384 * 1024 * 1024
 
 
+class DashboardAuthRefusal(SystemExit):
+    """The auth gate refused a gated bind because no sign-in provider is registered.
+
+    ``code`` is the actionable message, as for any ``SystemExit(<message>)``: the standalone
+    dashboard prints it and exits 1, and the gateway's Webapp listener reports it as its fallback
+    reason. The type lets the gateway tell this refusal apart from other exits: it leaves with
+    EX_CONFIG when the configuration decided it, and with 1 (restarted) when ``retryable``, i.e. a
+    plugin that could register a provider failed to load or plugin loading had not finished
+    (``gateway.run_bootstrap``).
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
 def _dashboard_public_hosts() -> frozenset[str]:
     """Return the exact hostname declared by ``dashboard.public_url``.
 

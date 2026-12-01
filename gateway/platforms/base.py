@@ -484,7 +484,7 @@ def unauthorized_action_notice(platform: Any) -> str:
 async def ssrf_redirect_guard(response):
     """Re-validate each redirect target (a public URL 302-ing to http://169.254.169.254/ would
     bypass the pre-flight is_safe_url()). Async because httpx awaits response event hooks."""
-    from tools.url_safety import is_safe_url, redirect_target_from_response
+    from utils.url_safety import is_safe_url, redirect_target_from_response
     redirect_url = redirect_target_from_response(response)
     if redirect_url and not is_safe_url(redirect_url):
         raise ValueError(f"Blocked redirect to private/internal address: {safe_url_for_log(redirect_url)}")
@@ -647,7 +647,7 @@ async def _cache_media_from_url(url: str, ext: str, retries: int, *, media_type:
                                 cache_fn, log_label: str) -> str:
     """Shared downloader behind ``cache_*_from_url``: SSRF-checked (pre-flight + per-redirect;
     raises ValueError), size-capped, linear-backoff retries on timeouts / 429 / 5xx."""
-    from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
+    from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
     import httpx
     if not is_safe_url(url):
         raise ValueError(f"Blocked unsafe URL (SSRF protection): {safe_url_for_log(url)}")
@@ -688,8 +688,8 @@ get_audio_cache_dir, cleanup_audio_cache = _cache_dir_accessors(
 
 def cache_audio_from_bytes(data: bytes, ext: str = ".ogg") -> str:
     """Save raw audio bytes to the cache (container-sniffed ext); return the path."""
-    # tools.audio_container is the ONE owner of container detection (outbound TTS repair + here).
-    from tools.audio_container import sniff_audio_ext
+    # speech.audio_container is the ONE owner of container detection (outbound TTS repair + here).
+    from speech.audio_container import sniff_audio_ext
     validate_inbound_media_size(len(data), media_type="audio")
     return _write_cache_file(get_audio_cache_dir(), "audio", sniff_audio_ext(data, ext), data)
 
@@ -1033,7 +1033,7 @@ def validate_media_delivery_path(path: str, session_key: str = "") -> Optional[s
     (``HERMES_MEDIA_DELIVERY_STRICT=1``, public bots where prompt injection must not exfiltrate
     host secrets): MUST be under a Hermes cache, an operator root (``HERMES_MEDIA_ALLOW_DIRS``),
     or freshly produced within the recency window. Symlinks are resolved before any check."""
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if not host_feature_enabled("media_delivery") or not (candidate := _normalize_media_tag_path(path)):
         return None
     try:
@@ -1499,6 +1499,8 @@ class TextDebounceState:
     task: asyncio.Task | None
     first_ts: float
     last_ts: float
+    # Turns neither this buffer nor the pending slot could join, in arrival order (each becomes the buffer when it flushes).
+    queued: list[MessageEvent] = dataclasses.field(default_factory=list)
 
     def cancel_timer(self, *, unless: asyncio.Task | None = None) -> None:
         """Cancel the pending flush timer (if live and not ``unless``)."""
@@ -1692,6 +1694,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
             if event.text:
                 existing.text = BasePlatformAdapter._merge_caption(existing.text, event.text)
             existing.absorb_turn_input(event)
+            existing.absorb_reply_context(event)  # on a conflict the slot keeps the first (#62088)
             if existing_is_photo or incoming_is_photo:
                 existing.message_type = MessageType.PHOTO
             elif existing_type == MessageType.TEXT and event.message_type != MessageType.TEXT:
@@ -1707,6 +1710,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
             if event.text:
                 existing.text = _append_text(existing.text, event.text)
             existing.absorb_turn_input(event)
+            existing.absorb_reply_context(event)
             return
     pending_messages[session_key] = event
 
@@ -1846,6 +1850,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         self._detached_fatal_tasks: set = set()
         # Lock takeover armed only for the initial connect of ``gateway run --replace``.
         self._platform_lock_takeover_allowed = self._platform_lock_takeover_attempted = False
+        # The ``{scope}_lock`` fatal code last set for a holder on this home (read by gateway.restart).
+        self._platform_lock_own_home_code: Optional[str] = None
         # Per-session interrupt Event + owner Task: without the owner map an old task's finally
         # could drop a newer guard.
         self._active_sessions: dict[str, asyncio.Event] = {}
@@ -2110,8 +2116,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Acquire a scoped lock for this adapter; True on success. A live cross-HERMES_HOME
         holder is replaced only when the runner armed this adapter for its initial
         ``--replace`` connect (the status module validates ownership and terminates)."""
-        from gateway.status import acquire_scoped_lock, scoped_lock_owner_label, take_over_scoped_lock_holder
+        from gateway.status import acquire_scoped_lock, take_over_scoped_lock_holder
         from gateway.status_lock_dir import ScopedLockDirUnusable
+        from gateway.status_scoped_locks import scoped_lock_conflict
         self._platform_lock_scope, self._platform_lock_identity = scope, identity
         lock_meta = {"platform": self.platform.value}
         try:
@@ -2146,16 +2153,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 if acquired:
                     logger.info("[%s] Acquired %s after taking over PID %d", self.name, resource_desc, owner_pid)
                     return True
-        owner_pid = existing.get('pid') if isinstance(existing, dict) else None
-        # Scoped locks are machine-global: name the owning profile so the operator knows WHICH
-        # gateway.
-        owner_profile = scoped_lock_owner_label(existing)
-        pid_part = f" (PID {owner_pid})" if owner_pid else ""
-        holder = f" by the '{owner_profile}' profile gateway{pid_part}" if owner_profile else pid_part
-        remedy = (f" Stop that gateway first (hermes --profile {owner_profile} gateway stop)."
-                  if owner_profile else " Stop the other gateway first.")
-        message = f"{resource_desc} already in use{holder}.{remedy}"
-        logger.error('[%s] %s', self.name, message)
+        message, own_home = scoped_lock_conflict(existing, resource_desc)
+        (logger.warning if own_home else logger.error)('[%s] %s', self.name, message)
+        self._platform_lock_own_home_code = f'{scope}_lock' if own_home else None  # #131875
         self._set_fatal_error(f'{scope}_lock', message, retryable=True)
         return False
 
@@ -2539,7 +2539,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 history.remove(last_reply)
         if not history:
             return None
-        from gateway.run import _collect_history_media_paths  # lazy: gateway.run imports us
+        from gateway.run_media_append import _collect_history_media_paths  # lazy: it imports us
         return _collect_history_media_paths(history)
 
     async def _bounded_history_media_paths_for_session(self, session_key: str) -> Optional[set]:
@@ -3002,7 +3002,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         headings/bullets flattened, units expanded). Chunking and delivery limits are the TTS tool's
         job."""
         try:
-            from tools.tts_text_normalize import prepare_spoken_text
+            from speech.synthesis.text_normalize import prepare_spoken_text
             return prepare_spoken_text(text, max_chars=None)
         except Exception:
             # Keep auto-TTS best-effort if the normalizer ever fails.
@@ -3670,21 +3670,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return result
 
     def _can_merge_text_debounce_events(self, existing: MessageEvent, event: MessageEvent) -> bool:
-        """Return True when two text debounce events came from the same sender."""
+        """Same sender, and not replies to different messages (a merged event keeps one reply)."""
+        return existing.same_burst_sender(event) and not existing.reply_context_conflicts(event)
 
-        def _identity(candidate: MessageEvent) -> tuple[str, ...] | None:
-            source = getattr(candidate, "source", None)
-            if source is None:
-                return None
-            platform = _platform_name(getattr(source, "platform", None))
-            sender = getattr(source, "user_id_alt", None) or getattr(source, "user_id", None)
-            if sender:
-                return (platform, str(sender))
-            if getattr(source, "chat_type", None) in {"dm", "private"} and getattr(source, "chat_id", None):
-                return (platform, "dm", str(source.chat_id))
-            return None
-        existing_sender = _identity(existing)
-        return existing_sender is not None and existing_sender == _identity(event)
+    def _pending_takes_text(self, pending: MessageEvent, event: MessageEvent) -> bool:
+        """The slot can absorb debounced text: ``merge_pending_message_event`` joins it into a TEXT
+        or media slot and would REPLACE any other (a queued location)."""
+        return self._can_merge_text_debounce_events(pending, event) and (
+            pending.message_type == MessageType.TEXT or bool(pending.media_urls))
 
     def _text_debounce_delay(self, session_key: str) -> float:
         """Return bounded busy-text debounce delay for ``session_key``."""
@@ -3706,23 +3699,21 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             state = store.get(session_key)
             if state is not None and not self._can_merge_text_debounce_events(state.event, event):
                 existing_pending = self._pending_messages.get(session_key)
-                if existing_pending is not None and self._can_merge_text_debounce_events(existing_pending, event):
+                if existing_pending is not None and self._pending_takes_text(existing_pending, event):
                     merge_pending_message_event(self._pending_messages, session_key, event, merge_text=True)
+                    return
+                # Neither slot nor buffer can take it without a wrong quote: it waits as its own turn.
+                if state.queued and self._can_merge_text_debounce_events(state.queued[-1], event):
+                    state.queued[-1].absorb_debounced_text(event)
+                else:
+                    state.queued.append(event)
                 return
         now = time.monotonic()
         if state is None:
             state = TextDebounceState(event=event, task=None, first_ts=now, last_ts=now)
             store[session_key] = state
         else:
-            if event.text:
-                state.event.text = _append_text(state.event.text, event.text)
-            state.event.absorb_reply_expected(event)
-            latest_message_id = getattr(event, "message_id", None)
-            latest_anchor = latest_message_id or getattr(event, "reply_to_message_id", None)
-            if latest_message_id is not None:
-                state.event.message_id = str(latest_message_id)
-            if latest_anchor is not None and hasattr(state.event, "reply_to_message_id"):
-                state.event.reply_to_message_id = str(latest_anchor)
+            state.event.absorb_debounced_text(event)
             state.last_ts = now
         state.cancel_timer()
         delay = self._text_debounce_delay(session_key)
@@ -3750,10 +3741,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         state.cancel_timer(unless=asyncio.current_task())
         state.task = None
         pending = self._pending_messages.get(session_key)
-        if pending is not None and not self._can_merge_text_debounce_events(pending, state.event):
+        if pending is not None and not self._pending_takes_text(pending, state.event):
             return False
         store.pop(session_key, None)
         merge_pending_message_event(self._pending_messages, session_key, state.event, merge_text=True)
+        if state.queued:  # the next waiting turn becomes the buffer; the drain flushes it after this one
+            now = time.monotonic()
+            store[session_key] = TextDebounceState(
+                event=state.queued[0], task=None, first_ts=now, last_ts=now, queued=state.queued[1:])
         return True
 
     def _discard_text_debounce(self, session_key: str) -> None:

@@ -9,9 +9,8 @@ hooks/middleware) plus registry pass-throughs.
 import os
 import json
 import re
-import asyncio
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from contextvars import ContextVar
 import logging
 import threading
@@ -24,6 +23,10 @@ from tools.registry import (
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN
 from toolsets import resolve_toolset, validate_toolset
 from tools.arg_coercion import coerce_tool_args
+from tools.context import CallIds
+# A process that started on a release up to v0.23.5 keeps the modules it has loaded after an update;
+# their functions import these two names from this file. Remove at v0.27.0.
+from tools.context import CallIds as _CallIds, run_async as _run_async
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 
 logger = logging.getLogger(__name__)
@@ -61,90 +64,6 @@ def _is_dispatcher_owned_worker() -> bool:
         return is_dispatcher_owned_worker_context()
     except Exception:
         return True
-
-
-# --- Async bridging (single source of truth; registry.dispatch uses it too) ---
-# Loops are persistent (never asyncio.run per call): cached httpx/AsyncOpenAI
-# clients stay bound to a live loop, so their GC cleanup can't hit "Event loop
-# is closed". Main thread shares one loop; worker threads own thread-local loops.
-
-_tool_loop = None          # persistent loop for the main (CLI) thread
-_tool_loop_lock = threading.Lock()
-_worker_thread_local = threading.local()  # per-worker-thread persistent loops
-
-
-def _get_tool_loop():
-    """Long-lived event loop for async tool handlers on the main thread."""
-    global _tool_loop
-    with _tool_loop_lock:
-        if _tool_loop is None or _tool_loop.is_closed():
-            _tool_loop = asyncio.new_event_loop()
-        return _tool_loop
-
-
-def _get_worker_loop():
-    """Persistent event loop for the current worker thread (thread-local)."""
-    loop = getattr(_worker_thread_local, 'loop', None)
-    if loop is None or loop.is_closed():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        _worker_thread_local.loop = loop
-    return loop
-
-
-def _run_async(coro):
-    """Run a coroutine from sync code; safe under a running loop (gateway/RL env)."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop and loop.is_running():
-        # Inside a running loop: run in a fresh thread whose loop we keep a
-        # reference to, so on timeout we can cancel the task inside it
-        # (ThreadPoolExecutor.cancel() is a no-op on a running worker).
-        import concurrent.futures
-        worker_loop: Optional[asyncio.AbstractEventLoop] = None
-        loop_ready = threading.Event()
-
-        def _run_in_worker():
-            nonlocal worker_loop
-            worker_loop = asyncio.new_event_loop()
-            loop_ready.set()
-            try:
-                asyncio.set_event_loop(worker_loop)
-                return worker_loop.run_until_complete(coro)
-            finally:
-                try:  # drain tasks still pending after an external cancel
-                    pending = asyncio.all_tasks(worker_loop)
-                    for t in pending:
-                        t.cancel()
-                    if pending:
-                        worker_loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-                except Exception:
-                    pass
-                worker_loop.close()
-
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        # Carry profile + approval/sudo context so get_hermes_home() resolves correctly.
-        from tools.thread_context import propagate_context_to_thread
-        future = pool.submit(propagate_context_to_thread(_run_in_worker))
-        try:
-            return future.result(timeout=300)
-        except concurrent.futures.TimeoutError:
-            # Cancel inside the worker's own loop so the thread can wind down.
-            if loop_ready.wait(timeout=1.0) and worker_loop is not None:
-                try:
-                    for t in asyncio.all_tasks(worker_loop):
-                        worker_loop.call_soon_threadsafe(t.cancel)
-                except RuntimeError:
-                    pass  # loop already closed
-            raise
-        finally:
-            pool.shutdown(wait=False)  # never block the caller on a stuck coroutine
-
-    if threading.current_thread() is not threading.main_thread():
-        return _get_worker_loop().run_until_complete(coro)
-    return _get_tool_loop().run_until_complete(coro)
 
 
 # --- Tool discovery (importing each tools/*.py triggers registry.register) ---
@@ -572,7 +491,7 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
     except Exception as e:  # pragma: no cover — never break tool loading
         logger.warning("Tool search assembly skipped: %s", e)
 
-    from tools.hosted_tool_policy import hosted_tool_refusal
+    from tools.context import hosted_tool_refusal
     # A hosted scope runs only its allowlist (the tool_search bridge included): advertising the
     # rest would only earn refusals.
     return [tool for tool in filtered_tools if hosted_tool_refusal(tool["function"]["name"]) is None]
@@ -676,21 +595,6 @@ def _sanitize_tool_error(error_msg: str) -> str:
     return f"[TOOL_ERROR] {sanitized}"
 
 
-@dataclass(frozen=True)
-class _CallIds:
-    """Identity fields of one tool call, threaded through hooks and middleware."""
-    task_id: Optional[str] = None
-    session_id: Optional[str] = None
-    tool_call_id: Optional[str] = None
-    turn_id: Optional[str] = None
-    api_request_id: Optional[str] = None
-    conversation_id: Optional[str] = None  # compression-stable root (agent.prompt_cache_scope.conversation_id)
-
-    def hook_kwargs(self) -> dict[str, str]:
-        """Same fields with None -> "" (hook/middleware wire contract)."""
-        return {k: v or "" for k, v in asdict(self).items()}
-
-
 def _tool_result_observer_fields(tool_name: str, result: Any) -> tuple[str, Optional[str], Optional[str]]:
     """Derive (status, error_type, error_message) from a tool result for observer hooks."""
     try:
@@ -728,7 +632,7 @@ def _emit_post_tool_call_hook(
             status, error_type, error_message = _tool_result_observer_fields(function_name, result)
         invoke_hook(
             "post_tool_call", tool_name=function_name, args=function_args, result=result,
-            **_CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id).hook_kwargs(),
+            **CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id).hook_kwargs(),
             duration_ms=duration_ms, status=status, error_type=error_type, error_message=error_message,
             middleware_trace=list(middleware_trace or []),
         )
@@ -738,7 +642,7 @@ def _emit_post_tool_call_hook(
 
 def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                           enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
-                          ids: Optional[_CallIds] = None):
+                          ids: Optional[CallIds] = None):
     """Handle a Tool Search bridge call (tool_search / tool_describe / tool_call).
 
     None when *function_name* is not a bridge tool; ``(result, None)`` for a
@@ -789,7 +693,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
 
 
 def _apply_request_middleware(
-    function_name: str, function_args: dict[str, Any], ids: _CallIds, trace: list[dict[str, Any]],
+    function_name: str, function_args: dict[str, Any], ids: CallIds, trace: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     """tool_request middleware: returns (args, original_args, trace); fail-open."""
     try:
@@ -802,7 +706,7 @@ def _apply_request_middleware(
 
 
 def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip_pre_tool_call_hook: bool,
-                         ids: _CallIds, middleware_trace: list[dict[str, Any]],
+                         ids: CallIds, middleware_trace: list[dict[str, Any]],
                          ) -> tuple[dict[str, Any], Optional[tuple[Any, str, Optional[str]]]]:
     """Plugin pre_tool_call hook, then ACP edit approval.
 
@@ -840,7 +744,7 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
 
 
 @contextmanager
-def _approval_observability(ids: _CallIds):
+def _approval_observability(ids: CallIds):
     """Bind the approval observability context (turn/tool_call/session ids) for the block."""
     try:
         from tools.approval_context import reset_current_observability_context, set_current_observability_context
@@ -858,7 +762,7 @@ def _approval_observability(ids: _CallIds):
             pass
 
 
-def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: _CallIds,
+def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration."""
@@ -892,7 +796,7 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
 
 
 def _apply_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,
-                                      ids: _CallIds) -> Any:
+                                      ids: CallIds) -> Any:
     """transform_tool_result: plugins may replace the final result string.
 
     Runs after post_tool_call and before the result enters context. Fail-open;
@@ -937,9 +841,9 @@ def handle_function_call(
         function_args = {}
     trace = list(tool_request_middleware_trace or [])
     function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
-    ids = _CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
+    ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
     start = time.monotonic()
-    from tools.hosted_tool_policy import hosted_tool_refusal
+    from tools.context import hosted_tool_refusal
     if refusal := hosted_tool_refusal(function_name):
         # Callers outside the agent loop (execute_code RPC, the session kernel, the MCP bridge,
         # connector batches) meet the same allowlist before bridges, connectors or the registry.

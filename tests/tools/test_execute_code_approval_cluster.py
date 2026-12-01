@@ -2,7 +2,7 @@
 
 Covers the canonical fix for issues #4146, #27303, #30882, #33057:
 
-  1. tools.thread_context.propagate_context_to_thread — propagates the agent
+  1. tools.context.propagate_context_to_thread — propagates the agent
      turn's ContextVars AND thread-local approval/sudo callbacks into worker
      threads, and clears the callbacks on teardown.
   2. Local and remote file-RPC carry the cell's authority in real processes.
@@ -26,7 +26,7 @@ from tools import approval as A
 from tools import approval_detection
 from tools import approval_context
 from tools import approval_smart
-from tools.thread_context import propagate_context_to_thread
+from tools.context import propagate_context_to_thread
 from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
 from tests.tools._child_env_fixtures import child_env
 

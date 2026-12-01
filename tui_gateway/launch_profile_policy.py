@@ -17,6 +17,7 @@ Two facts anchor this module:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import os
@@ -307,7 +308,7 @@ def launch_body() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def launch_profile_runtime_scope(launch_home: str | Path) -> Iterator[None]:
+def launch_profile_runtime_scope(launch_home: str | Path, *, prepared: Optional[tuple] = None) -> Iterator[None]:
     """Bind the launch profile's own runtime scope for one body: HERMES_HOME override naming the
     launch home, ``launch_secret_scope``, and its terminal policy over the frozen launch
     ``TERMINAL_*`` overlay. For hosts whose launch-profile bodies are not RPC sessions (the
@@ -318,13 +319,17 @@ def launch_profile_runtime_scope(launch_home: str | Path) -> Iterator[None]:
     plugin runtime bindings such as OMH's ``pre_tool_call`` gate, per-home slots keyed on the
     override), so a launch-profile turn without it was indistinguishable from no turn at all and
     every plugin hook it fired saw an unscoped process (#118538). Routed turns already bind theirs
-    (``gateway/run.py::_profile_runtime_scope``); the launch profile is a tenant like any other."""
+    (``gateway/run.py::_profile_runtime_scope``); the launch profile is a tenant like any other.
+
+    *prepared* is ``(secrets, terminal policy)`` from :func:`_prepare_launch_profile_runtime_scope`,
+    built in a worker so this bind reads no profile file; without it both are read here."""
     from agent.runtime_scope import bind_state, scope_for_profile
 
     home = Path(launch_home)
+    secrets, policy = prepared if prepared is not None else (launch_secret_scope(home), None)
     # Own home: secrets unstamped (no foreign-home stamp), terminal policy over the frozen overlay.
-    tokens = bind_state(scope_for_profile(home), secrets=launch_secret_scope(home), stamp_home=False,
-                        env_overlay=launch_terminal_env())
+    tokens = bind_state(scope_for_profile(home), secrets=secrets, stamp_home=False,
+                        env_overlay=None if policy is not None else launch_terminal_env(), terminal_policy=policy)
     try:
         yield
     finally:
@@ -384,9 +389,27 @@ def launch_profile_scope_if_multiplexed():
     return launch_profile_runtime_scope(get_process_hermes_home())
 
 
+def _prepare_launch_profile_runtime_scope(launch_home: Path) -> tuple:
+    """Worker half of :func:`async_launch_profile_scope_if_multiplexed`: enter the real launch scope
+    (one definition of how it is built) and return what it bound, ``(secrets, terminal policy)``."""
+    from agent.secret_scope import current_secret_scope
+    from tools.terminal_scope import get_terminal_scope
+    with launch_profile_runtime_scope(launch_home):
+        return current_secret_scope(), get_terminal_scope()
+
+
 @contextlib.asynccontextmanager
 async def async_launch_profile_scope_if_multiplexed():
-    """``async with`` twin of :func:`launch_profile_scope_if_multiplexed` (no I/O of its own: the
-    launch scope is rebuilt from already-hydrated sources, so there is nothing to move off-loop)."""
-    with launch_profile_scope_if_multiplexed():
+    """``async with`` twin of :func:`launch_profile_scope_if_multiplexed`. Building the launch scope
+    reads the launch home's ``.env`` and ``config.yaml``; those reads run in a worker thread and the
+    loop binds the prepared values, so they cannot hold the loop past the liveness watchdog
+    (#144883). Single-profile hosts bind nothing, as before."""
+    from agent.secret_scope import is_multiplex_active
+    if not is_multiplex_active():
+        yield
+        return
+    from hermes_constants import get_process_hermes_home
+    home = Path(get_process_hermes_home())
+    prepared = await asyncio.to_thread(_prepare_launch_profile_runtime_scope, home)
+    with launch_profile_runtime_scope(home, prepared=prepared):
         yield

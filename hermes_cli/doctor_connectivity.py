@@ -150,29 +150,38 @@ def _probe_openrouter() -> ProbeResult:
     return _row(name, "fail", detail, [issue] if issue else None)
 
 
+def _anthropic_probe_base() -> str:
+    """The base URL native-Anthropic traffic really goes to, in the runtime's order: a trusted config
+    ``model.base_url`` (provider anthropic), then the ``ANTHROPIC_BASE_URL`` the env pool rows carry."""
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    from hermes_cli.runtime_provider import _anthropic_cfg_base_url
+    env_base = get_env_value_prefer_dotenv("ANTHROPIC_BASE_URL") or ""
+    return (_anthropic_cfg_base_url(_model_cfg()) or env_base).strip().rstrip("/")
+
+
 def _probe_anthropic() -> ProbeResult:
     name = "Anthropic API"
     from hermes_cli.auth import get_anthropic_key
     key = get_anthropic_key()
     if not key:
         return _skip(name)
-    base = os.getenv("ANTHROPIC_BASE_URL", "").strip()
-    if not base and str(_model_cfg().get("provider") or "").strip().lower() == "anthropic":
-        base = str(_model_cfg().get("base_url") or "").strip()
-    if base.rstrip("/").lower() == "https://api.anthropic.com":
-        base = ""  # the native host keeps the OAuth-aware /v1/models probe below
+    base = _anthropic_probe_base()
     try:
         import httpx
-        if base:
-            # Custom gateway (ANTHROPIC_BASE_URL or model.base_url): the runtime posts to
-            # /v1/messages there, and gateways commonly have no GET /v1/models (#66756) —
-            # probing api.anthropic.com instead 401s the gateway token as "invalid API key" (#143023).
+        from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
+        if _is_third_party_anthropic_endpoint(base):
+            # The runtime posts to <base>/v1/messages there and gateways commonly have no GET /v1/models
+            # (#66756); probing api.anthropic.com instead 401s a gateway token as "invalid API key" (#143023).
+            host = urlsplit(base).hostname or base
+            if base_url_host_matches(base, "azure.com"):  # Foundry runs on its own key, as the runtime does
+                from hermes_cli.runtime_provider import anthropic_foundry_key
+                key = anthropic_foundry_key(_model_cfg(), base) or key
             r = _anthropic_messages_probe(base, key)
             if r.status_code in (200, 400):  # an Anthropic-shaped 400 still proves route + auth
-                return _row(name, "ok")
+                return _row(name, "ok", f"({host})")
             if r.status_code in (401, 403):
-                return _row(name, "fail", "(invalid API key)" if r.status_code == 401 else "(access denied)")
-            return _row(name, "warn", f"(HTTP {r.status_code})")
+                return _row(name, "fail", f"({host} rejected the key: HTTP {r.status_code})")
+            return _row(name, "warn", f"(couldn't verify {host}: HTTP {r.status_code})")
         from agent.anthropic_adapter import _COMMON_BETAS, _OAUTH_ONLY_BETAS, _CONTEXT_1M_BETA
         from agent.anthropic_credentials import _is_oauth_token
         is_oauth = _is_oauth_token(key)

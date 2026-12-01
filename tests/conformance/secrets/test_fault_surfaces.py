@@ -51,9 +51,10 @@ class _KeepingHandler(logging.Handler):
 
 #: Each seam of today's auth record write, and how a fault there fails: raising where the
 #: seam is called, or (for the full-disk seam) failing the file object's write in flight.
-#: The final chmod seam fails after the file is written, a failure today's writer swallows.
+#: The final chmod seam fails after the file is written, a failure today's writer swallows. The
+#: fchmod seam ("chmod") exists only on a host with os.fchmod, so it has its own POSIX test.
 SEAMS = ("merge", "note", "save", "json-write", "serialization", "full-disk",
-         "rename", "fsync", "chmod", "final-chmod", "directory-fsync")
+         "rename", "fsync", "final-chmod", "directory-fsync")
 
 
 def _break_the_seam(monkeypatch, seam, reached):
@@ -113,14 +114,21 @@ def _break_the_seam(monkeypatch, seam, reached):
         "chmod": (utils.os, "fchmod"),
         "directory-fsync": (utils, "fsync_directory"),
     }
-    # raising=False: a host without os.fchmod gets the failing one, and the writer, which calls it
-    # only when it exists (utils.files), reaches it there too; ``reached`` still proves the seam.
-    monkeypatch.setattr(*patches[seam], fail, raising=False)
+    monkeypatch.setattr(*patches[seam], fail)
     return {}
 
 
 @pytest.mark.parametrize("seam", SEAMS)
 def test_a_fault_at_each_seam_of_the_auth_write_publishes_nothing(tmp_path, monkeypatch, seam):
+    _assert_a_fault_at_the_seam_publishes_nothing(tmp_path, monkeypatch, seam)
+
+
+@pytest.mark.platforms("posix")  # os.fchmod: the writer calls it only where the host has it
+def test_a_fault_at_the_fchmod_seam_of_the_auth_write_publishes_nothing(tmp_path, monkeypatch):
+    _assert_a_fault_at_the_seam_publishes_nothing(tmp_path, monkeypatch, "chmod")
+
+
+def _assert_a_fault_at_the_seam_publishes_nothing(tmp_path, monkeypatch, seam):
     """A fault at any seam of today's auth record write — raised while the caller's record is
     bound in the write's own frames, and naming the record in the failing text, the worst a
     real writer could do — leaves the record nowhere an observer can keep it: the fresh error

@@ -732,6 +732,33 @@ def test_a_store_opened_through_a_symlink_keeps_reading_the_profile_it_was_opene
         assert store.get("WHERE") == "a"
 
 
+@pytest.mark.require_symlinks
+def test_a_write_through_a_retargeted_absolute_home_link_is_refused(tmp_path):
+    """The process remembers an absolute home's key per path (#145022), so once a home link is
+    retargeted that key still names the old profile while today's writers open the files the
+    link names now: a write resolves both homes afresh and is refused, touching neither."""
+    from hermes_constants import hermes_home_key
+    x, y = tmp_path / "x", tmp_path / "y"
+    x.mkdir(), y.mkdir()
+    (x / ".env").write_text("PROBE_KEY=x-value\n", encoding="utf-8")
+    link = tmp_path / "home"
+    link.symlink_to(x)
+    store = LocalSecretStoreProvider().open(link)
+    with bind_state(_owner_scope(link)):
+        assert store.get("PROBE_KEY") == "x-value"
+    link.unlink()
+    link.symlink_to(y)
+    assert hermes_home_key(link) == hermes_home_key(x)  # the remembered identity, unchanged
+    with bind_state(_owner_scope(link)):
+        for write in (lambda: store.set("PROBE_KEY", "rotated", level="agent"),
+                      lambda: store.delete("PROBE_KEY", level="agent"),
+                      lambda: store.set_auth("probe", {"token": "rotated"})):
+            with pytest.raises(SecretPinRefused):
+                write()
+    assert not (y / ".env").exists() and not (y / "auth.json").exists()
+    assert (x / ".env").read_text(encoding="utf-8") == "PROBE_KEY=x-value\n"
+
+
 def test_deleting_a_launch_environment_only_name_reports_that_the_view_had_it(monkeypatch):
     from hermes_constants import get_hermes_home
     monkeypatch.setenv("ZZ_LAUNCH_ONLY_KEY", "from-the-launch-env")

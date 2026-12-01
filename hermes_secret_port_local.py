@@ -31,15 +31,22 @@ from hermes_secret_port import (
 )
 
 
+def _fresh_home_key(path: str | Path) -> str:
+    """The canonical key of the directory *path* names now, resolved afresh."""
+    return os.path.normcase(str(Path(path).expanduser().resolve(strict=False)))
+
+
 def _home_key(path: str | Path) -> str:
     """The canonical key of a profile home. A relative one is the directory it names now:
     :func:`hermes_constants.hermes_home_key` remembers its answer per input path, and a
     relative input names another directory once the cwd moves (or a symlink on it is
-    retargeted), so it is resolved afresh here and never handed to the remembering helper."""
+    retargeted), so it is resolved afresh here and never handed to the remembering helper.
+    An absolute one keeps the process-wide remembered identity every per-turn check shares
+    (#145022); a write resolves the home it writes into afresh (:meth:`LocalSecretStore._pin`)."""
     from hermes_constants import hermes_home_key
     expanded = Path(path).expanduser()
     if not expanded.is_absolute():
-        return os.path.normcase(str(expanded.resolve(strict=False)))
+        return _fresh_home_key(expanded)
     return hermes_home_key(path)
 
 
@@ -87,8 +94,9 @@ class LocalSecretStore(SecretStore):
         # Both sides canonical and absolute: a relative agent is the directory it names now.
         if _home_key(agent) != self._home_key:
             raise SecretPinRefused("the bound agent is not this secret store's profile")
-        if administering and _home_key(get_hermes_home()) != self._home_key:
-            # Today's writers open the ambient home's files, which a partial bind can leave on another profile.
+        if administering and _fresh_home_key(get_hermes_home()) != self._home_key:
+            # Today's writers open the ambient home's files, which a partial bind can leave on another
+            # profile, and a retargeted home link names another one while its remembered key does not.
             raise SecretPinRefused("the bound home is not this secret store's profile")
         if administering and scope is not None and not scope.can_administer:
             # No scope bound is the local person's own call, administering, as every local

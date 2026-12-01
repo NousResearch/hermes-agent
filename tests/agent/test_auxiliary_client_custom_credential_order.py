@@ -234,3 +234,22 @@ def test_dual_surface_anthropic_entry_gets_its_own_key(tmp_path, monkeypatch):
     monkeypatch.setenv("MM_KEY", "mm-route-key-v2")
     second, _ = ac._get_cached_client("custom", model="m", base_url=url)
     assert first is not second  # the cache keys on the same raw-URL owner the build reads
+
+
+def test_named_entry_sends_the_main_turn_key_when_a_pool_row_and_key_env_both_exist(tmp_path, monkeypatch):
+    """Main resolution takes a pooled key (`hermes auth add`) before the entry's key_env; aux took
+    key_env first, so one provider/model/URL was billed to two different keys (#117743)."""
+    from agent.credential_pool import PooledCredential, custom_provider_pool_key_candidates, load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    url = "https://proxy.example.test/v1"
+    _declared_entry_home(tmp_path, monkeypatch, {"key_env": "ROUTE_KEY", "model": "m"})
+    monkeypatch.setenv("ROUTE_KEY", "sk-route-key-env")
+    pool_key = next(iter(custom_provider_pool_key_candidates(url, "litellm")))
+    load_pool(pool_key).add_entry(PooledCredential(
+        provider=pool_key, id="manual1", label="manual", auth_type="api_key", priority=0,
+        source="manual", access_token="sk-route-pooled", base_url=url))
+    client, _ = resolve_provider_client("litellm", "m")
+
+    assert resolve_runtime_provider(requested="litellm")["api_key"] == "sk-route-pooled"
+    assert client.api_key == "sk-route-pooled"

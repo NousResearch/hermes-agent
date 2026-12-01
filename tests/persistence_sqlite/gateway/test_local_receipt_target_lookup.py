@@ -6,12 +6,33 @@ from contextlib import closing
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._schema import reconcile_state_schema
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
 from persistence.sqlite.gateway._local_lineage import moved_receipts
 
 
 def _receipt(target, route='local'):
     return json.dumps({'entry': {'session_id': target}, 'route': route})
+
+
+@pytest.mark.parametrize("opener", ["writer", "raw"])
+def test_scoped_handoff_after_repairing_missing_receipt_value(tmp_path, opener):
+    path = tmp_path / "state.db"
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE state_meta (key TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO state_meta(key) VALUES (?)", (POLICY_PREFIX + "owner",))
+
+    if opener == "writer":
+        with closing(StoreHolder(path)):
+            pass
+    else:
+        with closing(sqlite3.connect(path)) as conn:
+            reconcile_state_schema(conn, tmp_path)
+
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("INSERT INTO sessions(id, source, started_at, session_key) VALUES ('head', 'discord', 1, 'peer')")
+        conn.execute("UPDATE state_meta SET value=? WHERE key=?", (_receipt("head"), POLICY_PREFIX + "owner"))
+        assert moved_receipts(conn, {"head"}) == {"owner": ("head", "discord")}
 
 
 @pytest.mark.parametrize("analyzed", [False, True], ids=["fresh", "analyzed"])

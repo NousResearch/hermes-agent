@@ -465,7 +465,7 @@ def venv_python_version(venv: Path) -> tuple[int, int] | None:
             minor, _, _ = rest.partition(".")
             if major.isdigit() and minor.isdigit():
                 return int(major), int(minor)
-    except (OSError, ValueError):  # ValueError: a pyvenv.cfg that is not UTF-8 reads as unknown
+    except OSError:
         pass
     try:
         candidates = sorted((venv / "lib").glob("python3*"))
@@ -534,7 +534,10 @@ def _foreign_python(environment: Path) -> tuple[int, int] | None:
     """The Python *environment* was built for, when that is not this interpreter's."""
     import sys
 
-    built = venv_python_version(environment)
+    try:
+        built = venv_python_version(environment)
+    except ValueError:  # a pyvenv.cfg that is not UTF-8: unknown, as before (Windows never read it)
+        return None
     return None if built in (None, sys.version_info[:2]) else built
 
 
@@ -552,11 +555,11 @@ _skipped_environments: set[tuple[Path, tuple[int, int]]] = set()
 def _skip_foreign_environment(project_root: Path, environment: Path, built: tuple[int, int]) -> None:
     """Keep this interpreter's own packages instead of *environment*, built for another Python.
 
-    Compiled modules built for that Python (a cp314 ``pydantic_core``) do not load here. Its
+    Its compiled modules may not load here (a cp314 ``pydantic_core`` under 3.11). Its
     site-packages inherited through ``PYTHONPATH`` (a parent on the environment's own
     Python) is dropped too, or this process and its children would still import it. PM's store
-    Python owns no packages to keep, so it refuses instead. The warning is logged at most once
-    per environment and version in a process: a cron worker activates twice.
+    Python owns no packages to keep, so it refuses instead. Repeated activations in one process
+    (a cron worker activates twice) log the warning once per environment and version.
     """
     import sys
 

@@ -108,3 +108,56 @@ def test_a_store_root_granting_this_folder_only_still_yields_usable_entries(pm_e
     acls = {p: subprocess.run(["icacls", str(p)], capture_output=True, text=True, encoding="oem",
                           errors="replace", check=False).stdout for p in paths}
     assert standard_user_access(paths) == dict.fromkeys(paths, ""), acls
+
+
+def _protected_root(runtime, entries) -> None:
+    """Give *runtime* a protected DACL of ``(sid, inherit flags, mask)`` *entries*."""
+    import win32security
+
+    dacl = win32security.ACL()
+    for sid, flags, mask in entries:
+        dacl.AddAccessAllowedAceEx(win32security.ACL_REVISION, flags, mask, sid)
+    win32security.SetNamedSecurityInfo(str(runtime), win32security.SE_FILE_OBJECT,
+                                       win32security.DACL_SECURITY_INFORMATION
+                                       | win32security.PROTECTED_DACL_SECURITY_INFORMATION, None, None, dacl, None)
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("user_grant", ["group-read-execute-inherits", "folders-only-inherit"])
+def test_staged_entries_get_the_root_users_access_level_and_reach_every_file(pm_env, user_grant):
+    """The kernel, not the root's entry flags, decides whether the user needs an explicit grant:
+    a user who inherits read+execute through BUILTIN\\Users keeps exactly that (no full control
+    on the tree), and a grant that reaches folders but no file still leaves the tools runnable."""
+    import win32api
+    import win32security
+    from hermes_dir_acl import process_is_elevated
+    from pm.install import ensure
+    from tests.e2e.core.windows_update.test_paths_and_acls import standard_user_access
+
+    if not process_is_elevated():
+        pytest.skip("an elevated publisher is the failure; this session is not elevated")
+    _, runtime, *_ = pm_env
+    runtime.mkdir(parents=True)
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    system, admins, users = map(win32security.ConvertStringSidToSid, ("S-1-5-18", "S-1-5-32-544", "S-1-5-32-545"))
+    inherit = win32security.OBJECT_INHERIT_ACE | win32security.CONTAINER_INHERIT_ACE
+    entries = [(system, inherit, 0x001F01FF), (admins, inherit, 0x001F01FF)]
+    if user_grant == "group-read-execute-inherits":
+        entries += [(user, 0, 0x001F01FF), (users, inherit, 0x001200A9)]
+    else:
+        entries += [(user, win32security.CONTAINER_INHERIT_ACE, 0x001F01FF)]
+    _protected_root(runtime, entries)
+    assert standard_user_access([runtime]) == {runtime: ""}
+
+    with _created_objects_owned_by_administrators():
+        ensure("faketool", base_env={})
+
+    entry = runtime / Facts(runtime / "facts.json").get("faketool")["entry"]
+    paths = [entry, entry / "bin", entry / "bin" / "faketool"]
+    assert standard_user_access(paths) == dict.fromkeys(paths, "")
+    if user_grant == "group-read-execute-inherits":
+        dacl = win32security.GetNamedSecurityInfo(str(entry / "bin" / "faketool"), win32security.SE_FILE_OBJECT,
+                                                  win32security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
+        user_grants = [dacl.GetAce(i) for i in range(dacl.GetAceCount()) if dacl.GetAce(i)[2] == user]
+        assert user_grants == [], user_grants

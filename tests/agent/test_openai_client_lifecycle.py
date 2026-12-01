@@ -253,8 +253,8 @@ def test_token_is_another_pool_seat_reads_read_only_and_fails_closed(monkeypatch
     assert ClientLifecycleMixin._token_is_another_pool_seat(agent, "rotated-away") is True   # another seat
     assert ClientLifecycleMixin._token_is_another_pool_seat(agent, "t") is False             # same (leased) seat
 
-    # pool unreadable -> fail closed (refuse adopting the token)
+    # pool unreadable (e.g. EACCES/EIO) -> fail closed (refuse adopting the token)
     def _boom(provider):
-        raise RuntimeError("store unreadable")
+        raise OSError("store unreadable")
     monkeypatch.setattr("hermes_cli.auth.read_credential_pool", _boom)
     assert ClientLifecycleMixin._token_is_another_pool_seat(agent, "rotated-away") is True

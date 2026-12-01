@@ -854,13 +854,14 @@ class ClientLifecycleMixin:
         leased = getattr(self, "_credential_pool_entry_id", None)
         if getattr(self, "_credential_pool", None) is None or not leased:
             return False
+        from agent.credential_pool import PooledCredential
+        from hermes_cli.auth import read_credential_pool
         try:
-            from agent.credential_pool import PooledCredential
-            from hermes_cli.auth import read_credential_pool
             raw = read_credential_pool("anthropic")
             seats = [PooledCredential.from_dict("anthropic", p) for p in raw if isinstance(p, dict)]
-        except Exception:
-            logger.debug("Anthropic pool read for credential refresh failed", exc_info=True)
+        except (OSError, ValueError, TypeError, KeyError):
+            # A genuinely unreadable/malformed store is not proof the token is safe: refuse it.
+            logger.warning("Anthropic pool read for credential refresh failed; refusing the token", exc_info=True)
             return True
         return any(seat.id != leased and seat.runtime_api_key == token for seat in seats)
 

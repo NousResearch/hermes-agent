@@ -620,10 +620,18 @@ def auth_remove_command(args) -> None:
         raise SystemExit(f'No credential matching "{target}" for provider {provider}.')
     print(f"Removed {provider} credential #{index} ({removed.label})")
 
+    from agent.credential_sources import find_removal_step
+    canonical = _normalize_provider(provider)
+    if canonical != provider:
+        # An alias-named pool is residue: its source (an env var, a login file) also backs the
+        # canonical pool, so clearing it would sign the working credential out. Only the row goes.
+        if find_removal_step(canonical, removed.source) is not None:
+            print(f"Left {removed.source} in place: {canonical} still reads it.")
+        return
+
     # Every credential source Hermes reads from (env vars, external OAuth files, auth.json blocks,
     # custom config) has a RemovalStep in agent.credential_sources; it does the source-specific
     # cleanup while suppression + user-facing output are centralised here.
-    from agent.credential_sources import find_removal_step
     step = find_removal_step(provider, removed.source)
     if step is None:  # unregistered source, e.g. "manual": nothing external to clean up
         return

@@ -179,3 +179,14 @@ def test_picker_catalog_live_ids_use_js_trim(sub_env, tmp_path):
          patch("httpx.post", return_value=_Response(payload=_TOKEN)):
         ids = _picker_hook()(False)
     assert ids == ["qwen4-max"]  # BOM removed by the JS set; Python str.strip() would keep it
+
+
+def test_picker_catalog_invalid_url_degrades_to_cached_ids(sub_env, tmp_path):
+    # A malformed base URL makes httpx.get raise httpx.InvalidURL (NOT an HTTPError subclass);
+    # the degrade must cover it so the picker listing never escapes with an unhandled exception.
+    import httpx
+    _write_creds(tmp_path)
+    with patch("httpx.get", side_effect=httpx.InvalidURL("malformed base url")), \
+         patch("httpx.post", return_value=_Response(payload=_TOKEN)):
+        ids = _picker_hook()(False)
+    assert ids == ["qwen4-max"]  # CLI-cached fallback; InvalidURL is degraded, not raised

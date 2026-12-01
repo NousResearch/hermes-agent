@@ -96,3 +96,29 @@ def held_archive_watermark(
             raise StaleHeldHistory(f"held row {newest_held} of session {session_id} is no longer active")
         return watermark
     return min(newest_held, watermark)
+
+
+def held_history_predates_commit(
+    session_id: str, messages: list, verbatim_tail: Optional[list] = None, *, persistence: Any = None,
+) -> bool:
+    """True when a compaction committed after this history was loaded (#134239).
+
+    Checked under the in-place lease before the summary call, where :func:`held_archive_watermark`'s
+    "cannot overlap" premise fails: a contender that queued behind the lease still holds the history it
+    loaded before the winner committed, and summarizing it would publish a summary of the pre-commit
+    transcript over the winner's. Stale when some held row was archived AND the session has a live
+    compaction summary the held history does not name: a current holder names the live summary (a load
+    stamps its id, a commit stamps fresh ids) and holds no archived row. Whether the held tip is live does
+    not matter (the turn may have flushed a row after the commit). A deleted row with no newer summary is
+    not a commit, and a locally repaired row (a merge) is not either, so neither blocks compaction.
+    Unknown provenance (no row ids, a handle without the storage interface) stays fresh.
+    """
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+
+    rows = [m for m in (*messages, *(verbatim_tail or ())) if isinstance(m, dict)]
+    named = {m["_row_id"] for m in rows if isinstance(m.get("_row_id"), int) and not isinstance(m["_row_id"], bool)}
+    exact = {m["_row_id"] for m in rows if m.get(_DB_PERSISTED_MARKER) and m.get("_row_id") in named}
+    if persistence is None or not exact or exact <= set(persistence.messages.active_message_ids(session_id)):
+        return False
+    return any(row.compressed_summary and row.id not in named
+               for row in persistence.messages.read_transcript(session_id))

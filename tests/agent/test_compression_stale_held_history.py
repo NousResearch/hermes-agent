@@ -1,0 +1,66 @@
+"""A compression that queued behind a committed one must not re-summarize the pre-commit history (#134239).
+
+Two holders load the same session. The first compacts in place; the second took the lease only after that
+commit, still holding the rows it loaded before it. Summarizing them would publish a second summary over the
+first one's sources (the reported 352 -> 48, then 368 -> 64). Real AIAgent, real store; only the summary LLM
+call is stubbed.
+"""
+
+from unittest.mock import patch
+
+import pytest
+
+from persistence.conversation.messages import ConversationRequest
+from tests.fixtures.storage_read import conversation, transcript_rows
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import storage_handle
+
+FILLER = " ".join(["context"] * 200)
+
+
+def _agent(persistence, session_id):
+    from run_agent import AIAgent
+
+    agent = AIAgent(
+        api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
+        persistence=persistence, session_id=session_id, skip_context_files=True, skip_memory=True,
+    )
+    agent.compression_in_place = True
+    agent.context_compressor.tail_token_budget = 10
+    return agent
+
+
+def _loaded(store, session_id):
+    return conversation(store, session_id, ConversationRequest(include_row_ids=True))
+
+
+@pytest.mark.parametrize("flushed_after_commit", [False, True])
+def test_a_compression_queued_behind_a_commit_does_not_summarize_stale_history(
+    tmp_path, monkeypatch, flushed_after_commit,
+):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    store = storage_handle(tmp_path)
+    sid = "stale-snapshot-session"
+    seed_session(store, sid, "telegram", model="test/model")
+    seed_messages(store, sid, *(
+        {"role": role, "content": f"{role} message {i} {FILLER}"}
+        for i in range(10) for role in ("user", "assistant")))
+    winner, loser = _agent(store, sid), _agent(store, sid)
+    stale = _loaded(store, sid)  # the loser loaded before the winner committed
+    try:
+        with patch.object(winner.context_compressor, "_generate_summary", return_value="FIRST SUMMARY"):
+            winner._compress_context(_loaded(store, sid), "sys", approx_tokens=80_000, trigger="pre_api")
+        if flushed_after_commit:
+            # The loser's own turn wrote one more row after the commit: its held tip is live again.
+            [row_id] = seed_messages(store, sid, {"role": "user", "content": "a clarify answer"})
+            stale.append(_loaded(store, sid)[-1] | {"_row_id": row_id})
+        with patch.object(loser.context_compressor, "_generate_summary", return_value="SECOND SUMMARY") as summary:
+            returned, _ = loser._compress_context(stale, "sys", approx_tokens=80_000, trigger="post_tool")
+    finally:
+        winner.close()
+        loser.close()
+
+    summaries = [row["content"] for row in transcript_rows(store, sid) if row.get("_compressed_summary")]
+    assert summary.call_count == 0
+    assert returned is stale
+    assert len(summaries) == 1 and "FIRST SUMMARY" in str(summaries[0])

@@ -18,7 +18,8 @@ from utils import normalize_proxy_env_vars
 
 from agent.anthropic_credentials import _is_oauth_token, anthropic_route_is_oauth, is_native_anthropic_host
 from agent.anthropic_endpoints import (
-    _base_url_needs_context_1m_beta, _is_azure_anthropic_endpoint, _is_kimi_coding_endpoint,
+    _base_url_needs_context_1m_beta, _is_azure_anthropic_endpoint, _is_claude_platform_endpoint,
+    _is_kimi_coding_endpoint,
     _is_minimax_anthropic_endpoint, _is_nous_portal_endpoint, _is_opencode_endpoint,
     _is_third_party_anthropic_endpoint, _model_name_is_kimi_family, _normalize_base_url_text,
     _requires_bearer_auth,
@@ -26,6 +27,7 @@ from agent.anthropic_endpoints import (
 from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, normalize_model_name,
 )
+from agent.anthropic_thinking_policy import anthropic_thinking_route, claude_family_version
 from agent.errors import EmptyStreamError
 from agent.tool_history_as_text import tool_history_for_request
 
@@ -114,11 +116,10 @@ _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5"
 # Docs: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
 # (Ported from anomalyco/opencode#47884.)
 _THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
-# Accept gateway namespaces (``anthropic/claude-fable-5.1``) and ``@suffix``/``:suffix`` variants
-# without treating a snapshot date (``claude-opus-5-20260901``) as a minor version.
-_CLAUDE_VERSION_RE = re.compile(
-    r"(?:^|[./])claude-[a-z]+-(?P<major>\d+)(?:[.-](?P<minor>\d{1,2}))?(?:$|[-:@])", re.IGNORECASE
-)
+# Version floor, not an allowlist: enforcement expands to every later model, so an allowlist would
+# silently route a new model into hard 400s.
+_THINKING_BINDING_FLOOR = (5, 1)
+_DROP_BLOCK = {"prefix_mismatch_behavior": "drop_block"}
 
 
 def _is_claude_model(model: str | None) -> bool:
@@ -239,33 +240,28 @@ def _supports_fast_mode(model: str) -> bool:
     return is_anthropic_fast_mode_model(model)
 
 
-def _supports_thinking_block_binding(model: str) -> bool:
-    """True for Claude 5.1+ (``claude-<family>-<major>[.<minor>]``), where Anthropic enforces
-    thinking-prefix binding. A version floor, not an allowlist: enforcement expands to every later
-    model, so an allowlist would silently route a new model into hard 400s. Snapshot dates
-    (``claude-opus-5-20260901``) are not minor versions; models without a parseable version
-    (Haiku is additionally excluded — it has no extended thinking) return False."""
-    if "haiku" in model.lower():
-        return False
-    match = _CLAUDE_VERSION_RE.search(model)
-    if not match:
-        return False
-    major, minor = int(match.group("major")), int(match.group("minor") or 0)
-    return major > 5 or (major == 5 and minor >= 1)
+def _binds_thinking_prefix(model: str, base_url: str | None) -> bool:
+    """True for Claude 5.1+ on a route replaying Anthropic-signed blocks from the Claude API itself:
+    direct Anthropic and Nous Portal. Bedrock/Vertex/Foundry replay signed blocks too but are not
+    known to accept the binding beta; relays strip signatures anyway. Haiku stays out until its
+    thinking request is reviewed for the binding (``test_haiku_55_thinks_adaptively`` pins it)."""
+    parsed = claude_family_version(model)
+    return (
+        parsed is not None and parsed[0] != "haiku" and parsed[1] >= _THINKING_BINDING_FLOOR
+        and anthropic_thinking_route(base_url, model) == "native" and not _is_claude_platform_endpoint(base_url)
+    )
 
 
-def _apply_thinking_block_binding(kwargs: dict[str, Any]) -> None:
-    """Default ``thinking.block_binding.prefix_mismatch_behavior="drop_block"`` on ``kwargs``.
-    Adaptive models think by DEFAULT, so a missing ``thinking`` param still replays signed blocks —
-    materialize the adaptive form first. An explicit disable keeps the omission (nothing to bind)."""
+def _apply_thinking_block_binding(kwargs: dict[str, Any]) -> bool:
+    """Add ``block_binding=drop_block`` to a thinking-on request; True when it did. Only the
+    ``adaptive``/``enabled`` thinking param Hermes already sends is extended: an omitted, disabled
+    or ``between_tools`` param is left exactly as built, so the binding never switches thinking on
+    or adds a ``display`` the user did not ask for."""
     thinking = kwargs.get("thinking")
-    if isinstance(thinking, dict) and thinking.get("type") == "disabled":
-        return
-    if not isinstance(thinking, dict):
-        thinking_new: dict[str, Any] = {"type": "adaptive", "display": "summarized"}
-        kwargs["thinking"] = thinking = thinking_new
-    if "block_binding" not in thinking:
-        thinking["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
+    if not isinstance(thinking, dict) or thinking.get("type") not in ("adaptive", "enabled"):
+        return False
+    thinking.setdefault("block_binding", dict(_DROP_BLOCK))
+    return True
 
 
 # Beta headers safe on ordinary/native Anthropic requests. GA on Claude 4.6+ (harmless no-op
@@ -444,6 +440,18 @@ def _common_betas_for_base_url(base_url: str | None, *, drop_context_1m_beta: bo
 def _beta_header(betas: list) -> dict[str, str]:
     """``{"anthropic-beta": ...}`` when there are betas, else ``{}``."""
     return {"anthropic-beta": ",".join(betas)} if betas else {}
+
+
+def _request_beta_header(base_url, is_oauth: bool, drop_context_1m_beta: bool, extra_betas: list[str]) -> dict[str, str]:
+    """Per-request ``anthropic-beta``. It REPLACES the client-level header, so it carries the client's
+    whole set (common + OAuth + a ``custom_providers[].extra_headers`` beta list) plus ``extra_betas``."""
+    betas = _common_betas_for_base_url(base_url, drop_context_1m_beta=drop_context_1m_beta)
+    betas += _OAUTH_ONLY_BETAS if is_oauth else []
+    configured = next(
+        (v for k, v in _custom_provider_extra_headers(base_url).items() if k.lower() == "anthropic-beta"), ""
+    )
+    betas += [b.strip() for b in str(configured).split(",") if b.strip()]
+    return _beta_header(list(dict.fromkeys(betas + extra_betas)))
 
 
 def _attribution_headers() -> dict[str, str]:
@@ -792,19 +800,13 @@ def build_anthropic_kwargs(
     if fast_mode and not _is_third_party_anthropic_endpoint(base_url) and _supports_fast_mode(model):
         kwargs.setdefault("extra_body", {})["speed"] = "fast"
         extra_betas.append(_FAST_MODE_BETA)
-    # Thinking-prefix binding (Claude 5.1+): only where signed thinking blocks actually replay —
-    # direct Anthropic and Nous Portal. Other third-party Anthropic-compatible endpoints have their
-    # signatures stripped in convert_messages_to_anthropic (same predicate) and would reject the
-    # unknown parameter/beta.
-    replays_signed_thinking = not _is_third_party_anthropic_endpoint(base_url) or _is_nous_portal_endpoint(base_url)
-    if replays_signed_thinking and _supports_thinking_block_binding(model):
-        _apply_thinking_block_binding(kwargs)
+    # Thinking-prefix binding (Claude 5.1+): Hermes rewrites the prefix in sanctioned ways
+    # (compression, tool-free summary calls, system-prompt rebuilds), so ask the API to drop a
+    # mismatched signed block instead of answering 400.
+    if _binds_thinking_prefix(model, base_url) and _apply_thinking_block_binding(kwargs):
         extra_betas.append(_THINKING_BINDING_BETA)
-    # Per-request extra_headers OVERRIDE the client-level anthropic-beta header, so rebuild the
-    # full beta list whenever any request-scoped beta is added.
     if extra_betas:
-        betas = _common_betas_for_base_url(base_url, drop_context_1m_beta=drop_context_1m_beta)
-        kwargs["extra_headers"] = _beta_header(betas + (_OAUTH_ONLY_BETAS if is_oauth else []) + extra_betas)
+        kwargs["extra_headers"] = _request_beta_header(base_url, is_oauth, drop_context_1m_beta, extra_betas)
     return kwargs
 
 

@@ -956,7 +956,10 @@ class GatewayTurnProgressMixin:
             if ctx.mute_notification_reply:
                 self._drain_progress_queue()
                 return
-            await send_compact_progress(ctx, adapter, self._agent_interrupted, show_waiting=compact_show_waiting)
+            await send_compact_progress(
+                ctx, adapter, self._agent_interrupted, show_waiting=compact_show_waiting,
+                retain_task=self._runner._retain_background_task,
+            )
             return
         if ctx._native_slack_task_cards and hasattr(adapter, "send_native_task_card_progress"):
             await self._send_native_task_card_progress(adapter)

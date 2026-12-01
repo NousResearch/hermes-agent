@@ -7,6 +7,7 @@ import pytest
 
 from gateway.platforms.base import SendResult
 from gateway import compact_tool_progress as progress
+from gateway.run_turn_bubble_cleanup import settle_turn_senders
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from plugins.platforms.telegram.telegram_markdown import to_markdown_v2
 
@@ -106,3 +107,73 @@ def test_tool_activity_keeps_only_recent_steps_and_marks_failures():
     text = TelegramAdapter.format_compact_progress_summary(title, steps)
     assert "Did not complete" in text and "1:02" in text and "15 tool calls" in text
     assert "5 earlier calls" in text and "run 0" not in text and "run 14" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_limited", [True, False])
+async def test_flood_wait_does_not_block_turn_or_lose_terminal_status(monkeypatch, already_limited):
+    monkeypatch.setattr(progress, "_EDIT_INTERVAL", 0)
+    ctx = context()
+    sent = asyncio.Event()
+    limited = asyncio.Event()
+    waiting = asyncio.Event()
+    recovered = asyncio.Event()
+    settled = asyncio.Event()
+    background = []
+    edits = []
+
+    async def wait_for_retry(delay):
+        assert 0 < delay <= 40
+        waiting.set()
+        await recovered.wait()
+
+    monkeypatch.setattr(progress, "_wait_for_terminal_retry", wait_for_retry, raising=False)
+
+    async def send(*args, **kwargs):
+        sent.set()
+        return SendResult(success=True, message_id="21")
+
+    async def edit(chat, message, text, *, finalize=False, **kwargs):
+        edits.append((message, text, finalize))
+        if not recovered.is_set():
+            limited.set()
+            return SendResult(success=False, retry_after=40)
+        assert finalize
+        settled.set()
+        return SendResult(success=True, message_id=message)
+
+    adapter = SimpleNamespace(
+        format_compact_progress_summary=TelegramAdapter.format_compact_progress_summary,
+        send=AsyncMock(side_effect=send),
+        edit_message=AsyncMock(side_effect=edit),
+    )
+    ctx.progress_queue.put(("tool.started", "terminal", "pytest -q"))
+    task = asyncio.create_task(progress.send_compact_progress(
+        ctx, adapter, lambda: False, retain_task=background.append,
+    ))
+    try:
+        await asyncio.wait_for(sent.wait(), 2)
+        if already_limited:
+            ctx.progress_queue.put(("tool.started", "read_file", "README.md"))
+            await asyncio.wait_for(limited.wait(), 2)
+        ctx.compact_progress_outcome = "complete"
+        await settle_turn_senders(task)
+
+        # This is where gateway cleanup can hand control back to reply delivery.
+        assert len(edits) == 1
+        assert edits[0][2] is not already_limited
+        assert len(background) == 1
+        await asyncio.wait_for(waiting.wait(), 2)
+        assert not settled.is_set()
+        recovered.set()
+        await asyncio.wait_for(background[0], 2)
+        assert settled.is_set()
+        adapter.send.assert_awaited_once()
+        assert len(edits) == 2
+        assert all(edit[0] == "21" for edit in edits)
+        assert edits[-1][2] and "Completed" in edits[-1][1]
+    finally:
+        for pending in [task, *background]:
+            if not pending.done():
+                pending.cancel()
+        await asyncio.gather(task, *background, return_exceptions=True)

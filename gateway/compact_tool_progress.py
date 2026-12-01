@@ -7,6 +7,7 @@ import logging
 import queue
 import time
 from collections import deque
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 
@@ -21,6 +22,7 @@ _INITIAL_DELAY = 8
 _REFRESH_SECONDS = 15
 _EDIT_INTERVAL = 2
 _SEND_TIMEOUT = 4
+_MAX_TERMINAL_RETRY_WAIT = 300
 
 
 def turn_outcome(result: dict) -> str:
@@ -84,11 +86,36 @@ class ToolActivity:
         return title, lines
 
 
-async def send_compact_progress(ctx, adapter, interrupted, *, show_waiting: bool = True) -> None:
+async def _wait_for_terminal_retry(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+async def _edit_terminal_status(adapter, chat_id, message_id, text, metadata):
+    return await asyncio.wait_for(
+        adapter.edit_message(chat_id, message_id, text, finalize=True, metadata=metadata),
+        _SEND_TIMEOUT,
+    )
+
+
+async def _retry_terminal_status(adapter, chat_id, message_id, text, metadata, delay: float) -> None:
+    try:
+        await _wait_for_terminal_retry(delay)
+        result = await _edit_terminal_status(adapter, chat_id, message_id, text, metadata)
+        if not result.success:
+            logger.debug("Compact tool progress deferred final edit was rejected")
+    except Exception:
+        logger.debug("Compact tool progress deferred final edit failed", exc_info=True)
+
+
+async def send_compact_progress(
+    ctx, adapter, interrupted, *, show_waiting: bool = True,
+    retain_task: Callable[[asyncio.Task], object] | None = None,
+) -> None:
     """Own one progress bubble. Finish in place, including when a turn cancels this sender."""
     activity = ToolActivity()
     started = time.monotonic()
     next_edit = 0.0
+    flood_until = 0.0
     shown = None
     first_send = None
     message_id = None
@@ -123,6 +150,7 @@ async def send_compact_progress(ctx, adapter, interrupted, *, show_waiting: bool
                 if result.success and not (isinstance(raw, dict) and raw.get("skipped")):
                     shown = frame
                 elif retry := getattr(result, "retry_after", None):
+                    flood_until = time.monotonic() + float(retry)
                     next_edit += float(retry)
             await asyncio.sleep(0.3)
     except asyncio.CancelledError:
@@ -140,9 +168,18 @@ async def send_compact_progress(ctx, adapter, interrupted, *, show_waiting: bool
             try:
                 title, steps = activity.summary(ctx.compact_progress_outcome, int(time.monotonic() - started))
                 final_text = adapter.format_compact_progress_summary(title, steps)
-                await asyncio.wait_for(
-                    adapter.edit_message(chat_id, message_id, final_text, finalize=True, metadata=metadata),
-                    _SEND_TIMEOUT,
-                )
+                delay = max(0.0, flood_until - time.monotonic())
+                if not delay:
+                    result = await _edit_terminal_status(adapter, chat_id, message_id, final_text, metadata)
+                    if not result.success:
+                        delay = float(getattr(result, "retry_after", None) or 0)
+                        if not delay:
+                            logger.debug("Compact tool progress final edit was rejected")
+                # Turn cleanup awaits this sender. A server wait belongs to the gateway's
+                # background tasks, not the final reply, and must never create another bubble.
+                if retain_task is not None and 0 < delay <= _MAX_TERMINAL_RETRY_WAIT:
+                    retain_task(asyncio.create_task(
+                        _retry_terminal_status(adapter, chat_id, message_id, final_text, metadata, delay)
+                    ))
             except Exception:
                 logger.debug("Compact tool progress final edit failed", exc_info=True)

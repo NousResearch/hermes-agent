@@ -8,7 +8,19 @@ import { I18nProvider } from '@/i18n'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $gateway } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
-import { $secretRequest, $sudoRequest, clearAllPrompts, setSecretRequest, setSudoRequest } from '@/store/prompts'
+import {
+  $secretRequest,
+  $sudoRequest,
+  clearAllPrompts,
+  sessionVaultCodeRequest,
+  sessionVaultSaveLoginRequest,
+  sessionVaultUnlockRequest,
+  setSecretRequest,
+  setSudoRequest,
+  setVaultCodeRequest,
+  setVaultSaveLoginRequest,
+  setVaultUnlockRequest
+} from '@/store/prompts'
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $activeSessionId } from '@/store/session'
 
@@ -178,6 +190,56 @@ describe('PromptOverlays', () => {
     await waitFor(() => expect($sudoRequest.get()).toBeNull())
     expect(sent.map(frame => JSON.parse(frame))).toEqual([{ id: 'sudo-1', jsonrpc: '2.0', result: { value: 'pw' } }])
     expect(hasOpenServerRequest('sudo-1')).toBe(false)
+  })
+
+  it('closes a sudo, secret or vault card on Escape while its socket is down', async () => {
+    const cards = [
+      { card: () => $sudoRequest.get(), show: (id: string) => setSudoRequest({ requestId: id, sessionId: 's1' }) },
+      {
+        card: () => $secretRequest.get(),
+        show: (id: string) => setSecretRequest({ envVar: 'TEST_SECRET', prompt: 'p', requestId: id, sessionId: 's1' })
+      },
+      {
+        card: () => sessionVaultUnlockRequest('s1').get(),
+        show: (id: string) =>
+          setVaultUnlockRequest({ backend: 'bitwarden', displayName: 'Bitwarden', requestId: id, sessionId: 's1' })
+      },
+      {
+        card: () => sessionVaultSaveLoginRequest('s1').get(),
+        show: (id: string) =>
+          setVaultSaveLoginRequest({ origin: 'https://github.com', requestId: id, sessionId: 's1', site: 'github.com' })
+      },
+      {
+        card: () => sessionVaultCodeRequest('s1').get(),
+        show: (id: string) => setVaultCodeRequest({ hint: '', requestId: id, sessionId: 's1', site: 'github.com' })
+      }
+    ]
+
+    $activeSessionId.set('s1')
+    $gateway.set({ request: vi.fn() } as never)
+
+    for (const [index, { card, show }] of cards.entries()) {
+      const id = `card-${index}`
+      const channel = new JsonRpcRequestChannel()
+      const sent: string[] = []
+
+      channel.attach({ send: (text: string) => void sent.push(text) })
+      channel.onRequest(req => rememberServerRequest(req))
+      channel.handleFrame(JSON.stringify({ id, jsonrpc: '2.0', method: 'prompt', params: { session_id: 's1' } }))
+      channel.detach(new Error('socket closed'))
+      show(id)
+      renderPrompts()
+
+      // A refusal needs no answer: the card closes locally and the backend times out the request.
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+
+      await waitFor(() => expect(card()).toBeNull())
+      expect(sent).toEqual([])
+      expect(hasOpenServerRequest(id)).toBe(false)
+      cleanup()
+    }
+
+    expect(notifyError).not.toHaveBeenCalled()
   })
 
   it('dismisses a stale sudo dialog when the gateway no longer has the request open', async () => {

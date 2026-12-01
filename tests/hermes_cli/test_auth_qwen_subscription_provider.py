@@ -869,7 +869,7 @@ def test_refresh_write_skipped_adopts_concurrent_revision(sub_env):
     assert on_disk["revision"] == "winner-rev"
     assert on_disk["tokens"]["access_token"] == "winner-at"
     # The local mint ("loser-at") can be the revoked grant under rotation; the resolver
-    # adopts the newer concurrent login, mirroring the invalid_grant branch (F7).
+    # adopts the newer concurrent login, mirroring the invalid_grant branch .
     assert result["tokens"]["access_token"] == "winner-at"
     assert result["revision"] == "winner-rev"
 
@@ -1172,7 +1172,7 @@ def test_token_response_rejects_non_string_token(field, value):
 
 def test_token_response_stored_verbatim_not_stripped():
     # The CLI stores tokens verbatim (tokenSchema string().min(1)); Hermes must not normalize away
-    # surrounding whitespace. Length is the JIT-robust signal — stripping would shorten the token.
+    # surrounding whitespace. Length is the signal — stripping would shorten the token.
     from hermes_cli.auth_qwen_subscription import _subscription_token_fields
     raw_access = "  access-token  "
     raw_refresh = "\trefresh-token\n"
@@ -1185,7 +1185,7 @@ def test_token_response_stored_verbatim_not_stripped():
 
 def test_refresh_sends_stored_refresh_token_verbatim(sub_env):
     # The refresh form carries the stored refresh token verbatim (CLI parity); a padded token is
-    # sent as-is, not stripped. Length is the JIT-robust signal.
+    # sent as-is, not stripped. Length is the signal.
     padded_rt = "  refresh-token  "
     creds = _make_subscription_creds(refresh_token=padded_rt, expires_at=int((time.time() - 10) * 1000))
     _write_subscription_creds(sub_env, creds)
@@ -1194,6 +1194,19 @@ def test_refresh_sends_stored_refresh_token_verbatim(sub_env):
         _refresh_qwen_subscription_tokens(_read_qwen_subscription_credentials())
     sent = post.call_args.kwargs["data"]["refresh_token"]
     assert len(sent) - len(padded_rt) == 0
+
+
+def test_resolve_returns_stored_access_token_verbatim(sub_env):
+    # resolve returns the stored access token verbatim as the inference bearer (CLI parity):
+    # a padded token is sent as-is, not stripped. The read gate already rejects whitespace-only
+    # tokens, so .strip() is only the emptiness guard, never a mutation of the returned value.
+    from hermes_cli.auth_qwen_subscription import resolve_qwen_subscription_runtime_credentials
+    padded_at = "  access-token  "
+    creds = _make_subscription_creds(access_token=padded_at)  # future expiry: no refresh
+    _write_subscription_creds(sub_env, creds)
+    resolved = resolve_qwen_subscription_runtime_credentials()
+    assert resolved["api_key"] == padded_at
+    assert len(resolved["api_key"]) - len(padded_at) == 0
 
 
 @pytest.mark.parametrize("expires_at", [None, "abc", [1], float("inf")], ids=["null", "string", "list", "infinity"])

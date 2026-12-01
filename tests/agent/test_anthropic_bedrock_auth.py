@@ -51,11 +51,13 @@ def _profile(home, env):
 
 
 def _request():
+    """One call on the built client, one on the clone the prompt-cache warmer sends through."""
     with anthropic_adapter.build_anthropic_bedrock_client("us-east-1", timeout=42) as client:
         assert client.max_retries == 0
         assert client.timeout.read == 42
-        response = client.messages.create(model="claude-test", max_tokens=8, messages=[{"role": "user", "content": "hi"}])
-        assert response.content[0].text == "ok"
+        for sender in (client, client.with_options(max_retries=0, timeout=5)):
+            response = sender.messages.create(model="claude-test", max_tokens=8, messages=[{"role": "user", "content": "hi"}])
+            assert response.content[0].text == "ok"
 
 
 @pytest.mark.parametrize(("profile_env", "expected"), [
@@ -71,7 +73,8 @@ def test_native_client_signs_with_the_served_profiles_own_credential(tmp_path, r
     for name in ("first", "second", "first"):
         with _profile(tmp_path / name, profile_env.format(name=name)):
             _request()
-        assert requests_sent[-1].headers["authorization"].startswith(expected.format(name=name))
+        assert [r.headers["authorization"][:len(expected.format(name=name))] for r in requests_sent[-2:]] == \
+            [expected.format(name=name)] * 2
 
 
 def test_multiplex_profiles_sign_converse_with_their_own_credential(tmp_path, monkeypatch):

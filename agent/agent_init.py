@@ -44,7 +44,7 @@ from agent.tool_guardrails import (
     ToolCallGuardrailConfig, ToolCallGuardrailController
 )
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
-from hermes_cli.route_identity import normalize_route_base_url
+from hermes_cli.route_identity import normalize_route_base_url, provider_owns_route
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
@@ -753,8 +753,8 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
     rung: the facade or native client is already bound and there is no OpenAI client to construct.
     """
     from agent.auxiliary_client import resolve_provider_client
-    _routed_client, _ = resolve_provider_client(  # the resolved endpoint, else the pool row's wins (#149695)
-        agent.provider or "auto", model=agent.model, raw_codex=True, explicit_base_url=agent.base_url or None)
+    _routed_client, _ = resolve_provider_client(agent.provider or "auto", model=agent.model, raw_codex=True,  # #149695
+        explicit_base_url=agent.base_url if provider_owns_route(agent.provider, agent.base_url) else None)
     if _routed_client is not None:
         from hermes_cli.providers import is_actual_route, normalize_provider
         effective_provider = getattr(_routed_client, "_hermes_aux_effective_provider", "")

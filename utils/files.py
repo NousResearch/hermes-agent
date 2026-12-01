@@ -190,27 +190,6 @@ def _replace_retry_delay(attempt: int) -> float:
     return delay + random.SystemRandom().uniform(0, 0.5 * delay)
 
 
-# A reader that opens the file while another process's ``os.replace`` swaps it in, or while a
-# scanner holds it without read sharing, gets a bare ``PermissionError`` on Windows (the C runtime
-# maps the sharing violation to EACCES); the file is intact a moment later. ~0.5 s, so a genuine
-# ACL denial still raises, just later.
-_READ_RETRY_ATTEMPTS = 6
-
-
-def read_text_contended(path: str | Path, *, encoding: str = "utf-8-sig") -> str:
-    """``Path.read_text`` that rides out a transient Windows sharing hold: the reader-side twin of
-    :func:`atomic_replace`'s rename retry. Any other error, and any error off Windows, raises at once."""
-    path = Path(path)
-    for attempt in range(1, _READ_RETRY_ATTEMPTS + 1):
-        try:
-            return path.read_text(encoding=encoding)
-        except PermissionError:
-            if not _IS_WINDOWS:
-                raise
-            time.sleep(_replace_retry_delay(attempt))
-    return path.read_text(encoding=encoding)
-
-
 def _rewrite_in_place(tmp_str: str, real_path: str) -> None:
     """Overwrite *real_path* through the existing file — last resort for a still-held target.
 

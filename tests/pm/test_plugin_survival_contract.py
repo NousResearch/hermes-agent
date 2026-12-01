@@ -538,9 +538,9 @@ def test_duplicate_buildable_clone_evicts_once_without_generation_storm(admissio
     plugin, so the union declared one package name twice. uv failed every sync from inside
     `uv lock`, and the eviction machinery retried the poison twice and re-minted a fresh
     generation at every step. The union must instead be refused as a verdict before staging:
-    the poisoned set tried once (never retried), the later home's clone disabled, and the
-    commit adopts the fitting probe's completed generation instead of building a third."""
-    from pm.environments import install_state_dir
+    the poisoned set tried once (never retried), the later home's clone disabled, and no
+    probe's generation left behind for the collector's day of grace."""
+    from pm.environments import install_state_dir, selected_venv
     from pm.install import sync_venv, venv_is_current
     from pm.packages import Venv
 
@@ -590,17 +590,16 @@ def test_duplicate_buildable_clone_evicts_once_without_generation_storm(admissio
     sync_venv(explicit=True, evict_incompatible_plugins=True)
 
     # Full poisoned union (2) refused once, core alone (0), the kept clone (1) joined, the
-    # clone pair (2) refused once more — a verdict, not retried — and the commit (1) adopted.
+    # clone pair (2) refused once more — a verdict, not retried — and the commit (1).
     assert trials == [2, 0, 1, 2, 1]
-    cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8-sig"))
     assert cfg["plugins"]["enabled"] == ["custodian"] and "disabled" not in cfg["plugins"]
-    bones = yaml.safe_load((home / "profiles" / "bones" / "config.yaml").read_text(encoding="utf-8"))
+    bones = yaml.safe_load((home / "profiles" / "bones" / "config.yaml").read_text(encoding="utf-8-sig"))
     assert bones["plugins"]["disabled"] == ["custodian"]
     assert "hermes-custodian-plugin" in bones["plugins"]["disabled_by_update"]["custodian"]["reason"]
-    # Core-alone (what eviction could not know would keep) plus the published generation the
-    # commit adopted: one build per distinct union, not one per apply.
+    # Every probe's tree is gone at once: only the published generation is left on disk.
     generations = install_state_dir(core) / "environments"
-    assert len([g for g in generations.iterdir() if g.is_dir()]) == 2
+    assert [g.name for g in generations.iterdir() if g.is_dir()] == [selected_venv(core).parent.name]
     assert venv_is_current(project_root=core) is True
 
 

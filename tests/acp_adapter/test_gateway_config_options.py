@@ -1,14 +1,15 @@
 """Zed renders its model and effort pickers only from ``configOptions`` (#143547 ACP-24)."""
 import pytest
-from acp.schema import ModelInfo, SessionModelState
+from acp.schema import SessionConfigSelectOption
 
+from acp_adapter.model_catalog import model_select
 from acp_adapter.server import HermesACPAgent
 
 
 @pytest.mark.asyncio
 async def test_effort_pick_applies_through_the_reasoning_mutation_and_returns_the_pickers(monkeypatch):
-    monkeypatch.setattr('acp_adapter.gateway_session_meta.model_state', lambda info: SessionModelState(
-        available_models=[ModelInfo(model_id='openrouter:fixture', name='fixture')], current_model_id='openrouter:fixture'))
+    monkeypatch.setattr('acp_adapter.gateway_session_meta.model_state', lambda info: model_select(
+        'openrouter:fixture', [SessionConfigSelectOption(value='openrouter:fixture', name='fixture')]))
     info = {'model': 'fixture', 'provider': 'openrouter', 'reasoning_effort': 'medium'}
     mutations = []
 

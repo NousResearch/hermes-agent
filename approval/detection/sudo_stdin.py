@@ -22,7 +22,7 @@ from tools.approval_detection import (
     _iter_shell_command_starts, _iter_shell_command_word_spans, _normalize_command_for_detection,
     _read_shell_word, _shell_command_segment, _shell_segment_tokens,
 )
-from tools.approval_env_split import _env_split_payload
+from tools.approval_env_split import _env_split_payload, _split_env_string
 from tools.approval_parser_budget import _scan_shell
 from tools.approval_wrappers import (
     _long_option, _option_kind, _short_bundle, _skip_redirects, _wrapper_prefix_end, hardline_detection_variants,
@@ -31,6 +31,8 @@ from tools.approval_wrappers import (
 SUDO_STDIN_DESCRIPTION = "sudo password guessing via stdin (sudo -S/--stdin)"
 
 _SUDO_WORDS = frozenset({"sudo", "sudoedit"})
+_CASE_WORD_RE = re.compile(r"\bcase\b")
+_ENV_EXPANSION_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 # Linear over-approximation for a scan that ran out of budget: a sudo word followed, inside the
 # same simple command, by a short bundle holding S or a --st... long option.
@@ -62,27 +64,20 @@ def _sudo_requests_stdin(segment: str) -> bool:
             _, pos, _ = _read_shell_word(segment, _skip_redirects(segment, pos))
 
 
-def _case_bodies_marked(command: str) -> str:
-    """*command* with a line break after each unmatched ``)``: in ``case x in a) cmd;; esac`` the
-    pattern's ``)`` puts ``cmd`` at a command position the shared start finder does not mark."""
-    depth, cuts = 0, []
-    for kind, i, _, quote in _scan_shell(command, subst="u", brace=True, comments=True):
-        if kind != "char" or quote is not None:
-            continue
-        if command[i] == "(":
-            depth += 1
-        elif command[i] == ")":
-            if depth:
-                depth -= 1
-            else:
-                cuts.append(i + 1)
-    bounds = [0, *cuts, len(command)]
-    return "\n".join(command[a:b] for a, b in itertools.pairwise(bounds))
+def _case_bodies_marked(variant: str) -> str:
+    """*variant* with a line break after each unquoted ``)`` when it holds a ``case`` word: the
+    pattern's ``)`` in ``case x in a) cmd;; esac`` / ``(a) cmd`` puts ``cmd`` at a command position the
+    shared start finder does not mark. A ``)`` closing a subshell gains a harmless extra start."""
+    if not _CASE_WORD_RE.search(variant):
+        return variant
+    cuts = [j for kind, i, j, quote in _scan_shell(variant, subst="u", brace=True, comments=True)
+            if kind == "char" and quote is None and variant[i] == ")"]
+    bounds = [0, *cuts, len(variant)]
+    return "\n".join(variant[a:b] for a, b in itertools.pairwise(bounds))
 
 
 def _env_split_operand(tokens: list[str]) -> str | None:
     """The raw ``env -S`` / ``--split-string`` operand, for operands the literal projection declines."""
-
     index = 1
     while index < len(tokens):
         token = tokens[index]
@@ -115,34 +110,30 @@ def _unprojected_env_split_runs_sudo(variant: str, start: int, word: str) -> boo
     operand = _env_split_operand(tokens)
     if not operand or "$" not in operand:
         return False
-    words = [w for w in operand.split() if not _ENV_ASSIGNMENT_RE.fullmatch(w)]
+    # Split by env's own word rules (`sudo\\_-S` is two words) with each ${NAME} read as unset.
+    words = [w for w in _split_env_string(_ENV_EXPANSION_RE.sub("", operand)) or () if not _ENV_ASSIGNMENT_RE.fullmatch(w)]
     return bool(words) and re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(words[0]))[-1].lower() in _SUDO_WORDS
 
 
 def _wrapper_chain_sudo_starts(variant: str):
     """Offsets of sudo words inside a leading exec-wrapper chain (``xargs sudo -S id``,
     ``nice -n 5 sudo -S id``): the shared word walk stops at wrappers it has no grammar for, and
-    the wrapper peel blanks sudo along with the rest of the chain."""
-
+    the wrapper peel blanks sudo along with the rest of the chain. Option values are not wrappers."""
     for start in _iter_shell_command_starts(variant):
-        end, pos = _wrapper_prefix_end(variant, start), start
-        while pos < end:
-            word_start, pos, word = _read_shell_word(variant, pos)
-            if word_start == pos:
-                break
+        wrappers: list[int] = []
+        _wrapper_prefix_end(variant, start, wrappers)
+        for offset in wrappers:
+            _, _, word = _read_shell_word(variant, offset)
             if re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower() in _SUDO_WORDS:
-                yield word_start
+                yield offset
 
 
 def _scan(command: str) -> tuple:
-
     if _command_parser_limit_exceeded(command):
         return (True, _PARSER_LIMIT_DESCRIPTION)
     capped: list[str] = []
-    sources = dict.fromkeys((command, _case_bodies_marked(command)))
-    variants = itertools.chain.from_iterable(
-        itertools.chain((source,), hardline_detection_variants(source, capped=capped)) for source in sources)
-    for variant in variants:
+    variants = itertools.chain((command,), hardline_detection_variants(command, capped=capped))
+    for variant in itertools.chain.from_iterable(dict.fromkeys((v, _case_bodies_marked(v))) for v in variants):
         for start, _, word in _iter_shell_command_word_spans(variant):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
             if name in _SUDO_WORDS and _sudo_requests_stdin(_shell_command_segment(variant, start)):

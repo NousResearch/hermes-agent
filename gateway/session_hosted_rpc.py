@@ -135,14 +135,15 @@ class HostedRoomAuthorityRPC:
         return result
 
     def _terminal(self, row, task, generation, *, notify=True):
-        from gateway.session_results import admission_result
-        saved = admission_result(authority_persistence(self.authority), row['admission_id'])
+        # A hosted-room info/history poll reaches every terminal row. Reading only the reply with
+        # json_extract avoids decoding the whole stored result (tens of KB) once per row per poll.
+        text = authority_persistence(self.authority).admissions.settled_result_text(
+            admission_id=row['admission_id'])
         # Unknown discard and queued cancellation never ran: no result exists to recover.
-        if saved is None and row['outcome'] not in _RESULTLESS_OUTCOMES:
+        if text is None and row['outcome'] not in _RESULTLESS_OUTCOMES:
             raise AuthorityRefusal('storage_unavailable')
-        value = saved['result'] if saved is not None else {}
         status = {'completed': 'settled', 'interrupted': 'cancelled', 'cancelled': 'cancelled'}.get(row['outcome'], 'failed')
-        receipt = {'status': status, 'text': value.get('final_response', ''),
+        receipt = {'status': status, 'text': text or '',
                    'message_id': row['admission_id'], 'settlement_id': row['admission_id'],
                    'task_id': task.task_id, 'execution_generation': generation}
         callback = self.callbacks.pop(row['admission_id'], None)

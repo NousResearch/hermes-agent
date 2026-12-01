@@ -12,11 +12,15 @@ Every driver verb opens the file with ``DRIVER_STEP`` only, without the rooms st
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import hashlib
 import json
 import sqlite3
+from collections import OrderedDict
 from collections.abc import Collection, Mapping
 from pathlib import Path
+from threading import Lock
 from typing import Any, Callable
 
 from persistence import JsonValue
@@ -53,6 +57,13 @@ from ._hosted_store import HostedFiles, SchemaStep
 from ._hosted_work import capture_transition_locked
 
 __all__ = ["SQLiteHostedRoomDriverRepository", "_task_from_row"]
+
+# Task payloads are immutable once admitted (the digest is their identity). The room driver re-reads the
+# whole terminal history on every poll, so re-validating and re-encoding every payload there is pure waste.
+# Cache the normalized payload by its durable digest; a hit still checks the stored bytes against that digest.
+_TASK_PAYLOAD_CACHE: OrderedDict[tuple[str, str, str], tuple[dict[str, Any], str]] = OrderedDict()
+_TASK_PAYLOAD_CACHE_LOCK = Lock()
+_TASK_PAYLOAD_CACHE_MAX = 4096
 
 _LEASE_COLUMNS = frozenset({
     "room_id", "gateway_id", "authority_epoch", "process_generation", "lease_generation", "expires_at", "acquired_at",
@@ -253,9 +264,18 @@ _TASK_VIEW_CASTS: dict[str, Callable[[Any], Any]] = {
     "terminal_at": _optional(float), "indeterminate_at": _optional(float)}
 
 
-def _task_from_row(row: Row, *, idempotent: bool = False) -> dict[str, Any]:
-    """The task view of one stored row; a stored payload that fails its normalization or integrity check refuses
-    ``TaskConflictError``."""
+def _cached_task_payload(row: Row) -> dict[str, Any]:
+    """Normalize once per durable payload digest; subsequent reads only hash the stored bytes."""
+    key = (str(row["room_id"]), str(row["task_id"]), str(row["payload_digest"]))
+    with _TASK_PAYLOAD_CACHE_LOCK:
+        cached = _TASK_PAYLOAD_CACHE.get(key)
+        if cached is not None:
+            _TASK_PAYLOAD_CACHE.move_to_end(key)
+    if cached is not None:
+        if (hashlib.sha256(row["payload_json"].encode("utf-8")).hexdigest() != row["payload_digest"]
+                or cached[0].get("source_event_seq") != int(row["source_event_seq"])):
+            raise TaskConflictError("stored task payload failed its integrity check")
+        return cached[0]
     try:
         payload, encoded_payload, payload_digest = normalize_task_payload(json.loads(row["payload_json"]))
     except (TypeError, json.JSONDecodeError, DriverValidationError) as exc:
@@ -263,6 +283,18 @@ def _task_from_row(row: Row, *, idempotent: bool = False) -> dict[str, Any]:
     if (encoded_payload, payload_digest, payload["source_event_seq"]) != (
         row["payload_json"], row["payload_digest"], int(row["source_event_seq"])):
         raise TaskConflictError("stored task payload failed its integrity check")
+    with _TASK_PAYLOAD_CACHE_LOCK:
+        _TASK_PAYLOAD_CACHE[key] = (payload, encoded_payload)
+        _TASK_PAYLOAD_CACHE.move_to_end(key)
+        while len(_TASK_PAYLOAD_CACHE) > _TASK_PAYLOAD_CACHE_MAX:
+            _TASK_PAYLOAD_CACHE.popitem(last=False)
+    return payload
+
+
+def _task_from_row(row: Row, *, idempotent: bool = False) -> dict[str, Any]:
+    """The task view of one stored row; a stored payload that fails its normalization or integrity check refuses
+    ``TaskConflictError``."""
+    payload = copy.deepcopy(_cached_task_payload(row))
     task: dict[str, Any] = {"identity": _task_identity_from_row(row), "payload": payload}
     for column in _TASK_COLUMN_ORDER[_TASK_COLUMN_ORDER.index("payload_digest"):]:
         task["result" if column == "result_json" else column] = _TASK_VIEW_CASTS.get(column, lambda v: v)(row[column])

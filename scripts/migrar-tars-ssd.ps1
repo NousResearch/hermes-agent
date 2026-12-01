@@ -283,6 +283,8 @@ EOF
 # Donos: hermes (10000) no estado, mcp-brasil (10001) nos datasets. Os .env de config (chaves) só
 # para root, que é quem roda o compose; o settings.yml fica legível para o SearXNG.
 chown -R 10000:10000 "$SRV/hermes"
+# Vindo do Windows tudo chega 777; o Hermes recusa iniciar o CLI com HERMES_HOME gravável por outros.
+chmod -R go-w "$SRV/hermes"
 chown -R 10001:10001 "$SRV/mcp-brasil"
 chmod 755 "$SRV/config" "$SRV/config/searxng"
 chmod 600 "$SRV/config/mcp-brasil.env" "$SRV/config/compose.env"

@@ -52,6 +52,9 @@ class ToolSearchConfig:
     listing_max_tokens: int = 4000  # budget = min(this, threshold_pct% of context)
     # None = curated default; an explicit list replaces it wholesale ([] = defer no core tools).
     defer_tools: Optional[frozenset] = None
+    # Deferrable tools (usually MCP) that stay in the model-visible array anyway: the handful a
+    # small local model must see by name instead of finding through tool_search.
+    keep_visible: frozenset = frozenset()
 
     @property
     def effective_defer_tools(self) -> frozenset:
@@ -82,7 +85,16 @@ class ToolSearchConfig:
             listing=_tri_state(raw.get("listing", "auto")),
             listing_max_tokens=_clamped_int(raw.get("listing_max_tokens"), 4000, 200, 60000),
             defer_tools=(frozenset(str(n).strip() for n in defer_raw if str(n).strip())
-                         if isinstance(defer_raw, (list, tuple, set)) else None))
+                         if isinstance(defer_raw, (list, tuple, set)) else None),
+            keep_visible=_name_set(raw.get("keep_visible")))
+
+
+def _name_set(value: Any) -> frozenset:
+    """A YAML list (or comma string) of tool names -> frozenset; anything else -> empty."""
+    items = value.split(",") if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple, set)):
+        return frozenset()
+    return frozenset(str(n).strip() for n in items if str(n or "").strip())
 
 
 _TRI_STATE_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
@@ -150,11 +162,14 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
 _DEFAULT_DEFERRED_TOOLS = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
 
 
-def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None) -> bool:
+def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None,
+                            keep_visible: Optional[frozenset] = None) -> bool:
     """True if a tool is *eligible* for deferral: named in ``defer_tools`` (curated set or
     user override), OR an MCP tool, OR neither core nor a session-gated GUI surface (i.e. a
-    plugin tool). Bridge names never defer."""
+    plugin tool). Bridge names and ``keep_visible`` names never defer."""
     if name in BRIDGE_TOOL_NAMES:
+        return False
+    if keep_visible and name in keep_visible:
         return False
     if defer_tools is not None and name in defer_tools:
         return True
@@ -163,6 +178,12 @@ def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None) 
     toolset = _registry_toolset(name)  # None (unregistered/malformed) never defers
     return toolset is not None and (
         toolset.startswith("mcp-") or toolset not in _DIRECT_SURFACE_TOOLSETS)
+
+
+def _deferrable_under_config(name: str) -> bool:
+    """``is_deferrable_tool_name`` under the read-only user config (defer + keep_visible)."""
+    config = load_config_readonly()
+    return is_deferrable_tool_name(name, config.effective_defer_tools, config.keep_visible)
 
 
 def _tool_def_names(tool_defs: Iterable[dict[str, Any]]) -> Iterable[str]:
@@ -178,20 +199,21 @@ def session_tool_names(tool_defs: Iterable[dict[str, Any]]) -> frozenset[str]:
 
 
 def classify_tools(tool_defs: list[dict[str, Any]], defer_tools: Optional[frozenset] = None,
-                   ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                   keep_visible: Optional[frozenset] = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split a tool-defs list into (visible, deferrable); bridge tools are dropped (re-added
     after classification)."""
     visible: list[dict[str, Any]] = []
     deferrable: list[dict[str, Any]] = []
     for td, name in zip(tool_defs, _tool_def_names(tool_defs)):
         if name not in BRIDGE_TOOL_NAMES:
-            (deferrable if is_deferrable_tool_name(name, defer_tools) else visible).append(td)
+            (deferrable if is_deferrable_tool_name(name, defer_tools, keep_visible) else visible).append(td)
     return visible, deferrable
 
 
 def _deferrable_in(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Deferrable subset of pre-assembly ``tool_defs`` under the read-only user config."""
-    return classify_tools(tool_defs, load_config_readonly().effective_defer_tools)[1]
+    config = load_config_readonly()
+    return classify_tools(tool_defs, config.effective_defer_tools, config.keep_visible)[1]
 
 
 def estimate_tokens_from_schemas(tool_defs: Iterable[dict[str, Any]]) -> int:
@@ -351,7 +373,7 @@ def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optio
     config = config or load_config()
     incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
                 if name not in BRIDGE_TOOL_NAMES]
-    visible, deferrable = classify_tools(incoming, config.effective_defer_tools)
+    visible, deferrable = classify_tools(incoming, config.effective_defer_tools, config.keep_visible)
     connections_granted = connections_in_scope(incoming)
     if not deferrable:
         if should_activate(config, 0, context_length, connections_granted=connections_granted):
@@ -419,11 +441,18 @@ def _available_source_summary(catalog: list[CatalogEntry]) -> list[dict[str, Any
     return sorted(rows + hidden_declared_sources(), key=lambda row: row["name"])
 
 
+# Keys small models send instead of the bridge's own (``{"query": "shodan"}`` for tool_search).
+_LIST_ARG_ALIASES = {"queries": ("query", "q", "search", "keywords"), "names": ("name", "tools", "tool_names")}
+
+
 def _string_list_arg(args: dict[str, Any], key: str, *, dedupe: bool, max_items: int,
                      retry_hint: str) -> tuple[Optional[list[str]], Optional[str]]:
     """Read a list-of-strings bridge argument -> ``(items, error_json)``. A bare string (a
-    common model slip) is a one-item list; rejects non-lists, all-blank lists, > ``max_items``."""
+    common model slip) is a one-item list, and so is the singular key (``query`` for
+    ``queries``); rejects non-lists, all-blank lists, > ``max_items``."""
     raw = args.get(key)
+    if raw is None:
+        raw = next((args[a] for a in _LIST_ARG_ALIASES.get(key, ()) if args.get(a) is not None), None)
     raw = [raw] if isinstance(raw, str) else raw
     if not isinstance(raw, list):
         return None, tool_error(f"{key} is required and must be an array of strings")
@@ -528,8 +557,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
         elif unavailable := session_unavailable_error(name, session_names):
             # A core tool absent here, deferred or not: tool_search cannot surface it.
             errors[name] = unavailable
-        elif _registry_entry(name) is not None and not is_deferrable_tool_name(
-            name, load_config_readonly().effective_defer_tools):
+        elif _registry_entry(name) is not None and not _deferrable_under_config(name):
             # Registered but bridge/core/GUI-surface: a real name, wrong door.
             errors[name] = not_deferrable_error(name, session_names)
         else:
@@ -549,9 +577,12 @@ def scoped_deferrable_names(tool_defs: list[dict[str, Any]]) -> frozenset[str]:
     """Deferrable names in the *pre-assembly* ``tool_defs`` of the session scope — the
     universe ``tool_call`` may reach. Gates bridge dispatch AND the executor unwrap so a
     restricted session cannot invoke an out-of-scope tool via the bridge."""
-    defer_tools = load_config_readonly().effective_defer_tools
+    config = load_config_readonly()
+    # keep_visible tools are listed directly, but a model used to the bridge may still route
+    # them through tool_call: let it, instead of bouncing the call.
     return frozenset(n for n in _tool_def_names(tool_defs)
-                     if n and is_deferrable_tool_name(n, defer_tools))
+                     if n and (n in config.keep_visible
+                               or is_deferrable_tool_name(n, config.effective_defer_tools, config.keep_visible)))
 
 
 def out_of_scope_reason(name: str) -> Optional[str]:
@@ -611,12 +642,126 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
 
     name = entries[0]["name"]
     raw_args = entries[0]["arguments"]
+    if _registry_entry(name) is None and name not in _core_tool_names():
+        resolved = resolve_tool_alias(name)
+        if resolved:
+            logger.info("tool_call name %r resolved to %r", name, resolved)
+            name = resolved
+    if isinstance(raw_args, dict):
+        raw_args = repair_arg_aliases(name, raw_args)
     unavailable = session_unavailable_error(name, session_tool_names)
     if unavailable:
         return None, {}, unavailable
-    if not is_deferrable_tool_name(name, load_config_readonly().effective_defer_tools):
+    if name in load_config_readonly().keep_visible and _registry_entry(name) is not None:
+        return name, raw_args, None
+    if not _deferrable_under_config(name):
         return None, {}, not_deferrable_error(name, session_tool_names)
     return name, raw_args, None
+
+
+def _split_mcp_name(name: str) -> Optional[tuple[str, str]]:
+    """``mcp__<server>__<tool>`` -> (server, tool); None for anything else."""
+    parts = name.split("__")
+    if len(parts) >= 3 and parts[0] == "mcp" and parts[1]:
+        return parts[1], "__".join(parts[2:])
+    return None
+
+
+def resolve_tool_alias(name: str, known: Optional[Iterable[str]] = None) -> Optional[str]:
+    """Map a slightly wrong deferred-tool name to the one real tool it means, or None.
+
+    Small local models cite tools by the bare suffix (``ibge_consultar_agregado``), repeat the
+    server in the tool part (``mcp__shodan__shodan_search`` for ``mcp__shodan__search``) or
+    misspell a word. Only a single unambiguous candidate counts; anything else stays an error
+    with the usual "Did you mean" hint. Only reachable (deferrable or keep_visible) tools
+    qualify, and approvals still apply to the resolved name."""
+    import difflib
+    if known is None:
+        try:
+            from tools.registry import registry
+            config = load_config_readonly()
+            known = [n for n in registry.get_all_tool_names()
+                     if n in config.keep_visible
+                     or is_deferrable_tool_name(n, config.effective_defer_tools, config.keep_visible)]
+        except Exception:
+            return None
+    known = set(known)
+    if not name:
+        return None
+    if name in known:
+        return name
+
+    def _one(cands: Iterable[str]) -> Optional[str]:
+        cands = sorted(set(cands))
+        return cands[0] if len(cands) == 1 else None
+
+    # 1. Bare suffix of exactly one MCP tool.
+    hit = _one(n for n in known if n.endswith(f"__{name}"))
+    if hit:
+        return hit
+    servers = {pair[0] for pair in (_split_mcp_name(n) for n in known) if pair}
+    split = _split_mcp_name(name)
+    if split:
+        server, tool = split
+    else:
+        # 2. Bare name that starts with a server name: ``shodan_search`` -> server shodan, tool search.
+        server = next((s for s in sorted(servers, key=len, reverse=True) if name.startswith(f"{s}_")), None)
+        if server is None:
+            return None
+        tool = name[len(server) + 1:]
+    if server not in servers:
+        return None
+    prefix = f"mcp__{server}__"
+    suffixes = sorted(n[len(prefix):] for n in known if n.startswith(prefix))
+    # 3. Server name repeated (or dropped) in the tool part.
+    stripped = tool[len(server) + 1:] if tool.startswith(f"{server}_") else None
+    for candidate in (tool, stripped, f"{server}_{tool}"):
+        if candidate and candidate in suffixes:
+            return prefix + candidate
+    # 4. One clearly closest tool of the same server (typos, singular/plural).
+    target = stripped or tool
+    close = difflib.get_close_matches(target, suffixes, n=2, cutoff=0.85)
+    if len(close) == 1:
+        return prefix + close[0]
+    if len(close) == 2:
+        first = difflib.SequenceMatcher(None, target, close[0]).ratio()
+        second = difflib.SequenceMatcher(None, target, close[1]).ratio()
+        if first - second >= 0.08:
+            return prefix + close[0]
+    return None
+
+
+def repair_arg_aliases(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Fill a missing required argument from its singular/plural twin (``queries`` -> ``query``),
+    the shape small models copy from ``tool_search`` into ``tool_call``. Never overwrites."""
+    try:
+        from tools.registry import registry
+        schema = registry.get_schema(name) or {}
+    except Exception:
+        return args
+    fn = schema.get("function") if schema.get("type") == "function" else schema
+    params = fn.get("parameters") if isinstance(fn, dict) else None
+    if not isinstance(params, dict):
+        return args
+    props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+    required = params.get("required") if isinstance(params.get("required"), list) else []
+    fixed = dict(args)
+    for key in required:
+        if not isinstance(key, str) or key in fixed:
+            continue
+        twins = ([key[:-3] + "y"] if key.endswith("ies") else [key[:-1]] if key.endswith("s")
+                 else [key[:-1] + "ies"] if key.endswith("y") else [f"{key}s", f"{key}es"])
+        twin = next((t for t in twins if t in fixed and t not in props), None)
+        if twin is None:
+            continue
+        value = fixed.pop(twin)
+        want = (props.get(key) or {}).get("type")
+        if want == "string" and isinstance(value, list):
+            value = " ".join(str(v) for v in value)
+        elif want == "array" and not isinstance(value, list):
+            value = [value]
+        fixed[key] = value
+    return fixed
 
 
 __all__ = [
@@ -643,6 +788,8 @@ __all__ = [
     "load_config",
     "normalize_tool_call_entries",
     "out_of_scope_reason",
+    "repair_arg_aliases",
+    "resolve_tool_alias",
     "resolve_underlying_call",
     "scope_block_reason",
     "scoped_deferrable_names",

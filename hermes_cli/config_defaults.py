@@ -1965,6 +1965,10 @@ DEFAULT_CONFIG = {
                 "show_tip", "desktop_project", "close_terminal",
                 "set_theme", "read_terminal", "read_window_below", "focus_pane",
             ],
+            # Deferrable tools (usually MCP, e.g. mcp__shodan__search) that stay in the model-visible
+            # array anyway, so a small local model calls them by name instead of searching. Keep it
+            # short: every name here is paid in every request. Wins over `defer`.
+            "keep_visible": [],
         },
         # Remote connector discovery/lifecycle through the Nous tool gateway.
         # The flag is the user's off switch; availability additionally requires

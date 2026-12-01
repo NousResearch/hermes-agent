@@ -344,7 +344,9 @@ class ToolCallGuardrailController:
 
     def reset_for_turn(self) -> None:
         self._exact_failure_counts: dict[ToolCallSignature, int] = {}
-        self._same_tool_failure_counts: dict[str, int] = {}
+        # tool -> DISTINCT failing signatures this turn. An identical repeat is the exact-failure
+        # steer's job, never this halt's, so repeats add nothing here (#96247).
+        self._same_tool_failure_sigs: dict[str, set[ToolCallSignature]] = {}
         # signature -> a mutating call succeeded since its last failure
         self._progress_since_failure: dict[ToolCallSignature, bool] = {}
         self._no_progress: dict[ToolCallSignature, tuple[str, int]] = {}
@@ -440,18 +442,19 @@ class ToolCallGuardrailController:
             # a mutation since the last identical failure restarts the exact-args streak.
             if self._progress_since_failure.pop(signature, False):
                 self._exact_failure_counts.pop(signature, None)
-            # A throttled call retried after its cooldown is the correct move, not a replay:
-            # keep it out of the exact-args streak and never give it that streak's "stop retrying
-            # unchanged" warning, even after earlier ordinary failures with the same args.
-            # It still counts per tool below, so same_tool_failure_halt bounds a dead endpoint.
+            # A throttled call retried after its cooldown is the correct move, so it never draws the
+            # exact-args "stop retrying unchanged" warning. It still counts toward the exact-args
+            # streak: an endpoint that keeps throttling the same call is steered like any identical
+            # failure (refused, rising count), never left to the iteration budget unsteered.
             throttled = is_rate_limited(result)
-            exact_count = self._exact_failure_counts.get(signature, 0)
-            if not throttled:
-                exact_count = self._exact_failure_counts[signature] = exact_count + 1
-            same_count = self._same_tool_failure_counts[tool_name] = self._same_tool_failure_counts.get(tool_name, 0) + 1
+            exact_count = self._exact_failure_counts[signature] = self._exact_failure_counts.get(signature, 0) + 1
+            failing_sigs = self._same_tool_failure_sigs.setdefault(tool_name, set())
+            failing_sigs.add(signature)
+            same_count = len(failing_sigs)
             self._no_progress.pop(signature, None)
-            # same_tool_failure counts DIFFERENT args on one tool; for failure-tolerant
-            # tools a run of distinct red commands is diagnosis, not a loop — warn, never halt.
+            # same_tool_failure counts DISTINCT args on one tool, so identical repeats (and a model
+            # following the steer's "different arguments" advice) never end the turn; for
+            # failure-tolerant tools a run of distinct red commands is diagnosis — warn, never halt.
             if (
                 # Hard-stop widening (#89069 / #100849 bundle): the per-turn no-progress BLOCK above only
                 # covers tools in idempotent_tools, so a model replaying the same successful
@@ -474,12 +477,12 @@ class ToolCallGuardrailController:
             return ToolGuardrailDecision(tool_name=tool_name, count=exact_count, signature=signature)
 
         self._exact_failure_counts.pop(signature, None)
-        self._same_tool_failure_counts.pop(tool_name, None)
+        self._same_tool_failure_sigs.pop(tool_name, None)
         # A successful mutation is progress for every failing signature still counted
         # this turn. Pure loops never mutate between attempts, so the replay detector keeps its teeth.
         if tool_name in PROGRESS_RESET_TOOL_NAMES or file_mutation_result_landed(tool_name, result):
             self._progress_since_failure.update(dict.fromkeys(self._exact_failure_counts, True))
-            self._same_tool_failure_counts.clear()
+            self._same_tool_failure_sigs.clear()
             # The state reads observe may have moved, so a read refused as unchanged runs again.
             self._no_progress.clear()
         replay_hash = _replay_result_hash(result) if self._tracks_successful_replay(tool_name, args) else None

@@ -25,6 +25,7 @@ from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import rehome_inbound_media
+from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
@@ -618,27 +619,7 @@ class GatewayInboundMixin(
         """Evict the in-memory turn slot of a session whose durable row was ended while the gateway
         lived (``ws_orphan_reap`` / ``agent_close``): otherwise the fast-path queues every next
         message into the dead runtime. The cold path re-attaches via ``get_or_create_session``."""
-        try:
-            # #99106: durable-reaped guard. This is the live-gateway variant of #54878 and the #632
-            # detached/ 405 suppressions in production. Evict the stale slot so the next message falls
-            # through to the cold path and re-attaches or creates a fresh session; /status then correctly
-            # shows 代理运行中: 否 before the heal and a live turn after.
-            _reap_store = getattr(self, "session_store", None)
-            # Public, lock-held accessors: peek_session_id returns a non-str on stubbed stores in
-            # bare test runners — the isinstance() / ``is True`` gates keep this inert unless a
-            # real SessionStore answers.
-            _reap_peek = getattr(_reap_store, "peek_session_id", None)
-            _is_ended = getattr(_reap_store, "_is_session_ended_in_db", None)
-            _reap_sid = _reap_peek(_quick_key) if callable(_reap_peek) else None
-            if isinstance(_reap_sid, str) and _reap_sid and callable(_is_ended) and _is_ended(_reap_sid) is True:
-                logger.warning(
-                    "Evicting stale _running_agents entry for %s — "
-                    "durable session %s is ended (reaped) in state.db; "
-                    "healing routing on next message (#99106)", _quick_key, _reap_sid,
-                )
-                self._hm_evict_running_agent(_quick_key, "reaped_session_eviction")
-        except Exception:
-            logger.debug("reaped-session staleness check failed", exc_info=True)
+        evict_if_reaped(self, _quick_key, reaped_session_id(self, _quick_key))
 
     def _hm_evict_running_agent(self, _quick_key: str, reason: str) -> None:
         from gateway.run import _INTERRUPT_REASON_EVICTED, _INTERRUPT_TOOL_REASON_EVICTED
@@ -1406,7 +1387,7 @@ class GatewayInboundMixin(
         # Evict a leaked/reaped ``_running_agents`` slot before the busy-session fast-path.
         self._hm_evict_idle_stale_agent(_quick_key)
         if self._is_session_running(_quick_key):
-            self._hm_evict_reaped_agent(_quick_key)
+            await evict_reaped_agent_off_loop(self, _quick_key)
         if self._is_session_running(_quick_key):
             return await self._hm_handle_running_session_message(event, source, _quick_key)
 

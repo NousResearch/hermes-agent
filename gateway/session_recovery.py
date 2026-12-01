@@ -42,22 +42,19 @@ class SessionRecoveryMixin:
         ended row and the user got a fresh conversation. The owner is proven only when: the child's
         ``_delegate_from`` chain reaches a non-delegate row on this same route key; that row is live or
         ended ``session_switch`` after the child started (the takeover's own stamp, not an earlier
-        boundary); and no other chat row on the key started after it (a later /new or /resume makes
-        that one the conversation, so the chat gets a fresh session as before). The owner is reopened
-        here, before the caller touches the route: a store failure raises with the route unchanged, so
-        the next message retries the proof rather than forking the chat. The child's row is untouched.
+        boundary); and the route sat on no other chat row of the key after it: none is live, started
+        after it, or ended after it (a /new, or a /resume to another conversation, makes that one the
+        chat's, so the chat gets a fresh session as before). Every read and the reopen happen here,
+        before the caller touches the route: a store failure raises with the route unchanged, so the
+        next message retries the proof rather than forking the chat. The child's row is untouched.
         """
         from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS
         from gateway.session_lifecycle import is_delegate_child_row
-        from persistence import STORE_FAILURES
         from persistence.conversation.sessions import SessionQuery, SessionWindow
         store = self._persistence_for_key(session_key)
         if store is None:
             return None
-        try:
-            child = store.sessions.get(session_id)
-        except STORE_FAILURES:
-            return None  # unclassified: an ordinary stale route keeps main's tolerant recovery
+        child = store.sessions.get(session_id)
         if child is None or not is_delegate_child_row(child.as_session_row()):
             return None
         chain, row = {session_id}, child
@@ -75,9 +72,14 @@ class SessionRecoveryMixin:
             SessionQuery(session_key=session_key, include_children=True, project_compression_tips=False,
                          include_archived=True, include_hidden=True),
             SessionWindow(limit=None), compact_rows=True)
-        if any(other.session.session_id not in chain and other.session.started_at > row.started_at
-               and not is_delegate_child_row(other.session.as_session_row()) for other in on_key):
-            return None
+        owner_end = row.ended_at
+        for other in (entry.session for entry in on_key):
+            if (other.session_id in chain or other.session_key != session_key
+                    or is_delegate_child_row(other.as_session_row())):
+                continue
+            if (other.ended_at is None or other.started_at > row.started_at
+                    or (owner_end is not None and other.ended_at > owner_end)):
+                return None
         store.sessions.reopen(row.session_id)
         logger.warning("gateway.session: route %r was taken over by delegate session %s; handing it back "
                        "to its chat session %s", session_key, session_id, row.session_id)

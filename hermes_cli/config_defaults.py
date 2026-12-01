@@ -566,24 +566,19 @@ DEFAULT_CONFIG = {
         # checkpoint_required: fail closed before lossy compaction unless an active memory provider
         # confirms checkpoint API compatibility and completes the checkpoint.
         "checkpoint_required": False,
-        # progress_notices: when True, routine compression progress statuses (compacting/
-        # preflight/pre-API/idle/retry) reach chat gateways instead of being filtered as noise.
-        # Failure notices and manual /compress feedback are always visible.
+        # progress_notices: when True, routine compression progress statuses (compacting/preflight/pre-API/
+        # idle/retry) reach chat gateways instead of being filtered as noise. Failures/manual /compress always show.
         "progress_notices": False,
-        # threshold: compress when context usage exceeds this ratio. Models with windows below 512K
-        # are floored at 0.75 (raise-only) so compaction doesn't fire with half the window free; set
-        # above 0.75 to override the floor.
+        # threshold: compress when context usage exceeds this ratio. Models with windows below 512K are floored
+        # at 0.75 (raise-only) so compaction doesn't fire with half the window free; set above 0.75 to override.
         "threshold": 0.50,
-        # threshold_tokens: optional absolute token cap — when set, compression triggers at the
-        # lower of the ratio threshold and this count. Clamped to the model's context length.
-        # Off by default: no single count suits windows from 64K to 1M+, so the ratio decides.
+        # threshold_tokens: optional absolute token cap — when set, compression triggers at the lower of the
+        # ratio threshold and this count, clamped to the context length. Off by default: no single count suits 64K-1M+.
         "threshold_tokens": None,
-        # "progress_notices": False,    # opt-in (#52995): when True, routine compression
         "target_ratio": 0.20,         # fraction of threshold to preserve as recent tail
-        # tail_mode: "lean" = clamped 2.5%-of-window tail (10K floor / 25K cap) plus chunked
-        # digests, anchor index, verbatim user messages and session_search pointers in the summary
-        # (~3x fewer retained tokens; a few extra summarizer calls at the boundary). "legacy" =
-        # 0.20×threshold verbatim tail (100-240K tokens on big windows).
+        # tail_mode: "lean" = clamped 2.5%-of-window tail (10K floor / 25K cap) plus chunked digests, anchor index,
+        # verbatim user messages and session_search pointers in the summary (~3x fewer retained tokens; a few
+        # extra summarizer calls at the boundary). "legacy" = 0.20×threshold verbatim tail (100-240K on big windows).
         "tail_mode": "lean",
         # protect_last_n: minimum recent messages kept uncompressed, honoured up to a small count
         # floor; the verbatim tail is otherwise token-bounded and never above 20% of the window.
@@ -594,11 +589,10 @@ DEFAULT_CONFIG = {
         # max_attempts: retry rounds before a turn gives up with "max compression attempts reached".
         # Raise (e.g. 6) for tool-schema-heavy sessions. Validated >= 1, cap 10.
         "max_attempts": 3,
-        # proactive_prune_tokens: opt-in trigger (tokens) for the deterministic no-LLM tool-result
-        # prune, independent of `threshold` (which rarely fires on large windows, so old tool output
-        # is re-sent every turn); e.g. 48000 reclaims early. 0 = off. Tail protected by
-        # `protect_last_n`. Built-in compressor only. Each committed prune rewrites sent history and
-        # breaks the prompt-cache prefix — the min_reclaim gate below keeps those breaks episodic.
+        # proactive_prune_tokens: opt-in trigger (tokens) for the deterministic no-LLM tool-result prune,
+        # independent of `threshold` (which rarely fires on large windows, so old tool output is re-sent every
+        # turn); e.g. 48000 reclaims early. 0 = off. Tail protected by `protect_last_n`. Built-in compressor only.
+        # Each committed prune breaks the prompt-cache prefix — the min_reclaim gate below keeps that episodic.
         "proactive_prune_tokens": 0,
         # Prune's summarize pass only touches tool results larger than this (chars); clamped >= 200
         # so a generated summary can't be re-summarized.
@@ -606,10 +600,9 @@ DEFAULT_CONFIG = {
         # A prune only commits when it reclaims at least this many tokens, then waits for a
         # trigger-sized runway to regrow before rearming. 0 = no minimum-savings gate.
         "proactive_prune_min_reclaim_tokens": 4096,
-        # micro_compact: opt-in — after each turn fold the oldest un-absorbed exchange into a
-        # rolling summary, amortizing compression cost. Off by default because every pass rewrites
-        # sent history and breaks the prompt-cache prefix EVERY turn; enable only if the amortized
-        # stall beats the cached-prefix discount. See website/docs/developer-guide/micro-compaction.md.
+        # micro_compact: opt-in — after each turn fold the oldest un-absorbed exchange into a rolling summary,
+        # amortizing compression cost. Off by default: every pass rewrites sent history and breaks the prompt-cache
+        # prefix EVERY turn; enable only if the amortized stall beats it (developer-guide/micro-compaction.md).
         "micro_compact": False,
         # Cadence: run a pass every Nth completed turn (1 = one cache break per turn, 5 = a fifth of
         # the breaks). Clamped >= 1; ignored unless micro_compact is true.
@@ -681,6 +674,13 @@ DEFAULT_CONFIG = {
         "idle_compact_after_seconds": 0,
         # Opt-in: write the next summary in the background near the trigger; compaction uses (or waits for) it if it still covers the same messages.
         "prepare_ahead": False,
+        # adaptive: opt-in performance-aware trigger for local inference: compact earlier when decode throughput
+        # stays degraded at a large context (website/docs/developer-guide/context-compression-and-caching.md).
+        "adaptive": {"enabled": False, "local_only": True, "min_context_tokens": 65536, "min_tokens_per_second": 8.0,
+                     "relative_speed_threshold": 0.35, "threshold_mode": "combined", "consecutive_slow_samples": 3,
+                     "min_generated_tokens": 128, "baseline_min_samples": 5, "cooldown_seconds": 300,
+                     "min_context_growth_since_compression": 16384, "min_speed_improvement_ratio": 1.2,
+                     "max_ineffective_attempts": 2},
     },
     # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
     # (auto = 1h for human-paced sessions — cli/tui/desktop/messaging — and 5m for subagent, cron,

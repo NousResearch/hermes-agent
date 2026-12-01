@@ -41,7 +41,7 @@ from agent.gemini_native_adapter import is_native_gemini_base_url
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
 from agent.process_transport import waits_like_local
-from session_rules.turns import flatten_message_text
+from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
@@ -54,7 +54,7 @@ from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from tools.terminal_tool_lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
-from session_rules.turns import _IMAGE_PART_TYPES
+from agent.adaptive_compression.telemetry import usage_with_provider_timings
 
 logger = logging.getLogger(__name__)
 _OPENROUTER_PROVIDER_SORT_VALUES = {"throughput", "latency", "price"}
@@ -2855,7 +2855,7 @@ class _StreamingCall(StreamingWaitMonitor):
         ProviderStreamError for providers (DeepInfra) that send validation errors
         as in-stream chunks (choices=None + error_type/error_message), which
         would otherwise surface as a misleading EmptyStreamError plus retries."""
-        usage = chunk.usage if hasattr(chunk, "usage") and chunk.usage else None  # final usage chunk
+        usage = usage_with_provider_timings(chunk)  # final usage chunk (+ llama.cpp/Ollama timings)
         # Without this check the error is silently dropped and the stream ends empty → EmptyStreamError →
         # misleading "empty stream" message and pointless retries on the same bad request. (#65631)
         _err_type = getattr(chunk, "error_type", None)
@@ -3048,7 +3048,7 @@ class _StreamingCall(StreamingWaitMonitor):
             finish_reason = _normalize_finish_reason(getattr(choice, "finish_reason", None)) or finish_reason
             self._mark_finish_seen(_diag, finish_reason)
             if hasattr(chunk, "usage") and chunk.usage:
-                usage_obj = chunk.usage
+                usage_obj = usage_with_provider_timings(chunk)
 
             reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
             # Same ``model_extra`` fallback as the non-streaming path: a reasoning-only stream

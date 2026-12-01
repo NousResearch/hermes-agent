@@ -112,6 +112,10 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     # Absence restores the agent_init/config default (0 = disabled).
     with contextlib.suppress(TypeError, ValueError):
         agent.compression_idle_compact_after_seconds = max(0, int(compression.get("idle_compact_after_seconds", 0) or 0))
+    # Opt-in performance trigger; an unchanged section keeps the running controller's state. Local import:
+    # this body is rebound onto server.py's globals (bind_module), which do not carry the name.
+    from agent.adaptive_compression import attach_adaptive_compression
+    attach_adaptive_compression(agent, compression.get("adaptive"))
     cc = getattr(agent, "context_compressor", None)
     if cc is None:
         return

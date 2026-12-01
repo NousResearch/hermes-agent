@@ -391,3 +391,17 @@ def test_apply_live_compression_config_is_self_contained():
     _apply_live_compression_config(agent, {"compression": {"enabled": True}})
     assert agent.compression_enabled is True
     assert agent.codex_responses_native_compaction is False
+
+
+def test_live_adaptive_section_attaches_and_detaches_controller(monkeypatch):
+    session, _compressor = _session_with_compressor()
+    adaptive = {"enabled": True, "min_tokens_per_second": 6.0}
+    cfg = {"model": {"default": "gpt-5.6-sol", "provider": "openai-codex"}, "compression": {"adaptive": adaptive}}
+    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
+    server._sync_agent_compression_with_config("sid-adaptive", session)
+    controller = session["agent"].adaptive_compression
+    assert controller is not None and controller.config.min_tokens_per_second == 6.0
+
+    cfg["compression"] = {"adaptive": {"enabled": False}}
+    server._sync_agent_compression_with_config("sid-adaptive", session)
+    assert session["agent"].adaptive_compression is None

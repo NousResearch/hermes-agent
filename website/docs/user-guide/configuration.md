@@ -1153,6 +1153,17 @@ The value is the **first rung** of an escalating ladder, not a fixed interval: c
 
 `threshold_tokens` sets an optional **absolute token cap** for the compression trigger. When set, compression fires at the lower of the ratio-based `threshold` and this absolute count, so compaction never fires later than that token count regardless of which model is active. Use it when you want a fixed cost ceiling per call, for example `threshold_tokens: 256000` to compact a 1M-window model at 256K instead of 500K. The cap is clamped to the model's context length, so a value above the window is a no-op. Default `null` (disabled — ratio-based threshold only). The cap survives model switches and fallback activations.
 
+`compression.adaptive` is an **opt-in, performance-aware** trigger for local inference (Ollama, llama.cpp, LM Studio, vLLM on localhost/LAN). Large local windows advertise capacity, not speed: decode throughput can collapse long before the ratio `threshold` is reached. When `compression.adaptive.enabled` is `true`, Hermes measures decode throughput after every model call (from the server's own `timings` when it reports them, otherwise from stream timestamps), learns a healthy baseline at small contexts, and, once throughput stays degraded at a large context for several calls in a row, runs the **same** compaction early at the next safe boundary (after tool results are appended). It never interrupts a generation, never weakens the `threshold`/overflow protection, honors a cooldown and a context-growth requirement, and pauses itself when compactions do not restore throughput. Default `false`. Keys and the decision policy are described in [Context Compression and Caching](../developer-guide/context-compression-and-caching.md#adaptive-performance-aware-trigger-opt-in).
+
+```yaml
+compression:
+  adaptive:
+    enabled: true            # opt in (default false)
+    min_context_tokens: 65536
+    min_tokens_per_second: 8.0
+    relative_speed_threshold: 0.35
+```
+
 `idle_compact_after_seconds` is an **opt-in, time-based** trigger that complements the size-based `threshold`. Default `0` (disabled). When set above 0, a session that resumes after at least that many seconds of inactivity compacts its accumulated history up front, before the first reply — so a long-lived thread (e.g. a Telegram conversation you come back to hours later) doesn't re-read its full stale context on every subsequent turn. It never fires when the context is already at or below the post-compression target (`threshold × target_ratio`), and it honors the same failure-cooldown, anti-thrash, and per-session lock guards as every automatic compaction. Example: `idle_compact_after_seconds: 1800` compacts after 30 minutes idle.
 
 **Compaction before the prompt cache expires** is step 2 of the prompt-cache lifecycle; see [Keeping the prompt cache warm](#keeping-the-prompt-cache-warm) below.

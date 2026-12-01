@@ -13,6 +13,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from agent.adaptive_compression import observe_inference_response
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.turn_api_call import stop_thinking_spinner
@@ -204,6 +205,8 @@ def check_api_response(
         max_compression_attempts=max_compression_attempts,
     )
     compression_attempts = _usage_outcome.compression_attempts
+    # Opt-in performance telemetry (compression.adaptive); a no-op when disabled, never raises.
+    observe_inference_response(agent, response, api_start_time=api_start_time, api_duration=api_duration)
     if _usage_outcome.rearmed:
         _preflight_compression_blocked = False
         _last_preflight_pressure = None

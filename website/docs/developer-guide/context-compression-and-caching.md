@@ -380,6 +380,97 @@ auxiliary model is re-probed immediately: the trigger is clamped again before th
 compaction on the new window, or restored to the main model's own value when the
 auxiliary model now fits.
 
+### Adaptive performance-aware trigger (opt-in)
+
+`compression.adaptive` adds a second, independent reason to run the existing compressor: **sustained
+decode-throughput degradation at a large context** on a local inference server. The static trigger
+(`threshold` / `threshold_tokens`, clamped to the served window — for Ollama the compressor window is
+clamped to the runtime `num_ctx` at init) stays in charge of context safety; the adaptive trigger can only
+ask for the same compaction *earlier*. Code: `agent/adaptive_compression/` (config, telemetry, baseline,
+controller, hooks).
+
+```yaml
+compression:
+  adaptive:
+    enabled: false                      # opt-in; compression.enabled: false disables it too
+    local_only: true                    # only evaluate local/LAN endpoints (is_local_server)
+    min_context_tokens: 65536           # never act below this prompt size
+    min_tokens_per_second: 8.0          # absolute decode floor (t/s)
+    relative_speed_threshold: 0.35      # degraded when decode < 35% of the healthy baseline
+    threshold_mode: combined            # absolute | relative | combined
+    consecutive_slow_samples: 3         # degraded calls in a row before a compaction is requested
+    min_generated_tokens: 128           # shorter responses are too noisy to judge decode speed
+    baseline_min_samples: 5             # healthy samples before the baseline is trusted
+    cooldown_seconds: 300               # no adaptive compaction this soon after any compaction
+    min_context_growth_since_compression: 16384
+    min_speed_improvement_ratio: 1.2    # post-compaction speed-up that counts as effective
+    max_ineffective_attempts: 2         # ineffective adaptive compactions before the breaker opens
+```
+
+Invalid values never fail agent construction: each one logs a warning naming the key and its accepted
+range and keeps the default; unknown keys are reported and ignored; a non-mapping section leaves the
+feature disabled.
+
+**Telemetry** (`agent/adaptive_compression/telemetry.py`). One content-free sample per completed model
+call, built after `record_response_usage` in `agent/turn_response_check.py`. Decode throughput is always
+measured over the generation window only, never as generated tokens over the request or agent step
+(which would mix in queueing, model loading, network latency, prefill and tool time). Sources, most
+authoritative first: the server's `timings` object (llama.cpp server and Ollama's OpenAI-compatible
+endpoint send `predicted_n`/`predicted_ms` and `prompt_n`/`prompt_ms` on the final stream chunk; the
+streaming assembler carries it on `usage.timings`), else `(completion_tokens - 1) / (end - first_chunk)`
+from the stream timestamps (chunks are never counted as tokens). Unusable telemetry (no usage, not
+streamed, sub-0.5 s windows, interrupted or partial-stream responses) marks the sample unreliable and the
+controller skips it; telemetry errors are logged at DEBUG and never reach the turn.
+
+**Baseline** (`baseline.py`). A rolling median (32 samples) of decode throughput, shared process-wide per
+`(provider, model, backend host)` so a model or backend switch lands on a different key and concurrent
+sessions on one backend learn together. Only healthy samples are offered: at least
+`min_generated_tokens`, below `min_context_tokens`, at or above `min_tokens_per_second`, not overlapping
+another session's request on the same backend, and not the first call after a route change (warm-up).
+Once confident, samples below 0.5x or above 3x the median are rejected, so sustained degradation can
+never redefine itself as healthy.
+
+**Decision** (`controller.py`). A sample at or above `min_context_tokens` is degraded when
+`absolute` = decode < `min_tokens_per_second`; `relative` = decode < `relative_speed_threshold` x
+confident baseline; `combined` = absolute, and also relative once the baseline is confident (without a
+confident baseline it degrades to absolute; with one, a machine that is simply always slow is not
+flagged). `consecutive_slow_samples` degraded calls in a row record a pending request. Short responses
+and overlapping (concurrent) requests neither extend nor reset the streak; a healthy large-context call
+resets it. Nothing interrupts a running generation: the post-tool gate in `agent/turn_preflight.py`
+(tool calls and their results are complete, no request in flight) asks `adaptive_compression_due()`
+only when the static `should_compress()` said no, and then calls `agent._compress_context(...,
+trigger="adaptive_performance")`, i.e. the same compressor, lock, lease, breakers, protected head/tail
+and tool-call pairing as every other automatic compaction. The pending request is dropped instead when
+the context fell below `min_context_tokens`, the cooldown is running, the context has not grown by
+`min_context_growth_since_compression` since the last compaction, the previous adaptive compaction has
+not been judged yet, or the circuit breaker is open.
+
+**Effectiveness and circuit breaker.** After a compaction the first call is skipped (cold-cache
+re-prefill of the rewritten prompt); the median decode speed of the next two valid calls is compared with
+the degraded median before the compaction. A ratio below `min_speed_improvement_ratio` counts as
+ineffective; `max_ineffective_attempts` in a row open a temporary breaker (6 x `cooldown_seconds`, at least
+600 s) during which only the static trigger acts. Compactions by any other trigger also start the cooldown.
+A failed or no-op adaptive compaction leaves the conversation untouched and starts the cooldown as well.
+
+**Observability.** Structured, content-free log lines on the `agent.adaptive_compression` logger:
+`adaptive_compression.<event> key=value ...` for `baseline_initialized`, `baseline_confident`,
+`baseline_updated` (debug), `baseline_outlier_rejected` (debug), `baseline_invalidated` (model/backend
+switch), `degradation_detected`, `requested`, `skipped` (with the reason, deduplicated), `started`,
+`completed`, `failed`, `cooldown_started`, `effectiveness`, `circuit_breaker_opened`,
+`telemetry_unavailable` and `concurrent_inference` (debug). The compaction itself is published as a normal
+`hermes.compaction` record with `trigger: adaptive_performance` (bucketed as `auto` in shared metrics).
+`AdaptiveCompressionController.status()` returns a numbers-only snapshot (context, decode/prefill t/s,
+baseline, ratio, state) for status surfaces; the CLI prints
+`⟳ compacting context (inference slowed down: decode 1.2 t/s, baseline 24.7 t/s)…` when it fires.
+
+**Limits.** Dynamic compression intensity is not implemented: the compressor's tail and summary budgets
+are derived from the static settings, so an adaptive compaction compresses exactly like a threshold
+compaction. Requests from other processes on the same backend (cron jobs, a second gateway) are not
+observable and can make a sample look degraded; the streak requirement and the effectiveness breaker
+bound the cost. A pending request that arises on a final (tool-free) response runs at the next post-tool
+boundary. The optional `evals/adaptive_compression/bench_context_throughput.py` measures prefill/decode throughput per
+context size against an Ollama server to choose thresholds for a given machine.
+
 ### Per-model threshold overrides
 
 `compression.model_thresholds` lets you trigger compaction at different points

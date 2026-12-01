@@ -13,6 +13,9 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent.adaptive_compression import (
+    ADAPTIVE_TRIGGER, adaptive_compression_due, describe_adaptive_request, report_adaptive_compression,
+)
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
@@ -298,25 +301,38 @@ def compress_after_tool_results(
 
     if agent.compression_enabled and compression_attempts < max_compression_attempts:
         ensure_compression_feasibility_checked(agent, _real_tokens)
+    _trigger = None
     if (
         agent.compression_enabled
         and compression_attempts < max_compression_attempts
         and not bool(
             getattr(_compressor, "awaiting_real_usage_after_compression", False)
         )
-        and _compressor.should_compress(_real_tokens)
     ):
+        # The static threshold keeps priority; the opt-in performance trigger
+        # (compression.adaptive) only asks for the same compaction earlier, at
+        # this safe boundary (tool results appended, no request in flight).
+        if _compressor.should_compress(_real_tokens):
+            _trigger = "post_tool"
+        elif adaptive_compression_due(agent, _real_tokens):
+            _trigger = ADAPTIVE_TRIGGER
+    if _trigger:
         compression_attempts += 1
         # Compression is running: reset blocked-overflow warning dedup so a
         # future blocked turn can warn again.
         _clear_overflow_warn(agent)
-        agent._safe_print("  ⟳ compacting context…")
+        agent._safe_print(
+            "  ⟳ compacting context…" if _trigger == "post_tool"
+            else f"  ⟳ compacting context (inference slowed down: {describe_adaptive_request(agent)})…"
+        )
         _post_tool_input = messages
         # Pass overhead-aware _real_tokens, not last_prompt_tokens (0 in the
         # no-usage fallback), so the overflow guard sees the true size.
         messages, active_system_prompt = agent._compress_context(
-            messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger="post_tool",
+            messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger=_trigger,
         )
+        if _trigger == ADAPTIVE_TRIGGER:
+            report_adaptive_compression(agent, committed=messages is not _post_tool_input, tokens_before=_real_tokens)
         if messages is _post_tool_input and compression_skipped_due_to_lock(agent):
             # Lock-skip no-op is a temporary defer, not evidence about compressibility:
             # refund so a lock-loser loop doesn't burn the budget toward exhausted.

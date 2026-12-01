@@ -178,7 +178,9 @@ function ridesLegacyJar(entry: unknown, registry: PartitionRegistrySnapshot, v1R
  *     or v1 remote, with cookie auth) or a Cloud entry;
  *   - a `sharedUrls` address on that host: the Portal, connection.json's routes.
  * Removal names its own connection by `exceptId` and its exact URL. A request
- * has no id: every saved address `url` is at or under is that gateway itself.
+ * has no id: the saved address `url` is at or under is that gateway itself.
+ * When it is under two different saved addresses (one gateway under a path of
+ * another), no one address names it, and the host counts as shared.
  */
 export function legacyJarHostShared(
   url: unknown,
@@ -194,6 +196,18 @@ export function legacyJarHostShared(
     const base = normalizeForMatch(other)
 
     return !!own && !!base && matchesBase(own, base)
+  }
+
+  if (!byId) {
+    const legacyOwners = (saved.connections as unknown[])
+      .filter(c => ridesLegacyJar(c, saved, opts.v1RemoteUrl))
+      .map(c => entryField(c, 'url'))
+
+    const selves = new Set([...legacyOwners, ...(opts.sharedUrls ?? [])].filter(under).map(normalizeForMatch))
+
+    if (selves.size > 1) {
+      return true
+    }
   }
 
   return (

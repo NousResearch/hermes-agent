@@ -683,12 +683,28 @@ export function ProvidersSettings({
         return
       }
 
-      notify({
-        durationMs: 3_000,
-        kind: 'success',
-        title: t.settings.providers.removedTitle,
-        message: t.settings.providers.removedMessage(name)
-      })
+      if (isGoogle && result.revoked === false) {
+        const connectionsUrl = result.connections_url || GOOGLE_ACCOUNT_CONNECTIONS_URL
+
+        notify({
+          action: {
+            label: googleCopy.accountConnections,
+            onClick: () => window.open(connectionsUrl, '_blank', 'noopener,noreferrer')
+          },
+          detail: result.revoke_error || undefined,
+          durationMs: 10_000,
+          kind: 'warning',
+          message: `Local sign-in for ${name} was removed, but remote revocation failed. Revoke access at ${connectionsUrl}.`,
+          title: 'Local credentials removed — remote revocation failed'
+        })
+      } else {
+        notify({
+          durationMs: 3_000,
+          kind: 'success',
+          title: t.settings.providers.removedTitle,
+          message: t.settings.providers.removedMessage(name)
+        })
+      }
       await refreshOAuthProviders().catch(() => undefined)
     } catch (err) {
       notifyError(err, t.settings.providers.failedRemove(name))

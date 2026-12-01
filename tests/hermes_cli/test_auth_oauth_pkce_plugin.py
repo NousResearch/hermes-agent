@@ -473,3 +473,130 @@ def test_refreshable_oauth_session_counts_as_configured_and_default_model_fallba
     model, kwargs = run_turn_prepare._resolve_policy_agent_runtime(SimpleNamespace(), fake_policy)
     assert kwargs["provider"] == oauth_slug
     assert model == "oauth-default-model"
+
+
+def test_targeted_pkce_logout_preserves_other_accounts_and_rejects_unknown_sub(monkeypatch, tmp_path):
+    """Targeted `hermes auth logout <provider> --sub <id>` removes only the matching row
+    and fails cleanly without deleting unrelated accounts when --sub is unknown."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    provider_name = "test-targeted-logout"
+    cfg = pkce.OAuthPKCEConfig(
+        client_id="cid",
+        authorize_url="https://accounts.example.invalid/authorize",
+        token_url="https://accounts.example.invalid/token",
+        allowed_hosts=("accounts.example.invalid",),
+    )
+    handler = pkce.pkce_auth_handler(cfg)
+    pool = load_pool(provider_name)
+    pool.add_entry(PooledCredential(
+        provider=provider_name, id="alice", label="alice@example.com", auth_type=AUTH_TYPE_OAUTH,
+        priority=0, source=pkce.POOL_SOURCE, access_token="at-a", refresh_token="rt-a",
+    ))
+    pool.add_entry(PooledCredential(
+        provider=provider_name, id="bob", label="bob@example.com", auth_type=AUTH_TYPE_OAUTH,
+        priority=1, source=pkce.POOL_SOURCE, access_token="at-b", refresh_token="rt-b",
+    ))
+
+    # Unknown --sub raises without mutating any stored rows.
+    with pytest.raises(AuthError) as missing:
+        handler("logout", SimpleNamespace(provider=provider_name, sub="carol"))
+    assert missing.value.code == "oauth_logout_target_not_found"
+    assert [e.id for e in load_pool(provider_name).entries()] == ["alice", "bob"]
+
+    # Matching --sub removes only Alice and keeps Bob intact.
+    assert handler("logout", SimpleNamespace(provider=provider_name, sub="alice")) is True
+    assert [e.id for e in load_pool(provider_name).entries()] == ["bob"]
+
+
+def test_manual_pkce_submit_stays_pending_during_exchange_and_honors_cancellation(monkeypatch, tmp_path, request):
+    """During a slow manual /submit exchange, /poll remains pending (never approved before
+    persistence), and cancelling before persistence prevents saving credentials or activation."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from hermes_cli.web_routers import oauth as oauth_router
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.setattr(oauth_router, "_require_token", lambda _req: None)
+    provider_name = "test-submit-cancel-race"
+    exchange_started = threading.Event()
+    release_exchange = threading.Event()
+    persisted: list[dict[str, Any]] = []
+
+    def start_pkce() -> dict[str, Any]:
+        def slow_exchange(grant: dict[str, str]) -> dict[str, Any]:
+            exchange_started.set()
+            assert release_exchange.wait(timeout=5.0)
+            return {"access_token": "at-late", "refresh_token": "rt-late", "expires_in": 3600}
+
+        cfg = pkce.OAuthPKCEConfig(
+            client_id="race-cid",
+            authorize_url="https://accounts.example.invalid/authorize",
+            token_url="https://accounts.example.invalid/token",
+            allowed_hosts=("accounts.example.invalid",),
+            redirect_host="127.0.0.1",
+            redirect_path="/oauth2callback",
+            allow_manual_callback_paste=True,
+            token_request=slow_exchange,
+        )
+        session = pkce.start_pkce_session(provider_name, cfg)
+        return {"session": session, "on_complete": lambda tok: (persisted.append(dict(tok)), {})[1]}
+
+    register_provider(ProviderProfile(
+        name=provider_name,
+        display_name="Race PKCE",
+        auth_type="oauth_external",
+        base_url="https://api.example.invalid/v1",
+        account_card={"name": "Race PKCE", "flow": "pkce"},
+        start_pkce_login=start_pkce,
+    ))
+    request.addfinalizer(lambda: (
+        providers._REGISTRY.pop(provider_name, None),
+        hermes_cli.auth.PROVIDER_REGISTRY.pop(provider_name, None),
+        hermes_cli.auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(provider_name),
+    ))
+
+    app = FastAPI()
+    app.include_router(oauth_router.router)
+    client = TestClient(app)
+
+    started = client.post(f"/api/providers/oauth/{provider_name}/start").json()
+    q = parse_qs(urlparse(started["auth_url"]).query)
+    pasted = f"{q['redirect_uri'][0]}?{urlencode({'code': 'code-slow', 'state': q['state'][0]})}"
+
+    submit_out: dict[str, Any] = {}
+
+    def run_submit() -> None:
+        resp = client.post(
+            f"/api/providers/oauth/{provider_name}/submit",
+            json={"session_id": started["session_id"], "code": pasted},
+        )
+        submit_out["status_code"] = resp.status_code
+        submit_out["body"] = resp.json()
+
+    t = threading.Thread(target=run_submit, daemon=True)
+    t.start()
+    assert exchange_started.wait(timeout=5.0)
+    # Wait until the loopback poller thread exits after submit_code() closes the listener.
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and any(
+        th.is_alive() and th.name.startswith("oauth-") for th in threading.enumerate()
+    ):
+        time.sleep(0.01)
+
+    # While exchange is in flight, poll MUST remain pending and nothing persisted.
+    mid_poll = client.get(f"/api/providers/oauth/{provider_name}/poll/{started['session_id']}").json()
+    assert mid_poll["status"] == "pending"
+    assert persisted == []
+
+    # Cancel before exchange finishes -> submit MUST NOT persist or activate provider.
+    cancel_resp = client.delete(f"/api/providers/oauth/sessions/{started['session_id']}").json()
+    assert cancel_resp["ok"] is True
+    release_exchange.set()
+    t.join(timeout=5.0)
+
+    assert submit_out["body"]["ok"] is False
+    assert persisted == []
+    assert hermes_cli.auth.get_active_provider() is None

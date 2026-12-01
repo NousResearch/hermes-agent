@@ -524,4 +524,50 @@ describe('ProvidersSettings', () => {
       expect(disconnectOAuthProvider).toHaveBeenCalledWith('google-ai-ultra', 'default', { mode: 'disconnect' })
     )
   })
+
+  it('surfaces a warning with Google Account Connections link when local removal succeeds but remote revocation fails', async () => {
+    const { $notifications } = await import('@/store/notifications')
+    $notifications.set([])
+    $activeGatewayProfile.set('default')
+    $settingsScopeOverride.set(null)
+    disconnectOAuthProvider.mockResolvedValue({
+      connections_url: 'https://myaccount.google.com/connections',
+      mode: 'disconnect',
+      ok: true,
+      revoke_error: 'temporarily unavailable',
+      revoked: false
+    })
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        {
+          disconnectable: true,
+          flow: 'pkce',
+          id: 'google-ai-ultra',
+          name: 'Google AI Ultra plan',
+          status: {
+            account_email: 'ultra.user@example.com',
+            email: 'ultra.user@example.com',
+            logged_in: true
+          }
+        }
+      ]
+    })
+
+    render(
+      <>
+        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Google Account' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Google Account' }))
+
+    await waitFor(() => expect($notifications.get().length).toBeGreaterThan(0))
+    const note = $notifications.get()[0]
+    expect(note.kind).toBe('warning')
+    expect(note.detail).toBe('temporarily unavailable')
+    expect(note.message).toContain('https://myaccount.google.com/connections')
+    expect(note.action?.label).toBe('Google Account Connections')
+  })
 })

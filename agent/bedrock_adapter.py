@@ -319,10 +319,12 @@ def _bedrock_openai_session():
     home_key = hermes_home_key() if get_hermes_home_override() is not None else ""
     inputs = tuple(sorted(kwargs.items())) + tuple((var, os.environ.get(var, "")) for var in _AWS_AMBIENT_CREDENTIAL_ENV)
     boto3 = _require_boto3()
-    with _bedrock_openai_session_lock:  # concurrent first requests share one resolver
+    with _bedrock_openai_session_lock:
         cached = _bedrock_openai_session_cache.get(home_key)
         if cached is None or cached[0] != inputs:
-            cached = (inputs, boto3.Session(**kwargs))
+            session = boto3.Session(**kwargs)
+            session.get_credentials()  # first resolve under the lock: overlapping first requests fetch once
+            cached = (inputs, session)
             _bedrock_openai_session_cache[home_key] = cached
     return cached[1]
 

@@ -87,7 +87,9 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     inferred = _infer_provider_from_url(str(base_url))
     if inferred is None:
         return None
-    return normalize_host_provider(inferred) == canonical
+    # The typed name counts too: a legacy typed ``openai`` normalizes to OpenRouter yet runs as
+    # direct OpenAI (expand_direct_api_alias), so api.openai.com stays its own endpoint.
+    return normalize_host_provider(inferred) in (canonical, raw)
 
 
 def provider_bound_base_url(provider: Any, base_url: Any) -> Optional[str]:

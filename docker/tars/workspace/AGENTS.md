@@ -31,6 +31,21 @@ Para cada pedido, suba só o necessário:
 
 USER.md e MEMORY.md têm limite pequeno. Antes de lotar, consolide entradas ou mova detalhes para a memória de longo prazo.
 
+## Onde salvar arquivos
+
+Este workspace (`/opt/data/workspace`) é persistente: sobrevive a restart, rebuild da imagem e reinício do PC. Todo arquivo que você criar e que valha guardar vai para uma destas pastas, com nomes em minúsculas:
+
+| Pasta | O que vai nela |
+| --- | --- |
+| `scripts/` | scripts que você cria ou reutiliza (sh, py, ps1). Primeira linha de comentário diz o que o script faz. Antes de escrever um novo, veja se já existe um aqui. |
+| `docs/` | documentos, relatórios e notas que você gera para o operador. |
+| `coding/` | projetos de código, um subdiretório por projeto. |
+
+- Nunca guarde em `/tmp` nem em outro caminho fora de `/opt/data` algo que precise durar: isso some quando o contêiner é recriado. `/tmp` é só para rascunho descartável.
+- Resultado útil do `browser_exec` (que trabalha em `cache/`) também vai para a pasta certa aqui.
+- Ao entregar um arquivo, diga o caminho completo, por exemplo `/opt/data/workspace/docs/relatorio-2026-12-01.md`.
+- `tars/` é deste manual. Não salve trabalho seu lá, salvo o que uma skill mandar.
+
 ## Documentos de consulta
 
 Abra com `read_file` só quando o assunto aparecer:

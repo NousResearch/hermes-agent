@@ -1,6 +1,6 @@
 name: agentmail-frontdoor
 repo: https://github.com/tylerjharden/hermes-hackathon-ipp
-sha: 20df2886b860a3fb5487e87d4125d80561d1ea0d
+sha: fb3afea1fb5efdf1f1e59a59e4eba9a900e2fbb8
 subdir: plugins/agentmail-frontdoor
 description: Claim, classify, and route AgentMail threads. Create drafts only.
 maintainer: tylerjharden

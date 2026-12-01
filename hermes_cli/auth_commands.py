@@ -692,6 +692,14 @@ def auth_refresh_command(args) -> None:
         index, matched, error = pool.resolve_target(target)
         if matched is None or index is None:
             raise SystemExit(f"{error} Provider: {provider}.")
+    canonical = _normalize_provider(provider)
+    # An alias-keyed pool (`codex` beside `openai-codex`) lists the row, but refresh dispatches on the
+    # pool's own id: name the provider that can renew it instead of "not a refreshable OAuth credential".
+    if canonical != provider and is_refreshable_oauth_provider(canonical) and matched.auth_type == AUTH_TYPE_OAUTH:
+        raise SystemExit(
+            f"{provider} credential #{index} ({matched.label}) is stored under the alias pool {provider!r}, "
+            f"which only the {canonical} pool can refresh. Sign in again with "
+            f"`hermes auth add {canonical} --type oauth`.")
     if (not is_refreshable_oauth_provider(provider) or matched.auth_type != AUTH_TYPE_OAUTH
             or not matched.refresh_token):
         raise SystemExit(

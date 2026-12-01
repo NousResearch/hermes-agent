@@ -161,3 +161,15 @@ def test_project_and_bootstrap_values_are_never_store_publications(store, tmp_pa
     assert routing.published_env_names(home) == {KEY}
     with secret_scope.set_secret_scope({}, profile_home=home):
         assert secret_scope.get_secret("PROJECT_ONLY_API_KEY") == "from-the-project"
+
+
+def test_a_publication_older_than_the_stores_last_still_returns_a_list(store):
+    """``load_hermes_dotenv``'s callers iterate what it returns (``run_agent``'s loaded-file log), and a
+    snapshot older than the store's last publication is skipped."""
+    provider, home = store
+    _serve(provider, home, {KEY: "older"})
+    older = provider.current_snapshot(home)
+    _serve(provider, home, {KEY: "newer"})
+    routing.publish(provider.current_snapshot(home), home=home, loader=lambda: _direct_load(home))
+    assert routing.publish(older, home=home, loader=lambda: _direct_load(home)) == []
+    assert os.environ.get(KEY) == "newer"

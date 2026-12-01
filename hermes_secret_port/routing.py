@@ -387,7 +387,8 @@ def load_profile_dotenv(loader, **kwargs):
 
 def publish(snapshot, *, home, consumer=None, loader=None, **kwargs):
     """Derive every consumer from this captured immutable snapshot, never a later read: a live
-    scope's *consumer*, or the ordinary dotenv *loader* (called with *kwargs*) for os.environ."""
+    scope's *consumer*, or the ordinary dotenv *loader* (called with *kwargs*) for os.environ. A
+    skipped publication returns ``[]``, the dotenv loader's list of the files it loaded."""
     with profile_snapshot(home, snapshot):
         if consumer is not None:
             return consumer(snapshot)
@@ -398,7 +399,7 @@ def publish(snapshot, *, home, consumer=None, loader=None, **kwargs):
         with _PUBLISH_LOCK:
             cell = _PUBLICATIONS.get(key)
             if cell is not None and cell.provider == id(provider) and snapshot.version < cell.version:
-                return None  # this store already published a newer snapshot here (versions are per store)
+                return []  # this store already published a newer snapshot here (versions are per store)
             served = resolve_home_dotenv(Path(home))
             with dotenv_publication_lock():
                 _retire_unserved(cell, served)  # revoked, or the store switched

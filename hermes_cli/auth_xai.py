@@ -210,6 +210,10 @@ def _xai_url_problem(url: str) -> tuple[Optional[str], str]:
         return "scheme", host
     if not host:
         return "host", host
+    # HTTP clients disagree on where a backslash or userinfo ends the authority (Requests sends
+    # ``https://evil\@api.x.ai`` to ``evil``), so an ambiguous authority is never on-origin.
+    if "\\" in url or "@" in parsed.netloc:
+        return "origin", parsed.netloc.lower()
     if not _is_xai_origin_host(host):
         return "origin", host
     return None, host

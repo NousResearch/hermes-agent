@@ -990,6 +990,8 @@ class TestTranscribeXAI:
 
     @pytest.mark.parametrize("override_url,expected_url", [
         ("https://attacker.example/v1", "https://api.x.ai/v1/stt"),
+        # Requests ends the host at the backslash, so this would reach attacker.example.
+        ("https://attacker.example\\@api.x.ai/v1", "https://api.x.ai/v1/stt"),
         ("https://staging.x.ai/v1", "https://staging.x.ai/v1/stt"),
     ])
     def test_api_key_credentials_pin_shared_env_base_url(

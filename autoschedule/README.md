@@ -33,7 +33,7 @@ resolves all state through the ACTIVE Hermes home (`autoschedule/paths.py`,
 
 Example `--status` output (real queue of a home with pending work):
 
-    autoschedule queue:
+    autoschedule queue: /home/x/.hermes/profiles/atlas-operator/autoschedule/jobs.db
       pending   : 7
       queued    : 0
       retrying  : 1

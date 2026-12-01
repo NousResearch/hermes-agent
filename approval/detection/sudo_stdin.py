@@ -17,7 +17,16 @@ import os
 import re
 
 from tools import approval_parser_budget as _parser_budget
+from tools.approval_detection import (
+    _ENV_ASSIGNMENT_RE, _PARSER_LIMIT_DESCRIPTION, _command_parser_limit_exceeded, _deobfuscate_shell_word_for_detection,
+    _iter_shell_command_starts, _iter_shell_command_word_spans, _normalize_command_for_detection,
+    _read_shell_word, _shell_command_segment, _shell_segment_tokens,
+)
+from tools.approval_env_split import _env_split_payload
 from tools.approval_parser_budget import _scan_shell
+from tools.approval_wrappers import (
+    _long_option, _option_kind, _short_bundle, _skip_redirects, _wrapper_prefix_end, hardline_detection_variants,
+)
 
 SUDO_STDIN_DESCRIPTION = "sudo password guessing via stdin (sudo -S/--stdin)"
 
@@ -31,8 +40,6 @@ _SUDO_STDIN_FALLBACK_RE = re.compile(r"\bsudo(?:edit)?\b[^;&|\n]*?\s['\"]*-(?:[A
 def _sudo_requests_stdin(segment: str) -> bool:
     """Whether the simple command *segment*, starting at a sudo/sudoedit word, sets ``-S`` before
     its command operand. Adapted from beardthelion's option walk in #122933."""
-    from tools.approval_detection import _ENV_ASSIGNMENT_RE, _deobfuscate_shell_word_for_detection, _read_shell_word
-    from tools.approval_wrappers import _long_option, _option_kind, _short_bundle, _skip_redirects
 
     _, pos, _ = _read_shell_word(segment, 0)
     while True:
@@ -75,7 +82,6 @@ def _case_bodies_marked(command: str) -> str:
 
 def _env_split_operand(tokens: list[str]) -> str | None:
     """The raw ``env -S`` / ``--split-string`` operand, for operands the literal projection declines."""
-    from tools.approval_wrappers import _option_kind, _short_bundle
 
     index = 1
     while index < len(tokens):
@@ -100,10 +106,6 @@ def _unprojected_env_split_runs_sudo(variant: str, start: int, word: str) -> boo
     """``env -S 'F=-S sudo ${F} id'``: env expands ``${NAME}`` in its split string, which the literal
     projection declines to evaluate. A sudo program word there may take its flags from the
     expansion, so it fails closed."""
-    from tools.approval_detection import (
-        _ENV_ASSIGNMENT_RE, _deobfuscate_shell_word_for_detection, _env_split_payload, _shell_command_segment,
-        _shell_segment_tokens,
-    )
 
     if re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower() != "env":
         return False
@@ -121,8 +123,6 @@ def _wrapper_chain_sudo_starts(variant: str):
     """Offsets of sudo words inside a leading exec-wrapper chain (``xargs sudo -S id``,
     ``nice -n 5 sudo -S id``): the shared word walk stops at wrappers it has no grammar for, and
     the wrapper peel blanks sudo along with the rest of the chain."""
-    from tools.approval_detection import _deobfuscate_shell_word_for_detection, _iter_shell_command_starts, _read_shell_word
-    from tools.approval_wrappers import _wrapper_prefix_end
 
     for start in _iter_shell_command_starts(variant):
         end, pos = _wrapper_prefix_end(variant, start), start
@@ -135,11 +135,6 @@ def _wrapper_chain_sudo_starts(variant: str):
 
 
 def _scan(command: str) -> tuple:
-    from tools.approval_detection import (
-        _command_parser_limit_exceeded, _deobfuscate_shell_word_for_detection,
-        _iter_shell_command_word_spans, _PARSER_LIMIT_DESCRIPTION, _shell_command_segment,
-    )
-    from tools.approval_wrappers import hardline_detection_variants
 
     if _command_parser_limit_exceeded(command):
         return (True, _PARSER_LIMIT_DESCRIPTION)
@@ -169,7 +164,6 @@ _STDIN_FLAG_HINT_RE = re.compile(r"-[A-Za-z]*S|--st")
 
 
 def _may_request_sudo_stdin(command: str) -> bool:
-    from tools.approval_detection import _normalize_command_for_detection
 
     if not _EXPANSION_CHARS.isdisjoint(command):
         return True

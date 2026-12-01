@@ -215,6 +215,7 @@ def run_job(
             "execution failed",
         )
         job.error = first_error
-        job.retry_count += 1
+        # Retry accounting belongs to the recovery engine (analyze_failure /
+        # execute_recovery): incrementing here too double-counted attempts.
     queue.update_job(job)
     return outcome

@@ -365,7 +365,9 @@ class ExecutionPlan:
     required_tools: list[str] = field(default_factory=list)
     dependencies: list[str] = field(default_factory=list)
     acceptance_criteria: list[str] = field(default_factory=list)
-    verification_plan: list[VerificationType] = field(default_factory=list)
+    verification_plan: list[VerificationType | str] = field(
+        default_factory=list
+    )  # normalized in __post_init__ (JSON persistence has no enums)
     risk_assessment: str = "medium"
     cost_estimate: float = 0.0
     time_estimate_minutes: int = 60
@@ -373,6 +375,15 @@ class ExecutionPlan:
     requires_approval: bool = False
     execution_mode: str = "sequential"  # sequential, parallel, hybrid
     regeneration_count: int = 0
+
+    def __post_init__(self) -> None:
+        # The queue persists plans as JSON (no enums), so verification_plan
+        # comes back as plain strings and verify_job crashed with
+        # "'str' object has no attribute 'value'" on the reconstructed plan.
+        # Coerce at construction, like Task does — one boundary, all readers.
+        self.verification_plan = [
+            _coerce_verification_requirement(vr) for vr in self.verification_plan
+        ]
 
     @classmethod
     def create(

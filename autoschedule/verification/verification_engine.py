@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 from autoschedule.config.schema import VerificationConfig, load_autoschedule_config
-from autoschedule.models import VerificationType, ScheduledJob, Task, Project
+from autoschedule.models import (
+    Project,
+    ScheduledJob,
+    Task,
+    VerificationType,
+    verification_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +51,11 @@ class VerificationEngine:
     """Runs verification checks for jobs."""
 
     def __init__(self, config: Optional[VerificationConfig] = None):
-        self.config = config or VerificationConfig()
         self.autoschedule_config = load_autoschedule_config()
+        # The operator's `verification:` section is the config — the default
+        # used to win, so require_typecheck/require_lint/... were unconfigurable
+        # and every project failed on checkers it never asked for.
+        self.config = config or self.autoschedule_config.verification
 
     def verify_job(self, job: ScheduledJob, project: Project) -> VerificationReport:
         """Run all verification checks for a job."""
@@ -64,7 +73,8 @@ class VerificationEngine:
             # Stop on first failure if configured
             if not result.success and self._is_blocking_verification(vr_type):
                 logger.warning(
-                    f"Blocking verification {vr_type.value} failed for job {job.job_id}"
+                    f"Blocking verification {verification_key(vr_type)} failed "
+                    f"for job {job.job_id}"
                 )
                 break
 

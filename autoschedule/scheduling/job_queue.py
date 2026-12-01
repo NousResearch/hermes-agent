@@ -252,6 +252,29 @@ class JobQueue:
                 ).fetchall()
                 return [self._row_to_job(row) for row in rows]
 
+    def get_next_job(self) -> Optional[ScheduledJob]:
+        """The next runnable job: highest-priority PENDING/QUEUED/RETRYING.
+
+        RETRYING counts as runnable so the scheduler tick re-picks a job the
+        recovery engine marked for another attempt.
+        """
+        with self._lock:
+            with self._get_connection() as conn:
+                row = conn.execute(
+                    """
+                        SELECT * FROM jobs
+                        WHERE status IN (?, ?, ?)
+                        ORDER BY priority DESC, created_at ASC
+                        LIMIT 1
+                    """,
+                    (
+                        JobStatus.PENDING.value,
+                        JobStatus.QUEUED.value,
+                        JobStatus.RETRYING.value,
+                    ),
+                ).fetchone()
+                return self._row_to_job(row) if row else None
+
     def get_pending_jobs(
         self, project_id: Optional[str] = None, limit: int = 100
     ) -> list[ScheduledJob]:

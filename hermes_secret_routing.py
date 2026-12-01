@@ -399,8 +399,7 @@ def route_env_write(env_path: Path, key: str, value: Optional[str]) -> Optional[
         provider.write_view(home, env_set={key: value})
         return True
     had = key in provider.env_view(home)
-    if had:
-        provider.write_view(home, env_unset=(key,))
+    provider.write_view(home, env_unset=(key,))  # always: another writer may have set it since the view's poll
     return had
 
 

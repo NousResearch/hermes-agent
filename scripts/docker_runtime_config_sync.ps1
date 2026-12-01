@@ -33,6 +33,7 @@ $safeConfigKeys = @(
     'approvals.denial_breaker_threshold',
     'approvals.mcp_reload_confirm',
     'approvals.destructive_slash_confirm',
+    'cron.mirror_delivery',
     'security.allow_private_urls',
     'security.redact_secrets',
     'security.redact_phone_numbers',
@@ -51,6 +52,7 @@ $safeConfigKeys = @(
     'tool_loop_guardrails.hard_stop_after.idempotent_no_progress',
     'tool_loop_guardrails.loop_caps.max_web_searches',
     'tool_loop_guardrails.loop_caps.max_subagents',
+    'kanban.review_dispatch',
     'tool_budget.mcp_result_size_chars'
 )
 

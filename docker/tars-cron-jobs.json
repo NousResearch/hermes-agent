@@ -1,0 +1,30 @@
+{
+    "_comment": "Rotinas do TARS criadas por scripts/tars_setup.ps1. O script só cria um job quando não existe outro com o mesmo nome, e sempre cria pausado. workdir faz a rotina ler o AGENTS.md do workspace.",
+    "jobs": [
+        {
+            "name": "TARS: briefing matinal",
+            "schedule": "30 7 * * 1-5",
+            "timezone": "America/Sao_Paulo",
+            "deliver": "telegram",
+            "grace_minutes": 60,
+            "skills": [
+                "scheduled-autonomy"
+            ],
+            "prompt": "Prepare o briefing matinal do operador, em português, para ler no celular em menos de 1 minuto. 1) Data de hoje e previsão do tempo para a cidade do operador (use a memória para saber a cidade; se não souber, pergunte no fim do briefing). 2) Agenda de hoje, se houver calendário conectado: compromissos em ordem, conflitos e reuniões sem preparo. 3) E-mails que pedem resposta ou têm prazo hoje, se houver e-mail conectado. 4) Tarefas do quadro kanban em andamento ou bloqueadas, se você tiver acesso ao quadro. 5) As 1 a 3 prioridades do dia, inferidas do que está acima e da memória. Sugira ações, mas não envie mensagens, não edite eventos e não crie tarefas. Se não houver calendário nem e-mail conectado, entregue só data, tempo e prioridades, e diga em uma linha o que falta conectar.",
+            "workdir": "/opt/data/workspace"
+        },
+        {
+            "name": "TARS: revisão semanal",
+            "schedule": "0 18 * * 0",
+            "timezone": "America/Sao_Paulo",
+            "deliver": "telegram",
+            "grace_minutes": 120,
+            "skills": [
+                "scheduled-autonomy",
+                "weekly-review-planning"
+            ],
+            "prompt": "Execute o procedimento da skill weekly-review-planning para o operador e escreva tudo em português. Revise a semana que terminou e as próximas 1 a 2 semanas usando calendário, tarefas, notas, e-mail e o quadro kanban que estiverem disponíveis. Destaque compromissos assumidos, projetos parados e itens aguardando terceiros, e monte um plano realista para a próxima semana. Apenas recomendações e rascunhos: nenhuma alteração sem aprovação. Mantenha o formato de sete seções da skill, enxuto para o Telegram.",
+            "workdir": "/opt/data/workspace"
+        }
+    ]
+}

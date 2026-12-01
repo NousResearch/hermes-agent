@@ -163,7 +163,10 @@ _PREFIX_PATTERNS = [
     r"fc-[A-Za-z0-9]{10,}",             # Firecrawl
     r"bb_live_[A-Za-z0-9_-]{10,}",      # BrowserBase
     r"gAAAA[A-Za-z0-9_=-]{20,}",        # Codex encrypted tokens
-    r"AKIA[A-Z0-9]{16}",                # AWS Access Key ID
+    # AWS Access Key ID. Not when a SigV4 credential scope (``/YYYYMMDD/region/…``) follows it:
+    # there it is the public half of a pre-signed URL (``X-Amz-Credential=AKIA…%2F20261125%2F…``),
+    # which must reach the agent intact like every other pre-signed URL (see redact_sensitive_text).
+    r"AKIA[A-Z0-9]{16}(?!(?:%2F|%2f|/)\d{8}(?:%2F|%2f|/))",
     r"sk_live_[A-Za-z0-9]{10,}",        # Stripe secret key (live)
     r"sk_test_[A-Za-z0-9]{10,}",        # Stripe secret key (test)
     r"rk_live_[A-Za-z0-9]{10,}",        # Stripe restricted key

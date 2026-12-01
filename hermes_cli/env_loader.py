@@ -85,6 +85,11 @@ _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 _DOTENV_PUBLISHED: dict[str, tuple[str | None, str, int]] = {}
 _DOTENV_PASSES = itertools.count()
 _DOTENV_LOCK = threading.RLock()
+# The environment this process was launched with, copied by the first ``load_hermes_dotenv()`` (every entry
+# point runs it before anything else writes ``os.environ``). ``docker -e`` / compose ``env_file`` credentials
+# live only here, never in ``.env``, so ``reload_env()`` must not drop them for their absence (#69738).
+# None until that first load: nothing is known to be launch-supplied, and reload keeps its old removal.
+_LAUNCH_ENVIRON: dict[str, str] | None = None
 
 # Per-process credentials a parent mints and injects into the child's environment (the Desktop shell /
 # a link-style launcher spawns `hermes dashboard` with a fresh HERMES_DASHBOARD_SESSION_TOKEN and keeps
@@ -491,6 +496,21 @@ def _resolve_dotenv_assignments(
     if live_env is not None:
         live_env.update((k, v) for k, v in live.items() if v is not None)
     return resolved
+
+
+def _capture_launch_environ() -> None:
+    global _LAUNCH_ENVIRON
+    with _DOTENV_LOCK:
+        if _LAUNCH_ENVIRON is None:
+            _LAUNCH_ENVIRON = dict(os.environ)
+
+
+def launch_supplied(name: str) -> bool:
+    """Whether ``os.environ[name]`` still holds the value this process was launched with (before its first
+    dotenv load). A value set or replaced since — by a dotenv file, a save, or code — is not."""
+    with _DOTENV_LOCK:
+        launch = _LAUNCH_ENVIRON or {}
+        return name in launch and os.environ.get(name) == launch[name]
 
 
 def environ_before_dotenv(name: str) -> str | None:
@@ -962,6 +982,7 @@ def load_hermes_dotenv(
     # profile behavior, external secret plugins, or managed env in this worker.
     if worker_config_snapshot() is not None:
         return []
+    _capture_launch_environ()
     # Process home on purpose (never the per-turn override): a startup .env load must not follow a routed
     # profile — see the multiplex guard below.
     from hermes_constants import get_process_hermes_home

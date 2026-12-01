@@ -1,4 +1,4 @@
-"""F4: a 401 during an active CLI-parity refresh cooldown is a wait-and-retry, not a terminal
+"""A 401 during an active CLI-parity refresh cooldown is a wait-and-retry, not a terminal
 sign-in failure, and the wait is actually performed. The recorded cooldown bars redemption
 (zero refresh POSTs); the recovery path records the wait on the retry state and ``handle_api_error``
 sleeps it out interruptibly before retrying — a recovered 401 short-circuits compute_error_backoff,
@@ -255,3 +255,32 @@ def test_huge_recovery_cooldown_wait_is_capped():
     retry = _retry_state()
     apply_refresh_cooldown_retry(agent, retry, 1e305, "Qwen Plus")
     assert retry.refresh_cooldown_wait_s == RETRY_AFTER_CAP_S
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan")])
+def test_nonfinite_refresh_cooldown_reads_none(sub_env, bad):
+    # The isfinite branch (not the OverflowError except clause) must read a non-finite
+    # retryAfter.refresh as None. json writes/reads Infinity/NaN; +inf is the discriminating
+    # case — without the guard the reader would return +inf instead of None.
+    sub_env.write_text(
+        json.dumps({
+            "revision": "11111111-2222-3333-4444-555555555555",
+            "baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL,
+            "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
+            "retryAfter": {"refresh": bad},
+        }),
+        encoding="utf-8",
+    )
+    from hermes_cli.auth_qwen_subscription import qwen_subscription_refresh_cooldown_seconds
+    assert qwen_subscription_refresh_cooldown_seconds() is None
+
+
+def test_recovered_cooldown_cycle_counts_toward_retries():
+    # Each cooldown wait-and-retry cycle advances retry_count so max_retries bounds the cycles;
+    # a persistent (corrupt huge) cooldown terminates instead of re-arming the one-shot refresh
+    # forever and looping on unincremented retry_count.
+    retry = _retry_state()
+    retry.refresh_cooldown_wait_s = 45.0
+    verdict = _drive_handle_api_error(retry, sleeper=lambda *a, **k: None)
+    assert verdict.action == "continue"
+    assert verdict.retry_count == 1  # driven from retry_count=0; the cooldown cycle counted

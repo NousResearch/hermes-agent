@@ -169,6 +169,10 @@ def handle_api_error(
             )
             if _cooldown_interrupted is not None:
                 return _verdict("return", _cooldown_interrupted)
+            # Count the cooldown wait-and-retry cycle so max_retries bounds it: a persistent
+            # (e.g. corrupt huge) cooldown otherwise re-arms the one-shot refresh forever and
+            # the recovered continue never advances retry_count.
+            retry_count += 1
         return _verdict("continue")
 
     retry_count += 1

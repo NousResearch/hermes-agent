@@ -498,8 +498,8 @@ def resolve_qwen_subscription_runtime_credentials(
         should_refresh = _qwen_subscription_token_is_expiring(creds["tokens"].get("expiresAt"), refresh_skew_seconds)
     if should_refresh:
         creds = _refresh_qwen_subscription_tokens(creds)
-    access_token = str(creds["tokens"].get("access_token", "") or "").strip()
-    if not access_token:
+    access_token = str(creds["tokens"].get("access_token", "") or "")
+    if not access_token.strip():
         raise _qwen_sub_err(
             f"Qwen Plus access token missing. {_SIGN_IN_HINT}", "qwen_subscription_access_token_missing")
     return {

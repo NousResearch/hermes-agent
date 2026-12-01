@@ -221,7 +221,7 @@ def test_fire_handoff_runs_off_the_dashboard_loop(tmp_path, monkeypatch):
 
     released = threading.Event()
 
-    def _blocking_handoff(_profile, _home, _job_id, _authorization):
+    def _blocking_handoff(_profile, _home, _job_id, _authorization, _fire_at):
         released.wait(3)
 
     monkeypatch.setattr(_web_server_cron, "_hand_fire_to_gateway", _blocking_handoff)

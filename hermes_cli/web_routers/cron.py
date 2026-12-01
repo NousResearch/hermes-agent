@@ -891,7 +891,9 @@ async def cron_fire_webhook(request: Request):
     if not profile:  # job is gone (cancelled / completed): 200 so NAS does not retry
         return JSONResponse({"status": "gone", "job_id": job_id}, status_code=200)
 
-    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth)
+    # The slot NAS armed this fire for: the gateway refuses a redelivery of a slot a run already took.
+    fire_at = body.get("fire_at") if isinstance(body.get("fire_at"), str) else None
+    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth, **({"fire_at": fire_at} if fire_at else {}))
     if forwarded is None:
         # Stamp the miss on the job record (last_fire_error) so the dead hop is
         # visible in `cronjob list` / the dashboard. Best-effort: visibility

@@ -513,15 +513,16 @@ def _listener_base(profile: str, listener: tuple[bool, str, Path], extra: dict) 
 _FIRE_HANDOFF_TIMEOUT_SECONDS = 10.0
 
 
-def _hand_fire_to_gateway(profile: str, home: Path, job_id: str, authorization: str) -> Optional[tuple[int, dict[str, Any]]]:
+def _hand_fire_to_gateway(
+    profile: str, home: Path, job_id: str, authorization: str, fire_at: Optional[str],
+) -> Optional[tuple[int, dict[str, Any]]]:
     """Blocking half of :func:`_forward_cron_fire_to_gateway`: the ``cron-fire`` control-socket verb
     (``gateway/cron_fire.py``) of the gateway serving *profile*."""
     from gateway.control_socket import query_gateway_control
     _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
     token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
-    answer = query_gateway_control(
-        listener_home, "cron-fire", params={"job_id": job_id, "token": token, "home": str(home)},
-        timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS)
+    params = {"job_id": job_id, "token": token, "home": str(home), **({"fire_at": fire_at} if fire_at else {})}
+    answer = query_gateway_control(listener_home, "cron-fire", params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS)
     status, body = (answer or {}).get("status"), (answer or {}).get("body")
     if not isinstance(status, int) or not isinstance(body, dict):
         _log.warning("cron fire hand-off to the gateway serving %s got no answer from its control socket "
@@ -531,8 +532,11 @@ def _hand_fire_to_gateway(profile: str, home: Path, job_id: str, authorization: 
 
 
 async def _forward_cron_fire_to_gateway(
-    profile: str, job_id: str, authorization: str) -> Optional[tuple[int, dict[str, Any]]]:
-    """Hand a Chronos fire callback (same job_id and NAS bearer) to the gateway process.
+    profile: str, job_id: str, authorization: str, *, fire_at: Optional[str] = None,
+) -> Optional[tuple[int, dict[str, Any]]]:
+    """Hand a Chronos fire callback (same job_id, ``fire_at`` and NAS bearer) to the gateway process.
+    ``fire_at`` names the slot, so a retry of a fire this hand-off timed out on (the gateway may
+    still run it) loses its claim.
 
     The dashboard is the hosted deployment's only public HTTP door, but cron execution belongs to
     the GATEWAY process (live adapters → relay-fronted platforms and E2EE rooms work). The hand-off
@@ -546,7 +550,7 @@ async def _forward_cron_fire_to_gateway(
     with 200: retrying into an operator-stopped gateway can never succeed.
     """
     _profile_name, home = _cron_profile_home(profile)
-    return await asyncio.to_thread(_hand_fire_to_gateway, _profile_name, home, job_id, authorization)
+    return await asyncio.to_thread(_hand_fire_to_gateway, _profile_name, home, job_id, authorization, fire_at)
 
 
 def _gateway_intentionally_stopped(profile: Optional[str]) -> bool:

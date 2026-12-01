@@ -220,25 +220,25 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
     @staticmethod
     def _running_cron_job_count() -> int:
         # The FULL work aggregate, not _running_agent_count(): cron jobs run on the scheduler's own thread
-        # pool and API-server runs live on the adapter — both outside _running_agents (the #60432 blind
-        # spot), so counting agents alone let a suspend land mid-cron-job. Fail-AWAKE accounting: the shared
-        # shutdown-drain counters (_active_cron_job_count/_active_api_run_count) swallow exceptions to 0,
-        # which is fine for a drain but unsafe for a suspend predicate — a transient read failure would make
-        # live work look idle and reopen the mid-job freeze. Here an unreadable source counts as work
-        # (sentinel 1) so the machine stays awake until the source is readable again.
+        # pool and API-server runs live on the adapter, both outside _running_agents (the #60432 blind
+        # spot), so counting agents alone let a suspend land mid-cron-job. Fail-AWAKE: the drain counters
+        # (_active_cron_job_count/_active_api_run_count) swallow exceptions to 0, unsafe for a suspend
+        # predicate, so an unreadable source counts as work (sentinel 1); so does a socket fire being claimed.
         from cron.scheduler import get_running_job_ids
-        return len(get_running_job_ids())
+        return len(get_running_job_ids()) + GatewayShutdownMixin._cron_fire_admissions()
+
+    @staticmethod
+    def _cron_fire_admissions() -> int:
+        fires = sys.modules.get("gateway.cron_fire")  # not loaded = no fire admitted
+        return fires.admissions_in_flight() if fires is not None else 0
 
     def _active_cron_job_count(self) -> int:
         """Cron jobs currently executing — they run outside ``_running_agents``; 0 if cron can't import.
 
-        Cron jobs run through a standalone ``AIAgent`` on the scheduler's own thread pool
-        (``cron/scheduler.py::run_job``), entirely outside ``self._running_agents`` — the dict every OTHER
-        active-work check on this class (``_running_agent_count``, ``_drain_active_agents``) reads. Without
-        this, the shutdown drain is structurally blind to in-flight cron work: it can report
-        ``active_at_start=0`` and proceed straight to killing tool subprocesses while a cron job's terminal
-        command is still running (#60432). Best-effort: returns 0 if the cron module can't be imported (e.g.
-        a minimal test double for this class).
+        Cron runs a standalone ``AIAgent`` on the scheduler's own pool (``cron/scheduler.py::run_job``),
+        outside ``self._running_agents``, which every OTHER active-work check here reads. Without this the
+        drain reports ``active_at_start=0`` and kills tool subprocesses mid cron command (#60432).
+        Best-effort: 0 if the cron module can't be imported (e.g. a minimal test double for this class).
         """
         try:
             return self._running_cron_job_count()
@@ -823,8 +823,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         cron = self._active_cron_job_count()
         with suppress(Exception):  # restart: per profile; a scoped worker of any age outlives it
             from cron.scheduler import get_running_job_details
-            if getattr(self, "_restart_requested", False):
-                cron = sum(not run["restart_safe"] for run in get_running_job_details())
+            if getattr(self, "_restart_requested", False):  # a fire being claimed has no worker yet
+                cron = sum(not run["restart_safe"] for run in get_running_job_details()) + self._cron_fire_admissions()
         return (
             self._running_agent_count() + managed_turn_count(self), cron,
             self._active_api_run_count(), self._active_deferred_agent_worker_count(),

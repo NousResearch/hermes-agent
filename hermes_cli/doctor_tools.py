@@ -280,7 +280,8 @@ def _check_vercel_backend(issues: list[str]) -> None:
         check_ok("Vercel auth", f"({auth_status.label})")
     elif auth_status.gateway_refuses:
         _fail_and_issue("Vercel auth refused by the multi-profile gateway", f"({auth_status.label})",
-                        "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID in this profile; the gateway ignores VERCEL_OIDC_TOKEN", issues)
+                        "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID in this profile's .env or secret source; "
+                        "the gateway ignores VERCEL_OIDC_TOKEN", issues)
     elif auth_status.label.startswith("partial"):
         _fail_and_issue("Vercel auth incomplete", f"({auth_status.label})", "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID together", issues)
     else:

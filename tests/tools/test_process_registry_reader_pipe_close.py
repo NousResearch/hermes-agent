@@ -20,18 +20,10 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 
 import pytest
 
-
-def _wait_until(predicate, timeout: float = 30.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.1)
-    return False
+from tests.waiting import wait_until
 
 
 @pytest.mark.platforms("windows")
@@ -58,8 +50,8 @@ def test_the_one_shot_linger_completes_with_a_reader_owned_pipe(tmp_path, monkey
     reader = session._reader_thread
     grandchild_pid = None
     try:
-        assert _wait_until(lambda: session.process.poll() is not None), "the direct child did not exit"
-        assert _wait_until(lambda: session.output_buffer.strip()), "the reader captured nothing"
+        wait_until(lambda: session.process.poll() is not None, timeout=30, what="the direct child exits")
+        wait_until(lambda: session.output_buffer.strip(), timeout=30, what="the reader captures the pid")
         grandchild_pid = int(session.output_buffer.strip().split()[0])
         assert reader is not None and reader.is_alive(), "the reader must still hold the pipe"
 
@@ -79,13 +71,12 @@ def test_the_one_shot_linger_completes_with_a_reader_owned_pipe(tmp_path, monkey
         assert not session.process.stdout.closed
         # Once the descendant lets the pipe go, the reader's own finish releases it: no FD leak.
         os.kill(grandchild_pid, signal.SIGTERM)
-        assert _wait_until(lambda: not reader.is_alive()), "the reader never saw EOF"
+        reader.join(timeout=30)
+        assert not reader.is_alive(), "the reader never saw EOF"
         assert proc.stdout.closed, "the reader's finish left the pipe open"
     finally:
         if grandchild_pid:
             with contextlib.suppress(OSError, ProcessLookupError):
                 os.kill(grandchild_pid, signal.SIGTERM)
         if reader is not None:
-            deadline = time.monotonic() + 30
-            while reader.is_alive() and time.monotonic() < deadline:
-                time.sleep(0.1)
+            reader.join(timeout=30)

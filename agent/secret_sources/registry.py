@@ -16,6 +16,7 @@ import concurrent.futures
 import logging
 import os
 import threading
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, MutableMapping, Optional
@@ -42,6 +43,9 @@ _SOURCE_ORIGINS: dict[str, str] = {}
 _SCOPED_SOURCES: dict[str, dict[str, SecretSource]] = _registry._scoped_providers
 _BUILTINS_LOADED = False
 _REGISTRY_LOCK = _registry._lock
+# source -> (name, default bootstrap env, token_env_key), recorded at registration. Weak, so a replaced
+# plugin-host proxy is still collected and its host object released.
+_BOOTSTRAP_DECLS: weakref.WeakKeyDictionary[SecretSource, tuple] = weakref.WeakKeyDictionary()
 
 # (module, class, label) for the bundled sources, in registration order.
 _BUILTIN_SOURCES = (
@@ -120,6 +124,7 @@ def register_source(source: SecretSource, *, replace: bool = False, builtin: boo
         return False
     scope = normalize_scope(scope)
     name = source.name
+    decl = _bootstrap_decl(source)
     with _REGISTRY_LOCK:
         effective = dict(_SOURCES)
         if scope is not None:
@@ -134,6 +139,7 @@ def register_source(source: SecretSource, *, replace: bool = False, builtin: boo
                            name, source.scheme, owner)
             return False
         _registry._target(scope, create=True)[name] = source
+        _BOOTSTRAP_DECLS[source] = decl
         if scope is None:
             _SOURCE_ORIGINS[name] = "builtin" if builtin else "plugin"
     return True
@@ -177,17 +183,29 @@ def list_plugin_sources() -> list[SecretSource]:
         return list(merged.values())
 
 
+def _bootstrap_decl(source: SecretSource) -> tuple:
+    """``(name, default bootstrap env, token_env_key)``, read from *source* once and kept as registry
+    data: a plugin-host proxy answers each attribute with a live request, and a child-env scrub must
+    neither stall on nor fail with another profile's exited host."""
+    entry = _BOOTSTRAP_DECLS.get(source)
+    return entry if entry is not None else (source.name, source.token_env({}), source.token_env_key)
+
+
 def bootstrap_token_names(secrets_cfg: dict) -> frozenset[str]:
     """Bootstrap-token env names of every registered source, global and under EVERY profile scope:
-    each source's default name and the one *secrets_cfg* renames it to (``secrets.<source>.<token_env_key>``).
+    each source's default name and the one *secrets_cfg* renames it to (``secrets.<source>.<token_env_key>``,
+    :meth:`SecretSource.token_env`'s rule, applied to the declaration recorded at registration).
     For the child-env scrub: no spawned child needs a vault's unlock token, and a token profile A's
     plugin source reads from the service environment must not reach profile B's children either."""
     _ensure_builtin_sources()
     with _REGISTRY_LOCK:
         sources = [*_SOURCES.values(), *(s for scoped in _SCOPED_SOURCES.values() for s in scoped.values())]
     cfg = secrets_cfg if isinstance(secrets_cfg, dict) else {}
-    names = {name for source in sources
-             for name in (source.token_env({}), source.token_env(_section(cfg, source.name)))}
+    names = set()
+    for name, default, key in map(_bootstrap_decl, sources):
+        names.add(default)
+        if key:
+            names.add(str(_section(cfg, name).get(key) or default))
     names.discard("")
     return frozenset(names)
 

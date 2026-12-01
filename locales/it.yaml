@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) Numero {value} non valido — usa /undo o /undo N."
     removes_last_exchange: "Questa operazione rimuove dalla cronologia l'ultimo scambio utente/assistente."
     removes_last_turns: "Questa operazione rimuove dalla cronologia gli ultimi {count} turni dell'utente."
+  viewer_turn:
+    continued_on: "── continuato su {surface} ──"
+    continued_elsewhere: "── continuato altrove ──"
   resume:
     tool_calls_one: "[{count} chiamata a strumento: {names}]"
     tool_calls_other: "[{count} chiamate a strumenti: {names}]"

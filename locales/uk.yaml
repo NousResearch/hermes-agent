@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) Недійсне число {value} — використовуйте /undo або /undo N."
     removes_last_exchange: "Це видаляє з історії останній обмін репліками (ваше повідомлення та відповідь асистента)."
     removes_last_turns: "Це видаляє з історії останні {count} ходів користувача."
+  viewer_turn:
+    continued_on: "── продовжено в {surface} ──"
+    continued_elsewhere: "── продовжено в іншому місці ──"
   resume:
     tool_calls_one: "[{count} виклик інструмента: {names}]"
     tool_calls_other: "[{count} викликів інструментів: {names}]"

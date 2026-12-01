@@ -2546,6 +2546,9 @@ cli:
     invalid_count: "(._.) Invalid count {value} — use /undo or /undo N."
     removes_last_exchange: "This removes the last user/assistant exchange from history."
     removes_last_turns: "This removes the last {count} user turns from history."
+  viewer_turn:
+    continued_on: "── continued on {surface} ──"
+    continued_elsewhere: "── continued elsewhere ──"
   resume:
     tool_calls_one: "[{count} tool call: {names}]"
     tool_calls_other: "[{count} tool calls: {names}]"

@@ -700,7 +700,7 @@ def auth_status_command(args) -> None:
         return
     if moved := _moved_auth_hint("status", provider):
         raise SystemExit(moved)
-    if provider in auth_mod.SINGLE_USE_REFRESH_POOL_PROVIDERS:
+    if auth_mod.uses_single_use_refresh_grants(provider):
         load_pool(provider)  # runs the forked-grant heal first so the report reflects the consolidated grant
     status = auth_mod.get_auth_status(provider)
     _print_oauth_heal_notices()
@@ -754,11 +754,35 @@ def auth_logout_command(args) -> None:
     auth_mod.logout_command(SimpleNamespace(provider=raw_provider))
 
 
+def _profile_disconnect_account(provider: str, sub: str | None) -> bool:
+    """Run the provider profile's ``disconnect_account(mode="disconnect", sub=...)`` — the same hook
+    Desktop/webapp call — so a plugin implements disconnect once. False = the profile declares none."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider) if provider else None
+    disconnect_fn = getattr(profile, "disconnect_account", None)
+    if not callable(disconnect_fn):
+        return False
+    target_sub = str(sub or "").strip() or None
+    try:
+        outcome: dict[str, Any] = dict(disconnect_fn(mode="disconnect", sub=target_sub) or {})
+    except SystemExit:
+        raise
+    except Exception as exc:
+        raise SystemExit(f"{provider} disconnect failed: {type(exc).__name__}: {exc}") from exc
+    revoked = outcome.get("revoked")
+    suffix = "" if revoked is None else (" (remote access revoked)" if revoked else " (remote revocation not confirmed)")
+    print(f"Disconnected {provider}{suffix}.")
+    return True
+
+
 def auth_disconnect_command(args) -> None:
     """``hermes auth disconnect <provider> [--sub SUB]``: revoke remote grant + wipe local credentials."""
     raw_provider = getattr(args, "provider", None)
     provider = _normalize_provider(raw_provider or "")
     if dispatch_plugin_auth("disconnect", args, provider):
+        return
+    if _profile_disconnect_account(provider, getattr(args, "sub", None)):
         return
     if moved := _moved_auth_hint("disconnect", provider):
         raise SystemExit(moved)

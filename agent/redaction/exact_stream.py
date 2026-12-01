@@ -6,7 +6,9 @@ terminal tool's ``tool_output.max_bytes`` capture window) would cut a value in t
 result-time scrub runs, and a fragment no longer matches anything. So the cut sites scrub first:
 ``redact_exact_values`` for a string in hand, ``ExactValueStreamScrubber`` for a stream retained
 chunk by chunk. The stream form sees a value split across two chunks whole, by holding back the
-last ``longest value - 1`` characters until the next chunk (or ``flush``) arrives.
+stream's end while it could still be the start of a value, until the next chunk (or ``flush``)
+arrives. Only that partial prefix is held, so a live reader (a background process poll) lags by
+nothing unless a value is mid-print.
 """
 
 from __future__ import annotations
@@ -17,15 +19,29 @@ from agent.redact_vault_values import REDACTED_VAULT_VALUE, vault_scope, vault_v
 
 def _scrub(text: str, vault_home: str, home: str) -> tuple[str, int]:
     """*text* with every value registered for the profile masked (vault first, as
-    ``redact_sensitive_text``), and the longest registered value's length."""
-    longest = 0
-    for values, placeholder in ((vault_values(vault_home), REDACTED_VAULT_VALUE),
-                                (secret_source_values(home), REDACTED_SECRET_SOURCE_VALUE)):
+    ``redact_sensitive_text``), and the length of its longest end that is a proper prefix of a value."""
+    sources = ((vault_values(vault_home), REDACTED_VAULT_VALUE),
+               (secret_source_values(home), REDACTED_SECRET_SOURCE_VALUE))
+    for values, placeholder in sources:
         for value in values:
-            longest = max(longest, len(value))
             if value in text:
                 text = text.replace(value, placeholder)
-    return text, longest
+    held = 0
+    for values, _placeholder in sources:
+        for value in values:
+            held = max(held, _partial_prefix_len(text, value, held))
+    return text, held
+
+
+def _partial_prefix_len(text: str, value: str, at_least: int) -> int:
+    """Length of the longest end of *text* that is a proper prefix of *value* (longer than
+    *at_least*, else 0)."""
+    start = max(0, len(text) - len(value) + 1)
+    while (start := text.find(value[0], start, len(text) - at_least)) != -1:
+        if value.startswith(text[start:]):
+            return len(text) - start
+        start += 1
+    return 0
 
 
 def redact_exact_values(text: str) -> str:
@@ -51,8 +67,7 @@ class ExactValueStreamScrubber:
 
     def feed(self, text: str) -> str:
         """The scrubbed part of the stream so far that no later chunk can still complete a value in."""
-        scrubbed, longest = _scrub(self._carry + text, self._vault_home, self._home)
-        held = min(len(scrubbed), max(0, longest - 1))
+        scrubbed, held = _scrub(self._carry + text, self._vault_home, self._home)
         self._carry = scrubbed[len(scrubbed) - held:] if held else ""
         return scrubbed[:len(scrubbed) - held]
 
@@ -60,3 +75,7 @@ class ExactValueStreamScrubber:
         """Everything still held back, scrubbed: the stream has ended (or is rendered now)."""
         carry, self._carry = self._carry, ""
         return _scrub(carry, self._vault_home, self._home)[0] if carry else ""
+
+    def held_back(self) -> str:
+        """The partial value prefix still held back, without releasing it."""
+        return self._carry

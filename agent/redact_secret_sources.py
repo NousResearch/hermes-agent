@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 REDACTED_SECRET_SOURCE_VALUE = "«redacted:secret-source»"
@@ -31,6 +32,12 @@ REDACTED_SECRET_SOURCE_VALUE = "«redacted:secret-source»"
 # masks, or it is multi-line (keys, certificates, service-account JSON). Values under 8 characters
 # never register: a short secret-named value echoed bare is left to the ``KEY=VALUE`` pattern pass.
 _MIN_VALUE_CHARS = 8
+# A publisher that hands over a value it KNOWS is a credential (the password the user typed for sudo)
+# passes a lower floor: such passwords are often 5-7 characters, and there is no ``KEY=`` context to
+# fall back on when the leftover stdin line is printed bare. Below 4 characters a value is a common
+# substring (a digit run, a two-letter word) whose every occurrence in later output would be masked,
+# and a 1-3 character password protects nothing once printed anyway.
+MIN_KNOWN_SECRET_CHARS = 4
 # The name test matches settings ABOUT credentials too (``AUTH_MODE=password``, ``AUTH_PROVIDER=localhost``,
 # ``SECRET_BACKEND=bitwarden``, ``API_KEY_HEADER=Authorization``); registering those would scrub the
 # word or host from every later result. Under a secret name, a single dictionary-style word or a
@@ -49,19 +56,27 @@ _SECRET_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
 
 SECRET_SOURCES_ORIGIN = "secret-sources"
 
+
+@dataclass(frozen=True)
+class _Applied:
+    """A publish not yet classified: the applied ``{name: value}`` map and its length floor."""
+    values: dict[str, str]
+    min_chars: int
+
+
 # (home key, origin) -> its registered exact values, longest first; or, until a scrub first reads it,
-# the applied ``{name: value}`` map. Classifying imports agent.redact, which latches security.redact_secrets at import,
+# the applied map. Classifying imports agent.redact, which latches security.redact_secrets at import,
 # and startup publishes from load_hermes_dotenv BEFORE hermes_cli/main.py bridges that setting.
-_VALUES_BY_HOME: dict[tuple[str, str], tuple[str, ...] | dict[str, str]] = {}
+_VALUES_BY_HOME: dict[tuple[str, str], tuple[str, ...] | _Applied] = {}
 _LOCK = threading.Lock()
 
 
-def _worth_registering(name: str, value: str) -> bool:
+def _worth_registering(name: str, value: str, min_chars: int = _MIN_VALUE_CHARS) -> bool:
     from agent.redact import (_has_password_keyword, _is_glued_credential_env, _key_has_secret_keyword,
                               redact_credential_shapes)
 
     stripped = value.strip()
-    if len(stripped) < _MIN_VALUE_CHARS:
+    if len(stripped) < min_chars:
         return False
     if "\n" in stripped or redact_credential_shapes(stripped, force=True) != stripped:
         return True
@@ -107,10 +122,10 @@ def _multiline_fragments(value: str) -> list[str]:
     return out
 
 
-def _exact_forms(values: dict[str, str]) -> tuple[str, ...]:
+def _exact_forms(applied: _Applied) -> tuple[str, ...]:
     exact: dict[str, None] = {}
-    for name, value in values.items():
-        if _worth_registering(name, value):
+    for name, value in applied.values.items():
+        if _worth_registering(name, value, applied.min_chars):
             exact[value] = None
             exact[value.strip()] = None  # what a shell prints after word splitting / echo
             # How a tool that serialises its result as JSON (MCP, read_file of a .json) carries it.
@@ -122,23 +137,24 @@ def _exact_forms(values: dict[str, str]) -> tuple[str, ...]:
 
 
 def publish_secret_source_values(hermes_home: str | Path, values: dict[str, str], *,
-                                 origin: str = SECRET_SOURCES_ORIGIN) -> None:
+                                 origin: str = SECRET_SOURCES_ORIGIN, min_chars: int = _MIN_VALUE_CHARS) -> None:
     """Replace ``hermes_home``'s values from *origin* with the ones it just applied (classified by the
-    first scrub that reads them, see ``_VALUES_BY_HOME``)."""
+    first scrub that reads them, see ``_VALUES_BY_HOME``). Only a publisher whose values are known
+    credentials lowers *min_chars*, to ``MIN_KNOWN_SECRET_CHARS`` at most (see there)."""
     from hermes_constants import hermes_home_key
 
     applied = {name: value for name, value in values.items() if isinstance(value, str)}
     key = (hermes_home_key(hermes_home), origin)
     with _LOCK:
         if applied:
-            _VALUES_BY_HOME[key] = applied
+            _VALUES_BY_HOME[key] = _Applied(applied, max(MIN_KNOWN_SECRET_CHARS, min_chars))
         else:  # revoked or never supplied: unregister, and keep the empty-registry fast path
             _VALUES_BY_HOME.pop(key, None)
 
 
 def _registered(key: tuple[str, str]) -> tuple[str, ...]:
     entry = _VALUES_BY_HOME.get(key, ())
-    while isinstance(entry, dict):
+    while isinstance(entry, _Applied):
         exact = _exact_forms(entry)  # outside the lock: the first call imports agent.redact
         with _LOCK:
             if _VALUES_BY_HOME.get(key) is entry:  # else a newer publish landed meanwhile: classify that one

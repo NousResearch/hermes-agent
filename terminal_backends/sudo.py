@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 
-from agent.redact_secret_sources import publish_secret_source_values
+from agent.redact_secret_sources import MIN_KNOWN_SECRET_CHARS, publish_secret_source_values
 from hermes_constants import get_hermes_home
 from terminal_backends.sudo_askpass import SUDO_ASKPASS_PREFIX, SUDO_ASKPASS_SUFFIX
 from utils import env_var_enabled
@@ -87,7 +87,9 @@ def _register_piped_sudo_password(password: str) -> None:
     the real one, and a background process can still print a leftover line after the cache entry
     is dropped. Repeats of the same password publish the same origin, so nothing grows per call."""
     origin = "sudo-password:" + hashlib.sha256(password.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-    publish_secret_source_values(get_hermes_home(), {"SUDO_PASSWORD": password}, origin=origin)
+    # A typed sudo password is a known credential, often under the 8-character vault-value floor.
+    publish_secret_source_values(get_hermes_home(), {"SUDO_PASSWORD": password}, origin=origin,
+                                 min_chars=MIN_KNOWN_SECRET_CHARS)
 
 
 def _in_delegated_child_context() -> bool:

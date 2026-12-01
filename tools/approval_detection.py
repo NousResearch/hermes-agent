@@ -33,6 +33,7 @@ from tools.approval_shell_tokens import _shell_tokens_with_spans
 from tools.approval_windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from tools.approval_applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from tools.approval_quoted_newlines import _mask_quoted_newlines
+from tools.approval_quoted_data import _mask_quoted_prose, is_quoted_data_mention
 from tools.approval_variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from tools.approval_wmic import WmicShadowDeleteMatcher
 
@@ -338,22 +339,6 @@ def _contains_shell_carrier(command: str) -> bool:
     )
 
 
-def _mask_quoted_prose(command: str) -> str:
-    """Blank out quoted string CONTENT for positionless hardline matching (detection-only).
-    Quote characters stay; inside double quotes `$(...)` and backtick spans are kept RAW because
-    the shell really executes them. An unclosed quote masks to end-of-string, which cannot hide a
-    runnable command (the shell would not run it either).
-
-    Detection-only rewrite used by the quote-masked hardline rules (redirect-to-block-device, fork bomb):
-    text inside single or double quotes is data the shell passes as an argument, so `echo "cat f >
-    /dev/sda"` must not trip the unconditional floor (#93392). Unquoted text is untouched.
-    """
-    return "".join(
-        command[i:j] if quote is None or kind in ("quote", "subst") else " " * (j - i)
-        for kind, i, j, quote in _scan_shell(command, subst="q", naive_backtick=True)
-    )
-
-
 # ---- Sudo stdin guard: without SUDO_PASSWORD configured, an explicit "sudo -S" is the LLM piping
 # a guessed password via stdin (brute-force vector). Unconditional block.
 _SUDO_STDIN_RE = re.compile(r'(?:^|[;&|`\n]|&&|\|\||\$\()\s*sudo\s+-S\b', re.IGNORECASE)
@@ -496,15 +481,14 @@ _DEV_TCP_REDIRECT_DESCRIPTION = "reverse shell via /dev/tcp or /dev/udp redirect
 _REG_WRITE_VERB = r'(?:sp|si|ni|set-item|new-item|md|mkdir)'
 
 DANGEROUS_PATTERNS = [
+    # `(?<!-)`: the `rm` of a flag is not an rm command (`docker run --rm --network=none`, #132313); `; rm` still matches.
     # A drive letter is a root too (`rm X:/f`; `X:\f` arrives as `X:/f` via the Windows-path variant).
-    (r'\brm\s+(-[^\s]*\s+)*["\']?(?:[a-z]:)?/', "delete in root path"),
-    (r'\brm\s+-[^\s]*r', "recursive delete"),
-    (r'\brm\s+--recursive\b', "recursive delete (long flag)"),
-    # GNU rm permutes options, so flags may FOLLOW operands (`rm build/ -rf`). The operand run
-    # cannot cross a command separator (so `rm foo | grep -r` is not attributed to rm), a quote,
-    # or a bare ` -- ` end-of-options (after which `-rf` is a literal filename). The flag token
-    # must follow whitespace so the `r` in long options like `--registry` does not count.
-    (r'\brm\s+(?!--(?:\s|$))(?:(?!\s--(?:\s|$))[^\n"\';|&])*\s' r'(?:-[a-z]*r[a-z]*\b|--recursive\b)',
+    (r'(?<!-)\brm\s+(-[^\s]*\s+)*["\']?(?:[a-z]:)?/', "delete in root path"),
+    (r'(?<!-)\brm\s+-[^\s]*r', "recursive delete"),
+    (r'(?<!-)\brm\s+--recursive\b', "recursive delete (long flag)"),
+    # GNU rm permutes options, so flags may FOLLOW operands (`rm build/ -rf`). The operand run cannot cross a separator (`rm foo |
+    # grep -r`), a quote, or a bare ` -- ` (then `-rf` is a filename); the flag follows whitespace, so `--registry` does not count.
+    (r'(?<!-)\brm\s+(?!--(?:\s|$))(?:(?!\s--(?:\s|$))[^\n"\';|&])*\s' r'(?:-[a-z]*r[a-z]*\b|--recursive\b)',
      # GNU rm permutes options, so a recursive flag group may legally FOLLOW the operands: `rm build/ -rf`,
      # `rm build/ -r -f`, and `rm build/ --recursive --force` are all equivalent to the flags-first
      # spellings the two patterns above catch — without this rule they run with no approval prompt at all.
@@ -679,7 +663,7 @@ DANGEROUS_PATTERNS = [
     (rf'>>?\s*["\']?{_SENSITIVE_WRITE_TARGET}', "overwrite system file via redirection"),
     (rf'\btee\b.*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via tee"),
     (rf'>>?\s*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via redirection"),
-    (r'\bxargs\s+.*\brm\b', "xargs with rm"),
+    (r'\bxargs\s+.*\b(?<!-)rm\b', "xargs with rm"),
     # -execdir has the same semantics as -exec (runs in each match's directory).
     (r'\bfind\b.*-exec(?:dir)?\s+(/\S*/)?rm\b', "find -exec/-execdir rm"),
     # Unquoted brace/glob spellings the shell can expand into the flags above at run time
@@ -1879,7 +1863,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                 owner_ranges = _upload_flag_owner_ranges(command_lower) if matches else ([], [])
                 if any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches):
                     yield description
-            elif pattern_re.search(command_lower):
+            elif pattern_re.search(command_lower) and not is_quoted_data_mention(description, command_variant, pattern_re):
                 yield description
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION

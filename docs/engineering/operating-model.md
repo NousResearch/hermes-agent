@@ -63,7 +63,7 @@ Every task passes through **all** phases. Hermes may start the next phase while 
 ## Isolation Rules
 
 1. **Repository:** Audit work happens against `NousResearch/hermes-agent` (upstream). Deliverables (docs, templates, audit packets) go in `Abelion512/hermes-4gent` (fork). Never mix.
-2. **Worktrees:** Every PR audit gets a git worktree at `/tmp/` (not under `~/.hermes/`) to avoid I/O guard conflicts.
+2. **Worktrees:** Every PR audit gets a git worktree at `/tmp/` (not under `~/.hermes/`) to avoid I/O guard conflicts. <!-- no-tmp: ok — audit worktrees live outside ~/.hermes/ by design -->
 3. **Reviews:** The Engineer does **not** review their own code. A separate instance (or human) must review.
 
 ## Evidence Contract

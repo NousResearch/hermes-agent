@@ -38,7 +38,7 @@
 
 ### Work Isolation
 - Branch: `{{branch_name}}`
-- Worktree: `{{worktree_path}}` (outside `~/.hermes/`, e.g. `/tmp/`)
+- Worktree: `{{worktree_path}}` (outside `~/.hermes/`, e.g. `/tmp/`) <!-- no-tmp: ok — audit worktrees live outside ~/.hermes/ by design -->
 - Repository boundary: fork = `Abelion512/hermes-4gent`, upstream = `NousResearch/hermes-agent`
 
 ### Evidence Requirements
@@ -92,7 +92,7 @@ Run via `code-review-and-quality` skill (or `ruff check`):
 ## 5. Automated Verification
 
 ### RED Test (base SHA — before PR changes)
-Checked out `{{base_sha}}` to `/tmp/` worktree. Applied ONLY the test-file changes from the PR (extracted via `git checkout {{head_sha}} -- <test_files>`).
+Checked out `{{base_sha}}` to `/tmp/` worktree. Applied ONLY the test-file changes from the PR (extracted via `git checkout {{head_sha}} -- <test_files>`). <!-- no-tmp: ok — audit worktrees live outside ~/.hermes/ by design -->
 
 ```
 {{red_test_output}}
@@ -101,7 +101,7 @@ Checked out `{{base_sha}}` to `/tmp/` worktree. Applied ONLY the test-file chang
 - New tests that **PASS** at base (false green): {{red_pass_count}}/{{total_new}}
 
 ### GREEN Test (PR head SHA — with PR changes)
-Checked out `{{head_sha}}` to `/tmp/` worktree.
+Checked out `{{head_sha}}` to `/tmp/` worktree. <!-- no-tmp: ok — audit worktrees live outside ~/.hermes/ by design -->
 
 ```
 {{green_test_output}}

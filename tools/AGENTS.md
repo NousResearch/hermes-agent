@@ -6,21 +6,22 @@ Most capabilities should NOT be core tools. Long-form: `website/docs/developer-g
 
 ## Registry and discovery
 
-`tools/registry.py` has no deps and is imported by every tool file; each `tools/*.py` calls
+`tools/registry.py` imports one `tools/` module at module top, `tools/context.py`, and is imported
+by every tool file; each `tools/*.py` calls
 `registry.register()` at import time; `model_tools.py` imports the registry and triggers discovery
 (`discover_builtin_tools()`), then `run_agent.py`, `cli.py`, `batch_runner.py`, `environments/`
-consume it. Any `tools/*.py` with a top-level `registry.register()` is imported automatically — no
-manual import list. A tool that is a whole package (`tools/connectors/`) registers from
-`tools/<pkg>/tool.py`, the only file discovery scans inside a package; every sibling in the package
-is a library by construction, and the package needs an `__init__.py` or discovery skips it with a
-warning (setuptools would drop it from the wheel). The registry handles schema collection, dispatch (`handle_function_call()`),
+consume it. Discovery imports the modules listed in `registry.py::_TOOL_MODULES`, in order;
+`just check` (`scripts/check_tool_discovery.py`) fails when a `tools/` file with a top-level
+`registry.register()` is not listed. A tool that is a whole package (`tools/connectors/`) registers
+from `tools/<pkg>/tool.py`, listed as `tools.<pkg>.tool`; every sibling in the package is a library,
+and the package needs an `__init__.py` (setuptools would drop it from the wheel). The registry handles schema collection, dispatch (`handle_function_call()`),
 availability (`check_fn`, TTL-cached process-wide), and error wrapping. **All handlers return a JSON
 string**, except a tool that hands the model pixels: it may return the multimodal envelope
 `{"_multimodal": True, "content": [text, image_url…], "text_summary": str}` (`registry._normalize_handler_result`
 accepts exactly that shape). Its image path goes through `vision_tools._native_tool_result_images` — never a
 private vision check.
 
-## Adding a core tool (2 files) — only when the user is explicitly contributing a core tool
+## Adding a core tool (3 edits) — only when the user is explicitly contributing a core tool
 
 For custom/local-only tools do NOT edit core: create `~/.hermes/plugins/<name>/plugin.yaml` +
 `__init__.py` and call `ctx.register_tool(...)`; plugin toolsets are discovered automatically and
@@ -37,7 +38,9 @@ toggled without touching `tools/` or `toolsets.py` (`plugins/AGENTS.md`).
        handler=lambda args, **kw: example_tool(param=args.get("param", ""), task_id=kw.get("task_id")),
        check_fn=check_requirements, requires_env=["EXAMPLE_API_KEY"])
    ```
-2. `toolsets.py`: add the name to `_HERMES_CORE_TOOLS` (all platforms) or a new toolset. **Required**
+2. `tools/registry.py`: add `"tools.your_tool"` to `_TOOL_MODULES`. **Required**: discovery imports
+   nothing else.
+3. `toolsets.py`: add the name to `_HERMES_CORE_TOOLS` (all platforms) or a new toolset. **Required**
    — discovery registers the schema, but a tool is only exposed if a toolset names it.
    `_HERMES_CORE_TOOLS` is the default bundle every platform's base toolset inherits, not dead code.
 

@@ -1134,14 +1134,13 @@ class SessionStore(
         raises with the route still on the child. The entry is read under the lock after the reopen,
         so a setting saved meanwhile survives, and is swapped only while it still names the child (a
         concurrent /new or /resume wins)."""
-        from dataclasses import replace
         owner, child = decision.restore_owner, decision.restore_from
         self._persistence_for_key(session_key).sessions.reopen(owner)
         with self._lock:
             current = self._entries.get(session_key)
             restored = current is not None and current.session_id == child
             if restored:
-                self._entries[session_key] = current = replace(current, session_id=owner)
+                self._entries[session_key] = current = self._owner_route_entry(current, owner)
             decision.entry = current
         decision.needs_save = True
         if restored:

@@ -82,6 +82,16 @@ class SessionRecoveryMixin:
                 return None
         return row.session_id
 
+    @staticmethod
+    def _owner_route_entry(entry, owner: str):
+        """*entry*, a route a delegate child took over, handed back to its chat session *owner*: the
+        route's own settings (model override, /yolo, name, origin) and none of the child's turn state.
+        The child's crash-left active-turn marker would resume the chat at startup, and a /stop
+        suspension taken while the route named the child would end the chat's reopened row."""
+        from dataclasses import replace
+        return replace(entry, session_id=owner, active_turn_token=None, active_turn_started_at=None,
+                       resume_pending=False, resume_reason=None, last_resume_marked_at=None, suspended=False)
+
     def _resolve_profile_for_key(self, source: Optional[SessionSource] = None) -> Optional[str]:
         """Profile namespace for session keys: None when multiplexing is off (legacy
         ``agent:main``), else the pinned identity's runtime profile, ``source.profile`` or the

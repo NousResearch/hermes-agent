@@ -102,6 +102,43 @@ def test_taken_over_route_returns_to_its_chat_session(tmp_path, request, case, c
             assert (child_after.ended_at, child_after.end_reason) == (child_before.ended_at, child_before.end_reason)
 
 
+@pytest.mark.parametrize("case", ["marked_child_restart", "stop_during_reopen"])
+def test_handed_back_route_carries_none_of_the_childs_turn_state(tmp_path, request, case, monkeypatch):
+    """The hand-back keeps the route's settings, not the child's turn: a crash-left active-turn marker
+    must not resume the chat at startup, and a /stop landing while the owner row reopens must not
+    end the chat's restored conversation on its next message."""
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+
+    with _profile_runtime_scope(tmp_path):
+        runner, source, chat, child = _taken_over_chat(tmp_path, request)
+        store = runner.session_store
+        key = store._generate_session_key(source)
+        db = store.persistence
+        if case == "marked_child_restart":
+            assert store.mark_turn_active(key)  # the child's turn, left marked by a crash
+            db.sessions.end(child, "agent_close")
+            runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+            request.addfinalizer(runner.close_all_session_db_handles)
+            request.addfinalizer(runner.session_store.close_all_db_handles)
+            store = runner.session_store
+            assert store.peek_session_id(key) == chat  # startup prune handed the route back
+            assert store.recover_interrupted_turns() == 0
+        else:
+            real_reopen = db.sessions.reopen
+
+            def reopen_racing_a_stop(session_id):
+                assert store.suspend_session(key)  # /stop, while the route still names the child
+                real_reopen(session_id)
+
+            monkeypatch.setattr(db.sessions, "reopen", reopen_racing_a_stop)
+            assert store.get_or_create_session(source).session_id == chat
+            monkeypatch.setattr(db.sessions, "reopen", real_reopen)
+        routed = store.get_or_create_session(source)
+        assert (routed.session_id, routed.resume_pending, routed.suspended) == (chat, False, False)
+        assert db.sessions.get(chat).ended_at is None
+
+
 @pytest.mark.parametrize("seam", ["child_read", "key_listing"])
 def test_failed_owner_proof_keeps_the_route_for_a_retry(tmp_path, request, monkeypatch, seam):
     """A store failure while proving the owner must not fork the chat into a fresh session."""

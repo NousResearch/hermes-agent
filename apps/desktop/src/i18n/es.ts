@@ -1054,6 +1054,8 @@ export const esOverrides = {
       terminalFontPlaceholder: 'MesloLGS NF o una pila de fuentes CSS',
       terminalFontPreview: 'Vista previa de glifos',
       terminalFontReset: 'Usar la predeterminada',
+      terminalFontSizeTitle: 'Tamaño de fuente de la terminal',
+      terminalFontSizeDesc: 'Tamaño del texto de los paneles de terminal, en píxeles. Los cambios se aplican al instante a las terminales abiertas; el valor predeterminado es 11.',
       chatFontTitle: 'Fuente del chat',
       chatFontDesc:
         'Elige una fuente instalada para el chat y el resto de la app. Útil para fuentes de lectura como OpenDyslexic; déjalo en blanco para usar la fuente del tema.',

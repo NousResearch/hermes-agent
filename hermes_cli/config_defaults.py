@@ -299,6 +299,10 @@ DEFAULT_CONFIG = {
         # monospace"). Empty = built-in default ("'JetBrains Mono', 'Cascadia Code', 'SF Mono',
         # Menlo, Consolas, monospace"). Lets users use a Nerd Font without patching the app.
         "font_family": "",
+        # Pixel font-size for the desktop terminal panes, applied live. 0 = built-in
+        # default (11); values are clamped to 8-32 by the app. Set a number (e.g. 13)
+        # when 11 px reads too small on a high-density display.
+        "font_size": 0,
         "timeout": 180,
         # Seconds between SIGTERM and escalated SIGKILL for host process trees (browser daemons). 0
         # = SIGTERM only.

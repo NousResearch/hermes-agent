@@ -4,7 +4,13 @@ import type { Terminal } from '@xterm/xterm'
 import { useEffect, useRef } from 'react'
 import type { RefObject } from 'react'
 
-import { $terminalFontFamily, applyTerminalFontFamily, resolveTerminalFontFamily } from './terminal-font'
+import {
+  $terminalFontFamily,
+  $terminalFontSize,
+  applyTerminalFontFamily,
+  applyTerminalFontSize,
+  resolveTerminalFontFamily
+} from './terminal-font'
 import { redrawAllTerminals } from './terminals'
 
 interface TerminalFontControllerOptions {
@@ -20,12 +26,15 @@ interface TerminalFontControllerOptions {
  */
 export function useTerminalFontController({ fitRef, termRef, webglRef }: TerminalFontControllerOptions) {
   const configured = useStore($terminalFontFamily)
+  const configuredSize = useStore($terminalFontSize)
   const fontFamily = resolveTerminalFontFamily(configured)
   const latestFontFamilyRef = useRef(fontFamily)
+  const latestFontSizeRef = useRef(configuredSize)
   const mountedRef = useRef(false)
   const generationRef = useRef(0)
 
   latestFontFamilyRef.current = fontFamily
+  latestFontSizeRef.current = configuredSize
 
   useEffect(() => {
     const term = termRef.current
@@ -55,5 +64,24 @@ export function useTerminalFontController({ fitRef, termRef, webglRef }: Termina
     }
   }, [fitRef, fontFamily, termRef, webglRef])
 
-  return { latestFontFamilyRef, mountedRef }
+  useEffect(() => {
+    const term = termRef.current
+
+    if (!mountedRef.current || !term || term.options.fontSize === configuredSize) {
+      return
+    }
+
+    // Synchronous: an option write + shared-atlas rebuild. No PTY churn, and no
+    // stale-write guard is needed because nothing awaits inside.
+    applyTerminalFontSize({
+      clearTextureAtlas: () => webglRef.current?.clearTextureAtlas(),
+      fit: () => fitRef.current?.(),
+      isCurrent: () => true,
+      size: configuredSize,
+      term
+    })
+    redrawAllTerminals(term)
+  }, [configuredSize, fitRef, termRef, webglRef])
+
+  return { latestFontFamilyRef, latestFontSizeRef, mountedRef }
 }

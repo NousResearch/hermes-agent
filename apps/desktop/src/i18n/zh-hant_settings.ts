@@ -352,6 +352,8 @@ export const zhHantSettings = {
       terminalFontPlaceholder: 'MesloLGS NF 或 CSS 字型堆疊',
       terminalFontPreview: '字形預覽',
       terminalFontReset: '使用預設字型',
+      terminalFontSizeTitle: '終端字型大小',
+      terminalFontSizeDesc: '終端面板的文字大小，以像素為單位。變更會立即套用到已開啟的終端；預設為 11。',
       chatFontTitle: '聊天字型',
       chatFontDesc: '為聊天與應用程式介面選擇已安裝的字型，適合 OpenDyslexic 等易讀字型；留空則使用主題字型。',
       chatFontPlaceholder: 'OpenDyslexic 或 CSS 字型堆疊',

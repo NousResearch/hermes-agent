@@ -1050,6 +1050,8 @@ export const deOverrides = {
       terminalFontPlaceholder: 'MesloLGS NF oder ein CSS-Font-Stack',
       terminalFontPreview: 'Glyph-Vorschau',
       terminalFontReset: 'Standard verwenden',
+      terminalFontSizeTitle: 'Terminal-Schriftgröße',
+      terminalFontSizeDesc: 'Textgröße der Terminal-Bereiche in Pixeln. Änderungen wirken sofort auf offene Terminals; Standard ist 11.',
       chatFontTitle: 'Chat-Schrift',
       chatFontDesc:
         'Wählen Sie eine installierte Schrift für den Chat und den Rest der App. Praktisch für Lesbarkeitsschriften wie OpenDyslexic; lassen Sie das Feld leer, um die Schrift des Themes zu verwenden.',

@@ -90,6 +90,7 @@ import { ListRow, RowFootnoteAction, SectionHeading, SettingsContent, ToggleRow 
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { SimplifiedAgentFeedback } from './simplified-agent-feedback'
 import { TerminalFontSetting } from './terminal-font-setting'
+import { TerminalFontSizeSetting } from './terminal-font-size-setting'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
 // display.resume_last_session lives in the backend config record (shared with
@@ -666,6 +667,9 @@ function AppearanceTypographySettings() {
       </div>
       <div id={settingElementId(ids.terminalFont)}>
         <TerminalFontSetting />
+      </div>
+      <div id={settingElementId(ids.terminalFontSize)}>
+        <TerminalFontSizeSetting />
       </div>
     </>
   )
@@ -1373,6 +1377,9 @@ export function AppearanceAdvancedSettings() {
         <AppearanceThemeSettings compact includeId={false} query={query} setQuery={setQuery} />
         <div id={settingElementId(ids.terminalFont)}>
           <TerminalFontSetting />
+        </div>
+        <div id={settingElementId(ids.terminalFontSize)}>
+          <TerminalFontSizeSetting />
         </div>
         <InterfaceModeSettings includeShellToggle={false} />
         <WindowDeviceRows />

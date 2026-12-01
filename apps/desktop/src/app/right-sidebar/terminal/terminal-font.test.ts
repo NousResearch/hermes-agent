@@ -2,9 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   applyTerminalFontFamily,
+  applyTerminalFontSize,
   DEFAULT_TERMINAL_FONT_FAMILY,
+  DEFAULT_TERMINAL_FONT_SIZE,
+  normalizeTerminalFontSize,
   prepareTerminalFontFamily,
-  resolveTerminalFontFamily
+  resolveTerminalFontFamily,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN
 } from './terminal-font'
 
 describe('terminal font resolution', () => {
@@ -79,6 +84,63 @@ describe('terminal font lifecycle', () => {
     ).resolves.toBe(false)
 
     expect(term.options.fontFamily).toBe('newer')
+    expect(term.refresh).not.toHaveBeenCalled()
+  })
+})
+
+describe('terminal font size', () => {
+  it('falls back to the built-in default for absent or non-numeric config', () => {
+    expect(normalizeTerminalFontSize(undefined)).toBe(DEFAULT_TERMINAL_FONT_SIZE)
+    expect(normalizeTerminalFontSize('')).toBe(DEFAULT_TERMINAL_FONT_SIZE)
+    expect(normalizeTerminalFontSize(null)).toBe(DEFAULT_TERMINAL_FONT_SIZE)
+    expect(normalizeTerminalFontSize('coarse')).toBe(DEFAULT_TERMINAL_FONT_SIZE)
+  })
+
+  it('accepts numbers and numeric strings, rounding to whole pixels', () => {
+    expect(normalizeTerminalFontSize(13)).toBe(13)
+    expect(normalizeTerminalFontSize('14')).toBe(14)
+    expect(normalizeTerminalFontSize(12.6)).toBe(13)
+  })
+
+  it('clamps absurd config values into the sane band', () => {
+    expect(normalizeTerminalFontSize(5)).toBe(TERMINAL_FONT_SIZE_MIN)
+    expect(normalizeTerminalFontSize(999)).toBe(TERMINAL_FONT_SIZE_MAX)
+    expect(normalizeTerminalFontSize(0)).toBe(DEFAULT_TERMINAL_FONT_SIZE)
+    expect(normalizeTerminalFontSize(-4)).toBe(DEFAULT_TERMINAL_FONT_SIZE)
+  })
+
+  it('repaints a mounted terminal with the new size', () => {
+    const term = {
+      options: { fontSize: DEFAULT_TERMINAL_FONT_SIZE },
+      rows: 18,
+      refresh: vi.fn()
+    }
+
+    const fit = vi.fn()
+    const clearTextureAtlas = vi.fn()
+
+    const applied = applyTerminalFontSize({ clearTextureAtlas, fit, isCurrent: () => true, size: 13, term })
+
+    expect(applied).toBe(true)
+    expect(term.options.fontSize).toBe(13)
+    expect(fit).toHaveBeenCalledOnce()
+    expect(clearTextureAtlas).toHaveBeenCalledOnce()
+    expect(term.refresh).toHaveBeenCalledWith(0, 17)
+  })
+
+  it('leaves the option untouched when the repaint is stale', () => {
+    const term = { options: { fontSize: DEFAULT_TERMINAL_FONT_SIZE }, rows: 18, refresh: vi.fn() }
+
+    const applied = applyTerminalFontSize({
+      clearTextureAtlas: vi.fn(),
+      fit: vi.fn(),
+      isCurrent: () => false,
+      size: 16,
+      term
+    })
+
+    expect(applied).toBe(false)
+    expect(term.options.fontSize).toBe(DEFAULT_TERMINAL_FONT_SIZE)
     expect(term.refresh).not.toHaveBeenCalled()
   })
 })

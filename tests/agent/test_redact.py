@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from agent.redact import mask_secret, redact_cdp_url, redact_sensitive_text, RedactingFormatter
+from agent.redact import mask_secret, redact_cdp_url, redact_sensitive_text, redact_terminal_output, RedactingFormatter
 
 
 @pytest.fixture(autouse=True)
@@ -783,11 +783,6 @@ class TestDiscordMentions:
         assert redact_sensitive_text(text) == text
 
 
-
-
-
-
-
 class TestWebUrlsNotRedacted:
     """Web URLs (http/https/wss) pass through unchanged — magic-link
     checkouts, OAuth callbacks the agent is meant to follow, and pre-signed
@@ -800,11 +795,13 @@ class TestWebUrlsNotRedacted:
         text = "GET https://api.example.com/oauth/cb?code=abc123xyz789&state=csrf_ok"
         assert redact_sensitive_text(text) == text
 
-
-
-
-
-
+    def test_aws_presigned_url_keeps_its_access_key_id(self):
+        """`aws s3 presign` output carries the key ID in X-Amz-Credential; masking it broke the URL."""
+        key = "AKIA" + "IOSFODNN7EXAMPLE"
+        url = (f"https://b.s3.amazonaws.com/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={key}"
+               "%2F20261125%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Expires=900&X-Amz-Signature=" + "5d" * 32)
+        assert redact_terminal_output(url, "aws s3 presign s3://b/k") == url
+        assert key not in redact_sensitive_text(f"aws_access_key_id = {key}") + redact_sensitive_text(f"{key}/x")
 
     def test_known_prefix_inside_url_still_redacted(self):
         """sk-/ghp_/JWT-shaped values inside a URL are still caught by

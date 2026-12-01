@@ -15,7 +15,7 @@ half: the same line must mask under any command, including ``None``.
 import pytest
 
 from agent.redact_output_gate import output_is_credential_dump
-from agent.redact import redact_terminal_output
+from agent.redact import redact_sensitive_text, redact_terminal_output
 
 
 AUTH_JSON_LINE = ('{"access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9-mm-tok-0123456789", '
@@ -99,3 +99,62 @@ def test_case_insensitive_keyword_matching():
         assert output_is_credential_dump(line) is True, line
         masked = redact_terminal_output(line + "\n", "python3 -c 'import auth'")
         assert "0123456789abcdef" not in masked, masked
+
+
+def test_labelled_untyped_dump_masked_under_secret_context():
+    # The intersection gap found by integrating against #162167: a labelled,
+    # untyped, unquoted dump value ('db field password: <opaque>') is outside
+    # _LABELLED_FIELD_RE (which requires a type annotation or quotes) and
+    # outside _YAML_ASSIGN_RE (whose key anchor cannot cross the label prefix).
+    # Once the output gate (or the command) has classified the source as
+    # secret-bearing, the YAML pass must claim this shape.
+    for command in ("python3 -c 'import auth'", "cat /home/u/.env"):
+        masked = redact_terminal_output("db field password: hunter2secretphrase\n", command)
+        assert "hunter2secretphrase" not in masked, masked
+        assert "password" in masked and "..." in masked  # prefix preserved, value masked
+
+
+def test_labelled_untyped_dump_prose_negatives_unchanged():
+    # His prose invariant (pinned by test_redact_field_dumps.py) must survive
+    # the new anchor — including under secret_file=True, where the new path is
+    # active.
+    for text in (
+        "field token: STRING\n",
+        'field password: CONCEALED = ""\n',
+        'field password: CONCEALED = "${API_KEY}"\n',
+        'field token: "CPU"\n',
+        "field password: <your-token-here>\n",
+        'Discuss field password: "not a structured dump"\n',
+        "field tokenizer: STRING = \"cl100k_base\"\n",
+        "tokenizer: cl100k_base\n",
+        "debug: password is required\n",
+        "The Secretary: J.Smith\n",
+    ):
+        for kw in ({"secret_file": True, "force": True}, {"secret_file": True}, {}):
+            assert redact_sensitive_text(text, **kw) == text, (text, kw)
+
+
+def test_labelled_untyped_requires_opaque_value():
+    # Weak/prose-like values stay verbatim even in secret context: the path
+    # demands >=16 chars, a digit or separator, and no placeholder markers.
+    for text in (
+        "db field password: short\n",
+        "db field token: SOMECONFIGNAME\n",
+        "db field api_key: <your-token-here>\n",
+        "db field password: alphavaluenodigits\n",
+        "db field api_key: abc12",                       # below the 16-char floor even with a digit
+        "db field password: SOMECONFIGPLACEHOLDER2",     # >=16 with a digit, but an ALL-CAPS placeholder
+    ):
+        assert redact_sensitive_text(text, secret_file=True, force=True) == text, text
+
+
+def test_labelled_untyped_needs_secret_context():
+    # A labelled line the OUTPUT GATE does not fire on (non-ASCII value class)
+    # must stay verbatim under an innocuous command — the labelled path only
+    # arms inside a secret context (gate-fired or secret-file command).
+    line = "db field password: парольпароль123456\n"
+    assert output_is_credential_dump(line) is False
+    assert redact_terminal_output(line, "echo hi") == line
+    # env-dump command: code_file=False (assignments run) but no secret
+    # classification — the labelled path must stay off there too.
+    assert redact_terminal_output(line, "env") == line

@@ -301,11 +301,13 @@ def resolve_bedrock_bearer_token(env: Optional[dict[str, str]] = None) -> str:
     return (os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "") or "").strip()
 
 
-# Ambient inputs boto3.Session() reads when the scoped kwargs leave the chain open.
-_AWS_AMBIENT_CREDENTIAL_ENV: tuple[str, ...] = (
-    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
-    "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
-)
+def _aws_ambient_env() -> tuple[tuple[str, str], ...]:
+    """Every ``AWS_*`` var boto3.Session() may read when the scoped kwargs leave the chain open.
+    The whole prefix, not a list: botocore's chain picks identity from many of them (web identity
+    ``AWS_ROLE_ARN`` / ``AWS_WEB_IDENTITY_TOKEN_FILE`` / ``AWS_ROLE_SESSION_NAME``, container
+    ``AWS_CONTAINER_*``, ``AWS_SECURITY_TOKEN``, ``AWS_ENDPOINT_URL_STS``, ...), and a missed one
+    keeps signing with the old identity."""
+    return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("AWS_")))
 
 
 def _bedrock_openai_session():
@@ -318,7 +320,7 @@ def _bedrock_openai_session():
     from hermes_constants import get_hermes_home_override, hermes_home_key
     kwargs = scoped_aws_session_kwargs()
     home_key = hermes_home_key() if get_hermes_home_override() is not None else ""
-    inputs = tuple(sorted(kwargs.items())) + tuple((var, os.environ.get(var, "")) for var in _AWS_AMBIENT_CREDENTIAL_ENV)
+    inputs = tuple(sorted(kwargs.items())) + _aws_ambient_env()
     boto3 = _require_boto3()
     with _bedrock_openai_session_lock:
         home_lock = _bedrock_openai_session_locks.setdefault(home_key, threading.Lock())

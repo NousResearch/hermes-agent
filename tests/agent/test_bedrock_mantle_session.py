@@ -154,3 +154,57 @@ class TestMantleSigV4SessionReuse:
         os.utime(creds, ns=(before + 10**9, before + 10**9))
         post()
         assert signed == ["AKIAOLD", "AKIAOLD", "AKIANEW"]
+
+    def test_changed_web_identity_role_or_token_file_signs_the_next_request(self, tmp_path, monkeypatch):
+        """botocore's web-identity provider reads AWS_ROLE_ARN / AWS_WEB_IDENTITY_TOKEN_FILE from the
+        env, so changing either must rebuild the reused Session (head before fix: kept the old role)."""
+        import http.server
+        import os
+        import urllib.parse
+        boto3 = pytest.importorskip("boto3")
+        from agent import bedrock_adapter
+
+        class LocalSTS(http.server.BaseHTTPRequestHandler):  # AssumeRoleWithWebIdentity on 127.0.0.1
+            def do_POST(self):
+                form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["content-length"])).decode())
+                key = "AKIA" + form["RoleArn"][0].rsplit("/", 1)[1].upper() + form["WebIdentityToken"][0][-1]
+                xml = ("<AssumeRoleWithWebIdentityResponse xmlns='https://sts.amazonaws.com/doc/2011-06-15/'>"
+                       f"<AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>{key}</AccessKeyId>"
+                       "<SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken>"
+                       "<Expiration>2099-01-01T00:00:00Z</Expiration></Credentials>"
+                       "</AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>").encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(xml)))
+                self.end_headers()
+                self.wfile.write(xml)
+
+            def log_message(self, *_args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), LocalSTS)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        for var in [k for k in os.environ if k.startswith("AWS_")]:
+            monkeypatch.delenv(var)
+        tokens = {}
+        for name in ("A", "B"):
+            tokens[name] = tmp_path / f"token-{name}"
+            tokens[name].write_text(f"header.payload.sig{name}", encoding="utf-8")
+        for var, value in {"AWS_CONFIG_FILE": tmp_path / "aws_config", "AWS_EC2_METADATA_DISABLED": "true",
+                           "AWS_SHARED_CREDENTIALS_FILE": tmp_path / "aws_credentials",
+                           "AWS_ENDPOINT_URL_STS": f"http://127.0.0.1:{server.server_port}",
+                           "AWS_DEFAULT_REGION": "us-east-1", "AWS_WEB_IDENTITY_TOKEN_FILE": tokens["A"],
+                           "AWS_ROLE_ARN": "arn:aws:iam::1:role/alpha"}.items():
+            monkeypatch.setenv(var, str(value))
+        monkeypatch.setattr(bedrock_adapter, "_require_boto3", lambda: boto3)
+        bedrock_adapter.reset_client_cache()
+        post, signed = _signing_client(monkeypatch)
+        try:
+            post()
+            monkeypatch.setenv("AWS_ROLE_ARN", "arn:aws:iam::1:role/beta")
+            post()
+            monkeypatch.setenv("AWS_WEB_IDENTITY_TOKEN_FILE", str(tokens["B"]))
+            post()
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert signed == ["AKIAALPHAA", "AKIABETAA", "AKIABETAB"]

@@ -229,7 +229,7 @@ class _UnboundSupervisor(_FakePage):
 
 
 @pytest.mark.parametrize(("session", "supervisor", "error_type"), [
-    ({}, None, "supervisor_required"),  # no CDP endpoint at all (direct Browser Use Cloud)
+    ({"session_name": "bu-direct", "features": {}}, None, "supervisor_required"),  # a session with no CDP endpoint
     ({"features": {"local": True, "lightpanda": True}}, _UnboundSupervisor(), "engine_unsupported"),
 ])
 def test_a_browser_the_vault_cannot_read_is_named_instead_of_asking_for_the_open_page(vault, session, supervisor,
@@ -246,4 +246,21 @@ def test_a_browser_the_vault_cannot_read_is_named_instead_of_asking_for_the_open
         saved = json.loads(browser_vault_tool.browser_vault_save_login(task_id="t"))
     assert (filled["success"], filled["error_type"]) == (False, error_type)
     assert (saved["success"], saved["error_type"]) == (False, error_type)
+    assert backend.resolved == []
+
+
+def test_with_no_browser_open_yet_the_vault_asks_for_the_login_page(vault):
+    """No browser session at all is not a browser the vault cannot reach: fill, save_login and enter_code
+    ask for the page to be opened (browser_exec starts the browser), and nothing is resolved."""
+    from tools import browser_vault_tool
+
+    store, backend, _ = vault
+    meta = _login(store, otp=False)
+    with patch("browser.session.session_for_task", return_value={}), \
+            patch.object(browser_vault_tool, "_ensure_supervisor", return_value=None):
+        outs = [json.loads(op()) for op in (lambda: browser_vault_tool.browser_vault_fill(meta.id, task_id="t"),
+                                            lambda: browser_vault_tool.browser_vault_save_login(task_id="t"),
+                                            lambda: browser_vault_tool.browser_vault_enter_code(task_id="t"))]
+    assert [(o["success"], o.get("error_type")) for o in outs] == [(False, None)] * 3
+    assert "Navigate to the login page first" in outs[0]["error"]
     assert backend.resolved == []

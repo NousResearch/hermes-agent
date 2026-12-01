@@ -428,15 +428,17 @@ def _unreadable_page_refusal(task_id: str, no_page_error: str) -> dict[str, Any]
 
     A browser the vault cannot reach (no CDP endpoint, e.g. a direct Browser Use Cloud session) or
     cannot read (Lightpanda, whose single page the supervisor never binds) would otherwise be told to
-    open a login page that is already open. ``no_page_error`` is the text when the browser is fine."""
+    open a login page that is already open. ``no_page_error`` is the text when the browser is fine, and
+    when no browser is open yet (no session record): then no page is open either."""
     if _page_backend(task_id) is None:
         # health: allow PLC0415 -- browser.session loads the config module; tool registration imports this file
         from browser.session import session_for_task
-        if (session_for_task(task_id).get("features") or {}).get("lightpanda"):
+        session = session_for_task(task_id)
+        if (session.get("features") or {}).get("lightpanda"):
             return {"success": False, "error_type": "engine_unsupported",
                     "error": ("browser_vault cannot read or fill pages on the Lightpanda engine. Set "
                               "browser.engine to auto (Chromium) to use saved logins.")}
-        if _ensure_supervisor(task_id) is None:
+        if session and _ensure_supervisor(task_id) is None:
             return {"success": False, "error_type": "supervisor_required",
                     "error": ("browser_vault needs a browser it reaches over CDP, and this session's browser "
                               "exposes none (a direct Browser Use Cloud session, for example). Use the local "

@@ -50,7 +50,7 @@ def test_execute_code_stdout_truncation(monkeypatch):
 
 
 def test_bounded_output_collector_truncation():
-    from tools.environments.base_output import _BoundedOutputCollector
+    from terminal_backends.environment_output import _BoundedOutputCollector
     collector = _BoundedOutputCollector(1000)
     for i in range(0, len(TEXT), 333):
         collector.append(TEXT[i:i + 333])

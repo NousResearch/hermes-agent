@@ -158,7 +158,7 @@ def test_the_notice_names_host_isolation(tmp_path):
 
 def test_child_processes_keep_the_feishu_strip_set():
     """Core's blocklist carried every FEISHU_* name it declared; it still does with the adapter gone."""
-    from tools.environments.local_env_policy import _ADAPTER_SECRET_ENV, _HERMES_PROVIDER_ENV_BLOCKLIST
+    from terminal_backends.local_env_policy import _ADAPTER_SECRET_ENV, _HERMES_PROVIDER_ENV_BLOCKLIST
     assert {n for n in _HERMES_PROVIDER_ENV_BLOCKLIST if n.startswith("FEISHU_")} == {
         "FEISHU_ALLOWED_USERS", "FEISHU_ALLOW_ALL_USERS", "FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_DOMAIN",
         "FEISHU_ENCRYPT_KEY", "FEISHU_HOME_CHANNEL", "FEISHU_HOME_CHANNEL_NAME", "FEISHU_VERIFICATION_TOKEN"}

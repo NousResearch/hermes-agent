@@ -838,9 +838,6 @@ _API_KEY_PROVIDER_AUX_MODELS_FALLBACK: dict[str, str] = {
     # No "deepinfra": its aux model lives on the ProviderProfile (read first).
 }
 
-# Legacy alias for callers not yet using _get_aux_model_for_provider().
-_API_KEY_PROVIDER_AUX_MODELS: dict[str, str] = _API_KEY_PROVIDER_AUX_MODELS_FALLBACK
-
 # Tasks that may opt into ``auxiliary.<task>.prefer_fast_model``.
 _FAST_MODEL_TASKS: frozenset = frozenset({"title_generation"})
 
@@ -873,9 +870,9 @@ def _resolve_provider_vision_default(provider: str) -> Optional[str]:
         return None
 
 
-# Endpoints that reject image input: vision auto-detect skips these to the aggregator chain
-# instead of returning a client that 404s (Kimi Coding Plan Anthropic wire has no image_in).
-_PROVIDERS_WITHOUT_VISION: frozenset = frozenset({"kimi-coding", "kimi-coding-cn"})
+# Main providers vision auto skips to the aggregator chain without a per-model check. kimi-coding-cn
+# (api.moonshot.cn) stays here only because its image support is unverified; the rest are gated per model.
+_PROVIDERS_WITHOUT_VISION: frozenset = frozenset({"kimi-coding-cn"})
 
 # OpenRouter app attribution (always sent). `X-Title` is what the dashboard reads.
 _OR_HEADERS_BASE = {
@@ -1617,9 +1614,6 @@ class _AsyncAuxiliaryClientBase:
             self._real_client = sync_wrapper._real_client
 
 
-_AsyncAnthropicCompletionsAdapter = _AsyncCompletionsAdapter  # imported by tests
-
-
 class CodexAuxiliaryClient:
     """OpenAI-client-compatible wrapper routing through the Codex Responses API (.api_key/.base_url for introspection)."""
 
@@ -2014,8 +2008,8 @@ def _resolve_nous_runtime_api(
             stale_access_token=stale_access_token or None,
         )
     except Exception as exc:
-        # Kept at WARNING (once per message) and remembered: the ladder falls back silently, and
-        # without this the goal judge only ever saw "judge error: RuntimeError" (#42177).
+        # Remembered and logged once per message and level (DEBUG only when never logged in): the ladder
+        # falls back silently, and without this the goal judge only saw "judge error: RuntimeError" (#42177).
         record_nous_credential_failure(exc)
         return None
     clear_nous_credential_failure()
@@ -2332,7 +2326,7 @@ def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
     nous = _read_nous_auth()
     runtime = _resolve_nous_runtime_api(force_refresh=False)
     if runtime is None and not nous:
-        logger.warning("Auxiliary Nous client unavailable: no Nous authentication found (run: hermes auth).")
+        logger.debug("Auxiliary Nous client unavailable: no Nous authentication found (run: hermes auth).")
         _mark_provider_unhealthy("nous", ttl=60, reason="no Nous authentication found", level=logging.DEBUG)
         return None, None
     if runtime is None and nous:
@@ -4819,7 +4813,7 @@ def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
     client, default = _try_nous(vision=(req.is_vision or model in _PROVIDER_VISION_MODELS.values()
                                         or (model or "").strip().lower() == "mimo-v2-omni"))
     if client is None:
-        logger.warning("resolve_provider_client: nous requested but Nous Portal not configured (run: hermes auth)")
+        logger.debug("resolve_provider_client: nous requested but Nous Portal not configured (run: hermes auth)")
         return None, None
     final_model = _normalize_resolved_model(model or default, req.provider)
     # Dual-wire: anthropic/* → /v1/messages, else /chat/completions. Derive from the catalog id
@@ -5412,7 +5406,7 @@ def _vision_main_provider_client(
             return None, None
         logger.info("Vision auto-detect: using main provider %s (%s)", main_provider, default_model or resolved_model or main_model)
         return sync_client, default_model
-    if main_provider in _PROVIDERS_WITHOUT_VISION:  # endpoint rejects image input entirely
+    if main_provider in _PROVIDERS_WITHOUT_VISION:
         logger.debug("Vision auto-detect: skipping main provider %s (no vision support) — falling through to aggregator chain", main_provider)
         return None, None
     if not _main_model_supports_vision(main_provider, vision_model):
@@ -7122,15 +7116,6 @@ async def _aggregate_chat_stream_async(
             with contextlib.suppress(Exception):
                 await pending
     return acc.finish()
-
-
-async def _acreate_with_stream(client: Any, kwargs: dict[str, Any], task: Optional[str] = None) -> Any:
-    """Async create() for stream-only providers: ``stream=True`` + aggregate the async chunks."""
-    stream_kwargs, model, total_ceiling = _stream_request_plan(kwargs, client)
-    chunks = await client.chat.completions.create(**stream_kwargs)
-    if hasattr(chunks, "choices"):  # shims may hand back a complete response despite stream=True
-        return chunks
-    return await _aggregate_chat_stream_async(chunks, model=model, total_ceiling=total_ceiling)
 
 
 def _async_client_streams_internally(client: Any) -> bool:

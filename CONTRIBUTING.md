@@ -338,7 +338,7 @@ hermes-agent/
 │   ├── file_operations.py        # read_file, write_file, search, patch, etc.
 │   ├── web_tools.py              # web_search, web_extract (Parallel/Firecrawl + Gemini summarization)
 │   ├── vision_tools.py           # Image analysis via multimodal models
-│   ├── delegate_tool.py          # Subagent spawning and parallel task execution
+│   ├── delegate_task_tool.py     # The delegate_task tool (children are built and run in agent/subagents/)
 │   ├── code_execution_tool.py    # Sandboxed Python with RPC tool access (env allowlists in code_execution_env.py)
 │   ├── mcp/                      # MCP client (client.py + sibling modules: config, discovery, transport, ...)
 │   ├── browser_use_cli.py        # browser_exec (Python over CDP); sessions in browser/session*.py, launcher in browser/launcher.py
@@ -955,7 +955,7 @@ Hermes has terminal access. Security matters.
 | Layer | Implementation |
 |-------|---------------|
 | **Sudo password piping** | Uses `shlex.quote()` to prevent shell injection |
-| **Dangerous command detection** | Regex patterns in `tools/approval.py` with user approval flow |
+| **Dangerous command detection** | Regex patterns in `approval/gate.py` with user approval flow |
 | **Cron prompt injection** | Scanner in `tools/cronjob_tools.py` blocks instruction-override patterns |
 | **Write deny list** | Protected paths (`~/.ssh/authorized_keys`, `/etc/shadow`) resolved via `os.path.realpath()` to prevent symlink bypass |
 | **Skills guard** | Security scanner for hub-installed skills (`tools/skills_guard.py`) |

@@ -600,6 +600,41 @@ def parked_provider_notice(name: str) -> Optional[str]:
             f"Turn it back on with {_loader.enable_command(name)}.")
 
 
+def missing_dependencies_notice(name: str) -> str:
+    """How to restore a provider in the user plugins dir whose declared Python dependencies the
+    environment Hermes runs in cannot import (an update or repair rebuilt it without them, #134469),
+    or "". Only those are PM members (``pm.plugins_state.enabled_selection`` adds the active
+    provider of the home's plugins dir), so only for them does ``hermes pm repair`` restore the
+    packages; bundled, project-local and pip providers keep the generic notice."""
+    from hermes_cli.plugins_loader import installed_in_selected_environment, missing_dependencies_in
+    provider_dir, user_dir = find_provider_dir(name), _get_user_plugins_dir()
+    # Lexical: a provider dir symlinked into the user plugins dir is still one PM builds.
+    if provider_dir is None or user_dir is None or provider_dir.parent != user_dir:
+        return ""
+    missing = missing_dependencies_in(provider_dir)
+    if not missing:
+        return ""
+    deps = ", ".join(missing)
+    if unfit := _hermes_fit_error(provider_dir):  # PM's build leaves it out; no repair installs them
+        return (f"Its Python dependencies ({deps}) are left out of the environment because it does not support "
+                f"this Hermes ({unfit}): update Hermes, or install a version of the provider that supports this one.")
+    if installed_in_selected_environment(missing):  # activation is a boot decision
+        return (f"Its Python dependencies ({deps}) were installed after this process started, and a running "
+                "process never switches dependency environments: restart Hermes to load them.")
+    return (f"Its Python dependencies are missing from the environment Hermes runs in ({deps}): "
+            "run `hermes pm repair`, then restart Hermes.")
+
+
+def _hermes_fit_error(provider_dir: Path) -> Optional[str]:
+    """PM's own gate (``pm.workspace.hermes_fit_error``) on the provider's declaration, or ``None``."""
+    from pm.plugin_declarations import read_python_declaration
+    from pm.workspace import hermes_fit_error
+    try:
+        return hermes_fit_error(read_python_declaration(provider_dir))
+    except (OSError, ValueError):  # a declaration PM cannot read is refused at admission, not ours to report
+        return None
+
+
 def _explicitly_disabled(name: str, provider_dir: Path) -> bool:
     """True when a NON-bundled provider is parked in ``plugins.disabled`` under any spelling the
     plugin commands write: the provider name, its directory name or its manifest ``name:``."""

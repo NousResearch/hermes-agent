@@ -115,6 +115,18 @@ class TestHermesToolsGeneration(unittest.TestCase):
         for tool in SANDBOX_ALLOWED_TOOLS:
             self.assertIn(f"def {tool}(", src)
 
+    def test_patch_stub_keeps_its_positional_order(self):
+        """Scripts written against the stub call it positionally; the order is a public contract."""
+        ns = {}
+        exec(generate_hermes_tools_module(["patch"], transport="file"), ns)
+        ns["_call"] = lambda name, args: args
+        self.assertEqual(ns["patch"]("f.py", "old", "new", False, "replace"),
+                         {"path": "f.py", "old_string": "old", "new_string": "new", "replace_all": False,
+                          "mode": "replace", "patch": None, "cross_profile": False})
+        sent = ns["patch"](None, None, None, False, "patch", "*** Begin Patch")
+        self.assertEqual((sent["patch"], sent["cross_profile"]), ("*** Begin Patch", False))
+        self.assertIsNone(ns["patch"](patch="*** Begin Patch")["mode"])
+
 
 
 

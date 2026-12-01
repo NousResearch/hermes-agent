@@ -22,7 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from tools import terminal_tool as tt
-from tools.terminal_scope import get_terminal_scope
+from terminal_backends.terminal_scope import get_terminal_scope
 from tui_gateway import launch_profile_policy as ltp
 from tui_gateway import server
 
@@ -129,7 +129,7 @@ def _launch_turn_policy(launch_home):
             assert get_terminal_scope() is not None
             return tt._get_env_config()
     finally:
-        from tools.approval_context import reset_current_session_key
+        from approval.context import reset_current_session_key
         if st.scopes.profile is not None:
             st.scopes.profile.reset()
         if st.scopes.approval is not None:

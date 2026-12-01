@@ -188,7 +188,7 @@ def _redact_cron_payload(text: str, what: str) -> str:
     so the policy lives in one place. ``force=True`` because this is a safety boundary, not
     logging: the ``security.redact_secrets`` preference governs how much is scrubbed from the
     user's own logs and must not be able to turn scrubbing off on the way out to a chat (same
-    reasoning as ``tools/delegation_live_log.py``). Empty input is returned as-is; any failure
+    reasoning as ``agent/subagents/live_log.py``). Empty input is returned as-is; any failure
     inside the redactor replaces the payload entirely rather than letting an unscanned value out.
     """
     if not text:
@@ -806,7 +806,7 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
     import uuid
     from hermes_constants import get_hermes_home
     from hermes_cli.profiles import get_profile_dir
-    from tools.bot_live_delivery import (
+    from bots.live_delivery import (
         deliver_to_live_owner, find_canonical_live_owner, read_delivery_result,
     )
 

@@ -81,6 +81,8 @@ from gateway.platforms.helpers import ThreadParticipationTracker, hash_for_log
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
+from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
+from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
 logger = logging.getLogger(__name__)
@@ -211,36 +213,6 @@ def _strip_reply_fallback(body: str) -> str:
     return "\n".join(stripped) if stripped else body
 
 
-# Auth errcodes that genuinely require re-authentication (never retried).
-_MATRIX_PERMANENT_ERRCODES = frozenset({
-    "m_unknown_token",
-    "m_missing_token",
-    "m_forbidden",
-})
-
-
-def _is_permanent_matrix_auth_error(exc: BaseException) -> bool:
-    """Return True only for genuine auth failures that must stop the sync loop.
-
-    A transient homeserver outage surfaces as a 5xx whose body may be an HTML
-    error page (Umbrel's app-proxy returns one). Naive substring checks like
-    ``"403" in str(exc)`` false-positive on digits embedded in that HTML (an SVG
-    path coordinate such as ``1403.2`` contains ``403``) or in the ``since`` token
-    echoed by a timeout message, which stopped the sync loop permanently on a
-    passing blip. mautrix raises ``MatrixRequestError`` with ``errcode`` and
-    ``http_status`` for every non-2xx, so classify on those alone; anything
-    without a structured auth signal (timeouts, dropped connections, 5xx) is
-    retried. Deliberately not ``.status``/``.status_code``/``.code``: those
-    belong to unrelated exception shapes (aiohttp responses, OS errno) and can
-    misclassify on a coincidental integer.
-    """
-    errcode = getattr(exc, "errcode", None)
-    if isinstance(errcode, str) and errcode.strip().lower() in _MATRIX_PERMANENT_ERRCODES:
-        return True
-    status = getattr(exc, "http_status", None)
-    return isinstance(status, int) and status in (401, 403)
-
-
 def _split_reply_fallback(body: str) -> tuple[str, str]:
     """Split ``> quote\\n\\nreply`` into ``(quote_block, reply_text)``; ``("", body)`` when absent.
 
@@ -286,7 +258,7 @@ class _MatrixApprovalPrompt:
     resolved: bool = False
     requester_user_id: str | None = None
     expires_at: float | None = None
-    request_id: str | None = None  # the tools.approval request this prompt answers
+    request_id: str | None = None  # the approval.gate request this prompt answers
     offered: tuple[str, ...] = ()  # choices the card seeded; a Deny-only card offers only "deny"
     bot_reaction_events: dict[str, str] = field(default_factory=dict, init=False)  # emoji -> event_id
 
@@ -353,7 +325,8 @@ _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds befor
 
 _OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
-_E2EE_INSTALL_HINT = "Install with: pip install 'mautrix[encryption]' asyncpg aiosqlite  (requires libolm C library)"
+_E2EE_INSTALL_HINT = ("Install with: hermes pm install --extra matrix-e2ee (python-olm builds libolm: needs cmake + a C++ "
+                      "compiler; a venv Hermes does not manage: pip install 'mautrix[encryption]' asyncpg aiosqlite)")
 
 _MATRIX_IMAGE_FILENAME_EXTS = frozenset({
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".heic", ".heif", ".avif"})
@@ -426,15 +399,9 @@ def _create_matrix_session(proxy_url: str | None):
 
 
 def _check_e2ee_deps() -> bool:
-    """True if all four E2EE deps import: olm, PgCryptoStore (also drives sqlite), asyncpg, aiosqlite.
-    Without all four, encrypted rooms fail at connect with ``No module named 'asyncpg'``.
-
-    Verifies python-olm (via mautrix.crypto.OlmMachine), the SQLite crypto store backend
-    (mautrix.crypto.store.asyncpg.PgCryptoStore — yes, the PgCryptoStore class also drives the sqlite
-    backend in mautrix 0.21), and the database drivers actually used at connect time (``asyncpg`` for the
-    underlying upgrade_table machinery, ``aiosqlite`` for the ``sqlite:///`` URL we pass to
-    ``Database.create``). See #31116.
-    """
+    """True if all four E2EE deps import: olm (via OlmMachine), PgCryptoStore (also drives the sqlite
+    backend in mautrix 0.21), asyncpg (upgrade_table machinery) and aiosqlite (the ``sqlite:///`` URL
+    passed to ``Database.create``). Without all four, encrypted rooms fail at connect (#31116)."""
     try:
         from mautrix.crypto import OlmMachine
         from mautrix.crypto.store.asyncpg import PgCryptoStore
@@ -580,12 +547,9 @@ def _redact_url_for_log(url: str) -> str:
 
 
 def matrix_deps_present() -> bool:
-    """PASSIVE registry ``check_fn`` — must never install; ``ensure_matrix_deps`` is the installer.
-
-    Registry ``check_fn`` — called from status displays and config loading, so it must never install
-    anything. The ACTIVE lazy-installer (``check_matrix_requirements``) is registered as ``ensure_deps_fn``
-    and runs from ``create_adapter()`` when this returns False (#79812).
-    """
+    """PASSIVE registry ``check_fn`` (status displays, config loading): never installs. The ACTIVE
+    ``ensure_matrix_deps`` runs from ``create_adapter()`` when this is False (#79812). Plain SDK only:
+    E2EE needs the platform's config, so ``_extra_names`` and connect judge ``[matrix-e2ee]``."""
     try:
         from pm import available as is_available
         return is_available("matrix")
@@ -604,21 +568,31 @@ def check_matrix_requirements() -> bool:
     if not homeserver:
         logger.warning("Matrix: MATRIX_HOMESERVER not set")
         return False
-    return ensure_matrix_deps()
+    if not ensure_matrix_deps():
+        return False
+    e2ee_mode = _resolve_e2ee_mode()
+    if e2ee_mode == "required" and not _check_e2ee_deps():
+        logger.error(
+            "Matrix: E2EE is required but dependencies are missing. %s. Without this, encrypted "
+            "rooms will not work. Set MATRIX_E2EE_MODE=off to disable E2EE.",
+            _E2EE_INSTALL_HINT)
+        return False
+    if e2ee_mode == "optional" and not _check_e2ee_deps():
+        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _E2EE_INSTALL_HINT)
+    return True
+
+
+def _extra_names(config: Any) -> list[str]:
+    """``extra_names_fn``: ``[matrix-e2ee]`` joins ``[matrix]`` only with E2EE on (#139398), resolved
+    from the platform config the adapter connects with, so install and connect agree on the mode."""
+    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode(config.extra) != "off" else ["matrix"]
 
 
 def ensure_matrix_deps() -> bool:
     """ACTIVE deps-only installer (registry ``ensure_deps_fn``); rebinds the type globals. Installs the
-    whole ``platform.matrix`` group when ANY declared package is missing — short-circuiting on
-    ``import mautrix`` left asyncpg/aiosqlite uninstalled forever.
-
-    Lazy-installs the full ``platform.matrix`` feature group via
-    ``pm.extras.ensure_and_bind`` whenever any of the declared
-    packages (mautrix, Markdown, aiosqlite, asyncpg, aiohttp-socks) is
-    missing — not just mautrix itself.  Previously this short-circuited on
-    ``import mautrix``, which left the other four packages uninstalled
-    forever and broke E2EE connect with ``No module named 'asyncpg'``
-    (#31116).  Rebinds module-level type globals on success.
+    whole ``matrix`` extra when ANY declared package is missing (short-circuiting on ``import mautrix``
+    left asyncpg/aiosqlite uninstalled forever, #31116). It sees no platform config, so ``[matrix-e2ee]``
+    installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode.
     """
     from pm import extras
 
@@ -644,15 +618,6 @@ def ensure_matrix_deps() -> bool:
             "Run `hermes pm install`, then restart Hermes."
         )
         return False
-    e2ee_mode = _resolve_e2ee_mode()
-    if e2ee_mode == "required" and not _check_e2ee_deps():
-        logger.error(
-            "Matrix: E2EE is required but dependencies are missing. %s. Without this, encrypted "
-            "rooms will not work. Set MATRIX_E2EE_MODE=off to disable E2EE.",
-            _E2EE_INSTALL_HINT)
-        return False
-    if e2ee_mode == "optional" and not _check_e2ee_deps():
-        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _E2EE_INSTALL_HINT)
     return True
 
 
@@ -705,7 +670,9 @@ class MatrixAdapter(BasePlatformAdapter):
         self._sync_task: Optional[asyncio.Task] = None
         self._invite_join_tasks: dict[str, asyncio.Task] = {}
         self._closing = False
+        self._catch_up = MatrixCatchUp(resolve_catch_up_window(config.extra))  # startup replay + skip reports
         self._startup_ts: float = 0.0
+        # Startup-grace drops: reported after the initial sync, and once more for late-decrypted E2EE backlog.
         self._reset_clock_skew_detector()
         self._last_sync_ts: float = 0.0
         self._dm_rooms: dict[str, bool] = {}
@@ -1040,6 +1007,10 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _connect_setup_e2ee(self, client: Any, api: Any, state_store: Any) -> bool:
         """Set up the Olm machine + crypto store. Returns False when connect must abort."""
+        # E2EE off never reaches here: python-olm's libolm build needs cmake + a C++ compiler (#139398).
+        if not _check_e2ee_deps():
+            from pm import extras
+            await asyncio.to_thread(extras.ensure_and_bind, "matrix-e2ee", dict, {})
         if not _check_e2ee_deps():
             if self._e2ee_mode == "optional":
                 logger.warning(
@@ -1160,14 +1131,18 @@ class MatrixAdapter(BasePlatformAdapter):
                             "'not verified by its owner'): %s", exc)
 
     async def _connect_initial_sync(self, client: Any) -> None:
-        """Full initial sync: seed joined rooms, DM cache, and dispatch queued to-device events."""
+        """Full initial sync (or catch-up resume): seed joined rooms, DM cache, and dispatch queued to-device events."""
         try:
-            sync_data = await client.sync(timeout=10000, full_state=True)
+            sync_data = await self._catch_up.initial_sync(
+                client, store_dir=self._store_dir, user_id=self._user_id, startup_ts=self._startup_ts,
+                joined_rooms=self._joined_rooms)
             if isinstance(sync_data, dict):
-                self._joined_rooms.clear()
                 await self._absorb_sync(client, sync_data, initial=True)
+                self._catch_up.report_initial_sync(bool(self._encryption))
             else:
                 logger.warning("Matrix: initial sync returned unexpected type %s", type(sync_data).__name__)
+        except CatchUpRateLimited:  # fail the connect: the reconnect retries from the kept cursor
+            raise
         except Exception as exc:
             logger.warning("Matrix: initial sync error: %s", describe_proxy_error(exc, matrix_redaction_proxy(self._proxy_url, self._homeserver)) or exc)
 
@@ -1196,6 +1171,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self._client = client
         if not await self._connect_authenticate(client, api):
             return False
+        self._catch_up.prepare_store(client, self._store_dir, self._user_id, inbound=self._message_handler is not None)
         if self._encryption and not await self._connect_setup_e2ee(client, api, state_store):
             return False
         from mautrix.client import InternalEventType as IntEvt
@@ -1205,6 +1181,7 @@ class MatrixAdapter(BasePlatformAdapter):
         client.add_event_handler(EventType.REACTION, self._on_reaction, wait_sync=True)
         client.add_event_handler(IntEvt.INVITE, self._on_invite, wait_sync=True)
         self._startup_ts = time.time()
+        self._catch_up.start_connect()  # disconnect() above flushed any open window; count only this connect
         self._reset_clock_skew_detector()  # a reconnect after an NTP fix starts clean
         self._closing = False
         await self._connect_initial_sync(client)
@@ -1220,6 +1197,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def disconnect(self) -> None:
         self._closing = True
+        self._catch_up.flush_backlog()
         if self._sync_task and not self._sync_task.done():
             self._sync_task.cancel()
             try:
@@ -1721,6 +1699,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 sync_data = await asyncio.wait_for(client.sync(since=next_batch, timeout=30000), timeout=45.0)
                 if isinstance(sync_data, dict):
                     next_batch = await self._absorb_sync(client, sync_data) or next_batch
+                    self._catch_up.flush_backlog()  # quiet room: most startup decrypts are done (a slow one may undercount)
                     await asyncio.sleep(0)  # let fresh invite joins start before the next sync
             except asyncio.CancelledError:
                 return
@@ -1897,9 +1876,13 @@ class MatrixAdapter(BasePlatformAdapter):
             return
         # Startup grace: ignore old messages replayed by the initial sync.
         event_ts = _matrix_event_timestamp_seconds(event)
-        if event_ts and event_ts < self._startup_ts - _STARTUP_GRACE_SECONDS:
+        catch_up = self._catch_up.take_exemption(event_id)
+        if event_ts and event_ts < self._startup_ts - _STARTUP_GRACE_SECONDS and not catch_up:
+            self._catch_up.count_skip(self._startup_ts - event_ts)
             self._note_late_grace_drop(event_ts)
             return
+        if not catch_up:  # first live message closes the E2EE backlog window (a slow decrypt may undercount)
+            self._catch_up.flush_backlog()
         content = getattr(event, "content", None)
         if content is None:
             return
@@ -2414,7 +2397,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 await self._send_invalid_reaction_feedback(room_id, reacts_to, refusal_text(requester))
             return True
         try:
-            from tools.approval import resolve_gateway_approval_card
+            from approval.gate import resolve_gateway_approval_card
             count = resolve_gateway_approval_card(prompt.session_key, choice, prompt.request_id,
                                                   actor_id=sender, extra=self.config.extra)
             if count:
@@ -3080,7 +3063,7 @@ def interactive_setup() -> None:
             from pm import sync_venv
 
             print_info("Preparing Matrix dependencies...")
-            sync_venv(["matrix"], explicit=True)
+            sync_venv(["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"], explicit=True)
             print_success("Matrix dependencies prepared. Restart Hermes to use them.")
         except Exception as exc:
             print_warning(f"Matrix dependencies could not be prepared: {exc}")
@@ -3142,12 +3125,11 @@ def register(ctx) -> None:
         name="matrix", label="Matrix", adapter_factory=MatrixAdapter, check_fn=matrix_deps_present,
         **DASHBOARD_CARD,
         ensure_deps_fn=ensure_matrix_deps, is_connected=_is_connected,
-        required_env=["MATRIX_HOMESERVER", "MATRIX_ACCESS_TOKEN"], install_hint="pip install 'mautrix[encryption]'",
-        setup_fn=interactive_setup, apply_yaml_config_fn=_apply_yaml_config, cron_deliver_env_var="MATRIX_HOME_ROOM",
+        required_env=["MATRIX_HOMESERVER", "MATRIX_ACCESS_TOKEN"], install_hint="hermes pm install --extra matrix",
+        extra_names_fn=_extra_names, setup_fn=interactive_setup, apply_yaml_config_fn=_apply_yaml_config,
+        cron_deliver_env_var="MATRIX_HOME_ROOM", allow_update_command=True, display_tier="medium",
         standalone_sender_fn=_standalone_send, max_message_length=DEFAULT_MAX_MESSAGE_LENGTH, emoji="🔐",
-        allow_update_command=True,
         platform_hint=PLATFORM_HINT,
-        display_tier="medium",
         env_overrides=gateway_env.ENV_OVERRIDES,
         env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ,
     )

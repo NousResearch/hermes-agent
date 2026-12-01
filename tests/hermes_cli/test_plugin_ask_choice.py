@@ -190,7 +190,7 @@ def test_a_mid_turn_command_ask_and_the_turn_clarify_each_reach_their_own_asker(
     from hermes_cli import gateway_plugin_commands
     from hermes_cli.cli_modal_mixin import ClarifyLine
     from hermes_cli.gateway_agent import GatewayAgent
-    monkeypatch.setattr("tools.clarify_gateway.resolve_clarify_timeout", lambda *_a, **_k: 60)
+    monkeypatch.setattr("approval.clarify_gateway.resolve_clarify_timeout", lambda *_a, **_k: 60)
     # The turn's pump blocks on the queue while the command's waiter polls it: the pump reads a new frame
     # first, as it did live. A slow poll makes that order certain.
     monkeypatch.setattr(gateway_plugin_commands, "_CHOICE_POLL_S", 0.5)

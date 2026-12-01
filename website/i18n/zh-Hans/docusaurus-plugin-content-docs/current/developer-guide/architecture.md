@@ -102,7 +102,7 @@ hermes-agent/
 │   ├── web_tools.py          # web_search、web_extract
 │   ├── browser_tool.py       # 10 个浏览器自动化工具
 │   ├── code_execution_tool.py # execute_code 沙箱
-│   ├── delegate_tool.py      # 子 agent 委托
+│   ├── delegate_task_tool.py # delegate_task 工具（运行时位于 agent/subagents/）
 │   ├── mcp/                  # MCP 客户端（包）
 │   ├── credential_files.py   # 基于文件的凭据透传
 │   ├── env_passthrough.py    # 沙箱环境变量透传

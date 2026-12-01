@@ -99,8 +99,8 @@ measured startup cost or import hazard it names; no behaviour; `tools/connectors
 `<stem>/<topic>.py` holds the code. Flat `<stem>_<topic>.py` siblings (`gateway/run.py`,
 `cron/scheduler.py`) stay until touched; add none unless an area AGENTS.md still prescribes one
 (`tui_gateway` RPC methods, `tools/` backends). A family folder keeps its ABC/Protocol, one module
-per variant and a name → variant table (`tools/environments/`, its table still in
-`terminal_tool_backends.py`). Tool folders register from `tool.py`; tests mirror folders.
+per variant and a name → variant table (`terminal_backends/`, its table still in
+`backends.py`). Tool folders register from `tool.py`; tests mirror folders.
 
 - **Find code by topic:** `search_files` for `def name` in `<stem>/` and `<stem>_*.py`, not the facade.
 - **Imports go at module top:** topic modules import one another, never the facade; a cycle means

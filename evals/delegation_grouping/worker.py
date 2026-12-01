@@ -123,8 +123,8 @@ TASK = TASKS[TASK_ID]
 from gateway import systemd_scope
 
 systemd_scope._SYSTEMD_SCOPE_AVAILABLE = False
-from tools.process_registry import process_registry
-import tools.async_delegation as ad
+from terminal_backends.process_registry import process_registry
+import agent.subagents.background as ad
 from run_agent import AIAgent
 
 agent = AIAgent(base_url=INFER_URL, api_key=INFER_KEY, provider="custom", model=MODEL, quiet_mode=True,

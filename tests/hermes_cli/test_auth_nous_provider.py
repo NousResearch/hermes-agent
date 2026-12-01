@@ -1172,3 +1172,66 @@ def test_device_login_keeps_allowlisted_portal_inference_url(monkeypatch):
     state = _run_device_login_with_portal_inference_url(
         monkeypatch, "https://inference-api.nousresearch.com/v2/")
     assert state["inference_base_url"] == "https://inference-api.nousresearch.com/v2"
+
+
+# =============================================================================
+# Device-code grant lifetime (#135518)
+# =============================================================================
+
+
+class TestDeviceCodeGrantLifetime:
+    """The grant hard-expires 30 days after the human approved it, and an access-token
+    refresh does NOT extend it. A headless gateway refreshed every 45-60 min rewrote
+    ``obtained_at`` each time, so nothing on disk recorded the approval time and the
+    first observable of expiry was the outage itself."""
+
+    def test_a_refresh_keeps_the_approval_time_and_never_infers_one(self, monkeypatch):
+        """The real refresh rebuilds the state field by field: the approval time must ride through it
+        while the token clock moves, and a state without one must not gain one from obtained_at."""
+        from hermes_cli import auth
+        from hermes_cli.auth_nous import refresh_nous_oauth_from_state
+        from tests.fakes.providers.catalog_oauth import make_jwt
+
+        monkeypatch.setattr(auth, "_refresh_access_token", lambda **_kw: {
+            "access_token": make_jwt("fresh"), "refresh_token": "r2", "expires_in": 3600})
+        legacy = {"access_token": "expired", "refresh_token": "r1", "scope": "inference:invoke",
+                  "obtained_at": "2026-10-09T12:00:00+00:00"}
+        granted = {**legacy, "grant_obtained_at": "2026-09-10T00:00:00+00:00"}
+
+        refreshed = refresh_nous_oauth_from_state(granted, force_refresh=True)
+        assert refreshed["grant_obtained_at"] == "2026-09-10T00:00:00+00:00"
+        assert refreshed["obtained_at"] != granted["obtained_at"]
+        assert not refresh_nous_oauth_from_state(legacy, force_refresh=True).get("grant_obtained_at")
+
+    def test_cli_status_command_prints_the_deadline(self, capsys, monkeypatch):
+        """End-to-end through the command the issue names.
+
+        The status dict is not the deliverable; ``hermes auth status nous`` printing the
+        deadline is. An earlier draft added the keys to a snapshot the CLI never renders, so
+        the dict alone could pass while the operator still saw only "logged in".
+        """
+        from datetime import timedelta
+
+        from hermes_cli import auth_commands
+
+        granted = datetime.now(UTC) - timedelta(days=29)
+        state = {"access_token": "a", "refresh_token": "r", "obtained_at": granted.isoformat(),
+                 "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+                 "grant_obtained_at": granted.isoformat(), "scope": "openid profile email"}
+        monkeypatch.setattr("hermes_cli.auth.get_provider_auth_state", lambda _p: state)
+        monkeypatch.setattr("hermes_cli.auth.resolve_nous_runtime_credentials", lambda: {
+            "base_url": "https://inference.nousresearch.com/v1", "expires_at": state["expires_at"],
+            "source": "portal"})
+        monkeypatch.setattr(auth_commands, "dispatch_plugin_auth", lambda *_a, **_k: False)
+        monkeypatch.setattr(auth_commands, "_moved_auth_hint", lambda *_a: None)
+        monkeypatch.setattr(auth_commands, "_print_oauth_heal_notices", lambda: None)
+
+        class _Args:
+            provider = "nous"
+
+        auth_commands.auth_status_command(_Args())
+
+        out = capsys.readouterr().out
+        assert "grant expires:" in out
+        # ...and it names the remediation, because a date alone is not actionable.
+        assert "hermes auth add nous" in out

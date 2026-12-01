@@ -14,7 +14,7 @@ Hermes 工具是自注册函数，按 toolset（工具集）分组，并通过�
 - `model_tools.py`
 - `toolsets.py`
 - `tools/terminal_tool.py`
-- `tools/environments/*`
+- `terminal_backends/*`
 
 ## 工具注册模型
 
@@ -181,7 +181,7 @@ registry.dispatch(name, args, **kwargs)
 
 ## DANGEROUS_PATTERNS 审批流程
 
-终端工具集成了定义在 `tools/approval.py` 中的危险命令审批系统：
+终端工具集成了定义在 `approval/gate.py` 中的危险命令审批系统：
 
 1. **模式检测** — `DANGEROUS_PATTERNS` 是一个 `(regex, description)` 元组列表，涵盖破坏性操作：
    - 递归删除（`rm -rf`）

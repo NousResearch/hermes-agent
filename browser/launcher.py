@@ -576,7 +576,7 @@ def launch_chromium(key: str, *, executable: Optional[str] = None, user_data_dir
     # Loaded now, not first at teardown: stopping the browser from an atexit hook must not be this module's
     # first import (Python refuses new atexit registrations during shutdown, orphaning the browser). An
     # attacher needs it too: it is the one that stops a shared browser when it is the last holder.
-    import tools.process_registry
+    import terminal_backends.process_registry
     with _key_lock(key):  # one launch per key; other keys launch concurrently
         existing = get_browser(key)
         if existing is not None:
@@ -747,7 +747,7 @@ def _terminate(pid: Optional[int], start_time: Optional[int], proc: Optional[sub
     """Parent-first teardown (tools/AGENTS.md): SIGTERM the browser alone, then its snapshot survivors."""
     if not pid:
         return
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     try:
         ProcessRegistry._terminate_host_pid(pid, start_time)
     except OSError as exc:

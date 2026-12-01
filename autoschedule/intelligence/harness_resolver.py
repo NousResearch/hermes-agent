@@ -69,11 +69,19 @@ class ExecutionHarness(ABC):
     async def estimate_cost(self, task: "ScheduledTask") -> float:
         pass
 
-    @abstractmethod
     async def execute(
         self, task: "ScheduledTask", context: "ExecutionContext"
     ) -> "ExecutionResult":
-        pass
+        """Run the task. The base default REFUSES.
+
+        A harness may never report success without actually running the work:
+        the stub adapters used to return canned ``success=True`` results, so a
+        job routed to an unimplemented harness would look executed. Adapters
+        that cannot execute inherit (or raise) this instead.
+        """
+        raise NotImplementedError(
+            f"{self.name} cannot execute tasks: no execution adapter implemented"
+        )
 
     @abstractmethod
     async def cancel(self, job_id: str) -> None:
@@ -645,15 +653,6 @@ class HermesNativeHarness(ExecutionHarness):
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.0
 
-    async def execute(
-        self, task: ScheduledTask, context: ExecutionContext
-    ) -> ExecutionResult:
-        # This would delegate to Hermes' existing agent execution
-        return ExecutionResult(
-            success=True,
-            output="Executed via Hermes native executor",
-        )
-
     async def cancel(self, job_id: str) -> None:
         pass
 
@@ -702,14 +701,6 @@ class OpenCodeHarness(ExecutionHarness):
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.0
 
-    async def execute(
-        self, task: ScheduledTask, context: ExecutionContext
-    ) -> ExecutionResult:
-        return ExecutionResult(
-            success=True,
-            output="Executed via OpenCode",
-        )
-
     async def cancel(self, job_id: str) -> None:
         pass
 
@@ -756,14 +747,6 @@ class CodexHarness(ExecutionHarness):
 
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.0
-
-    async def execute(
-        self, task: ScheduledTask, context: ExecutionContext
-    ) -> ExecutionResult:
-        return ExecutionResult(
-            success=True,
-            output="Executed via Codex CLI",
-        )
 
     async def cancel(self, job_id: str) -> None:
         pass
@@ -813,14 +796,6 @@ class ClaudeCodeHarness(ExecutionHarness):
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.0
 
-    async def execute(
-        self, task: ScheduledTask, context: ExecutionContext
-    ) -> ExecutionResult:
-        return ExecutionResult(
-            success=True,
-            output="Executed via Claude Code",
-        )
-
     async def cancel(self, job_id: str) -> None:
         pass
 
@@ -868,14 +843,6 @@ class DockerIsolatedHarness(ExecutionHarness):
 
     async def estimate_cost(self, task: ScheduledTask) -> float:
         return 0.001  # Small cost for container overhead
-
-    async def execute(
-        self, task: ScheduledTask, context: ExecutionContext
-    ) -> ExecutionResult:
-        return ExecutionResult(
-            success=True,
-            output="Executed via Docker isolated environment",
-        )
 
     async def cancel(self, job_id: str) -> None:
         pass

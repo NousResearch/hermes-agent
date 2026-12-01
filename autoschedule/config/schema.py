@@ -65,11 +65,18 @@ class PrioritizationConfig:
 
 @dataclass
 class ExecutionConfig:
-    """Configuration for job execution boundaries."""
+    """Configuration for job execution boundaries.
 
-    allow_shell: bool = True
+    Defaults are fail-closed (all False): execution boundaries widen only when
+    an operator explicitly opts in. The earlier ``allow_shell=True`` /
+    ``allow_git_write=True`` defaults contradicted CRON_INTEGRATION.md's
+    "execution stays behind the gates" premise and let an unconfigured install
+    run shell commands and write repositories.
+    """
+
+    allow_shell: bool = False
     allow_network: bool = False
-    allow_git_write: bool = True
+    allow_git_write: bool = False
     allow_git_commit: bool = False
     allow_git_push: bool = False
     allow_deployment: bool = False

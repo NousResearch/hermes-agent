@@ -174,3 +174,11 @@ it.each([
   expect(button.style.borderTopStyle).toBe('solid')
   expect(button.style.borderTopColor).toBe('currentcolor')
 })
+
+it('draws its wing without another asset request', () => {
+  showBootFailure(new Error('Assets unavailable'), vi.fn())
+
+  const mask = (wingOf(within(root).getByRole('alert')).firstElementChild as HTMLElement).style.mask
+
+  expect(mask.startsWith('url("data:image/svg+xml')).toBe(true)
+})

@@ -1,4 +1,5 @@
-import wingUrl from '../assets/catalog-wing-retro.svg?url'
+// Inlined: the notice shows when renderer assets may not load, so the wing cannot be a second request.
+import wingUrl from '../assets/catalog-wing-retro.svg?inline'
 
 import { isTransparentWindow } from './transparent-windows'
 

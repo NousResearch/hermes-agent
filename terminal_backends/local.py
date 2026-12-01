@@ -36,8 +36,8 @@ from terminal_backends.local_env_policy import (
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
+    _bootstrap_token_env_now, _per_call_secret_env,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
-    _secret_source_bootstrap_env_now,
     DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
@@ -329,7 +329,7 @@ def _filter_secret_env(
     except Exception:
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
-    registered = _registered_adapter_secret_env() | _home_declared_key_env()
+    registered = _per_call_secret_env()
     for key, value in items.items():
         if key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX):
             if not unwrap_force:
@@ -428,7 +428,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     # Secret-source bootstrap tokens are Tier 1 at call time: a plugin source registers after
     # the frozen sets snapped, so its token must strip even under inherit_credentials (#161034).
     strip_folded = (_ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded()
-                    | home_secrets | {k.upper() for k in _secret_source_bootstrap_env_now()})
+                    | home_secrets | _bootstrap_token_env_now())
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
     drop_bridge_markers(env)
     for key in list(env):

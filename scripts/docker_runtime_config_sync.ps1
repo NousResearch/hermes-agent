@@ -24,6 +24,7 @@ $safeConfigKeys = @(
     'approvals.denial_breaker_threshold',
     'approvals.mcp_reload_confirm',
     'approvals.destructive_slash_confirm',
+    'cron.mirror_delivery',
     'security.allow_private_urls',
     'security.redact_secrets',
     'security.redact_phone_numbers',

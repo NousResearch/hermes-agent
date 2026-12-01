@@ -25,6 +25,7 @@ import uuid
 from collections.abc import Set as AbstractSet
 from typing import Any, Dict, List, Optional, Tuple
 
+from gateway.session_context import get_session_env
 from tools.context import propagate_context_to_thread
 from tools.registry import registry, tool_error
 
@@ -576,7 +577,6 @@ def _resolve_rpc_session_id(session_id: Optional[str]) -> str:
     if session_id is not None:
         return session_id
     try:
-        from gateway.session_context import get_session_env
         return get_session_env("HERMES_SESSION_ID", "")
     except Exception:
         logger.warning("Could not resolve the RPC session context", exc_info=True)

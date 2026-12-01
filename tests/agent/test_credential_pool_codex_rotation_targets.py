@@ -18,6 +18,7 @@ import pytest
 
 import hermes_cli.auth as auth_mod
 from hermes_cli import auth_codex
+from tests.waiting import wait_until
 
 
 def _jwt(account: str, expires_in: float) -> str:
@@ -129,3 +130,39 @@ def test_rotation_never_returns_a_row_removed_during_its_refresh(load, monkeypat
 
     assert nxt is not None and nxt.id == "codex-1"
     assert [e.id for e in pool.entries()] == ["codex-1"]
+
+
+def test_overlapping_rotations_refresh_the_replacement_login_once(load, monkeypatch):
+    """Two rotations that pick the same expired login spend its refresh token once; the later one adopts it."""
+    posts, second_started = [], threading.Event()
+
+    def single_use_refresh(access_token, refresh_token, **_kw):
+        if refresh_token in posts:
+            raise auth_mod.AuthError("refresh_token_reused", provider="openai-codex",
+                                     code="codex_refresh_failed", relogin_required=True)
+        posts.append(refresh_token)
+        if len(posts) == 1:
+            second_started.wait(5)  # the overlapping rotation starts while this POST is in flight
+        return {"access_token": _jwt("same", 7200), "refresh_token": refresh_token + "-next"}
+
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", single_use_refresh)
+    rows = [_row(0, _jwt("same", -60)), _row(1, _jwt("same", -60))]
+    first, second = load(rows), load(rows)  # two runtimes holding the same expired pair (e.g. main + auxiliary)
+    results: dict[str, object] = {}
+
+    def rotate(name, pool):
+        if name == "second":
+            second_started.set()
+        results[name] = pool.mark_exhausted_and_rotate(
+            status_code=401, error_context={"reason": "unauthorized"}, api_key_hint="expired-bearer")
+
+    racer = threading.Thread(target=rotate, args=("second", second))
+    first_thread = threading.Thread(target=rotate, args=("first", first))
+    first_thread.start()
+    wait_until(lambda: posts, timeout=10)
+    racer.start()
+    first_thread.join(30)
+    racer.join(30)
+
+    assert posts == ["rt-0"]
+    assert [getattr(results[name], "refresh_token", None) for name in ("first", "second")] == ["rt-0-next"] * 2

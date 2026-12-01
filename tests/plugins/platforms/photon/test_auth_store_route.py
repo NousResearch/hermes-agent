@@ -149,3 +149,34 @@ def test_clearing_the_token_from_an_unusable_file_refuses_and_leaves_it(local_ho
     with pytest.raises(ValueError):
         photon_auth.clear_photon_token()
     assert (local_home / "auth.json").read_text(encoding="utf-8") == content
+
+
+@pytest.fixture
+def store_home(local_home, monkeypatch):
+    provider = MemoryViewProvider()
+    monkeypatch.setitem(routing._PROVIDERS, "memview", provider)
+    monkeypatch.setenv("HERMES_SECRET_STORE", "memview")
+    return local_home, provider
+
+
+@pytest.mark.parametrize("content", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_a_sign_in_under_a_selected_store_never_replaces_an_unusable_file(store_home, content):
+    """Under a store the file keeps the bootstrap records; the auth loader's tolerant read turned an
+    unusable file into an empty store, which the sign-in's save wrote back over the file."""
+    from plugins.platforms.photon import auth as photon_auth
+    home, provider = store_home
+    provider.write_view(home, auth={"anthropic": {"api_key": "store-only"}})
+    (home / "auth.json").write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        photon_auth.store_photon_token("would-replace-the-file")
+    assert (home / "auth.json").read_text(encoding="utf-8") == content
+    assert provider.remote[provider._key(home)]["auth"] == {"anthropic": {"api_key": "store-only"}}
+
+
+@pytest.mark.parametrize("content", UNUSABLE.values(), ids=UNUSABLE.keys())
+def test_a_status_read_under_a_selected_store_reads_the_store_past_an_unusable_file(store_home, content):
+    from plugins.platforms.photon import auth as photon_auth
+    home, _provider = store_home
+    photon_auth.store_photon_token("from-the-store")
+    (home / "auth.json").write_text(content, encoding="utf-8")
+    assert photon_auth.load_photon_token() == "from-the-store"

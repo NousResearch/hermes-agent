@@ -373,6 +373,7 @@
     "plugins/platforms/photon/auth.py hermes_cli.auth._save_auth_store": 1,
     "plugins/platforms/photon/auth.py hermes_secret_port.routing.auth_json_for_update": 1,
     "plugins/platforms/photon/auth.py hermes_secret_port.routing.auth_save_routed": 1,
+    "plugins/platforms/photon/auth.py hermes_secret_port.routing.read_auth_json": 1,
     "plugins/platforms/photon/cli.py hermes_cli.colors.Colors": 1,
     "plugins/platforms/photon/cli.py hermes_cli.colors.color": 1,
     "plugins/platforms/raft/adapter.py hermes_cli.process_identity.release_process_group_once_empty": 1,

@@ -636,17 +636,22 @@ def auth_save_routed(auth_store: Any) -> bool:
 
 
 def auth_json_for_update(auth_file: Path) -> Any:
-    """A profile ``auth.json`` for a writer that saves it itself under the local store (Photon):
-    :func:`read_auth_json`'s store, or ``{}`` for an absent file, as an image of where it was read,
-    so its save is refused rather than moved if the route changes first (:func:`auth_save_routed`)."""
+    """A profile ``auth.json`` for a writer that saves it itself under the local store (Photon), as
+    an image of where it was read, so its save is refused rather than moved if the route changes first
+    (:func:`auth_save_routed`). The file is parsed first under any store, raising what parsing it
+    raises (an absent file is ``{}``; a non-object comes back as is for the caller to refuse): with a
+    store selected the result is then ``_load_auth_store``'s, whose tolerant read would turn such a
+    file into an empty store that the update's save writes back over it."""
+    import json
     path = Path(auth_file)
+    raw = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    if not isinstance(raw, dict):
+        return raw
     if _routed_auth_home(path)[0] is not None:
         from hermes_cli.auth import _load_auth_store
         return _load_auth_store(path)
-    import json
-    raw = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     home = _profile_home_of(path, AUTH_FILENAME)
-    return _auth_image(raw, home, None, None) if isinstance(raw, dict) and home is not None else raw
+    return _auth_image(raw, home, None, None) if home is not None else raw
 
 
 def read_auth_json(auth_file: Path) -> Any:

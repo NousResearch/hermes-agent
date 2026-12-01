@@ -70,13 +70,19 @@ def _load_auth_for_update() -> dict[str, Any]:
 
 
 def _load_auth() -> dict[str, Any]:
-    """``auth.json`` for a read: :func:`_load_auth_for_update`, but an unreadable or malformed file
-    reads as empty, so a status check still starts."""
+    """``auth.json`` for a read: :func:`_load_auth_for_update`, but past an unreadable, malformed or
+    non-object file a status check still starts: the selected store's view (the file holds only its
+    bootstrap records then), or empty under the local store."""
     try:
         return _load_auth_for_update()
     except (OSError, ValueError) as e:  # json.JSONDecodeError is a ValueError
         logger.warning("photon: could not read auth.json: %s", e)
+    from hermes_secret_port.routing import read_auth_json
+    try:
+        data = read_auth_json(_auth_json_path())
+    except (OSError, ValueError):  # the local store's file, unusable as above
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _save_auth(data: dict[str, Any]) -> None:

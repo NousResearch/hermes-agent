@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 
 import hermes_cli.auth as auth_mod
@@ -98,3 +99,51 @@ def test_a_failed_save_does_not_make_the_sync_replay_the_spent_token(tmp_path, m
 
     assert posted == ["RT-0", "RT-0-next"]
     assert refreshed is not None and refreshed.refresh_token == "RT-0-next-next"
+
+
+def test_a_deferred_refresh_never_deadlocks_a_pool_lock_holder_waiting_for_the_store(tmp_path, monkeypatch):
+    """A select() waiting for the store lock under the pool lock while a deferred refresh POSTs (ABBA)."""
+    home = tmp_path / "hermes"
+    home.mkdir()
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openai-codex": [
+        {"id": "m", "label": "m", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+         "access_token": _jwt(-60), "refresh_token": "RT-0"}]}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    posting, release, posted = threading.Event(), threading.Event(), []
+
+    def slow_refresh(access_token, refresh_token, **_kw):
+        posted.append(refresh_token)
+        posting.set()
+        release.wait(10)
+        return {"access_token": _jwt(7200), "refresh_token": refresh_token + "-next"}
+
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", slow_refresh)
+    contended, real_contention = threading.Event(), auth_mod._is_lock_contention
+
+    def noting_contention(exc):  # a thread is polling for the store lock the refresher holds
+        if hit := real_contention(exc):
+            contended.set()
+        return hit
+
+    monkeypatch.setattr(auth_mod, "_is_lock_contention", noting_contention)
+    from agent.credential_pool import load_pool
+    pool = load_pool("openai-codex")
+    picked, errors = [], []
+
+    def select():
+        try:
+            picked.append(pool.select())
+        except Exception as exc:  # the old ABBA ended in the waiter's TimeoutError
+            errors.append(exc)
+
+    refresher, waiter = threading.Thread(target=select, daemon=True), threading.Thread(target=select, daemon=True)
+    refresher.start()
+    assert posting.wait(5)  # the deferred refresh holds the store lock across its POST
+    waiter.start()
+    assert contended.wait(5)  # the second select holds the pool lock and waits for the store lock
+    release.set()
+    refresher.join(8)
+    waiter.join(8)
+
+    assert not refresher.is_alive() and not waiter.is_alive() and errors == []
+    assert posted == ["RT-0"] and [e.refresh_token for e in picked] == ["RT-0-next", "RT-0-next"]

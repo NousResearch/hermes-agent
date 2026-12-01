@@ -1466,8 +1466,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # ``invalid_grant`` (for Anthropic sources other than claude_code there was no recovery path at all).
         # Serialize through the shared cross-process auth-store flock, then re-sync: a changed stored row is adopted
         # on the rules below; an unchanged one lets a late 401 take the bearer a sibling already rotated in memory.
-        lock_timeout = self._single_use_refresh_lock_timeout()
-        with _auth_store_lock(timeout_seconds=lock_timeout), _pool_owner_lock(self.provider, lock_timeout):
+        with self._refresh_locked(self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
@@ -1625,13 +1624,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     def _post_tokens_refresh(self, entry: PooledCredential) -> PooledCredential:
         """Codex / xAI: POST the refresh and return the rotated (unpersisted) entry."""
         refresh_fn_name = _TOKENS_SINGLETON_PROVIDERS[self.provider][2]
-        refreshed = getattr(auth_mod, refresh_fn_name)(entry.access_token, entry.refresh_token)
-        return replace(
-            entry,
-            access_token=refreshed["access_token"],
-            refresh_token=refreshed["refresh_token"],
-            last_refresh=refreshed.get("last_refresh"),
-        )
+
+        def post() -> PooledCredential:
+            refreshed = getattr(auth_mod, refresh_fn_name)(entry.access_token, entry.refresh_token)
+            return replace(entry, access_token=refreshed["access_token"], refresh_token=refreshed["refresh_token"],
+                           last_refresh=refreshed.get("last_refresh"))
+        return self._post_outside_pool_lock(entry, post)
 
     def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
         # Single-use-token providers adopt fresher tokens from their store BEFORE spending the refresh_token; ``entry``

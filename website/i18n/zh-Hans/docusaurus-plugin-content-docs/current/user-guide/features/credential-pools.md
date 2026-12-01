@@ -92,7 +92,7 @@ What would you like to do?
 
 ```
 anthropic supports both API keys and OAuth login.
-  1. API key (paste a key from the provider dashboard)
+  1. API key (paste a Console API key, or the sk-ant-oat... token from claude setup-token)
   2. OAuth login (authenticate via browser)
 Type [1/2]:
 ```

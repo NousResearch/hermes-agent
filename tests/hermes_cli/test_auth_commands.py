@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import time
 from unittest.mock import patch
@@ -290,6 +291,97 @@ def test_interactive_auth_add_normalizes_display_name_to_provider_key(
     payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
     assert "custom:groq-enterprise" not in payload["credential_pool"]
     assert payload["credential_pool"]["groq-cloud"][0]["access_token"] == "gsk-test"
+
+
+def _run_interactive_add_choosing_api_key(monkeypatch, capsys, provider: str, token: str) -> str:
+    from hermes_cli import auth_commands
+
+    answers = iter([provider, "primary"])
+    monkeypatch.setattr(auth_commands, "line_input", lambda _prompt: next(answers))
+    monkeypatch.setattr("builtins.input", lambda _prompt: "1")
+    monkeypatch.setattr(auth_commands, "masked_secret_prompt", lambda _prompt: token)
+
+    auth_commands._interactive_add()
+
+    return next(
+        line for line in capsys.readouterr().out.splitlines() if line.strip().startswith("1. API key")
+    )
+
+
+def test_interactive_add_anthropic_api_key_choice_takes_setup_token(tmp_path, monkeypatch, capsys):
+    """#161544: a ``claude setup-token`` belongs on option 1, so the prompt must say so."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+    token = "sk-ant-oat01-setup-token-test"
+
+    choice = _run_interactive_add_choosing_api_key(monkeypatch, capsys, "anthropic", token)
+
+    assert "setup-token" in choice and "sk-ant-oat" in choice
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    assert payload["credential_pool"]["anthropic"][0]["access_token"] == token
+    assert payload["credential_pool"]["anthropic"][0]["auth_type"] == "oauth"
+
+
+def test_interactive_add_setup_token_hint_is_anthropic_only(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+
+    choice = _run_interactive_add_choosing_api_key(monkeypatch, capsys, "openrouter", "sk-or-test")
+
+    assert "setup-token" not in choice and "sk-ant-oat" not in choice
+
+
+@pytest.mark.parametrize(
+    ("provider", "token", "names_setup_token", "default_label"),
+    [
+        ("anthropic", "sk-ant-oat01-fake-setup-token", True, "setup-token-1"),
+        ("anthropic", "sk-ant-api03-fake-console-key", True, "api-key-1"),
+        ("openrouter", "sk-or-fake-key", False, "api-key-1"),
+    ],
+)
+def test_interactive_add_paste_prompt_and_default_label_follow_the_token(
+    tmp_path, monkeypatch, provider, token, names_setup_token, default_label
+):
+    """#161544: past option 1, Anthropic's paste prompt and default label keep naming the setup-token."""
+    from hermes_cli import auth_commands
+
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+    answers = iter([provider, ""])  # blank account name -> the default label
+    monkeypatch.setattr(auth_commands, "line_input", lambda _prompt: next(answers))
+    monkeypatch.setattr("builtins.input", lambda _prompt: "1")
+    monkeypatch.setattr("sys.stdin", io.StringIO())  # not a TTY: no second label prompt
+    paste_prompts = []
+    monkeypatch.setattr(
+        auth_commands, "masked_secret_prompt", lambda prompt: paste_prompts.append(prompt) or token)
+
+    auth_commands._interactive_add()
+
+    assert len(paste_prompts) == 1
+    assert ("setup-token" in paste_prompts[0]) is names_setup_token
+    entry = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))["credential_pool"][provider][0]
+    assert entry["access_token"] == token
+    assert entry["label"] == default_label
+
+
+def test_auth_add_with_api_key_flag_keeps_api_key_default_label_for_setup_token(tmp_path, monkeypatch):
+    """#161544 only rewords the interactive paste; ``--api-key`` labels stay ``api-key-N``."""
+    from types import SimpleNamespace
+
+    from hermes_cli.auth_commands import auth_add_command
+
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+    token = "sk-ant-oat01-fake-setup-token"
+
+    auth_add_command(SimpleNamespace(provider="anthropic", auth_type="api-key", api_key=token, label=None))
+
+    entry = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))["credential_pool"]["anthropic"][0]
+    assert entry["label"] == "api-key-1"
+    assert entry["access_token"] == token
 
 
 def test_auth_add_explicit_custom_provider_keeps_prefixed_pool_key(

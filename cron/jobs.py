@@ -2139,7 +2139,16 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
 
 
 def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[dict[str, Any]]:
-    """Pause a job without deleting it. Accepts a job ID or name."""
+    """Pause a job without deleting it. Accepts a job ID or name.
+
+    A manual pause is never stored reasonless: an absent or blank reason is stamped with an
+    audit default (mirroring the ``--paused`` create path) so ``paused`` always carries a
+    traceable cause — a null reason made a parked lane indistinguishable from an unexplained
+    halt (#83573a5a2d0b0ebb). The stamp sits here, at the chokepoint every door funnels
+    through (CLI, dashboard, tool, console, agent API), so no caller can bypass it; a
+    reasonless pause still SUCCEEDS — refusing would break existing ``hermes cron pause <id>``
+    callers.
+    """
     job = resolve_job_ref(job_id)
     if not job:
         return None
@@ -2147,7 +2156,7 @@ def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[dict[str, A
         "enabled": False,
         "state": "paused",
         "paused_at": _hermes_now().isoformat(),
-        "paused_reason": reason,
+        "paused_reason": (reason or "").strip() or "manual pause with no reason recorded",
     })
 
 

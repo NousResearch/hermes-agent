@@ -168,10 +168,11 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
         kwargs = scoped_aws_session_kwargs()
         bearer = resolve_bedrock_bearer_token()
         boto3 = _require_boto3()
-        if bearer and not kwargs:
-            # The profile's only credential is its Bedrock API key. botocore's bearer probe
-            # (_should_prefer_bearer_auth) reads the LAUNCH process env, so hand the session a
-            # token provider scoped to this profile and pin bearer auth explicitly (#132685).
+        # botocore picks bearer auth from the PROCESS env (_should_prefer_bearer_auth), i.e. the
+        # launch profile's token under multiplexing. Pin the method either way: the profile's own
+        # bearer (it wins over its IAM settings, as the unscoped chain does), else SigV4 so a
+        # launch-env bearer never signs this profile's calls.
+        if bearer:
             import botocore.session, botocore.tokens
             scoped = botocore.session.get_session()
             scoped.register_component("token_provider", botocore.tokens.ScopedEnvTokenProvider(
@@ -179,7 +180,7 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
             client = _new_client(boto3.Session(botocore_session=scoped), service, region, read_timeout,
                                  signature_version="bearer")
         else:
-            client = _new_client(boto3.Session(**kwargs), service, region, read_timeout)
+            client = _new_client(boto3.Session(**kwargs), service, region, read_timeout, signature_version="v4")
         _bedrock_clients_by_home[home_key] = client
     return client
 
@@ -416,15 +417,20 @@ def _boto3_chain_has_credentials(*, instance_metadata: bool = True) -> bool:
 
 
 def _aws_auth_detection_env() -> dict[str, str]:
-    """Default env for AWS auth detection: the routed profile's secret scope under a HERMES_HOME
-    override — the same switch ``resolve_bedrock_bearer_token`` makes — else ``os.environ``. Under
-    multiplexing the process env holds the LAUNCH profile's ``AWS_*``, which must neither gate the
-    auxiliary Bedrock clients nor label a served profile's ``auth_source`` (#132685)."""
+    """Env for AWS auth detection. Under a HERMES_HOME override each chain var resolves through
+    ``get_secret``, the lookup ``resolve_bedrock_bearer_token`` uses: the profile's secret scope
+    first, then ``os.environ`` unless the task serves another profile. Under multiplexing the
+    process env holds the LAUNCH profile's ``AWS_*``, which must not admit or label a served
+    profile, so a served profile sees only its own scope and nothing when none is bound."""
     from hermes_constants import get_hermes_home_override
-    if get_hermes_home_override() is not None:
-        from agent.secret_scope import current_secret_scope
-        return dict(current_secret_scope() or {})
-    return dict(os.environ)
+    if get_hermes_home_override() is None:
+        return dict(os.environ)
+    from agent.secret_scope import UnscopedSecretError, get_secret
+    names = {var for group in _AWS_AUTH_ENV_CHAIN for var in group}
+    try:
+        return {name: value for name in names if (value := get_secret(name))}
+    except UnscopedSecretError:
+        return {}
 
 
 def resolve_aws_auth_env_var(

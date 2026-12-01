@@ -233,7 +233,14 @@ class TaskNormalizer:
                     best_score = score
                     best_match = existing
 
-            if best_score >= self.config.similarity_threshold:
+            if (
+                best_score >= self.config.similarity_threshold
+                and best_match is not None
+            ):
+                # The None check is real, not decoration: with
+                # similarity_threshold=0 the score guard passes while no
+                # candidate was ever assigned (best_match stays None), which
+                # crashed the merge at runtime.
                 is_duplicate = True
                 # Merge into best_match
                 self._merge_task_metadata(best_match, [task])

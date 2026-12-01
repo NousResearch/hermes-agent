@@ -569,8 +569,13 @@ class JobPlanner:
 
     def _determine_verification_plan(
         self, task: Task, project_context: Optional[dict[str, Any]] = None
-    ) -> list[VerificationType]:
+    ) -> list[VerificationType | str]:
         """Determine verification plan for a task.
+
+        The union is the persistence truth: task.verification_requirements may
+        hold canonical STRING spellings for checks no VerificationType member
+        matches (kept so tolerant readers still work); the plan field keeps
+        that union too.
 
         The configured defaults apply to EVERY task type: only feature/bug/
         refactor tasks used to receive them, so a documentation, security or

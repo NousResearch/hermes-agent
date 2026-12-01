@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -126,17 +127,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
     token = (args.token or "").strip()
     if token:
         console.print("  Verifying service-account token with `op whoami`…")
-        who = _op_whoami(
-            binary,
-            op_cfg.get("account", ""),
-            token_value=token,
-        )
-        if who is None:
-            console.print(
-                "  [red]✗ Token was rejected by op — nothing was changed.[/red]"
-            )
+        probe = _probe_whoami(binary, op_cfg.get("account", ""), token_value=token)
+        if not probe.identity:
+            console.print(f"  [red]✗ {_probe_failure(probe)} — nothing was changed.[/red]")
             return 1
-        console.print(f"  [green]✓[/green] token accepted ({console_safe(who)})")
+        console.print(f"  [green]✓[/green] token accepted ({console_safe(probe.identity)})")
         save_env_value(token_env, token)
         console.print(f"  [green]✓[/green] service-account token stored in {get_env_path()} as {token_env}")
     elif os.environ.get(token_env):
@@ -274,11 +269,13 @@ def cmd_token(args: argparse.Namespace) -> int:
             )
             return False
         console.print("Verifying with `op whoami`…")
-        who = _op_whoami(binary, account, token_value=token)
-        if who is None:
-            console.print("[red]✗ New token was rejected by op — nothing was changed.[/red]")
+        probe = _probe_whoami(binary, account, token_value=token)
+        if not probe.identity:
+            console.print(f"[red]✗ {_probe_failure(probe)} — nothing was changed.[/red]")
+            if not probe.ran:
+                console.print("  Re-run with --no-verify to store it anyway.")
             return False
-        console.print(f"[green]✓ Token accepted[/green] ({console_safe(who)}).")
+        console.print(f"[green]✓ Token accepted[/green] ({console_safe(probe.identity)}).")
         return True
 
     return rotate_token(
@@ -385,9 +382,26 @@ def cmd_disable(args: argparse.Namespace) -> int:
     )
 
 
-def _op_whoami(binary: Path, account: str, *, token_value: str = "") -> Optional[str]:
-    """Short identity string if op is authenticated, else None. ``token_value`` probes a candidate
-    token via the child's ``OP_SERVICE_ACCOUNT_TOKEN`` without touching the caller's environment."""
+@dataclass(frozen=True)
+class _WhoamiProbe:
+    """One ``op whoami`` run. ``identity`` is set when op authenticated. Otherwise ``ran`` says
+    whether op answered at all: False (could not start, timed out) leaves the credential
+    unverified, not rejected. ``detail`` is op's own error text or the launch failure."""
+
+    identity: str = ""
+    ran: bool = True
+    detail: str = ""
+
+
+def _probe_failure(probe: _WhoamiProbe) -> str:
+    if not probe.ran:
+        return f"Could not verify the token: op did not run ({console_safe(probe.detail)})"
+    return f"op did not accept the token: {console_safe(probe.detail)}"
+
+
+def _probe_whoami(binary: Path, account: str, *, token_value: str = "") -> _WhoamiProbe:
+    """Run ``op whoami``. ``token_value`` probes a candidate token via the child's
+    ``OP_SERVICE_ACCOUNT_TOKEN`` without touching the caller's environment."""
     cmd = [str(binary), "whoami"]
     if account:
         cmd += ["--account", account]
@@ -404,8 +418,16 @@ def _op_whoami(binary: Path, account: str, *, token_value: str = "") -> Optional
             encoding="utf-8", errors="replace", timeout=10,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+    except subprocess.TimeoutExpired:
+        return _WhoamiProbe(ran=False, detail="timed out after 10s")
+    except OSError as exc:
+        return _WhoamiProbe(ran=False, detail=str(exc))
     if res.returncode != 0:
-        return None
-    return (res.stdout or "").strip().replace("\n", " ")[:120] or "authenticated"
+        err = op_src._scrub(res.stderr or "").replace("\n", " ")[:200]
+        return _WhoamiProbe(detail=err or f"op whoami exited {res.returncode}")
+    return _WhoamiProbe(identity=(res.stdout or "").strip().replace("\n", " ")[:120] or "authenticated")
+
+
+def _op_whoami(binary: Path, account: str, *, token_value: str = "") -> Optional[str]:
+    """Short identity string if op is authenticated, else None."""
+    return _probe_whoami(binary, account, token_value=token_value).identity or None

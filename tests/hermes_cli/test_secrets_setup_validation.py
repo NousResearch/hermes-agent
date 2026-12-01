@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from hermes_cli import onepassword_secrets_cli as op_cli
 from hermes_cli import secrets_cli as bw_cli
@@ -61,26 +64,31 @@ def test_bitwarden_setup_rejected_token_does_not_replace_working_token(
     assert bw_cli.os.environ["BWS_ACCESS_TOKEN"] == "0.working"
 
 
-def _op_args() -> argparse.Namespace:
+# ``op whoami`` stand-ins. The interpreter runs as the op binary, so ``op whoami`` becomes
+# ``python whoami``: ./whoami from the cwd (portable, no shell scripts).
+_OP_WHOAMI = {
+    "accepted": "print('svc@example')",
+    "rejected": "import sys; sys.stderr.write('[ERROR] invalid service account token'); sys.exit(1)",
+}
+
+
+def _op_args(binary_path: str) -> argparse.Namespace:
     return argparse.Namespace(
-        account="team.1password.com",
-        binary_path="",
+        account="",
+        binary_path=binary_path,
         token="candidate-token",
         token_env="OP_SERVICE_ACCOUNT_TOKEN",
     )
 
 
-def _prepare_onepassword(monkeypatch, tmp_path, events: list[str]) -> None:
-    monkeypatch.setattr(
-        op_cli.op_src, "find_op", lambda binary_path="": Path("/fake/op")
-    )
+def _prepare_onepassword(monkeypatch, tmp_path, events: list) -> None:
     monkeypatch.setattr(op_cli, "_op_version", lambda binary: "2.30.0")
     monkeypatch.setattr(op_cli, "load_config", dict)
     monkeypatch.setattr(op_cli, "get_env_path", lambda: tmp_path / ".env")
     monkeypatch.setattr(
         op_cli,
         "save_env_value",
-        lambda name, value: events.append("save_env"),
+        lambda name, value: events.append(("save_env", name, value)),
     )
     monkeypatch.setattr(
         op_cli,
@@ -89,22 +97,38 @@ def _prepare_onepassword(monkeypatch, tmp_path, events: list[str]) -> None:
     )
 
 
-def test_onepassword_setup_rejected_token_does_not_replace_working_token(
-    monkeypatch, tmp_path
+@pytest.mark.parametrize(
+    ("outcome", "rc", "message"),
+    [
+        ("accepted", 0, "token accepted (svc@example)"),
+        ("rejected", 1, "op did not accept the token: [ERROR] invalid service account token"),
+        # op that cannot start (here: a directory) leaves the token unverified, not rejected.
+        ("unrunnable", 1, "Could not verify the token: op did not run"),
+    ],
+)
+def test_onepassword_setup_saves_only_a_verified_token(
+    monkeypatch, tmp_path, capsys, outcome, rc, message
 ):
-    events: list[str] = []
+    events: list = []
     _prepare_onepassword(monkeypatch, tmp_path, events)
     monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "working-token")
+    monkeypatch.chdir(tmp_path)
+    if outcome == "unrunnable":
+        binary = tmp_path / "op-dir"
+        binary.mkdir()
+    else:
+        (tmp_path / "whoami").write_text(_OP_WHOAMI[outcome], encoding="utf-8")
+        binary = Path(sys.executable)
 
-    def reject_candidate(binary, account, *, token_value=""):
-        assert token_value == "candidate-token"
-        events.append("whoami")
+    assert op_cli.cmd_setup(_op_args(str(binary))) == rc
 
-    monkeypatch.setattr(op_cli, "_op_whoami", reject_candidate)
-
-    assert op_cli.cmd_setup(_op_args()) == 1
-    assert events == ["whoami"]
-    assert op_cli.os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "working-token"
+    assert message in " ".join(capsys.readouterr().out.split())
+    if rc == 0:
+        assert events == [("save_env", "OP_SERVICE_ACCOUNT_TOKEN", "candidate-token"), "save_config"]
+        assert op_cli.os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "candidate-token"
+    else:
+        assert events == []
+        assert op_cli.os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "working-token"
 
 
 def test_onepassword_candidate_token_probe_runs_without_connect_credentials(monkeypatch):

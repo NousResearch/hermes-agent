@@ -10,12 +10,12 @@ Covers:
 """
 
 import json
+import threading
 from contextlib import contextmanager
 from types import ModuleType
 from unittest.mock import MagicMock, patch
 
 import pytest
-from datetime import UTC
 
 # ---------------------------------------------------------------------------
 # botocore import hygiene (anti-flake, Aug 2026)
@@ -178,16 +178,18 @@ def _credential_process_profile(tmp_path, monkeypatch, *names):
     """Real ``~/.aws/config`` profiles whose ``credential_process`` logs each call (the stand-in for
     ``sso:GetRoleCredentials``) and returns 1 h role credentials with access key ``AKIA<NAME>``;
     the process fails once ``<log>.fail`` exists (portal session ended)."""
+    import shlex
     import sys
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
     boto3 = pytest.importorskip("boto3")
     from agent import bedrock_adapter
     log = tmp_path / "credential_process.log"
     expiry = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     script = tmp_path / "credential_process.py"
     script.write_text(
-        "import json, pathlib, sys\n"
+        "import json, pathlib, sys, time\n"
         f"log = pathlib.Path({str(log)!r})\n"
+        "time.sleep(0.3)  # a slow portal round trip, so overlapping first requests overlap\n"
         "with log.open('a') as fh: fh.write(sys.argv[1] + '\\n')\n"
         "if log.with_suffix('.fail').exists(): sys.exit('UnauthorizedSSOTokenError')\n"
         "print(json.dumps({'Version': 1, 'AccessKeyId': 'AKIA' + sys.argv[1].upper(), "
@@ -195,7 +197,8 @@ def _credential_process_profile(tmp_path, monkeypatch, *names):
         encoding="utf-8",
     )
     config = tmp_path / "aws_config"
-    config.write_text("".join(f"[profile {n}]\ncredential_process = {sys.executable} {script} {n}\n" for n in names), encoding="utf-8")
+    config.write_text("".join(f"[profile {n}]\ncredential_process = {shlex.join([sys.executable, str(script), n])}\n"
+                              for n in names), encoding="utf-8")
     for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE",
                 "AWS_BEARER_TOKEN_BEDROCK"):
         monkeypatch.delenv(var, raising=False)
@@ -226,14 +229,18 @@ class TestMantleSigV4SessionReuse:
     """The Mantle SigV4 signer keeps one boto3 Session like the cached Converse client (#129720)."""
 
     def test_one_credential_fetch_and_refresh_grace_across_requests(self, tmp_path, monkeypatch):
-        """Three signed requests cost one credential_process call (main: three), requests keep
+        """Two overlapping first requests and a third cost one credential_process call (main: three), requests keep
         signing with the unexpired role credentials after the process starts failing (main: every
         request raised), and a changed ambient AWS_PROFILE still gets its own Session."""
         log = _credential_process_profile(tmp_path, monkeypatch, "alpha", "beta")
         monkeypatch.setenv("AWS_PROFILE", "alpha")
         post, signed = _signing_client(monkeypatch)
-        for _ in range(3):
-            post()
+        first = [threading.Thread(target=post) for _ in range(2)]  # e.g. the turn and its title call
+        for thread in first:
+            thread.start()
+        for thread in first:
+            thread.join(timeout=30)
+        post()
         assert log.read_text(encoding="utf-8-sig").split() == ["alpha"]
         log.with_suffix(".fail").write_text("", encoding="utf-8")
         for _ in range(2):

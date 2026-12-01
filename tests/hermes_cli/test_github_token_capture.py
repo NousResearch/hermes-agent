@@ -41,20 +41,26 @@ def test_only_the_token_line_of_a_gh_capture_becomes_the_credential(monkeypatch,
     assert git_credentials._gh_cli_token() == expected
 
 
-def test_an_unsendable_token_falls_back_to_anonymous_without_quoting_it(monkeypatch, caplog):
-    """A token that still cannot form a header (one pasted into GITHUB_TOKEN, say) costs the
-    request its credential, not the update check, and the ValueError quoting it never surfaces."""
+def test_an_unsendable_token_is_not_sent_and_response_errors_keep_the_credential(monkeypatch, caplog):
+    """A token that cannot form a header (one pasted into GITHUB_TOKEN, say) costs the request
+    its credential, not the update check, and is never quoted. A ValueError from an
+    authenticated response (an undecodable body) is not a header problem: no anonymous retry."""
     calls = []
 
     def _fake_request_with(url, accept, token):
         calls.append(token)
         if token is not None:
-            raise ValueError("Invalid header value b'Bearer noisy\\nghp_secret'")
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
         return "{}"
 
     monkeypatch.setattr(source_check, "_request_with", _fake_request_with)
     monkeypatch.setattr(github_api, "github_token", lambda: "noisy\nghp_secret")
     with caplog.at_level("DEBUG", logger="hermes_cli.source_check"):
         assert source_check._request("https://api.github.com/fixture") == "{}"
-    assert calls == ["noisy\nghp_secret", None]
+    assert calls == [None]
     assert "ghp_secret" not in caplog.text
+
+    monkeypatch.setattr(github_api, "github_token", lambda: TOKEN)
+    with pytest.raises(UnicodeDecodeError):
+        source_check._request("https://api.github.com/fixture")
+    assert calls == [None, TOKEN]

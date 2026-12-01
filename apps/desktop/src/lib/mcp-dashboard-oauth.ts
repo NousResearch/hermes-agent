@@ -199,6 +199,8 @@ export async function completeMcpDesktopOAuth({
         })
     }
 
+    // The backend-mode read and listener release above can outlast a cancel.
+    checkCancelled()
     await window.hermesDesktop.openExternal(authUrl)
     let pollFailures = 0
 

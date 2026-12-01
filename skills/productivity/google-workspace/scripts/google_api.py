@@ -1188,6 +1188,29 @@ def docs_append(args):
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
+def docs_add_tab(args):
+    """Add an empty tab to a Doc: top-level and last unless --parent/--index place it."""
+    props: dict = {"title": args.title}
+    if args.parent:
+        props["parentTabId"] = args.parent
+    if args.index is not None:
+        props["index"] = args.index
+    body = {"requests": [{"addDocumentTab": {"tabProperties": props}}]}
+    if _gws_binary():
+        result = _run_gws(["docs", "documents", "batchUpdate"], params={"documentId": args.doc_id}, body=body)
+    else:
+        service = build_service("docs", "v1")
+        result = service.documents().batchUpdate(documentId=args.doc_id, body=body).execute()
+    replies = (result or {}).get("replies") or [{}]
+    added = (replies[0].get("addDocumentTab") or {}).get("tabProperties") or {}
+    print(json.dumps({
+        "status": "tab_added",
+        "documentId": args.doc_id,
+        "tabId": added.get("tabId", ""),
+        "title": added.get("title", args.title),
+    }, indent=2, ensure_ascii=False))
+
+
 def _docs_insert_text(doc_id: str, text: str, index: int, tab_id: str | None = None) -> None:
     """Send a batchUpdate with a single insertText request."""
     location: dict = {"index": index}
@@ -1383,6 +1406,13 @@ def main():
     p.add_argument("--title", required=True, help="Document title")
     p.add_argument("--body", default="", help="Initial body text (optional)")
     p.set_defaults(func=docs_create)
+
+    p = docs_sub.add_parser("add-tab")
+    p.add_argument("doc_id")
+    p.add_argument("title", help="Title of the new tab")
+    p.add_argument("--parent", default="", help="Nest under this tabId (from `docs get`)")
+    p.add_argument("--index", type=int, default=None, help="0-based position among its siblings (default: last)")
+    p.set_defaults(func=docs_add_tab)
 
     p = docs_sub.add_parser("append")
     p.add_argument("doc_id")

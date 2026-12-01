@@ -311,6 +311,8 @@ $GAPI docs create --title "Draft" --body "First paragraph..."
 # Append text to the end of an existing Doc
 $GAPI docs append DOC_ID --text "Additional content to append"
 $GAPI docs append DOC_ID --tab TAB_ID --text "..."   # --tab required when the Doc has multiple tabs
+# Add an empty tab (last, top-level by default); --parent nests it under a tabId
+$GAPI docs add-tab DOC_ID "Meeting notes" [--parent TAB_ID] [--index 0]
 ```
 
 ## Output Format
@@ -335,6 +337,7 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 - **Sheets create**: `{status: "created", spreadsheetId, title, spreadsheetUrl}`
 - **Docs create**: `{status: "created", documentId, title, url}`
 - **Docs append**: `{status: "appended", documentId, inserted_at, characters}`
+- **Docs add-tab**: `{status: "tab_added", documentId, tabId, title}`
 
 ## Rules
 

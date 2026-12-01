@@ -377,3 +377,20 @@ def test_drive_download_follows_shortcut_to_its_target(api_module, monkeypatch, 
     api_module.drive_download(types.SimpleNamespace(file_id="sc1", output=str(out), export_mime=""))
     assert drive.media_requests == [("export_media", "doc9")]
     assert json.loads(capsys.readouterr().out)["id"] == "doc9"
+
+
+def test_docs_add_tab_sends_add_document_tab_and_reports_new_id(api_module, monkeypatch, capsys):
+    """add-tab is one addDocumentTab request carrying only the placement asked
+    for, and reports the tabId Docs assigned so later writes can target it."""
+    calls = []
+
+    def fake_gws(parts, params=None, body=None):
+        calls.append((parts, params, body))
+        return {"replies": [{"addDocumentTab": {"tabProperties": {"tabId": "t.new", "title": "Notes"}}}]}
+
+    monkeypatch.setattr(api_module, "_run_gws", fake_gws)
+    api_module.docs_add_tab(types.SimpleNamespace(doc_id="doc1", title="Notes", parent="t.0", index=None))
+    parts, params, body = calls[-1]
+    assert parts == ["docs", "documents", "batchUpdate"] and params == {"documentId": "doc1"}
+    assert body == {"requests": [{"addDocumentTab": {"tabProperties": {"title": "Notes", "parentTabId": "t.0"}}}]}
+    assert json.loads(capsys.readouterr().out)["tabId"] == "t.new"

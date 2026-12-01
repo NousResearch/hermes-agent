@@ -694,11 +694,13 @@ def _load_home_dotenv(home: Path) -> None:
     environment, which carries no ``GITHUB_TOKEN``. Without the load the check ran on the
     anonymous 60/hour quota and failed with 403s while the token sat in ``.env`` (#139087).
     A load that fails keeps the anonymous check: the probe must still report a status.
+    External secret sources stay off: a slow password-manager helper must not stall a
+    background update check that only needs the home ``.env``.
     """
     from hermes_cli.env_loader import load_hermes_dotenv
 
     try:
-        load_hermes_dotenv(hermes_home=home)
+        load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
     except Exception:
         logger.debug("home dotenv unavailable to the update probe", exc_info=True)
 

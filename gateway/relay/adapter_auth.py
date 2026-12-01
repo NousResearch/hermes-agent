@@ -23,7 +23,7 @@ class RelayAuthLifecycleMixin:
 
         Retryable: the gateway's provision retry obtains credentials and pulls the
         reconnect watcher forward, which rebuilds this adapter from them. The message
-        (with the connector's last refusal) is what ``hermes status`` and the dashboard
+        (with the last provision error) is what ``hermes status`` and the dashboard
         show while the relay waits."""
         self._set_fatal_error("relay_credentials_missing", str(exc), retryable=True)
         return False

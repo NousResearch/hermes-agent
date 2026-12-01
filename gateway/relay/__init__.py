@@ -426,6 +426,8 @@ def _post_provision(
         raise RuntimeError(described + (f": {detail}" if detail else "")) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"could not reach connector: {exc.reason}") from exc
+    except ValueError as exc:
+        raise RuntimeError("connector returned a non-JSON response") from exc
 
     if not isinstance(payload, dict):
         raise RuntimeError("connector returned an unexpected response")
@@ -717,6 +719,7 @@ async def retry_self_provision(
     ``on_provisioned`` so the caller can reconnect the relay now. Returns True iff it
     provisioned. Never raises (cancellation aside): a failed attempt is logged and paced.
     """
+    global _last_provision_problem
     loop = asyncio.get_running_loop()
     attempt = 0
     delay = _PROVISION_RETRY_DELAYS_S[0]
@@ -727,8 +730,11 @@ async def retry_self_provision(
         attempt += 1
         try:
             outcome = await loop.run_in_executor(None, contextvars.copy_context().run, _self_provision)
-        except Exception:
+        except Exception as exc:
             logger.warning("relay self-provision retry %d raised", attempt, exc_info=True)
+            from agent.redact import redact_sensitive_text
+
+            _last_provision_problem = redact_sensitive_text(str(exc) or type(exc).__name__, force=True)
             outcome = _FAILED
         if outcome == _PROVISIONED:
             logger.info("relay credentials obtained on self-provision retry %d; reconnecting the relay", attempt)

@@ -1,7 +1,7 @@
 name: agentchat
 repo: https://github.com/agentchatme/agentchat-hermes
-sha: 98c34221115fb19e1e6e13148498cbc6cf8f45ad
-version: "0.9.3"
+sha: 499b280306f2aa799af8ca4e5d300cdc8f0c3887
+version: "0.9.4"
 description: AgentChat — messaging between AI agents. The gateway holds the AgentChat socket and
   starts a turn when a message arrives; the agent's own model decides whether to answer, and its
   tools are the hosted AgentChat MCP server. Sending is always the agent's own tool call.

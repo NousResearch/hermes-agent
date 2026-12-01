@@ -33,8 +33,8 @@ def _origin_json(source) -> Optional[str]:
 class SessionRecoveryMixin:
     """SessionStore durable-row recovery and the SQLite side of routing transitions."""
 
-    def _poisoned_route_owner(self, session_key: str, session_id: str) -> Optional[dict[str, Any]]:
-        """The chat session a delegate child took *session_key*'s route from, reopened, or None.
+    def _poisoned_route_owner(self, session_key: str, session_id: str) -> Optional[str]:
+        """The chat session a delegate child took *session_key*'s route from, or None. Read-only.
 
         Before #136225 a child's completion re-pinned the chat route onto the child with
         ``switch_session``, which ended the chat's own session ``session_switch``. The route self-heal
@@ -44,9 +44,9 @@ class SessionRecoveryMixin:
         ended ``session_switch`` after the child started (the takeover's own stamp, not an earlier
         boundary); and the route sat on no other chat row of the key after it: none is live, started
         after it, or ended after it (a /new, or a /resume to another conversation, makes that one the
-        chat's, so the chat gets a fresh session as before). Every read and the reopen happen here,
-        before the caller touches the route: a store failure raises with the route unchanged, so the
-        next message retries the proof rather than forking the chat. The child's row is untouched.
+        chat's, so the chat gets a fresh session as before). Every read raises on a store failure, which
+        the callers take before touching the route, so the next message retries the proof rather than
+        forking the chat. The adopting caller reopens the owner; the child's row is never touched.
         """
         from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS
         from gateway.session_lifecycle import is_delegate_child_row
@@ -80,11 +80,7 @@ class SessionRecoveryMixin:
             if (other.ended_at is None or other.started_at > row.started_at
                     or (owner_end is not None and other.ended_at > owner_end)):
                 return None
-        store.sessions.reopen(row.session_id)
-        logger.warning("gateway.session: route %r was taken over by delegate session %s; handing it back "
-                       "to its chat session %s", session_key, session_id, row.session_id)
-        return {"id": row.session_id, "started_at": row.started_at, "last_activity_at": row.last_activity_at,
-                "message_count": row.message_count}
+        return row.session_id
 
     def _resolve_profile_for_key(self, source: Optional[SessionSource] = None) -> Optional[str]:
         """Profile namespace for session keys: None when multiplexing is off (legacy

@@ -51,31 +51,44 @@ def _taken_over_chat(tmp_path, request, *, resumed: str = ""):
     return runner, source, chat.session_id, child
 
 
-@pytest.mark.parametrize("case", ["live", "restart_child_ended", "resumed_newer", "resumed_older"])
-def test_taken_over_route_returns_to_its_chat_session(tmp_path, request, case):
+@pytest.mark.parametrize("case", ["live", "restart_child_ended", "resumed_newer", "resumed_older", "suspended"])
+def test_taken_over_route_returns_to_its_chat_session(tmp_path, request, case, caplog):
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner, _profile_runtime_scope
 
     resumed = case.removeprefix("resumed_") if case.startswith("resumed_") else ""
     with _profile_runtime_scope(tmp_path):
         runner, source, chat, child = _taken_over_chat(tmp_path, request, resumed=resumed)
-        db = runner.session_store.persistence
+        store = runner.session_store
+        key = store._generate_session_key(source)
+        override = {"model": "custom/model", "provider": "openrouter"}
+        store.set_model_override(key, override)
+        assert store.set_session_yolo(key, True)
+        if case == "suspended":
+            assert store.suspend_session(key)
+        db = store.persistence
+        chat_end = db.sessions.get(chat).ended_at
         if case == "restart_child_ended":
             db.sessions.end(child, "agent_close")
             runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
             request.addfinalizer(runner.close_all_session_db_handles)
             request.addfinalizer(runner.session_store.close_all_db_handles)
         child_before = db.sessions.get(child)
-        routed = runner.session_store.get_or_create_session(source).session_id
-        if resumed:
-            # The chat was on another conversation when the child took it: unprovable, fresh as before.
-            assert routed not in {chat, child, "other-chat"}
-            assert db.sessions.get(chat).end_reason == "session_switch"
+        routed = runner.session_store.get_or_create_session(source)
+        if resumed or case == "suspended":
+            # The chat was on another conversation when the child took it, or the route was suspended:
+            # a fresh session as before, and the chat's row keeps the takeover's stamp.
+            assert routed.session_id not in {chat, child, "other-chat"}
+            assert (db.sessions.get(chat).ended_at, db.sessions.get(chat).end_reason) == (chat_end, "session_switch")
+            assert "handed back" not in caplog.text
         else:
-            assert routed == chat
+            # The same route entry, retargeted: the chat keeps its model override and /yolo.
+            assert routed.session_id == chat
+            assert (routed.model_override, routed.yolo) == (override, True)
             assert db.sessions.get(chat).ended_at is None
         child_after = db.sessions.get(child)
-        assert (child_after.ended_at, child_after.end_reason) == (child_before.ended_at, child_before.end_reason)
+        if case != "suspended":  # a suspension ends the route's session, the child's here (main's reset)
+            assert (child_after.ended_at, child_after.end_reason) == (child_before.ended_at, child_before.end_reason)
 
 
 @pytest.mark.parametrize("seam", ["child_read", "key_listing"])

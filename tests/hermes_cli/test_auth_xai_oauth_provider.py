@@ -245,15 +245,23 @@ def test_resolve_xai_runtime_credentials_refreshes_expiring_token(tmp_path, monk
     assert creds["api_key"] == new_access
 
 
+@pytest.mark.parametrize("discovery", [
+    {"token_endpoint": "https://auth.x.ai/oauth/token"},  # retired pre-OIDC endpoint
+    # Hand-edited / corrupt cache values carry no origin to refuse: re-discover, don't crash.
+    {"token_endpoint": "https://auth.x.ai:abc/oauth2/token"},
+    {"token_endpoint": "https://[::1/oauth2/token"},
+    {"token_endpoint": 123},
+    ["https://auth.x.ai/oauth2/token"],
+])
 def test_resolve_xai_runtime_credentials_rediscovers_retired_token_endpoint(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, discovery
 ):
     hermes_home = tmp_path / "hermes"
     expiring = _jwt_with_exp(int(time.time()) - 10)
     auth_file = _setup_hermes_auth(
         hermes_home,
         access_token=expiring,
-        discovery={"token_endpoint": "https://auth.x.ai/oauth/token"},
+        discovery=discovery,
     )
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setattr(

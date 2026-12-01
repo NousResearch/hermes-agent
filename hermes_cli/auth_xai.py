@@ -202,14 +202,17 @@ def _is_xai_origin_host(host: str) -> bool:
     return host == "x.ai" or host.endswith(".x.ai")
 
 
-def _xai_url_problem(url: str) -> tuple[Optional[str], str]:
+def _xai_url_problem(url: Any) -> tuple[Optional[str], str]:
     """``(problem, host)`` — problem is ``"malformed"``, ``"authority"``, ``"scheme"``, ``"host"``,
     ``"origin"`` or None when *url* is HTTPS on x.ai. Only ``"origin"`` reports a host; every other
     diagnostic stays URL-free, since a string that fails to parse as a URL can still hold a password."""
+    if not isinstance(url, str):  # auth.json is hand-editable: a cached endpoint can be any JSON value
+        return "malformed", ""
     try:
         parsed = urlparse(url)
         hostname = parsed.hostname
-    except ValueError:  # e.g. an unclosed IPv6 bracket after ``user:pass@``
+        _ = parsed.port  # a non-numeric or out-of-range port only raises when read
+    except ValueError:  # e.g. an unclosed IPv6 bracket after ``user:pass@``, or ``https://x.ai:abc``
         return "malformed", ""
     # HTTP clients disagree on where a backslash or userinfo ends the authority (Requests sends
     # ``https://evil\\@api.x.ai`` to ``evil``), so an ambiguous authority is never on-origin. Checked
@@ -305,21 +308,27 @@ def _xai_oauth_discovery(timeout_seconds: float = 15.0) -> dict[str, str]:
     return endpoints
 
 
-def _xai_resolve_token_endpoint(token_endpoint: str, timeout_seconds: float) -> str:
-    """Validated token endpoint; a missing or retired cached value is re-discovered.
-
-    Older auth.json files cache ``https://auth.x.ai/oauth/token``, which now answers every refresh
-    with a Cloudflare HTML 403; trusting it would strand the login until a manual re-auth.
-    """
-    from hermes_cli.auth import _xai_oauth_discovery
-    endpoint = token_endpoint.strip()
+def _xai_is_retired_token_endpoint(endpoint: str) -> bool:
+    """True for the pre-OIDC ``https://auth.x.ai/oauth/token``; *endpoint* must already parse."""
     parsed = urlparse(endpoint)
-    retired = (
+    return (
         parsed.scheme == "https" and parsed.netloc.lower() in {"auth.x.ai", "auth.x.ai:443"}
         and parsed.path in {"/oauth/token", "/oauth/token/"}
         and not (parsed.params or parsed.query or parsed.fragment)
     )
-    if not endpoint or retired:
+
+
+def _xai_resolve_token_endpoint(token_endpoint: Any, timeout_seconds: float) -> str:
+    """Validated token endpoint; a missing, malformed or retired cached value is re-discovered.
+
+    Older auth.json files cache ``https://auth.x.ai/oauth/token``, which now answers every refresh
+    with a Cloudflare HTML 403; trusting it would strand the login until a manual re-auth. A cached
+    value that isn't a parseable URL string (hand edit, bad port) carries no origin to refuse, so it
+    is replaced the same way instead of crashing the refresh; an off-origin value is still refused.
+    """
+    from hermes_cli.auth import _xai_oauth_discovery
+    endpoint = token_endpoint.strip() if isinstance(token_endpoint, str) else ""
+    if not endpoint or _xai_url_problem(endpoint)[0] == "malformed" or _xai_is_retired_token_endpoint(endpoint):
         endpoint = _xai_oauth_discovery(timeout_seconds)["token_endpoint"]
     return _xai_validate_oauth_endpoint(endpoint, field="token_endpoint")
 
@@ -475,8 +484,9 @@ def resolve_xai_oauth_runtime_credentials(
             data = _read_xai_oauth_tokens(_lock=False)
             tokens = dict(data["tokens"])
             if _should_refresh(data):
+                discovery = data.get("discovery")
                 token_endpoint = _xai_resolve_token_endpoint(
-                    _clean(dict(data.get("discovery") or {}).get("token_endpoint")), refresh_timeout_seconds,
+                    discovery.get("token_endpoint") if isinstance(discovery, dict) else None, refresh_timeout_seconds,
                 )
                 try:
                     tokens = _refresh_xai_oauth_tokens(

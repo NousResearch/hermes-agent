@@ -33,6 +33,7 @@ VIDEO_TOOLSET = "video_gen"
 VIDEO_ENABLED_MARKER = ".unitalk-video-enabled"
 KB_PLUGIN = "knowledge-base"
 KB_ENABLED_MARKER = ".unitalk-kb-enabled"
+PLUGIN_OPT_IN_VERSION = 21
 
 
 def _with_backend_default(config: dict, section: str, default: dict) -> dict:
@@ -66,25 +67,30 @@ def _with_video_toolset(config: dict) -> dict:
     return {**config, "platform_toolsets": platform_toolsets}
 
 
-def _plugin_allow_list(config: dict) -> list | None:
+def _awaits_plugin_opt_in_migration(config: dict) -> bool:
+    """Whether the opt-in migration is still due to write ``plugins.enabled``.
+
+    It grandfathers a home's installed plugins only while the list is absent, so creating the list
+    first would switch them off. It runs only on configs stamped below its version: one stamped at
+    or past it, or never stamped, has no migration coming and needs the list created here.
+    """
     plugins = config.get("plugins")
-    enabled = plugins.get("enabled") if isinstance(plugins, dict) else None
-    return enabled if isinstance(enabled, list) else None
+    if isinstance(plugins, dict) and isinstance(plugins.get("enabled"), list):
+        return False
+    version = config.get("_config_version")
+    return isinstance(version, int) and version < PLUGIN_OPT_IN_VERSION
 
 
 def _with_knowledge_base_plugin(config: dict) -> dict:
-    """``config`` with the knowledge-base plugin added to ``plugins.enabled`` unless disabled there.
-
-    A home with no allow-list yet is left alone: the opt-in migration grandfathers its installed
-    plugins only while the list is absent, so creating it here would switch those plugins off.
-    """
-    enabled = _plugin_allow_list(config)
-    if enabled is None or KB_PLUGIN in enabled:
+    """``config`` with the knowledge-base plugin added to ``plugins.enabled`` unless disabled there."""
+    plugins = config.get("plugins")
+    plugins = plugins if isinstance(plugins, dict) else {}
+    enabled = plugins.get("enabled")
+    enabled = enabled if isinstance(enabled, list) else []
+    disabled = plugins.get("disabled")
+    if KB_PLUGIN in enabled or (isinstance(disabled, list) and KB_PLUGIN in disabled):
         return config
-    disabled = config["plugins"].get("disabled")
-    if isinstance(disabled, list) and KB_PLUGIN in disabled:
-        return config
-    return {**config, "plugins": {**config["plugins"], "enabled": [*enabled, KB_PLUGIN]}}
+    return {**config, "plugins": {**plugins, "enabled": [*enabled, KB_PLUGIN]}}
 
 
 def with_unitalk_defaults(config: dict, *, enable_video: bool, enable_kb: bool) -> dict:
@@ -107,7 +113,7 @@ def _apply(home: Path) -> None:
     marker = home / VIDEO_ENABLED_MARKER
     kb_marker = home / KB_ENABLED_MARKER
     config = require_readable_config_before_write(path)
-    enable_kb = not kb_marker.exists() and _plugin_allow_list(config) is not None
+    enable_kb = not kb_marker.exists() and not _awaits_plugin_opt_in_migration(config)
     updated = with_unitalk_defaults(config, enable_video=not marker.exists(), enable_kb=enable_kb)
     if updated != config:
         atomic_config_write(path, updated)

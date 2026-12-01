@@ -212,9 +212,19 @@ def test_knowledge_base_switched_off_after_the_first_boot_stays_off(tmp_path: Pa
     assert _plugins(config)["enabled"] == []
 
 
-def test_home_without_a_plugin_allow_list_gets_knowledge_base_once_it_has_one(tmp_path: Path) -> None:
+def test_stamped_home_without_a_plugins_section_gets_knowledge_base(tmp_path: Path) -> None:
     config = tmp_path / "config.yaml"
-    config.write_text("agent:\n  max_turns: 42\n", encoding="utf-8")
+    config.write_text("_config_version: 53\nagent:\n  max_turns: 42\n", encoding="utf-8")
+
+    proc = _run(tmp_path)
+
+    assert proc.returncode == 0, proc.stderr
+    assert _plugins(config) == {"enabled": ["knowledge-base"]}
+
+
+def test_home_awaiting_the_plugin_opt_in_migration_gets_knowledge_base_after_it(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("_config_version: 20\nagent:\n  max_turns: 42\n", encoding="utf-8")
     assert _run(tmp_path).returncode == 0
     assert _plugins(config) is None
     migrated = yaml.safe_load(config.read_text(encoding="utf-8"))

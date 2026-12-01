@@ -216,3 +216,142 @@ async def test_credentialed_4401_keeps_the_existing_revocation_path(connector, c
     finally:
         await adapter.disconnect()
     assert ws_transport._CREDENTIALS_REQUIRED_URLS == set()
+
+
+@pytest.mark.asyncio
+async def test_established_uncredentialed_transport_still_reconnects_after_url_is_marked():
+    """A URL marked by a fresh uncredentialed transport's 4401 must not stall reconnects
+    for a transport that already completed an uncredentialed handshake — neither before
+    opening the socket nor if a transient close lands mid-hello."""
+    descriptor_frame = (
+        '{"type":"descriptor","descriptor":{"contract_version":1,"platform":"slack",'
+        '"label":"Slack","max_message_length":4000,"supports_draft_streaming":false,'
+        '"supports_edit":true,"supports_threads":true,"markdown_dialect":"slack_mrkdwn",'
+        '"len_unit":"chars","supported_ops":["send"]}}\n'
+    )
+    release_first = asyncio.Event()
+    reconnected = asyncio.Event()
+    seen_conns = 0
+
+    async def scripted_connector(ws):
+        nonlocal seen_conns
+        seen_conns += 1
+        conn_no = seen_conns
+        if conn_no == 2:
+            # A second uncredentialed transport hits 4401 and marks this URL process-wide.
+            await ws.close(code=4401, reason="unauthorized")
+            return
+        if conn_no == 3:
+            # First reconnect attempt drops transiently while hello is in flight.
+            await ws.close(code=1011, reason="transient drop")
+            return
+        async for raw in ws:
+            for line in str(raw).split("\n"):
+                if line.strip():
+                    await ws.send(descriptor_frame)
+                    if conn_no == 1:
+                        await release_first.wait()
+                        await ws.close(code=1011, reason="blip")
+                        return
+                    reconnected.set()
+
+    server = await websockets.serve(scripted_connector, "127.0.0.1", 0)
+    port = next(iter(server.sockets)).getsockname()[1]
+    url = f"ws://127.0.0.1:{port}/relay"
+    established = ws_transport.WebSocketRelayTransport(
+        url, "slack", "bot", reconnect=True, reconnect_backoff_s=0.01, reconnect_max_backoff_s=0.02,
+    )
+    second = ws_transport.WebSocketRelayTransport(url, "slack", "bot", reconnect=False)
+    try:
+        assert await established.connect() is True
+        await established.handshake()
+        assert established._handshake_succeeded is True
+
+        with pytest.raises(ws_transport.RelayCredentialsMissing):
+            await second.connect()
+            await second.handshake()
+        assert established._url in ws_transport._CREDENTIALS_REQUIRED_URLS
+
+        release_first.set()
+        await asyncio.wait_for(reconnected.wait(), timeout=2.0)
+        assert seen_conns == 4
+    finally:
+        await second.disconnect()
+        await established.disconnect()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_non_refusal_provision_error_uses_generic_label_and_replaces_stale_refusal(
+    connector, monkeypatch
+):
+    """Non-refusal failures (identity errors, non-JSON 200) must not read as connector
+    refusals and must replace any stale refusal instead of crashing or sticking on screen."""
+    _boot_with_refused_provision(connector)
+    first = _build_adapter()
+    try:
+        assert await first.connect() is False
+        assert "(last provision error: " in first.fatal_error_message
+        assert "last refusal:" not in first.fatal_error_message
+        assert "gatewayId was revoked" in first.fatal_error_message
+    finally:
+        await first.disconnect()
+
+    class _Html200:
+        status = 200
+        headers = {"Content-Type": "text/html"}
+
+        def read(self, *_a):
+            return b"<html>maintenance</html>"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None, **kw: _Html200())
+    assert relay.self_provision_relay() is False
+    problem = relay.relay_provision_problem()
+    assert problem is not None and "non-JSON" in problem
+    assert "gatewayId was revoked" not in problem
+
+    second = _build_adapter()
+    try:
+        assert await second.connect() is False
+        assert "non-JSON" in second.fatal_error_message
+        assert "gatewayId was revoked" not in second.fatal_error_message
+    finally:
+        await second.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_retry_self_provision_records_unexpected_exception_over_stale_refusal(
+    connector, monkeypatch
+):
+    """An unexpected exception escaping `_self_provision` during background retry must
+    replace the previous refusal (redacted), not leave the stale reason on screen."""
+    _boot_with_refused_provision(connector)
+    assert "gatewayId was revoked" in (relay.relay_provision_problem() or "")
+
+    def _boom():
+        raise OSError("network unreachable with sk-ant-api03-secretvalue1234567890")
+
+    monkeypatch.setattr(relay, "_self_provision", _boom)
+    sleeps = 0
+
+    async def _stop_after_one_attempt(_delay: float) -> None:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps >= 2:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await relay.retry_self_provision(sleep=_stop_after_one_attempt)
+
+    problem = relay.relay_provision_problem()
+    assert problem is not None
+    assert "network unreachable" in problem
+    assert "gatewayId was revoked" not in problem
+    assert "secretvalue1234567890" not in problem

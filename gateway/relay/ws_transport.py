@@ -350,14 +350,14 @@ def forget_credentials_refusal(url: str) -> None:
 
 
 def _credentials_missing_message() -> str:
-    """Why the relay is not connected, with the connector's last provision refusal when known."""
+    """Why the relay is not connected, with the last provision error when known."""
     from gateway.relay import relay_provision_problem
 
     problem = relay_provision_problem()
     return (
         "relay not connected: the connector requires per-gateway credentials and none were "
         "issued; self-provision keeps retrying"
-        + (f" (last refusal: {problem})" if problem else "")
+        + (f" (last provision error: {problem})" if problem else "")
     )
 
 
@@ -474,7 +474,7 @@ class WebSocketRelayTransport:
         """Open the socket, start the reader, send hello(s). Used by connect() and
         by the reconnect supervisor / fresh-token retry on a re-dial."""
         headers = self._upgrade_headers()
-        if not headers and self._url in _CREDENTIALS_REQUIRED_URLS:
+        if not headers and not self._handshake_succeeded and self._url in _CREDENTIALS_REQUIRED_URLS:
             raise RelayCredentialsMissing(_credentials_missing_message())
         self._dialed_without_credentials = not headers
         self._descriptor_ready = asyncio.get_running_loop().create_future()
@@ -538,8 +538,12 @@ class WebSocketRelayTransport:
             raise ConnectionError("relay ws closed during hello")
 
     def _refused_without_credentials(self) -> bool:
-        """This dial carried no credentials and the connector has refused that URL so."""
-        return self._dialed_without_credentials and self._url in _CREDENTIALS_REQUIRED_URLS
+        """This uncredentialed pre-handshake dial targets a URL the connector refused so."""
+        return (
+            not self._handshake_succeeded
+            and self._dialed_without_credentials
+            and self._url in _CREDENTIALS_REQUIRED_URLS
+        )
 
     def _credentials_missing(self) -> RelayCredentialsMissing:
         """The one error every missing-credential exit raises. A connect() that fails this

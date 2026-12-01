@@ -1,12 +1,17 @@
 """The post-update guard must never destroy the only copy of rows newer than its snapshot."""
 
+import shutil
 import sqlite3
-from contextlib import closing
+import subprocess
+import sys
+from contextlib import closing, suppress
 from pathlib import Path
 
-from gateway.runtime_ownership import OwnershipConflict, ProfileOwnership
+import pytest
+
 from hermes_cli import update_cmd_maint
 from hermes_cli.backup import _should_exclude
+from hermes_cli.backup_restore import _before_store_publish
 
 _SNAPSHOT_ID = "20260101-pre-update"
 
@@ -76,6 +81,7 @@ def test_restore_failing_after_unlink_keeps_the_only_copy(tmp_path, monkeypatch,
     home, damaged = _damaged_home_with_old_snapshot(tmp_path)
 
     def unlink_then_fail(src, dst):
+        _before_store_publish.get()()  # the restore copies aside before it touches dst
         dst.unlink()
         return False
 
@@ -92,10 +98,7 @@ def test_restore_failing_after_unlink_keeps_the_only_copy(tmp_path, monkeypatch,
 def test_no_restore_when_the_copy_cannot_be_written(tmp_path, monkeypatch, capsys):
     home, damaged = _damaged_home_with_old_snapshot(tmp_path)
 
-    def no_space(*_args, **_kwargs):
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(update_cmd_maint.shutil, "copy2", no_space)
+    monkeypatch.setattr(update_cmd_maint, "_COPY_ASIDE_CHILD", "raise OSError(28, 'No space left on device')")
 
     update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
 
@@ -104,32 +107,132 @@ def test_no_restore_when_the_copy_cannot_be_written(tmp_path, monkeypatch, capsy
     assert "No space left on device" in capsys.readouterr().out
 
 
-def test_row_committed_after_the_copy_is_never_lost(tmp_path, monkeypatch):
-    home, _ = _damaged_home_with_old_snapshot(tmp_path)
-    keep, committed = update_cmd_maint._keep_replaced_state_db, []
+_WRITER = """
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], timeout=30)
+conn.execute("CREATE TABLE late AS SELECT 'last committed row' AS name")
+conn.commit()
+print("committed", flush=True)
+"""
 
-    def copy_then_runtime_writes(state_path):
-        kept, runtime = keep(state_path), ProfileOwnership()
-        try:
-            runtime.reserve([home])  # a starting gateway writes only once it owns the home
-        except OwnershipConflict:
-            return kept
-        with closing(sqlite3.connect(state_path)) as conn, conn:
-            conn.execute("CREATE TABLE late AS SELECT 'last committed row' AS name")
-        committed.append("last committed row")
-        runtime.release(home)
+
+def test_commit_from_another_process_during_the_restore_is_never_lost(tmp_path, monkeypatch):
+    """A writer in another process (a CLI session, a cron run) committing while the guard copies
+    state.db aside and restores it must find its row in the restored db or in the kept copy."""
+    home, _ = _damaged_home_with_old_snapshot(tmp_path)
+    keep, writers = update_cmd_maint._keep_replaced_state_db, []
+
+    def copy_then_writer_commits(*args, **kwargs):
+        kept = keep(*args, **kwargs)
+        writer = subprocess.Popen([sys.executable, "-c", _WRITER, str(home / "state.db")],
+                                  stdout=subprocess.PIPE, text=True)
+        writers.append(writer)
+        with suppress(subprocess.TimeoutExpired):
+            writer.wait(timeout=2)  # a writer that is not held off commits well within this
         return kept
 
-    monkeypatch.setattr(update_cmd_maint, "_keep_replaced_state_db", copy_then_runtime_writes)
+    monkeypatch.setattr(update_cmd_maint, "_keep_replaced_state_db", copy_then_writer_commits)
 
     update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
 
+    acknowledged = writers[0].communicate(timeout=60)[0]
     surviving = set()
     for db in [home / "state.db", *home.glob("state.db.replaced-*[0-9]")]:
         with closing(sqlite3.connect(db)) as conn:
             if conn.execute("SELECT 1 FROM sqlite_master WHERE name='late'").fetchone():
                 surviving.update(row[0] for row in conn.execute("SELECT name FROM late"))
-    assert set(committed) <= surviving
+    assert "committed" in acknowledged
+    assert "last committed row" in surviving
+
+
+def _wal_db_held_open(path: Path, rows: int) -> sqlite3.Connection:
+    """A WAL-mode db whose session rows are still only in its -wal while the connection is open."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA wal_autocheckpoint=0")
+    conn.execute("CREATE TABLE sessions (id INTEGER PRIMARY KEY, name TEXT)")
+    conn.executemany("INSERT INTO sessions (name) VALUES (?)", [(f"row{i}",) for i in range(rows)])
+    conn.commit()
+    return conn
+
+
+def _symlinked_home(tmp_path: Path, build: Path) -> tuple[Path, Path]:
+    """``home/state.db`` is a symlink to ``real/state.db``, a crash image of *build* (main + -wal)."""
+    home, real = tmp_path / "home", tmp_path / "real"
+    home.mkdir()
+    real.mkdir()
+    for suffix in ("", "-wal"):
+        shutil.copyfile(f"{build}{suffix}", real / f"state.db{suffix}")
+    (home / "state.db").symlink_to(real / "state.db")
+    _make_db(home / "state-snapshots" / _SNAPSHOT_ID / "state.db", 5)
+    return home, real
+
+
+@pytest.mark.platforms("posix")
+def test_symlinked_db_served_by_its_targets_wal_is_left_alone(tmp_path):
+    """SQLite reads a symlinked db's -wal beside the link's target: a damaged main header with
+    every page in that WAL is a readable db, never one to overwrite with an older snapshot."""
+    build = tmp_path / "build" / "state.db"
+    held = _wal_db_held_open(build, 50)
+    home, real = _symlinked_home(tmp_path, build)
+    held.close()
+    with (real / "state.db").open("r+b") as stream:
+        stream.write(b"\x00" * 16)
+
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
+
+    assert _row_count(home / "state.db") == 50
+
+
+@pytest.mark.platforms("posix")
+def test_kept_copy_of_a_symlinked_db_holds_its_targets_wal(tmp_path):
+    build = tmp_path / "build" / "state.db"
+    held = _wal_db_held_open(build, 0)
+    held.execute("CREATE TABLE junk (x)")
+    held.executemany("INSERT INTO junk VALUES (?)", [("x" * 500,) for _ in range(30)])
+    held.commit()
+    held.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    junk_root = held.execute("SELECT rootpage FROM sqlite_master WHERE name='junk'").fetchone()[0]
+    with build.open("r+b") as stream:  # damage a table outside the WAL
+        stream.seek((junk_root - 1) * 4096)
+        stream.write(b"\x0d\xff\xff\xff")
+    held.executemany("INSERT INTO sessions (name) VALUES (?)", [(f"row{i}",) for i in range(50)])
+    held.commit()
+    home, _real = _symlinked_home(tmp_path, build)
+    held.close()
+
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
+
+    assert _row_count(home / "state.db") == 5
+    kept = min(home.glob("state.db.replaced-*"), key=lambda path: len(path.name))
+    assert _row_count(kept) == 50
+
+
+def test_wal_dependent_snapshot_restored_over_another_page_size_keeps_its_rows(tmp_path):
+    """backup() cannot change a WAL database's page size, so the restore replaces the file: the
+    snapshot must be published with the rows its -wal holds, never as its main file alone."""
+    home, _ = _damaged_home_with_old_snapshot(tmp_path)
+    with closing(sqlite3.connect(home / "state.db")) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+    snapshot = home / "state-snapshots" / _SNAPSHOT_ID / "state.db"
+    for path in snapshot.parent.iterdir():
+        path.unlink()
+    build = tmp_path / "build" / "state.db"
+    build.parent.mkdir()
+    with closing(sqlite3.connect(build)) as held:
+        held.execute("PRAGMA page_size=8192")
+        held.execute("PRAGMA journal_mode=WAL")
+        held.execute("PRAGMA wal_autocheckpoint=0")
+        held.execute("CREATE TABLE sessions (id INTEGER PRIMARY KEY, name TEXT)")
+        held.executemany("INSERT INTO sessions (name) VALUES (?)", [(f"row{i}",) for i in range(5)])
+        held.commit()
+        for suffix in ("", "-wal"):
+            shutil.copyfile(f"{build}{suffix}", f"{snapshot}{suffix}")
+
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
+
+    assert _row_count(home / "state.db") == 5
 
 
 def test_backups_skip_the_kept_copy():
@@ -143,6 +246,7 @@ def test_restore_published_but_damaged_says_the_db_was_replaced(tmp_path, monkey
     home, damaged = _damaged_home_with_old_snapshot(tmp_path)
 
     def publish_bad_bytes(src, dst):
+        _before_store_publish.get()()
         dst.write_bytes(b"\x00" * 4096)
         return True
 

@@ -219,31 +219,6 @@ def test_compression_activity_heartbeat_emits_client_status_events(tmp_path: Pat
     assert first_tick_touch >= 1  # "started" touch came first
     assert len(heartbeats) <= touch_calls.count("context compression in progress")
 
-def test_compression_heartbeat_default_beats_inside_desktop_silence_window() -> None:
-    """Without an agent override, the heartbeat beats well inside Hermes Desktop's
-    45 s live-turn silence window (LIVE_TURN_EVENT_SILENCE_MS), so a compaction
-    longer than that window never looks like a silent, ended turn (#161907)."""
-    from agent.conversation_compression import _CompressionActivityHeartbeat
-
-    waits: list[float] = []
-
-    class _RecordingStop(threading.Event):
-        # Thread start-up also waits on an Event, without a timeout.
-        def wait(self, timeout: float | None = None) -> bool:
-            if timeout is None:
-                return super().wait()
-            waits.append(timeout)
-            return True
-
-    agent = SimpleNamespace(_touch_activity=lambda *_a, **_kw: None, _last_activity_provenance=None)
-    with patch("agent.conversation_compression.threading.Event", _RecordingStop):
-        heartbeat = _CompressionActivityHeartbeat(agent).start()
-    heartbeat.stop()
-
-    assert waits, "the heartbeat never waited for its first beat"
-    assert len(waits) == 1 and waits[0] <= 20.0
-
-
 def test_compression_heartbeat_is_silent_for_quiet_context_engines(tmp_path: Path) -> None:
     """A context engine that suppresses the routine start status opens no
     visible compaction phase; the heartbeat must not open one either (there

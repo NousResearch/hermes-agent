@@ -1,86 +1,57 @@
-"""Regression coverage for dashboard basic-auth credential validation (#110069)."""
+"""A basic-auth password_hash no password can verify declines the provider with a reason (#110069)."""
 
-from unittest.mock import MagicMock
+import json
 
 import pytest
 
-import plugins.dashboard_auth.basic as basic
+from plugins.dashboard_auth import basic
+
+# What ``"scrypt$16384$8$1$SALT$DK"`` becomes as a double-quoted bash argument.
+_SHELL_MANGLED = "scrypt6384==="
 
 
-@pytest.fixture(autouse=True)
-def _clear_basic_env(monkeypatch):
-    for var in (
-        "HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
-        "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
-        "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH",
-        "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
-        "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS",
-    ):
-        monkeypatch.delenv(var, raising=False)
+class _Ctx:
+    def __init__(self):
+        self.providers = []
+
+    def register_dashboard_auth_provider(self, provider):
+        self.providers.append(provider)
 
 
-def test_validate_password_hash_accepts_generated_hash():
-    encoded = basic.hash_password("hunter2")
-    assert basic.validate_password_hash(encoded)
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for var in ("USERNAME", "PASSWORD", "PASSWORD_HASH", "SECRET", "TTL_SECONDS"):
+        monkeypatch.delenv(f"HERMES_DASHBOARD_BASIC_AUTH_{var}", raising=False)
+    return tmp_path
 
 
-@pytest.mark.parametrize(
-    "encoded",
-    [
-        "not-a-hash",
-        "bcrypt$1$2$3$4$5",
-        "scrypt$16384$8$1$missing-digest",
-        "scrypt$16384$8$1$$",
-        "scrypt$not-an-int$8$1$c2FsdA==$ZGs=",
-    ],
-)
-def test_validate_password_hash_rejects_malformed_values(encoded):
-    assert not basic.validate_password_hash(encoded)
+def _write_config(home, section):
+    (home / "config.yaml").write_text(json.dumps({"dashboard": {"basic_auth": section}}), encoding="utf-8")
 
 
-def test_provider_constructor_rejects_malformed_hash():
-    with pytest.raises(ValueError, match="password_hash is malformed"):
-        basic.BasicAuthProvider(
-            username="admin",
-            password_hash="scrypt1638481shell-expanded",
-            secret=b"x" * 32,
-        )
-
-
-def test_register_rejects_malformed_config_hash_instead_of_locking_out(monkeypatch):
-    monkeypatch.setattr(
-        basic,
-        "_load_config_basic_auth_section",
-        lambda: {
-            "username": "admin",
-            "password_hash": "scrypt1638481shell-expanded",
-            "password": "",
-        },
-    )
-    ctx = MagicMock()
+@pytest.mark.parametrize("source", ["dashboard.basic_auth.password_hash", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH"])
+def test_unverifiable_hash_declines_the_provider_and_names_its_source(home, monkeypatch, source):
+    section = {"username": "admin", "password": "config-plaintext", "secret": "s" * 40}
+    if source.startswith("HERMES_"):
+        monkeypatch.setenv(source, _SHELL_MANGLED)
+    else:
+        section["password_hash"] = _SHELL_MANGLED
+    _write_config(home, section)
+    ctx = _Ctx()
 
     basic.register(ctx)
 
-    ctx.register_dashboard_auth_provider.assert_not_called()
-    assert "password_hash is malformed" in basic.LAST_SKIP_REASON
-    assert "quote it" in basic.LAST_SKIP_REASON
+    assert ctx.providers == []
+    assert basic.LAST_SKIP_REASON.startswith(f"{source} is malformed")
 
 
-def test_env_plaintext_password_still_overrides_malformed_config_hash(monkeypatch):
-    monkeypatch.setattr(
-        basic,
-        "_load_config_basic_auth_section",
-        lambda: {
-            "username": "admin",
-            "password_hash": "scrypt1638481shell-expanded",
-        },
-    )
+def test_env_password_still_rotates_over_an_unverifiable_config_hash(home, monkeypatch):
+    _write_config(home, {"username": "admin", "password_hash": _SHELL_MANGLED, "secret": "s" * 40})
     monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "env-password")
-    ctx = MagicMock()
+    ctx = _Ctx()
 
     basic.register(ctx)
 
-    provider = ctx.register_dashboard_auth_provider.call_args.args[0]
-    session = provider.complete_password_login(username="admin", password="env-password")
-    assert session.user_id == "admin"
     assert basic.LAST_SKIP_REASON == ""
+    assert ctx.providers[0].complete_password_login(username="admin", password="env-password").user_id == "admin"

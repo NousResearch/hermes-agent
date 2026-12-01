@@ -35,13 +35,20 @@ def home(tmp_path, monkeypatch):
         (home / rel).parent.mkdir(parents=True, exist_ok=True)
         (home / rel).write_text("AUTH_TOKEN=placeholder", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(tmp_path / "sandboxes"))
     monkeypatch.setattr("gateway.media_policy.media_delivery_strict", lambda: False)
     return home
 
 
 @pytest.mark.parametrize("rel", _HOME_STORES)
 def test_home_credential_stores_are_never_deliverable(home, rel):
+    # The host home and a persistent Docker sandbox home (where MEDIA:/root/... translates) alike.
+    sandbox_copy = home.parent / "sandboxes" / "docker" / "default" / "home" / rel
+    sandbox_copy.parent.mkdir(parents=True, exist_ok=True)
+    sandbox_copy.write_text("AUTH_TOKEN=placeholder", encoding="utf-8")
     assert validate_media_delivery_path(str(home / rel)) is None
+    assert validate_media_delivery_path(str(sandbox_copy)) is None
     assert validate_media_delivery_path(str(home / "report.pdf")) == str((home / "report.pdf").resolve())
 
 

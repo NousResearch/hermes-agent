@@ -16,7 +16,6 @@ import concurrent.futures
 import logging
 import os
 import threading
-import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, MutableMapping, Optional
@@ -43,9 +42,10 @@ _SOURCE_ORIGINS: dict[str, str] = {}
 _SCOPED_SOURCES: dict[str, dict[str, SecretSource]] = _registry._scoped_providers
 _BUILTINS_LOADED = False
 _REGISTRY_LOCK = _registry._lock
-# source -> (name, default bootstrap env, token_env_key), recorded at registration. Weak, so a replaced
-# plugin-host proxy is still collected and its host object released.
-_BOOTSTRAP_DECLS: weakref.WeakKeyDictionary[SecretSource, tuple] = weakref.WeakKeyDictionary()
+# (scope, name) -> (source, name, default bootstrap env, token_env_key), recorded at registration. Keyed
+# like the registry layers, not by the source (a dataclass source is unhashable), and pruned to the
+# live registrations, so a replaced plugin-host proxy is still released.
+_BOOTSTRAP_DECLS: dict[tuple, tuple] = {}
 
 # (module, class, label) for the bundled sources, in registration order.
 _BUILTIN_SOURCES = (
@@ -139,7 +139,7 @@ def register_source(source: SecretSource, *, replace: bool = False, builtin: boo
                            name, source.scheme, owner)
             return False
         _registry._target(scope, create=True)[name] = source
-        _BOOTSTRAP_DECLS[source] = decl
+        _BOOTSTRAP_DECLS[(scope, name)] = (source, *decl)
         if scope is None:
             _SOURCE_ORIGINS[name] = "builtin" if builtin else "plugin"
     return True
@@ -184,11 +184,10 @@ def list_plugin_sources() -> list[SecretSource]:
 
 
 def _bootstrap_decl(source: SecretSource) -> tuple:
-    """``(name, default bootstrap env, token_env_key)``, read from *source* once and kept as registry
-    data: a plugin-host proxy answers each attribute with a live request, and a child-env scrub must
-    neither stall on nor fail with another profile's exited host."""
-    entry = _BOOTSTRAP_DECLS.get(source)
-    return entry if entry is not None else (source.name, source.token_env({}), source.token_env_key)
+    """``(name, default bootstrap env, token_env_key)`` read from *source*. Read once, at registration,
+    and kept as registry data: a plugin-host proxy answers each attribute with a live request, and a
+    child-env scrub must neither stall on nor fail with another profile's exited host."""
+    return (source.name, source.token_env({}), source.token_env_key)
 
 
 def bootstrap_token_names(secrets_cfg: dict) -> frozenset[str]:
@@ -199,13 +198,19 @@ def bootstrap_token_names(secrets_cfg: dict) -> frozenset[str]:
     plugin source reads from the service environment must not reach profile B's children either."""
     _ensure_builtin_sources()
     with _REGISTRY_LOCK:
-        sources = [*_SOURCES.values(), *(s for scoped in _SCOPED_SOURCES.values() for s in scoped.values())]
+        entries = [((None, n), src) for n, src in _SOURCES.items()] + [
+            ((scope, n), src) for scope, layer in _SCOPED_SOURCES.items() for n, src in layer.items()]
+        for stale in _BOOTSTRAP_DECLS.keys() - {key for key, _ in entries}:
+            del _BOOTSTRAP_DECLS[stale]
+        known = dict(_BOOTSTRAP_DECLS)
     cfg = secrets_cfg if isinstance(secrets_cfg, dict) else {}
     names = set()
-    for name, default, key in map(_bootstrap_decl, sources):
+    for key, source in entries:
+        decl = known.get(key)
+        name, default, token_key = decl[1:] if decl is not None and decl[0] is source else _bootstrap_decl(source)
         names.add(default)
-        if key:
-            names.add(str(_section(cfg, name).get(key) or default))
+        if token_key:
+            names.add(str(_section(cfg, name).get(token_key) or default))
     names.discard("")
     return frozenset(names)
 

@@ -1,9 +1,9 @@
 """v34: a handoff onto a markerless subagent row, made before the route guard read ``created_source``, keeps its chat.
 
 The old code moved the route without stamping ``_chat_adopted``; the guard now reads such a row as a
-subagent's capture and evicts the chat. A handoff state of any kind records a user's /handoff, which
-the capture path (peer stamp, completion re-pin) never writes, so v34 adopts those rows and nothing
-else. Real ``SessionStore`` on a real SQLite store, rows written the way the old code left them, then
+subagent's capture and evicts the chat. A handoff state of any kind records a user's /handoff request,
+which the capture path (peer stamp, completion re-pin) never writes, so v34 adopts those rows and
+nothing else. Real ``SessionStore`` on a real SQLite store, rows written the way the old code left them, then
 reopened through the schema migration.
 """
 
@@ -83,7 +83,7 @@ def test_a_capture_without_a_handoff_is_still_evicted_after_upgrade(tmp_path):
 def test_a_handoff_whose_state_later_failed_keeps_the_chat_after_upgrade(tmp_path, later):
     store, _entry, worker = _old_route_onto_markerless_worker(tmp_path, handed_off=later == "repeat_timed_out")
     coord = store.persistence.coordination
-    if later == "repeat_timed_out":  # a second /handoff overwrites 'completed', then times out pending
+    if later == "repeat_timed_out":  # a second /handoff overwrites 'completed'; it times out as 'failed'
         assert coord.request_handoff(session_id=worker, platform="discord")
         assert coord.fail_handoff(session_id=worker, error="timed out", only_states=("pending",))
     else:  # the watcher moved the route, then the synthetic turn's send failed

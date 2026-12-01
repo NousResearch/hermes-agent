@@ -1278,20 +1278,23 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     if current_version < 34:
         # v34: before the route guard read ``created_source``, a handoff onto a markerless subagent row
         # moved the chat without stamping ``_chat_adopted``, and the guard now evicts that chat as a
-        # capture. Any ``handoff_state`` is the user's choice of the row: only a user's /handoff (CLI,
-        # TUI or Desktop) requests one, and the peer stamp and completion re-pin never write it. It is
-        # not narrowed to ``completed``: a later request overwrites that state, and a handoff that
-        # failed after moving the route ends ``failed``. Only the handed-off row itself: its compression
-        # continuation carries no field a markerless worker it spawned lacks, so a tip that compressed
-        # before the upgrade, and any /resume, are not backfilled. A row compression closed is not
-        # adopted while a continuation still exists: recovery would reopen it and clear the
+        # capture. Any ``handoff_state`` records that a user asked to hand the row off (only /handoff in
+        # the CLI, TUI or Desktop requests one); the peer stamp and completion re-pin never write it. It
+        # is not narrowed to ``completed``: a later request overwrites that state, and a handoff that
+        # failed after moving the route ends ``failed``. The cost: a request that never moved the route
+        # (timed out pending) adopts the row too, so a capture of that same row is kept as the chat's.
+        # The states are listed so the scan uses the handoff_state index. Only the handed-off row: its
+        # compression continuation carries no field a markerless worker it spawned lacks, so a tip that
+        # compressed before the upgrade, and any /resume, are not backfilled. A row compression closed
+        # is not adopted while a continuation still exists: recovery would reopen it and clear the
         # ``end_reason`` that links the two. ``json_valid``: one malformed model_config would make
         # json_set raise and drop the whole UPDATE.
         with _best_effort_backfill(34):
             cursor.execute(
                 "UPDATE sessions SET model_config = json_set("
                 "COALESCE(model_config, '{}'), '$._chat_adopted', json('true')) "
-                "WHERE handoff_state IS NOT NULL AND created_source = 'subagent' "
+                "WHERE handoff_state IN ('pending', 'running', 'completed', 'failed') "
+                "AND created_source = 'subagent' "
                 "AND NOT (COALESCE(end_reason, '') = 'compression' AND EXISTS (SELECT 1 FROM sessions c "
                 f"WHERE c.parent_session_id = sessions.id {_non_continuation_child_sql('c.', 'sessions.id')})) "
                 "AND json_valid(COALESCE(model_config, '{}')) "

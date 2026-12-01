@@ -21,6 +21,9 @@ _LIFECYCLE_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _PLATFORM_KEY_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}(?::[a-z0-9][a-z0-9_-]{0,63})?")
 _PLATFORM_FIELDS = ("state", "error_code")
 _SESSION_VALIDITY = frozenset({"valid", "terminal", "unknown"})
+# What a stop writes to the runtime record as it begins, a moment after it has cleared the flag
+# the reporter watches: read then, the record can still say ``running``.
+_STOPPING_STATE = "draining"
 
 
 def read_status_source() -> dict[str, Any]:
@@ -76,8 +79,13 @@ def allowlisted_status(source: Mapping[str, Any]) -> dict[str, Any]:
     return status
 
 
-def build_report(kind: ReportKind, *, seq: int, boot_id: str, source: Mapping[str, Any]) -> bytes:
-    """The JSON body of one report."""
+def build_report(kind: ReportKind, *, seq: int, boot_id: str, source: Mapping[str, Any],
+                 running: bool = True) -> bytes:
+    """The JSON body of one report. *running* is False only in the last report of a gateway that
+    is stopping, which then says so whatever the record read."""
+    status = allowlisted_status(source)
+    if not running:
+        status.update(gateway_running=False, gateway_state=_STOPPING_STATE)
     return json.dumps(
-        {"v": REPORT_VERSION, "kind": kind, "seq": seq, "boot_id": boot_id, "status": allowlisted_status(source)},
+        {"v": REPORT_VERSION, "kind": kind, "seq": seq, "boot_id": boot_id, "status": status},
         separators=(",", ":")).encode("utf-8")

@@ -739,7 +739,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction_display import project_compaction_message_for_display
-    from session_rules.turns import is_compaction_summary_message, withheld_prompt_text
+    from session_rules.turns import is_compaction_summary_message, typed_ask_view, withheld_prompt_text
     from agent.conversation_compression import _extract_steer_text_from_message
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -760,8 +760,12 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     projected_messages = []
     for message in messages:
         message = _with_tool_call_labels(message)
+        # An image turn's injected context rides in its content; the transcript shows the turn as sent,
+        # cut from the stored parts before coerce flattens them.
+        sent = typed_ask_view(message)
         if coerce is not None:
             message = coerce(message)
+            sent = None if sent is None else coerce(sent)
         # Same read-side typing as session.resume (tui_gateway/session_history.py).
         failed_turn = not message.get("display_kind") and untyped_failed_turn_display_kind(
             message.get("role"), message.get("content"))
@@ -779,6 +783,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.
         if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
             message = {**message, "display_content": typed}
+        if sent is not None:
+            message = {**message, "display_content": sent["content"]}
         if not is_compaction_summary_message(message):
             projected_messages.append(message)
             continue
@@ -791,7 +797,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             # Keep the physical content for inspection/export compatibility;
             # Desktop consumes this display-only projection. A legacy hidden
             # wrapper must not hide a successfully recovered live ask.
-            projected["display_content"] = display_view.get("content")
+            projected["display_content"] = (typed_ask_view(display_view) or display_view).get("content")
             # A refused ask embedded in a carrier keeps its content_refused tag so the reopened
             # transcript still renders the greyed refused block (#149708 review).
             if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND:

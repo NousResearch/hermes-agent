@@ -984,8 +984,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             lock_acquired = True
         except Exception as e:
             logger.warning("[%s] Could not acquire session lock (non-fatal): %s", self.name, e)
+        self._register_lid_mapping_dir(self._profile_home, self._session_path)
         try:
-            if not self._ensure_bridge_deps(bridge_path.parent):
+            if not await asyncio.to_thread(self._ensure_bridge_deps, bridge_path.parent):
                 return False
             # The session holds the account's keys and bridge.log its QR pairing payloads (#80090).
             store_umask = ensure_private_store(self._session_path, home=self._profile_home)

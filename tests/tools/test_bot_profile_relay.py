@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 
 from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from tools.message_agent_tool import message_agent_tool
 
 
 def test_named_sender_uses_own_remote_roster_and_outbox(tmp_path, monkeypatch):
@@ -19,7 +20,7 @@ def test_named_sender_uses_own_remote_roster_and_outbox(tmp_path, monkeypatch):
     commands = []
     monkeypatch.setattr(bot_mode_dm, '_spawn_delivery', lambda command, *a, **kw:
                         commands.append(command) or json.dumps({'status': 'sent'}))
-    result = json.loads(bot_mode_dm.message_agent_tool('remote', 'hello', agent=agent))
+    result = json.loads(message_agent_tool('remote', 'hello', agent=agent))
     assert result['status'] == 'sent'
     envelopes = bot_relay.claim_pending_envelopes(sender)
     assert len(envelopes) == 1 and envelopes[0]['target_connection'] == 'own'

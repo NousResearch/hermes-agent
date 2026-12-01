@@ -205,7 +205,7 @@ def test_idle_cli_shows_a_gateway_review_subagents_completion(capsys):
     """``/review`` runs its reviewer as a gateway-side async delegation (#134889 M4/CLI-6). Its
     completion turn must reach an idle classic CLI as main's ``◈ Subagent Task ...`` header plus the
     streamed reply; a claim without the card was skipped and the result never shown."""
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
     evt = _delegation_completion("Review the work just discussed")
     text = format_process_notification(evt)
     card = _claim_card(evt, text)
@@ -260,5 +260,22 @@ def test_idle_cli_prints_the_gateway_background_review_summary(capsys):
         cli._drain_process_notifications("cli-idle")
         assert "  💾 Self-improvement review: Memory updated" in capsys.readouterr().out
         assert cli._pending_input.empty()  # a report, not a turn
+    finally:
+        conn.close()
+
+
+def test_idle_cli_prints_a_plugin_card_once(capsys):
+    """A plugin's card (``ctx.post_card``) is a note between turns: the gateway publishes
+    ``plugin.card`` and an idle classic CLI prints its text once, as a status line, never a turn."""
+    conn, client = _connected()
+    try:
+        cli = _idle_cli(conn)
+        _play(conn, client, [frame("plugin.card", {"plugin_id": "cwplug", "card_id": "share-1",
+                                                   "text": "Share deploy-checklist with your team?"},
+                                   admission=None)])
+        cli._drain_process_notifications("cli-idle")
+        cli._drain_process_notifications("cli-idle")
+        assert capsys.readouterr().out.count("  Share deploy-checklist with your team?") == 1
+        assert cli._pending_input.empty()  # a card, not a turn
     finally:
         conn.close()

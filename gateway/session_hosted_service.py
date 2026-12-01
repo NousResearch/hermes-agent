@@ -5,7 +5,7 @@ from contextlib import nullcontext, suppress
 from pathlib import Path
 
 from gateway.session_contract import SessionActor
-from gateway.session_authorities import active_authority, all_authorities, owner_scope, serving_authorities
+from gateway.session_authorities import active_authority, all_authorities, async_owner_scope, serving_authorities
 from gateway.session_hosted_controls import HostedControls
 from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence, owner_rule
@@ -310,7 +310,15 @@ async def ensure_hosted_service(runner):
 
 
 async def _ensure_hosted_service(runner, authority):
-    with owner_scope(authority):
+    # Fast path: _hosted_room_worker_watcher calls this every second for every serving profile.
+    # Entering owner_scope re-reads the profile's .env and terminal scope synchronously on the
+    # event loop, so with a few hundred multiplexed profiles the loop spends most of its time here
+    # and managed workers miss their receipt budget. An installed service needs no work.
+    existing = getattr(authority, 'hosted_room_service', None)
+    if existing is not None and getattr(existing, '_transport_installed', False):
+        return
+    # First install (boot, hot-serve) still needs the owner's scope: build it in a worker thread.
+    async with async_owner_scope(authority):
         service = getattr(authority, 'hosted_room_service', None)
         if service is None:
             loop = asyncio.get_running_loop()

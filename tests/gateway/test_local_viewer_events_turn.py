@@ -380,8 +380,8 @@ def test_progress_publishes_subagent_lifecycle_events_for_local_viewers():
     """TUI-4: ``_ChildProgressRelay`` events reach the viewer stream on ``Platform.LOCAL`` (including registered background children descending from the spawning turn's agent after the turn settles, without borrowing a later turn's execution identity) and never on messaging platforms."""
     import weakref
     from gateway.session_events import SessionEvents
-    from tools.delegate_tool_progress import _build_child_progress_callback
-    from tools.delegate_tool_registry import _register_subagent, _unregister_subagent
+    from agent.subagents.progress import _build_child_progress_callback
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
     from tui_gateway.contracts.registry import EVENTS
 
     class _Parent:
@@ -535,7 +535,7 @@ def test_subagent_roster_retains_running_child_after_fallback_evicts_parent():
     import weakref
     from gateway.run_turn import GatewayTurnMixin
     from gateway.session_ancillary import _owner_objects, subagent_records
-    from tools.delegate_tool_registry import _register_subagent, _unregister_subagent
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
 
     class Parent:
         pass
@@ -639,7 +639,7 @@ def test_subagent_roster_survives_a_parent_rebuild():
     keeps the child; another conversation or another profile's DB never sees it."""
     import weakref
     from gateway.session_ancillary import subagent_records
-    from tools.delegate_tool_registry import _register_subagent, _unregister_subagent
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
 
     class Parent:
         pass

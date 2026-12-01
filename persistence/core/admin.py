@@ -240,6 +240,14 @@ class ProfileRepairAdmin(Protocol):
         """Every gateway routing row."""
         ...
 
+    def gateway_routing_row(self, scope: str, keys: Iterable[str]) -> dict[str, Any] | None:
+        """The first of the keys, in order, holding a routing row under the scope; None when none does."""
+        ...
+
+    def stale_legacy_receipt_ids(self, profile: str) -> list[str]:
+        """Sessions already keyed to the profile whose stored receipt still routes the legacy namespace."""
+        ...
+
     def find_profile_less_telegram_topic_rows(self) -> list[dict[str, Any]]:
         """Telegram topic rows that carry no profile."""
         ...

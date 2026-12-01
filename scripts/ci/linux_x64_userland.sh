@@ -20,7 +20,8 @@ case "$phase" in
     args=(--user "$(id -u):$(id -g)" --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE"
           --env HOME=/build-home --env GITHUB_WORKSPACE --env HERMES_PAYLOAD_TAG --env HERMES_PAYLOAD_VERSION
           --env HERMES_RELEASE_COMMIT --env RELEASE_CLAIM_TAG --env RELEASE_CLAIM_OBJECT --env HERMES_DESKTOP_VARIANT
-          --env HERMES_PYTHON --env HERMES_NODE --env HERMES_RUNTIME_DIR --env HERMES_HOME --env PYTHONUTF8)
+          --env CLOUDFLARE_R2_PUBLIC_URL --env HERMES_PYTHON --env HERMES_NODE --env HERMES_RUNTIME_DIR
+          --env HERMES_HOME --env PYTHONUTF8)
     for key in GITHUB_ENV GITHUB_PATH; do
       args+=(--volume "${!key}:/commands/$key" --env "$key=/commands/$key")
     done

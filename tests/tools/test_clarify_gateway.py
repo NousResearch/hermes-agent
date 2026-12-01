@@ -281,7 +281,7 @@ class TestUnlimitedWait:
         """/stop or gateway shutdown signals the turn's thread; the wait is released as cancelled
         (as the approval wait is) instead of holding the turn for the whole clarify timeout."""
         from tools import clarify_gateway as cm
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         cm.register("u2", "sk", "Q?", ["A", "B"])
         box = {}

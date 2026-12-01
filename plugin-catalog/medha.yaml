@@ -2,21 +2,20 @@ name: medha
 title: Medha
 repo: https://github.com/BorjaIP/medha
 subdir: hermes
-sha: 8607eacb8a6a1c43961e2de2e71ef662a03dc78f
-version: "0.2.0"
-description: "The board is for the human, the receipts are for the agent. Medha keeps your tasks in the Obsidian vault you already have, as Markdown, and records in every closed task which agent closed it, in which session and with what result. Adds medha_list, medha_add, medha_done and medha_status so an agent can read the board, append a task and close one with its receipt, scoped by project or by the repository it is working in. No database, no service, no LLM calls. Disclosure — reads and writes the medha/ folder of the vault named in ~/.config/medha/config.md (or MEDHA_VAULT), appends one line per action to the monthly log, and keeps nothing else; nothing leaves the machine and no network call is made."
+sha: 8583c7b170d49d6bbc1ae4e3094aace5d8f12dd1
+version: "0.3.0"
+description: "The board is for the human, the receipts are for the agent. Medha keeps your tasks in the Obsidian vault you already have, as Markdown, and records in every closed task which agent closed it, in which session and with what result. Adds medha_list, medha_add, medha_start, medha_done and medha_status so an agent can read the board, append a task, start it, close it with its receipt, scoped by project or by the repository it is working in. Writes are serialised by a lock the plugin takes itself. No database, no service, no LLM calls. Disclosure — reads and writes the medha/ folder of the vault named in ~/.config/medha/config.md (or MEDHA_VAULT), appends one line per action to the monthly log, and keeps nothing else; nothing leaves the machine and no network call is made."
 maintainer: BorjaIP
 tier: community
 category: automation
 requires_hermes: ">=0.23.0"
-docs_url: https://github.com/BorjaIP/medha/tree/8607eacb8a6a1c43961e2de2e71ef662a03dc78f/hermes#readme
+docs_url: https://github.com/BorjaIP/medha/tree/8583c7b170d49d6bbc1ae4e3094aace5d8f12dd1/hermes#readme
 readme: true
 platforms: [linux, macos]
 known_issues:
-  - "The plugin reads one vault, the one named in ~/.config/medha/config.md; without that file every tool answers with the path it expected instead of guessing."
-  - "Two agent sessions writing at once are serialised by scripts/medha-lock.sh, which this plugin does not ship: install the repository's scripts for the write lock."
+  - "Medha reads one vault: the one named in ~/.config/medha/config.md (or MEDHA_VAULT). With no config, every tool answers with the path it looked for instead of guessing a vault."
 capabilities:
-  provides_tools: [medha_list, medha_add, medha_done, medha_status]
+  provides_tools: [medha_list, medha_add, medha_start, medha_done, medha_status]
   provides_hooks: []
   provides_middleware: []
   requires_env: []

@@ -1196,11 +1196,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         parent's pipe FD, the retained-resource leak. On Windows a reader blocked in ``read()`` holds that
         stream's buffer lock, so another thread's close waits on it instead of raising into the read, and the
         reconcile publishing a finished session would hang the exiting one-shot (#142193). That reader
-        releases the pipe itself when its read ends (as the PTY path below accepts); stdin closes here.
-        """
-        proc, reader = session.process, session._reader_thread
-        owned = _IS_WINDOWS and reader is not None and reader.is_alive() and reader is not threading.current_thread()
+        releases the pipe itself when its read ends (as the PTY path below accepts); stdin closes here."""
+        proc = session.process
         if proc is not None:
+            reader = session._reader_thread if _IS_WINDOWS else None
+            owned = reader is not None and reader.is_alive() and reader is not threading.current_thread()
             for stream in (proc.stdout, proc.stderr, proc.stdin):
                 if stream is not None and not (owned and stream is not proc.stdin):
                     with suppress(OSError, ValueError):  # a stdin flush can hit EPIPE

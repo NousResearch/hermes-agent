@@ -6,7 +6,7 @@ tool_search / tool_describe / tool_call. Invariants: core tools (``tools.toolset
 and session-gated GUI toolsets never defer unless named in ``defer``; ANY deferrable tool
 activates the bridge (the listing scales with budget, not activation); the catalog is
 stateless — rebuilt from the live tool-defs every assembly (a session-keyed one drifts and
-silently drops tools); bridge calls route through ``model_tools.handle_function_call``.
+silently drops tools); bridge calls route through ``tools.calls.handle_function_call``.
 
 **Validation.** A ``tool_call``'s arguments are checked locally against the deferred tool's schema
 before the call is dispatched.
@@ -171,7 +171,7 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         # Validate the repaired shape dispatch will see; copy because coerce_tool_args may
         # normalize in place (dispatch re-coerces canonically).
         try:
-            from model_tools import coerce_tool_args
+            from tools.arg_coercion import coerce_tool_args
             candidate_args = coerce_tool_args(name, dict(args))
         except Exception:
             logger.debug("Deferred-argument coercion failed for %s", name, exc_info=True)
@@ -882,7 +882,7 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
     """Parse a ``tool_call`` invocation into (underlying_name, args, error_msg).
 
     Used by:
-    * the dispatcher in ``model_tools.handle_function_call``,
+    * the dispatcher in ``tools.calls.handle_function_call``,
     * the display layer (so the activity feed shows the underlying tool),
     * the trajectory recorder.
 

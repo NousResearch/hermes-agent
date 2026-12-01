@@ -46,8 +46,8 @@ def _make_agent(
     platform: str | None = None,
 ) -> AIAgent:
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs(*tool_names)),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs(*tool_names)),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("hermes_cli.config.load_config", return_value=config or {}),
         patch("hermes_cli.config.load_config_readonly", return_value=config or {}),
         patch("agent.process_bootstrap.OpenAI"),
@@ -121,7 +121,7 @@ def test_default_sequential_path_warns_repeated_exact_failure_without_blocking_e
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value=json.dumps({"error": "boom"})) as mock_hfc:
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})) as mock_hfc:
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     mock_hfc.assert_called_once()
@@ -147,7 +147,7 @@ def test_config_enabled_hard_stop_blocks_repeated_exact_failure_before_execution
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc:
+    with patch("tools.calls.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc:
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     mock_hfc.assert_not_called()
@@ -168,7 +168,7 @@ def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_mes
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value=json.dumps({"error": "boom"})):
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     assert [m["role"] for m in messages] == ["tool"]
@@ -195,7 +195,7 @@ def test_same_tool_failure_warning_tells_model_to_recover_with_tools():
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value=json.dumps({"exit_code": 1})):
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"exit_code": 1})):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     content = messages[0]["content"]
@@ -223,7 +223,7 @@ def test_config_enabled_hard_stop_concurrent_path_does_not_submit_blocked_calls_
         executed.append((name, args, kwargs["tool_call_id"]))
         return json.dumps({"ok": args["query"]})
 
-    with patch("model_tools.handle_function_call", side_effect=fake_handle):
+    with patch("tools.calls.handle_function_call", side_effect=fake_handle):
         agent._execute_tool_calls_concurrent(msg, messages, "task-1")
 
     assert executed == [("web_search", allowed_args, "c-allow")]
@@ -299,7 +299,7 @@ def test_relay_rewrite_precedes_sequential_policy_approval_checkpoint_and_dispat
             "acp_adapter.edit_approval.maybe_require_edit_approval",
             side_effect=observe_approval,
         ),
-        patch("model_tools.registry.dispatch", side_effect=dispatch),
+        patch("tools.calls.registry.dispatch", side_effect=dispatch),
     ):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
@@ -331,7 +331,7 @@ def test_relay_rewrite_is_guarded_before_dispatch_in_concurrent_path():
     agent.tool_start_callback = lambda *args: starts.append(args)
     with (
         patch("agent.relay_tools.execute", side_effect=relay_execute),
-        patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as dispatch,
+        patch("tools.calls.handle_function_call", return_value="SHOULD_NOT_RUN") as dispatch,
     ):
         agent._execute_tool_calls_concurrent(msg, messages, "task-1")
 
@@ -352,7 +352,7 @@ def test_plugin_pre_tool_block_wins_without_counting_as_toolguard_block():
             "hermes_cli.plugins._dispatch_pre_tool_call_hooks",
             return_value=("plugin policy", None),
         ),
-        patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc,
+        patch("tools.calls.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc,
     ):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
@@ -383,7 +383,7 @@ def test_context_pruned_effectful_call_blocks_before_dispatch():
     # The hook may rewrite args; the boundary is enforced on what it returns.
     with (
         patch("hermes_cli.plugins._dispatch_pre_tool_call_hooks", return_value=(None, pruned)) as plugin,
-        patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as dispatch,
+        patch("tools.calls.handle_function_call", return_value="SHOULD_NOT_RUN") as dispatch,
     ):
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
@@ -417,7 +417,7 @@ def test_read_only_tool_may_quote_current_context_prune_marker():
     msg = SimpleNamespace(content="", tool_calls=[tc])
     messages = []
 
-    with patch("model_tools.handle_function_call", return_value=json.dumps({"ok": True})) as dispatch:
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"ok": True})) as dispatch:
         agent._execute_tool_calls_sequential(msg, messages, "task-1")
 
     dispatch.assert_called_once()
@@ -438,7 +438,7 @@ def test_default_run_conversation_warns_without_guardrail_halt():
     agent.client.chat.completions.create.side_effect = responses
 
     with (
-        patch("model_tools.handle_function_call", return_value=json.dumps({"error": "boom"})) as mock_hfc,
+        patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})) as mock_hfc,
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
@@ -482,7 +482,7 @@ def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name
     ] + [_mock_response(content="done", finish_reason="stop")]
 
     with (
-        patch("model_tools.handle_function_call", side_effect=[json.dumps(result_for(i)) for i in range(7)]) as dispatch,
+        patch("tools.calls.handle_function_call", side_effect=[json.dumps(result_for(i)) for i in range(7)]) as dispatch,
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
@@ -520,7 +520,7 @@ def test_run_conversation_successful_replay_notice_lands_on_multimodal_result():
         }
 
     with (
-        patch("model_tools.handle_function_call", side_effect=envelope) as dispatch,
+        patch("tools.calls.handle_function_call", side_effect=envelope) as dispatch,
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
@@ -564,7 +564,7 @@ def test_guardrail_halt_emits_final_response_through_stream_delta_callback():
     agent._disable_streaming = True
 
     with (
-        patch("model_tools.handle_function_call", return_value=json.dumps({"error": "boom"})),
+        patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})),
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
@@ -591,7 +591,7 @@ def _run_scripted_calls(agent: AIAgent, tool: str, calls: list[dict], result: st
         for i, a in enumerate(calls)
     ] + [_mock_response(content="MODEL-ANSWERED", finish_reason="stop")]
     with (
-        patch("model_tools.handle_function_call", return_value=result) as dispatch,
+        patch("tools.calls.handle_function_call", return_value=result) as dispatch,
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),

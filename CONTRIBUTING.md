@@ -298,7 +298,6 @@ See [Package management](website/docs/reference/package-management.md) for PM co
 hermes-agent/
 ├── run_agent.py              # AIAgent facade (~1.5k LOC) — the turn loop lives in agent/conversation_loop.py + agent/turn_*.py
 ├── cli.py                    # HermesCLI class — interactive CLI orchestrator (~4.6k LOC + hermes_cli/cli_*_mixin.py)
-├── model_tools.py            # Tool orchestration (thin layer over tools/registry.py)
 ├── persistence/              # Storage contracts; persistence/sqlite/ is the SQLite backend (FTS5 search, session titles)
 ├── persistence_assembly.py   # open_persistence(): the one entry point to a profile's store
 ├── batch_runner.py           # Parallel batch processing for trajectory generation
@@ -407,7 +406,7 @@ User message → AIAgent._run_agent_loop()
 
 ### Key Design Patterns
 
-- **Self-registering tools**: Each tool file calls `registry.register()` at import time. `model_tools.py` triggers discovery by importing all tool modules.
+- **Self-registering tools**: Each tool file calls `registry.register()` at import time. `tools/schemas.py` triggers discovery by importing all tool modules.
 - **Toolset grouping**: Tools are grouped into toolsets (`web`, `terminal`, `file`, `browser`, etc.) that can be enabled/disabled per platform.
 - **Session persistence**: All conversations are stored in SQLite through the storage interface (`persistence/`, opened with `persistence_assembly.open_persistence`) with full-text search and unique session titles. Automatic per-session JSON snapshots have been removed. Existing files are left untouched; use `/save json` or `hermes sessions export` for an explicit export.
 - **Ephemeral injection**: System prompts and prefill messages are injected at API call time, never persisted to the database or logs.
@@ -484,7 +483,7 @@ registry.register(
 
 **List the module and wire it into a toolset (both required):** Add the module
 name to `_TOOL_MODULES` in `tools/registry.py`. `discover_builtin_tools()` imports
-exactly that list when `model_tools` loads, and `just check` fails when a file
+exactly that list when `tools.schemas` loads, and `just check` fails when a file
 with a top-level `registry.register(...)` call is missing from it.
 
 You must still add the tool name to the appropriate list in `tools/toolsets.py`

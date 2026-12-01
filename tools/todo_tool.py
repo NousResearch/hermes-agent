@@ -294,7 +294,7 @@ TODO_SCHEMA = {
     }
 }
 
-# Pre-rename names that replay as the Todo tool. model_tools._LEGACY_TOOL_ALIASES derives its todo
+# Pre-rename names that replay as the Todo tool. tools.calls._LEGACY_TOOL_ALIASES derives its todo
 # entries from this, so the alias map and the transcript/TUI predicates below cannot drift.
 TODO_LEGACY_ALIASES = ("todo",)
 TODO_TOOL_NAMES = frozenset((TODO_SCHEMA["name"], *TODO_LEGACY_ALIASES))

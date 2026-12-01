@@ -34,7 +34,7 @@ class _Scenario:
     there: the base clears the old turn's interrupt from the lease wait, the fix joins the old worker.
     """
 
-    def __init__(self, rotate_to=None, steer_during_wait=None):
+    def __init__(self, rotate_to=None, steer_during_wait=None, typed_during_wait=None):
         from hermes_state import SessionDB
         from run_agent import AIAgent
 
@@ -56,6 +56,7 @@ class _Scenario:
         self.rotate_to = rotate_to  # compression published a child session before the monitor gave up
         self.overlapped = False
         self.steer_during_wait = steer_during_wait  # a /steer typed while the next chat() waits
+        self.typed_during_wait = typed_during_wait  # a plain message typed while the next chat() waits
         clear = self.agent.clear_interrupt
 
         def clear_interrupt(*args, **kwargs):
@@ -65,12 +66,28 @@ class _Scenario:
             return result
 
         self.agent.clear_interrupt = clear_interrupt
+        self.interrupted = threading.Event()  # set once chat()'s monitor interrupts the agent
+        interrupt = self.agent.interrupt
+
+        def interrupt_agent(*args, **kwargs):
+            result = interrupt(*args, **kwargs)
+            self.interrupted.set()
+            return result
+
+        self.agent.interrupt = interrupt_agent
 
     def loop(self, agent, user_message, system_message, history, *args, **kwargs):
         self.turns.append({"user": user_message, "history": list(history or [])})
         if len(self.turns) > 1:
             self.overlapped = self.overlapped or bool(self.worker and self.worker.is_alive())
             self.release.set()
+            if self.typed_during_wait:
+                # A real turn's first model call: the monitor polls its queue meanwhile and would
+                # interrupt with anything waiting there.
+                self.interrupted.wait(timeout=0.5)
+                if agent._interrupt_requested:  # the loop's interrupt check stops the turn
+                    return {"final_response": "Operation interrupted.", "messages": list(history or []),
+                            "api_calls": 0, "completed": False, "interrupted": True}
             return {"final_response": "done", "messages": list(history or []), "api_calls": 1, "completed": True}
         self.worker = threading.current_thread()
         join = self.worker.join
@@ -80,6 +97,10 @@ class _Scenario:
                 return None  # chat()'s 10 s post-interrupt wait passes at once: the worker outlives it
             if self.steer_during_wait and not self.release.is_set():
                 self.agent.steer(self.steer_during_wait)
+            if self.typed_during_wait and not self.release.is_set():
+                # The TUI still shows the agent busy, so Enter routes it to the interrupt queue.
+                self.interrupted.clear()  # only an interrupt from the waited-for turn's monitor counts now
+                self.cli._interrupt_queue.put(self.typed_during_wait)
             self.release.set()
             return join(timeout)
 
@@ -171,3 +192,24 @@ def test_a_steer_the_stopping_turn_never_absorbed_still_reaches_the_model():
 
     assert [t["user"] for t in s.turns[1:]] == [INTERRUPT]
     assert s.cli._pending_input_items() == [steer], "the steer the stopping turn handed back was dropped"
+
+
+def test_a_message_typed_during_the_wait_is_answered_after_the_waited_message():
+    """A message typed while the "Waiting" notice is up must not stop the message being waited for:
+    both are answered, in the order they were typed."""
+    third = "and then summarize notes.txt"
+    s = _Scenario(typed_during_wait=third)
+    p_loop, p_creds, p_route, p_init = s.patches()
+    try:
+        with p_loop, p_creds, p_route, p_init:
+            s.cli.chat("long task that triggers compression")
+            pending = s.cli._pending_input.get_nowait()
+            s.second_chat.set()
+            assert s.cli.chat(pending) == "done", "the waited-for message was stopped before it started"
+            queued = s.cli._pending_input_items()
+            assert queued == [third], "the message typed during the wait was not queued behind it"
+            assert s.cli.chat(queued[0]) == "done"
+    finally:
+        s.release.set()
+
+    assert [t["user"] for t in s.turns[1:]] == [INTERRUPT, third]

@@ -225,11 +225,17 @@ class CLIChatTurnMixin:
         # Reset per turn; only a real interrupt flips it, so early returns leave it False.
         self._last_turn_interrupted = False
         self._last_turn_failed = False
-        if getattr(self, "_abandoned_turn", None) is not None and not wait_for_abandoned_turn(self):
-            # The interrupted turn still runs on this same agent: a second run_conversation on it
-            # would race the first. Keep the message first in line.
-            defer_message(self, message, images, voice_input)
-            return None
+        if getattr(self, "_abandoned_turn", None) is not None:
+            waited = wait_for_abandoned_turn(self)
+            # The TUI still shows a turn running while the wait is up, so anything typed then sits in
+            # the interrupt queue: this turn's monitor would take it as an interrupt and stop the
+            # message being waited for. It was typed after this message, so it goes next in line.
+            self._drain_interrupt_queue_to_pending_input()
+            if not waited:
+                # The interrupted turn still runs on this same agent: a second run_conversation on it
+                # would race the first. Keep the message first in line.
+                defer_message(self, message, images, voice_input)
+                return None
 
         if not self._ensure_runtime_credentials():
             return None

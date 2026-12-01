@@ -39,7 +39,9 @@ def _usage_failure(provider: str, failures: list[BaseException]) -> str:
     """Cause of an empty fetch for the stderr line: the fetch exception when there is one, otherwise
     the missing prerequisite."""
     if failures:
-        from agent.account_usage import describe_fetch_error
+        from agent.account_usage import UsageCredentialUnavailable, describe_fetch_error
+        if isinstance(failures[0], UsageCredentialUnavailable):
+            return str(failures[0])
         return f"the fetch failed: {describe_fetch_error(failures[0])}"
     from agent.account_usage_cache import has_account_usage
     if not has_account_usage(provider):

@@ -37,7 +37,8 @@ hook can break the write at one point alone never reaches it. And
 ``local_delete_calls_the_writer_directly`` runs the delete's writer around the boundary every
 other credential write crosses, so a writer that fails part-way through its
 read-modify-write propagates the stored secrets in its own frames; and
-``local_loads_the_auth_store_outside_the_boundary``, ``local_copies_the_record_outside_the_boundary``
+``local_takes_the_auth_lock_outside_the_boundary``, ``local_loads_the_auth_store_outside_the_boundary``,
+``local_copies_the_record_outside_the_boundary``
 and ``local_merges_the_auth_record_outside_the_boundary`` each run one step of the auth write as a
 direct call, so that step's failure surfaces in place of the port's fixed error, as
 ``local_delete_reads_the_view_outside_the_boundary`` does with the delete's read of the view it
@@ -533,6 +534,13 @@ def _local_set_auth_with(*, load_outside=False, copy_outside=False, merge_outsid
     return set_auth
 
 
+def local_takes_the_auth_lock_outside_the_boundary(monkeypatch):
+    """The auth write takes and releases today's store lock with a ``with`` around the boundary:
+    a lock that times out or cannot be opened surfaces its own error, not the port's fixed one."""
+    from hermes_secret_port_local import LocalSecretStore
+    monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with())
+
+
 def local_loads_the_auth_store_outside_the_boundary(monkeypatch):
     """The auth write loads today's store with a direct call inside the lock: a load that fails
     surfaces its own error, whatever text it carries, in place of the port's fixed one."""
@@ -842,6 +850,10 @@ MUTANTS = {
         local_delete_calls_the_writer_directly,
         "tests/conformance/secrets/test_local.py::"
         "test_a_failed_delete_is_the_ports_own_error_and_holds_no_stored_value"),
+    "local_takes_the_auth_lock_outside_the_boundary": (
+        local_takes_the_auth_lock_outside_the_boundary,
+        "tests/conformance/secrets/test_local.py::"
+        "test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own[set_auth lock-message]"),
     "local_loads_the_auth_store_outside_the_boundary": (
         local_loads_the_auth_store_outside_the_boundary,
         "tests/conformance/secrets/test_local.py::"

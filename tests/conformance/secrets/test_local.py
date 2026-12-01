@@ -334,6 +334,7 @@ _WRITE_SEAMS = {"set": ("set", "hermes_cli.config.save_env_value"),
                 "delete": ("delete", "hermes_cli.config.remove_env_value"),
                 "delete view": ("delete", "tui_gateway.launch_profile_policy.owner_secret_scope"),
                 "set_auth": ("set_auth", "hermes_cli.auth._save_auth_store"),
+                "set_auth lock": ("set_auth", "hermes_cli.auth._auth_store_lock"),
                 "set_auth load": ("set_auth", "hermes_cli.auth._load_auth_store"),
                 "set_auth merge": ("set_auth", "hermes_cli.auth._store_provider_state")}
 
@@ -444,6 +445,27 @@ def test_a_writers_exception_never_reaches_a_context_managers_exit(tmp_path, mon
         assert_no_frame_holds(_planted_here(raised), marker)
     finally:
         logger.removeHandler(kept)
+
+
+def test_a_store_lock_that_fails_to_release_fails_as_the_ports_own_error(tmp_path, monkeypatch):
+    """Releasing today's auth store lock is a step of the write as much as taking it: a release
+    that fails surfaces as the port's fixed error, with nothing chained to it."""
+    from tests.conformance.secrets.mutants import apply_mutant
+    apply_mutant(monkeypatch)  # only under test_mutants.py, which names a broken backend
+    backend, _homes, _provider = local_backend(tmp_path, monkeypatch)
+    store = backend.open("a")
+
+    @contextmanager
+    def unreleasable(*args, **kwargs):
+        yield
+        raise OSError(5, "the auth store lock could not be released")
+
+    monkeypatch.setattr("hermes_cli.auth._auth_store_lock", unreleasable)
+    with backend.bind("a"):
+        with pytest.raises(SecretWriteFailed) as failed:
+            store.set_auth(SEED_PROVIDER, {"token": "written"})
+    assert str(failed.value) == f"the credential write failed: set_auth {SEED_PROVIDER!r}"
+    assert failed.value.__cause__ is None and failed.value.__context__ is None
 
 
 def test_a_record_the_write_cannot_copy_fails_as_the_ports_own_error(tmp_path, monkeypatch):

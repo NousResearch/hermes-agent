@@ -21,14 +21,20 @@ error, never a silent fallback onto the agent level.
 from __future__ import annotations
 
 import os
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from hermes_scope import LOCAL_TENANT, current_scope
 from hermes_secret_port import (
     LEVELS, SecretAdminRefused, SecretLevelRefused, SecretPinRefused, SecretStore, SecretStoreProvider,
     write_failure,
 )
+
+
+def _enter(stack: ExitStack, lock: Callable[[], Any]) -> None:
+    """Take the lock *lock* opens onto *stack*, to be released by closing the stack."""
+    stack.enter_context(lock())
 
 
 def _fresh_home_key(path: str | Path) -> str:
@@ -226,22 +232,27 @@ class LocalSecretStore(SecretStore):
             del record
             raise refusal
         from hermes_cli import auth
+        lock = ExitStack()
         try:
-            with auth._auth_store_lock():
+            # Taking and releasing today's store lock are steps of the write too, each through the
+            # boundary: a lock that times out or cannot be opened, or fails to release, fails as the
+            # port's fixed error. The lock is entered and closed explicitly, never by a ``with``, so
+            # its ``__exit__`` is handed no exception at all — never a writer's.
+            self._run_writer("set_auth", provider, _enter, lock, auth._auth_store_lock)
+            try:
                 # Every step that touches the record's bytes runs inside the writer boundary,
                 # inside the lock — the load first, so the store parses before the record is
                 # bound in any frame below this one (today's loader logs a load failure with
                 # the live exception, and a log handler that keeps that record renders its
                 # traceback frames later — no frame it unwound holds the record), then the
-                # record's own copy, the merge into the loaded store and the atomic save. The
-                # boundary catches each step's failure before the lock's context managers
-                # unwind it: their ``__exit__`` never evaluates a writer's exception while the
-                # record is still bound in a frame below this one.
+                # record's own copy, the merge into the loaded store and the atomic save.
                 store = self._run_writer("set_auth", provider, auth._load_auth_store)
                 record_copy = self._run_writer("set_auth", provider, dict, record)
                 self._run_writer("set_auth", provider, auth._store_provider_state,
                                  store, provider, record_copy, set_active=False)
                 self._run_writer("set_auth", provider, auth._save_auth_store, store)
+            finally:
+                self._run_writer("set_auth", provider, lock.close)
         finally:
             # This frame's own bindings leave it as any error unwinds it: the record the
             # caller asked to store, the copy the write filed, and the loaded store holding

@@ -522,6 +522,7 @@ import {
   createQuitTeardownCoordinator,
   type QuitTeardownTask
 } from './quit-teardown'
+import { sendRegistryApiRequest } from './registry-api-redial'
 import {
   boundedInstallId,
   createPrimaryInstallIdResolver,
@@ -15484,32 +15485,15 @@ async function dispatchRegistryApiRequest(
   // SSH tunnel / remote dashboard. A passive read never dials, so it stays
   // OUT of the claim: an interactive open coalescing onto an in-flight
   // passive read would otherwise inherit its "no warm backend" rejection.
-  const openBackend = async () => {
-    const connection: any = request?.passive
-      ? await ensureRegistryBackend(registryConnectionId, routeProfile, '', { passive: true })
-      : await backendDialClaims.run(backendScopeKey(registryConnectionId, routeProfile), () =>
-          ensureRegistryBackend(registryConnectionId, routeProfile)
-        )
-
-    return { connection, requestPath: pathForRegistryBackendRequest(request.path, requestProfile, connection, request?.method || 'GET') }
-  }
-
-  // A gateway restart retires the instance this descriptor names; ticket minting then fails before the
-  // request is sent. Re-ensure once (never retry a request the server may have received): the same
-  // self-heal the v1 route and the WS dial already have. Without it every REST call answers
-  // "Gateway ticket bootstrap failed" until the app is restarted.
-  const { connection, requestPath, response } = await redialLocalGateway({
-    ensure: openBackend,
+  // A local descriptor a gateway restart retired re-ensures once (sendRegistryApiRequest).
+  const { connection, requestPath, response } = await sendRegistryApiRequest<any, any>({
+    ensure: () => request?.passive
+      ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { passive: true })
+      : backendDialClaims.run(backendScopeKey(registryConnectionId, routeProfile), () => ensureRegistryBackend(registryConnectionId, routeProfile)),
+    fetch: (current, currentPath) => fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
+      upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
     forget: () => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile),
-    use: async opened => ({
-      ...opened,
-      response: await fetchJsonForBackend(opened.connection, opened.requestPath, {
-        method: request?.method,
-        body: request?.body,
-        upload: request?.upload,
-        timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
-      })
-    })
+    pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET')
   })
 
   desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode)

@@ -343,6 +343,7 @@ export const arChat = {
   prompts: {
     gatewayDisconnected: 'البوابة غير متصلة',
     sudoSendFailed: 'فشل إرسال كلمة مرور sudo',
+    sudoRequestClosed: 'توقف الأمر عن انتظار كلمة المرور. شغّله مرة أخرى.',
     secretSendFailed: 'فشل إرسال السر',
     sudoTitle: 'مطلوب sudo',
     sudoDesc:

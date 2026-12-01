@@ -2745,6 +2745,7 @@
     "prompts.sudoDesc",
     "prompts.sudoInstallDesc",
     "prompts.sudoPlaceholder",
+    "prompts.sudoRequestClosed",
     "prompts.sudoSendFailed",
     "prompts.sudoTitle",
     "prompts.vaultCodeConfirm",

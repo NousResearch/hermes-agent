@@ -1,8 +1,8 @@
 name: cron-control
 repo: https://github.com/metamindedu/hermes-cron-control
-sha: 29af321769dd84f10f8d7dfe7761ff06f65252bc
+sha: 8d541912326e75552e68840dbfda8008b3814463
 subdir: ""
-description: "Windows Hermes Desktop dashboard for every local profile's cron jobs: results inbox, follow-up triage, run/job details, native notification preferences, and an English-first UI with a Korean toggle. Disclosure — reads the same-user profiles' cron jobs.json, executions.db, and Markdown run documents read-only through the local Gateway; can pause, resume, run, and delete jobs the operator selects; sends native OS notifications; opens a normal default-profile chat for a follow-up session and for approved repairs. When follow-up triage is on (default), a bounded excerpt of each new result is sent to the default profile's configured model route for classification, and job-level switches turn that model usage off; script-only results, failures, stopped runs, and unknown outcomes are classified by rules without a model. No telemetry, no credential or token access, no new port, and no startup program."
+description: "Windows Hermes Desktop dashboard for every local profile's cron jobs: results inbox, operational issues, follow-up triage with an untreated/handled queue, run and job details, native notification preferences, and an English-first UI with a Korean toggle. Disclosure — reads the same-user profiles' cron jobs.json, executions.db, and Markdown run documents read-only through the local Gateway; can pause, resume, run, and delete jobs the operator selects; sends native OS notifications; opens a normal default-profile chat for a follow-up session and for approved repairs. When follow-up triage is on (default), a bounded excerpt of each new agent result is sent to the default profile's configured model route for classification, and job-level switches turn that model usage off. Completed script-only results are never sent and receive no AI verdict; script failures and unknown outcomes use rules. Active-job failures stay in operational issues; failures of finished or paused jobs remain in result follow-up and can be marked handled without changing the verdict. No telemetry, no credential or token access, no new port, and no startup program."
 maintainer: NewMetaW
 tier: community
 category: desktop
@@ -12,6 +12,8 @@ version: "0.5.0"
 title: "Cron Control"
 platforms: [windows]
 readme: true
+screenshots:
+  - https://raw.githubusercontent.com/metamindedu/hermes-cron-control/8d541912326e75552e68840dbfda8008b3814463/docs/cron-control.png
 capabilities:
   provides_tools:
     - cron_control_review
@@ -19,3 +21,8 @@ capabilities:
     - pre_tool_call
   provides_middleware: []
   requires_env: []
+known_issues:
+  - "Windows-only; requires a running local default Gateway. Remote-Gateway mode is not supported."
+  - "Imports private Hermes core modules; a Hermes upgrade can break the plugin. Validate after upgrading."
+  - "Tools and hooks register only in the default profile; loading the entry under another profile may report declared capabilities as not registered."
+  - "AI diagnosis and follow-up triage may incur provider costs. Triage sends a bounded result excerpt to the configured model route only when enabled."

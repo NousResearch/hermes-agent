@@ -983,7 +983,9 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
             return "", ""
     status = _codex_pool_rate_limit_status() or {}
     token = str(status.get("access_token") or "")
-    return (token, _codex_pool_route_base_url(_stripped(status.get("base_url")))) if token else ("", "")
+    if not token or _codex_access_token_is_expiring(token, 0):  # an expired token cannot list either
+        return "", ""
+    return token, _codex_pool_route_base_url(_stripped(status.get("base_url")))
 
 
 def _login_openai_codex(args, pconfig: ProviderConfig, *, force_new_login: bool = False) -> None:

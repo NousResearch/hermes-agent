@@ -190,7 +190,7 @@ def test_recovery_adopts_same_account_relogin_whose_sub_changed_idp(tmp_path, mo
     # No identity refusal: the CLI pair was adopted into the store and served.
     assert "different ChatGPT workspace" not in caplog.text
     assert resolved["api_key"] == relogged
-    tokens = json.loads(auth_file.read_text())["providers"]["openai-codex"]["tokens"]
+    tokens = json.loads(auth_file.read_text(encoding="utf-8-sig"))["providers"]["openai-codex"]["tokens"]
     assert tokens["access_token"] == relogged
     assert tokens["refresh_token"] == f"rt-{suffix}"
 

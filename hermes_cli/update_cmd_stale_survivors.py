@@ -110,8 +110,9 @@ def stale_fleet_survivor_pids(fleet: list, already_signalled: set) -> list[int]:
 
 
 def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> list[int]:
-    """Drain-first restart every proven-stale gateway outside the units the restart phase left
-    running on purpose; returns the PIDs signalled.
+    """Drain-first restart every proven-stale gateway, skipping those in a unit the restart phase
+    left running on purpose (or whose cgroup cannot be read while such a unit exists); returns the
+    PIDs signalled.
 
     Bookkeeping lands in ``restart.killed_pids`` so the receipt and the survivor sweep see them.
     Never raises: verification must still finalize the receipt (with an owed restart).

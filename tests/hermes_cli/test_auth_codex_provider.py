@@ -567,6 +567,38 @@ def test_terminal_singleton_refresh_failure_refreshes_an_expired_survivor(tmp_pa
     assert hints == [survivor["access_token"]]
 
 
+def test_terminal_singleton_refresh_failure_skips_a_rejected_survivor(tmp_path, monkeypatch):
+    """Three logins: singleton and pool row 1 both rejected, row 2 healthy. The fallback must move
+    past row 1 to row 2 rather than give up, and POST each single-use refresh token at most once."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    rows = [_codex_pool_row(f"row{i}", "manual:device_code", _expired_codex_jwt(1000000000 + i), f"row{i}-rt")
+            for i in (1, 2)]
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(_expired_codex_jwt(), "rejected" + "-rt"),
+        "credential_pool": {"openai-codex": rows},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    monkeypatch.setattr("hermes_cli.auth_codex._TERMINALLY_REJECTED_CODEX_GRANTS", set(), raising=False)
+    sent = []
+    fresh = _expired_codex_jwt(4102444800)  # year 2100: not expiring
+
+    def _token_endpoint(access_token, refresh_token, *, timeout_seconds=20.0, **_kwargs):
+        sent.append(refresh_token)
+        if refresh_token != "row2-rt":
+            raise AuthError("Codex token refresh failed: Invalid refresh token.", provider="openai-codex",
+                            code="invalid_grant", relogin_required=True)
+        return {"access_token": fresh, "refresh_token": "row2-rt-next", "last_refresh": "2026-12-01T00:00:00Z"}
+
+    monkeypatch.setattr("hermes_cli.auth.refresh_codex_oauth_pure", _token_endpoint)
+
+    resolved = resolve_codex_runtime_credentials()
+    assert (resolved["api_key"], resolved["source"]) == (fresh, "credential_pool")
+    assert sorted(sent) == ["rejected" + "-rt", "row1-rt", "row2-rt"]
+
+
 def test_transient_singleton_refresh_failure_does_not_use_pool(tmp_path, monkeypatch):
     """A transient refresh failure (429 throttle) means the stored grant is still valid — the
     pool fallback is only for terminal rejections, so the error surfaces unchanged even when a

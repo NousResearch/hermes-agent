@@ -18,7 +18,7 @@ import threading
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, Iterator, List, Optional, Tuple
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError,
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL,
@@ -679,15 +679,24 @@ def resolve_codex_runtime_credentials(
         """The runtime result of a usable pool row, refreshed first when forced or expiring (never when
         read-only): a forced refresh must rotate the row, not resend its token, and an expiring survivor
         must not reach the wire expired. Reports the host the row routes to, not the ambient default: a
-        pooled gateway key paired with chatgpt.com leaks to every consumer of this result (#121486)."""
-        pool_token, pool_base = _pool_codex_credential(exclude_access_token=exclude_access_token)
-        if pool_token and not read_only and (force_refresh or (
-                refresh_if_expiring and _codex_access_token_is_expiring(pool_token, refresh_skew_seconds))):
-            from agent.credential_pool import load_pool
-            refreshed = load_pool("openai-codex").try_refresh_matching(api_key_hint=pool_token)
-            pool_token = refreshed.runtime_api_key if refreshed is not None else ""
-        return _codex_runtime_result(pool_token, source="credential_pool", last_refresh=None,
-                                     base_url=_codex_pool_route_base_url(pool_base)) if pool_token else None
+        pooled gateway key paired with chatgpt.com leaks to every consumer of this result (#121486).
+        A row whose refresh fails is skipped for the next eligible one, each tried once: stopping at the
+        first left a healthy later login unused while the caller swapped providers."""
+        tried = {exclude_access_token} - {""}
+        while True:
+            pool_token, pool_base = _pool_codex_credential(exclude_access_tokens=tried)
+            if not pool_token:
+                return None
+            if not read_only and (force_refresh or (
+                    refresh_if_expiring and _codex_access_token_is_expiring(pool_token, refresh_skew_seconds))):
+                from agent.credential_pool import load_pool
+                tried.add(pool_token)
+                refreshed = load_pool("openai-codex").try_refresh_matching(api_key_hint=pool_token)
+                if refreshed is None or not refreshed.runtime_api_key:
+                    continue
+                pool_token = refreshed.runtime_api_key
+            return _codex_runtime_result(pool_token, source="credential_pool", last_refresh=None,
+                                         base_url=_codex_pool_route_base_url(pool_base))
 
     if data is None:
         if (pooled := _pool_fallback()) is not None:
@@ -703,11 +712,8 @@ def resolve_codex_runtime_credentials(
                 clear_codex_pool_quota_cooldowns(
                     access_token=str(pool_rate_limit.get("access_token") or "").strip() or None,
                 )
-                pool_token, pool_base = _pool_codex_credential()
-                if pool_token:
-                    return _codex_runtime_result(
-                        pool_token, source="credential_pool", last_refresh=None,
-                        base_url=_codex_pool_route_base_url(pool_base))
+                if (pooled := _pool_fallback()) is not None:
+                    return pooled
             reset_at = pool_rate_limit.get("reset_at")
             in_future = isinstance(reset_at, (int, float)) and reset_at > time.time()
             raise _codex_quota_exhausted_error(int(reset_at - time.time()) if in_future else None)
@@ -1035,14 +1041,14 @@ def _pool_entries(auth_store: dict[str, Any], provider_id: str) -> Optional[list
     return entries if isinstance(entries, list) else None
 
 
-def _pool_codex_credential(exclude_access_token: str = "") -> tuple[str, str]:
+def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple[str, str]:
     """``(access_token, row base_url)`` of the first pool entry with a non-empty access_token that is
     not in an exhaustion cooldown window, so the caller routes the token to the host that row belongs
     to; ``("", "")`` when none is usable.
 
-    ``exclude_access_token`` skips the entry mirroring a dead singleton: after a terminal singleton
+    ``exclude_access_tokens`` skips the entry mirroring a dead singleton (after a terminal singleton
     refresh failure that row carries the same expired token, so returning it would replay the
-    failure instead of finding a healthy survivor (#136151).
+    failure instead of finding a healthy survivor, #136151) and rows whose refresh already failed.
 
     Fallback for ``resolve_codex_runtime_credentials`` when the singleton has no creds; reads
     through ``read_credential_pool`` so a profile inherits the global-root pool (#34143)."""
@@ -1058,7 +1064,7 @@ def _pool_codex_credential(exclude_access_token: str = "") -> tuple[str, str]:
             # A revoked (DEAD) row never serves a request: resolving it made model pickers list
             # fallback models while a healthy row sat behind it (#140838).
             if _nonempty_str(token) and not in_cooldown and entry.get("last_status") != "dead":
-                if exclude_access_token and token.strip() == exclude_access_token:
+                if token.strip() in exclude_access_tokens:
                     continue
                 return token.strip(), _stripped(entry.get("base_url"))
     except Exception:

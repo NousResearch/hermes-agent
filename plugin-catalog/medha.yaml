@@ -7,7 +7,7 @@ version: "0.2.0"
 description: "The board is for the human, the receipts are for the agent. Medha keeps your tasks in the Obsidian vault you already have, as Markdown, and records in every closed task which agent closed it, in which session and with what result. Adds medha_list, medha_add, medha_done and medha_status so an agent can read the board, append a task and close one with its receipt, scoped by project or by the repository it is working in. No database, no service, no LLM calls. Disclosure — reads and writes the medha/ folder of the vault named in ~/.config/medha/config.md (or MEDHA_VAULT), appends one line per action to the monthly log, and keeps nothing else; nothing leaves the machine and no network call is made."
 maintainer: BorjaIP
 tier: community
-category: productivity
+category: automation
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/BorjaIP/medha/tree/8607eacb8a6a1c43961e2de2e71ef662a03dc78f/hermes#readme
 readme: true

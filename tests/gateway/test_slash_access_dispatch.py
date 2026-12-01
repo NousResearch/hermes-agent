@@ -346,6 +346,34 @@ async def test_whatsapp_group_admin_listed_by_phone_is_admin_under_any_id_form(s
     assert runner._resume_caller_is_admin(source) is is_admin
 
 
+@pytest.mark.parametrize(("listed_phone", "is_admin"), [("15550000001", True), ("15550000002", False)])
+def test_routed_whatsapp_admin_resolves_against_the_receiving_bridge(tmp_path, monkeypatch, listed_phone, is_admin):
+    """A routed turn runs in the served profile's scope, but the LID is resolved by the bridge that
+    RECEIVED it: a conflicting mapping in the served profile's own bridge must not grant admin."""
+    from gateway import whatsapp_identity
+    from gateway.run import _profile_runtime_scope
+
+    monkeypatch.setattr(whatsapp_identity, "_BRIDGE_SESSION_DIRS", {})
+    lid = "999999999999999"
+    launch_home = tmp_path / "owner-home"
+    profile_home = launch_home / "profiles" / "work"
+    for home, phone in ((launch_home, "15550000001"), (profile_home, "15550000002")):
+        bridge_dir = tmp_path / f"wa-{phone}"
+        bridge_dir.mkdir(parents=True)
+        (bridge_dir / f"lid-mapping-{lid}_reverse.json").write_text(json.dumps(phone), encoding="utf-8")
+        whatsapp_identity.register_bridge_session_dir(home, bridge_dir)
+    monkeypatch.setenv("HERMES_HOME", str(launch_home))
+    runner = _make_runner(platform=Platform.WHATSAPP, multiplex_profiles=True, platform_extra={
+        "group_allow_admin_from": [listed_phone], "group_user_allowed_commands": []})
+    source = _make_source(platform=Platform.WHATSAPP, user_id=f"{lid}@lid", chat_type="group",
+                          chat_id="120363428948689789@g.us", profile="work")
+    source._identity = RoutingIdentity(transport_profile="primary", runtime_profile="work",
+                                       authorization_home=launch_home, runtime_home=profile_home)
+
+    with _profile_runtime_scope(profile_home, hydrate_secrets=False):
+        assert (runner._check_slash_access(source, "restart") is None) is is_admin
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("typed", ["/my_tool", "/my-tool"])
 async def test_non_admin_denied_a_plugin_command_under_either_separator(monkeypatch, typed):

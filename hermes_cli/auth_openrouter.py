@@ -108,3 +108,13 @@ def _openrouter_pkce_login(*, open_browser: bool = True, timeout_seconds: float 
         code = _openrouter_loopback_code(params, open_browser=open_browser, timeout_seconds=timeout_seconds)
     print("Exchanging the authorization code for an OpenRouter API key...")
     return {"api_key": _openrouter_exchange_code(code, code_verifier)}
+
+
+def get_openrouter_auth_status() -> dict[str, Any]:
+    """``hermes auth status openrouter``: OpenRouter is absent from PROVIDER_REGISTRY (its model flow
+    synthesizes the same pconfig), so it gets the API-key resolution every registry provider gets:
+    the env var, then the credential pool a ``hermes auth add openrouter`` key lands in."""
+    from hermes_cli.auth import ProviderConfig, get_api_key_provider_status
+
+    return get_api_key_provider_status("openrouter", ProviderConfig(
+        id="openrouter", name="OpenRouter", auth_type="api_key", api_key_env_vars=("OPENROUTER_API_KEY",)))

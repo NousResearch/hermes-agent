@@ -898,7 +898,11 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
         self._background_tasks.add(task)  # tracked for shutdown drain
     if hasattr(task, "add_done_callback"):
         task.add_done_callback(self._background_tasks.discard)
-    return _accepted_response(run_id, "started", gateway_session_key, replayed=False)
+    # The 202 echoes the status this run actually holds, not a bare "started" the run vocabulary
+    # never uses: the record written above says "queued", and so does the first GET /v1/runs/{id}.
+    # The execute task is only scheduled here, so it cannot have advanced the status yet.
+    accepted = self._run_statuses.get(run_id, {}).get("status") or "queued"
+    return _accepted_response(run_id, accepted, gateway_session_key, replayed=False)
 
 
 def _retarget_to_delivered_chat(self, launch: _RunLaunch, admitted) -> None:
@@ -1013,6 +1017,14 @@ def _make_approval_notify(self, run: _RunLaunch, *, _api_server) -> Callable[[di
     return _approval_notify
 
 
+# A live Bot Chat receipt's own state -> the run status ``GET /v1/runs/{id}`` reports for it. The
+# non-Bot-Chat lane answers the same endpoint from ``run_projection``
+# (``api_server_authority_runs.py``), which maps a queued admission to ``queued``; this lane used to
+# publish ``running`` at admission time, so one API reported two contracts for the same situation.
+# Anything else (a receipt already settling) is the owner's turn running, as before.
+_LIVE_RECEIPT_RUN_STATUS = {"queued": "queued", "claimed": "running"}
+
+
 async def _execute_run_via_live_owner(self, run: _RunLaunch, home, record: dict[str, Any], *, _api_server) -> None:
     """Drive a run whose turn a live Bot Chat owner is executing, from that owner's mailbox receipt.
 
@@ -1023,6 +1035,7 @@ async def _execute_run_via_live_owner(self, run: _RunLaunch, home, record: dict[
     run without an in-process agent is not interruptible here.
     """
     from gateway.platforms.api_server_bot_chat import await_live_delivery
+    from tools.bot_live_delivery import notify_progress
 
     run_id = run.run_id
     delivery_id = record["delivery_id"]
@@ -1036,10 +1049,38 @@ async def _execute_run_via_live_owner(self, run: _RunLaunch, home, record: dict[
         with suppress(Exception):
             run.put_event(_run_event(run_id, f"run.{status}", **fields))
 
+    # What was published last, so a poll that reads an unchanged receipt does not rewrite the
+    # record (and, for a run under an idempotency key, re-persist it) every half second.
+    published: dict[str, str] = {}
+
+    def _publish(current: dict[str, Any]) -> None:
+        """Mirror the receipt's own state into the run status while the turn is still pending.
+
+        A receipt that is already settling keeps whatever status the run holds: the terminal word
+        belongs to ``_finish``, never to a poll. So does ``stopping``, which ``_handle_stop_run``
+        publishes from another task while this wait is still live: a stop that lands in the same
+        pass the owner claims the admission would otherwise be walked back to ``running``, and a
+        poller would read a turn that started after it was stopped. The delivery/admission ids are
+        still published in both cases, so a refused admission's handle reaches the sender."""
+        held = str(self._run_statuses.get(run_id, {}).get("status") or "queued")
+        decided = run_id in self._stopping_run_ids or held in TERMINAL_STATUSES
+        pending = None if decided else _LIVE_RECEIPT_RUN_STATUS.get(str(current.get("status") or ""))
+        status = pending or held
+        admission_id = str(current.get("retry_admission_id") or current.get("admission_id") or "")
+        if published.get("status") == status and published.get("admission_id") == admission_id:
+            return
+        published.update(status=status, admission_id=admission_id)
+        self._set_run_status(run_id, status, delivery_id=delivery_id,
+                             **({"admission_id": admission_id} if admission_id else {}))
+
     try:
-        self._set_run_status(run_id, "running", delivery_id=delivery_id)
+        # Through ``notify_progress`` like every publish inside the wait: the same callback
+        # answers to the same rule either side of it, and a status store that cannot be written
+        # must not fail the caller's turn before the owner has even been asked.
+        notify_progress(_publish, record)
         record = await await_live_delivery(
-            self, home, record, None, should_stop=lambda: run_id in self._stopping_run_ids)
+            self, home, record, None, should_stop=lambda: run_id in self._stopping_run_ids,
+            on_record=_publish)
         if record["status"] in ("queued", "claimed"):
             _finish("cancelled", completed=False, partial=False, interrupted=True)
             return

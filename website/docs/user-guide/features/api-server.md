@@ -480,9 +480,12 @@ Create a new agent run. Returns a `run_id` that can be used to subscribe to prog
 ```json
 {
   "run_id": "run_abc123",
-  "status": "started"
+  "status": "queued",
+  "replayed": false
 }
 ```
+
+`status` is the status the run record actually holds at admission, the same word the first `GET /v1/runs/{run_id}` answers — `queued` for a freshly admitted run, and for an idempotent replay whatever the original run has reached by then. Clients must read it as a run status (the vocabulary `GET /v1/runs/{run_id}` below uses), not as a fixed acknowledgement string.
 
 Runs accept a simple `input` string and optional `session_id`, `instructions`, `conversation_history`, or `previous_response_id`. When `session_id` is provided, Hermes surfaces it in the run status so external UIs can correlate runs with their own conversation IDs.
 

@@ -164,23 +164,29 @@ async def admit_peer_turn(runner, session_id, message, author):
     return home, record
 
 
-async def await_live_delivery(adapter, home, record, timeout, *, should_stop=None):
+async def await_live_delivery(adapter, home, record, timeout, *, should_stop=None, on_record=None):
     """Wait for a live Bot Chat receipt through whichever door admitted it: the authority FIFO
-    (in-process waiter) or the legacy owner mailbox (``await_delivery_async``)."""
+    (in-process waiter) or the legacy owner mailbox (``await_delivery_async``).
+
+    ``on_record`` sees every re-read of the receipt, through either door, so a caller can publish
+    the delivery's progress (queued -> claimed) while the wait is still in flight."""
     authority = _authority(adapter.gateway_runner)
     if authority is not None and record.get('admission_id'):
-        return await await_peer_receipt(authority, record, timeout, should_stop=should_stop)
+        return await await_peer_receipt(
+            authority, record, timeout, should_stop=should_stop, on_record=on_record)
     from tools.bot_live_delivery import await_delivery_async
-    return await await_delivery_async(home, record['delivery_id'], timeout, should_stop=should_stop) or record
+    return await await_delivery_async(
+        home, record['delivery_id'], timeout, should_stop=should_stop, on_record=on_record) or record
 
 
-async def await_peer_receipt(authority, record, timeout, *, should_stop=None):
+async def await_peer_receipt(authority, record, timeout, *, should_stop=None, on_record=None):
     """The delivery's receipt after it settles for good, *timeout* lapses, or *should_stop* says so.
 
     Each pass re-reads which admission is live (``peer_wait_admission``): after a transient failure
     the owner admits ONE retry, whose id is the only future that fires again; the original's interim
     ``failed`` (retry still eligible) reads as pending, never as the answer."""
     from gateway.session_bot import peer_wait_admission
+    from tools.bot_live_delivery import notify_progress
     if record['status'] not in _PENDING:
         return record
     loop = asyncio.get_running_loop()
@@ -198,6 +204,7 @@ async def await_peer_receipt(authority, record, timeout, *, should_stop=None):
             continue  # The original settled failed after the live read: re-derive (its retry may be owed).
         if interim:
             current['status'] = 'claimed'  # the retry is being admitted
+        notify_progress(on_record, current)
         if live is None or current['status'] not in _PENDING:
             await _owner_published(authority, record, deadline)
             return current

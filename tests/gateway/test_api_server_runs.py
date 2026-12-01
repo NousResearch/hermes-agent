@@ -249,7 +249,7 @@ class TestStartRun:
                 resp = await cli.post("/v1/runs", json={"input": "hello"})
                 assert resp.status == 202
                 data = await resp.json()
-                assert data["status"] == "started"
+                assert data["status"] == "queued"  # the record's status, not "started"
                 assert data["run_id"].startswith("run_")
 
                 status_resp = await cli.get(f"/v1/runs/{data['run_id']}")

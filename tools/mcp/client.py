@@ -441,7 +441,8 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         self._last_park_line: Optional[str] = None  # last park WARNING text; identical re-parks log at DEBUG
         # (token storage, credential stamp) while parked on an OAuth failure; see _arm_auth_park.
         self._auth_park: Optional[tuple] = None
-        # Digest of the connection inputs a header-authenticated HTTP server got 401/403 with; while set,
+        # Digest of the connection inputs (URL, headers, auth mode, client certificate) a header-authenticated
+        # HTTP server got 401/403 with; while set,
         # unattended park wakes are skipped as long as the inputs on disk are unchanged (see _arm_header_auth_park).
         self._header_auth_park: Optional[str] = None
         self._sends_header_credentials = False  # whether the current HTTP attempt carries configured headers

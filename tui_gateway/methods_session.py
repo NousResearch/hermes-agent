@@ -7,6 +7,8 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
+from .resume import read_with_retry as _resume_read_with_retry
+from .resume import read_history as _resume_read_history
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -586,11 +588,7 @@ class _Resume:
         necessary also discarded the busy-queue, so retire never-drained accept rows (#125577)
         here — with #128508 the reopen no longer runs on this path and the marked row would stay
         active and visible until the next send."""
-        self.persistence.sessions.retire_undrained_queue_rows(self.target)
-        if self.omit_messages:
-            return self.child_history(repair=True), []
-        resume = self.persistence.messages.read_resume_conversations(self.target)
-        return [m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display]
+        return _resume_read_history(self.persistence, self.target, omit_messages=self.omit_messages)
 
     def display_prefix(self) -> list:
         """Ancestor display rows (model-fed history drops a dangling tool-call tail — display keeps it)."""
@@ -816,9 +814,11 @@ def _resume_lazy(ctx: _Resume) -> dict:
         # Read-only mount (#85303): an ended row stays ended; the first real turn reopens it.
         # But a restart discarded the busy-queue — retire never-drained accept rows (#125577)
         # or the marked row stays active and visible until the next send.
-        ctx.persistence.sessions.retire_undrained_queue_rows(ctx.target)
-        # repair_alternation heals a durable ``user;user`` once here.
-        history = ctx.child_history(repair=True)
+        def read():
+            ctx.persistence.sessions.retire_undrained_queue_rows(ctx.target)
+            # repair_alternation heals a durable ``user;user`` once here.
+            return ctx.child_history(repair=True)
+        history = _resume_read_with_retry(read)
     except Exception as e:
         return _err(ctx.rid, 5000, resume_failed_message(e))
     record = ctx.record(source, cwd, history, lazy=True, todo_state=_todo_state_from_history(history))

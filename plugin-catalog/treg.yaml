@@ -1,9 +1,9 @@
 name: treg
 title: Treg
 repo: https://github.com/superdesigndev/treg
-sha: b3ddfd3a0d93e03f5233a87052af4a831ccfc34c
+sha: 2651593c77a743f5c7526f9f74c36a32f6f5f1f4
 subdir: plugins/copilot
-version: "0.31.0"
+version: "0.33.0"
 maintainer: superdesigndev
 tier: community
 category: tools
@@ -15,7 +15,7 @@ docs_url: https://treg.to/agents/hermes
 image: https://raw.githubusercontent.com/superdesigndev/treg/4b4d16db49f4138552022771994600f4daf21a2b/src/treg/web/media/brand/logo-400.png
 readme: false
 known_issues:
-  - "Configure OAuth or a scoped team token for the treg MCP server in Hermes. The shared skill includes Copilot-specific setup notes. Use the linked Hermes guide for setup."
+  - "Connect with OAuth or a scoped team token. For OAuth, follow both commands in the Hermes setup guide to keep approval prompts enabled on the profile."
 capabilities:
   provides_tools: []
   provides_hooks: []

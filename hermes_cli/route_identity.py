@@ -60,7 +60,8 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     host (a proxy, a LAN server) — nothing here can say whose it is. Offline: the registry lookup
     never fetches the models.dev catalog.
     """
-    from hermes_cli.providers import get_provider, normalize_provider, resolve_custom_provider, resolve_user_provider
+    from hermes_cli.providers import (
+        get_provider, normalize_host_provider, normalize_provider, resolve_custom_provider, resolve_user_provider)
     from utils import base_url_hostname
 
     host = base_url_hostname(str(base_url or ""))
@@ -86,7 +87,7 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     inferred = _infer_provider_from_url(str(base_url))
     if inferred is None:
         return None
-    return normalize_provider(inferred) == canonical
+    return normalize_host_provider(inferred) == canonical
 
 
 def provider_bound_base_url(provider: Any, base_url: Any) -> Optional[str]:

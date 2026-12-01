@@ -411,7 +411,10 @@ class ModalEnvironment(BaseEnvironment):
             return
         if self._sync_manager:
             logger.info("Modal: syncing files from sandbox...")
-            self._sync_manager.sync_back()
+            try:
+                self._sync_manager.sync_back()
+            except Exception as e:  # the sandbox is still snapshotted and terminated below
+                logger.warning("Modal: sync_back failed: %s", e, exc_info=True)
         if self._persistent:
             async def _snapshot():
                 # ttl=None: the SDK default (30 days) would silently expire an idle

@@ -11,6 +11,7 @@ instead of blocking an event loop or re-taking a lock its own thread holds (#158
 import asyncio
 import contextlib
 import contextvars
+import logging
 import threading
 from pathlib import Path
 from typing import Callable
@@ -19,6 +20,8 @@ from agent.runtime_scope import bind_profile_scope
 from hermes_cli.config_backend import ConfigBackendUnavailable  # a SystemExit: a config-plane outage
 from hermes_constants import get_hermes_home
 from tools.environments.sandbox_scope import hosted_scope
+
+logger = logging.getLogger(__name__)
 
 _TEARDOWN_STATE = threading.local()
 # Reentrant: a GC pass can fire while this thread holds it (an allocation inside
@@ -37,10 +40,10 @@ def profile_home_scope(home):
     and a hosted activity may not switch profiles. External secret sources are not hydrated; the
     body only needs the profile's paths and its own ``.env``. The no-op for the home in effect
     keeps a same-profile finalizer that runs inline away from the profile loaders and their locks
-    (``load_env_file``), which the collecting thread may be holding. A config-backend outage while
-    binding (``ConfigBackendUnavailable``, a ``SystemExit``) raises ``RuntimeError`` instead, so
-    callers fail the teardown or sync as for any other error rather than end their thread, and the
-    body never runs against another profile's files.
+    (``load_env_file``), which the collecting thread may be holding. When the config backend is
+    unavailable for the bind (``ConfigBackendUnavailable``, a ``SystemExit`` that would end the
+    caller's thread), the body runs in the profile already in effect, as it did before teardown
+    was owner-bound: the sandbox still gets terminated, and its files land in that profile.
     """
     if home is None or hosted_scope() is not None or Path(home) == get_hermes_home():
         yield
@@ -48,8 +51,9 @@ def profile_home_scope(home):
     with contextlib.ExitStack() as bound:
         try:
             bound.enter_context(bind_profile_scope(home, hydrate_secrets=False))
-        except ConfigBackendUnavailable as exc:
-            raise RuntimeError(f"cannot bind profile {home}: its config is unavailable") from exc
+        except ConfigBackendUnavailable:
+            logger.warning("Config for profile %s is unavailable; running its teardown in %s instead",
+                           home, get_hermes_home(), exc_info=True)
         yield
 
 
@@ -94,7 +98,8 @@ def finalizer_must_hand_off(env) -> bool:
 
 def start_finalizer_worker(run: Callable[[], None], *, name: str, owner_home) -> None:
     """Run *run* on a daemon worker that :func:`wait_for_finalizers` waits for, counted before it
-    starts so a drain never misses one that has not run yet.
+    starts so a drain never misses one that has not run yet. The worker counts itself down when it
+    finishes; only a ``start()`` that refused to create the thread counts down here.
 
     An env of the profile in effect here (or of no recorded profile) runs in a copy of this
     thread's context: its secrets and terminal policy are the ones an inline cleanup would have
@@ -104,20 +109,11 @@ def start_finalizer_worker(run: Callable[[], None], *, name: str, owner_home) ->
     global _finalizers_pending
     same_profile = owner_home is None or Path(owner_home) == get_hermes_home()
     context = contextvars.copy_context() if same_profile else contextvars.Context()
-    settled = threading.Lock()
-
-    def done() -> None:  # exactly once, whether the worker finishes or never got going
-        global _finalizers_pending
-        if settled.acquire(blocking=False):
-            with _FINALIZERS:
-                _finalizers_pending -= 1
-                _FINALIZERS.notify_all()
-
     def main() -> None:
         try:
             context.run(run)
         finally:
-            done()
+            _finalizer_done()
 
     # health: allow HX012 -- the context is chosen above: a copy for the same profile, else empty
     worker = threading.Thread(target=main, daemon=True, name=name)
@@ -125,9 +121,16 @@ def start_finalizer_worker(run: Callable[[], None], *, name: str, owner_home) ->
         _finalizers_pending += 1
     try:
         worker.start()
-    except BaseException:
-        done()
+    except RuntimeError:  # the thread was never created, so main() will not count it down
+        _finalizer_done()
         raise
+
+
+def _finalizer_done() -> None:
+    global _finalizers_pending
+    with _FINALIZERS:
+        _finalizers_pending -= 1
+        _FINALIZERS.notify_all()
 
 
 def wait_for_finalizers(timeout: float) -> bool:

@@ -290,7 +290,8 @@ async def test_a_wait_asked_for_in_a_late_goodbye_reply_outlasts_a_wake_beat_tha
             await watcher.polls_on()
             reporter.goodbye()
             await async_wait_until(on_the_wire.is_set, timeout=5, what="the goodbye on the wire")
-            goodbye.extend(asyncio.all_tasks() - {asyncio.current_task(), watcher.task})
+            goodbye.extend(reporter._goodbyes)
+            assert len(goodbye) == 1
 
             failing.append(fails)
             reporter.awake()

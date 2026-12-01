@@ -55,17 +55,20 @@ def test_finished_higher_priority_probe_wins_when_yielded_last(zai_home, monkeyp
     ("coding-global", "https://api.z.ai/api/coding/paas/v4", 200, "https://api.z.ai/api/coding/paas/v4"),
 ])
 def test_generic_pick_cached_by_the_old_order_is_probed_again(zai_home, monkeypatch, cached_id, cached_url, status, expected):
-    home, probed = zai_home
+    home, _probed = zai_home
+    from hermes_cli import auth
     import hermes_cli.auth_zai_kimi as zai_kimi
-    monkeypatch.setattr(zai_kimi.httpx, "post", lambda url, **_kw: probed.append(url) or _Resp(status))
+    monkeypatch.setattr(zai_kimi.httpx, "post", lambda url, **_kw: _Resp(status))
+    # Count detections, not HTTP calls: a won detection leaves its slower probes running.
+    detections = []
+    detect = auth.detect_zai_endpoint
+    monkeypatch.setattr(auth, "detect_zai_endpoint", lambda *a, **kw: detections.append(1) or detect(*a, **kw))
     key = "id.planandwallet"
     cached = {"base_url": cached_url, "endpoint_id": cached_id, "key_hash": hashlib.sha256(key.encode()).hexdigest()[:16]}
     store = {"version": 1, "providers": {"zai": {"detected_endpoint": cached}}}
     (home / "auth.json").write_text(json.dumps(store), encoding="utf-8")
     monkeypatch.setenv("GLM_API_KEY", key)
-    from hermes_cli.auth import resolve_api_key_provider_credentials
 
-    assert resolve_api_key_provider_credentials("zai")["base_url"] == expected
-    first_round = len(probed)
-    assert resolve_api_key_provider_credentials("zai")["base_url"] == expected
-    assert (bool(first_round), len(probed)) == (not cached_id.startswith("coding-"), first_round)
+    assert auth.resolve_api_key_provider_credentials("zai")["base_url"] == expected
+    assert auth.resolve_api_key_provider_credentials("zai")["base_url"] == expected
+    assert len(detections) == (0 if cached_id.startswith("coding-") else 1)

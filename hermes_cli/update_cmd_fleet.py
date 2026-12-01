@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time as _time
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -804,8 +805,9 @@ def _service_unit_supports_graceful_sigusr1_restart(svc_name: str) -> bool:
     return svc_name == "hermes-gateway" or svc_name.startswith("hermes-gateway-")
 
 
-def _warn_incomplete_gateway_fleet_restart(failed_units: list) -> None:
-    """Print an explicit incomplete-update warning for unrestarted units."""
+def _warn_incomplete_gateway_fleet_restart(failed_units: list, left_running: Collection[str] = ()) -> None:
+    """Print an explicit incomplete-update warning for unrestarted units; *left_running* system units
+    (already given their root repair) are excluded from the ``sudo systemctl restart`` advice."""
     from hermes_cli.gateway import is_macos
     if not failed_units:
         return
@@ -829,7 +831,9 @@ def _warn_incomplete_gateway_fleet_restart(failed_units: list) -> None:
     print("    hermes gateway status")
     if any(not name.startswith("ai.hermes.") for name in ordered):
         print("    systemctl --user restart <unit>   # user-scope")
-        print("    sudo systemctl restart <unit>     # system-scope")
+        not_system = sorted(set(left_running) & set(ordered))
+        exception = f" (not {', '.join(not_system)}: use the root command above)" if not_system else ""
+        print(f"    sudo systemctl restart <unit>     # system-scope{exception}")
     if any(name.startswith("ai.hermes.") for name in ordered):
         print("    launchctl kickstart -k gui/$UID/<label>   # macOS (or user/$UID)")
 
@@ -1292,12 +1296,12 @@ def _repair_unit_without_fatal_exit_park(svc_name: str, scope: str) -> None:
 def _restart_one_systemd_gateway_unit(
     svc_name: str, *, scope: str, scope_cmd: list, drain_budget: float, _manage_cmd_cache: dict,
     restarted_services: list, failed_or_stale_units: list, self_restart_pending: set | None = None,
-    left_running: dict | None = None,
+    left_running: set | None = None,
 ) -> None:
     """Restart one active systemd gateway/serve unit: graceful SIGUSR1 drain, then forced restart.
 
     Appends settled names to ``restarted_services`` and failures to ``failed_or_stale_units``; a
-    unit left on its stale ``ExecStart`` also goes to ``left_running`` (name -> MainPID, 0 if unread).
+    unit left on its stale ``ExecStart`` is also added to ``left_running`` when the caller passes it.
     """
     check = _systemctl(scope_cmd + ["is-active", svc_name], timeout=5)
     if check.stdout.strip() != "active":
@@ -1311,7 +1315,7 @@ def _restart_one_systemd_gateway_unit(
         failed_or_stale_units.append(svc_name)
         warn_stale_system_unit_left_running(svc_name, unit_home)
         if left_running is not None:
-            left_running[svc_name] = _unit_main_pid(scope_cmd, svc_name)
+            left_running.add(svc_name)
         return
 
     # None ⇒ no non-interactive privilege path; avoid manage-units verbs
@@ -1537,10 +1541,10 @@ class _GatewayRestartOutcome:
     #: (``_drain_or_signal_gateway_for_update`` branch 1): they restart only after this process
     #: exits, so the fleet matrix renders them as pending instead of STALE (#119597).
     self_restart_pending_pids: set = field(default_factory=set)
-    #: System units left running because restarting them would boot a stale runtime (#151375),
-    #: name -> MainPID: the stale-survivor escalation must not drain them into that same respawn,
-    #: and the generic ``systemctl restart`` advice must not name them (it boots that runtime).
-    left_running_units: dict = field(default_factory=dict)
+    #: System units left running because their installed ``ExecStart`` differs from the generated one
+    #: (#151375): the stale-survivor escalation must not drain their gateways into a respawn of that
+    #: command, and the generic ``sudo systemctl restart`` advice must not point at them.
+    left_running_units: set = field(default_factory=set)
     #: Units the restart phase itself could not restart. Verification warns about the ones its fleet
     #: probe does not prove current: a timed-out ``systemctl`` call can still bring its unit up. Not
     #: ``failed_or_stale_units``: the Windows resume merge and an aborted phase add to that list, and

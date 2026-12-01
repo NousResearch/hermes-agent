@@ -11,9 +11,10 @@ Before the drain, a non-root update checks its own home's system unit: when the 
 ``ExecStart`` differs from the command this install generates, restarting it (sudo, or a SIGUSR1
 drain plus ``Restart=always``) can boot the previous interpreter against the new dependency
 environment while the update reports success (#151375). This update cannot rewrite /etc, so the
-restart phase leaves that unit running, reports it with the root command that refreshes it, and
-this escalation does not signal it. Drift outside ``ExecStart``, a unit the check cannot read and
-a unit the commit-point pause already restarted restart as before.
+restart phase leaves that unit running and reports it with the root command that refreshes it,
+and this escalation skips the gateways in that unit's cgroup. Drift outside ``ExecStart`` and a
+unit the check cannot read restart as before; a unit the commit-point pause already restarted
+never reaches the check.
 """
 
 from __future__ import annotations
@@ -65,7 +66,7 @@ def _stale_own_system_unit_home(svc_name: str) -> str | None:
     if not unit_path.exists():
         return None
     installed = _definition_command(unit_path)
-    # The unit file has no ExecStart line: nothing to compare.
+    # No ExecStart command in the unit file: nothing to compare.
     if not installed or systemd_unit_is_current(system=True):
         return None
     # systemd_unit_is_current adopted the unit's HERMES_HOME, if it pins one.
@@ -74,7 +75,7 @@ def _stale_own_system_unit_home(svc_name: str) -> str | None:
 
 
 def warn_stale_system_unit_left_running(svc_name: str, unit_home: str) -> None:
-    # sudo resets HERMES_HOME, and the home names the unit (hashed service names), so pin it.
+    # sudo normally drops HERMES_HOME, and the home names the unit (hashed service names): pin it.
     home_arg = f"env HERMES_HOME={shlex.quote(unit_home)} " if unit_home else ""
     print(
         f"  ⚠ {svc_name} launches a different command than this Hermes install generates, and this\n"
@@ -85,18 +86,17 @@ def warn_stale_system_unit_left_running(svc_name: str, unit_home: str) -> None:
     )
 
 
-def _left_running_pids(restart) -> set[int] | None:
-    """MainPIDs of the units left running, re-read in case systemd respawned one; None when one
-    cannot be read."""
-    from hermes_cli.update_cmd_fleet import _unit_main_pid
+def _in_left_running_unit(pid: int, units) -> bool:
+    """Whether *pid* runs in the cgroup of a system unit left on its old command. The cgroup, not
+    a MainPID, so a respawn cannot hide it; an unreadable cgroup counts as inside."""
+    if not units:
+        return False
+    from hermes_cli.update_cmd_posix_pause import _pid_cgroup
 
-    pids: set[int] = set()
-    for unit, recorded in restart.left_running_units.items():
-        pid = _unit_main_pid(["systemctl"], unit) or recorded
-        if pid <= 0:
-            return None
-        pids.add(pid)
-    return pids
+    cgroup = _pid_cgroup(pid)
+    if cgroup is None:
+        return True
+    return "/user@" not in cgroup and any(f"{unit}.service" in cgroup.split("/") for unit in units)
 
 
 def stale_fleet_survivor_pids(fleet: list, already_signalled: set) -> list[int]:
@@ -110,7 +110,7 @@ def stale_fleet_survivor_pids(fleet: list, already_signalled: set) -> list[int]:
 
 
 def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> list[int]:
-    """Drain-first restart every proven-stale gateway except the units the restart phase left
+    """Drain-first restart every proven-stale gateway outside the units the restart phase left
     running on purpose; returns the PIDs signalled.
 
     Bookkeeping lands in ``restart.killed_pids`` so the receipt and the survivor sweep see them.
@@ -118,16 +118,9 @@ def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> l
     """
     from hermes_cli.update_cmd_fleet import _drain_or_signal_gateway_for_update, _restart_left_pending, _signalled_identity
 
-    pids = stale_fleet_survivor_pids(fleet, set(restart.killed_pids))
-    if not pids:
-        return []
-    left_running = _left_running_pids(restart)
-    if left_running is None:
-        # Any stale row may be that unit's gateway, and a drain respawns its old ExecStart.
-        print("  ⚠ Not restarting stale gateways: the MainPID of a unit left on its old command could not be read.\n"
-              "    Restart them once that unit is refreshed (root command above).")
-        return []
-    pids = [pid for pid in pids if pid not in left_running]
+    left_running = restart.left_running_units
+    pids = [pid for pid in stale_fleet_survivor_pids(fleet, set(restart.killed_pids))
+            if not _in_left_running_unit(pid, left_running)]
     if not pids:
         return []
     try:

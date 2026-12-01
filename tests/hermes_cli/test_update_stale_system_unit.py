@@ -55,25 +55,25 @@ def test_stale_exec_start_is_left_running_and_reported(tmp_path, monkeypatch, ca
 
     assert (out.restarted_services, out.failed_or_stale_units, mutating, drained) == ([], [svc], [], [])
     assert f"sudo env HERMES_HOME={tmp_path / 'hermes-home'} hermes gateway restart --system" in capsys.readouterr().out
-    # Fleet verification then sees the untouched gateway on the old SHA: it must not drain it either.
-    stale_row = {"profile": "default", "pid": MAIN_PID, "state": "stale", "code_sha": "a" * 40}
-    assert signal_stale_fleet_survivors([stale_row], out, 1.0) == []
-    assert drained == []
+    assert out.left_running_units == {svc}
 
 
 @pytest.mark.platforms("linux")
-def test_unreadable_left_running_main_pid_signals_no_stale_gateway(tmp_path, monkeypatch, capsys):
-    """Without that unit's MainPID any stale row may be its gateway, so none is drained."""
+def test_stale_survivor_escalation_skips_only_the_left_running_units_gateways(tmp_path, monkeypatch):
+    """Fleet verification sees the untouched gateway on the old SHA. Draining any process in that
+    unit's cgroup (its MainPID, or one systemd respawned since) respawns the stale ExecStart; a
+    stale manual gateway is still drained, as before; an unreadable cgroup counts as the unit's."""
+    from hermes_cli import update_cmd_posix_pause as pause
+
     svc, out, _mutating, drained = _restart_installed_unit(
         tmp_path, monkeypatch, lambda line: LEGACY_EXEC if line.startswith("ExecStart=") else line)
-    out.left_running_units[svc] = 0
-    monkeypatch.setattr(fleet, "_unit_main_pid", lambda *_a: 0)
-    rows = [{"profile": p, "pid": pid, "state": "stale", "code_sha": "a" * 40}
-            for p, pid in (("default", MAIN_PID), ("coder", 777))]
+    unit_cgroup = f"/system.slice/{svc}.service"
+    cgroups = {MAIN_PID: unit_cgroup, 5555: unit_cgroup, 777: "/user.slice/user-1000.slice/session-2.scope", 888: None}
+    monkeypatch.setattr(pause, "_pid_cgroup", lambda pid: cgroups[pid])
+    rows = [{"profile": "default", "pid": pid, "state": "stale", "code_sha": "a" * 40} for pid in cgroups]
 
-    assert signal_stale_fleet_survivors(rows, out, 1.0) == []
-    assert drained == []
-    assert "MainPID of a unit left on its old command could not be read" in capsys.readouterr().out
+    assert signal_stale_fleet_survivors(rows, out, 1.0) == [777]
+    assert drained == [777]
 
 
 @pytest.mark.platforms("linux")
@@ -109,14 +109,14 @@ def test_unit_that_cannot_be_compared_restarts_as_before(tmp_path, monkeypatch, 
 
 
 @pytest.mark.platforms("linux")
-def test_left_running_unit_gets_no_generic_systemctl_restart_advice(monkeypatch):
+def test_left_running_unit_gets_no_generic_systemctl_restart_advice(monkeypatch, capsys):
     """``sudo systemctl restart <unit>`` boots the stale ExecStart: the end-of-update warning must not
     advise it for the unit the restart phase left running (its own warning names the root repair)."""
     from hermes_cli import gateway
 
     def restart_units(restarted, failed, _scoped, _budget, _pending, left_running):
         failed.extend(["hermes-gateway", "hermes-gateway"])  # a failed user unit, then the system one
-        left_running["hermes-gateway"] = MAIN_PID
+        left_running.add("hermes-gateway")
 
     monkeypatch.setattr(gateway, "find_gateway_pids", lambda **kw: [MAIN_PID])
     monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", lambda pids, **kw: list(pids))
@@ -132,3 +132,8 @@ def test_left_running_unit_gets_no_generic_systemctl_restart_advice(monkeypatch)
 
     assert (restart.failed_or_stale_units, restart.unrestarted_units, restart.incomplete) == (
         ["hermes-gateway", "hermes-gateway"], ["hermes-gateway"], True)
+    capsys.readouterr()
+    fleet._warn_incomplete_gateway_fleet_restart(restart.unrestarted_units, restart.left_running_units)
+    advice = capsys.readouterr().out
+    assert "systemctl --user restart <unit>" in advice  # the failed user twin keeps its advice
+    assert "# system-scope (not hermes-gateway: use the root command above)" in advice

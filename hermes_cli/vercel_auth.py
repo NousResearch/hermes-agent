@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from hermes_cli.gateway_multiplex_mode import default_gateway_multiplexes
 
 _TOKEN_TUPLE_VARS = ("VERCEL_TOKEN", "VERCEL_PROJECT_ID", "VERCEL_TEAM_ID")
 
@@ -14,6 +15,8 @@ class VercelAuthStatus:
     ok: bool
     label: str
     detail_lines: tuple[str, ...]
+    # The multi-profile gateway refuses this profile's auth (OIDC without the full token triple).
+    gateway_refuses: bool = False
 
 
 def describe_vercel_auth() -> VercelAuthStatus:
@@ -29,7 +32,17 @@ def describe_vercel_auth() -> VercelAuthStatus:
         ]
         if present_token_vars:
             details.append(f"also present: {', '.join(present_token_vars)}")
-        return VercelAuthStatus(True, "OIDC token via VERCEL_OIDC_TOKEN", tuple(details))
+        if not default_gateway_multiplexes():
+            return VercelAuthStatus(True, "OIDC token via VERCEL_OIDC_TOKEN", tuple(details))
+        # The multi-profile gateway routes every profile's sandboxes and never uses OIDC for them.
+        details.append("note: the gateway serves several profiles and ignores OIDC; it needs "
+                       "VERCEL_TOKEN, VERCEL_PROJECT_ID and VERCEL_TEAM_ID in this profile")
+        if not missing_token_vars:
+            return VercelAuthStatus(True, "OIDC token for CLI sessions; the multi-profile gateway uses "
+                                          "VERCEL_TOKEN, VERCEL_PROJECT_ID, VERCEL_TEAM_ID", tuple(details))
+        return VercelAuthStatus(False, f"OIDC token only; the multi-profile gateway refuses it "
+                                       f"(missing {', '.join(missing_token_vars)})", tuple(details),
+                                gateway_refuses=True)
 
     if not missing_token_vars:
         return VercelAuthStatus(

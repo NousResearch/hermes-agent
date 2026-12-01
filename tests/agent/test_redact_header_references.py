@@ -51,7 +51,13 @@ def test_substitution_whose_arguments_are_the_value_stays_masked():
     short = "ab-cd-ef-gh-ij-kl"  # no alnum run long enough to look opaque
     for text in (f'curl -H "x-api-key: $(printf {short})" https://api.example.com',
                  f"curl -H 'api-key: $(echo -n {short})' https://api.example.com",
-                 f"x-api-key: $(printf %s {short})"):
+                 f"x-api-key: $(printf %s {short})",
+                 # A reader fed a literal through a redirect.
+                 f'curl -H "x-api-key: $(cat <<<{short})" https://api.example.com',
+                 f'curl -H "x-api-key: $(cat <<< {short})" https://api.example.com'):
         for redacted in (redact_sensitive_text(text, force=True),
                          redact_terminal_output(text, "cat run.sh", force=True)):
             assert short not in redacted, text
+    # A template body that is a quoted literal, not a variable name, is the value.
+    for text in (f"x-api-key: {{{{ '{short}' }}}}", f"x-api-key: {{{{ {short} }}}}"):
+        assert short not in redact_terminal_output(text, "cat run.sh", force=True), text

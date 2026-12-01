@@ -1637,20 +1637,26 @@ def _classify_image_tool_422(c: _Ctx) -> Verdict:
 # sign in again, while the same outage reported as a plain connect error retries.
 # A genuine bad credential from the SAME proxy is worded differently ("Invalid proxy server
 # token passed", "No api key passed in.", "Malformed API Key passed in."), so the wording below
-# is narrow on purpose: it is the only evidence that the refusal is a route failure. Self-contained
+# is narrow on purpose: it is the only evidence that the refusal is a route failure. Socket-level
 # connect wording only — the broad _CONNECTION_MESSAGE_PATTERNS family includes DNS and
 # "fetch failed" wording a credential refusal can legitimately echo.
 _CONNECT_REFUSAL_PATTERNS = (
     "all connection attempts failed", "connection refused", "connectionrefused", "econnrefused",
-    "cannot connect to", "unable to connect", "could not connect", "failed to connect",
     "connection aborted", "connection reset by peer", "no route to host",
     "network is unreachable", "network unreachable",
+)
+# A bare "unable/failed to connect" is also how a credential refusal can read ("unable to connect
+# with the supplied credentials", "failed to connect your account"), so the generic verb counts only
+# when its object is the proxy's upstream (aiohttp: "Cannot connect to host api.x:443").
+_CONNECT_TO_UPSTREAM_RE = re.compile(
+    r"\b(?:cannot|can't|could not|couldn't|unable to|failed to) connect to (?:the )?"
+    r"(?:upstream|backend|host|server|origin|endpoint|deployment)\b"
 )
 
 
 def _is_connect_flavored_refusal(msg: str) -> bool:
     """Whether an auth-flavored refusal is actually a TCP connect failure relayed by a proxy."""
-    return any(p in msg for p in _CONNECT_REFUSAL_PATTERNS)
+    return any(p in msg for p in _CONNECT_REFUSAL_PATTERNS) or bool(_CONNECT_TO_UPSTREAM_RE.search(msg))
 
 
 # Connection wording inside a 401 means the proxy never reached its upstream, so the credential

@@ -121,16 +121,22 @@ def test_connect_flavored_401_retries_instead_of_settling_as_a_client_error():
     assert _credential_refreshes(_ProxyError(CONNECT_401)) == []  # no refresh, so no sign-in advice
 
 
-def test_true_credential_401_still_settles_as_a_client_error_on_attempt_1():
+@pytest.mark.parametrize("body", [
+    BAD_KEY_401,
+    # A generic connect verb that is not about reaching an upstream is still a credential verdict.
+    {"error": {"message": "Invalid API key: unable to connect with the supplied credentials", "code": "401"}},
+    {"error": {"message": "Unauthorized: failed to connect your ChatGPT account, please sign in again"}},
+])
+def test_true_credential_401_still_settles_as_a_client_error_on_attempt_1(body):
     """No regression: a real bad-credential 401 fails fast (one attempt, then fallback), it does
     not loop the retry ladder."""
     agent = _Agent()
-    verdict, classified = _settle(agent, _ProxyError(BAD_KEY_401))
+    verdict, classified = _settle(agent, _ProxyError(body))
     assert classified.reason is FailoverReason.auth
     assert classified.retryable is False
     assert verdict.action == "break"                # fallback activated, turn restarts there
     assert len(agent.activated) == 1
-    assert _credential_refreshes(_ProxyError(BAD_KEY_401)) == ["anthropic"]
+    assert _credential_refreshes(_ProxyError(body)) == ["anthropic"]
 
 
 if __name__ == "__main__":

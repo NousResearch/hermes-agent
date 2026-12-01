@@ -445,9 +445,13 @@ def _ensure_whatsapp_bridge_dependencies(bridge_dir: Path) -> None:
 
 
 def _spawn_whatsapp_pairing_process(session_path: Path, mode: str) -> subprocess.Popen:
-    from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
+    from gateway.platforms.whatsapp_common import apply_web_version_env, resolve_whatsapp_bridge_dir, web_version_from_config
     from hermes_constants import ensure_private_store, find_node_executable, with_hermes_node_path
 
+    # This profile's whatsapp.web_version pin (the caller runs in its scope); a malformed one fails
+    # here with its fix, before npm or a QR.
+    version_pin = web_version_from_config(load_config())
+    apply_web_version_env({}, version_pin)
     bridge_dir = resolve_whatsapp_bridge_dir()
     bridge_script = bridge_dir / "bridge.js"
     if not bridge_script.exists():
@@ -468,10 +472,11 @@ def _spawn_whatsapp_pairing_process(session_path: Path, mode: str) -> subprocess
     store_umask = ensure_private_store(session_path)  # pairing writes creds.json + signal keys (#80090)
 
     from terminal_backends.local import hermes_subprocess_env
-    # bridge.js and its npm deps never see Hermes' credentials; it needs only the mode and policy below.
+    # bridge.js and its npm deps never see Hermes' credentials; it needs only the mode, policy and version pin below.
     env = with_hermes_node_path(hermes_subprocess_env())
     env["WHATSAPP_MODE"] = mode
     env["WHATSAPP_DM_POLICY"] = "pairing"
+    apply_web_version_env(env, version_pin)
     # Owned: a SIGKILLed dashboard must not leave a pairing bridge holding the session dir.
     return spawn_owned(
         [node, str(bridge_script), "--pair-only", "--pair-json", "--session", str(session_path)],
@@ -694,6 +699,17 @@ def _launch_whatsapp_pairing(pairing_id: str, record: _WhatsAppOnboardingSession
             _release_whatsapp_reservation(record)
 
 
+def _refuse_malformed_web_version() -> None:
+    """400 for this profile's malformed whatsapp.web_version, checked before a reset moves the session
+    aside: the pairing meant to replace it would fail on the pin."""
+    from gateway.platforms.whatsapp_common import apply_web_version_env, web_version_from_config
+
+    try:
+        apply_web_version_env({}, web_version_from_config(load_config()))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/api/messaging/whatsapp/onboarding/start")
 async def start_whatsapp_onboarding(body: WhatsAppOnboardingStart, profile: Optional[str] = None):
     mode = _normalize_whatsapp_onboarding_mode(body.mode)
@@ -720,6 +736,7 @@ async def start_whatsapp_onboarding(body: WhatsAppOnboardingStart, profile: Opti
         if already_linked:
             pairing_id = _register_whatsapp_session(session_path, record)
         else:
+            _refuse_malformed_web_version()
             _reserve_whatsapp_session(record)
             launched = False
             try:

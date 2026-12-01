@@ -52,6 +52,7 @@ def _make_adapter():
     adapter._bridge_log = None
     adapter._bridge_process = None
     adapter._reply_prefix = None
+    adapter._web_version_pin = None
     adapter._send_read_receipts = False
     adapter._dm_policy = adapter._group_policy = "pairing"
     adapter._allow_from = adapter._group_allow_from = set()
@@ -594,6 +595,7 @@ class TestNoCredsPreflight:
         adapter.platform = Platform.WHATSAPP
         adapter.config = MagicMock()
         adapter._bridge_port = 19877
+        adapter._web_version_pin = None
         bridge = tmp_path / "bridge.js"
         bridge.write_text("// stub", encoding="utf-8")
         adapter._bridge_script = str(bridge)

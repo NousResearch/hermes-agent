@@ -314,6 +314,48 @@ def locate_whatsapp_bridge_dir(project_root: Optional[Path] = None) -> Path:
     return hermes_home_bridge
 
 
+# config.yaml ``whatsapp.web_version``: an operator pin for the WhatsApp Web build the Baileys bridge
+# presents, for when automatic resolution keeps getting 405. bridge.js reads it from this env var.
+WEB_VERSION_ENV = "WHATSAPP_WEB_VERSION"
+_WEB_VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+
+
+def whatsapp_web_version(value: Any) -> str:
+    """Normalized ``whatsapp.web_version`` (``"2.3000.1023456789"``; ``""`` = unset, automatic resolution).
+
+    Accepts the dotted string or Baileys' ``[major, minor, revision]`` list. Anything else raises a
+    ``ValueError`` that names the fix: connecting with a guessed build would only loop on 405.
+    """
+    if value is None:
+        return ""
+    text = ".".join(str(part) for part in value) if isinstance(value, (list, tuple)) else str(value).strip()
+    if text and not _WEB_VERSION_RE.fullmatch(text):
+        raise ValueError(
+            f"whatsapp.web_version must be three dot-separated numbers such as 2.3000.1023456789; got {text!r}. "
+            "Fix it in config.yaml, or remove it to use automatic version resolution.")
+    return text
+
+
+def web_version_from_config(config: dict) -> Any:
+    """The raw pin in a profile's loaded config.yaml, as the gateway reads it: an explicit
+    ``platforms.whatsapp.extra.web_version`` wins over ``whatsapp.web_version``."""
+    nested = (((config.get("platforms") or {}).get("whatsapp") or {}).get("extra") or {})
+    if "web_version" in nested:
+        return nested["web_version"]
+    return (config.get("whatsapp") or {}).get("web_version")
+
+
+def apply_web_version_env(env: dict, value: Any) -> dict:
+    """Set (or clear) ``WEB_VERSION_ENV`` in a bridge spawn env from a raw pin; ``ValueError`` when malformed.
+    Cleared when unset so a value in the launching process's env never pins another profile's bridge."""
+    pin = whatsapp_web_version(value)
+    if pin:
+        env[WEB_VERSION_ENV] = pin
+    else:
+        env.pop(WEB_VERSION_ENV, None)
+    return env
+
+
 class WhatsAppBridgeUnavailable(RuntimeError):
     """A sealed desktop bundle's bridge could not be mirrored out of the bundle."""
 

@@ -1,42 +1,54 @@
-"""run_job wiring for #138160's storage-busy bounded re-runs.
+"""#138160: a cron turn stopped by a locked session store before any tool ran is re-run.
 
-The classifier, ladder, and bookkeeping contracts live in
-``tests/cron/test_unreachable_retry.py``; this file proves the production
-``run_job`` exception tail hands the failed turn result to that classifier
-and flags the in-flight job. Kept separate because ``test_scheduler.py`` is
-over its FILE_LINES cap and may only shrink.
+The finalizer stamps ``session_persistence_failed:locked`` when the tool-call row cannot be
+saved before its tools run, so the turn's last row is an assistant tool call that never
+executed. That is the only pre-tool shape; a turn whose earlier tool round already ran must
+never be re-run automatically. Kept apart from ``test_scheduler.py`` (over its FILE_LINES cap).
 """
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+import cron.scheduler as sched
 from cron import unreachable_retry as ur
+from cron.jobs import create_job, get_job
+from cron.scheduler_bookkeeping import finish_completed_run
 from tests.cron.test_scheduler import _run_owned_job
 
+_CALL = {"id": "call-1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+_PRE_TOOL = [
+    {"role": "user", "content": "run the brief"},
+    {"role": "assistant", "content": "", "tool_calls": [_CALL]},
+]
+_TOOL_RAN = [
+    {"role": "user", "content": "run the brief"},
+    {"role": "assistant", "content": "", "tool_calls": [_CALL]},
+    {"role": "tool", "tool_call_id": "call-1", "content": "sent the email"},
+    {"role": "assistant", "content": "", "tool_calls": [dict(_CALL, id="call-2")]},
+]
 
-def test_run_job_flags_storage_busy_result(tmp_path):
-    job = {
-        "id": "storage-busy-job", "name": "test", "prompt": "hello",
-        "model": "test-model",
-    }
+
+@pytest.mark.parametrize(("messages", "flagged"), [(_PRE_TOOL, True), (_TOOL_RAN, None)])
+def test_run_job_flags_only_a_pre_tool_locked_turn(tmp_path, messages, flagged):
+    job = {"id": "storage-busy-job", "name": "test", "prompt": "hello", "model": "test-model"}
     fake_db = MagicMock()
     fake_db.get_compression_tip.side_effect = lambda session_id: session_id
     seen = {}
     real_flag = ur.flag_transient_retry_failure
 
     def capture_flag(job_arg, exc, agent=None, result=None):
-        seen["result"] = result
-        seen["cause"] = real_flag(job_arg, exc, agent, result)
+        # The owner bridge runs a copy of ``job``: read the flag off the copy run_job holds.
+        cause = real_flag(job_arg, exc, agent, result)
         seen["flag"] = job_arg.get("_session_storage_busy")
-        return seen["cause"]
+        return cause
 
     locked = {
-        "failed": True,
-        "completed": False,
+        "failed": True, "completed": False,
         "failure_reason": "session_persistence_failed:locked",
-        "error": "session storage was busy",
-        "final_response": "",
-        "current_turn_user_idx": 0,
-        "messages": [{"role": "user", "content": "hello"}],
+        "error": "session storage was busy", "final_response": "",
+        "current_turn_user_idx": 0, "messages": messages,
     }
     with patch("cron.scheduler._hermes_home", tmp_path), \
          patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
@@ -50,13 +62,34 @@ def test_run_job_flags_storage_busy_result(tmp_path):
          patch("run_agent.AIAgent") as mock_agent_cls:
         mock_agent = MagicMock()
         mock_agent._incremental_persistence_failed = False
-        mock_agent.session_api_calls = 0
+        mock_agent.session_api_calls = 1
         mock_agent.run_conversation.return_value = locked
         mock_agent_cls.return_value = mock_agent
         success, _output, _final, error = _run_owned_job(job, tmp_path, fake_db)
 
     assert success is False
     assert "session storage was busy" in error
-    assert seen["result"] == locked
-    assert seen["cause"] == "storage_busy"
-    assert seen["flag"] is True
+    assert seen["flag"] is flagged
+
+
+def test_storage_busy_run_is_rerun_on_a_short_bounded_ladder(tmp_path, monkeypatch):
+    """The bookkeeping tail turns the flag into a 1-then-5-minute re-run, then gives the
+    job back to its own schedule."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(sched, "finish_execution", lambda *_a, **_kw: None)
+    job_id = create_job("daily research brief", "every 24h")["id"]
+    now = datetime.now(UTC)
+
+    for attempt, delay in enumerate((*ur.STORAGE_BUSY_RETRY_DELAYS_SECONDS, None), start=1):
+        run = dict(get_job(job_id), _session_storage_busy=True)
+        assert finish_completed_run(
+            sched._RunDelivery(job=run, success=False, error="session storage was busy"),
+            None, f"exec-storage-busy-{attempt}")
+        stored = get_job(job_id)
+        until_next = datetime.fromisoformat(stored["next_run_at"]) - now
+        if delay is None:
+            assert stored.get(ur.STATE_KEY) is None
+            assert until_next > timedelta(hours=1)
+        else:
+            assert stored[ur.STATE_KEY]["cause"] == "storage_busy"
+            assert timedelta(0) < until_next <= timedelta(seconds=delay + 120)

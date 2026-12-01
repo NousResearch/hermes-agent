@@ -85,12 +85,15 @@ def is_session_storage_busy_failure(result: Any, agent: Any = None) -> bool:
     """True for a locked-store turn failure proven to precede every tool effect.
 
     The finalizer stamps ``session_persistence_failed:locked`` only for the
-    SQLite-lock cause bucket. That alone is not enough: the same failure can
-    surface while persisting a completed tool round. Retry only when the
-    current turn contains neither an assistant tool call nor a tool result,
-    and incremental tool-progress persistence did not already fail. When the
-    turn boundary is not proven (``current_turn_user_idx``), scan the whole
-    transcript rather than risk repeating an action."""
+    SQLite-lock cause bucket, and only the tool round produces it: either the
+    tool-call row could not be saved BEFORE its tools ran
+    (``agent/turn_tool_round.py``), or a tool result could not be saved after
+    (``_incremental_persistence_failed``). The first is pre-tool only when that
+    row is the turn's FIRST tool-call round: an earlier round's tools already
+    ran. Tool rows after it are the synthetic unknown-tool errors staged with
+    it, never an execution. When the turn boundary is not proven
+    (``current_turn_user_idx``), scan the whole transcript rather than risk
+    repeating an action."""
     if not isinstance(result, dict) or result.get("failed") is not True:
         return False
     if str(result.get("failure_reason") or "") != "session_persistence_failed:locked":
@@ -106,11 +109,12 @@ def is_session_storage_busy_failure(result: Any, agent: Any = None) -> bool:
         if isinstance(start, int) and not isinstance(start, bool) and 0 <= start < len(messages)
         else messages
     )
-    return not any(
-        isinstance(row, dict)
-        and (row.get("role") == "tool" or (row.get("role") == "assistant" and row.get("tool_calls")))
-        for row in turn_messages
-    )
+    rows = [row for row in turn_messages if isinstance(row, dict)]
+    rounds = [i for i, row in enumerate(rows) if row.get("role") == "assistant" and row.get("tool_calls")]
+    if len(rounds) > 1:
+        return False
+    first_round = rounds[0] if rounds else len(rows)
+    return not any(row.get("role") == "tool" for row in rows[:first_round])
 
 
 def flag_transient_retry_failure(

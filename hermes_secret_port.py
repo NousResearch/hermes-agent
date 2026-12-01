@@ -189,8 +189,8 @@ class SecretStore(ABC):
 
     @abstractmethod
     def delete(self, name: str, *, level: str) -> bool:
-        """Delete *name* at *level*; ``True`` when the view had it. Refused exactly like
-        :meth:`set`; a refusal says nothing about whether *name* exists. A delete is a
+        """Delete *name* at *level*; ``True`` when the view had it and no longer does. Refused
+        exactly like :meth:`set`; a refusal says nothing about whether *name* exists. A delete is a
         credential write with a read-modify-write tail of its own, and its failures are
         :meth:`set`'s exactly: whatever the backend's writer raised, the caller reads the
         fixed :class:`SecretWriteFailed` :func:`write_failure` built, and no frame the

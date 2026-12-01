@@ -789,3 +789,24 @@ def test_deleting_a_launch_environment_only_name_reports_that_the_view_had_it(mo
     assert store.delete("ZZ_LAUNCH_ONLY_KEY", level="agent") is True
     assert store.get("ZZ_LAUNCH_ONLY_KEY") is None
     assert store.delete("ZZ_LAUNCH_ONLY_KEY", level="agent") is False
+
+
+def test_a_delete_the_frozen_launch_environment_still_serves_reports_false(monkeypatch):
+    """Once the process hosts several profiles the launch environment is a frozen snapshot: the
+    writer drops a launch-environment-only name from the live environment, the view still reads it,
+    and the delete says it removed nothing."""
+    from agent import secret_scope
+    from hermes_constants import get_hermes_home
+    from tui_gateway import launch_profile_policy
+    monkeypatch.setenv("ZZ_LAUNCH_ONLY_KEY", "from-the-launch-env")
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
+    previous = secret_scope.is_multiplex_active()
+    secret_scope.set_multiplex_active(True)
+    try:
+        launch_profile_policy.capture_launch_env()
+        store = LocalSecretStoreProvider().open(get_hermes_home())
+        assert store.get("ZZ_LAUNCH_ONLY_KEY") == "from-the-launch-env"
+        assert store.delete("ZZ_LAUNCH_ONLY_KEY", level="agent") is False
+        assert store.get("ZZ_LAUNCH_ONLY_KEY") == "from-the-launch-env"
+    finally:
+        secret_scope.set_multiplex_active(previous)

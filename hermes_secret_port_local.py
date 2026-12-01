@@ -209,9 +209,12 @@ class LocalSecretStore(SecretStore):
         # a disk that fills at the replace, with the stored secrets still bound in the
         # writer's own frames — is caught inside the same boundary and replaced by the
         # port's fixed error, never read and never the error the caller sees. The bool is the
-        # view's: a launch-environment-only name has no .env line, and the writer drops it too.
+        # view's, read before and after: a launch-environment-only name has no .env line and the
+        # writer drops it from the live environment, but a frozen launch snapshot (multiplexing)
+        # still serves it, and that delete removed nothing the view reads.
         had = self._run_writer("delete", name, self._in_view, name)
-        return self._run_writer("delete", name, remove_env_value, name) or had
+        self._run_writer("delete", name, remove_env_value, name)
+        return had and not self._run_writer("delete", name, self._in_view, name)
 
     def _in_view(self, name: str) -> bool:
         return name in self._resolved()

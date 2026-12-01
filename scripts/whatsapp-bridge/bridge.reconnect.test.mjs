@@ -18,6 +18,7 @@ import { strict as assert } from 'node:assert';
 import {
   createReconnectScheduler,
   createVersionResolver,
+  preferLiveWaWebVersion,
 } from './bridge_helpers.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -128,6 +129,57 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(await resolveVersion(), [2, 3000, 42]);
   assert.equal(logs.length, 1);
   assert.match(logs[0], /network down/);
+}
+
+// -- preferLiveWaWebVersion -----------------------------------------------
+
+// The live WhatsApp Web version wins while it reports isLatest.
+{
+  const resolve = preferLiveWaWebVersion({
+    fetchWaWeb: async () => ({ version: [2, 3000, 1056633114], isLatest: true }),
+    fetchBaileys: async () => ({ version: [2, 3000, 1043857760] }),
+  });
+  assert.deepEqual(await resolve(), { version: [2, 3000, 1056633114] });
+}
+
+// A stale live answer falls back to the Baileys-bundled version.
+{
+  const resolve = preferLiveWaWebVersion({
+    fetchWaWeb: async () => ({ version: [2, 3000, 1], isLatest: false }),
+    fetchBaileys: async () => ({ version: [2, 3000, 2] }),
+  });
+  assert.deepEqual(await resolve(), { version: [2, 3000, 2] });
+}
+
+// A live answer carrying an error falls back the same way — a rejected handshake (405)
+// must never be the outcome of an inconclusive lookup.
+{
+  const resolve = preferLiveWaWebVersion({
+    fetchWaWeb: async () => ({ version: [2, 3000, 1], isLatest: true, error: new Error('bad json') }),
+    fetchBaileys: async () => ({ version: [2, 3000, 2] }),
+  });
+  assert.deepEqual(await resolve(), { version: [2, 3000, 2] });
+}
+
+// A live lookup that throws falls back instead of rejecting startup.
+{
+  const resolve = preferLiveWaWebVersion({
+    fetchWaWeb: async () => { throw new Error('network down'); },
+    fetchBaileys: async () => ({ version: [2, 3000, 3] }),
+  });
+  assert.deepEqual(await resolve(), { version: [2, 3000, 3] });
+}
+
+// Chained with the timeout guard: a hung live lookup still yields the Baileys version.
+{
+  const resolveVersion = createVersionResolver(
+    preferLiveWaWebVersion({
+      fetchWaWeb: () => new Promise(() => {}),
+      fetchBaileys: async () => ({ version: [2, 3000, 4] }),
+    }),
+    { timeoutMs: 20, log: () => {} },
+  );
+  assert.equal(await resolveVersion(), null);
 }
 
 console.log('bridge.reconnect.test.mjs: all assertions passed');

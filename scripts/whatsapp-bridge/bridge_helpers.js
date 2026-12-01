@@ -768,6 +768,26 @@ export function createVersionResolver(fetchVersionFn, {
   };
 }
 
+/**
+ * Version preference for the WhatsApp protocol. The version bundled with Baileys lags
+ * behind whenever WhatsApp ships a web client update; once the server stops accepting it,
+ * every handshake closes with status 405 and the bridge loops forever without a QR — even
+ * for a session that was never paired. Prefer the live WhatsApp Web version and keep
+ * fetchLatestBaileysVersion as the fallback, so a failed lookup degrades to the previous
+ * behaviour instead of blocking startup.
+ */
+export function preferLiveWaWebVersion({ fetchWaWeb, fetchBaileys }) {
+  return async function resolveWaVersion() {
+    try {
+      const live = await fetchWaWeb();
+      if (live?.isLatest && live.version && !live.error) return { version: live.version };
+    } catch {
+      // fall through to the Baileys-bundled version
+    }
+    return fetchBaileys();
+  };
+}
+
 const pad = (value, width = 2) => String(value).padStart(width, '0');
 
 /** `2026-09-28 13:18:46,062` in local time: the asctime shape every file in logs/ uses. */

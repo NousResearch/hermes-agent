@@ -19,7 +19,7 @@
  *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
  */
 
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
 import express from 'express';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -54,6 +54,7 @@ import {
   mediaPayloadForFile,
   normalizeWhatsAppId,
   pollCreationMessageFromPayload,
+  preferLiveWaWebVersion,
   pollUpdateForAggregation,
   writeJsonLine,
 } from './bridge_helpers.js';
@@ -425,7 +426,14 @@ function emitPairEvent(event) {
 }
 
 const scheduleReconnect = createReconnectScheduler(() => startSocket());
-const getWAVersion = createVersionResolver(fetchLatestBaileysVersion);
+// Prefer the live WhatsApp Web version over the Baileys-bundled one: when WhatsApp ships a
+// web update the bundled version is rejected and every handshake closes with status 405.
+const getWAVersion = createVersionResolver(
+  preferLiveWaWebVersion({
+    fetchWaWeb: fetchLatestWaWebVersion,
+    fetchBaileys: fetchLatestBaileysVersion,
+  }),
+);
 
 async function confirmPasskeyCode(code, signal) {
   const terminal = createInterface({ input: process.stdin, output: process.stdout });

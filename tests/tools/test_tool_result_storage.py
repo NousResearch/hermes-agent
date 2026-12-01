@@ -967,7 +967,7 @@ class TestEnforceTurnBudgetEdgeCases:
         msgs = [
             {"role": "tool", "tool_call_id": "t1", "content": "x" * 250_000},
         ]
-        with patch("tools.tool_result_storage.logger") as mock_logger:
+        with patch("tools.results.logger") as mock_logger:
             enforce_turn_budget(msgs, env=env, config=BudgetConfig(turn_budget=200_000))
             mock_logger.info.assert_any_call(
                 "Budget enforcement: persisted tool result %s (%d chars)",

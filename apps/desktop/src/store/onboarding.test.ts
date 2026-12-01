@@ -890,12 +890,12 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
     // untouched precisely because this call never fires.
   })
 
-  it('persists the confirmed model only when the user clicks Begin', async () => {
+  it('persists the confirmed model only when the user clicks Begin, in the profile it was started for', async () => {
     const model = 'nous/hermes-5'
-    const calls: { body?: unknown; path: string }[] = []
+    const calls: { body?: unknown; path: string; profile?: string }[] = []
 
-    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
-      calls.push({ body, path })
+    installApiMock(async ({ body, path, profile }: { body?: unknown; path: string; profile?: string }) => {
+      calls.push({ body, path, profile })
 
       if (path === '/api/model/set') {
         return { ok: true, provider: 'nous', model, gateway_tools: [] }
@@ -914,7 +914,8 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
           currentModel: model,
           label: 'Nous Portal',
           saving: false
-        }
+        },
+        targetScope: { connectionId: null, profile: 'work' }
       })
     )
 
@@ -923,7 +924,53 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
 
     const assign = calls.find(c => c.path === '/api/model/set')
     expect(assign?.body).toMatchObject({ scope: 'main', provider: 'nous', model })
+    // Under multiplex an unscoped write lands in the window's default profile, not `work`'s.
+    expect(assign?.profile).toBe('work')
     expect(onCompleted).toHaveBeenCalledTimes(1)
+  })
+
+  it('Begin on a saved_model card writes nothing: `hermes model` already saved the pair (#161244)', async () => {
+    const { recheckExternalSignin } = await import('./onboarding')
+    const assigned: unknown[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'qwen3.7-plus',
+          provider: 'alibaba',
+          providers: [{ is_current: true, models: ['qwen3.7-plus'], name: 'Qwen Cloud', slug: 'alibaba' }]
+        }
+      }
+
+      if (path === '/api/model/set') {
+        assigned.push(body)
+      }
+
+      return { ok: true }
+    })
+
+    const qwen: OAuthProvider = {
+      ...makeOAuthProvider('qwen-oauth', 'Qwen (legacy Qwen CLI login, discontinued)'),
+      cli_command: 'hermes -p work model',
+      completion: 'saved_model',
+      flow: 'external'
+    }
+
+    const ctx: OnboardingContext = {
+      profile: 'work',
+      // SAFETY: onboarding reads only `provider_configured` from setup.status and `ok` from the rest.
+      requestGateway: async method => (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+    }
+
+    $desktopOnboarding.set(
+      baseState({ manual: true, configured: true, flow: { copied: false, provider: qwen, status: 'external_pending' } })
+    )
+
+    await recheckExternalSignin(ctx)
+    expect($desktopOnboarding.get().flow).toMatchObject({ providerSlug: 'alibaba', status: 'confirming_model' })
+    await confirmOnboardingModel(ctx)
+
+    expect(assigned).toEqual([])
   })
 })
 

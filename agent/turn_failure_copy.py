@@ -500,14 +500,17 @@ _QWEN_API_KEY_PROVIDERS = ("alibaba-token-plan", "alibaba-coding-plan", "alibaba
 _DISCONTINUED_LOGIN_COPY = "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
 
 
-def discontinued_login_remedy(provider: Any) -> str:
-    """The switch-provider sentence for a provider whose sign-in can no longer be renewed, else ""."""
+def discontinued_login_remedy(provider: Any, *, command: str = "") -> str:
+    """The switch-provider sentence for a provider whose sign-in can no longer be renewed, else "".
+    ``command`` names the setting the failing run actually reads when it is not ``model.provider``
+    (``hermes model`` writes only that), e.g. ``cron.model_provider`` for an unpinned cron job."""
     if str(provider or "").strip().lower() != QWEN_OAUTH_PROVIDER:
         return ""
-    *rest, last = (provider_label_for(slug) for slug in _QWEN_API_KEY_PROVIDERS)
+    # A config key takes the slug, not the label: name both when the remedy is a `config set`.
+    *rest, last = (provider_label_for(slug) + (f" (`{slug}`)" if command else "") for slug in _QWEN_API_KEY_PROVIDERS)
     return (
         "Qwen OAuth sign-in was discontinued, so Hermes can't sign you in again: switch to an "
-        f"API-key Qwen provider with `{oauth_relogin_command(provider)}`: {', '.join(rest)} or {last}."
+        f"API-key Qwen provider with `{command or oauth_relogin_command(provider)}`: {', '.join(rest)} or {last}."
     )
 
 

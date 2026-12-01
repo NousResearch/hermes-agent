@@ -102,17 +102,25 @@ _DISCONTINUED_LOGIN_ACTION = (
 _DEFAULT_FAILURE_ACTION = "Run it again with `hermes cron run {job_id}`, or edit it with `hermes cron edit {job_id}`."
 
 
-def _inherited_discontinued_login() -> str:
-    """The cron/main default provider an unpinned job ran on, when its sign-in is discontinued (its
-    remedy applies to this job too); "" otherwise, so every other default keeps the placeholder."""
+def _inherited_discontinued_login() -> tuple[str, str]:
+    """``(slug, command)`` for the cron/main default an unpinned job ran on when its sign-in is
+    discontinued (its remedy applies to this job too); ``("", "")`` otherwise, so every other default
+    keeps the placeholder. ``command`` is set when the slug came from ``cron.model_provider``: the
+    job reads that key before ``model.provider``, and ``hermes model`` writes only the latter."""
     from agent.turn_failure_copy import discontinued_login_remedy
     from cron.scheduler_preflight import cron_default_provider
     from hermes_cli.config import load_config_readonly
+    from hermes_constants import profile_cli_selector
 
     cfg = load_config_readonly() or {}
     model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
-    slug = cron_default_provider(cfg) or str(model.get("provider") or "").strip()
-    return slug if discontinued_login_remedy(slug) else ""
+    cron_slug = cron_default_provider(cfg)
+    slug = cron_slug or str(model.get("provider") or "").strip()
+    if not discontinued_login_remedy(slug):
+        return "", ""
+    hermes = f"hermes {profile_cli_selector()}"
+    return slug, (f"{hermes}config set cron.model_provider <provider>` and its model with "
+                  f"`{hermes}config set cron.model <model>" if cron_slug else "")
 
 
 def provider_failure_notice(
@@ -135,7 +143,8 @@ def provider_failure_notice(
             from agent.turn_failure_copy import discontinued_login_remedy, relogin_command_hint
 
             relogin = relogin_command_hint(provider)
-            remedy = discontinued_login_remedy(provider or _inherited_discontinued_login())
+            slug, command = ("", "") if provider else _inherited_discontinued_login()
+            remedy = discontinued_login_remedy(provider or slug, command=command)
         action = template.format(job_id=job_id, relogin=relogin)
         if remedy:  # a discontinued sign-in: switching providers is the fix, not signing in again
             action = _DISCONTINUED_LOGIN_ACTION.format(remedy=remedy, job_id=job_id)

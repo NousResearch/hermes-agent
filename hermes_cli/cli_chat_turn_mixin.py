@@ -49,7 +49,7 @@ def _await_tts_drain(thread: threading.Thread) -> bool:
     silently get worse.
     """
     try:
-        from tools.voice_mode import is_audio_output_active
+        from speech.voice.mode import is_audio_output_active
     except (ImportError, OSError):  # audio stack missing: keep the historical fixed window
         thread.join(timeout=120)
         return not thread.is_alive()

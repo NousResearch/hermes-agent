@@ -47,7 +47,7 @@ class FakeWorker(threading.Thread):
 @pytest.fixture
 def audio(monkeypatch):
     """Controllable playback state, injected where the drain loop imports it from."""
-    from tools import voice_mode
+    from speech.voice import mode as voice_mode
 
     state = {"playing": False}
     monkeypatch.setattr(voice_mode, "is_audio_output_active", lambda: state["playing"])
@@ -76,7 +76,7 @@ def test_long_playback_outlives_any_fixed_total_budget(audio, clock):
 
 def test_silence_after_audio_gives_up_after_the_stall_window(audio, clock, monkeypatch):
     """Audio for a few polls, then nothing: the stall window ends the wait, not the ceiling."""
-    from tools import voice_mode
+    from speech.voice import mode as voice_mode
 
     calls = {"n": 0}
 

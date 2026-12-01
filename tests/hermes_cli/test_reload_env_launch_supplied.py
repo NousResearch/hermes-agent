@@ -8,7 +8,7 @@ the running process put it there, so the launch environment survives a reload.
 import os
 
 from hermes_cli import env_loader
-from hermes_cli.config import get_env_path, reload_env
+from hermes_cli.config import get_env_path, reload_env, save_env_value
 
 
 def test_reload_keeps_launch_env_and_drops_what_the_process_set_later(monkeypatch):
@@ -33,6 +33,17 @@ def test_reload_keeps_launch_env_and_drops_what_the_process_set_later(monkeypatc
     assert os.environ.get("GITHUB_TOKEN") == "ghp_launch"
     assert "TELEGRAM_BOT_TOKEN" not in os.environ
     assert "OPENAI_API_KEY" not in os.environ
+
+    # The launch value written to .env unchanged (a save, or a hand edit /reload reads) is .env's from then
+    # on: deleting that line drops it, as it would had the line been there at startup.
+    save_env_value("API_SERVER_KEY", "from-docker-run-e")
+    env_path.write_text(env_path.read_text(encoding="utf-8") + "GITHUB_TOKEN=ghp_launch\n", encoding="utf-8")
+    reload_env()
+    env_path.write_text("", encoding="utf-8")
+    reload_env()
+
+    assert "API_SERVER_KEY" not in os.environ
+    assert "GITHUB_TOKEN" not in os.environ
 
 
 def test_reload_drops_a_deleted_line_the_launch_env_inherited_from_a_parent_load(monkeypatch):

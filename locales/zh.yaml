@@ -2367,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "sudo 密码"
     sudo_timeout: "⏱ 超时——不使用 sudo 继续"
-    sudo_received: "✓ 已收到密码（保存在内存中，本会话内传给 sudo，而不是模型）"
+    sudo_received: "✓ 已收到密码（保存在内存中，本会话内传给 sudo，而不是模型；命令输出仍会发送给模型）"
     sudo_skipped: "⏭ 已跳过"
     bell_unlock: "解锁 {name}"
     stays_locked: "⏭ {name} 保持锁定"

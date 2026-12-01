@@ -2367,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "pasfhocal sudo"
     sudo_timeout: "⏱ Teorainn ama — ag leanúint ar aghaidh gan sudo"
-    sudo_received: "✓ Pasfhocal faighte (coinnithe sa chuimhne, tugtha do sudo don seisiún seo, ní don mhúnla)"
+    sudo_received: "✓ Pasfhocal faighte (coinnithe sa chuimhne, tugtha do sudo don seisiún seo, ní don mhúnla; téann aschur an ordaithe chuig an múnla fós)"
     sudo_skipped: "⏭ Scipeáilte"
     bell_unlock: "díghlasáil {name}"
     stays_locked: "⏭ Fanann {name} glasáilte"

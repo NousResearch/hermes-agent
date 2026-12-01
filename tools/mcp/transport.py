@@ -708,6 +708,9 @@ class MCPServerTransportMixin:
                 if self._ever_connected:  # SSE session was live and dropped: transient, keep the latch
                     raise
                 self._sse_fallback = False
+                rejected = self._credentials_rejection(handshake_before)
+                if rejected is not None:  # the SSE endpoint refused the configured credentials
+                    raise rejected from sse_exc
                 raise ConnectionError(
                     f"MCP server '{self.name}': both Streamable HTTP and SSE transports failed "
                     f"(Streamable HTTP: {http_detail}; SSE: "

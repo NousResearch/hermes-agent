@@ -23,6 +23,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from agent.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX
 from run_agent import AIAgent
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -148,5 +151,53 @@ def test_preflight_runs_fourth_compaction_pass_at_cap_six(monkeypatch, tmp_path)
         f"got {len(compress_calls)} passes"
     )
     assert len(compress_calls) == 6
+
+
+@pytest.mark.parametrize(("kind", "wake", "replace_at_turn_start"), [
+    ("internal_notification", "The export is ready.", False),
+    (None, "[IMPORTANT: Background process export finished]", False),
+    ("internal_notification", "The export is ready.", True),
+])
+def test_preflight_delivers_only_the_current_notification(monkeypatch, tmp_path, kind, wake, replace_at_turn_start):
+    """A completed assistant reply carrying the summary must not swallow this wake (#160755)."""
+    agent = _make_agent(monkeypatch, tmp_path, max_attempts=2)
+    compressor = agent.context_compressor
+    compressor.threshold_tokens = 100
+    compressor.note_usage_less_response()
+    monkeypatch.setattr(compressor, "should_compress_preflight", lambda messages: replace_at_turn_start)
+    compactions = []
+
+    def compress(messages, system_message, *, trigger, **kwargs):
+        compactions.append(trigger)
+        if trigger == "engine_preflight":
+            # An earlier compaction left an old event with identical words and timestamp.
+            return [*messages[:-1], {**messages[-1], "platform_message_id": "old"}], system_message
+        carrier = messages[-2].copy()
+        summary = f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nThe export was started."
+        compressor._merge_summary_into_tail_row(carrier, summary, "assistant", False)
+        return [messages[0], carrier, messages[-1].copy()], system_message
+
+    history = [
+        {"role": "user", "content": "Start the export."},
+        {"role": "assistant", "content": "The export is running. " * 30, "finish_reason": "stop"},
+    ]
+    create = agent.client.chat.completions.create
+    create.return_value = _stop_response()
+    with (
+        patch("agent.turn_context.estimate_request_tokens_rough", return_value=10),
+        patch("agent.model_metadata.estimate_messages_tokens_rough",
+              side_effect=lambda *a, **kw: 10 if "pre_api" in compactions else 200),
+        patch("agent.conversation_loop._estimate_tools_tokens_rough", return_value=0),
+        patch.object(agent, "_compress_context", side_effect=compress),
+    ):
+        result = agent.run_conversation(
+            wake, conversation_history=history, persist_user_display_kind=kind, persist_user_platform_id="new",
+        )
+    assert compactions == (["engine_preflight", "pre_api"] if replace_at_turn_start else ["pre_api"])
+    assert create.call_count == result["api_calls"] == (0 if replace_at_turn_start else 1)
+    if not replace_at_turn_start:
+        sent = create.call_args.kwargs["messages"]
+        assert [m["content"] for m in sent if m["role"] == "user"].count(wake) == 1
+        assert result["final_response"] == "done"
 
 

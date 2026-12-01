@@ -7,6 +7,7 @@ advancement through multiple providers.
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 
 from agent.error_classifier import FailoverReason
 from run_agent import AIAgent
@@ -294,14 +295,16 @@ class TestFallbackChainAdvancement:
         assert agent.api_mode == "chat_completions"
         assert agent.client is not None
 
-    def test_xai_oauth_fallback_sets_codex_responses(self):
-        """xai-oauth fallback must leave agent.api_mode as codex_responses.
+    @pytest.mark.parametrize("provider", ["xai-oauth", "xai"])
+    def test_xai_oauth_fallback_sets_codex_responses(self, provider):
+        """An xai / xai-oauth fallback must leave agent.api_mode as codex_responses.
 
-        Regression for #54671: the xai-oauth provider serves the Responses
-        API (like openai-codex), so the fallback wire must select
-        ``codex_responses`` rather than defaulting to chat_completions.
+        Regression for #54671 / #62881: both xAI providers serve the Responses
+        API (like openai-codex) and the primary path pins them there, so the
+        fallback wire must select ``codex_responses`` rather than defaulting to
+        chat_completions (grok-4.5 does not match the GPT-5 heuristic).
         """
-        fbs = [{"provider": "xai-oauth", "model": "grok-4.3"}]
+        fbs = [{"provider": provider, "model": "grok-4.5"}]
         agent = _make_agent(fallback_model=fbs)
         with (
             patch(
@@ -310,11 +313,11 @@ class TestFallbackChainAdvancement:
             ),
             patch(
                 "agent.auxiliary_client.resolve_provider_client",
-                return_value=(_mock_client(base_url="https://api.x.ai"), "grok-4.3"),
+                return_value=(_mock_client(base_url="https://api.x.ai/v1"), "grok-4.5"),
             ),
         ):
             assert agent._try_activate_fallback() is True
-            assert agent.provider == "xai-oauth"
+            assert agent.provider == provider
             assert agent.api_mode == "codex_responses"
 
 

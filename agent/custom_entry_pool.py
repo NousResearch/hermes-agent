@@ -202,32 +202,40 @@ def bare_custom_owner(base_url: Optional[str], config: Optional[dict] = None) ->
 
 
 def _model_block_credential(config: dict, url: str) -> Optional[tuple[str, str]]:
-    """``(key, key_env)`` a ``provider: custom`` model block on ``url`` declares, else None. An
-    unexpanded ``${VAR}`` literal is no key."""
-    from agent.credential_pool import _norm_url, get_env_prefer_dotenv
+    """``(api_key, key_env)`` a ``provider: custom`` model block on ``url`` declares, else None."""
+    from agent.credential_pool import _norm_url
     model = config.get("model") if isinstance(config, dict) else None
     if not isinstance(model, dict) or str(model.get("provider") or "").strip().lower() != "custom":
         return None
     if not url or _norm_url(model.get("base_url")) != url:
         return None
-    env = next((v.strip() for v in (model.get("key_env"), model.get("api_key_env")) if isinstance(v, str) and v.strip()), "")
-    literal = next((v.strip() for v in (model.get("api_key"), model.get("api"))
-                    if isinstance(v, str) and v.strip() and "${" not in v), "")
-    key = literal or (get_env_prefer_dotenv(env).strip() if env else "")
-    return (key, env) if key or env else None
+    literal, env = _literal_key(model, ("api_key", "api")), _key_env_name(model)
+    return (literal, env) if literal or env else None
 
 
-def _entry_holds_credential(entry: dict[str, Any], key: str, key_env: str) -> bool:
-    """Whether ``entry``'s declared credential is the model block's: the same ``key_env``, or a
-    literal / ``key_env`` value equal to its key (``hermes model`` writes ``model.api_key: ${VAR}``
-    beside an entry with ``key_env: VAR``). A ``key_cmd`` mints its own token, so it is another."""
+def _literal_key(block: dict[str, Any], fields: tuple[str, ...] = ("api_key",)) -> str:
+    """A block's inline key; an unexpanded ``${VAR}`` is none."""
+    return next((v.strip() for v in (block.get(f) for f in fields)
+                 if isinstance(v, str) and v.strip() and "${" not in v), "")
+
+
+def _key_env_name(block: dict[str, Any]) -> str:
+    return next((v.strip() for v in (block.get("key_env"), block.get("api_key_env")) if isinstance(v, str) and v.strip()), "")
+
+
+def _entry_holds_credential(entry: dict[str, Any], literal: str, key_env: str) -> bool:
+    """Whether ``entry``'s credential is the model block's, each taken the way the runtime takes it
+    (inline key first, then ``key_env``): equal keys, or, when neither has an inline key, the same
+    ``key_env`` (``hermes model`` writes ``model.api_key: ${VAR}`` beside ``key_env: VAR``). A
+    ``key_cmd`` mints its own token, so it is another account's."""
     from agent.credential_pool import get_env_prefer_dotenv
     if str(entry.get("key_cmd") or "").strip():
         return False
-    entry_env = str(entry.get("key_env") or entry.get("api_key_env") or "").strip()
-    if key_env and entry_env == key_env:
+    entry_literal, entry_env = _literal_key(entry), _key_env_name(entry)
+    if not literal and not entry_literal and key_env and entry_env == key_env:
         return True
-    own = str(entry.get("api_key") or "").strip() or (get_env_prefer_dotenv(entry_env).strip() if entry_env else "")
+    key = literal or (get_env_prefer_dotenv(key_env).strip() if key_env else "")
+    own = entry_literal or (get_env_prefer_dotenv(entry_env).strip() if entry_env else "")
     return bool(key) and own == key
 
 
@@ -241,6 +249,18 @@ def pool_matches_runtime(pool: Any, provider: Optional[str], requested_provider:
     return credential_pool_matches_provider(pool, provider, base_url=base_url) or bool(
         requested and requested != str(provider or "").strip().lower()
         and credential_pool_matches_provider(pool, requested, base_url=base_url))
+
+
+def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool:
+    """:func:`pool_matches_runtime` for a ``_primary_runtime`` being restored: when the snapshot
+    recorded the entry that owned it, only that entry's pool matches, so a live config edit can't
+    make a fallback's same-URL pool pass for the primary's."""
+    from agent.credential_pool import _pool_keys_for_custom_entry
+    snap = snapshot or {}
+    owner, pool_key = snap.get(SNAPSHOT_OWNER_KEY), getattr(pool, "provider", None)
+    if isinstance(owner, dict) and owner.get("name") and isinstance(pool_key, str):
+        return pool_key.strip().lower() in _pool_keys_for_custom_entry(owner["name"], owner)
+    return pool_matches_runtime(pool, snap.get("provider"), snap.get("requested_provider"), str(snap.get("base_url") or ""))
 
 
 def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:

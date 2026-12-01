@@ -86,8 +86,18 @@ def _parse_password_hash(encoded: str) -> Optional[tuple[int, int, int, bytes, b
 def validate_password_hash(encoded: str) -> bool:
     """Whether ``encoded`` is a hash some password can verify against. Checked when the
     provider loads, so a hash mangled on its way into config (``$`` segments expanded by a
-    shell) declines the provider with a reason instead of serving a login nobody can pass."""
-    return _parse_password_hash(encoded) is not None
+    shell) declines the provider with a reason instead of serving a login nobody can pass.
+    Runs one derivation under the verifier's own limits (``maxmem=0``), so well-formed
+    parameters this runtime refuses (more memory than OpenSSL's default cap) count too."""
+    parsed = _parse_password_hash(encoded)
+    if parsed is None:
+        return False
+    n, r, p, salt, dk = parsed
+    try:
+        hashlib.scrypt(b"", salt=salt, n=n, r=r, p=p, dklen=len(dk), maxmem=0)
+    except (ValueError, MemoryError):
+        return False
+    return True
 
 
 def _verify_password(password: str, encoded: str) -> bool:

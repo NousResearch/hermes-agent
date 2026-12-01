@@ -8,6 +8,8 @@ from plugins.dashboard_auth import basic
 
 # What ``"scrypt$16384$8$1$SALT$DK"`` becomes as a double-quoted bash argument.
 _SHELL_MANGLED = "scrypt6384==="
+# Well-formed, but n=2**15, r=8 needs more memory than the verifier's scrypt cap allows.
+_OVER_MEMORY_CAP = "scrypt$32768$8$1$c2FsdHNhbHRzYWx0c2FsdA==$" + "A" * 43 + "="
 
 
 class _Ctx:
@@ -30,13 +32,17 @@ def _write_config(home, section):
     (home / "config.yaml").write_text(json.dumps({"dashboard": {"basic_auth": section}}), encoding="utf-8")
 
 
-@pytest.mark.parametrize("source", ["dashboard.basic_auth.password_hash", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH"])
-def test_unverifiable_hash_declines_the_provider_and_names_its_source(home, monkeypatch, source):
+@pytest.mark.parametrize("source, encoded", [
+    ("dashboard.basic_auth.password_hash", _SHELL_MANGLED),
+    ("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", _SHELL_MANGLED),
+    ("dashboard.basic_auth.password_hash", _OVER_MEMORY_CAP),
+])
+def test_unverifiable_hash_declines_the_provider_and_names_its_source(home, monkeypatch, source, encoded):
     section = {"username": "admin", "password": "config-plaintext", "secret": "s" * 40}
     if source.startswith("HERMES_"):
-        monkeypatch.setenv(source, _SHELL_MANGLED)
+        monkeypatch.setenv(source, encoded)
     else:
-        section["password_hash"] = _SHELL_MANGLED
+        section["password_hash"] = encoded
     _write_config(home, section)
     ctx = _Ctx()
 

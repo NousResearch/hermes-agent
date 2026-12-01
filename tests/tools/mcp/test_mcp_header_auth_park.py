@@ -86,9 +86,9 @@ def guarded_server(tmp_path):
         script.write_text(_SERVER, encoding="utf-8")
         procs.append(subprocess.Popen([sys.executable, str(script), _FRESH, variant, str(status),
                                        str(journal), str(port_file)]))
-        wait_until(lambda: port_file.exists() and port_file.read_text(encoding="utf-8"), timeout=30,
+        wait_until(lambda: port_file.exists() and port_file.read_text(encoding="utf-8-sig"), timeout=30,
                    what="MCP test server to bind")
-        return f"http://127.0.0.1:{port_file.read_text(encoding='utf-8')}/mcp", journal
+        return f"http://127.0.0.1:{port_file.read_text(encoding='utf-8-sig')}/mcp", journal
 
     yield start
     for proc in procs:
@@ -102,11 +102,11 @@ def _write_config(entry: dict) -> None:
 
 
 def _count(journal, line: str) -> int:
-    return journal.read_text(encoding="utf-8").splitlines().count(line) if journal.exists() else 0
+    return journal.read_text(encoding="utf-8-sig").splitlines().count(line) if journal.exists() else 0
 
 
 def _starts_with(journal, prefix: str) -> int:
-    lines = journal.read_text(encoding="utf-8").splitlines() if journal.exists() else []
+    lines = journal.read_text(encoding="utf-8-sig").splitlines() if journal.exists() else []
     return sum(1 for line in lines if line.startswith(prefix))
 
 
@@ -131,17 +131,23 @@ class _CountingTask(_Task):
         return await super()._run_http(config)
 
 
-@pytest.mark.parametrize(("variant", "status"), [("json", 401), ("text", 401), ("text", 403)])
-def test_rejected_header_credentials_park_until_they_change(guarded_server, monkeypatch, caplog, variant, status):
+@pytest.mark.parametrize(("variant", "status", "extra"), [
+    ("json", 401, {}), ("text", 401, {}), ("text", 403, {}),
+    ("json", 401, {"protocol": "stateless"}),  # no legacy-handshake retry of the refused token
+    ("text", 401, {"transport": "sse"}),
+], ids=["json-401", "text-401", "text-403", "stateless-401", "sse-401"])
+def test_rejected_header_credentials_park_until_they_change(guarded_server, monkeypatch, caplog, variant, status,
+                                                            extra):
     from tools.mcp.config import _load_mcp_config
     from tools.mcp.discovery import _select_new_servers
     from tools.mcp.loop import _signal_reconnect
 
     url, journal = guarded_server(variant, status)
-    _write_config({"url": url, "headers": {"Authorization": f"Bearer {_EXPIRED}"}})
+    _write_config({"url": url, "headers": {"Authorization": f"Bearer {_EXPIRED}"}, **extra})
     monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
     state = {"wakes": 0}
-    rejected = f"POST {status}"
+    sse = extra.get("transport") == "sse"
+    rejected, other_method = (f"GET {status}", "POST") if sse else (f"POST {status}", "GET")
 
     async def wakes_beyond(n: int, what: str):
         target = state["wakes"] + n
@@ -155,20 +161,22 @@ def test_rejected_header_credentials_park_until_they_change(guarded_server, monk
         try:
             await async_wait_until(lambda: task._was_parked, what="the server to park")
             await async_wait_until(lambda: state["wakes"] >= 3, what="three parked wakes")
-            assert _count(journal, rejected) == 1, journal.read_text(encoding="utf-8")
-            assert _starts_with(journal, "GET") == 0, journal.read_text(encoding="utf-8")
+            assert _count(journal, rejected) == 1, journal.read_text(encoding="utf-8-sig")
+            assert _starts_with(journal, other_method) == 0, journal.read_text(encoding="utf-8-sig")
 
             for _ in range(3):
                 _select_new_servers({"srv": cfg})
             await wakes_beyond(2, "wakes after discovery nudges")
-            assert _count(journal, rejected) == 1, journal.read_text(encoding="utf-8")
+            assert _count(journal, rejected) == 1, journal.read_text(encoding="utf-8-sig")
 
             _signal_reconnect(task)
             await async_wait_until(lambda: _count(journal, rejected) == 2, what="the explicit reconnect")
             await wakes_beyond(2, "wakes after the explicit reconnect")
-            assert _count(journal, rejected) == 2, journal.read_text(encoding="utf-8")
+            assert _count(journal, rejected) == 2, journal.read_text(encoding="utf-8-sig")
+            if sse:  # the guarded server speaks Streamable HTTP only: no SSE session to revive into
+                return
 
-            _write_config({"url": url, "headers": {"Authorization": f"Bearer {_FRESH}"}})
+            _write_config({"url": url, "headers": {"Authorization": f"Bearer {_FRESH}"}, **extra})
             await async_wait_until(lambda: task.session is not None and task._ready.is_set(),
                                    what="revival with the fresh token")
             assert _count(journal, "POST ok") >= 1
@@ -180,7 +188,7 @@ def test_rejected_header_credentials_park_until_they_change(guarded_server, monk
         asyncio.run(scenario())
 
     park_lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
-                  and f"credentials rejected (HTTP {status} from POST" in r.getMessage()
+                  and f"credentials rejected (HTTP {status} from {rejected.split()[0]}" in r.getMessage()
                   and "/reload mcp" in r.getMessage()]
     assert len(park_lines) == 1, park_lines
     assert _EXPIRED not in caplog.text

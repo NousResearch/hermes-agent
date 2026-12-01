@@ -171,8 +171,12 @@ class MemorySecretStore(SecretStore):
 
     def _delete_secret(self, where, key, name: str) -> bool:
         """The delete's own write step (see :meth:`delete`): the removal from the store the
-        placement checks already resolved."""
-        return self.state[where].setdefault(key, {}).pop(name, None) is not None
+        placement checks already resolved, with the fixture's injected mid-write failure once
+        the stored entries it rewrites are bound in this frame."""
+        entries = self.state[where].setdefault(key, {})
+        if self.provider.fail_writes:
+            raise _INJECTED[self.provider.fail_writes]("the store's write path failed part-way through")
+        return entries.pop(name, None) is not None
 
     def get_auth(self, provider: str) -> Optional[dict[str, Any]]:
         scope = self._pin()

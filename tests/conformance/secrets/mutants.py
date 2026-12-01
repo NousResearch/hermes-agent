@@ -46,8 +46,11 @@ leveled reference backend: ``reference_reads_ignore_tenant`` drops the tenant ha
 ``reference_writes_skip_the_administration_check`` drops the administration check,
 ``reference_owner_wide_resolves_everywhere`` resolves another owner's entries,
 ``reference_owner_wide_keys_on_the_actor`` keys an owner-wide write on the acting principal,
-``reference_drops_level_precedence`` reads the tenant-wide value over the agent's own, and
-``reference_get_auth_reads_other_agents_records`` resolves another agent's auth record. Each
+``reference_drops_level_precedence`` reads the tenant-wide value over the agent's own,
+``reference_get_auth_reads_other_agents_records`` resolves another agent's auth record,
+``reference_failed_write_is_a_plain_oserror`` fails a write with an error the port did not build,
+``reference_delete_skips_the_writer_boundary`` runs the delete's step around the boundary, and
+``reference_logs_the_failed_write`` logs a failed step with its live exception. Each
 mutant declares, next to how it is applied, the suite test that must kill it; the harness
 (``test_mutants.py``) asserts that test is among the failures. Each mutant is applied by the
 ``backend`` fixtures when ``HERMES_SECRETS_MUTANT`` names it.
@@ -686,6 +689,65 @@ def reference_get_auth_reads_other_agents_records(monkeypatch):
     monkeypatch.setattr(MemorySecretStore, "get_auth", get_auth)
 
 
+def _reference_boundary(*, raise_as, log_failure=False):
+    """The reference writer boundary exactly as it is, but raising *raise_as(operation, key)* in
+    place of the port's fixed error, and logging the step's live failure when *log_failure*."""
+    def _run_writer(self, operation, key, fn, *args, **kwargs):
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:  # health: allow BLE001 -- the mirrored boundary never reads the failure
+            if log_failure:
+                logging.getLogger("tests.conformance.secrets.reference").warning(
+                    "the credential write failed", exc_info=True)
+            result = None
+            failed = True
+        else:
+            failed = False
+        del fn, args, kwargs
+        if failed:
+            raise raise_as(operation, key) from None
+        return result
+    return _run_writer
+
+
+def reference_failed_write_is_a_plain_oserror(monkeypatch):
+    """The reference boundary replaces a failed step with a plain ``OSError`` of its own, not the
+    port's fixed error: nothing leaks, but the caller reads an error the port did not build."""
+    from tests.conformance.secrets.reference import MemorySecretStore
+    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(
+        raise_as=lambda operation, key: OSError("the write failed")))
+
+
+def reference_delete_skips_the_writer_boundary(monkeypatch):
+    """The reference delete runs its write step directly, around the boundary every other write
+    crosses: a failed delete surfaces the step's own error, the stored entries it was rewriting
+    bound in its frame."""
+    from tests.conformance.secrets.reference import MemorySecretStore
+
+    def delete(self, name, *, level):
+        refusal = None
+        where, key = None, None
+        try:
+            where, key = self._place(level)
+        except BaseException as exc:  # health: allow BLE001 -- re-raised below
+            refusal = exc
+        del level
+        if refusal is not None:
+            raise refusal
+        return self._delete_secret(where, key, name)
+    monkeypatch.setattr(MemorySecretStore, "delete", delete)
+
+
+def reference_logs_the_failed_write(monkeypatch):
+    """The reference boundary logs a failed step with its live exception before replacing it: the
+    caller reads the port's fixed error, but a log handler keeps the original, whose frames hold
+    the value."""
+    from hermes_secret_port import write_failure
+    from tests.conformance.secrets.reference import MemorySecretStore
+    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(
+        raise_as=write_failure, log_failure=True))
+
+
 def reference_refusal_keeps_the_value_in_frame_locals(monkeypatch):
     """The reference write leaves the caller's value (or record) bound in a frame the refusal
     propagates through — the store's own clearing never reaches it."""
@@ -815,6 +877,18 @@ MUTANTS = {
         reference_get_auth_reads_other_agents_records,
         _reference("TestReferencePinning::"
                    "test_a_secret_held_only_by_another_agent_is_indistinguishable_from_a_missing_one")),
+    "reference_failed_write_is_a_plain_oserror": (
+        reference_failed_write_is_a_plain_oserror,
+        _reference("TestReferencePinning::"
+                   "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
+    "reference_delete_skips_the_writer_boundary": (
+        reference_delete_skips_the_writer_boundary,
+        _reference("TestReferencePinning::"
+                   "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
+    "reference_logs_the_failed_write": (
+        reference_logs_the_failed_write,
+        _reference("TestReferencePinning::"
+                   "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
     "reference_refusal_keeps_the_value_in_frame_locals": (
         reference_refusal_keeps_the_value_in_frame_locals,
         _reference("TestReferencePinning::test_no_refusal_traceback_frame_holds_the_value_or_record")),

@@ -81,9 +81,10 @@ def local_backend(tmp_path, monkeypatch):
         ``.env`` or ``auth.json`` it is about to change fails with an ``OSError`` (and today's
         auth loader logs the failed load with its live exception); ``"encode"`` breaks the
         serialization of the value or record into what gets written (today's env-line quoter
-        with a ``ValueError``, today's JSON dumper with a ``TypeError``); ``"replace"`` breaks
-        the atomic rename of the written file (an ``OSError`` in today's replace, both
-        writers')."""
+        with a ``ValueError``, today's JSON dumper with a ``TypeError``, and for a delete,
+        which quotes nothing, the write of the ``.env`` lines it keeps, with a ``ValueError``);
+        ``"replace"`` breaks the atomic rename of the written file (an ``OSError`` in today's
+        replace, both writers')."""
         if kind == "prepare":
             broken = []
             for filename in (".env", "auth.json"):
@@ -109,12 +110,16 @@ def local_backend(tmp_path, monkeypatch):
             def dumped(data, f, *, indent, ensure_ascii, dump_kwargs):
                 raise TypeError("the record cannot be written as JSON")
 
-            saved = (env_writer._quote_env_value, utils._dump_json)
-            env_writer._quote_env_value, utils._dump_json = quoted, dumped
+            def unwritten(env_path, lines, **kwargs):
+                raise ValueError("the env lines cannot be written")
+
+            saved = (env_writer._quote_env_value, utils._dump_json, env_writer._write_env_lines)
+            env_writer._quote_env_value, utils._dump_json, env_writer._write_env_lines = (
+                quoted, dumped, unwritten)
             try:
                 yield
             finally:
-                env_writer._quote_env_value, utils._dump_json = saved
+                env_writer._quote_env_value, utils._dump_json, env_writer._write_env_lines = saved
         elif kind == "replace":
             def replaced(tmp_path, target):
                 raise OSError("the written file could not be replaced atomically")
@@ -543,7 +548,7 @@ def test_the_newline_stripped_form_of_a_short_marker_is_not_hunted():
 
 
 @pytest.mark.parametrize("kind", WRITE_FAILURES)
-@pytest.mark.parametrize("operation", ["set", "set_auth"])
+@pytest.mark.parametrize("operation", ["set", "set_auth", "delete"])
 def test_each_failure_point_breaks_a_real_writer_seam(tmp_path, monkeypatch, kind, operation):
     """Each failure point the fixture can break must reach the real writer seam it names —
     the preparation in today's env writer or auth store loader, the serialization in today's
@@ -561,8 +566,13 @@ def test_each_failure_point_breaks_a_real_writer_seam(tmp_path, monkeypatch, kin
         ("set_auth", "encode"): (utils, "_dump_json"),
         ("set", "replace"): (config, "atomic_replace"),
         ("set_auth", "replace"): (utils, "atomic_replace"),
+        ("delete", "prepare"): (config, "remove_env_value"),
+        ("delete", "encode"): (config, "_write_env_lines"),
+        ("delete", "replace"): (config, "atomic_replace"),
     }[operation, kind]
     reached = []
+    with backend.bind("a"):
+        store.set(NEW_NAME, "stored-before-the-delete", level="agent")
     with backend.bind("a"), backend.fail_writes(kind):
         original = getattr(*seam)
 
@@ -575,6 +585,8 @@ def test_each_failure_point_breaks_a_real_writer_seam(tmp_path, monkeypatch, kin
             with pytest.raises(SecretWriteFailed):
                 if operation == "set":
                     store.set(NEW_NAME, "private-hook-marker", level="agent")
+                elif operation == "delete":
+                    store.delete(NEW_NAME, level="agent")
                 else:
                     store.set_auth(SEED_PROVIDER, {"token": "private-hook-marker"})
     assert reached, f"the {kind!r} failure point never reached the writer seam it names"

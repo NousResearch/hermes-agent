@@ -27,7 +27,10 @@ Covered:
   and none is bound in the frames of any exception chained to it, as context or cause,
   recursively, or of an exception group's members (error reporters render traceback frame
   locals, under str and repr and as JSON and bytes, and the escaped form a writer serialized is
-  as much a leak as the raw text); a failed write called from inside a caller's ``except``
+  as much a leak as the raw text); at every failure point, a failed set, auth write and delete
+  each raise the port's one fixed :class:`SecretWriteFailed` (no cause, no context), and no log
+  record kept while they failed carries the value, in its message or its exception's frames;
+  a failed write called from inside a caller's ``except``
   handler leaves the caller's own bindings untouched — the store owns its frames alone and
   never touches a frame it does not own;
 - resolution (backends that hold the owner-wide and tenant-wide levels,
@@ -61,6 +64,7 @@ import pytest
 
 from hermes_secret_port import (
     LEVELS, SecretAdminRefused, SecretLevelRefused, SecretPinRefused, SecretStore,
+    SecretWriteFailed, write_failure,
 )
 
 #: The failure points a backend's ``fail_writes`` hook must be able to break mid-write, so the
@@ -92,7 +96,8 @@ class Backend:
       part-way through the write fails there instead, its plain error re-made fresh like any
       other writer failure). A backend with a managed-key write lock pins one.
     - ``fail_writes(kind)``: REQUIRED. While the context is active, the seeded agent ``"a"``'s
-      writes fail part-way through at the failure point *kind* names (:data:`WRITE_FAILURES`)
+      writes — a set, an auth record's write and a delete, which rewrites the stored entries it
+      keeps — fail part-way through at the failure point *kind* names (:data:`WRITE_FAILURES`)
       — ``"prepare"``: the write's preparation fails before anything is serialized (a
       directory or unreadable store where the write is about to land, a plain ``OSError``);
       ``"encode"``: a ``TypeError`` or ``ValueError`` where the value (or record) is
@@ -499,6 +504,42 @@ class SecretPinningConformance:
             with backend.fail_writes(kind):
                 failed_without_the_value(OSError, lambda: store.set(NEW_NAME, marker, level="agent"))
                 failed_without_the_value(OSError, lambda: store.set_auth(SEED_PROVIDER, record))
+
+    @pytest.mark.parametrize("kind", WRITE_FAILURES)
+    def test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value(self, backend, kind, caplog):
+        """At each failure point the fixture's ``fail_writes`` breaks, every credential write —
+        a set, an auth record's write and a delete alike — fails as the port's one fixed error
+        (:func:`hermes_secret_port.write_failure`: a :class:`SecretWriteFailed` whose message
+        names only the operation and the key, with no cause and no context), never as the
+        plain error the backend's writer raised; the delete's failure holds none of the stored
+        values it was rewriting in any frame its traceback passes through; and no log record
+        the write path emitted while it failed — kept by a handler, the way a structured-log
+        collector keeps them — carries the value, in its message or in the frames of the
+        exception it was logged with."""
+        marker = 'zLogged\nFailed "Write" 3e7d'
+        doomed = "DOOMED_KEY"
+        store = _seed(backend)
+        with backend.bind("a"):
+            store.set(doomed, marker, level="agent")
+        record = {"token": marker, "refresh": marker}
+        writes = {
+            ("set", NEW_NAME): lambda: store.set(NEW_NAME, marker, level="agent"),
+            ("set_auth", SEED_PROVIDER): lambda: store.set_auth(SEED_PROVIDER, record),
+            ("delete", doomed): lambda: store.delete(doomed, level="agent"),
+        }
+        with caplog.at_level(logging.DEBUG), backend.bind("a"), backend.fail_writes(kind):
+            for (operation, key), write in writes.items():
+                with pytest.raises(SecretWriteFailed) as failed:
+                    write()
+                assert str(failed.value) == str(write_failure(operation, key)), (
+                    f"the failed {operation} is not the port's fixed error: {failed.value!r}")
+                assert failed.value.__cause__ is None and failed.value.__context__ is None
+                assert_no_frame_holds(failed.value, marker)
+        for kept in caplog.records:
+            for form in _plaintext_forms(marker):
+                assert form not in kept.getMessage(), f"a log line holds the value: {kept.getMessage()!r}"
+            if kept.exc_info and kept.exc_info[1] is not None:
+                assert_no_frame_holds(kept.exc_info[1], marker)
 
     def test_a_failed_write_from_an_error_handler_leaves_the_callers_bindings_untouched(self, backend):
         """The caller-retry shape: a caller holds the value in its own frame and calls the

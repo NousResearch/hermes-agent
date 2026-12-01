@@ -348,9 +348,19 @@ class SSHEnvironment(BaseEnvironment):
         # The fallback dir goes only after the LAST cleanup() (a poller still reconnects through a
         # cleaned-up env), and after it, not before: a weakref finalizer runs ahead of __del__ in
         # cyclic GC and at exit, and sync_back() would then connect through a deleted ControlPath.
-        super().__del__()
-        if getattr(self, "_owns_control_dir", False):
-            shutil.rmtree(self.control_dir, ignore_errors=True)
+        def _finish_cleanup():
+            super(SSHEnvironment, self).__del__()
+            if getattr(self, "_owns_control_dir", False):
+                shutil.rmtree(self.control_dir, ignore_errors=True)
+
+        try:
+            import asyncio
+            asyncio.get_running_loop()
+        except RuntimeError:
+            _finish_cleanup()
+        else:
+            import threading
+            threading.Thread(target=_finish_cleanup, daemon=True, name="ssh-env-del").start()
 
     def cleanup(self):
         self.stop_all_processes()

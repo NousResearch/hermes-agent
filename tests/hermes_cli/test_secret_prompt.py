@@ -63,6 +63,9 @@ def test_masked_prompt_on_a_terminal_keeps_key_sequences_out_of_the_secret(monke
     import tty
 
     master, slave = os.openpty()
+    # The masked echo goes to a second terminal: a restore with TCSADRAIN waits for the input
+    # terminal's unread output to drain, which never happens on macOS when nothing reads it.
+    out_master, out_slave = os.openpty()
     real_setraw = tty.setraw
 
     def setraw_then_type(fd, *args):
@@ -73,11 +76,11 @@ def test_masked_prompt_on_a_terminal_keeps_key_sequences_out_of_the_secret(monke
     monkeypatch.setattr(tty, "setraw", setraw_then_type)
     # newline="\n" as POSIX sys.stdin has it: the default would hold a final "\r" back.
     term_in = os.fdopen(slave, "r", closefd=False, newline="\n", encoding="utf-8")  # windows-footgun: ok (a pty, posix-only)
-    with term_in, os.fdopen(slave, "w", closefd=False, encoding="utf-8") as term_out:
+    with term_in, os.fdopen(out_slave, "w", closefd=False, encoding="utf-8") as term_out:
         monkeypatch.setattr("sys.stdin", term_in)
         monkeypatch.setattr("sys.stdout", term_out)
         try:
             assert masked_secret_prompt("API key: ") == "abcdefgh"
         finally:
-            os.close(master)
-            os.close(slave)
+            for fd in (master, slave, out_master, out_slave):
+                os.close(fd)

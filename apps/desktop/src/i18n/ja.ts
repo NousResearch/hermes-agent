@@ -585,7 +585,7 @@ export const jaOverrides = {
         'チャットのメッセージと入力欄の文字方向を設定します。「自動」は各段落の最初の文字で判断します。混在したテキストの並びがおかしいときは方向を選んでください。コードは常に左から右に表示されます。',
       textDirection: { auto: '自動', rtl: '右から左', ltr: '左から右' },
       introSplashTitle: 'イントロ表示',
-      introSplashDesc: '空のチャットに表示されるワードマークとプロンプト。',
+      introSplashDesc: '空のチャットに表示されるロゴとプロンプト。',
       modelPricingTitle: 'モデル料金',
       modelPricingDesc: 'モデル選択で、100万トークンあたりの入力・出力・キャッシュ読み取り料金を表示します。',
       reactionsTitle: 'メッセージリアクション',

@@ -102,7 +102,7 @@ def _stored_pool_keys() -> list[str]:
 def _resolve_listed_pool(provider: str) -> str:
     """Keep an exact stored pool addressable before resolving provider aliases.
 
-    Pool edits (remove, reset, priority) act on the pool `auth list` displayed under that name;
+    Pool edits (remove, reset, priority, refresh) act on the pool `auth list` displayed under that name;
     normalizing first retargets an alias-named pool onto the canonical provider's rows."""
     raw_provider = (provider or "").strip()
     if raw_provider in _stored_pool_keys():
@@ -673,9 +673,10 @@ def auth_refresh_command(args) -> None:
     provider's quota is back: if the account is still capped, the next request
     429s and benches it again. Failure leaves the pool's own verdict in place.
     """
-    provider = _normalize_provider(getattr(args, "provider", ""))
-    if dispatch_plugin_auth("refresh", args, provider):
+    # Plugin refresh handlers register under the canonical id; the pool is the one `auth list` shows.
+    if dispatch_plugin_auth("refresh", args, _normalize_provider(getattr(args, "provider", ""))):
         return
+    provider = _resolve_listed_pool(getattr(args, "provider", ""))
     target = getattr(args, "target", None)
     pool = load_pool(provider)
     entries = pool.entries()

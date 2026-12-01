@@ -891,7 +891,7 @@ def test_auth_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
 
 
 def test_auth_list_alias_filter_shows_the_pool_remove_edits(tmp_path, monkeypatch, capsys):
-    """`auth list <alias>` numbers the same rows `auth remove <alias> N` deletes."""
+    """`auth list <alias>` numbers the same rows `auth refresh`/`auth remove <alias> N` act on."""
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     _write_auth_store(
@@ -909,10 +909,13 @@ def test_auth_list_alias_filter_shows_the_pool_remove_edits(tmp_path, monkeypatc
     )
     monkeypatch.setattr("hermes_cli.auth._plugin_aliases", lambda: {"foo": "bar"})
 
-    from hermes_cli.auth_commands import auth_list_command, auth_remove_command
+    from hermes_cli.auth_commands import auth_list_command, auth_refresh_command, auth_remove_command
 
     auth_list_command(type("Args", (), {"provider": "foo"})())
     listed_first = next(line for line in capsys.readouterr().out.splitlines() if "#1" in line)
+    with pytest.raises(SystemExit) as refused:  # an api_key row is not refreshable; the error names it
+        auth_refresh_command(type("Args", (), {"provider": "foo", "target": "1"})())
+    assert f"({listed_first.split()[1]})" in str(refused.value)
     auth_remove_command(type("Args", (), {"provider": "foo", "target": "1"})())
 
     payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))

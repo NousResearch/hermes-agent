@@ -24,7 +24,7 @@ from typing import Optional
 
 from hermes_constants import get_hermes_home
 from terminal_backends.environment import BaseEnvironment, EnvironmentConnectionError, _SHELL_ENV_NAME_RE, get_sandbox_dir
-from tools.terminal_tool_config import (
+from terminal_backends.config import (
     _host_path_key, _is_windows_drive_path, cwd_follows_host_mount, home_profile_name,
 )
 from terminal_backends.environment_output import _popen_bash
@@ -552,7 +552,7 @@ def _readonly_skill_mount_args() -> list[str]:
     which would exit 125)."""
     args: list[str] = []
     try:
-        import tools.credential_files as cf
+        import terminal_backends.credential_files as cf
         for getter, expects_file, noun in _RO_MOUNT_SOURCES:
             for entry in getattr(cf, getter)():
                 src = Path(entry["host_path"])

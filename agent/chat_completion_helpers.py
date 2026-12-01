@@ -53,7 +53,7 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
-from tools.terminal_tool_lifecycle import is_persistent_env
+from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
 

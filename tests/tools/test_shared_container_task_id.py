@@ -505,7 +505,7 @@ def test_a_home_the_tui_stamps_custom_keys_one_container_for_every_path(monkeypa
 
 
 def test_home_profile_name_is_cached_per_home_never_across_homes(monkeypatch, tmp_path):
-    from tools.terminal_tool_config import home_profile_name
+    from terminal_backends.config import home_profile_name
 
     for name in ("tenant-a", "tenant-b", "default", "tenant-a"):
         _use_home(monkeypatch, tmp_path, name)
@@ -515,7 +515,7 @@ def test_home_profile_name_is_cached_per_home_never_across_homes(monkeypatch, tm
 def test_an_unresolvable_home_keeps_the_shared_default_key(monkeypatch):
     import hermes_constants
     from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
-    from tools.terminal_tool_config import home_profile_name
+    from terminal_backends.config import home_profile_name
 
     def _boom():
         raise RuntimeError("no home")

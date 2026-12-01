@@ -1,12 +1,12 @@
-"""Tests for tools.env_passthrough — skill and config env var passthrough."""
+"""Tests for terminal_backends.env_passthrough — skill and config env var passthrough."""
 
 import os
 import pytest
 import hermes_yaml as yaml
 
 from agent import secret_scope as ss
-import tools.env_passthrough as _ep_mod
-from tools.env_passthrough import (
+import terminal_backends.env_passthrough as _ep_mod
+from terminal_backends.env_passthrough import (
     clear_env_passthrough,
     get_all_passthrough,
     is_env_passthrough,
@@ -280,7 +280,7 @@ class TestTerminalIntegration:
     def test_scope_overlay_failure_is_loud_on_both_local_surfaces(self, monkeypatch):
         """A scope/config failure while resolving declared scope-only names must raise, not be
         swallowed into a debug log that silently drops the declared secret again (#114209)."""
-        import tools.env_passthrough as ep
+        import terminal_backends.env_passthrough as ep
         from tools.code_execution_env import _scrub_child_env
         from terminal_backends.local import _sanitize_subprocess_env
 
@@ -403,7 +403,7 @@ class TestTerminalIntegration:
         monkeypatch.setenv("openai_api_key", "sk-variant-value")
         monkeypatch.setenv("MY_OWN_KEY", "own-value")
         monkeypatch.setattr(
-            "tools.env_passthrough.get_all_passthrough",
+            "terminal_backends.env_passthrough.get_all_passthrough",
             lambda: {"openai_api_key", "MY_OWN_KEY"})
         exec_env, _unset = remote_common.resolve_passthrough_env(set())
         assert "openai_api_key" not in exec_env

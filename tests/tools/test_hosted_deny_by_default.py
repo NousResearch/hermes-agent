@@ -460,7 +460,7 @@ def test_an_idle_hosted_sandbox_is_never_destroyed(provider, monkeypatch):
     """Even if a backend lost ``stop_idle`` after creation, the reaper suspends (or fails) rather than
     destroying the workspace."""
     from tools import terminal_tool
-    from tools.terminal_tool_lifecycle import _cleanup_inactive_envs
+    from terminal_backends.lifecycle import _cleanup_inactive_envs
     with bind_state(A):
         c.call_tool("terminal", {"command": "true"}, task_id="t")
     terminal_tool._last_activity[sandbox_identity(A).key] = time.time() - 1000

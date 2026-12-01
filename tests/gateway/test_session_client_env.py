@@ -312,7 +312,7 @@ async def test_configured_toolchain_names_a_local_client_omitted_never_leak_from
     from gateway.session_policy import policy_scope
     from tools.code_execution_env import _build_child_env
     from terminal_backends.local import _make_run_env
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     home = _home(tmp_path, _CONFIG + 'terminal: {client_env_passthrough: [GEM_HOME]}\n')
     monkeypatch.setenv('GEM_HOME', '/alpha')
     monkeypatch.setenv('PATH', '/daemon/bin:/usr/bin:/bin')

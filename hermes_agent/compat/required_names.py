@@ -174,12 +174,16 @@ REQUIRED_NAMES: dict[str, str] = {
     # A process that outlives the update and built no agent before it (an editor's idle ACP server)
     # imports this lazily when it builds its next agent.
     "tools.checkpoint_manager": "module",  # v0.21.6..v0.23.2: agent/agent_init.py:1090@v0.23.2
+    # A session that outlives the update imports these lazily from code it has loaded: the gateway on its next
+    # turn, inbound media and process notice; an agent on its next terminal command, sudo prompt or PTY process.
+    "tools.credential_files": "module",  # v0.21.6..v0.23.5: gateway/run_inbound_media.py:31@v0.23.5
     "tools.env_passthrough": "module",  # v0.22.7..v0.23.0: tools/environments/local.py:322@v0.23.0
     "tools.environments": "module",  # v0.22.7..v0.23.0: tools/environments/local_pythonpath.py:24@v0.23.0
     "tools.environments.base": "module",  # plugins: hermes_cli/data/plugin_api.json:147
     "tools.environments.local": "module",  # v0.21.6..v0.23.0: hermes_cli/update_cmd_posix_pause.py:527@v0.23.0
     # An agent process that outlives the update imports this lazily on its next terminal command.
     "tools.environments.sudo_password_note": "module",  # v0.23.2..v0.23.5: tools/environments/base.py:902@v0.23.5
+    "tools.file_tools_paths": "module",  # v0.21.6..v0.23.5: agent/display.py:684@v0.23.5
     # A TUI, CLI or ACP process that outlives the update and built no agent before it has these callers
     # loaded: it imports the first when it builds a system prompt, the second when it compresses.
     "tools.hosted_tool_policy": "module",  # v0.23.2..v0.23.5: agent/prompt_builder.py:887@v0.23.5
@@ -189,7 +193,14 @@ REQUIRED_NAMES: dict[str, str] = {
     "tools.mcp_oauth": "module",  # v0.21.6..v0.23.5: hermes_cli/mcp_startup.py:201@v0.23.5
     "tools.mcp_tool_discovery": "module",  # v0.21.6..v0.23.5: acp_adapter/server.py:477@v0.23.5
     "tools.plugin_guard": "module",  # v0.21.6..v0.23.1: hermes_cli/plugins_cmd.py:209@v0.23.1
+    "tools.process_registry": "module",  # v0.21.6..v0.23.5: gateway/run.py:2601@v0.23.5
     "tools.process_registry_awaiting": "module",  # v0.22.3..v0.23.5: tools/process_registry.py:2536@v0.23.5
+    "tools.pty_query_responder": "module",  # v0.21.6..v0.23.5: tools/process_registry.py:1478@v0.23.5
+    "tools.terminal_scope": "module",  # v0.21.6..v0.23.5: tools/terminal_tool_config.py:310@v0.23.5
+    "tools.terminal_tool_backends": "module",  # v0.21.6..v0.23.5: agent/prompt_builder.py:841@v0.23.5
+    "tools.terminal_tool_lifecycle": "module",  # v0.21.6..v0.23.5: agent/prompt_builder.py:842@v0.23.5
+    "tools.terminal_tool_macos_open": "module",  # v0.21.6..v0.23.5: tools/environments/base.py:903@v0.23.5
+    "tools.terminal_tool_sudo": "module",  # v0.21.6..v0.23.5: tools/environments/base.py:904@v0.23.5
     "tools.thread_context": "module",  # v0.21.6..v0.23.5: agent/conversation_compression.py:1167@v0.23.5
     # A process that outlives the update and read no file and ran no command before it has these callers
     # loaded: its next read_file or terminal call imports the limits, its next file read the archive names.

@@ -22,7 +22,7 @@ def _session_processes(session: dict) -> list:
     # Ownership filter (#42674, #35652): a turn finishing in session B must not consume an event that belongs to
     # session A. This is the DISPLAYED list (``list_sessions`` hides gone records); ``process.kill`` checks
     # ``_session_process_keys`` directly so a retained record with live descendants stays stoppable.
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     keys = _session_process_keys(session)
     owned = []
     for entry in process_registry.list_sessions():

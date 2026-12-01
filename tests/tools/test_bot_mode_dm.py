@@ -1394,7 +1394,7 @@ def test_poll_reply_is_persisted_as_a_delivery_row_when_the_runner_exits(tmp_pat
     polling; the tracked runner's exit must still land the reply in the sender's session transcript
     as a DELIVERY row (``display_kind=process_complete``), so nothing is silently lost."""
     import tools.terminal_tool as terminal_tool_module
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     reply = json.dumps({"status": "settled", "reply": "PAYLOAD_SENTINEL_42", "delivery_id": "d1"})
     procs = []

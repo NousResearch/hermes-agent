@@ -145,7 +145,7 @@ def test_background_command_keeps_spawn_path_dirs_a_login_profile_resets(tmp_pat
     from types import SimpleNamespace
 
     from tests.waiting import wait_until
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
     from tools.terminal_tool_background import _spawn
 
     profile_bin, parent_bin = tmp_path / "profile-bin", tmp_path / "parent-bin"
@@ -159,7 +159,7 @@ def test_background_command_keeps_spawn_path_dirs_a_login_profile_resets(tmp_pat
     login_shell.write_text(f'#!/usr/bin/env bash\nPATH="{profile_bin}:/usr/local/bin:/usr/bin:/bin"\n'
                            'exec /bin/bash --noprofile --norc -c "$2"\n', encoding="utf-8")
     login_shell.chmod(0o755)
-    monkeypatch.setattr("tools.process_registry._find_shell", lambda: str(login_shell))
+    monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: str(login_shell))
     registry = ProcessRegistry()
     session = _spawn(registry, env=SimpleNamespace(env={"PATH": f"{parent_bin}:/usr/bin:/bin"}),
                      env_type="local", command='only-in-parent; printf "PATH=%s\\n" "$PATH"',

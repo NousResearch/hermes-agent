@@ -291,7 +291,7 @@ async def _owned_targets(connection, ref, params, *, select):
     def targets(lineage):
         _require_current_route(authority, ref)
         agent, records = _owner_objects(authority, ref)
-        module = sys.modules.get('tools.process_registry')
+        module = sys.modules.get('terminal_backends.process_registry')
         if module is None:
             return None, []
         registry = module.process_registry
@@ -683,7 +683,7 @@ def _owned_locked(registry, keys, owners):
 
 
 def process_snapshot(authority, ref, agent, records, lineage):
-    module = sys.modules.get('tools.process_registry')
+    module = sys.modules.get('terminal_backends.process_registry')
     if module is None:
         return []
     registry = module.process_registry

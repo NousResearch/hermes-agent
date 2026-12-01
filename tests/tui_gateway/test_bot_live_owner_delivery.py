@@ -66,7 +66,7 @@ def test_viewer_poller_never_discovers_or_claims_bot_execution(monkeypatch, tmp_
     import queue
     import time
     import bots.live_delivery as mailbox
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     calls = []
     monkeypatch.setattr(mailbox, 'find_canonical_live_owner', lambda home: calls.append(home))
     stop = threading.Event()

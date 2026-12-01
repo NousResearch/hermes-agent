@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import kanban_db_dispatch
-from tools.terminal_scope import get_terminal_scope
+from terminal_backends.terminal_scope import get_terminal_scope
 
 
 class _StopSpawn(Exception):

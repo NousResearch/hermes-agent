@@ -38,7 +38,7 @@ def _cleanup(task_id="ssh_test"):
     # the raw task id: cleaning the raw id was a no-op that let one test's env leak
     # into the next.
     from tools.terminal_tool import _resolve_container_task_id
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.lifecycle import cleanup_vm
     cleanup_vm(_resolve_container_task_id(task_id))
 
 
@@ -100,7 +100,7 @@ class TestBuildSSHCommand:
     def test_run_bash_forwards_passthrough_by_sendenv_never_in_remote_argv(self, monkeypatch):
         """#14091: allowlisted names travel as ``-o SendEnv=NAME`` with values only in the ssh client env;
         provider credentials on the allowlist stay behind; a .env value fills an unset shell var."""
-        from tools import env_passthrough
+        from terminal_backends import env_passthrough
 
         env = SSHEnvironment(host="h", user="u")
         monkeypatch.setenv("NEXTCLOUD_URL", "https://next.example")
@@ -121,7 +121,7 @@ class TestBuildSSHCommand:
         assert "sk-must-not-forward" not in remote_text
 
     def test_run_bash_without_passthrough_inherits_env_unchanged(self, monkeypatch):
-        from tools import env_passthrough
+        from terminal_backends import env_passthrough
 
         monkeypatch.setattr(env_passthrough, "get_all_passthrough", lambda: frozenset())
         captured = self._capture_run_bash(monkeypatch, SSHEnvironment(host="h", user="u"))
@@ -215,7 +215,7 @@ class TestTerminalToolConfig:
     def test_ssh_persistent_reaches_the_environment(self, monkeypatch, setting, expected):
         """terminal.persistent_shell (bridged to TERMINAL_PERSISTENT_SHELL) reaches SSHEnvironment."""
         from tools.terminal_tool import _get_env_config
-        from tools.terminal_tool_lifecycle import _create_configured_env
+        from terminal_backends.lifecycle import _create_configured_env
         _setup_ssh_env(monkeypatch, persistent=True)
         monkeypatch.delenv("TERMINAL_SSH_PERSISTENT")
         if setting is None:
@@ -435,7 +435,7 @@ class TestRealSSHBackend:
     def test_passthrough_env_reaches_remote_via_sendenv(self, monkeypatch):
         """#14091 end to end: the name rides SendEnv, the value the ssh client env, and the
         test sshd's ``AcceptEnv HERMES_RB_*`` hands it to the remote shell."""
-        from tools import env_passthrough
+        from terminal_backends import env_passthrough
 
         monkeypatch.setenv("HERMES_RB_PASS", "through-sendenv")
         monkeypatch.setenv("HERMES_RB_PRIVATE", "stays-local")

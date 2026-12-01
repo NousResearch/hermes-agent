@@ -21,7 +21,7 @@ import pytest
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from agent.subagents import background as ad
 from tests.waiting import wait_until
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 from agent.completion_notices.awaiting import release, take_ready
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

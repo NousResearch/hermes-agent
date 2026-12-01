@@ -19,7 +19,7 @@ from terminal_backends.file_sync import (
     FileSyncManager, iter_sync_files, quoted_mkdir_command, quoted_rm_command, unique_parent_dirs)
 from terminal_backends.remote_common import (
     bash_argv, client_env_with, load_hermes_env_vars, prepend_unset, resolve_passthrough_env, run_capture)
-from tools.spill_safety import ensure_owned_private_dir
+from utils.spill_safety import ensure_owned_private_dir
 
 logger = logging.getLogger(__name__)
 

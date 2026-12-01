@@ -35,7 +35,7 @@ from hermes_cli import managed_scope
 from hermes_cli.default_soul import DEFAULT_SOUL_MD, is_legacy_template_soul
 from hermes_cli.left_core_migration import profile_env_names as _left_core_profile_env
 from hermes_cli.secret_prompt import masked_secret_prompt
-from hermes_secret_routing import route_env_write
+from hermes_secret_port.routing import route_env_write
 # Managed-mode, container and HERMES_UID/GID policy live in hermes_constants (import-safe);
 # re-exported here so existing callers/patch targets keep working.
 from hermes_constants import (
@@ -2308,7 +2308,7 @@ def load_env() -> dict[str, str]:
     # through the owner-installed scope, so the .env layer is empty here.
     if _worker_config_snapshot() is not None:
         return {}
-    from hermes_secret_routing import read_profile_env  # the one .env tokenizer, through the secret store
+    from hermes_secret_port.routing import read_profile_env  # the one .env tokenizer, through the secret store
 
     env = read_profile_env(get_env_path())
     _note_policy("note_env_policy", env.get("HERMES_REDACT_SECRETS"))

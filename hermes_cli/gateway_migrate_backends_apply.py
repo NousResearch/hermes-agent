@@ -1534,7 +1534,7 @@ def _non_file_config_backend() -> Optional[str]:
                 f"rolls back and restores only config.yaml, so it needs the file config backend. Move this home by "
                 f"hand with the steps in the docs. Nothing changed.")
     from hermes_secret_port import SECRET_STORE_ENV
-    from hermes_secret_routing import selected_store_name, supports_file_tooling
+    from hermes_secret_port.routing import selected_store_name, supports_file_tooling
     if not supports_file_tooling():
         return (f"{SECRET_STORE_ENV}={selected_store_name()} keeps this profile's secrets outside .env, but the "
                 f"migration writes its sign-in keys into .env and backs up, rolls back and restores only that file, "

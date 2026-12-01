@@ -173,7 +173,7 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
     from hermes_cli.doctor import HERMES_HOME, PROJECT_ROOT, _DHH
     managed_scope_check()
     env_path = HERMES_HOME / '.env'
-    from hermes_secret_routing import read_env_text, routed_provider
+    from hermes_secret_port.routing import read_env_text, routed_provider
     store = routed_provider()
     if store is not None:  # the selected secret store holds this profile's secrets, not the .env file
         check_ok(f"Secret store: {store.describe(HERMES_HOME)}")

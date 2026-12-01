@@ -20,7 +20,7 @@ from pathlib import Path
 
 from agent.secret_scope import LiveSecretScope, _is_global_env
 from hermes_constants import get_process_hermes_home
-from hermes_secret_routing import read_profile_env
+from hermes_secret_port.routing import read_profile_env
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags

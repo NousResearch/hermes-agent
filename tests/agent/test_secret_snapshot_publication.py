@@ -3,7 +3,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from agent import secret_scope as ss
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 
 pytest_plugins = ["tests.agent.test_secret_store_routing"]
 

@@ -6,7 +6,7 @@ import pytest
 
 from agent import secret_scope as ss
 from agent.runtime_scope import bind_state, scope_for_profile
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 from tests.conformance.secrets.reference_view import MemoryViewProvider
 
 

@@ -20,7 +20,7 @@ def homeassistant_in_use(home: Path, *, process_env: bool = False) -> bool:
     (:func:`platform_configured_on`), or the ``homeassistant`` / ``hermes-homeassistant`` toolset selected for
     another platform or in the top-level ``toolsets`` list. *process_env* (the active home at startup only)
     also counts a ``HASS_TOKEN`` the process received from its environment (systemd unit, Docker, shell export)."""
-    from hermes_secret_routing import read_profile_env
+    from hermes_secret_port.routing import read_profile_env
     if (read_profile_env(home / ".env").get("HASS_TOKEN") or "").strip():
         return True
     if process_env:

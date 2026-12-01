@@ -641,7 +641,7 @@ class SystemHost:
         returns the exact bytes published. With *expect* it works on a private copy checked against the
         backup first, as :meth:`set_config` does."""
         from hermes_cli.config import _env_write_lock, require_env_writable, save_env_value
-        from hermes_secret_routing import require_file_tooling
+        from hermes_secret_port.routing import require_file_tooling
         for key in values:
             require_env_writable(key, "set")
         env = self.home / ".env"

@@ -413,7 +413,7 @@ def _profile_action_environment(
         from hermes_cli.env_loader import (
             _PROFILE_MANAGED_ENV_KEYS, get_secret_source_values,
         )
-        from hermes_secret_routing import read_profile_env
+        from hermes_secret_port.routing import read_profile_env
         from hermes_cli.web_server_profiles import _resolve_profile_dir
         from hermes_constants import apply_subprocess_home_env, get_default_hermes_root, is_launch_only_env_key
         from terminal_backends.local import build_subprocess_env, strip_launch_profile_env

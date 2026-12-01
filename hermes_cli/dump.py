@@ -25,7 +25,7 @@ def _dotenv_key_names() -> set[str]:
     from .env, invisible to the launchd backend).
     """
     try:
-        from hermes_secret_routing import read_env_text  # the selected secret store's view
+        from hermes_secret_port.routing import read_env_text  # the selected secret store's view
         text = read_env_text(get_env_path(), errors="ignore")
     except (OSError, UnicodeError):
         return set()

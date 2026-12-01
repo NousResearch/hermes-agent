@@ -35,7 +35,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Mapping, NamedTuple, Optional
 
-from hermes_secret_port import SECRET_STORE_ENV, SecretStoreProvider
+from hermes_secret_port.base import SECRET_STORE_ENV, SecretStoreProvider
 
 ENV_FILENAME = ".env"
 AUTH_FILENAME = "auth.json"
@@ -100,7 +100,7 @@ def _resolve_under_process_home(name: str) -> SecretStoreProvider:
     no profile override or bound scope applies, and a host that mirrors a served profile into
     ``HERMES_HOME`` still finds the plugin and its ``plugins.isolation`` policy at its own home."""
     from hermes_constants import get_routing_process_hermes_home, set_hermes_home_override
-    from hermes_secret_port import resolve_secret_store
+    from hermes_secret_port.base import resolve_secret_store
     # Home only, in this throwaway context: bind_state also binds a secret scope, and a secret read during
     # the resolution would ask for the very store being resolved.
     set_hermes_home_override(get_routing_process_hermes_home())  # health: allow HX016 -- home-only bind, see above

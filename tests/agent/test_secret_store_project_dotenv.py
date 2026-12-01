@@ -50,7 +50,7 @@ def test_a_checkout_at_the_profile_home_publishes_no_raw_line_under_a_store(prof
     or the preview."""
     home, seed = profile_store
     seed({"PROFILE_KEY": "profile"})
-    import hermes_secret_routing as routing
+    from hermes_secret_port import routing
     store = routing.routed_provider() is not None
     env_file = home / ".env"
     with env_file.open("a", encoding="utf-8") as fh:
@@ -66,7 +66,7 @@ def test_a_hard_linked_project_dotenv_is_still_the_profile_file_after_the_saniti
     """The sanitizer rewrites a UTF-16 .env in place, which breaks a hard link: the alias is judged first."""
     home, seed = profile_store
     seed({"PROFILE_KEY": "profile"})
-    import hermes_secret_routing as routing
+    from hermes_secret_port import routing
     store = routing.routed_provider() is not None
     env_file = home / ".env"
     existing = env_file.read_text(encoding="utf-8") if env_file.exists() else ""

@@ -18,7 +18,7 @@ from gateway.outbound.senders import (
     SharedBotTargetRefused, _adapter_media_method, _error, _live_adapter, _media_caption_split,
     _optional_sender_kwargs, _plugin_standalone_sender, _registry_standalone_send, _resolve_slack_user_target,
     _sanitize_error_text, _send_matrix_via_adapter)
-from hermes_secret_routing import env_file_exists, read_profile_env
+from hermes_secret_port.routing import env_file_exists, read_profile_env
 from tools.context import run_async
 from tools.registry import tool_error
 

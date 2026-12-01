@@ -33,7 +33,7 @@ from urllib.parse import urlparse
 from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
-from hermes_secret_routing import auth_view_version as _routed_auth_view_version, routed_auth_loader, save_auth_store as _routed_auth_save
+from hermes_secret_port.routing import auth_view_version as _routed_auth_view_version, routed_auth_loader, save_auth_store as _routed_auth_save
 from hermes_cli.auth_zai_kimi import (
     KIMI_CODE_BASE_URL, ZAI_ENDPOINTS, _normalize_lmstudio_runtime_base_url, _resolve_kimi_base_url,
     _resolve_zai_base_url, detect_zai_endpoint)

@@ -52,7 +52,7 @@ def test_launch_lookup_does_not_enumerate_snapshot(profile_store, monkeypatch):
     seed({"PROFILE_KEY": "profile"})
     from hermes_cli.env_loader import load_hermes_dotenv
     from tui_gateway.launch_profile_policy import launch_secret_scope
-    import hermes_secret_routing as routing
+    from hermes_secret_port import routing
     load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
     monkeypatch.setenv("PARITY_ENV_ONLY_KEY", "launch")
     scope = launch_secret_scope(home)

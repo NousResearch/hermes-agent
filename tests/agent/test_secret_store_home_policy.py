@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 from tests.conformance.secrets.reference_view import MemoryViewProvider
 
 
@@ -48,7 +48,7 @@ def test_a_marked_home_scope_reads_no_store_view(store, monkeypatch):
     for name in ("current_snapshot", "boot", "env_view", "view_version"):
         monkeypatch.setattr(provider, name, _down)
     from agent.secret_scope import build_profile_secret_scope
-    from hermes_secret_routing import read_profile_env
+    from hermes_secret_port.routing import read_profile_env
     assert dict(build_profile_secret_scope(home)) == {}
     assert read_profile_env(home / ".env") == {}
 

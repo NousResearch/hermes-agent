@@ -10,7 +10,7 @@ import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 from agent import secret_scope as ss
 from tests.conformance.secrets.reference_view import MemoryViewProvider
 

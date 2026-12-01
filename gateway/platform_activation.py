@@ -51,7 +51,7 @@ def _env_names(home: Optional[Path]) -> set[str]:
         if scope is not None:
             names.update(k for k, v in scope.items() if str(v).strip())
         if home is not None:
-            from hermes_secret_routing import read_profile_env  # the selected secret store's view
+            from hermes_secret_port.routing import read_profile_env  # the selected secret store's view
             names.update(k for k, v in read_profile_env(home / ".env").items() if str(v).strip())
             # Values an external secret source (Bitwarden, 1Password) resolved for this home, and
             # the administrator-managed .env: both feed the profile scope the adapters read.
@@ -68,7 +68,7 @@ def _credential_pool_names(home: Optional[Path]) -> set[str]:
     if home is None:
         return set()
     try:
-        from hermes_secret_routing import read_auth_json  # the selected secret store's view
+        from hermes_secret_port.routing import read_auth_json  # the selected secret store's view
         pool = (read_auth_json(home / "auth.json") or {}).get("credential_pool") or {}
         return {str(k) for k in pool} if isinstance(pool, dict) else set()
     except FileNotFoundError:

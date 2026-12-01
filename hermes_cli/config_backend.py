@@ -610,7 +610,7 @@ def deployment_env_names() -> frozenset:
     silently select the file backend, so these names are never residue. Credentials are not part
     of it: the child resolves its own, and fails closed without them. The selected secret store's
     deployment (``HERMES_SECRET_STORE`` and where it lives) is the instance's in the same way."""
-    from hermes_secret_routing import deployment_env_names as secret_store_deployment
+    from hermes_secret_port.routing import deployment_env_names as secret_store_deployment
     return get_config_backend().deployment_env_names() | secret_store_deployment()
 
 
@@ -624,7 +624,7 @@ def require_profile_file_tooling(what: str) -> None:
     (``.env``, ``auth.json``: backup, import, snapshot restore, profile clone and install): refused
     as well when the selected secret store keeps the profile's secrets elsewhere."""
     require_file_tooling(what)
-    from hermes_secret_routing import require_file_tooling as require_secret_file_tooling
+    from hermes_secret_port.routing import require_file_tooling as require_secret_file_tooling
     require_secret_file_tooling(what)
 
 

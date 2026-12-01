@@ -128,7 +128,7 @@ def _remove_env_source(provider: str, removed) -> RemovalResult:
     env_in_process = bool(os.getenv(env_var))
     env_in_dotenv = False
     try:
-        from hermes_secret_routing import env_file_exists, read_env_text  # the selected secret store's view
+        from hermes_secret_port.routing import env_file_exists, read_env_text  # the selected secret store's view
         env_path = get_env_path()
         if env_file_exists(env_path):
             env_in_dotenv = any(

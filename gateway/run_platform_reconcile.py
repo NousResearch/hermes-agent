@@ -102,7 +102,7 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     if home is None:
         return BuildPrint(config)
     from hermes_cli.profile_channels import platform_env_prefixes
-    from hermes_secret_routing import read_profile_env  # the selected secret store's view of the profile
+    from hermes_secret_port.routing import read_profile_env  # the selected secret store's view of the profile
     skip = _runner_read_env(entry)
     prefixes = platform_env_prefixes(platform.value)
     owned = {k: v for k, v in read_profile_env(Path(home) / ".env").items()
@@ -203,7 +203,7 @@ def publish_runner_owned_settings(live_platforms: dict, fresh_platforms: dict) -
 
 
 def _read_dotenv(home: Path) -> dict:
-    from hermes_secret_routing import read_profile_env  # the selected secret store's view of the profile
+    from hermes_secret_port.routing import read_profile_env  # the selected secret store's view of the profile
     return read_profile_env(home / ".env")
 
 
@@ -212,7 +212,7 @@ def _credential_print(home: Path) -> str:
     the dashboard / Desktop save, an edit). Only its change re-runs the plugin recovery, so other config
     writes never re-attempt an install that keeps failing. A store that keeps the profile's secrets off
     disk is that layer: its view is digested, as a credential arriving there never touches the file."""
-    from hermes_secret_routing import routed_profile_env
+    from hermes_secret_port.routing import routed_profile_env
     routed = routed_profile_env(home / ".env")
     if routed is not None:
         return hashlib.sha256(json.dumps(sorted(routed.items())).encode("utf-8")).hexdigest()

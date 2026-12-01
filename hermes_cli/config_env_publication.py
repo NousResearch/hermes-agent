@@ -10,7 +10,7 @@ def publish_env_value(key: str, value: Optional[str]) -> None:
     """Refresh the local bootstrap layer without turning a store value into an overlay."""
     from hermes_cli import config
     from agent.secret_scope import current_secret_scope, serves_routed_profile
-    from hermes_secret_routing import live_bootstrap_env, routed_provider, stays_local
+    from hermes_secret_port.routing import live_bootstrap_env, routed_provider, stays_local
 
     try:
         scope, routed = current_secret_scope(), serves_routed_profile()

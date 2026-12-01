@@ -75,7 +75,7 @@ backend with no scope bound refuses; the local backend's pin is the ambient prof
 (``get_hermes_home()``) when no scope is bound, as every local caller has it today.
 
 The process selects its store with ``HERMES_SECRET_STORE`` (:data:`SECRET_STORE_ENV`), read from
-the environment before any config; ``hermes_secret_routing`` routes the process-wide credential
+the environment before any config; ``hermes_secret_port.routing`` routes the process-wide credential
 paths (the profile ``.env`` read and its load into ``os.environ``, ``save_env_value`` /
 ``remove_env_value``, the ``hermes_cli.auth`` store) to it through the provider's view hooks, and
 with the local store every one of them is today's file code. The turn-time secret scope keeps its
@@ -299,7 +299,7 @@ class SecretStoreProvider(ABC):
 
     The process-wide credential paths (the ``.env`` load into ``os.environ``, the profile secret
     scope, ``save_env_value`` / ``remove_env_value`` and the ``auth.json`` store) reach the
-    selected provider through :mod:`hermes_secret_routing`, per profile home rather than per bound
+    selected provider through :mod:`hermes_secret_port.routing`, per profile home rather than per bound
     scope: they serve the process's own profiles. A provider whose storage IS today's profile files
     says so with :attr:`files_backed`, and those paths keep running today's file code unchanged. Any
     other provider implements the view hooks below (:meth:`env_view`, :meth:`auth_view`,
@@ -338,7 +338,7 @@ class SecretStoreProvider(ABC):
         serves a scope from a resolved provider must call it, and refuse the provider when it
         raises, before :meth:`open`."""
 
-    # --- process-wide view hooks (``hermes_secret_routing``); defaults keep a files-backed store
+    # --- process-wide view hooks (``hermes_secret_port.routing``); defaults keep a files-backed store
     # --- on today's files and refuse for any other.
 
     def bootstrap_env_names(self) -> frozenset[str]:
@@ -348,7 +348,7 @@ class SecretStoreProvider(ABC):
         return frozenset()
 
     def bootstrap_auth_records(self) -> frozenset[str]:
-        """``auth.json`` record ids (:func:`hermes_secret_routing.auth_records`) that stay in the
+        """``auth.json`` record ids (:func:`hermes_secret_port.routing.auth_records`) that stay in the
         local file and are never sent: the record this store's own credential comes from."""
         return frozenset()
 
@@ -375,7 +375,7 @@ class SecretStoreProvider(ABC):
 
     def auth_view(self, home: Any) -> dict[str, dict[str, Any]]:
         """*home*'s ``auth.json`` records as this store resolves them, keyed by record id
-        (:func:`hermes_secret_routing.auth_records`), bootstrap records excluded."""
+        (:func:`hermes_secret_port.routing.auth_records`), bootstrap records excluded."""
         raise NotImplementedError(f"secret store {self.name!r} does not serve process-wide auth reads")
 
     def write_view(self, home: Any, *, env_set: Optional[dict[str, str]] = None,

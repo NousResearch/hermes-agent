@@ -1183,7 +1183,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         in_dotenv = False
         if profile_home:
             try:
-                from hermes_secret_routing import read_profile_env
+                from hermes_secret_port.routing import read_profile_env
                 in_dotenv = (read_profile_env(Path(profile_home) / ".env").get(env_name) or "").strip() == token
             except Exception:
                 in_dotenv = False

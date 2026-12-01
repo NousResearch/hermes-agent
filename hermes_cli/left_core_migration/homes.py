@@ -116,7 +116,7 @@ def _toolset_listed(config: dict, names: frozenset[str], *, own_platform: str = 
 
 def _auth_store(home: Path) -> dict:
     """*home*'s ``auth.json``; ``{}`` when missing, unreadable or invalid (no login we can see)."""
-    from hermes_secret_routing import read_auth_json  # the selected secret store's view
+    from hermes_secret_port.routing import read_auth_json  # the selected secret store's view
     try:
         store = read_auth_json(home / "auth.json")
     except (OSError, ValueError):

@@ -7,7 +7,7 @@ caller's profile made a secondary profile's copy serve every profile when that p
 
 import pytest
 
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
 _PLUGIN = '''

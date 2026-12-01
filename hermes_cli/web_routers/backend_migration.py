@@ -171,7 +171,7 @@ def _secret_values(home: Path) -> list[str]:
     """Values of ``HERMES_DASHBOARD_*`` in this process and this home's ``.env`` (longest first)."""
     values = {v for k, v in os.environ.items() if k.startswith(_SECRET_PREFIX)}
     from dotenv import dotenv_values
-    from hermes_secret_routing import routed_profile_env
+    from hermes_secret_port.routing import routed_profile_env
     # The file's values under any store (a log from before a store switch can hold them), and the view
     # of a store that keeps the profile's secrets off disk: each collected even if the other fails.
     for source, read in (("file", lambda: dotenv_values(home / ".env")),

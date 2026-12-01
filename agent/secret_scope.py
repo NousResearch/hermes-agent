@@ -251,7 +251,7 @@ def _store_published(name: str, bound) -> bool:
     current publication there holds): never a launch-env credential to fall back on, so a revoked key stays
     revoked until the reload that drops the mirror. After that reload any value under the name is
     another layer's (a project ``.env``'s, the launch env's) and falls through."""
-    from hermes_secret_routing import published_env_value, routed_provider
+    from hermes_secret_port.routing import published_env_value, routed_provider
     live = os.environ.get(name)
     if live is None or routed_provider() is None:
         return False
@@ -457,7 +457,7 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
     own profile's ``.env`` templates resolve against in place of the live process env, its dotenv output
     already peeled back (``env_loader.dotenv_lookup_from``); a process-global key keeps the live env's value,
     as ``get_secret`` reads that key from ``os.environ``, and a line naming one sees that value."""
-    from hermes_secret_routing import routed_provider_for
+    from hermes_secret_port.routing import routed_provider_for
     provider = routed_provider_for(Path(hermes_home))
     if provider is not None:
         return LiveSecretScope.for_profile(hermes_home, provider, lambda home: _build_profile_secret_scope(
@@ -468,7 +468,7 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
 def _build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool] = None,
                                 template_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     """The file-backed builder; stores replace only its raw profile read."""
-    from hermes_secret_routing import read_profile_env
+    from hermes_secret_port.routing import read_profile_env
     secrets = read_profile_env(Path(hermes_home) / ".env")
     # Launch-only keys are never profile secrets (#135200): get_secret consults
     # _is_global_env first, but direct scope.get readers (e.g. platform_gate_env
@@ -579,7 +579,7 @@ class LiveSecretScope(Mapping[str, str]):
         return self._cell[0]
 
     def _install_snapshot(self, snapshot):
-        from hermes_secret_routing import bootstrap_generation
+        from hermes_secret_port.routing import bootstrap_generation
         version = (snapshot.version, bootstrap_generation(self.profile_home))
         with self._condition:
             while version in self._builds:
@@ -598,7 +598,7 @@ class LiveSecretScope(Mapping[str, str]):
                 self._condition.notify_all()
 
     def refresh(self):
-        from hermes_secret_routing import bootstrap_generation, live_bootstrap_env, publish, store_serves_home
+        from hermes_secret_port.routing import bootstrap_generation, live_bootstrap_env, publish, store_serves_home
         if not store_serves_home(self.profile_home):
             # Marked to run elsewhere since it was built: compose it as a fresh build of the home does
             # (sources and managed values), never asking the store about a home it does not serve.
@@ -619,7 +619,7 @@ class LiveSecretScope(Mapping[str, str]):
 
     def _maps(self):
         if self.profile_home is not None:
-            from hermes_secret_routing import store_serves_home
+            from hermes_secret_port.routing import store_serves_home
             unserved = self._unserved
             if unserved is None or store_serves_home(self.profile_home):
                 self.refresh()
@@ -693,7 +693,7 @@ def refresh_installed_secret_scope(hermes_home: Path) -> bool:
             if not isinstance(layer, LiveSecretScope):
                 return
             if layer.profile_home is not None and hermes_home_key(layer.profile_home) == hermes_home_key(hermes_home):
-                from hermes_secret_routing import live_bootstrap_env
+                from hermes_secret_port.routing import live_bootstrap_env
                 live_bootstrap_env(hermes_home, layer.provider)
                 layer.refresh()
             else:

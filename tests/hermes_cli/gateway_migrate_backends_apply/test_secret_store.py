@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 from hermes_cli import gateway_migrate_backends_apply as engine
 from tests.conformance.secrets.reference_view import MemoryViewProvider
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, _args, _config_files, _nothing_applied

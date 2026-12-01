@@ -13,7 +13,7 @@ module and supplying a ``backend`` fixture that returns a :class:`Backend` for i
             yield Backend(...)
 
 A store that keeps secrets somewhere other than today's files also runs
-:class:`SecretViewConformance` (the process-wide view hooks ``hermes_secret_routing`` serves the
+:class:`SecretViewConformance` (the process-wide view hooks ``hermes_secret_port.routing`` serves the
 ``.env`` load, ``save_env_value`` and the ``auth.json`` store from) with a ``view_backend`` fixture
 returning a :class:`ViewBackend`.
 

@@ -3,7 +3,7 @@
 import os
 import threading
 
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 from hermes_cli.env_loader import load_hermes_dotenv
 
 pytest_plugins = ["tests.agent.test_secret_store_routing"]

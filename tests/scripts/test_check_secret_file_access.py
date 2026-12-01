@@ -74,8 +74,8 @@ def test_every_secret_file_literal_and_path_helper_is_a_site(check, src):
 def test_a_path_handed_to_an_imported_router_is_not_a_site(check):
     module, root = check
     _write(root, "hermes_cli/ok.py",
-           "from hermes_secret_routing import read_profile_env, read_auth_json as raj\n"
-           "import hermes_secret_routing as routing\n"
+           "from hermes_secret_port.routing import read_profile_env, read_auth_json as raj\n"
+           "from hermes_secret_port import routing\n"
            "from hermes_cli import auth\n"
            "def f(home):\n"
            "    '''Reads <home>/.env through the store.'''\n"
@@ -92,13 +92,13 @@ def test_a_path_handed_to_an_imported_router_is_not_a_site(check):
     # never imported: a same-named function from anywhere else
     "def f(home):\n    return read_profile_env(home / '.env')\n",
     # defined locally: a helper of the same name is not the router
-    "from hermes_secret_routing import read_profile_env\n"
+    "from hermes_secret_port.routing import read_profile_env\n"
     "def read_profile_env(path):\n    return open(path).read()\n"
     "def f(home):\n    return read_profile_env(home / '.env')\n",
     # a local object that happens to have the routed attribute name
     "def f(home, store):\n    return store.read_auth_json(home / 'auth.json')\n",
     # the module name rebound locally
-    "import hermes_secret_routing as routing\nrouting = object()\n"
+    "from hermes_secret_port import routing\nrouting = object()\n"
     "def f(home):\n    return routing.read_profile_env(home / '.env')\n",
 ])
 def test_a_reader_that_is_not_the_imported_router_is_not_trusted(check, src):

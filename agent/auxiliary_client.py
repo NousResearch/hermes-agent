@@ -1931,7 +1931,7 @@ def _read_nous_auth() -> Optional[dict]:
             "source": "pool",
         }
     try:
-        from hermes_secret_routing import auth_json_exists, read_auth_json  # the selected secret store's view
+        from hermes_secret_port.routing import auth_json_exists, read_auth_json  # the selected secret store's view
         auth_path = _auth_json_path()
         data = read_auth_json(auth_path) if auth_json_exists(auth_path) else None
         if data is None or data.get("active_provider") != "nous":

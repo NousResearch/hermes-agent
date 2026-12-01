@@ -7,7 +7,7 @@ its own file writer and put the store's records on disk; it is now refused, noth
 
 import pytest
 
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 from tests.conformance.secrets.reference_view import MemoryViewProvider
 
 

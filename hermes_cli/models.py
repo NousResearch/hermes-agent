@@ -1941,7 +1941,7 @@ def _credential_fingerprint(provider: str) -> str:
             _mtime_part(path, path)
 
     from hermes_constants import get_hermes_home
-    from hermes_secret_routing import routed_provider_for
+    from hermes_secret_port.routing import routed_provider_for
     home = get_hermes_home()
     store = routed_provider_for(home)
     if store is not None:

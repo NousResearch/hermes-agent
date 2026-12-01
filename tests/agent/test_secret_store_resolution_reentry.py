@@ -10,7 +10,7 @@ import threading
 import pytest
 
 import hermes_secret_port
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 
 
 @pytest.fixture

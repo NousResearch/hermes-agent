@@ -10,7 +10,7 @@ import os
 
 import pytest
 
-import hermes_secret_routing as routing
+from hermes_secret_port import routing
 from tests.conformance.secrets.reference_view import MemoryViewProvider
 
 

@@ -10,6 +10,10 @@ Only the names below are the port's surface; ``base`` holds its contract in full
 - ``local``: the default backend, today's profile ``.env`` and ``auth.json``
   (``LocalSecretStore`` / ``LocalSecretStoreProvider``); ``resolve_secret_store("local")``
   imports it on first use.
+- ``routing``: the process-wide routing of a profile's ``.env`` and ``auth.json`` reads and writes
+  to the store ``HERMES_SECRET_STORE`` selects (its readers and writers, the store's publication
+  into ``os.environ``, the bootstrap). Its callers import it by name
+  (``hermes_secret_port.routing``); the facade does not, so importing the port loads no routing.
 """
 
 from hermes_secret_port.base import (

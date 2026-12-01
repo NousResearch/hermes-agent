@@ -20,7 +20,7 @@ from collections import OrderedDict
 from collections.abc import Iterable
 
 from agent import secret_scope
-from hermes_secret_routing import read_profile_env
+from hermes_secret_port.routing import read_profile_env
 from terminal_backends.environment_session_env import _SHELL_ENV_NAME_RE
 
 # One dump's ceiling: a runaway export must not grow the host process without bound.

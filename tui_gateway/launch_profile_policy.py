@@ -254,7 +254,7 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     process remembered for its own path, where a renamed link no longer leads).
     """
     from agent.secret_scope import LiveSecretScope
-    from hermes_secret_routing import routed_provider_for
+    from hermes_secret_port.routing import routed_provider_for
     provider = routed_provider_for(Path(launch_home))
     if provider is not None:
         return LiveSecretScope.for_profile(Path(launch_home), provider, lambda home: _build_launch_secret_scope(
@@ -285,7 +285,7 @@ def follow_launch_bridged_env() -> None:
 def _build_launch_secret_scope(home, *, process_home: Optional[bool] = None,
                                template_env: Optional[dict[str, str]] = None):
     from agent.secret_scope import _is_global_env, _build_profile_secret_scope
-    from hermes_secret_routing import published_env_names, routed_provider
+    from hermes_secret_port.routing import published_env_names, routed_provider
     owned = published_env_names(home) if routed_provider() is not None else ()
     from gateway.bridged_env import follow_bridged_env
     scope = {k: v for k, v in _launch_env().items() if not _is_global_env(k) and k not in owned}

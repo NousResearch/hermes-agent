@@ -178,7 +178,7 @@ def _load_hermes_env() -> None:
     else:
         target = os.environ
         env_path = home / ".env"
-        from hermes_secret_routing import env_file_exists
+        from hermes_secret_port.routing import env_file_exists
         if env_file_exists(env_path):
             try:
                 from hermes_cli.env_loader import _load_dotenv_with_fallback

@@ -109,7 +109,7 @@ _PROFILE_MANAGED_ENV_KEYS: frozenset[str] = frozenset({
 def _env_keys_defined_in_dotenv(path: Path) -> set[str]:
     """KEY names assigned in a dotenv file (including empty ``KEY=``), via the same tokenizer that installs
     profile scopes — a key the installer sees is a key the dashboard scrub sees (BOM'd first line included)."""
-    from hermes_secret_routing import read_profile_env
+    from hermes_secret_port.routing import read_profile_env
 
     return set(read_profile_env(path))
 
@@ -121,7 +121,7 @@ def _clear_known_keys_missing_from_dotenv(path: Path) -> None:
     Does **not** run when the ``.env`` file does not exist (bare-profile case, which follows ``#66930`` /
     ``#67027`` semantics).
     """
-    from hermes_secret_routing import env_file_exists
+    from hermes_secret_port.routing import env_file_exists
     if not env_file_exists(path):
         return
     defined = _env_keys_defined_in_dotenv(path)
@@ -262,7 +262,7 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         from agent.secret_sources.registry import apply_all
 
         local_env = {name: value for name, value in os.environ.items() if _is_global_env(name)}
-        from hermes_secret_routing import read_profile_env
+        from hermes_secret_port.routing import read_profile_env
 
         local_env.update(read_profile_env(home / ".env"))
         # Mirror load_hermes_dotenv()'s .op.env bootstrap (1Password token lives in gitignored .op.env)
@@ -413,8 +413,8 @@ def _parse_dotenv_file(path: Path, *, profile: bool = True) -> list[tuple[str, s
 
 def _parse_dotenv_read(path: Path, *, profile: bool = True) -> tuple[list[tuple[str, str | None]], object]:
     """:func:`_parse_dotenv_file`, plus the secret store's read the assignments came from (a
-    ``hermes_secret_routing.ProfileRead``), or None when they are the file's."""
-    from hermes_secret_routing import routed_profile_read
+    ``hermes_secret_port.routing.ProfileRead``), or None when they are the file's."""
+    from hermes_secret_port.routing import routed_profile_read
     read = routed_profile_read(path) if profile else None
     if read is not None:
         return list(read.values.items()), read
@@ -536,7 +536,7 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
     for name, value in _resolve_dotenv_assignments(home_assignments, lookup_env, override=True).items():
         if value is not None:
             lookup_env[name] = value
-    from hermes_secret_routing import env_file_exists, routed_profile_env
+    from hermes_secret_port.routing import env_file_exists, routed_profile_env
     if routed_profile_env(user_env) is not None and _same_file(project_env, user_env):
         return {}  # the profile's own .env under a store: its layer is the store's view, above (as at load)
     try:
@@ -647,7 +647,7 @@ def _load_dotenv_with_fallback(
     if store_read is not None:
         # After the lock and the sanitizer: recording takes the publication lock, which publish() holds
         # across this loader (publication lock, then this lock; never the reverse).
-        from hermes_secret_routing import record_profile_publication
+        from hermes_secret_port.routing import record_profile_publication
         record_profile_publication(store_read, written, write_order)
 
 
@@ -806,7 +806,7 @@ def apply_config_bootstrap_env(backend_names, home: Path | None = None, project_
     names = {BACKEND_ENV} | set(backend_names((env.get(BACKEND_ENV) or "").strip().lower() or "file"))
     # The secret store is selected the same way, before the first secret read.
     from hermes_secret_port import SECRET_STORE_ENV
-    from hermes_secret_routing import bootstrap_env_names_for
+    from hermes_secret_port.routing import bootstrap_env_names_for
 
     names |= bootstrap_env_names_for(env.get(SECRET_STORE_ENV))
     for name in names:
@@ -998,7 +998,7 @@ def _boot_stores(home_path: Path, project_env_path: Path | None, *,
     fetches this home's view here (failing closed) and it is published like the .env was.
     *home_elsewhere* is the load's answer to :func:`_home_runs_elsewhere`, passed on to the bootstrap."""
     from hermes_cli.config_backend import bootstrap_deployment, get_config_backend
-    from hermes_secret_routing import boot_secret_store
+    from hermes_secret_port.routing import boot_secret_store
 
     bootstrap_deployment(home_path, project_env_path, home_elsewhere=home_elsewhere)
     get_config_backend().boot(home_path)
@@ -1007,7 +1007,7 @@ def _boot_stores(home_path: Path, project_env_path: Path | None, *,
 
 def load_hermes_dotenv(*, hermes_home=None, project_env=None, load_external_secrets=True, home_elsewhere=None):
     """Load the ordinary dotenv layers, substituting only a routed profile's raw read."""
-    from hermes_secret_routing import load_profile_dotenv
+    from hermes_secret_port.routing import load_profile_dotenv
     return load_profile_dotenv(_load_hermes_dotenv, hermes_home=hermes_home, project_env=project_env,
                                load_external_secrets=load_external_secrets, home_elsewhere=home_elsewhere)
 
@@ -1085,7 +1085,7 @@ def _load_hermes_dotenv(
     has_user_env = not elsewhere and user_env.exists()
     # Under a store: whether the checkout's .env is the profile's own (a checkout at the home, a link to its
     # file), asked before the sanitizers below can rewrite either file and break a link.
-    from hermes_secret_routing import routed_provider
+    from hermes_secret_port.routing import routed_provider
     project_is_profile_env = (bool(project_env_path) and not elsewhere and routed_provider() is not None
                               and _same_file(project_env_path, user_env))
     if has_user_env:  # normalize formatting / strip NULs before parsing
@@ -1215,7 +1215,7 @@ def _revoke_secret_source_writes(home_path: Path, *, keep) -> None:
     if not writes and not claims:
         return
     try:
-        from hermes_secret_routing import read_profile_env
+        from hermes_secret_port.routing import read_profile_env
 
         owned_by_dotenv = set(read_profile_env(Path(home_path) / ".env")) | _MANAGED_DOTENV_KEYS
     except Exception:

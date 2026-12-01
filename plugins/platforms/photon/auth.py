@@ -57,7 +57,7 @@ def _auth_json_path() -> Path:
 
 
 def _load_auth() -> dict[str, Any]:
-    from hermes_secret_routing import auth_json_for_update  # the selected secret store's view, or the file
+    from hermes_secret_port.routing import auth_json_for_update  # the selected secret store's view, or the file
     path = _auth_json_path()
     try:
         data = auth_json_for_update(path)
@@ -68,7 +68,7 @@ def _load_auth() -> dict[str, Any]:
 
 
 def _save_auth(data: dict[str, Any]) -> None:
-    from hermes_secret_routing import auth_save_routed
+    from hermes_secret_port.routing import auth_save_routed
     if auth_save_routed(data):  # the selected secret store keeps the records (or this image is its), not this file
         from hermes_cli.auth import _save_auth_store
         _save_auth_store(data)

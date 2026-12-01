@@ -2,7 +2,7 @@
 """Fail when new code names a profile's ``.env`` or ``auth.json`` file outside the secret store.
 
 Every read and write of a profile's secrets goes through the selected secret store
-(``hermes_secret_routing``: ``read_profile_env``, ``read_env_text``, ``route_env_write``,
+(``hermes_secret_port.routing``: ``read_profile_env``, ``read_env_text``, ``route_env_write``,
 ``read_auth_json`` and the ``hermes_cli.auth`` store load/save, ``save_env_value`` /
 ``remove_env_value``). A store that keeps secrets off disk only sees what passes through there: a
 new ``open(home / ".env")`` or ``name = "auth.json"; (home / name).read_text()`` silently keeps
@@ -17,7 +17,7 @@ place each path is built on purpose):
   ``_global_auth_file_path()``, ``auth_json_path()``, ``_auth_json_path()``.
 
 Not a site: anything inside the arguments of a routed reader or writer the file IMPORTS from
-``hermes_secret_routing`` (or ``hermes_cli.auth``'s store load/save, imported by name or reached
+``hermes_secret_port.routing`` (or ``hermes_cli.auth``'s store load/save, imported by name or reached
 through the imported module), unless the file defines or assigns that name itself: a local helper
 of the same name is not the router. Docstrings and bare string statements are not sites.
 
@@ -52,10 +52,10 @@ TREES = ("hermes_cli", "agent", "gateway", "tui_gateway", "cron", "plugins", "to
          "hermes_secret_port")
 SKIP_PARTS = {"tests", "__pycache__", "node_modules", "vendor"}
 # The router itself and the local backend: the one place each path is built on purpose.
-EXEMPT = {"hermes_secret_routing.py", "hermes_secret_port/local.py"}
+EXEMPT = {"hermes_secret_port/routing.py", "hermes_secret_port/local.py"}
 SECRET_FILES = (".env", "auth.json")
 PATH_HELPERS = {"get_env_path", "_auth_file_path", "_global_auth_file_path", "auth_json_path", "_auth_json_path"}
-ROUTING_MODULE = "hermes_secret_routing"
+ROUTING_MODULE = "hermes_secret_port.routing"
 AUTH_MODULE = "hermes_cli.auth"
 # The routed readers and writers, by the module that provides them.
 ROUTED = {
@@ -82,7 +82,7 @@ def _func_name(node: ast.AST) -> str | None:
 
 def _imported_routers(tree: ast.AST) -> tuple[set[str], dict[str, str]]:
     """The routed callables this file imported by name (their local names), and the routing
-    modules it imported (``{local alias: module}``: ``import hermes_secret_routing as r``,
+    modules it imported (``{local alias: module}``: ``from hermes_secret_port import routing as r``,
     ``from hermes_cli import auth``)."""
     names: set[str] = set()
     modules: dict[str, str] = {}
@@ -234,7 +234,7 @@ def problems_in(current: dict[str, list[tuple[int, str]]], allow: dict, base_all
             if seen[text] > allowed[text]:
                 problems.append(
                     f"{rel}:{lineno}: a direct .env/auth.json site that is not allowlisted — read and write "
-                    "secrets through hermes_secret_routing (read_profile_env, read_auth_json, save_env_value, "
+                    "secrets through hermes_secret_port.routing (read_profile_env, read_auth_json, save_env_value, "
                     f"the auth store), or list this line with its reason in {ALLOWLIST_REL}")
         # A file this tree does not have cannot regress (a partial checkout, a deleted file).
         if found or (ROOT / rel).exists():

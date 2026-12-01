@@ -604,7 +604,7 @@ def has_xai_credentials() -> bool:
         return True
     try:
         from hermes_constants import get_hermes_home
-        from hermes_secret_routing import auth_json_exists, read_auth_json  # the selected secret store's view
+        from hermes_secret_port.routing import auth_json_exists, read_auth_json  # the selected secret store's view
         auth_path = get_hermes_home() / "auth.json"
         if not auth_json_exists(auth_path):
             return False

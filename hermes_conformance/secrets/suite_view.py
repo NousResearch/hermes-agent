@@ -1,7 +1,7 @@
 """Conformance for a secret store's process-wide view hooks (``SecretStoreProvider.env_view``,
 ``auth_view``, ``write_view``, ``view_version``, ``bootstrap_env_names``).
 
-These are what ``hermes_secret_routing`` serves the ``.env`` load, the profile secret scope,
+These are what ``hermes_secret_port.routing`` serves the ``.env`` load, the profile secret scope,
 ``save_env_value`` / ``remove_env_value`` and the ``auth.json`` store from, for a store that keeps
 secrets somewhere other than today's files (``files_backed`` false). A files-backed store (the
 local backend) never has them called. A backend plugin runs the suite by importing

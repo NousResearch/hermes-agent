@@ -99,7 +99,7 @@ class LocalSecretStore(SecretStore):
 
     def __init__(self, home: str | Path) -> None:
         # Resolved once, like the key: a relative path or a symlink on it would later name another profile.
-        self.home = Path(home).expanduser().resolve(strict=False)
+        self.home = Path(home).resolve(strict=False)
         self._home_key = _home_key(self.home)
 
     def _pin(self, *, administering: bool = False) -> None:
@@ -298,12 +298,13 @@ class LocalSecretStoreProvider(SecretStoreProvider):
         return "local"
 
     def open(self, home: Any = None) -> SecretStore:
-        """The store for *home* (the bound profile's home when omitted). The home is frozen here
-        once; the pin is checked by every operation."""
+        """The store for *home* (the bound profile's home when omitted, taken literally as
+        ``get_hermes_home()`` gives it; an explicit *home* is the input boundary, where ``~`` is
+        expanded). The home is frozen here once; the pin is checked by every operation."""
         if home is None:
             from hermes_constants import get_hermes_home
-            home = get_hermes_home()
-        return LocalSecretStore(home)
+            return LocalSecretStore(get_hermes_home())
+        return LocalSecretStore(Path(home).expanduser())
 
     def assert_isolating(self) -> None:
         """A local store is one profile's files and refuses every pin but its own; there is no

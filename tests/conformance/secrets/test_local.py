@@ -863,6 +863,27 @@ def test_a_bound_home_spelled_with_a_tilde_is_the_directory_of_that_name(tmp_pat
     assert (user_home / "x" / ".env").read_text(encoding="utf-8") == "PROBE_KEY=x-value\n"
 
 
+def test_the_default_store_under_a_tilde_bound_home_is_that_directory(tmp_path, monkeypatch):
+    """``open()`` with no home takes the bound home literally, as ``get_hermes_home()`` does:
+    under a scope bound to ``~/x`` it is ``./~/x``'s store, which serves that scope (an explicit
+    ``open("~/x")`` is the input boundary and means ``$HOME/x``)."""
+    user_home, cwd = tmp_path / "user", tmp_path / "cwd"
+    (user_home / "x").mkdir(parents=True)
+    (cwd / "~" / "x").mkdir(parents=True)
+    (user_home / "x" / ".env").write_text("PROBE_KEY=home-value\n", encoding="utf-8")
+    (cwd / "~" / "x" / ".env").write_text("PROBE_KEY=literal-value\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.chdir(cwd)
+    with bind_state(_owner_scope("~/x")):
+        store = LocalSecretStoreProvider().open()
+        assert store.get("PROBE_KEY") == "literal-value"
+        store.set("PROBE_KEY", "rotated", level="agent")
+    assert (cwd / "~" / "x" / ".env").read_text(encoding="utf-8") == "PROBE_KEY=rotated\n"
+    assert (user_home / "x" / ".env").read_text(encoding="utf-8") == "PROBE_KEY=home-value\n"
+    with bind_state(_owner_scope(user_home / "x")):
+        assert LocalSecretStoreProvider().open("~/x").get("PROBE_KEY") == "home-value"
+
+
 @pytest.mark.require_symlinks
 def test_a_write_from_a_retargeted_agent_link_into_its_old_profile_is_refused(tmp_path):
     """A bind that keeps profile X's home (``home_override=False``) under an agent link the process

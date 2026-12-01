@@ -254,6 +254,9 @@ def apply_refresh_cooldown_retry(
     happen on the recovered path itself. The caller hands the notice back as a status line:
     the recovery path also runs on the keep-alive timer thread, where nothing may print.
     Provider-scoped: only the cooldown-gated refresh branch calls this."""
+    # Cap the performed wait like the normal retry path (RETRY_AFTER_CAP_S): a finite-but-huge
+    # cooldown from a corrupt shared file must not record an unbounded interruptible sleep.
+    wait = min(cooldown, RETRY_AFTER_CAP_S)
     retry_state.provider_auth_refresh_attempted = False
-    retry_state.refresh_cooldown_wait_s = cooldown
-    return f"⏱️ {label} refresh is rate-limited; waiting {cooldown:.0f}s before retrying..."
+    retry_state.refresh_cooldown_wait_s = wait
+    return f"⏱️ {label} refresh is rate-limited; waiting {wait:.0f}s before retrying..."

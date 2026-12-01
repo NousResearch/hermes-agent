@@ -171,6 +171,7 @@ def test_update_job_allows_swapping_the_script_of_a_no_agent_job(hermes_env):
         prompt=None, schedule="every 5m", script="w.sh", no_agent=True, deliver="local"
     )
 
+    (hermes_env / "scripts" / "other.sh").write_text("echo other\n")
     update_job(job["id"], {"script": "other.sh"})
     assert get_job(job["id"])["script"] == "other.sh"
 

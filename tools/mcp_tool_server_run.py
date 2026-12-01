@@ -467,6 +467,7 @@ class MCPServerRunMixin:
             logger.warning("MCP server '%s': lazy reconnect after stdio recycle failed, marking unavailable "
                            "while retrying: %s: %s", self.name, type(root).__name__, root)
             self._recycled_reason = None
+            self._lazy_wake_pending = False
         # Initial-connect ladder (a startup blip must not kill the server); gated on
         # _ever_connected, not _ready (which clears every reconnect cycle).
         # If this is the first connection attempt, retry with backoff before giving up. Gated on

@@ -192,6 +192,12 @@ def _request_lazy_reconnect(server_name: str, server: _core.MCPServerTask) -> bo
         return False
 
     def _wake() -> None:
+        # Runs on the MCP loop. Once a wake is handed to the dormant task, the session stays None
+        # and _recycled_reason stays set until the new session is up; a second wake in that window
+        # would read as a reconnect request against the session being born.
+        if server._lazy_wake_pending:
+            return
+        server._lazy_wake_pending = True
         server._ready.clear()
         server._reconnect_event.set()
 

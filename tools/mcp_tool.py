@@ -485,6 +485,7 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         self._pending_call_callbacks: tuple = ()
         self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
         self._idle_timeout_seconds = self._max_lifetime_seconds = self._recycled_reason = None
+        self._lazy_wake_pending = False
         # Handshake InitializeResult: the server's REAL advertised capabilities.
         # Captures the ``InitializeResult`` returned by ``await session.initialize()`` so downstream code
         # can inspect the server's real advertised capabilities (``.capabilities.resources``,

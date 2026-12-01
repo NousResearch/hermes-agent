@@ -34,6 +34,7 @@ class MCPServerHealthMixin:
     def _mark_lifecycle_started(self) -> None:
         self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
         self._recycled_reason = None
+        self._lazy_wake_pending = False
 
     def _stdio_recycle_deadlines(self):
         """``[(deadline, reason), ...]`` for the lifetime/idle limits; empty for HTTP or while an RPC holds the lock."""

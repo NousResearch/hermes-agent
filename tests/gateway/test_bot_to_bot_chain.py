@@ -111,6 +111,51 @@ async def test_ingress_drops_the_bot_reply_and_still_admits_the_human(monkeypatc
     assert await runner._hm_admit_event(_event(PEER, "new question", True)) is not None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_reason", ["billing", "auth_permanent"])
+async def test_a_billing_or_auth_failure_holds_bot_turns_until_a_human_writes(monkeypatch, clock, failure_reason):
+    """#143940: after a turn fails on a 402 or a dead credential, a bot's message (here: another
+    profile's echo of its own 402 reply) starts no turn, however long it waits, until a human writes."""
+    from gateway.platforms.base import MessageEvent
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    runner._scale_to_zero_note_real_inbound = lambda: None
+
+    async def _passthrough(event, source):
+        return event
+    runner._hm_pre_gateway_dispatch_hook = _passthrough
+    runner._is_user_authorized_for_source = lambda source, **kw: True
+    runner._bot_loop_guard = _guard(clock, bot_replies_expect_reply=True)
+    runner._adapter_profile_for_source = lambda source: ""
+
+    async def _delivered(*args):
+        return True
+    runner._hmwa_deliver_turn_response = _delivered
+
+    def _event(user, text, is_bot):
+        source = SessionSource(platform=Platform.MATTERMOST, chat_id=CHAT, chat_type="group", user_id=user, is_bot=is_bot)
+        return MessageEvent(text=text, message_id=text, source=source)
+
+    asked = _event(HUMAN, "summarise the thread", False)
+    assert await runner._hm_admit_event(asked) is not None
+    failed = {"failed": True, "failure_reason": failure_reason, "failure_retryable": False}
+    await runner._deliver_turn_response_then_limit_offer(
+        asked, asked.source, None, "k", 1, failed, [], "Billing or credits exhausted: HTTP 402", None, False)
+
+    for n in range(3):
+        assert await runner._hm_admit_event(_event(PEER, f"Billing or credits exhausted: HTTP 402 #{n}", True)) is None
+        clock.advance(3600)  # the hold outlives every guard window
+    assert await runner._hm_admit_event(_event(HUMAN, "topped up, go on", False)) is not None
+    assert await runner._hm_admit_event(_event(PEER, "welcome back", True)) is not None
+
+    # A failure a retry can fix (rate limit) holds nothing.
+    await runner._deliver_turn_response_then_limit_offer(
+        asked, asked.source, None, "k", 1, {"failed": True, "failure_reason": "rate_limit", "failure_retryable": True},
+        [], "rate limited", None, False)
+    assert await runner._hm_admit_event(_event("bot_b", "still there?", True)) is not None
+
+
 def test_bot_users_marks_a_peer_on_a_platform_without_a_bot_flag():
     config = SimpleNamespace(extra={"bot_users": ["peer_bot", " other "]})
     assert configured_bot_user(config, "peer_bot") and configured_bot_user(config, "other")

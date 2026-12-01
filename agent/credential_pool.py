@@ -24,6 +24,7 @@ from hermes_constants import OPENROUTER_BASE_URL
 from hermes_cli.config import load_env
 from agent.secret_scope import get_secret as _get_secret, get_secret_str
 from hermes_cli.auth_plugin_providers import plugin_refresh_hook
+from hermes_cli.auth_codex import _record_codex_quota_exhausted
 from agent.credential_pool_plugin import apply_plugin_refresh_result, plugin_row_is_expiring, recover_failed_plugin_refresh
 from agent.credential_persistence import (
     fingerprint_secret_value,
@@ -2111,45 +2112,6 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
         return entry
 
-    def _rotate_unmatched(self) -> Optional[PooledCredential]:
-        """Rotate without marking anything when the failed identity matches no entry.
-
-        Falling through to current()/_select_unlocked() would bench an
-        innocent healthy key for the full TTL. But this must be BOUNDED
-        (#70401): with OAuth-token auth the 401's key hint never matches any
-        ``runtime_api_key``, so every retry lands here, nothing is marked, and
-        the caller retries the same dead token forever (~6/sec, starving the
-        event loop). Cap consecutive no-mark rotations at one lap of the
-        available entries, then surface the error; no cooldown is written.
-        """
-        self._unmatched_rotation_streak += 1
-        available_count = len(self._available_entries()[0])
-        if self._unmatched_rotation_streak > max(available_count, 1):
-            logger.warning(
-                "credential pool: failed credential identity matched no "
-                "%s entry for %d consecutive rotations (pool size %d) — "
-                "surfacing the error instead of rotating again",
-                self.provider, self._unmatched_rotation_streak, available_count,
-            )
-            self._unmatched_rotation_streak = 0
-            self._current_id = None
-            return None
-        logger.info(
-            "credential pool: failed credential identity matched no %s "
-            "entry; rotating without marking any credential exhausted",
-            self.provider,
-        )
-        self._current_id = None
-        next_entry, _pending = self._select_unlocked(refresh=False)
-        if next_entry is not None and len(self._available_entries()[0]) == 1:
-            # A single-entry pool cannot rotate: returning its only entry would
-            # report a recovery without changing the credential, and the
-            # caller retries the same 401 indefinitely.
-            self._unmatched_rotation_streak = 0
-            self._current_id = None
-            return None
-        return next_entry
-
     def mark_exhausted_and_rotate(
         self,
         *,
@@ -2179,8 +2141,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 self._cool_down_model(entry, model, error_context, failure_reason=failure_reason)
                 logger.info("credential pool: %s unavailable for model %s; other models stay available", _label, model)
                 self._current_id = None
-                next_entry, _pending = self._select_unlocked(refresh=False, model=model)
-                return next_entry
+                return self._rotation_target(model=model)
             self._mark_exhausted(entry, status_code, error_context, failure_reason=failure_reason, bench=bench)
             # A 402/429/401 is a key-level failure, and the same key can back
             # several entries (an explicit entry plus a ``model_config`` row
@@ -2189,6 +2150,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # the depleted key, and rotation never converges (~2.5 min hang).
             # Mark every entry sharing the failed key.
             failed_runtime_key = entry.runtime_api_key
+            siblings: list[PooledCredential] = []
             if identity_supplied and failed_runtime_key:
                 siblings = [
                     s for s in self._entries if s.id != entry.id and s.runtime_api_key == failed_runtime_key
@@ -2209,21 +2171,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 )
             else:
                 logger.info("credential pool: marking %s exhausted (status=%s), rotating", _label, status_code)
+                if self.provider == "openai-codex":  # a live 429 outranks a cached early-reopen verdict (#134327)
+                    _record_codex_quota_exhausted(updated_entry)
             self._current_id = None
-            next_entry, _pending = self._select_unlocked(refresh=False)
-            if next_entry is not None and next_entry.id == entry.id:
-                # No-recovery guard (#97315): selection handed back the very entry that was
-                # just marked (the auth-store sync adopted fresher tokens, or a quota probe
-                # false-positive lifted the bench mid-selection). Returning it reports a
-                # successful rotation without changing the credential, so the caller retries
-                # the same 429 forever (~2 req/s for hours). Mirror the single-entry guard on
-                # the unmatched-identity branch: surface the failure instead.
-                logger.warning(
-                    "credential pool: rotation returned the just-marked entry %s — "
-                    "treating as no-recovery so the failure surfaces", _label,
-                )
-                self._current_id = None
-                return None
+            # Never re-admit the just-marked entries (#97315): a token sync or a stale quota probe can lift their
+            # bench mid-selection; returning one retries the same failure, giving up strands a healthy sibling.
+            next_entry = self._rotation_target(exclude_ids=frozenset({entry.id, *(s.id for s in siblings)}))
             if next_entry:
                 logger.info("credential pool: rotated to %s", next_entry.label or next_entry.id[:8])
             return next_entry

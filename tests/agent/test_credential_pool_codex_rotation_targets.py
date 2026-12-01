@@ -1,0 +1,99 @@
+"""Codex rotation hands out a usable sibling instead of giving up or an expired bearer.
+
+#127722: an unmatched-identity rotation declined whenever only one entry was available, even in a
+multi-entry pool whose other login was cooling. #134327: a stale cached "quota restored" verdict lifted
+the bench a 429 had just written, the no-recovery guard saw the failed entry come back and gave up instead
+of trying the next account. #142473: rotation selected with token refresh deferred, so an expired Codex
+access token was handed out and the retry 401'd again.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import time
+
+import pytest
+
+import hermes_cli.auth as auth_mod
+from hermes_cli import auth_codex
+
+
+def _jwt(account: str, expires_in: float) -> str:
+    def part(payload: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+
+    claims = {"exp": time.time() + expires_in, "sub": account,
+              "https://api.openai.com/auth": {"chatgpt_account_id": account}}
+    return f"{part({'alg': 'none'})}.{part(claims)}.sig"
+
+
+def _row(idx: int, token: str, **extra) -> dict:
+    return {"id": f"codex-{idx}", "label": f"codex-{idx}", "auth_type": "oauth", "priority": idx,
+            "source": "manual:device_code", "access_token": token, "refresh_token": f"rt-{idx}", **extra}
+
+
+@pytest.fixture
+def load(tmp_path, monkeypatch):
+    auth_mod._codex_quota_probe_cache.clear()
+    def offline(**_kw):
+        raise ConnectionError("synthetic: no network in this test")
+
+    monkeypatch.setattr(auth_codex, "_codex_http_client", offline)
+
+    def _load(rows: list[dict]):
+        home = tmp_path / "hermes"
+        home.mkdir(exist_ok=True)
+        (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openai-codex": rows}}), encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        from agent.credential_pool import load_pool
+        return load_pool("openai-codex")
+
+    yield _load
+    auth_mod._codex_quota_probe_cache.clear()
+
+
+def test_unmatched_rotation_uses_the_one_available_sibling(load):
+    now = time.time()
+    pool = load([
+        _row(0, _jwt("A", 7200), last_status="exhausted", last_status_at=now, last_error_code=429,
+             last_error_reset_at=now + 3600),
+        _row(1, _jwt("B", 7200)),
+    ])
+
+    nxt = pool.mark_exhausted_and_rotate(
+        status_code=429, error_context={"reason": "usage_limit_reached"}, api_key_hint="matches-no-entry")
+
+    assert nxt is not None and nxt.id == "codex-1"
+
+
+def test_429_rotates_past_a_stale_restored_probe_and_stays_rotated(load):
+    primary = _jwt("primary", 7 * 86400)
+    pool = load([_row(0, primary), _row(1, _jwt("secondary", 7 * 86400))])
+    # A probe that ran a minute before the account hit its cap.
+    auth_mod._codex_quota_probe_cache[auth_codex._codex_quota_probe_cache_key(primary)] = (time.monotonic() - 60, True)
+
+    nxt = pool.mark_exhausted_and_rotate(
+        status_code=429, credential_id="codex-0", failure_reason="rate_limit",
+        error_context={"reason": "usage_limit_reached", "message": "The usage limit has been reached",
+                       "reset_at": time.time() + 3600})
+
+    assert nxt is not None and nxt.id == "codex-1"
+    assert pool.select().id == "codex-1"
+
+
+def test_unmatched_401_rotation_refreshes_an_expired_codex_token(load, monkeypatch):
+    posts = []
+
+    def fake_refresh(access_token, refresh_token, **_kw):
+        posts.append(refresh_token)
+        return {"access_token": _jwt("same", 7200), "refresh_token": refresh_token + "-next"}
+
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", fake_refresh)
+    pool = load([_row(0, _jwt("same", -60)), _row(1, _jwt("same", -60))])
+
+    nxt = pool.mark_exhausted_and_rotate(
+        status_code=401, error_context={"reason": "unauthorized"}, api_key_hint="expired-bearer")
+
+    assert nxt is not None and len(posts) == 1
+    assert not auth_codex._codex_access_token_is_expiring(nxt.access_token, 0)

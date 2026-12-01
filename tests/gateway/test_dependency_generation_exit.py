@@ -1,0 +1,103 @@
+"""An s6-supervised gateway restarts off a dependency generation a rebuild superseded (#137116).
+
+A gateway in the container's s6 slot leases its boot generation for life, so every rebuild after
+boot left one the collector could never reclaim. It now restarts, with the service-restart code s6
+relaunches on, once it pins a superseded generation and nothing is live; never mid-turn.
+"""
+
+import asyncio
+from types import SimpleNamespace
+
+from gateway import dependency_generation_exit as dge
+from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
+from hermes_cli.runtime_state import collect_generations
+from tests._fixtures.dependency_generations import make_generations, read_line, select, spawn_reader, stop_reader
+
+GATEWAY = '''
+import asyncio, logging
+from gateway.dependency_generation_exit import dependency_generation_watcher
+
+class Report(logging.Handler):
+    def emit(self, record):
+        if "waits" in record.getMessage():
+            say("held: " + record.getMessage())
+
+log = logging.getLogger("gateway.run")
+log.setLevel(logging.INFO)
+log.addHandler(Report())
+
+class Runner:  # the attributes the watcher drives on a GatewayRunner
+    _running, _draining, _exit_code = True, False, None
+    session_runtime_descriptor = type("D", (), {"update": lambda self, **kw: None})()
+    async def stop(self):
+        self._running = False
+
+live = {"work": "agent work in flight"}
+
+async def main():
+    runner = Runner()
+    watcher = asyncio.create_task(dependency_generation_watcher(
+        runner, project_root=Path(sys.argv[1]), poll_s=0.05, blocker_fn=lambda r: live["work"]))
+    say("ready")
+    await asyncio.to_thread(sys.stdin.readline)
+    live["work"] = None  # the turn finished
+    await watcher
+    await runner._dependency_generation_stop
+    say(f"stopped {runner._exit_code}")
+
+asyncio.run(main())
+'''
+
+
+def test_s6_gateway_restarts_off_a_superseded_generation_only_after_the_turn(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    environments = make_generations(repo, "first", "second")
+    select(repo, "first")
+    gateway = spawn_reader(repo, GATEWAY, home=tmp_path)
+    try:
+        assert read_line(gateway) == "ready"
+        select(repo, "second")
+        held = read_line(gateway)
+        assert "agent work in flight" in held, held
+        leased: list = []
+        collect_generations(repo, min_age_seconds=0, leased_generations=leased)
+        assert [g.name for g in leased] == ["first"], "a live turn keeps the gateway, and its generation"
+        gateway.stdin.write("turn done\n")
+        gateway.stdin.flush()
+        assert read_line(gateway) == f"stopped {GATEWAY_SERVICE_RESTART_EXIT_CODE}"
+        assert gateway.wait(timeout=30) == 0
+    finally:
+        stop_reader(gateway)
+    assert [g.name for g in collect_generations(repo, min_age_seconds=0)] == ["first"]
+    assert (environments / "second").is_dir()
+
+
+def test_only_an_s6_slot_arms_the_watcher(monkeypatch):
+    spawned = []
+    runner = SimpleNamespace(_spawn_supervised=lambda factory, name: spawned.append(name))
+    monkeypatch.delenv("HERMES_S6_SUPERVISED_CHILD", raising=False)
+    assert dge.arm_dependency_generation_watcher(runner) is False  # foreground, systemd, launchd, Desktop
+    monkeypatch.setenv("HERMES_S6_SUPERVISED_CHILD", "1")
+    assert dge.arm_dependency_generation_watcher(runner) is True
+    assert spawned == ["dependency_generation_watcher"]
+
+
+def test_an_attached_client_or_an_unreadable_probe_keeps_the_gateway():
+    assert dge.restart_blocker(SimpleNamespace(_idle_exit_clients=1)) == "1 client(s) attached"
+    # No ticket store, no work counters: every probe that cannot answer is a reason to stay.
+    assert dge.restart_blocker(SimpleNamespace(_idle_exit_clients=0)).startswith("probe failed")
+
+    stops = []
+
+    class Runner:
+        _running, _draining = True, False
+
+        async def stop(self):
+            stops.append(1)
+
+    asyncio.run(dge.dependency_generation_watcher(
+        Runner(), poll_s=0, reason_fn=lambda root: "pinned", blocker_fn=lambda runner: "client attaching",
+        max_polls=4))
+    assert stops == []

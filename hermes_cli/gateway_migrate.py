@@ -473,16 +473,12 @@ def _credential_probe(platform_config) -> SimpleNamespace:
     )
 
 
-def _credential_claims(config, home: Optional[Path] = None) -> dict[tuple, str]:
-    """``(platform, fingerprint)`` for every enabled platform with a discoverable credential, except
-    the ones the multiplexer never claims (``PlatformEntry.credential_exclusive=False`` in ``home``'s
-    plugin scope, ambient when ``None``)."""
+def _credential_claims(config) -> dict[tuple, str]:
+    """``(platform, fingerprint)`` for every enabled platform with a discoverable credential."""
     from gateway.run import GatewayRunner
-    from hermes_cli.profile_channels import non_exclusive_platforms
-    shareable = non_exclusive_platforms(home)
     claims: dict[tuple, str] = {}
     for platform, platform_config in config.platforms.items():
-        if not platform_config.enabled or platform.value in shareable:
+        if not platform_config.enabled:
             continue
         fp = GatewayRunner._adapter_credential_fingerprint(_credential_probe(platform_config))
         if fp is not None:
@@ -498,6 +494,13 @@ def _credential_key_names(platform_value: str) -> str:
     return "/".join(names) or f"the {platform_value} token"
 
 
+def _shareable_credential(platform_value: str, owner: str, name: str, homes: dict[str, Path]) -> bool:
+    """Either profile declares ``credential_exclusive=False`` for the platform (read in its own plugin
+    scope): its adapter takes no claim, so the multiplexer parks neither. Resolved only for a duplicate."""
+    from hermes_cli.profile_channels import non_exclusive_platforms
+    return any(non_exclusive_platforms(homes.get(profile), [platform_value]) for profile in (owner, name))
+
+
 def duplicate_credential_lines(configs: list[tuple[str, object]], homes: Optional[dict[str, Path]] = None) -> list[str]:
     """One finding per platform credential two profiles both hold, with the remedy. The SINGLE
     source for the migrate preflight, ``hermes doctor`` and ``hermes gateway status``, so all three
@@ -505,9 +508,9 @@ def duplicate_credential_lines(configs: list[tuple[str, object]], homes: Optiona
     owners: dict[tuple, str] = {}
     lines: list[str] = []
     for name, cfg in configs:  # default first: it wins the claim, like at multiplexer startup
-        for claim, platform_value in _credential_claims(cfg, (homes or {}).get(name)).items():
+        for claim, platform_value in _credential_claims(cfg).items():
             owner = owners.setdefault(claim, name)
-            if owner == name:
+            if owner == name or _shareable_credential(platform_value, owner, name, homes or {}):
                 continue
             key = _credential_key_names(platform_value)
             lines.append(

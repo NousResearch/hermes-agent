@@ -207,15 +207,22 @@ def _policy_env_keys(source_dir: Optional[Path] = None) -> set[str]:
     return names
 
 
-def non_exclusive_platforms(home: Optional[Path]) -> frozenset[str]:
-    """Platform ids registered in ``home``'s plugin scope (ambient when ``None``) that declare
-    ``credential_exclusive=False``: every profile may hold the same credential and the multiplexer never
-    parks it. A parked profile's plugins are never discovered here (#123386), so it declares none."""
+def non_exclusive_platforms(home: Optional[Path], names: Iterable[str]) -> frozenset[str]:
+    """The *names* that declare ``credential_exclusive=False`` in ``home``'s plugin scope (ambient when
+    ``None``): every profile may hold that credential and the multiplexer never parks it. Resolves only
+    *names*, never the whole registry, so a check imports no unrelated adapter. A parked profile's
+    plugins are never discovered here (#123386), so it declares none."""
     from hermes_cli.profiles import profile_is_parked
-    if home is not None and profile_is_parked(home):
+    wanted = set(names)
+    if not wanted or (home is not None and profile_is_parked(home)):
         return frozenset()
     with _plugin_scope(home):
-        return frozenset(entry.name for entry in _registry_entries() if not entry.credential_exclusive)
+        with contextlib.suppress(Exception):
+            from hermes_cli.plugins import discover_plugins
+            discover_plugins()  # idempotent per profile scope
+        from gateway.platform_registry import platform_registry
+        return frozenset(name for name in wanted
+                         if not getattr(platform_registry.get(name), "credential_exclusive", True))
 
 
 _CREDENTIAL_SUFFIXES = (
@@ -500,8 +507,9 @@ def clone_channels_refusal(source_dir: Path, source_label: str) -> Optional[str]
         normalize_profile_name(p) for p in served
     }:
         return None
-    shareable = non_exclusive_platforms(source_dir)
-    platforms = [p for p in channel_platforms_configured(source_dir) if p not in shareable]
+    configured = channel_platforms_configured(source_dir)
+    shareable = non_exclusive_platforms(source_dir, configured)
+    platforms = [p for p in configured if p not in shareable]
     if not platforms:
         return None
     return (
@@ -546,7 +554,7 @@ def shared_channel_credentials(profile_dir: Path, source_dir: Path) -> list[str]
     theirs_cfg = _config_platform_tokens(source_dir / "config.yaml")
     shared.update(pid for pid, token in mine_cfg.items() if theirs_cfg.get(pid) == token)
     # Parked only when BOTH adapters claim the credential, so either profile's declaration clears it.
-    shareable = non_exclusive_platforms(profile_dir) | non_exclusive_platforms(source_dir)
+    shareable = non_exclusive_platforms(profile_dir, shared) | non_exclusive_platforms(source_dir, shared)
     return sorted(shared - shareable)
 
 

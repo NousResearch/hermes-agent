@@ -115,7 +115,7 @@ from gateway.platforms import api_server_room_grants as _room_grants
 from gateway.platforms import api_server_runs as _api_runs
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
-from gateway.platforms.api_server_bot_chat import reset_local_title_owner
+from gateway.platforms.api_server_bot_chat import refusal_response, reset_local_title_owner
 from gateway.platforms.base import (
     MEDIA_TAG_CLEANUP_RE, BasePlatformAdapter, SendResult, _terminal_sentinel_start, is_network_accessible,
     validate_media_delivery_path)
@@ -2959,8 +2959,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return web.json_response(
                 {"object": "hermes.session.chat.queued", "session_id": session_id,
                  "status": record["status"], "delivery_id": delivery_id}, status=202, headers=headers)
-        return _error_response(record.get("error") or f"Bot Chat delivery {record['status']}", 502,
-                               code=record.get("reason") or record["status"], headers=headers)
+        return refusal_response(record, headers)  # 502, except a full FIFO: 429 + Retry-After
 
     async def _await_live_bot_chat_receipt(self, home: Path, record: dict[str, Any], *, keepalive=None) -> dict[str, Any]:
         """Wait on the live Bot Chat's receipt (the authority admission's waiter, or the legacy owner
@@ -3021,7 +3020,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @_admit_api_agent_request
     async def _handle_session_chat(self, request: web.Request) -> web.Response:
         """POST /api/sessions/{session_id}/chat — one synchronous agent turn (plus the delivery lanes'
-        one bounded re-run of a transient failure; ``hermes peer dm`` is the client)."""
+        one bounded re-run of a transient failure; ``hermes peer dm`` is the client). No refusal starts a turn:
+        429 + ``Retry-After`` (the cap below, or a live owner's ``queue_full``), 502 (``refusal_response``), 409 (``store_error_response``)."""
         from tools.bot_failure_reasons import RETRY_NONE, result_retry_action
         # This turn runs through _run_agent, so it already COUNTS toward the cap (#7483).
         # Spending the budget without checking it refused every other caller while never

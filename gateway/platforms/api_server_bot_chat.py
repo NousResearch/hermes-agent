@@ -90,6 +90,36 @@ def _refusal(authority, tip, exc):
     return reason, f'Bot Chat admission refused: {reason}'
 
 
+def refusal_response(record, headers):
+    """A live owner's refused receipt -> HTTP, for ``/api/sessions/{id}/chat``.
+
+    **502** with the refusal's ``code`` says the owner could not take the message at all:
+    ``bot_chat_unbound``, ``bot_chat_not_local`` (``_refusal`` above), ``context_overflow``, and
+    every other reason this lane can answer with. A receipt carrying no ``reason`` reports its
+    status (``failed``, ``cancelled``, ``ambiguous``) as the code.
+
+    **429** ``rate_limit_error`` with ``Retry-After: 1`` is the one exception, ``queue_full``: the
+    owner's session is already holding ``ADMISSION_QUEUE_MAX`` queued inputs
+    (``persistence.authority.vocabulary``), so the peer is healthy, nothing was started, and the
+    honest answer is "wait a moment and send it again". 502 said "this peer is broken" — reverse
+    proxies open circuit breakers on it and the OpenAI/Anthropic SDKs retry it as a server fault,
+    both wrong for a queue that is merely full. This is deliberately the same status, type and
+    header the concurrent-run cap answers with (``_concurrency_limited_response``), so a client's
+    rate-limit handling fires for either; ``code`` keeps the reason, so a full FIFO is still told
+    apart from that cap's ``rate_limit_exceeded``.
+
+    This changes the status a client used to get for ``queue_full`` on this lane; see the
+    "Refused turns" section of ``website/docs/user-guide/features/api-server.md``.
+    """
+    from gateway.platforms.api_server import _error_response
+    reason = record.get('reason') or record['status']
+    message = record.get('error') or f"Bot Chat delivery {record['status']}"
+    if reason == 'queue_full':
+        return _error_response(message, 429, err_type='rate_limit_error', code=reason,
+                               headers={**headers, 'Retry-After': '1'})
+    return _error_response(message, 502, code=reason, headers=headers)
+
+
 async def reset_local_title_owner(store, title, include_hidden, source=None):
     """``[row]`` for the exact-title lookup of a LOCAL conversation that was reset (``/new``, the
     compression-exhaustion auto-reset), else ``[]``. The listing shows a reset lineage as its latest,

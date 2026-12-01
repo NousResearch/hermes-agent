@@ -491,8 +491,10 @@ For safely retryable creation, send an `Idempotency-Key` header (1–255 visible
 A run the gateway could not admit keeps no reservation, so an exact retry is safe. While the profile is
 draining or retiring, or when the state database stays locked past the write timeout, `POST /v1/runs`
 and the run controls answer HTTP 503 (`runtime_draining` or `storage_unavailable`) with `Retry-After`;
-a malformed control body answers 400 `invalid_params`; ownership, generation and identity refusals
-stay 409.
+a malformed control body answers 400 `invalid_params`; when the target session already holds the
+maximum number of queued inputs they answer **429 `queue_full`** with `Retry-After` (the same answer
+the [concurrent-run cap](#concurrent-run-cap) gives, and typed `rate_limit_error` like it); ownership,
+generation and identity refusals stay 409.
 
 When `session_id` identifies an existing Hermes session and no explicit
 `conversation_history` or `previous_response_id` is supplied, the run loads
@@ -725,10 +727,29 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 | `DELETE` | `/api/sessions/{id}` | Delete a session |
 | `GET` | `/api/sessions/{id}/messages` | Message history for a session. `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network |
 | `POST` | `/api/sessions/{id}/fork` | Branch the session via the session store's lineage (matches CLI `/branch` semantics) |
-| `POST` | `/api/sessions/{id}/chat` | Run one synchronous agent turn |
+| `POST` | `/api/sessions/{id}/chat` | Run one synchronous agent turn (see [Refused turns](#refused-turns) — a full queue answers 429, not 502) |
 | `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
 
 `/v1/capabilities` advertises the full surface via `session_*` feature flags and `endpoints.session_*` entries so external UIs can detect support and fall back safely. Inline images are supported in `chat` and `chat/stream` payloads (multimodal-aware path).
+
+### Refused turns on `/api/sessions/{id}/chat` {#refused-turns}
+
+When the target session is a canonical **Bot Chat** that another machine's Desktop holds open, this endpoint does not run the turn itself: it hands the message to that live owner and waits for the owner's receipt (this is the transport behind `hermes peer dm`). A receipt the owner refused becomes an error response whose `error.code` is the refusal's reason:
+
+| Status | `error.type` | `error.code` | Meaning |
+|--------|--------------|--------------|---------|
+| **429** | `rate_limit_error` | `rate_limit_exceeded` | The gateway is already running `max_concurrent_runs` turns — see [Concurrent-run cap](#concurrent-run-cap) |
+| **429** | `rate_limit_error` | `queue_full` | The live owner's session already holds the maximum number of queued inputs |
+| **502** | `invalid_request_error` | `bot_chat_unbound`, `bot_chat_not_local`, `context_overflow`, … | The owner could not take the message at all |
+| **409** | `invalid_request_error` | `permission_denied`, `not_found`, … | A refusal raised on this gateway's own turn (the same codes the Runs API uses) |
+
+Both 429s carry **`Retry-After: 1`** and mean the same thing: **nothing was started**, so waiting and sending the message again is safe and is the right move. They are deliberately the same shape, so an SDK's or a proxy's rate-limit handling fires for either.
+
+:::warning Breaking change: `queue_full` was 502
+A full admission queue used to answer **502** on this endpoint. 502 says "this peer is broken": reverse proxies open circuit breakers on it and the OpenAI/Anthropic SDKs retry it as a server fault, neither of which is what a queue that is merely full wants. It is now **429 `queue_full`** with `Retry-After`.
+
+If your client branches on `502` to decide a peer is unreachable, add a `429` branch that backs off for `Retry-After` seconds and resends; keep the `502` branch for the genuine owner failures above. Clients that already treat 429 as a rate limit, and clients that branch on `error.code` rather than the status, need no change — the code is still `queue_full`.
+:::
 
 ```bash
 # fork a session and run one turn
@@ -855,7 +876,9 @@ gateway:
 
 ### Concurrent-run cap
 
-The API server limits how many agent runs may execute at once across the endpoints that start one directly: the OpenAI-compatible endpoints, the Runs endpoints, and the session-chat endpoints (`POST /api/sessions/{id}/chat` and its `/stream` variant, which carry cross-machine agent DMs). Cron-triggered runs (`POST /api/jobs/{id}/run`, `POST /api/cron/fire`) go through the cron scheduler and are governed by cron's own limits, not this cap. The cap is read from `gateway.api_server.max_concurrent_runs` (default **10**; `0` disables the limit, negative values clamp to 0). When the cap is reached, new run-starting requests are rejected with **HTTP 429** `Too many concurrent runs (max N)` — clients should back off and retry.
+The API server limits how many agent runs may execute at once across the endpoints that start one directly: the OpenAI-compatible endpoints, the Runs endpoints, and the session-chat endpoints (`POST /api/sessions/{id}/chat` and its `/stream` variant, which carry cross-machine agent DMs). Cron-triggered runs (`POST /api/jobs/{id}/run`, `POST /api/cron/fire`) go through the cron scheduler and are governed by cron's own limits, not this cap. The cap is read from `gateway.api_server.max_concurrent_runs` (default **10**; `0` disables the limit, negative values clamp to 0). When the cap is reached, new run-starting requests are rejected with **HTTP 429** `Too many concurrent runs (max N)` (`error.type` `rate_limit_error`, `error.code` `rate_limit_exceeded`, `Retry-After: 1`) — clients should back off and retry.
+
+This is not the only 429 the server sends: a session whose admission queue is already full refuses with the same status, type and `Retry-After` under `error.code` `queue_full` (see [Refused turns](#refused-turns)). Treat both as "nothing started, wait and resend"; read `error.code` if you need to tell a busy gateway from a backed-up session.
 
 ### Stored history size for `previous_response_id` chaining
 

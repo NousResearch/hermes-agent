@@ -12,11 +12,15 @@ def _authority(adapter):
     return active_authority(adapter.gateway_runner)
 
 
-# Malformed input is 400 and a retryable refusal 503; every other reason (ownership, generation,
-# identity) keeps the documented 409, as /v1/runs clients already branch on it. ``chain_moved``: a
-# chain's lookup went stale before its bind (``bind_api_steps``); a retry looks it up again.
-_STORE_ERROR_STATUS = {'invalid_params': 400, 'runtime_draining': 503, 'storage_unavailable': 503,
-                       'chain_moved': 503}
+# Malformed input is 400, a retryable refusal 503 and a full admission FIFO 429; every other
+# reason (ownership, generation, identity) keeps the documented 409, as /v1/runs clients already
+# branch on it. ``chain_moved``: a chain's lookup went stale before its bind (``bind_api_steps``);
+# a retry looks it up again. ``queue_full``: the session already holds ADMISSION_QUEUE_MAX queued
+# inputs, so the turn was never admitted and the answer is "wait and send it again" — the same
+# answer the concurrent-run cap gives (``_concurrency_limited_response``), not 409's "resending
+# will not help".
+_STORE_ERROR_STATUS = {'invalid_params': 400, 'queue_full': 429, 'runtime_draining': 503,
+                       'storage_unavailable': 503, 'chain_moved': 503}
 
 
 def store_error_response(_openai_error, exc):
@@ -30,8 +34,13 @@ def store_error_response(_openai_error, exc):
         return web.json_response(_openai_error(str(exc), err_type='server_error', code=reason), status=503,
                                  headers={'x-should-retry': 'false'})
     status = _STORE_ERROR_STATUS.get(reason, 409)
-    return web.json_response(_openai_error(reason, code=reason), status=status,
-                             headers={'Retry-After': '1'} if status == 503 else None)
+    # 429 is a rate limit, not a malformed request: ``rate_limit_error`` is the type the
+    # concurrent-run cap already sends and the one the OpenAI/Anthropic SDKs key their
+    # rate-limit handling on. ``code`` stays the reason, so a full FIFO is still told apart
+    # from that cap's ``rate_limit_exceeded``.
+    err_type = 'rate_limit_error' if status == 429 else 'invalid_request_error'
+    return web.json_response(_openai_error(reason, err_type=err_type, code=reason), status=status,
+                             headers={'Retry-After': '1'} if status in (429, 503) else None)
 
 
 async def continued_session(adapter, session_id, request_id=None):

@@ -365,7 +365,7 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
 
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin
+from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, apply_web_version_env
 from gateway.whatsapp_identity import normalize_whatsapp_mention_jid, to_whatsapp_jid
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, SUPPORTED_DOCUMENT_TYPES, cache_image_from_url, cache_audio_from_url,
@@ -609,7 +609,7 @@ _BRIDGE_PASSTHROUGH_ENV = (
 # _bridge_env() resolves itself (mode mirrors the --mode argv). Adoption must verify all of it,
 # or a policy/allowlist edit lands only after the bridge is killed by hand (#126824).
 _BRIDGE_CONSUMED_ENV = _BRIDGE_PASSTHROUGH_ENV + (
-    "WHATSAPP_MODE", "WHATSAPP_REPLY_PREFIX", "WHATSAPP_SEND_READ_RECEIPTS",
+    "WHATSAPP_MODE", "WHATSAPP_REPLY_PREFIX", "WHATSAPP_SEND_READ_RECEIPTS", "WHATSAPP_WEB_VERSION",
     "HERMES_IMAGE_CACHE_DIR", "HERMES_AUDIO_CACHE_DIR", "HERMES_DOCUMENT_CACHE_DIR",
 )
 _BRIDGE_FINGERPRINT_FILE = "bridge.env-fingerprint"
@@ -670,6 +670,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._bridge_script: str = extra.get("bridge_script", str(self._DEFAULT_BRIDGE_DIR / "bridge.js"))
         self._session_path = _session_dir(extra)
         self._reply_prefix: Optional[str] = extra.get("reply_prefix")
+        self._web_version_pin = extra.get("web_version")  # whatsapp.web_version; connect() validates it
         self._dm_policy = str(_extra_or_secret(extra, "dm_policy", "WHATSAPP_DM_POLICY", "pairing")).strip().lower()
         self._allow_from = self._coerce_allow_list(self._select_dm_allowlist(extra, ("WHATSAPP_ALLOWED_USERS",), _wenv))
         self._group_policy = str(_extra_or_secret(extra, "group_policy", "WHATSAPP_GROUP_POLICY", "pairing")).strip().lower()
@@ -857,7 +858,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # Without these the bridge hardcodes ~/.hermes/{image,audio,document}_cache (wrong under HERMES_HOME/profiles/cache layout).
         img_dir, audio_dir, _video_dir, doc_dir = _cache_dirs()
         bridge_env.update(HERMES_IMAGE_CACHE_DIR=str(img_dir), HERMES_AUDIO_CACHE_DIR=str(audio_dir), HERMES_DOCUMENT_CACHE_DIR=str(doc_dir))
-        return bridge_env
+        # This profile's whatsapp.web_version pin, validated by connect() before any spawn or adoption.
+        return apply_web_version_env(bridge_env, self._web_version_pin)
 
     def _bridge_died(self, detail: str, code: str = "whatsapp_bridge_exited") -> bool:
         needs_passkey = self._bridge_process is not None and self._bridge_process.poll() == PASSKEY_REQUIRED_EXIT
@@ -917,6 +919,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         """Node + bridge script + creds.json + aiohttp present, else a named fatal error (an unpaired bridge only prints QR codes; retries would pay 30s each)."""
         bridge_path = Path(self._bridge_script)
         creds_path = self._session_path / "creds.json"
+        try:  # before any spawn or adoption: a guessed build would only loop on 405
+            apply_web_version_env({}, self._web_version_pin)
+        except ValueError as exc:
+            logger.warning("[%s] %s", self.name, exc)
+            self._set_fatal_error("whatsapp_web_version_invalid", str(exc), retryable=False)
+            return False
         checks = (
             (check_whatsapp_requirements, ("[%s] Node.js not found. WhatsApp requires Node.js.", self.name),
              "whatsapp_node_missing", "Node.js is not installed — install Node.js and re-run `hermes gateway`."),

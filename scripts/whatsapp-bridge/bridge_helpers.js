@@ -760,6 +760,57 @@ export function pairCloseFailure(reason, message = '') {
     + 'Run pairing again; if it repeats, run `hermes update` (WhatsApp may have refused this WhatsApp Web version).';
 }
 
+const WA_VERSION_KEY = 'whatsapp.web_version';
+
+/**
+ * The operator's WhatsApp Web version pin (config.yaml `whatsapp.web_version`, handed over as
+ * WHATSAPP_WEB_VERSION): `[major, minor, revision]`, or null when unset. A malformed value throws
+ * with the fix in its text: connecting with a guessed version would only loop on 405.
+ */
+export function parseWaVersionOverride(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  if (!/^\d+\.\d+\.\d+$/.test(text)) {
+    throw new Error(`${WA_VERSION_KEY} must be three dot-separated numbers such as 2.3000.1023456789; `
+      + `got "${text}". Fix it, or remove it to use automatic version resolution.`);
+  }
+  return text.split('.').map(Number);
+}
+
+/**
+ * `{ version, source }` for the next connect: the pin when one is set (it skips the lookups, so it
+ * keeps working while every version host is down), else the resolver's answer. `version: null`
+ * means Baileys' built-in default, the build WhatsApp is most likely to refuse.
+ */
+export function createVersionSelector({ override = null, resolve }) {
+  return async function selectVersion() {
+    if (override) return { version: override, source: `${WA_VERSION_KEY} in config.yaml` };
+    const version = await resolve();
+    return { version, source: version ? 'automatic lookup' : 'Baileys built-in default' };
+  };
+}
+
+/**
+ * Reconnect delay after a close, plus whether to name the remedy. A 405 (WhatsApp refused the
+ * WhatsApp Web build) repeats on every immediate retry, so consecutive 405s back off exponentially
+ * up to `maxMs` instead of reconnecting every 3s forever; any other close or an open connection
+ * resets the streak. A 405 is never a logout: the session stays on disk.
+ */
+export function createCloseBackoff({ baseMs = 3000, maxMs = 300000, hintAfter = 3 } = {}) {
+  let refused = 0;
+  return {
+    onOpen() { refused = 0; },
+    onClose(reason) {
+      if (reason !== 405) {
+        refused = 0;
+        return { delayMs: reason === 515 ? 1000 : baseMs, refused, hint: false };
+      }
+      refused += 1;
+      return { delayMs: Math.min(baseMs * 2 ** (refused - 1), maxMs), refused, hint: refused >= hintAfter };
+    },
+  };
+}
+
 /**
  * Version resolution guard. Asks every source at once and connects with the
  * newest build any of them reports.

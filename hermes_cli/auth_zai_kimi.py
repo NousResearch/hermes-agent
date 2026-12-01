@@ -80,29 +80,24 @@ def detect_zai_endpoint(api_key: str, timeout: float = 8.0) -> Optional[dict[str
     try:
         futures = {pool.submit(_probe_single_zai_endpoint, api_key, ep, timeout): ep[0] for ep in ZAI_ENDPOINTS}
         by_id = {ep_id: f for f, ep_id in futures.items()}
-        results: dict[str, dict[str, str]] = {}
 
-        def _first_ready(require_done: bool) -> Optional[dict[str, str]]:
-            # Walk endpoints in PRIORITY order; a lower-priority success only wins once every
-            # higher-priority probe has finished without success.
+        def _first_ready() -> Optional[dict[str, str]]:
+            # Walk endpoints in PRIORITY order and read each finished probe's own result: a probe
+            # can be done before as_completed hands it back, and skipping it let a lower-priority
+            # success win the race.
             for ep in ZAI_ENDPOINTS:
-                if require_done and not by_id[ep[0]].done():
+                future = by_id[ep[0]]
+                if not future.done():
                     return None  # a higher-priority probe is still in flight
-                if ep[0] in results:
-                    return results[ep[0]]
+                if future.exception() is None and future.result() is not None:
+                    return future.result()
             return None
 
-        for future in as_completed(futures):
-            try:
-                result = future.result()
-                if result is not None:
-                    results[futures[future]] = result
-            except Exception:
-                pass
-            winner = _first_ready(require_done=True)
+        for _ in as_completed(futures):
+            winner = _first_ready()
             if winner is not None:
                 return winner
-        return _first_ready(require_done=False)
+        return None
     finally:
         pool.shutdown(wait=False)
 

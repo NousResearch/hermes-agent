@@ -731,14 +731,14 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
         return _empty_auth_store()
     try:
         raw = json.loads(auth_file.read_text(encoding="utf-8-sig"))
-    except OSError:
+    except OSError as exc:
         # Exists but unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this
         # module read-modify-writes everywhere, so an empty store here is one _save_auth_store()
-        # away from erasing every credential. Fail loudly.
+        # away from erasing every credential. Fail loudly (text only: a live error chains the caller's).
         logger.warning(
-            "auth: could not read %s, leaving the store on disk untouched "
+            "auth: could not read %s (%s), leaving the store on disk untouched "
             "rather than degrading to an empty one",
-            auth_file, exc_info=True)
+            auth_file, str(exc))
         raise
     except Exception as exc:
         # Genuine corruption: unparseable JSON or non-UTF-8 bytes. Preserve a copy, but never

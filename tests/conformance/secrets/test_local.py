@@ -79,7 +79,7 @@ def local_backend(tmp_path, monkeypatch):
         refusal. ``"prepare"`` breaks the store the write prepares against, before anything
         is serialized: today's unreadable directories, so the write's own load of the
         ``.env`` or ``auth.json`` it is about to change fails with an ``OSError`` (and today's
-        auth loader logs the failed load with its live exception); ``"encode"`` breaks the
+        auth loader logs the failed load, as text); ``"encode"`` breaks the
         serialization of the value or record into what gets written (today's env-line quoter
         with a ``ValueError``, today's JSON dumper with a ``TypeError``, and for a delete,
         which quotes nothing, the write of the ``.env`` lines it keeps, with a ``ValueError``);
@@ -220,14 +220,13 @@ class _KeepingHandler(logging.Handler):
 @pytest.mark.parametrize("kind", WRITE_FAILURES)
 @pytest.mark.parametrize("operation", ["set", "set_auth"])
 def test_a_failed_write_leaves_no_plaintext_in_a_log_handlers_kept_exception(tmp_path, monkeypatch, operation, kind):
-    """Today's loaders log the failures they handle while a write is in flight: the local auth
-    loader logs an unreadable store with the live exception, ``exc_info`` and all. A log handler
-    that keeps that record keeps the exception itself, whose traceback grew through every frame
-    the failure unwound — rendered later with frame locals, it must hold no trace of the value
-    (or record) the caller asked to store: every load and validation that can fail runs before
-    any frame binds it, and the write that does bind it calls nothing that logs, at whichever
-    of its failure points the fixture breaks (the preparation, the serialization, the
-    replace)."""
+    """A failed write logged with its live exception, ``exc_info`` and all, hands a log handler
+    that keeps the record the exception itself, whose traceback grew through every frame the
+    failure unwound — rendered later with frame locals, it must hold no trace of the value (or
+    record) the caller asked to store, at whichever of its failure points the fixture breaks (the
+    preparation, the serialization, the replace). Today's loaders log what they handle as text
+    only, so the unbroken backend keeps nothing here; the mutants that log with the live
+    exception at each failure point are what this must catch."""
     from tests.conformance.secrets.mutants import apply_mutant
     apply_mutant(monkeypatch)  # only under test_mutants.py, which names a broken backend
     backend, _homes, _provider = local_backend(tmp_path, monkeypatch)
@@ -246,12 +245,6 @@ def test_a_failed_write_leaves_no_plaintext_in_a_log_handlers_kept_exception(tmp
                     store.set_auth(SEED_PROVIDER, record)
     finally:
         logging.getLogger().removeHandler(kept)
-    if operation == "set_auth" and kind == "prepare":
-        # Today's auth loader logs the unreadable store with its live exception: the kept record
-        # this test renders is the real artifact the fix answers, not a hypothesis. The other
-        # failure points keep no record on the unbroken backend — nothing there logs — so a
-        # passing check on them is exactly what the mutants that do log there must break.
-        assert kept.exceptions, "the auth loader no longer logs the load failure with its exception"
     for kept_exc in kept.exceptions:
         rendered = traceback.TracebackException.from_exception(kept_exc, capture_locals=True)
         for frame in rendered.stack:
@@ -505,6 +498,35 @@ def test_a_write_over_a_corrupt_auth_store_leaves_its_credentials_in_no_log_reco
         assert not [text for text in held if stored in text], f"a kept log record holds {stored!r}"
         if kept.exc_info and kept.exc_info[1] is not None:
             assert_no_frame_holds(kept.exc_info[1], stored)
+
+
+def test_a_retried_write_over_an_unreadable_auth_store_keeps_no_live_error_in_a_log_record(
+        tmp_path, monkeypatch, caplog):
+    """Today's loader refuses an ``auth.json`` it cannot read and logs it. A caller retrying the
+    write from its own ``except`` handler has a live exception whose frames hold the record; a
+    log record that kept the read error would keep that exception as its context. No record the
+    write leaves keeps an exception, so nothing reaches the caller's frames."""
+    backend, homes, _provider = local_backend(tmp_path, monkeypatch)
+    store = backend.open("a")
+    (homes["a"] / "auth.json").mkdir()  # exists, and reading it fails (IsADirectoryError, EACCES on Windows)
+    stored = "zRetried Auth Record 7c3e"
+
+    def retry_from_the_handler(record):
+        try:
+            raise RuntimeError("the caller's own earlier failure")
+        except RuntimeError:
+            with pytest.raises(SecretWriteFailed):
+                store.set_auth(SEED_PROVIDER, record)
+
+    with caplog.at_level(logging.DEBUG), backend.bind("a"):
+        retry_from_the_handler({"token": stored})
+    assert caplog.records, "today's loader no longer logs the unreadable store"
+    for kept in caplog.records:
+        assert stored not in kept.getMessage()
+        error = kept.exc_info[1] if kept.exc_info else None
+        while error is not None:  # the logged error and every exception chained to it
+            assert_no_frame_holds(error, stored)
+            error = error.__cause__ or error.__context__
 
 
 def test_a_record_the_write_cannot_copy_fails_as_the_ports_own_error(tmp_path, monkeypatch):

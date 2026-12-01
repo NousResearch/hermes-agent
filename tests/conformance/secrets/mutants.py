@@ -28,9 +28,7 @@ with the value it saw, an errno too large for Python to format), and
 chains the writer's original failure to it as its cause, frames and all. And
 ``local_logs_exc_info_while_holding_the_value`` logs the failure with the live exception —
 exc_info and all — from a frame that still binds the value, so a log handler that keeps the
-record renders the plaintext from it later; ``local_loads_the_auth_store_after_binding_the_record``
-binds the record in a helper frame that then loads and parses the store, putting the record in
-every frame a load failure — logged with its live exception — unwinds. One more, against the
+record renders the plaintext from it later. One more, against the
 suite's own coverage: ``local_logs_exc_info_only_on_an_encode_failure`` logs the failed write
 with the live exception only when the serialization itself fails, so a suite whose failure
 hook can break the write at one point alone never reaches it. And
@@ -426,41 +424,6 @@ def local_logs_exc_info_while_holding_the_value(monkeypatch):
             raise
 
     monkeypatch.setattr(LocalSecretStore, "set", set)
-
-
-def local_loads_the_auth_store_after_binding_the_record(monkeypatch):
-    """The record is bound in a helper frame that then loads and parses the store: a load
-    failure is logged by today's loader with the live exception, whose traceback unwinds that
-    record-holding frame — a log handler that keeps the record renders the plaintext from it."""
-    from hermes_secret_port import write_failure
-    from hermes_secret_port_local import LocalSecretStore
-
-    def _write(self, provider, record):
-        from hermes_cli import auth
-        with auth._auth_store_lock():
-            store = auth._load_auth_store()  # the record is bound in this very frame
-            auth._store_provider_state(store, provider, dict(record), set_active=False)
-            auth._save_auth_store(store)
-
-    def set_auth(self, provider, record):
-        refusal = None
-        try:
-            self._pin(administering=True)
-        except BaseException as exc:  # health: allow BLE001 -- re-raised below
-            refusal = exc
-        failed = False
-        if refusal is None:
-            try:
-                _write(self, provider, record)
-            except Exception:  # health: allow BLE001 -- the writer's failure is never inspected
-                failed = True
-        del record
-        if refusal is not None:
-            raise refusal
-        if failed:
-            raise write_failure("set_auth", provider) from None
-
-    monkeypatch.setattr(LocalSecretStore, "set_auth", set_auth)
 
 
 def local_logs_exc_info_only_on_an_encode_failure(monkeypatch):
@@ -910,10 +873,6 @@ MUTANTS = {
         local_logs_exc_info_while_holding_the_value,
         "tests/conformance/secrets/test_local.py::"
         "test_a_failed_write_leaves_no_plaintext_in_a_log_handlers_kept_exception[set-prepare]"),
-    "local_loads_the_auth_store_after_binding_the_record": (
-        local_loads_the_auth_store_after_binding_the_record,
-        "tests/conformance/secrets/test_local.py::"
-        "test_a_failed_write_leaves_no_plaintext_in_a_log_handlers_kept_exception[set_auth-prepare]"),
     "local_logs_exc_info_only_on_an_encode_failure": (
         local_logs_exc_info_only_on_an_encode_failure,
         "tests/conformance/secrets/test_local.py::"

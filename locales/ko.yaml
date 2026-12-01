@@ -705,6 +705,7 @@ gateway:
     bad_request: "⚠️ AI 모델 서비스가 이 요청을 거부했어요. 메시지를 다르게 표현해 보거나 /model로 모델을 바꿔 보세요."
     connection_interrupted: "⚠️ 요청 도중 AI 모델 서비스와의 연결이 끊어졌어요 — 대개 일시적인 문제예요. /retry로 다시 시도하고, 계속 반복되면 호스트에서 `hermes doctor`를 실행하세요."
     unreachable: "⚠️ 지금은 AI 모델 서비스에 연결할 수 없어요 — 설정된 모델 엔드포인트가 실행 중이 아니거나 접근할 수 없어요. 잠시 기다린 뒤 /retry를 사용하고, 계속되면 호스트에서 `hermes doctor`를 실행하세요."
+    timeout: "⏱️ 모델 엔드포인트가 제한 시간 내에 응답하지 않았습니다. 모델 서비스와 연결 상태를 확인한 뒤 /retry를 사용하세요. 계속되면 호스트에서 `hermes doctor`를 실행하세요."
     connection_unknown: "⚠️ Hermes가 AI 모델 서비스에 연결하지 못했어요 (SDK에서 추가 정보를 제공하지 않았어요). /retry로 다시 시도하고, 계속되면 호스트에서 `hermes doctor`를 실행하세요."
     context_overflow: "⚠️ 이 대화가 너무 길어져서 한 번에 모두 읽을 수 없어요. /compress로 기록을 줄이거나, /new로 새 대화를 시작하세요."
     usage_limit_resets: "⏱️ AI 모델 서비스의 사용 한도에 도달했어요. {window} 후에 초기화돼요. 그 뒤에 /retry를 사용하거나, /model로 모델을 바꾸세요."
@@ -819,6 +820,8 @@ gateway:
     detail_undo_many: "기록에서 마지막 사용자 턴 {count}개를 제거해요."
   hooks:
     command_blocked: "`/{command}` 명령이 훅에 의해 차단되었어요."
+  start:
+    welcome: "👋 준비되었습니다. 메시지를 보내거나 /help로 명령 목록을 확인하세요."
   prompt_command:
     start_failed: "/{command}을(를) 시작할 수 없었어요 — 다시 시도해 주세요."
   learn:

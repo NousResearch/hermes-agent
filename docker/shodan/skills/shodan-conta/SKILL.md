@@ -1,7 +1,7 @@
 ---
 name: shodan-conta
 description: Ver créditos, plano, tendências e limites da conta Shodan.
-version: 1.0.0
+version: 2.0.0
 author: Thierry Braga, Hermes Agent
 license: MIT
 metadata:
@@ -13,8 +13,8 @@ metadata:
 
 # Shodan Conta Skill
 
-Mostra plano, créditos restantes e limites da chave, o IP de saída do TARS, séries históricas (Trends) e
-explica as ferramentas que dependem de plano Enterprise.
+Mostra plano, créditos e limites da chave, o IP de saída do TARS, séries históricas (Trends) e explica
+as ferramentas que dependem de plano Enterprise.
 
 ## When to Use
 
@@ -23,23 +23,23 @@ servidores nginx", ou quando uma ferramenta responder 401/403.
 
 ## Prerequisites
 
-MCP `shodan` ativo; ferramentas via `tool_search` → `tool_describe` → `tool_call` (`mcp__shodan__*`).
+MCP `shodan` ativo; ferramentas via `tool_search` (`queries: ["shodan account"]`) e `tool_call`.
 
 ## Quick Reference
 
-- `shodan_api_info`: `plan`, `query_credits`, `scan_credits`, `monitored_ips`, `usage_limits`.
-- `shodan_account_profile`: membro, data de criação.
-- `shodan_my_ip`: IP público de saída do TARS. `shodan_http_headers`: cabeçalhos que o cliente envia.
-- `shodan_trends_search`: `query`, `facets` → contagem mês a mês desde 2017. `shodan_trends_filters`, `shodan_trends_facets`.
-- Só Enterprise (respondem 401/403 no plano atual, testado em 2026-12-01): `shodan_scan_internet`, `shodan_datasets`,
-  `shodan_dataset_files`, `shodan_org_info`, `shodan_org_member_add`, `shodan_org_member_remove`.
+- `account_plan`: `plan`, `query_credits`, `scan_credits`, `monitored_ips`, `usage_limits`.
+- `account_profile`: membro, data de criação.
+- `my_ip`: IP público de saída do TARS. `http_headers`: cabeçalhos que o cliente envia.
+- `trends_search`: `query`, `facets` → contagem mês a mês desde 2017. `trends_filters`, `trends_facets`.
+- Só Enterprise (403 no plano dev, testado em 2026-12-01): `scan_internet`, `data_datasets`, `data_files`,
+  `org_info`, `org_member_add`, `org_member_remove`.
 
 ## Procedure
 
-1. Antes de tarefas que gastam crédito, consulte `shodan_api_info` e diga o saldo.
-2. Em erro 401/403, explique que o recurso exige outro plano, sem tentar de novo.
+1. Antes de tarefas que gastam crédito, consulte `account_plan` e diga o saldo.
+2. Em 401/403, explique que o recurso exige outro plano, sem tentar de novo.
 3. Em 503 ("unavailable at the moment"), é instabilidade do Shodan: tente mais tarde.
-4. Para tendências, `shodan_trends_search` com facets curtos (`country:5`).
+4. Tendências: `trends_search` com facets curtos (`country:5`).
 
 ## Pitfalls
 
@@ -48,4 +48,4 @@ MCP `shodan` ativo; ferramentas via `tool_search` → `tool_describe` → `tool_
 
 ## Verification
 
-`shodan_api_info` devolve `plan: dev` e os créditos atuais.
+`account_plan` devolve `plan: dev` e os créditos atuais.

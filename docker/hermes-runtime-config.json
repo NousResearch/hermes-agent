@@ -15,6 +15,7 @@
     "approvals.denial_breaker_threshold":  3,
     "approvals.mcp_reload_confirm":  true,
     "approvals.destructive_slash_confirm":  true,
+    "cron.mirror_delivery":  true,
     "security.allow_private_urls":  false,
     "security.redact_secrets":  true,
     "security.redact_phone_numbers":  true,
@@ -22,6 +23,7 @@
     "security.allow_lazy_installs":  true,
     "skills.guard_agent_created":  true,
     "skills.write_approval":  false,
+    "skills.creation_nudge_interval":  50,
     "memory.write_approval":  false,
     "memory.provider":  "holographic",
     "plugins.auto_apply":  false,
@@ -32,5 +34,7 @@
     "tool_loop_guardrails.hard_stop_after.same_tool_failure":  8,
     "tool_loop_guardrails.hard_stop_after.idempotent_no_progress":  5,
     "tool_loop_guardrails.loop_caps.max_web_searches":  20,
-    "tool_loop_guardrails.loop_caps.max_subagents":  8
+    "tool_loop_guardrails.loop_caps.max_subagents":  8,
+    "kanban.review_dispatch":  false,
+    "tool_budget.mcp_result_size_chars":  16000
 }

@@ -3,13 +3,22 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Export', 'Import')]
     [string]$Direction,
-    [string]$Container = 'tars-gateway'
+    [string]$Container = ''
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if (-not $Container) {
+    # Resolve the gateway service (named tars-gateway in docker-compose.windows.yml); -Container overrides.
+    $composeFile = Join-Path $repoRoot 'docker-compose.windows.yml'
+    $Container = (& docker compose -f $composeFile ps -q gateway 2>$null | Select-Object -First 1)
+    if (-not $Container) {
+        throw "The gateway service from '$composeFile' is not running. Start it or pass -Container."
+    }
+    $Container = "$Container".Trim()
+}
 $snapshotPath = Join-Path $repoRoot 'docker\hermes-runtime-config.json'
 $safeConfigKeys = @(
     'model.default',
@@ -28,6 +37,7 @@ $safeConfigKeys = @(
     'approvals.denial_breaker_threshold',
     'approvals.mcp_reload_confirm',
     'approvals.destructive_slash_confirm',
+    'cron.mirror_delivery',
     'security.allow_private_urls',
     'security.redact_secrets',
     'security.redact_phone_numbers',
@@ -35,6 +45,7 @@ $safeConfigKeys = @(
     'security.allow_lazy_installs',
     'skills.guard_agent_created',
     'skills.write_approval',
+    'skills.creation_nudge_interval',
     'memory.write_approval',
     'memory.provider',
     'plugins.auto_apply',
@@ -45,7 +56,9 @@ $safeConfigKeys = @(
     'tool_loop_guardrails.hard_stop_after.same_tool_failure',
     'tool_loop_guardrails.hard_stop_after.idempotent_no_progress',
     'tool_loop_guardrails.loop_caps.max_web_searches',
-    'tool_loop_guardrails.loop_caps.max_subagents'
+    'tool_loop_guardrails.loop_caps.max_subagents',
+    'kanban.review_dispatch',
+    'tool_budget.mcp_result_size_chars'
 )
 
 function Invoke-HermesConfig {
@@ -137,6 +150,10 @@ function Assert-SafeSnapshot {
     $agentCap = Get-SnapshotValue $Snapshot 'tool_loop_guardrails.loop_caps.max_subagents'
     if ($searchCap -lt 1 -or $searchCap -gt 20 -or $agentCap -lt 1 -or $agentCap -gt 8) {
         throw 'Refusing unbounded or excessive per-turn search/subagent caps.'
+    }
+    $mcpResultCap = Get-SnapshotValue $Snapshot 'tool_budget.mcp_result_size_chars'
+    if ($mcpResultCap -lt 4000 -or $mcpResultCap -gt 100000) {
+        throw 'Refusing an MCP result cap outside 4000..100000 characters.'
     }
 }
 

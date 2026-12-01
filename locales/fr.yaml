@@ -811,6 +811,7 @@ gateway:
     bad_request: "⚠️ Le service de modèle IA a rejeté cette requête. Essayez de reformuler votre message, ou utilisez /model pour changer de modèle."
     connection_interrupted: "⚠️ La connexion au service de modèle IA a été interrompue en cours de requête — c'est généralement passager. Utilisez /retry pour réessayer ; si cela se reproduit, lancez `hermes doctor` sur l'hôte."
     unreachable: "⚠️ Le service de modèle IA est injoignable pour le moment — le point de terminaison configuré ne tourne pas ou n'est pas accessible. Patientez un instant puis utilisez /retry ; si le problème persiste, lancez `hermes doctor` sur l'hôte."
+    timeout: "⏱️ Le point de terminaison du modèle n'a pas répondu avant le délai imparti. Vérifiez le service du modèle et la connectivité, puis utilisez /retry. Si le problème persiste, exécutez `hermes doctor` sur l'hôte."
     connection_unknown: "⚠️ Hermes n'a pas pu joindre le service de modèle IA (aucun détail supplémentaire fourni par le SDK). Utilisez /retry pour réessayer ; si le problème persiste, lancez `hermes doctor` sur l'hôte."
     context_overflow: "⚠️ Cette conversation est devenue trop longue pour que je puisse la lire d'un coup. Utilisez /compress pour raccourcir l'historique, ou /new pour démarrer une nouvelle conversation."
     usage_limit_resets: "⏱️ La limite de consommation du service de modèle IA est atteinte ; elle se réinitialise dans {window}. Utilisez /retry ensuite, ou /model pour changer de modèle."
@@ -958,6 +959,8 @@ gateway:
     detail_undo_many: "Ceci retire les {count} derniers tours utilisateur de l'historique."
   hooks:
     command_blocked: "La commande `/{command}` a été bloquée par un hook."
+  start:
+    welcome: "👋 Prêt. Envoyez-moi un message ou utilisez /help pour voir la liste des commandes."
   prompt_command:
     start_failed: "Impossible de démarrer /{command} — veuillez réessayer."
   learn:

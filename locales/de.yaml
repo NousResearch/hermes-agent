@@ -705,6 +705,7 @@ gateway:
     bad_request: "⚠️ Der KI-Modelldienst hat diese Anfrage abgelehnt. Formulieren Sie Ihre Nachricht um oder wechseln Sie das Modell mit /model."
     connection_interrupted: "⚠️ Die Verbindung zum KI-Modelldienst wurde während der Anfrage unterbrochen — meist nur vorübergehend. Versuchen Sie es mit /retry erneut; falls es weiterhin passiert, führen Sie `hermes doctor` auf dem Host aus."
     unreachable: "⚠️ Der KI-Modelldienst ist derzeit nicht erreichbar — der konfigurierte Modell-Endpunkt läuft nicht oder ist nicht erreichbar. Warten Sie einen Moment und verwenden Sie /retry; falls das Problem bestehen bleibt, führen Sie `hermes doctor` auf dem Host aus."
+    timeout: "⏱️ Der Modell-Endpunkt hat nicht innerhalb des Zeitlimits geantwortet. Prüfen Sie den Modelldienst und die Verbindung und verwenden Sie dann /retry. Falls das Problem bestehen bleibt, führen Sie `hermes doctor` auf dem Host aus."
     connection_unknown: "⚠️ Hermes konnte den KI-Modelldienst nicht erreichen (keine weiteren Details vom SDK). Versuchen Sie es mit /retry erneut; falls das Problem bestehen bleibt, führen Sie `hermes doctor` auf dem Host aus."
     context_overflow: "⚠️ Diese Konversation ist zu lang geworden, um sie auf einmal zu lesen. Verwenden Sie /compress, um den Verlauf zu kürzen, oder /new für eine neue Konversation."
     usage_limit_resets: "⏱️ Das Nutzungslimit des KI-Modelldienstes ist erreicht; es wird in {window} zurückgesetzt. Verwenden Sie danach /retry oder wechseln Sie das Modell mit /model."
@@ -819,6 +820,8 @@ gateway:
     detail_undo_many: "Dies entfernt die letzten {count} Nutzer-Züge aus dem Verlauf."
   hooks:
     command_blocked: "Befehl `/{command}` wurde durch einen Hook blockiert."
+  start:
+    welcome: "👋 Bereit. Schicken Sie mir eine Nachricht oder verwenden Sie /help für die Befehlsliste."
   prompt_command:
     start_failed: "/{command} konnte nicht gestartet werden — bitte versuchen Sie es erneut."
   learn:

@@ -705,6 +705,7 @@ gateway:
     bad_request: "⚠️ AI モデルサービスがこのリクエストを拒否しました。メッセージの言い回しを変えるか、/model でモデルを切り替えてください。"
     connection_interrupted: "⚠️ AI モデルサービスへの接続がリクエスト中に途切れました — 通常は一時的なものです。/retry で再試行し、繰り返す場合はホストで `hermes doctor` を実行してください。"
     unreachable: "⚠️ AI モデルサービスに現在接続できません — 設定されたモデルのエンドポイントが動作していないか到達できません。少し待って /retry を使い、続く場合はホストで `hermes doctor` を実行してください。"
+    timeout: "⏱️ モデルのエンドポイントがタイムアウトまでに応答しませんでした。モデルサービスと接続を確認してから /retry を使ってください。解決しない場合はホストで `hermes doctor` を実行してください。"
     connection_unknown: "⚠️ Hermes は AI モデルサービスに接続できませんでした (SDK からの詳細情報なし)。/retry で再試行し、続く場合はホストで `hermes doctor` を実行してください。"
     context_overflow: "⚠️ この会話は長くなりすぎて一度に読み切れません。/compress で履歴を短縮するか、/new で新しい会話を始めてください。"
     usage_limit_resets: "⏱️ AI モデルサービスの使用量上限に達しました。{window} 後にリセットされます。その後に /retry を使うか、/model でモデルを切り替えてください。"
@@ -819,6 +820,8 @@ gateway:
     detail_undo_many: "履歴から最後の {count} 件のユーザーターンを削除します。"
   hooks:
     command_blocked: "コマンド `/{command}` はフックによってブロックされました。"
+  start:
+    welcome: "👋 準備完了です。メッセージを送るか、/help でコマンド一覧を表示してください。"
   prompt_command:
     start_failed: "/{command} を開始できませんでした — もう一度お試しください。"
   learn:

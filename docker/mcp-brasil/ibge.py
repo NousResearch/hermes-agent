@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from _compat import feature_server, replace_tools
+from _compat import ParametroInvalido, feature_server, replace_tools
 from mcp_brasil.data.ibge import client as ibge_client
 from mcp_brasil.data.ibge import tools as ibge_tools
 
@@ -29,13 +29,22 @@ def install(mcp) -> None:
         nivel: str = "estado",
         localidade: str = "all",
         periodos: str = "-1",
+        municipio: str = "",
     ) -> str:
         """Consulta indicadores agregados do IBGE e devolve período e link direto da API.
 
         Indicadores comuns: populacao, pib, pib_per_capita e area_territorial.
         O padrão retorna o período mais recente; use periodos='-6' ou anos explícitos
         para uma série histórica. Para outros agregados, informe agregado_id e variavel_id.
+        Município: passe municipio com o código IBGE de 7 dígitos (ache com
+        ibge_buscar_municipios). Ex.: indicador='populacao', municipio='3106200'.
         """
+        municipio = (municipio or "").strip()
+        if municipio:
+            if not (municipio.isdigit() and len(municipio) == 7):
+                raise ParametroInvalido("municipio deve ser o código IBGE de 7 dígitos; "
+                                        "use ibge_buscar_municipios para obter o código pelo nome.")
+            nivel, localidade = "municipio", municipio
         if indicador and indicador in ibge_tools.AGREGADOS_POPULARES:
             info = ibge_tools.AGREGADOS_POPULARES[indicador]
             agregado_id = int(info["id"])

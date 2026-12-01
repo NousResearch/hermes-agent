@@ -705,6 +705,7 @@ gateway:
     bad_request: "⚠️ AI 模型服務拒絕了這個請求。請試著換個說法，或使用 /model 切換模型。"
     connection_interrupted: "⚠️ 與 AI 模型服務的連線在請求途中中斷 — 通常是暫時性的。請使用 /retry 重試；若持續發生，請在主機上執行 `hermes doctor`。"
     unreachable: "⚠️ 目前無法連上 AI 模型服務 — 設定的模型端點未在執行或無法連線。請稍候再使用 /retry；若問題持續，請在主機上執行 `hermes doctor`。"
+    timeout: "⏱️ 模型端點未在逾時前回應。請檢查模型服務與網路連線，然後使用 /retry。如果問題持續，請在主機上執行 `hermes doctor`。"
     connection_unknown: "⚠️ Hermes 無法連上 AI 模型服務（SDK 未提供更多細節）。請使用 /retry 重試；若問題持續，請在主機上執行 `hermes doctor`。"
     context_overflow: "⚠️ 這段對話已過長，我無法一次讀完。請使用 /compress 壓縮歷史紀錄，或使用 /new 開始新的對話。"
     usage_limit_resets: "⏱️ 已達 AI 模型服務的用量上限，將於 {window} 後重置。之後請使用 /retry，或使用 /model 切換模型。"
@@ -819,6 +820,8 @@ gateway:
     detail_undo_many: "這會從記錄中移除最後 {count} 輪使用者訊息。"
   hooks:
     command_blocked: "指令 `/{command}` 已被 hook 攔截。"
+  start:
+    welcome: "👋 已就緒。傳送訊息給我，或使用 /help 查看指令清單。"
   prompt_command:
     start_failed: "無法啟動 /{command} — 請再試一次。"
   learn:

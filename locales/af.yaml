@@ -705,6 +705,7 @@ gateway:
     bad_request: "⚠️ Die KI-modeldiens het hierdie versoek verwerp. Probeer jou boodskap anders formuleer, of gebruik /model om modelle te wissel."
     connection_interrupted: "⚠️ Die verbinding met die KI-modeldiens is halfpad deur die versoek onderbreek — gewoonlik tydelik. Gebruik /retry om weer te probeer; as dit aanhou gebeur, voer `hermes doctor` op die gasheer uit."
     unreachable: "⚠️ Die KI-modeldiens is tans nie bereikbaar nie — die opgestelde model-eindpunt loop nie of is onbereikbaar. Wag 'n oomblik en gebruik /retry; as dit voortduur, voer `hermes doctor` op die gasheer uit."
+    timeout: "⏱️ Die model-eindpunt het nie binne die tydlimiet geantwoord nie. Kontroleer die modeldiens en konnektiwiteit, en gebruik dan /retry. As dit voortduur, voer `hermes doctor` op die gasheer uit."
     connection_unknown: "⚠️ Hermes kon nie die KI-modeldiens bereik nie (geen verdere besonderhede van die SDK nie). Gebruik /retry om weer te probeer; as dit voortduur, voer `hermes doctor` op die gasheer uit."
     context_overflow: "⚠️ Hierdie gesprek het te lank geword om alles op een slag te lees. Gebruik /compress om die geskiedenis te verkort, of /new om 'n vars gesprek te begin."
     usage_limit_resets: "⏱️ Die KI-modeldiens se gebruikslimiet is bereik; dit word oor {window} teruggestel. Gebruik /retry daarna, of /model om modelle te wissel."
@@ -819,6 +820,8 @@ gateway:
     detail_undo_many: "Dit verwyder die laaste {count} gebruikersbeurte uit die geskiedenis."
   hooks:
     command_blocked: "Opdrag `/{command}` is deur 'n hook geblokkeer."
+  start:
+    welcome: "👋 Gereed. Stuur vir my 'n boodskap of gebruik /help om die opdraglys te sien."
   prompt_command:
     start_failed: "Kon nie /{command} begin nie — probeer asseblief weer."
   learn:

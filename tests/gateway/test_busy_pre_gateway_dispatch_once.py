@@ -185,8 +185,8 @@ async def test_busy_plaintext_approval_reply_passes_the_hook_first(monkeypatch, 
     """A bare "yes" answering a pending dangerous-command approval mid-turn meets the hook first,
     as on the cold path: a plugin skip swallows it (the approval stays pending), an allow resolves it."""
     from gateway.platforms.event import MessageEvent
-    from tools.approval import _gateway_queues
-    from tools.approval_gateway_wait import _ApprovalEntry
+    from approval.gate import _gateway_queues
+    from approval.gateway_wait import _ApprovalEntry
 
     _follow_up, finish, fired, agent, adapter = await _busy(
         monkeypatch, hook=lambda text: [{"action": "skip"}] if skip and text == "yes" else [])

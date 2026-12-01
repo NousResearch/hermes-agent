@@ -86,6 +86,10 @@ _PROVIDER_FAILURE_ACTION["region_blocked"] = (
     "Retrying won't help from here: pin a provider or model that serves this region with "
     "`hermes cron edit {job_id} --provider <name>` and `--model <name>`."
 )
+_PROVIDER_FAILURE_ACTION["reasoning_configuration"] = (
+    "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), "
+    "or pin another model with `hermes cron edit {job_id} --model <name>`."
+)
 _PROVIDER_FAILURE_ACTION["guardrail_blocked"] = (
     "The provider's prompt-injection guardrail blocked the request (not your key; tool output is "
     "scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → "

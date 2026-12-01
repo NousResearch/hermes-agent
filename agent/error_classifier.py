@@ -1337,7 +1337,7 @@ def _permission_refusal_403(c: _Ctx) -> bool:
     err = _error_payload(c.body)
     if str(err.get("type") or "").strip().lower() not in _PERMISSION_REFUSAL_TYPES:
         return False
-    return not any(p in str(err.get("message") or "").lower() for p in _BILLING_PATTERNS)
+    return not any(p in str(err.get("message") or "").lower() for p in _403_404_WALL_PATTERNS)
 
 
 def _status_403(c: _Ctx) -> Verdict:

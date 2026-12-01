@@ -147,7 +147,7 @@ def test_terminal_manual_codex_refresh_preserves_independent_access_only_singlet
 
     assert pool._recover_failed_refresh(manual, RuntimeError("invalid_grant")) is None
 
-    state = json.loads((home / "auth.json").read_text(encoding="utf-8"))["providers"]["openai-codex"]
+    state = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))["providers"]["openai-codex"]
     assert state["tokens"] == {"access_token": singleton_access}
     assert "last_auth_error" not in state
     assert pool.select() is not None and pool.current().id == "singleton"
@@ -166,7 +166,7 @@ def test_terminal_manual_codex_refresh_quarantines_same_refresh_token_alias(tmp_
 
     assert pool._recover_failed_refresh(manual, RuntimeError("invalid_grant")) is None
 
-    state = json.loads((home / "auth.json").read_text(encoding="utf-8"))["providers"]["openai-codex"]
+    state = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))["providers"]["openai-codex"]
     assert state["tokens"] == {}
     assert state["last_auth_error"]["relogin_required"] is True
     assert [entry.id for entry in pool.entries()] == ["manual"]

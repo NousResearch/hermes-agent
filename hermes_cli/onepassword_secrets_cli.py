@@ -136,7 +136,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 "  [red]✗ Token was rejected by op — nothing was changed.[/red]"
             )
             return 1
-        console.print(f"  [green]✓[/green] token accepted ({who})")
+        console.print(f"  [green]✓[/green] token accepted ({console_safe(who)})")
         save_env_value(token_env, token)
         console.print(f"  [green]✓[/green] service-account token stored in {get_env_path()} as {token_env}")
     elif os.environ.get(token_env):

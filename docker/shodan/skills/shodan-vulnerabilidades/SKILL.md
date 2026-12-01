@@ -1,7 +1,7 @@
 ---
 name: shodan-vulnerabilidades
 description: Consultar CVEs, KEV, EPSS e CPEs na CVEDB do Shodan.
-version: 1.0.0
+version: 2.0.0
 author: Thierry Braga, Hermes Agent
 license: MIT
 metadata:
@@ -13,40 +13,40 @@ metadata:
 
 # Shodan Vulnerabilidades Skill
 
-Consulta a CVEDB oficial do Shodan (cvedb.shodan.io): detalhes de CVE, presença no catálogo KEV da CISA,
-probabilidade de exploração (EPSS), CPEs e avisos GHSA/EUVD. Gratuita, não gasta créditos. A antiga
-Exploits API do Shodan foi descontinuada e redireciona para a CVEDB.
+Consulta a CVEDB do Shodan (cvedb.shodan.io): detalhes de CVE, presença no KEV da CISA, probabilidade de
+exploração (EPSS), CPEs e avisos GHSA/EUVD. Grátis, não gasta créditos.
 
 ## When to Use
 
 "Essa CVE é explorada?", "CVEs do nginx que estão no KEV", "qual o CPE do OpenSSH 8.9",
-"prioriza estas vulnerabilidades", ou complementar o campo `vulns` de `get_host_info`.
+"prioriza estas vulnerabilidades", ou explicar o campo `vulns` de `host`.
 
 ## Prerequisites
 
-MCP `shodan` ativo; ferramentas via `tool_search` → `tool_describe` → `tool_call` (`mcp__shodan__*`).
+MCP `shodan` ativo. `mcp__shodan__cve` é chamada direto; as demais via `tool_call`.
 
 ## Quick Reference
 
-- `shodan_cve`: `cve_id`. Resumo, CVSS v2/v3, EPSS, `kev`, `ransomware_campaign`, CPEs, referências, datas.
-- `shodan_cves`: `product` ou `cpe23`, `is_kev`, `sort_by_epss`, `start_date`/`end_date` (AAAA-MM-DD), `limit`, `skip`, `count`.
-- `shodan_cpes`: `product`, `limit`, `skip`, `count`. Use o CPE exato em `shodan_cves`.
-- `shodan_ghsa`: `ghsa_id`. `shodan_euvd`: `euvd_id`.
+- `cve`: `cve_id`. Resumo, CVSS, EPSS, `kev`, `ransomware_campaign`, CPEs (15), referências (8), data.
+- `cve_list`: `product` ou `cpe23`, `is_kev`, `sort_by_epss`, `start_date`/`end_date` (AAAA-MM-DD), `limit` (padrão 10), `skip`, `count`.
+- `cpe_list`: `product`, `limit` (padrão 20). Use o CPE exato em `cve_list`.
+- `ghsa`: `ghsa_id`. `euvd`: `euvd_id`.
 
 ## Procedure
 
-1. Uma CVE → `shodan_cve`; destaque CVSS, EPSS (percentil) e se está no KEV.
-2. Produto → `shodan_cpes` para achar a versão → `shodan_cves` com `cpe23` e `sort_by_epss=true`, `limit` 10.
-3. Para priorizar, ordene por KEV primeiro, depois EPSS, depois CVSS.
-4. Para medir exposição na Internet, combine com `shodan_host_count` (facet `vuln` exige plano acadêmico ou superior).
+1. Uma CVE → `cve`; destaque CVSS, EPSS e se está no KEV.
+2. Produto → `cpe_list` para achar a versão → `cve_list` com `cpe23` e `sort_by_epss=true`.
+3. Priorize: KEV primeiro, depois EPSS, depois CVSS.
+4. Exposição na Internet → `count` (facet `vuln` exige plano acadêmico ou superior).
 
 ## Pitfalls
 
+- A CVEDB é lenta em listas: `cve_list` só com `product` pode dar 524 após 2 minutos (inclusive com `is_kev`,
+  testado em 2026-12-01). Prefira `cpe23` exato e `limit` pequeno; se der 524, diga que a CVEDB está lenta.
 - EPSS é probabilidade, não certeza; KEV indica exploração observada.
-- Versões em banners podem ter backport de correção (Debian/Ubuntu/RHEL); não afirme vulnerável só pela versão.
-- Não gere nem procure código de exploit; o foco é avaliação e correção.
-- A CVEDB é lenta em listas sem filtro (`/cves` só com `product` chegou a 524 após 2 min); prefira `is_kev=true` ou `sort_by_epss=true` com `limit` pequeno.
+- Backports (Debian/Ubuntu/RHEL) corrigem sem mudar a versão: não afirme vulnerável só pela versão.
+- Não gere nem procure código de exploit.
 
 ## Verification
 
-`shodan_cve` com `CVE-2021-44228` devolve o resumo do Log4Shell e `kev: true`.
+`cve` com `CVE-2021-44228` devolve o resumo do Log4Shell e `kev: true`.

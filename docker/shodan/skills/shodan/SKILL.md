@@ -1,7 +1,7 @@
 ---
 name: shodan
-description: Mapa das 58 ferramentas Shodan e qual skill usar.
-version: 1.0.0
+description: Mapa das ferramentas Shodan do TARS e qual skill usar.
+version: 2.0.0
 author: Thierry Braga, Hermes Agent
 license: MIT
 metadata:
@@ -13,55 +13,57 @@ metadata:
 
 # Shodan Skill
 
-Ponto de entrada do pacote Shodan do TARS. Diz qual ferramenta do MCP `shodan` resolve cada pedido e qual
-skill detalha o uso. Não faz consultas sozinha: só roteia.
+Ponto de entrada do pacote Shodan do TARS: diz qual ferramenta do MCP `shodan` resolve cada pedido e qual
+skill detalha o uso. Não faz consultas sozinha.
 
 ## When to Use
 
-Qualquer pedido sobre exposição de serviços na Internet, IPs, domínios, certificados, dispositivos IoT,
-CVEs/exploração conhecida, monitoramento de redes próprias ou créditos da conta Shodan.
+Exposição de serviços na Internet, IPs, domínios, certificados, dispositivos IoT, CVEs, monitoramento de
+redes próprias ou créditos da conta Shodan.
 
 ## Prerequisites
 
-- Servidor MCP `shodan` ativo (`http://shodan:8062/mcp`, container `tars-shodan`), chave em `/srv/tars/config/shodan.env`.
-- As ferramentas ficam sob demanda: descubra com `tool_search` (ex.: `shodan host`, `shodan cve`), leia o schema com `tool_describe` e chame com `tool_call`. Nomes completos: `mcp__shodan__<nome>`.
-- Plano atual da chave: `dev` (100 query credits e 100 scan credits por mês, 16 IPs monitorados). Confira com `shodan_api_info`.
+- MCP `shodan` ativo (`http://shodan:8062/mcp`, container `tars-shodan`).
+- Nomes completos: `mcp__shodan__<nome>`. As 5 do núcleo ficam sempre visíveis e se chamam direto:
+  `mcp__shodan__count`, `mcp__shodan__search`, `mcp__shodan__host`, `mcp__shodan__domain`, `mcp__shodan__cve`.
+- As demais ficam sob demanda: `tool_search` com `queries: ["shodan alert"]`, depois `tool_call` com o nome exato.
+- Plano da chave: `dev` (100 query credits e 100 scan credits por mês, 16 IPs monitorados). Saldo: `account_plan`.
 
 ## Quick Reference
 
 | Pedido | Ferramenta | Custo | Skill |
 |---|---|---|---|
-| Tudo sobre um IP | `get_host_info`, `shodan_host_history` | grátis | shodan-host-dns |
-| Hosts de uma rede (dados já coletados) | `scan_network_range` | 1 query credit | shodan-host-dns |
-| Certificados de um domínio | `get_ssl_info` | 1 query credit | shodan-host-dns |
-| Subdomínios e DNS | `shodan_dns_domain` | 1 query credit | shodan-host-dns |
-| Resolver/reverso | `shodan_dns_resolve`, `shodan_dns_reverse` | grátis | shodan-host-dns |
-| Buscar serviços | `search_shodan`, `shodan_host_search_page` | 1 credit com filtro ou página > 1 | shodan-busca |
-| Contar/estatística | `shodan_host_count` | grátis | shodan-busca |
-| Dispositivos IoT | `search_iot_devices` | 1 query credit | shodan-busca |
-| Sintaxe da busca | `shodan_search_tokens`, `shodan_search_filters`, `shodan_search_facets` | grátis | shodan-busca |
-| Buscas da comunidade | `shodan_saved_queries`, `shodan_saved_queries_search`, `shodan_saved_queries_tags` | grátis | shodan-busca |
-| CVE, KEV, EPSS, CPE | `shodan_cve`, `shodan_cves`, `shodan_cpes`, `shodan_euvd`, `shodan_ghsa` | grátis | shodan-vulnerabilidades |
-| Monitorar rede própria | `shodan_alert_*`, `shodan_notifier_*` | grátis (limite de IPs) | shodan-monitoramento |
-| Scan sob demanda | `shodan_scan_request`, `shodan_scan_status`, `shodan_scans_list` | 1 scan credit por IP | shodan-scan |
-| Portas e protocolos | `shodan_ports`, `shodan_protocols` | grátis | shodan-scan |
-| Créditos, plano, IP de saída | `shodan_api_info`, `shodan_account_profile`, `shodan_my_ip`, `shodan_http_headers` | grátis | shodan-conta |
-| Histórico mensal | `shodan_trends_search`, `shodan_trends_filters`, `shodan_trends_facets` | grátis | shodan-conta |
-| Enterprise (sem acesso no plano dev) | `shodan_scan_internet`, `shodan_datasets`, `shodan_dataset_files`, `shodan_org_*` | — | shodan-conta |
+| Quantos / ranking (país, org, porta, produto) | `count` | grátis | shodan-busca |
+| Listar hosts de uma busca, rede (`net:`) ou IoT | `search` | 1 query credit com filtro | shodan-busca |
+| Tudo sobre um IP | `host` | grátis | shodan-host-dns |
+| Subdomínios e DNS de um domínio | `domain` | 1 query credit | shodan-host-dns |
+| Uma CVE (CVSS, EPSS, KEV) | `cve` | grátis | shodan-vulnerabilidades |
+| Certificados de um domínio | `ssl` | 1 query credit | shodan-host-dns |
+| Resolver / reverso | `dns_resolve`, `dns_reverse` | grátis | shodan-host-dns |
+| Sintaxe da busca | `query_parse`, `query_filters`, `query_facets` | grátis | shodan-busca |
+| Buscas da comunidade | `saved_queries`, `saved_queries_search`, `saved_queries_tags` | grátis | shodan-busca |
+| CVEs de produto, CPEs, GHSA, EUVD | `cve_list`, `cpe_list`, `ghsa`, `euvd` | grátis | shodan-vulnerabilidades |
+| Monitorar rede própria | `alert_*`, `notifier_*` | grátis (limite de IPs) | shodan-monitoramento |
+| Scan sob demanda | `scan_request`, `scan_status`, `scan_list`, `ports`, `protocols` | 1 scan credit por IP | shodan-scan |
+| Créditos, plano, IP de saída | `account_plan`, `account_profile`, `my_ip`, `http_headers` | grátis | shodan-conta |
+| Série mensal | `trends_search`, `trends_filters`, `trends_facets` | grátis | shodan-conta |
+| Enterprise (403 no plano dev) | `scan_internet`, `data_datasets`, `data_files`, `org_*` | — | shodan-conta |
 
 ## Procedure
 
-1. Classifique o pedido pela tabela e carregue a skill indicada.
-2. Prefira a ferramenta grátis que responde (ex.: `shodan_host_count` antes de `search_shodan`).
-3. Diga ao usuário quando uma chamada gastar crédito e quantos restam (`shodan_api_info`).
-4. Em qualquer ação ativa (scan, alerta), confirme que o alvo é do usuário ou autorizado.
+1. Pergunta de quantidade ou ranking → `count` (grátis). Precisa de exemplos → `search` com `limit` 5.
+2. Um IP → `host`. Um domínio → `domain` ou `dns_resolve`. Uma CVE → `cve`.
+3. Outros pedidos: classifique pela tabela e carregue a skill indicada.
+4. Avise quando gastar crédito. Ações que alteram a conta ou tocam alvos (scan, alertas, notificadores) pedem aprovação.
 
 ## Pitfalls
 
-- Dados do Shodan são coletas passadas: informe a data (`timestamp`/`last_update`).
-- Não trate exposição como vulnerabilidade confirmada sem evidência; diga "potencialmente".
-- Nunca exponha a chave da API; ela não aparece em nenhuma resposta das ferramentas.
+- Busca usa filtros separados por espaço: `product:nginx country:BR port:443`. Sem AND/OR nem parênteses
+  (plano dev); alternativas com vírgula dentro do filtro: `port:22,2222`, `country:BR,AR`.
+- `country:` usa código ISO (BR, US). `site:` não existe: use `hostname:`. As ferramentas corrigem esses
+  casos sozinhas e avisam em `notes`.
+- Não use `scan_request` para responder perguntas: ele toca o alvo. `search` e `host` só leem o índice.
 
 ## Verification
 
-`shodan_api_info` responde com o plano e os créditos; `get_host_info` de `8.8.8.8` devolve Google LLC.
+`count` com `product:OpenSSH country:BR` devolve `total` acima de 100 mil.

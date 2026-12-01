@@ -1,7 +1,7 @@
 ---
 name: shodan-busca
-description: Buscar serviços expostos no Shodan gastando pouco crédito.
-version: 1.0.0
+description: Buscar e contar serviços expostos no Shodan gastando pouco crédito.
+version: 2.0.0
 author: Thierry Braga, Hermes Agent
 license: MIT
 metadata:
@@ -13,27 +13,26 @@ metadata:
 
 # Shodan Busca Skill
 
-Monta buscas no índice do Shodan (serviços, produtos, portas, países, organizações, IoT) e lê estatísticas
-por facets. Não consulta um IP específico (use shodan-host-dns) nem dispara scans.
+Conta e lista serviços no índice do Shodan (produtos, portas, países, organizações, redes, IoT). Não
+consulta um IP específico (use shodan-host-dns) nem dispara scans.
 
 ## When to Use
 
-"Quantos servidores X existem no Brasil", "quais organizações expõem porta 5432", "câmeras abertas em SP",
-"top produtos na porta 443", ou validar a sintaxe de uma busca.
+"Quantos servidores X existem no Brasil", "quais organizações expõem a porta 5432", "câmeras em SP",
+"top produtos na porta 443", "o que existe na rede 200.x.x.0/24", ou validar a sintaxe de uma busca.
 
 ## Prerequisites
 
-MCP `shodan` ativo; ferramentas via `tool_search` → `tool_describe` → `tool_call` (`mcp__shodan__*`).
+MCP `shodan` ativo. `mcp__shodan__count` e `mcp__shodan__search` são chamadas direto; as demais via `tool_call`.
 
 ## Quick Reference
 
-- `shodan_host_count` (grátis): `query`, `facets` (`country:10,org:5,port,product,vuln`). Responde totais e distribuição sem gastar crédito.
-- `search_shodan`: `query`, `facets` (lista), `max_items`, `fields`, `summarize=true` para resumo. 1 credit se houver filtro.
-- `shodan_host_search_page`: `query`, `page`, `fields` (ex.: `ip_str,port,org,http.title`), `facets`. 100 resultados por página; cada página > 1 custa 1 credit. Com `fields`, `minify` vira false sozinho.
-- `search_iot_devices`: `device_type` (webcam, router, printer, smart tv...), `country` (BR).
-- `shodan_search_tokens`: valida a busca (filtros reconhecidos, erros) sem custo.
-- `shodan_search_filters` / `shodan_search_facets`: listas oficiais de filtros e facets.
-- `shodan_saved_queries` (`sort=votes`), `shodan_saved_queries_search`, `shodan_saved_queries_tags`: ideias de buscas da comunidade.
+- `count` (grátis): `query`, `facets` (`country:10,org:5,port,product`). Total e ranking.
+- `search`: `query`, `limit` (padrão 10), `page`, `facets`. Devolve `total` e hosts resumidos (IP, porta, org,
+  produto, versão, país, título HTTP, vulns). 1 query credit com filtro ou página > 1.
+- Rede: `search` com `net:200.10.0.0/24`. IoT: `search` com `webcam country:BR`, `device:router`, `product:"Hikvision"`.
+- `query_parse`: confere a busca (filtros reconhecidos) sem custo. `query_filters`, `query_facets`: listas oficiais.
+- `saved_queries` (`sort=votes`), `saved_queries_search`, `saved_queries_tags`: ideias da comunidade.
 
 Filtros úteis: `country:BR`, `city:"Sao Paulo"`, `org:"Nome"`, `asn:AS28573`, `net:200.0.0.0/16`, `port:22`,
 `product:nginx`, `version:1.18`, `http.title:"login"`, `ssl.cert.subject.cn:exemplo.com`, `hostname:exemplo.com`,
@@ -41,18 +40,18 @@ Filtros úteis: `country:BR`, `city:"Sao Paulo"`, `org:"Nome"`, `asn:AS28573`, `
 
 ## Procedure
 
-1. Valide a sintaxe com `shodan_search_tokens` se a busca tiver mais de dois filtros.
-2. Para perguntas de "quantos" ou "quais os principais", use só `shodan_host_count` com facets.
-3. Se precisar de exemplos de hosts, use `search_shodan` com `max_items` pequeno e `summarize=true`.
-4. Precisando de lista longa, `shodan_host_search_page` com `fields` mínimos, uma página por vez, avisando o custo.
-5. Resuma: total, distribuição, 3–5 exemplos com IP, porta, org e data da coleta.
+1. "Quantos" ou "quais os principais" → só `count` com facets.
+2. Precisa de exemplos → `search` com `limit` 5.
+3. Lista longa → `search` com `page`, uma página por vez, avisando o custo.
+4. Resuma: total, ranking, 3 a 5 exemplos com IP, porta, org e data da coleta.
 
 ## Pitfalls
 
-- AND/OR e parênteses na busca exigem plano Corporate; no plano dev use filtros simples separados por espaço.
-- `shodan_saved_queries_search` e `_tags` às vezes respondem 503 do lado do Shodan; tente `shodan_saved_queries`.
-- Não liste IPs de dispositivos vulneráveis de terceiros para fins de invasão; foque em estatística e defesa.
+- Sem AND/OR/parênteses no plano dev: espaço já combina filtros; para alternativas use vírgula (`port:80,443`).
+  A ferramenta remove AND, converte `country:Brasil` em `country:BR` e `site:` em `hostname:`, e explica em `notes`.
+- `saved_queries_search` e `_tags` às vezes respondem 503 do lado do Shodan; use `saved_queries`.
+- Não liste IPs vulneráveis de terceiros para fins de invasão; foque em estatística e defesa.
 
 ## Verification
 
-`shodan_host_count` com `product:nginx` e `facets=country:3` devolve três países com contagem.
+`count` com `product:nginx` e `facets=country:3` devolve três países com contagem.

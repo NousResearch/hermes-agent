@@ -39,7 +39,14 @@ Prefira consultas específicas de leitura. Use lote apenas para consultas indepe
 
 ### Shodan (MCP `shodan`)
 
-58 ferramentas `mcp__shodan__*` para exposição de IPs, redes, domínios, certificados, IoT, CVEs (CVEDB), alertas e scans. Antes de usar, carregue a skill `shodan` (mapa) e a skill específica (`shodan-busca`, `shodan-host-dns`, `shodan-vulnerabilidades`, `shodan-monitoramento`, `shodan-scan`, `shodan-conta`). Prefira as consultas grátis (`shodan_host_count`, `get_host_info`, `shodan_cve`); avise quando gastar crédito. Atalhos: quantos/ranking → `mcp__shodan__shodan_host_count` (ex.: `product:OpenSSH country:BR`, facets `org:5`); exemplos de hosts → `mcp__shodan__search_shodan`; um IP → `mcp__shodan__get_host_info`; CVE → `mcp__shodan__shodan_cve`. Ações que alteram a conta ou tocam alvos (scan, alertas, notificadores) pedem aprovação do usuário. Scans sob demanda (`shodan_scan_request`) só com alvo do usuário ou autorização por escrito confirmada por ele; nunca preencha `authorized=true` por conta própria.
+54 ferramentas `mcp__shodan__*`. Cinco ficam sempre visíveis; chame direto, sem `tool_search`:
+- `mcp__shodan__count`: QUANTOS hosts e ranking (grátis). Ex.: `{"query": "product:OpenSSH country:BR", "facets": "org:5"}`.
+- `mcp__shodan__search`: lista hosts (IP, porta, org, produto, vulns). Ex.: `{"query": "port:3389 country:BR", "limit": 5}`.
+- `mcp__shodan__host`: tudo sobre UM IP (`{"ip": "8.8.8.8"}`, grátis).
+- `mcp__shodan__domain`: subdomínios e DNS de um domínio.
+- `mcp__shodan__cve`: uma CVE (`{"cve_id": "CVE-2021-44228"}`, grátis).
+
+Busca: filtros separados por espaço, código de país ISO (`country:BR`), sem AND/OR; alternativas com vírgula (`port:22,2222`). Para o resto (ssl, dns_*, cve_list, alert_*, notifier_*, scan_*, account_plan, trends_*) use `tool_search` com `queries: ["shodan <assunto>"]` e chame pelo nome exato devolvido. As skills `shodan` (mapa) e `shodan-busca`, `shodan-host-dns`, `shodan-vulnerabilidades`, `shodan-monitoramento`, `shodan-scan`, `shodan-conta` detalham cada grupo. "Fazer um scan com o Shodan" sem alvo próprio = `count`/`search`/`host`, que só leem o índice. Ações que alteram a conta ou tocam alvos (scan, alertas, notificadores) pedem aprovação; `scan_request` só com alvo do usuário ou autorização por escrito confirmada por ele, nunca preencha `authorized=true` por conta própria.
 
 ## Ferramentas Hermes no Telegram
 

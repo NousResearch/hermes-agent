@@ -14,6 +14,8 @@ import re
 import sys
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
+from hermes_cli.config_defaults import OPTIONAL_ENV_VARS
+
 # ``mask_secret`` (``sk-p...7890``, ``_mask_token``'s ``sk-pro...WXYZ``: a short head, ``...``,
 # then exactly four tail chars) and hand-truncated previews of it (``sk-...``).
 _ELLIPSIS_MASK_RE = re.compile(r"\S{0,8}(?:\.\.\.|…)(?:\S{4})?")
@@ -223,28 +225,32 @@ def refuse_redacted_config_sets(sets: Mapping[str, Any], read_old: Callable[[], 
     refuse_redacted_config_credentials(doc, read_old)
 
 
-def _strip_ascii_control_credential_chars(key: str, value: str) -> str:
-    """Strip C0/DEL from credentials without changing non-secret TAB values."""
-    if not key.upper().endswith(("_API_KEY", "_TOKEN", "_SECRET", "_KEY")):
-        return value.replace("\n", "").replace("\r", "")
-    return "".join(ch for ch in value if ord(ch) >= 32 and ord(ch) != 127)
-
-
+# Unregistered names whose values become HTTP header values and must therefore be ASCII. A bare ``_KEY``
+# suffix is not enough: ``TERMINAL_SSH_KEY`` holds a file path (#159132).
 _HEADER_CREDENTIAL_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
 
 
-def _is_header_credential_env_name(key: str) -> bool:
-    """Whether an environment variable requires ASCII for HTTP-header transport.
-
-    Registered password metadata wins. Unregistered values retain the header-shaped
-    suffix fallback; a bare ``_KEY`` suffix does not imply a header credential.
-    """
-    from hermes_cli.config_defaults import OPTIONAL_ENV_VARS
-
+def _is_ascii_credential_env_name(key: str) -> bool:
+    """Whether the writer treats *key* as a credential, so non-ASCII and control chars are dropped from it:
+    a registered secret (``password`` metadata, e.g. ``FAL_KEY``, ``SUDO_PASSWORD``) or, unregistered,
+    a header-shaped suffix."""
     meta = OPTIONAL_ENV_VARS.get(key.upper())
-    if isinstance(meta, dict):
-        return meta.get("password") is True
+    if isinstance(meta, dict) and meta.get("password") is True:
+        return True
     return key.upper().endswith(_HEADER_CREDENTIAL_SUFFIXES)
+
+
+def normalize_env_value_for_write(key: str, value: str) -> str:
+    """The form of *value* ``save_env_value`` persists and publishes for *key*.
+
+    Every value loses CR/LF (one ``.env`` line per key), NUL (``os.environ`` cannot hold it, #55335) and
+    the other C0 controls but TAB, plus DEL (an ESC typed at a Windows prompt, #40840). A credential also
+    loses TAB, then non-ASCII with a warning; any other value keeps TAB and Unicode (paths, display names,
+    #159132). A redaction mask is refused before the ASCII strip could disguise it."""
+    credential = _is_ascii_credential_env_name(key)
+    value = "".join(ch for ch in value if (ch >= " " or (ch == "\t" and not credential)) and ch != "\x7f")
+    refuse_redacted_env_value(key, value)
+    return _check_non_ascii_credential(key, value) if credential else value
 
 
 def _check_non_ascii_credential(key: str, value: str) -> str:

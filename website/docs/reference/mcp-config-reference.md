@@ -127,8 +127,9 @@ mcp_servers:
 
 Semantics:
 
-- **Newest = highest version when the candidates' digit runs differ** (`sort -V` order: `15.13.0 < 15.15.2 < 15.100.0`, `v2 < v10`; mtime only breaks ties within one version). Non-versioned names (`snapshot-a`, `release`) are ordered by newest mtime.
-- **Resolved at render time, re-rendered at every connect** — so each new connection picks up whatever version is currently installed, and a plugin upgrade takes effect on the next connect without a config edit. Env vars inside the pattern are not expanded (write the glob literally or with `~`), and `**` recursive globs are not enabled.
+- **Newest = highest version**, compared path component by path component: numbers compare numerically (`15.13.0 < 15.15.2 < 15.100.0`, `v2 < v10`), and a pre-release ranks below its final release (`16.0.0-rc1 < 16.0.0`, while `16.0.0-rc1` still beats `15.15.2`). mtime only breaks ties within one version; non-versioned names (`snapshot-a`, `release`) are ordered by newest mtime.
+- **Resolved at render time, re-resolved at every connect and every stdio respawn** — so a plugin upgrade that deletes the old version directory takes effect when the server next starts or reconnects, without a config edit. The pattern must be absolute or start with `~`; a relative pattern never matches. Env vars inside the pattern are not expanded, and `**` recursive globs are not enabled.
+- **`config.yaml` only** — a plugin-provided MCP server that uses `${latest:...}` anywhere in its definition is skipped with a warning, so a package cannot probe which paths exist on your machine.
 - **No match keeps the literal placeholder** — the server fails to spawn with the unresolved pattern in the error, and the pattern is logged once (`${latest:...} matched no existing path`) instead of the server silently vanishing from the toolset. A later install recovers on the next connect, no restart needed.
 
 Security note: when a `${latest:...}` pattern matches, it spawns whatever version the plugin/cache ecosystem last installed, **unsigned, with no human decision between release and execution** — the same auto-update-to-newest pattern as a package manager pointing at a moving origin, one hop downstream of the usual `mcp_servers` trust boundary. Only point it at ecosystems you already trust to install code on your machine.

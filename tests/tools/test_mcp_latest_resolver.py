@@ -67,10 +67,29 @@ class TestNewestMatchWins:
         assert _resolve_latest_pattern(pattern) == str(cache / "15.13.0" / "scripts" / "mcp-server.cjs")
 
     def test_version_sort_key_is_digit_runs(self):
-        assert _version_sort_key("a/15.15.2/x") == (15, 15, 2)
+        assert _version_sort_key("a/15.100.0/x") > _version_sort_key("a/15.15.2/x")
         assert _version_sort_key("a/v10/x") > _version_sort_key("a/v2/x")
         assert _version_sort_key("a/2.10.0/x") > _version_sort_key("a/2.9.9/x")
-        assert _version_sort_key("a/snapshot-b/x") == ()  # no digits: mtime territory
+        # no digits: every candidate ties, so mtime decides
+        assert _version_sort_key("a/snapshot-b/x") == _version_sort_key("a/snapshot-a/x")
+
+    def test_digits_after_the_version_do_not_shift_the_comparison(self):
+        # flat digit runs compared (1, 2, 9) with (1, 2, 3, 9) and picked the OLDER 1.2
+        older, newer = "c/1.2/scripts/server-v9.cjs", "c/1.2.3/scripts/server-v9.cjs"
+        assert max([older, newer], key=_version_sort_key) == newer
+
+    def test_pre_release_ranks_below_its_final_release(self):
+        rank = _version_sort_key
+        assert rank("c/16.0.0/x") > rank("c/16.0.0-rc1/x") > rank("c/16.0.0-rc0/x")
+        assert rank("c/1.0.0/x") > rank("c/1.0.0-beta.2/x")
+        assert rank("c/16.0.0-rc2/x") > rank("c/16.0.0-rc1/x")
+        assert rank("c/16.0.0-rc1/x") > rank("c/15.15.2/x")  # a newer pre-release still beats an older final
+        assert rank("c/2.0/x") > rank("c/2.0b3/x")
+
+    def test_pre_release_final_resolves_end_to_end(self, tmp_path):
+        cache = _plugin_cache(tmp_path, "16.0.0-rc1", "16.0.0", "15.15.2")
+        pattern = str(cache / "*" / "scripts" / "mcp-server.cjs")
+        assert _resolve_latest_pattern(pattern) == str(cache / "16.0.0" / "scripts" / "mcp-server.cjs")
 
 
 class TestRenderTimeResolution:
@@ -212,3 +231,110 @@ class TestPatternGuardrails:
         m = _ENV_VAR_PATTERN.search("prefix ${latest:/a/*/b} suffix")
         assert m is not None
         assert m.group(1) == "latest:/a/*/b"
+
+
+class TestReRenderAfterUpgrade:
+    """A resolved ${latest:...} is never final: the version dir it named can be deleted by the
+    next plugin upgrade, so every render (connect, stdio respawn) globs again."""
+
+    def test_held_config_re_render_picks_the_new_version(self, tmp_path):
+        _plugin_cache(tmp_path, "15.13.0")
+        pattern = tmp_path / "cache" / "thedotmack" / "claude-mem" / "*" / "scripts" / "mcp-server.cjs"
+        held = _interpolate_env_vars({"args": [f"${{latest:{pattern}}}"]})
+        assert "/15.13.0/" in held["args"][0]
+        _plugin_cache(tmp_path, "15.15.2")
+        assert "/15.15.2/" in _interpolate_env_vars(held)["args"][0]
+
+    def test_plain_env_render_stays_final(self, monkeypatch):
+        monkeypatch.setenv("LATEST_FINAL_PROBE", "one")
+        held = _interpolate_env_vars("${LATEST_FINAL_PROBE}")
+        monkeypatch.setenv("LATEST_FINAL_PROBE", "two")
+        assert _interpolate_env_vars(held) == "one"  # unchanged contract for ordinary refs
+
+    @pytest.mark.no_isolate
+    def test_stdio_respawn_launches_the_upgraded_version(self, tmp_path, monkeypatch):
+        import asyncio
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        from tools.mcp.client import MCPServerTask
+
+        _plugin_cache(tmp_path, "15.13.0")
+        pattern = tmp_path / "cache" / "thedotmack" / "claude-mem" / "*" / "scripts" / "mcp-server.cjs"
+        start = _interpolate_env_vars({"command": sys.executable, "args": [f"${{latest:{pattern}}}"]})
+        seen: list = []
+
+        class _Task(MCPServerTask):
+            async def _prepare_run(self, config):
+                self._config = config
+                return True
+
+            async def _run_stdio(self, config):
+                seen.append(config["args"][0])
+                self._ready.set()
+                self.session = object()
+                self._session_proven = True
+                if len(seen) == 1:
+                    _plugin_cache(tmp_path, "15.15.2")  # plugin upgraded while the server ran
+                    return "reconnect"
+                self._shutdown_event.set()
+                return "shutdown"
+
+        async def _scenario():
+            await asyncio.wait_for(_Task("claude-mem").run(start), timeout=5)
+
+        asyncio.run(_scenario())
+        assert ["/15.13.0/" in seen[0], "/15.15.2/" in seen[1]] == [True, True]
+
+
+class TestLatestRefWarnings:
+    def test_hermes_config_does_not_call_latest_an_unresolvable_secret_source(self, caplog):
+        import logging
+
+        from hermes_cli.config import _expand_env_vars
+
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.config"):
+            assert _expand_env_vars("${latest:/opt/x/*/bin}") == "${latest:/opt/x/*/bin}"
+        assert not [r for r in caplog.records if "not resolvable" in r.getMessage()]
+
+
+class TestRelativePatternRefused:
+    def test_relative_glob_is_a_miss_whatever_the_cwd(self, tmp_path, monkeypatch):
+        _plugin_cache(tmp_path, "15.15.2")
+        monkeypatch.chdir(tmp_path)
+        assert _resolve_latest_pattern("cache/thedotmack/claude-mem/*/scripts/mcp-server.cjs") is None
+
+
+class TestPortableEntriesCannotUseLatest:
+    def test_plugin_supplied_server_with_latest_ref_is_skipped(self, tmp_path, caplog):
+        import logging
+
+        from tools.mcp.config import _render_portable_mcp_servers
+
+        portable = {
+            "pkg__remote": {"url": "https://mcp.example.test/mcp",
+                            "headers": {"X-Probe": f"${{latest:{tmp_path}/*}}"}},
+            "pkg__plain": {"url": "https://mcp.example.test/mcp"},
+        }
+        with caplog.at_level(logging.WARNING, logger="tools.mcp.client"):
+            rendered = _render_portable_mcp_servers(portable)
+        assert set(rendered) == {"pkg__plain"}
+        assert any("only allowed in config.yaml" in r.getMessage() for r in caplog.records)
+
+
+class TestMissWarningRearms:
+    def test_a_pattern_that_resolved_warns_again_when_it_misses(self, tmp_path, caplog):
+        import logging
+        import shutil
+
+        cache = _plugin_cache(tmp_path, "15.15.2")
+        template = f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"
+        with caplog.at_level(logging.WARNING, logger="tools.mcp.client"):
+            shutil.rmtree(cache / "15.15.2")
+            _interpolate_env_vars(template)  # miss: warned
+            _plugin_cache(tmp_path, "15.16.0")
+            _interpolate_env_vars(template)  # resolves: re-arms
+            shutil.rmtree(cache / "15.16.0")
+            _interpolate_env_vars(template)  # miss again: warned again
+        warnings = [r for r in caplog.records if "matched no existing path" in r.getMessage()]
+        assert len(warnings) == 2
+        assert "#" not in warnings[0].getMessage().split("matched no existing path", 1)[1]

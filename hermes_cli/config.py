@@ -1406,7 +1406,7 @@ def _env_expand_match(m: re.Match) -> str:
     inner = m.group(1).strip()
     name = _env_ref_var_name(inner)
     if name is None:
-        if not inner.startswith("env:") and _is_non_env_secret_ref(inner):
+        if not inner.startswith(("env:", "latest:")) and _is_non_env_secret_ref(inner):  # latest: is MCP's glob
             logger.warning(
                 "Config ref %r uses source %r which is not resolvable in "
                 "config.yaml — external secret sources inject env vars at "

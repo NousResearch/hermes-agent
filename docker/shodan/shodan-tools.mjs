@@ -16,7 +16,7 @@ const AUTH = bool("Obrigatório true: confirma que você é dono do alvo ou tem 
 const TOOLS = [
   // --- Busca (api.shodan.io) ---
   { name: "shodan_host_count", base: API, method: "GET", path: "/shodan/host/count",
-    description: "Conta resultados de uma busca Shodan sem devolver os hosts (não gasta query credits). Use facets para distribuição, ex.: country:10,org:5.",
+    description: "Responde QUANTOS hosts/servidores existem para uma busca (ex.: product:OpenSSH country:BR), sem gastar crédito. Use facets para ranking, ex.: country:10,org:5. Primeira escolha para perguntas de quantidade.",
     props: { query: str("Busca Shodan, ex.: product:nginx country:BR"), facets: str("Facets separados por vírgula, ex.: country:10,port") },
     required: ["query"], query: ["query", "facets"] },
   { name: "shodan_search_facets", base: API, method: "GET", path: "/shodan/host/search/facets",
@@ -46,7 +46,7 @@ const TOOLS = [
     props: { ips: str("IPs ou CIDRs separados por vírgula"), authorized: AUTH },
     required: ["ips", "authorized"], formFields: ["ips"], guard: "authorized" },
   { name: "shodan_scan_internet", base: API, method: "POST", path: "/shodan/scan/internet", form: true,
-    description: "Pede um scan da Internet inteira numa porta/protocolo. Restrito a pesquisadores com licença Enterprise liberada pelo Shodan; exige authorized=true.",
+    description: "NÃO use para contar ou buscar (use shodan_host_count/search_shodan). Pede um scan ativo da Internet inteira numa porta; só pesquisadores com licença Enterprise liberada pelo Shodan; exige authorized=true dado pelo usuário.",
     props: { port: int("Porta"), protocol: str("Protocolo (veja shodan_protocols)"), authorized: AUTH },
     required: ["port", "protocol", "authorized"], formFields: ["port", "protocol"], guard: "authorized" },
   { name: "shodan_scans_list", base: API, method: "GET", path: "/shodan/scans",
@@ -181,6 +181,8 @@ export function toolDefinitions() {
     name: t.name,
     description: t.description,
     inputSchema: { type: "object", properties: t.props, required: t.required || [] },
+    // Só GET é leitura. Com trust: untrusted no Hermes, as demais (scan, alertas, notificadores) pedem aprovação humana.
+    annotations: { readOnlyHint: t.method === "GET", destructiveHint: t.method === "DELETE" },
   }));
 }
 

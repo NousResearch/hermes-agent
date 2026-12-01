@@ -33,7 +33,9 @@ async function forward(msg) {
   }
   const reply = await forwardToChild(msg);
   if (msg.method === "tools/list" && reply?.result?.tools) {
-    reply.result.tools = [...reply.result.tools, ...toolDefinitions()];
+    // As 5 do upstream só leem o índice (host/{ip} e host/search); o SDK 0.7 não anota isso.
+    const upstream = reply.result.tools.map((t) => ({ ...t, annotations: { readOnlyHint: true, ...(t.annotations || {}) } }));
+    reply.result.tools = [...upstream, ...toolDefinitions()];
   }
   return reply;
 }

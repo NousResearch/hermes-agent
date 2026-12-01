@@ -195,3 +195,29 @@ async def test_profile_retirement_waits_for_its_startup_image_sweep(api, owner, 
         release.set()
     assert await _retire_profile_authority(owner, timeout=10.0) is True
     assert _remaining(planted) == []
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_the_host_cannot_start_never_holds_retirement(api, owner, monkeypatch):
+    """Greptile 4749548028: a sweep whose thread fails to start is not the profile's running work, and a
+    later recovery still starts one."""
+    import threading
+    from gateway.run_runtime import _retire_profile_authority
+    from gateway.session_api_turn import recover_authority_api_turns
+    planted = _plant(1)
+    real_start = threading.Thread.start
+
+    def refuse_sweep(thread):
+        if thread.name == 'api-image-startup-sweep':
+            raise RuntimeError("can't start new thread")
+        return real_start(thread)
+    monkeypatch.setattr(threading.Thread, 'start', refuse_sweep)
+    recover_authority_api_turns(api, owner)
+    monkeypatch.setattr(threading.Thread, 'start', real_start)
+    assert len(_remaining(planted)) == 1
+    recover_authority_api_turns(api, owner)
+    _join_startup_sweeps()
+    assert _remaining(planted) == []
+    monkeypatch.setattr(threading.Thread, 'start', refuse_sweep)
+    recover_authority_api_turns(api, owner)
+    assert await _retire_profile_authority(owner, timeout=2.0) is True

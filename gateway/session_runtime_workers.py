@@ -219,6 +219,13 @@ def track_owner_thread(authority, thread):
     threads[:] = [*owner_threads(authority), thread]
 
 
+def untrack_owner_thread(authority, thread):
+    """Drop *thread* from the owner threads (one that never started)."""
+    threads = getattr(authority, '_owner_threads', [])
+    if thread in threads:
+        threads.remove(thread)
+
+
 def owner_threads(authority):
     """The tracked owner threads that have not finished (one not yet started counts as running)."""
     return [thread for thread in getattr(authority, '_owner_threads', ())

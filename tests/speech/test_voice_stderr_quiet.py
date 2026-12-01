@@ -18,7 +18,7 @@ darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="fd 2 redirect
 
 
 def _quiet_class():
-    from tools.voice_mode import _StderrQuiet
+    from speech.voice.mode import _StderrQuiet
 
     return _StderrQuiet
 
@@ -34,7 +34,7 @@ def _write_real_error():
 @darwin_only
 def test_portaudio_noise_never_reaches_the_terminal(capfd, caplog):
     """The whole point: the AUHAL line must not be written to fd 2."""
-    with caplog.at_level(logging.DEBUG, logger="tools.voice_mode"):
+    with caplog.at_level(logging.DEBUG, logger="speech.voice.mode"):
         with _quiet_class()("audio input stream"):
             _write_noise()
     assert "PaMacCore" not in capfd.readouterr().err, "PortAudio noise still hit the terminal"
@@ -43,7 +43,7 @@ def test_portaudio_noise_never_reaches_the_terminal(capfd, caplog):
 @darwin_only
 def test_noise_is_kept_as_a_debug_record(capfd, caplog):
     """Suppressed from the UI, not thrown away: the diagnosis stays recoverable."""
-    with caplog.at_level(logging.DEBUG, logger="tools.voice_mode"):
+    with caplog.at_level(logging.DEBUG, logger="speech.voice.mode"):
         with _quiet_class()("audio input stream"):
             _write_noise()
     assert any("PaMacCore" in r.getMessage() for r in caplog.records), "noise was silently dropped"
@@ -81,22 +81,32 @@ def test_fd2_is_writable_afterwards(capfd):
 @darwin_only
 def test_unusable_fds_do_not_break_audio(monkeypatch, capfd):
     """A failure to redirect must degrade to 'noisy but working', never raise into the recorder."""
-    real_dup = os.dup
+    import speech.voice.mode as voice_mode
 
-    def fail_only_for_stderr(fd, *args, **kwargs):
-        # Only fd 2: pytest's own capture calls os.dup(1), which must keep working.
-        if fd == 2:
-            raise OSError("no fds")
-        return real_dup(fd, *args, **kwargs)
+    class _NoStderrDup:
+        """The module's ``os`` with ``dup(2)`` failing.
 
-    monkeypatch.setattr(os, "dup", fail_only_for_stderr)
-    quiet = _quiet_class()("probe")
+        Patching global ``os.dup`` would break the test harness itself: pytest's capture dups fd 2
+        during teardown, so the failure would land in pytest rather than in the code under test.
+        """
+
+        def __init__(self, real):
+            self._real = real
+
+        def dup(self, fd, *args, **kwargs):
+            if fd == 2:
+                raise OSError("no fds")
+            return self._real.dup(fd, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    monkeypatch.setattr(voice_mode, "os", _NoStderrDup(os))
+    quiet = voice_mode._StderrQuiet("probe")
     with quiet:  # must not raise
         _write_noise()
     assert quiet._tmp is None
     assert "PaMacCore" in capfd.readouterr().err, "redirect failed but the noise vanished too"
-    # Undo before the test ends: pytest's capture also dups fd 2 during teardown.
-    monkeypatch.undo()
 
 
 def test_non_macos_is_a_no_op(monkeypatch, capfd):

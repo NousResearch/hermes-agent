@@ -141,9 +141,14 @@ def test_configured_candidate_keeps_its_own_identity(two_scopes_one_model):
 
 
 def test_ambiguous_model_lets_the_configured_provider_decide(two_scopes_one_model, monkeypatch):
-    """Silence from the weak signal must fall through to the signal that does name a scope."""
+    """Silence from the weak signal must fall through to the signal that does name a scope; only
+    entries with an endpoint compete, so a settings block listing the model never silences it."""
     monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "glm-flash-echo"})
     assert rp.canonical_custom_identity(model=RELAY_MODEL) == "custom:glm-flash-echo"
+
+    del two_scopes_one_model["providers"]["glm-flash-echo"]
+    two_scopes_one_model["providers"]["openai"] = {"models": [RELAY_MODEL]}
+    assert rp.find_custom_provider_identity_by_model(RELAY_MODEL) == "custom:glm-flash"
 
 
 class TestIsRoutableProvider:

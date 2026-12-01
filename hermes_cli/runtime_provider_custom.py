@@ -524,11 +524,14 @@ def find_custom_provider_identity_by_model(model: str) -> Optional[str]:
     account, and several entries then serve it. Answering the first would name whichever entry sits
     first in ``providers:`` and bill its credential — the same wrong-scope failure as #118285, one
     layer down. Ambiguity answers ``None`` so the caller can fall through to a signal that does name
-    a scope (the configured provider) instead of inventing one."""
+    a scope (the configured provider) instead of inventing one. Only entries with an endpoint compete:
+    a built-in settings block listing the model (``providers.openai: {models: ...}``) routes nowhere,
+    so it never makes a relay's model ambiguous."""
     target = str(model or "").strip().lower()
     if not target:
         return None
-    found = _matching_custom_identities(lambda entry: _entry_serves_model(entry, target))
+    found = (_matching_custom_identities(lambda entry: bool(_entry_url(entry)) and _entry_serves_model(entry, target))
+             or _matching_custom_identities(lambda entry: _entry_serves_model(entry, target)))
     return found[0] if len(found) == 1 else None
 
 

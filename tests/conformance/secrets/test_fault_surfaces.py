@@ -111,7 +111,9 @@ def _break_the_seam(monkeypatch, seam, reached):
         "chmod": (utils.os, "fchmod"),
         "directory-fsync": (utils, "fsync_directory"),
     }
-    monkeypatch.setattr(*patches[seam], fail)
+    # raising=False: a host without os.fchmod gets the failing one, and the writer, which calls it
+    # only when it exists (utils.files), reaches it there too; ``reached`` still proves the seam.
+    monkeypatch.setattr(*patches[seam], fail, raising=False)
     return {}
 
 

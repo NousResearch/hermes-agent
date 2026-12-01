@@ -333,8 +333,11 @@ def _match_legacy_custom_provider(requested_norm: str, custom_providers) -> Opti
 
 def is_builtin_xai_route(provider: str) -> bool:
     """``xai`` / ``xai-oauth`` under any accepted spelling (``grok``, ``x-ai``), unless a
-    ``providers:`` entry under that name owns the route, as it does for the client."""
-    return normalize_provider(provider or "") in {"xai", "xai-oauth"} and not has_named_custom_provider(provider)
+    ``providers:`` entry owns the route, as it does for the client: the client resolver tries the
+    spelling as written, then the canonical name, so a ``providers.xai`` relay owns ``grok`` too."""
+    canonical = normalize_provider(provider or "")
+    return canonical in {"xai", "xai-oauth"} and not any(
+        has_named_custom_provider(name) for name in dict.fromkeys((provider, canonical)))
 
 
 def _get_named_custom_provider(

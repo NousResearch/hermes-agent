@@ -54,6 +54,20 @@ def _load_render_builds_table():
     return module
 
 
+class _OriginServingStaleKey(dict):
+    """The public origin's view of the bucket, serving an old size for one key only."""
+
+    def __init__(self, bucket: dict, stale_key: str):
+        super().__init__()
+        self.bucket = bucket
+        self.stale_key = stale_key
+
+    def get(self, key, default=None):
+        if key == self.stale_key:
+            return (b"stale cached alias", '"cdn"')
+        return self.bucket.get(key, default)
+
+
 def _proof_registry_for(manifest: dict, *, verified_on: list[str] | None = None) -> dict:
     info = manifest["windowsAutoUpdate"]
     return {
@@ -454,9 +468,19 @@ def test_stable_windows_aliases_reject_downgrade_and_readback_mismatch(tmp_path:
     }
     monkeypatch.setattr(msix_autoupdate, "load_vm_proofs", lambda path=msix_autoupdate.VM_PROOFS_PATH: all_proofs)
 
-    # Promote v2 cleanly first.
+    # R2 takes the arm64 copy, but the public origin serves another size for it: promotion
+    # stops there, before releases/stable/index.html moves.
+    https_origin.store = _OriginServingStaleKey(r2_server.store, STABLE_ARM64_ALIAS)
+    with pytest.raises(ValueError, match=f"Channel read-back differs: {STABLE_ARM64_ALIAS}"):
+        artifacts.promote(v2, tmp_path / "promote-v2-stale-origin", https_origin.base)
+    assert r2_server.store[STABLE_ARM64_ALIAS][0] == v2_win["arm64"]
+    assert STABLE_PAGE_KEY not in r2_server.store
+    https_origin.store = r2_server.store
+
+    # A retry once the origin serves the copied bytes finishes v2.
     artifacts.promote(v2, tmp_path / "promote-v2", https_origin.base)
     assert r2_server.store[STABLE_X64_ALIAS][0] == v2_win["x64"]
+    assert '<meta name="hermes-build" content="v1.2.4">' in r2_server.store[STABLE_PAGE_KEY][0].decode("utf-8")
 
     # Downgrade to v1 fails in prepare() before any feed moves.
     del r2_server.store["releases/darwin/stable/stable-mac.yml"]

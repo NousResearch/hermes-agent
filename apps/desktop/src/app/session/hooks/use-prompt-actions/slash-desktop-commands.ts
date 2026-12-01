@@ -438,16 +438,35 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
         }
       }
 
+      if (typeof file?.content !== 'string') {
+        return out.render(copy().saveUnsupported)
+      }
+
+      const filename = request.filename || file.filename || `hermes_session.${request.format}`
       const save = window.hermesDesktop?.saveTextFileAs
 
-      if (typeof file?.content !== 'string' || !save) {
-        return out.render(copy().saveUnsupported)
+      if (!save) {
+        try {
+          const mime = request.format === 'json' ? 'application/json' : 'text/markdown;charset=utf-8'
+          const blob = new Blob([file.content], { type: mime })
+          const url = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = url
+          link.download = filename
+          link.click()
+          URL.revokeObjectURL(url)
+          out.render(copy().savedTo(filename))
+        } catch (err) {
+          out.render(errorText(err))
+        }
+
+        return
       }
 
       try {
         const result = await save({
           content: file.content,
-          defaultPath: request.filename || file.filename,
+          defaultPath: filename,
           filters: [SAVE_FILTERS[request.format]],
           title: copy().saveDialogTitle
         })

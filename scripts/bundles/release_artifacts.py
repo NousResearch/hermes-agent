@@ -831,71 +831,65 @@ def _check_windows_alias_state(
     return not matches_live
 
 
-def _prepare_windows_aliases(
-    manifest: dict,
-    public_base: str,
-    *,
-    channel: str,
-    creds: dict[str, str],
-    base: str,
-    bucket: str,
-    now: str,
-) -> tuple[WindowsAlias, ...]:
-    from scripts.releases import r2
+@dataclass(frozen=True)
+class WindowsAliases:
+    """One channel's primary per-arch Windows .msixbundle aliases for one accepted candidate.
 
-    if not has_verified_windows_autoupdate(manifest):
-        return ()
-    items = _channel_windows_msixbundle_items(manifest, public_base)
-    prepared: list[WindowsAlias] = []
-    for arch in WINDOWS_ALIAS_ARCHES:
-        source_key, item = items[arch]
-        source = r2.copy_source(creds, base, bucket, source_key, now, expected_size=item["size"])
-        dest_key = r2.channel_msixbundle_key_for(channel, arch)
-        needs_copy = _check_windows_alias_state(
-            r2.head_object(creds, base, bucket, dest_key, now),
-            channel=channel,
-            tag=manifest["tag"],
-            arch=arch,
-            expected_size=item["size"],
-            expected_sha256=item["sha256"],
-        )
-        prepared.append(
-            WindowsAlias(
+    ``prepare`` returns ``None`` unless the candidate's exact digests carry a reviewed VM proof
+    (``has_verified_windows_autoupdate``); otherwise it checks each alias's source object and its
+    order against the live alias before any feed moves. ``promote`` calls ``publish`` once, right
+    after the channel's Windows feed, so a failed copy or public read-back leaves the Termux
+    indexes and the stable downloads page on the previous release."""
+
+    tag: str
+    public_base: str
+    creds: dict[str, str] = field(repr=False)
+    base: str
+    bucket: str
+    aliases: tuple[WindowsAlias, ...]
+
+    @classmethod
+    def prepare(cls, manifest: dict, public_base: str, *, channel: str) -> WindowsAliases | None:
+        from scripts.releases import r2
+
+        if not has_verified_windows_autoupdate(manifest):
+            return None
+        creds, base, bucket = r2.credentials()
+        now = r2.amz_timestamp()
+        items = _channel_windows_msixbundle_items(manifest, public_base)
+        prepared: list[WindowsAlias] = []
+        for arch in WINDOWS_ALIAS_ARCHES:
+            source_key, item = items[arch]
+            source = r2.copy_source(creds, base, bucket, source_key, now, expected_size=item["size"])
+            dest_key = r2.channel_msixbundle_key_for(channel, arch)
+            needs_copy = _check_windows_alias_state(
+                r2.head_object(creds, base, bucket, dest_key, now),
+                channel=channel,
+                tag=manifest["tag"],
                 arch=arch,
-                dest_key=dest_key,
-                source=source,
-                sha256=item["sha256"],
-                needs_copy=needs_copy,
+                expected_size=item["size"],
+                expected_sha256=item["sha256"],
             )
+            prepared.append(
+                WindowsAlias(arch=arch, dest_key=dest_key, source=source, sha256=item["sha256"], needs_copy=needs_copy)
+            )
+        return cls(
+            tag=manifest["tag"], public_base=public_base, creds=creds, base=base, bucket=bucket,
+            aliases=tuple(prepared),
         )
-    return tuple(prepared)
 
+    def publish(self) -> None:
+        from scripts.releases import r2
 
-def _publish_windows_aliases(
-    aliases: tuple[WindowsAlias, ...],
-    *,
-    tag: str,
-    public_base: str,
-    creds: dict[str, str],
-    base: str,
-    bucket: str,
-) -> None:
-    from scripts.releases import r2
-
-    for alias in aliases:
-        if alias.needs_copy:
-            r2.copy_object(
-                creds,
-                base,
-                bucket,
-                alias.source,
-                alias.dest_key,
-                r2.amz_timestamp(),
-                content_type=WINDOWS_MSIXBUNDLE_CONTENT_TYPE,
-                content_disposition=_windows_msixbundle_disposition(alias.arch),
-                metadata={"sha256": alias.sha256, "release": tag, "source": alias.source.key},
-            )
-        _verify_public_head_size(public_base, alias.dest_key, alias.source.size)
+        for alias in self.aliases:
+            if alias.needs_copy:
+                r2.copy_object(
+                    self.creds, self.base, self.bucket, alias.source, alias.dest_key, r2.amz_timestamp(),
+                    content_type=WINDOWS_MSIXBUNDLE_CONTENT_TYPE,
+                    content_disposition=_windows_msixbundle_disposition(alias.arch),
+                    metadata={"sha256": alias.sha256, "release": self.tag, "source": alias.source.key},
+                )
+            _verify_public_head_size(self.public_base, alias.dest_key, alias.source.size)
 
 
 def _stable_darwin_dmg_item(manifest: dict, public_base: str) -> tuple[str, dict]:
@@ -1024,7 +1018,6 @@ class StableDownloads:
     dmg_needs_copy: bool
     page_bytes: bytes | None = field(repr=False)
     page_conditions: dict[str, str] | None
-    windows_aliases: tuple[WindowsAlias, ...] = ()
 
     @classmethod
     def prepare(cls, manifest: dict, public_base: str) -> StableDownloads:
@@ -1049,20 +1042,10 @@ class StableDownloads:
             tag=manifest["tag"],
             page_bytes=page_bytes,
         )
-        windows_aliases = _prepare_windows_aliases(
-            manifest,
-            public_base,
-            channel="stable",
-            creds=creds,
-            base=base,
-            bucket=bucket,
-            now=now,
-        )
         return cls(
             tag=manifest["tag"], public_base=public_base, creds=creds, base=base, bucket=bucket,
             source_dmg=source_dmg, dmg_sha256=dmg_item["sha256"],
             dmg_needs_copy=dmg_needs_copy, page_bytes=page_bytes, page_conditions=page_conditions,
-            windows_aliases=windows_aliases,
         )
 
     def publish_dmg(self) -> None:
@@ -1077,18 +1060,6 @@ class StableDownloads:
                 metadata={"sha256": self.dmg_sha256, "release": self.tag, "source": self.source_dmg.key},
             )
         _verify_public_head_size(self.public_base, dmg_key, self.source_dmg.size)
-
-    def publish_windows_aliases(self) -> None:
-        if not self.windows_aliases:
-            return
-        _publish_windows_aliases(
-            self.windows_aliases,
-            tag=self.tag,
-            public_base=self.public_base,
-            creds=self.creds,
-            base=self.base,
-            bucket=self.bucket,
-        )
 
     def publish_page(self) -> None:
         from scripts.releases import r2
@@ -1106,8 +1077,8 @@ class StableDownloads:
 
 def promote(manifest: dict, root: Path, public_base: str) -> None:
     """Point the release's channel at an accepted candidate: the Windows App Installer feed, the
-    merged macOS feed, the stable macOS DMG alias and downloads page, and the Termux APT indexes.
-    ``release_channel`` picks stable or canary."""
+    merged macOS feed, the stable macOS DMG alias and downloads page, the VM-verified Windows
+    .msixbundle aliases, and the Termux APT indexes. ``release_channel`` picks stable or canary."""
     from scripts.releases.r2 import finalize
 
     channel = release_channel(manifest["tag"])
@@ -1118,26 +1089,11 @@ def promote(manifest: dict, root: Path, public_base: str) -> None:
     uri = f"{public_base.rstrip('/')}/releases/win32/{channel}/{channel}.appinstaller"
     appinstaller = root / f"{channel}.appinstaller"
     stable_downloads: StableDownloads | None = None
-    canary_win_aliases: tuple[WindowsAlias, ...] = ()
-    canary_r2: tuple[dict[str, str], str, str] | None = None
     if channel == "stable":
         write_appinstaller(appinstaller, identity=windows["identity"], publisher=windows["publisher"],
                            version=windows["version"], self_uri=uri, artifact_uri=windows["artifact"]["url"])
         stable_downloads = StableDownloads.prepare(manifest, public_base)
-    elif has_verified_windows_autoupdate(manifest):
-        from scripts.releases import r2
-
-        creds, base, bucket = r2.credentials()
-        canary_r2 = (creds, base, bucket)
-        canary_win_aliases = _prepare_windows_aliases(
-            manifest,
-            public_base,
-            channel="canary",
-            creds=creds,
-            base=base,
-            bucket=bucket,
-            now=r2.amz_timestamp(),
-        )
+    windows_aliases = WindowsAliases.prepare(manifest, public_base, channel=channel)
     apt = root / "apt"
     indexes = sorted(p for p in apt.rglob("*") if p.is_file() and not p.relative_to(apt).as_posix().startswith("pool/") and "/by-hash/" not in p.relative_to(apt).as_posix())
     indexes.sort(key=lambda p: p.name == "InRelease")
@@ -1155,7 +1111,6 @@ def promote(manifest: dict, root: Path, public_base: str) -> None:
     if stable_downloads is not None:
         stable_downloads.publish_dmg()
         publish_pointer("releases/win32/stable/stable.appinstaller", appinstaller)
-        stable_downloads.publish_windows_aliases()
     else:
         # The canary feed keeps its bundle beside it, as it always has: canary archives are pruned
         # after 14 days (scripts/releases/r2.py prune-canaries), and a quiet fortnight must not
@@ -1168,16 +1123,8 @@ def promote(manifest: dict, root: Path, public_base: str) -> None:
                                     identity=windows["identity"], publisher=windows["publisher"],
                                     version=windows["version"], public_base=public_base)
         publish_pointer(f"releases/win32/canary/{appinstaller.name}", appinstaller, upload=False)
-        if canary_win_aliases and canary_r2 is not None:
-            creds, base, bucket = canary_r2
-            _publish_windows_aliases(
-                canary_win_aliases,
-                tag=manifest["tag"],
-                public_base=public_base,
-                creds=creds,
-                base=base,
-                bucket=bucket,
-            )
+    if windows_aliases is not None:
+        windows_aliases.publish()
     for file in indexes:
         publish_pointer(f"releases/termux/{channel}/{file.relative_to(apt).as_posix()}", file)
     if stable_downloads is not None:

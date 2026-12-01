@@ -7,8 +7,8 @@ A named profile's ``config.yaml`` keeps whatever it held when it was cloned or i
 another agent's keys or ones from before a host move, so it is never read for them: arming with it
 presents a callback URL NAS rejects (400), and verifying with it trusts another instance's identity.
 
-The root comes from ``HERMES_HOME`` (``get_default_hermes_root``), never from the context-local
-home override, so a multiplexed ``/p/<profile>/`` request and a process launched as a profile
+They are read through ``hermes_cli.config_root.load_root_config`` (the published plugin API): the
+root comes from ``HERMES_HOME``, never from the context-local home override, so a multiplexed ``/p/<profile>/`` request and a process launched as a profile
 (``-p <name>``, ``HERMES_HOME=<root>/profiles/<name>``) both read the same file, with the root's
 own secrets behind any ``${VAR}`` in it.
 """
@@ -21,13 +21,8 @@ from typing import Any
 def chronos_settings() -> dict[str, Any]:
     """The root config's ``cron.chronos`` section (``DEFAULT_CONFIG`` included), whatever profile
     scope or launch profile the caller runs in."""
-    from agent.runtime_scope import bind_profile_scope
-    from hermes_cli.config import cfg_get, load_config
-    from hermes_constants import get_default_hermes_root
+    from hermes_cli.config import cfg_get
+    from hermes_cli.config_root import load_root_config
 
-    # The root's home AND its own secrets, so a ${VAR} in the root config resolves against the
-    # root, not the caller's profile .env (a multiplexed request's scope, or a process launched as
-    # that profile). No hydration: a config read must not run external secret sources per fire.
-    with bind_profile_scope(get_default_hermes_root(), hydrate_secrets=False):
-        section = cfg_get(load_config(), "cron", "chronos", default=None)
+    section = cfg_get(load_root_config(), "cron", "chronos", default=None)
     return section if isinstance(section, dict) else {}

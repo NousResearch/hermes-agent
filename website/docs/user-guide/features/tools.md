@@ -306,7 +306,7 @@ On an interactive parent session, supported sudo commands use the masked passwor
 
 Where the backend's sudo supports an askpass helper (`sudo -A`) and its temp directory allows running a small helper script, the password is handed to each sudo invocation through that helper, so other commands in the same command line never read it from stdin. Otherwise, and for commands that already pass their own `-S` or `-A`, the password goes to sudo through its stdin.
 
-A password Hermes pipes to sudo is masked by its exact value in later tool results, transcripts and logs of that profile, wherever it appears. A short password that is an ordinary word (`true`, `sudo`) therefore also masks that word in other text, including the field names of a tool's JSON result.
+A password Hermes pipes to sudo is masked by its exact value in later tool results, transcripts and logs of that profile, wherever it appears. Masking needs at least 4 characters after surrounding whitespace is trimmed: a shorter sudo password is still used, but it is not masked. A short password that is an ordinary word (`true`, `sudo`) also masks that word in other text, including the field names of a tool's JSON result.
 
 Shell payloads such as `bash -c 'sudo id'`, `env -S` split strings, dynamic executable paths, and unrecognized `env` options are not interpreted by the password rewriter. Invoke sudo directly when you need the interactive prompt. This handling does not change approval rules or the guard against agent-supplied sudo passwords.
 

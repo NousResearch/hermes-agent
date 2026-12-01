@@ -144,9 +144,15 @@ _SUDO_WRONG_PASSWORD_RE = re.compile(
 )
 
 
-# sudo's own messages, looked for in the raw output (lowercase): the capture masks a password that can
-# be one of their words (``sudo``), and the result's detectors would then miss the failure.
-SUDO_DIAGNOSTICS = tuple(phrase.lower() for phrase in (*_SUDO_HEADLESS_FAILURES, *_SUDO_WRONG_PASSWORD_MARKERS))
+# sudo's own messages, looked for line by line in the raw output: the capture masks a password that
+# can be one of their words (``sudo``), and the detectors here would then miss the failure in the masked
+# text. Its matches are what those detectors look for, so a match on its own line reads to them as the
+# raw line did. Every match holds one of the cue words (any case), a cheap pre-filter for the stream.
+SUDO_DIAGNOSTIC_RE = re.compile(
+    "|".join([*map(re.escape, _SUDO_HEADLESS_FAILURES), f"(?:{_SUDO_WRONG_PASSWORD_RE.pattern})"]),
+    re.IGNORECASE | re.MULTILINE,
+)
+SUDO_DIAGNOSTIC_CUES = ("sudo", "sorry", "authentication")
 
 
 def _sudo_wrong_password_failure(output: str) -> bool:

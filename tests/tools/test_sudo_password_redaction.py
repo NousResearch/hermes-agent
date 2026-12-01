@@ -125,17 +125,27 @@ def test_a_password_inside_the_new_directory_name_does_not_lose_the_session_cwd(
 
 
 @pytest.mark.platforms("posix")
-def test_a_rejected_password_that_is_a_word_of_sudos_message_is_dropped_from_the_cache(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("password", "rejection"), [
+    ("sudo", "sudo: 3 incorrect password attempts"),
+    ("attempt", "sudo: 1 incorrect password attempt"),  # sudo >= 1.9 counts the attempts
+    ("authentication", "sudo-rs: Authentication failed, try again."),
+    ("sorry", "[sudo] password for alice: Sorry, try again."),  # sudo's prompt has no newline
+])
+def test_a_rejected_password_that_is_a_word_of_sudos_message_is_dropped_from_the_cache(
+        tmp_path, monkeypatch, password, rejection):
     _cached_sudo_with_typed_password(tmp_path, monkeypatch)
-    tts._set_cached_sudo_password("sudo")
+    tts._set_cached_sudo_password(password)
     # A sudo that rejects the password, as a shell function: a login profile that puts the host's
     # sudo ahead of the test's PATH (macOS path_helper) cannot swap it out.
-    rejecting = 'function sudo { echo "sudo: 3 incorrect password attempts" >&2; return 1; }; '
-    # Only the text the model is shown counts: the phrase in the omitted middle of the output does not.
+    rejecting = f"function sudo {{ printf '%s\\n' '{rejection}' >&2; return 1; }}; "
+    # Only the text the model is shown counts: the message in the omitted middle of the output does
+    # not, nor one quoted after other text on its line (an auth.log line), when shown.
     monkeypatch.setattr("tools.results.get_max_bytes", lambda: 2000)
-    hidden = "head -c 5000 /dev/zero | tr '\\0' a; echo 'sudo: 3 incorrect password attempts'; head -c 5000 /dev/zero"
-    result = json.loads(tt.terminal_tool("function sudo { return 0; }; sudo true; " + hidden, timeout=30))
-    assert not result.get("sudo_cache_cleared") and tts._get_cached_sudo_password() == "sudo", result
+    hidden = f"head -c 5000 /dev/zero | tr '\\0' a; printf '\\n%s\\n' '{rejection}'; head -c 5000 /dev/zero"
+    quoted = f"echo 'Dec  1 10:00:00 host sudo[42]: {rejection}'"
+    for command in (hidden, quoted):
+        result = json.loads(tt.terminal_tool("function sudo { return 0; }; sudo true; " + command, timeout=30))
+        assert not result.get("sudo_cache_cleared") and tts._get_cached_sudo_password() == password, result
 
     result = json.loads(tt.terminal_tool(rejecting + "sudo true", timeout=30))
 

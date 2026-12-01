@@ -7,10 +7,12 @@ stdout drain thread used by ``BaseEnvironment._wait_for_process``.
 
 import codecs
 import os
+import re
 import subprocess
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Callable, Protocol
 
@@ -27,6 +29,15 @@ _UNBOUNDED_CAPTURE_CHARS = 2**63 - 1
 _SPILL_MAX_AGE_S = 7 * 86400
 
 
+@dataclass(frozen=True)
+class RawTextWatch:
+    """Messages looked for line by line in the raw stream before masking. *pattern* is searched in
+    whole lines only (``^`` anchors at a real line start); every match holds one of *cues* in lower,
+    upper or capitalized case, so a line without one is skipped unsearched."""
+    pattern: re.Pattern[str]
+    cues: tuple[str, ...]
+
+
 class _BoundedOutputCollector:
     """Retain a bounded 40/60 head-tail window of streamed text. When ``spill_path`` is set,
     the FULL stream is also teed to that file once eviction begins (up to ``_SPILL_CAP_CHARS``)
@@ -40,7 +51,7 @@ class _BoundedOutputCollector:
 
     def __init__(self, max_chars: int, spill_path: Path | None = None, control_marker: str = "",
                  scrubber: ExactValueStreamScrubber | None = None, trailing_markers: tuple[str, ...] = (),
-                 watch: tuple[str, ...] = ()):
+                 watch: RawTextWatch | None = None):
         self.max_chars = max(1, int(max_chars))
         # The window and ``render`` cut raw text; a cut through a registered secret would leave a
         # fragment the result-time exact scrub no longer matches, so values are masked on the way in.
@@ -48,15 +59,16 @@ class _BoundedOutputCollector:
         # What reads the masked text must not read data the shell printed: the closing
         # ``\n<marker>value<marker>\n`` lines (cwd, pipeline status; a 4-char password can sit in a
         # path) are held raw and cut out into ``control_lines`` (marker -> value), never stored where
-        # the window could cut them, and the *watch* phrases (lowercase; sudo's own diagnostics, whose
-        # words a password can be) are looked for in the raw text, into ``seen``.
+        # the window could cut them, and the *watch* matches (sudo's own diagnostics, whose words a
+        # password can be) are looked for in the raw text, into ``seen``.
         self._openers = tuple("\n" + marker for marker in trailing_markers if marker) if scrubber else ()
         self._trail = ""
-        self._watch = watch if scrubber else ()
-        self._watch_span = max(map(len, self._watch), default=0)
-        self._watch_cues = {case(phrase.split()[0]) for phrase in self._watch for case in (str.lower, str.upper, str.title)}
-        self._watch_tail = ""
-        # phrase -> [first, last] start offset in the stored (masked) text, so ``seen`` counts only the
+        self._watch = watch if scrubber else None
+        self._watch_cues = tuple(case(cue) for cue in watch.cues
+                                 for case in (str.lower, str.upper, str.capitalize)) if self._watch else ()
+        # The raw line still open at the end of the last chunk; None while skipping a line too long to search.
+        self._watch_line: str | None = ""
+        # match -> [first, last] start offset in the stored (masked) text, so ``seen`` counts only the
         # hits inside the head/tail window the model is shown, as a check on the rendered text would.
         self._watch_hits: dict[str, list[int]] = {}
         self._raw_chars = 0
@@ -163,7 +175,7 @@ class _BoundedOutputCollector:
             self._store_locked(text)
             return
         if self._watch:
-            self._watch_raw(text)
+            self._watch_raw(text, final=False)
         raw = self._trail + text
         cut = self._trailer_start(raw)
         self._trail = raw[cut:]
@@ -171,21 +183,32 @@ class _BoundedOutputCollector:
             self._fed_chars += cut
             self._store_locked(self._scrubber.feed(raw[:cut]))
 
-    def _watch_raw(self, text: str) -> None:
-        window = self._watch_tail + text
-        start = self._raw_chars - len(self._watch_tail)
+    # Longest open line kept for the watch; sudo's own lines are far shorter.
+    _WATCH_LINE_CHARS = 4096
+
+    def _watch_raw(self, text: str, *, final: bool) -> None:
+        """Search the lines *text* completes (all of it when *final*) for the watch pattern."""
+        start = self._raw_chars - len(self._watch_line or "")
         self._raw_chars += len(text)
-        self._watch_tail = window[-self._watch_span:]
-        # Lowercase only text carrying a phrase's first word, so a verbose stream stays at memchr speed.
-        if not any(cue in window for cue in self._watch_cues):
+        if self._watch_line is None:  # inside a line too long to search: resume after its end
+            skip = text.find("\n") + 1
+            if not skip:
+                return
+            self._watch_line, text, start = "", text[skip:], start + skip
+        window = self._watch_line + text
+        end = len(window) if final else window.rfind("\n") + 1
+        rest = window[end:]
+        self._watch_line = rest if len(rest) <= self._WATCH_LINE_CHARS else None
+        # Search only lines carrying a cue, so a verbose stream stays at memchr speed.
+        lines = window[:end]
+        if not any(cue in lines for cue in self._watch_cues):
             return
-        lowered = window.lower()
         # Raw text up to what the scrubber still holds is stored; masks only change lengths behind it.
         stored = start + self._total_chars - (self._fed_chars - len(self._scrubber.held_back()))
-        for phrase in self._watch:
-            if (first := lowered.find(phrase)) != -1:
-                hit = self._watch_hits.setdefault(phrase, [stored + first, stored + first])
-                hit[0], hit[1] = min(hit[0], stored + first), max(hit[1], stored + lowered.rfind(phrase))
+        for match in self._watch.pattern.finditer(lines):
+            at = stored + match.start()
+            hit = self._watch_hits.setdefault(match.group(), [at, at])
+            hit[0], hit[1] = min(hit[0], at), max(hit[1], at)
 
     def _settle_seen(self, head_end: int, tail_start: int) -> None:
         """Keep the watch hits wholly inside stored ``[0, head_end)`` or ``[tail_start, total)``."""
@@ -287,6 +310,8 @@ class _BoundedOutputCollector:
         with self._lock:
             self._release_pending(final=True)
             if self._scrubber is not None and final:
+                if self._watch and self._watch_line:
+                    self._watch_raw("", final=True)
                 self._release_trail()
                 self._store_locked(self._scrubber.flush())
             if len(suffix) >= self.max_chars:
@@ -326,7 +351,7 @@ class _BoundedOutputCollector:
 
 
 def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "", *,
-                          trailing_markers: tuple[str, ...] = (), watch: tuple[str, ...] = ()) -> _BoundedOutputCollector:
+                          trailing_markers: tuple[str, ...] = (), watch: RawTextWatch | None = None) -> _BoundedOutputCollector:
     """Build the collector for one ``_wait_for_process`` call. ``bounded_capture`` (foreground
     terminal path only) caps retention at ``tool_output.max_bytes`` and tees overflow to a
     spill file under ``$HERMES_HOME/cache/terminal-output`` (created only on actual overflow;

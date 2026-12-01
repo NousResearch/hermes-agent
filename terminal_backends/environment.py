@@ -26,7 +26,7 @@ from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
 from tools.context import consume_yield, is_interrupted, is_thread_interrupted
 from terminal_backends.environment_output import (
-    ProcessHandle, _finalize_wait_result, _new_output_collector, _start_drain_thread,
+    ProcessHandle, RawTextWatch, _finalize_wait_result, _new_output_collector, _start_drain_thread,
 )
 from terminal_backends.environment_session_env import (
     _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker,
@@ -34,11 +34,14 @@ from terminal_backends.environment_session_env import (
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
-from terminal_backends.sudo import SUDO_DIAGNOSTICS
+from terminal_backends.sudo import SUDO_DIAGNOSTIC_CUES, SUDO_DIAGNOSTIC_RE
 from terminal_backends.sudo_askpass import fill_timeout_token, sudo_askpass_supported_once
 from utils import atomic_json_write, env_var_enabled, file_signature, read_json_or_empty
 
 logger = logging.getLogger(__name__)
+
+# sudo's own diagnostics, read from the raw stream before the capture masks a password (sudo.py).
+_SUDO_WATCH = RawTextWatch(SUDO_DIAGNOSTIC_RE, SUDO_DIAGNOSTIC_CUES)
 
 # Opt-in debug tracing for the interrupt/activity/poll machinery
 # (HERMES_DEBUG_INTERRUPT=1). Off by default to avoid flooding gateway logs.
@@ -830,7 +833,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             # The fallback line leads the stream; pulled out before capture so truncation can't cut it.
             output = _new_output_collector(
                 spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "",
-                trailing_markers=(self._pipe_marker, self._cwd_marker), watch=SUDO_DIAGNOSTICS)
+                trailing_markers=(self._pipe_marker, self._cwd_marker), watch=_SUDO_WATCH)
             output_holder.append(output)
             try:
                 return self._wait_for_process(

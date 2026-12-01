@@ -388,6 +388,15 @@ def test_auth_lock_stays_beside_the_link_when_the_shared_directory_is_read_only(
     assert (home / "auth.lock").exists()
     assert not (shared.parent / "auth.lock").exists()
 
+    # A lock that already exists in the shared directory is always the agreed one, even read-only:
+    # falling back beside each link would let two homes replace the store at once.
+    from hermes_cli.auth_store_paths import store_lock_path
+
+    shared_lock = shared.parent / "auth.lock"
+    shared_lock.write_text(" ", encoding="utf-8")
+    shared_lock.chmod(0o444)
+    assert store_lock_path(home / "auth.json") == shared_lock
+
 
 # ---------------------------------------------------------------------------
 # write_credential_pool — stale-snapshot cooldown merge

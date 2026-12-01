@@ -5,6 +5,8 @@ consulted and nothing is written."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from autoschedule.models import ExecutionPlan, JobStatus, ScheduledJob
 from autoschedule.run_cycle import format_status, main
 from autoschedule.scheduling.job_queue import JobQueue, JobQueueConfig
@@ -85,3 +87,22 @@ def test_status_is_not_confused_by_dry_run_flags(tmp_path, capsys):
     code = main(["--status"])
     assert code == 0
     assert "autoschedule queue:" in capsys.readouterr().out
+
+
+def test_status_shows_the_resolved_queue_db_path(tmp_path):
+    """The first line names the queue being read, not just the queue.
+
+    On a multiplexed host the counts are only meaningful once you know WHICH
+    home's queue they describe, so the resolved DB path leads the output. The
+    other tests match on the substring "autoschedule queue:" and would still
+    pass if the path silently disappeared — this pins the part they do not.
+    """
+    from autoschedule.run_cycle import queue_db_path
+
+    db = str(tmp_path / "q.db")
+    queue = JobQueue(JobQueueConfig(db_path=db))
+
+    out = format_status(queue)
+
+    assert out.splitlines()[0] == f"autoschedule queue: {queue_db_path(queue)}"
+    assert str(Path(db)) in out

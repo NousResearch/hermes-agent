@@ -129,13 +129,22 @@ _STATUS_ORDER = (
 )
 
 
+def queue_db_path(queue) -> str:
+    """The resolved path of the queue this status reads — per-home truth."""
+    from autoschedule.paths import hermes_subpath
+
+    return str(hermes_subpath(queue.config.db_path, "autoschedule/jobs.db"))
+
+
 def format_status(queue) -> str:
     """Read-only operator surface: queue counts + the next runnable job.
 
     Prints nothing that is not already durable state, and touches no gate:
     an operator can run this any time to see what the scheduler would pick.
+    The resolved DB path is first — on a multiplexed host the answer is only
+    meaningful once you know WHICH home's queue you are looking at.
     """
-    lines = ["autoschedule queue:"]
+    lines = [f"autoschedule queue: {queue_db_path(queue)}"]
     for status in _STATUS_ORDER:
         lines.append(f"  {status.value:<10}: {queue.count_jobs(status)}")
     next_job = queue.get_next_job()

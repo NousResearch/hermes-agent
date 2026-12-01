@@ -198,6 +198,31 @@ def test_anthropic_card_connected_by_pool_only_login(tmp_path, monkeypatch):
     assert card["disconnectable"] is True
 
 
+def test_anthropic_card_disconnect_removes_only_its_own_sign_in(tmp_path, monkeypatch):
+    """The card names one pooled sign-in, so its delete must not take the rest of the Anthropic pool
+    with it: a separately added API key and a Claude Code row survive the disconnect."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    far = int(time.time() * 1000) + 3_600_000
+    _write_anthropic_pool(tmp_path, [
+        {"id": "o1", "label": "anthropic-oauth-1", "auth_type": "oauth", "priority": 0, "source": "manual:hermes_pkce",
+         "access_token": "sk-ant-oat01-x", "refresh_token": "r", "expires_at_ms": far},
+        {"id": "k1", "label": "work-api-key", "auth_type": "api_key", "priority": 1, "source": "manual",
+         "access_token": "sk-ant-api03-work"},
+        {"id": "c1", "label": "claude_code", "auth_type": "oauth", "priority": 2, "source": "claude_code",
+         "access_token": "sk-ant-oat01-cc", "refresh_token": "r", "expires_at_ms": far},
+    ])
+    assert _anthropic_card()["status"]["source_label"] == "Credential pool (anthropic-oauth-1)"
+
+    resp = client.delete("/api/providers/oauth/anthropic", headers=HEADERS)
+
+    assert resp.status_code == 200, resp.text
+    left = json.loads((tmp_path / "auth.json").read_text(encoding="utf-8"))["credential_pool"]["anthropic"]
+    assert sorted(row["id"] for row in left) == ["c1", "k1"]
+    assert _anthropic_card()["status"]["logged_in"] is False
+
+
 def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
     from hermes_constants import get_hermes_home
 

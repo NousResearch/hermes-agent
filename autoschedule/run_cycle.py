@@ -158,6 +158,31 @@ def format_status(queue) -> str:
     return "\n".join(lines)
 
 
+def format_job(job) -> str:
+    """One line per job: why it is stuck is the point, so the error leads.
+
+    Read-only: renders durable fields only. The error (BLOCKED reason, failure
+    summary) is truncated to a single line — it is the answer an operator ran
+    this command for in the first place.
+    """
+    line = (
+        f"  {job.job_id}  {job.status.value:<9} priority {job.priority:<5} "
+        f"task {job.task_id}"
+    )
+    if job.error:
+        error = " ".join(str(job.error).split())  # collapse newlines
+        if len(error) > 100:
+            error = error[:97] + "..."
+        line += f"  error: {error}"
+    return line
+
+
+def format_jobs(jobs) -> str:
+    if not jobs:
+        return "  (no jobs in the queue)"
+    return "\n".join(format_job(job) for job in jobs)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m autoschedule.run_cycle",
@@ -183,12 +208,31 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="read-only: print queue counts and the next runnable job, then exit",
     )
+    parser.add_argument(
+        "--jobs",
+        action="store_true",
+        help="read-only: list recent jobs (all statuses) with their error, then exit",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=20,
+        help="cap for --jobs (default 20)",
+    )
     args = parser.parse_args(argv)
 
     if args.status:
         from autoschedule.scheduling.job_queue import get_job_queue
 
         print(format_status(get_job_queue()))
+        return 0
+
+    if args.jobs:
+        from autoschedule.scheduling.job_queue import get_job_queue
+
+        queue = get_job_queue()
+        print(f"autoschedule jobs: {queue_db_path(queue)}")
+        print(format_jobs(queue.list_recent(limit=args.limit)))
         return 0
 
     if args.install or args.install_dry_run:

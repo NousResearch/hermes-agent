@@ -234,6 +234,24 @@ class JobQueue:
                     return self._row_to_job(row)
                 return None
 
+    def list_recent(self, limit: int = 20) -> list[ScheduledJob]:
+        """Recent jobs across ALL statuses, priority first — the operator view.
+
+        Deliberately unfiltered: a queue's interesting state is often the
+        BLOCKED/FAILED tail the runnable-only queries never return.
+        """
+        with self._lock:
+            with self._get_connection() as conn:
+                rows = conn.execute(
+                    """
+                        SELECT * FROM jobs
+                        ORDER BY priority DESC, created_at ASC
+                        LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+                return [self._row_to_job(row) for row in rows]
+
     def get_jobs_by_status(self, status: JobStatus) -> list[ScheduledJob]:
         """Get all jobs with a given status."""
         with self._lock:

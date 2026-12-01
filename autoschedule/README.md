@@ -29,6 +29,7 @@ resolves all state through the ACTIVE Hermes home (`autoschedule/paths.py`,
     python -m autoschedule.run_cycle --dry-run     # plan, print, queue untouched
     python -m autoschedule.run_cycle               # one cycle; enqueue + report
     python -m autoschedule.run_cycle --status      # read-only queue overview
+    python -m autoschedule.run_cycle --jobs [--limit N]  # read-only job rows + errors
     python -m autoschedule.run_cycle --install     # create the PAUSED cron job
 
 Example `--status` output (real queue of a home with pending work):
@@ -45,6 +46,12 @@ Example `--status` output (real queue of a home with pending work):
 
 A failed cycle exits non-zero (cron error path sees it); a cycle while
 AutoSchedule is disabled by config is a silent no-op (exit 0).
+
+`--jobs` answers the question counts cannot: WHY is a job blocked? It lists the
+recent rows (all statuses, priority first) with the job's durable error
+collapsed to one line. On this home the six blocked jobs read
+`No available agents with required skills` — the capacity condition, not a
+data defect.
 
 ## Gates (all fail-closed by default)
 

@@ -159,6 +159,31 @@ def _anthropic_probe_base() -> str:
     return (_anthropic_cfg_base_url(_model_cfg()) or env_base).strip().rstrip("/")
 
 
+def _anthropic_gateway_key(base: str, key: str) -> str:
+    """The key chat sends to a non-anthropic.com *base*, or "" where chat refuses the route: a
+    ``providers:`` entry owning ``model.base_url`` supplies its own key, Foundry never gets the
+    Anthropic token (``runtime_provider._anthropic_env_runtime`` / ``anthropic_foundry_key``)."""
+    from hermes_cli.runtime_provider import _owned_url_credential, anthropic_foundry_key
+    declared, owned = _owned_url_credential(base, _model_cfg(), "anthropic")
+    if declared:
+        return str((owned() if callable(owned) else owned) or "")
+    return anthropic_foundry_key(_model_cfg(), base) if base_url_host_matches(base, "azure.com") else key
+
+
+def _probe_anthropic_gateway(name: str, base: str, key: str) -> ProbeResult:
+    """The runtime posts to <base>/v1/messages there and gateways commonly have no GET /v1/models
+    (#66756); probing api.anthropic.com instead 401s a gateway token as "invalid API key" (#143023)."""
+    host = urlsplit(base).hostname or base
+    if not (key := _anthropic_gateway_key(base, key)):
+        return _row(name, "fail", f"(no key configured for {host})")
+    r = _anthropic_messages_probe(base, key)
+    if r.status_code in (200, 400):  # an Anthropic-shaped 400 still proves route + auth
+        return _row(name, "ok", f"({host})")
+    if r.status_code in (401, 403):
+        return _row(name, "fail", f"({host} rejected the key: HTTP {r.status_code})")
+    return _row(name, "warn", f"(couldn't verify {host}: HTTP {r.status_code})")
+
+
 def _probe_anthropic() -> ProbeResult:
     name = "Anthropic API"
     from hermes_cli.auth import get_anthropic_key
@@ -170,18 +195,7 @@ def _probe_anthropic() -> ProbeResult:
         import httpx
         from agent.anthropic_endpoints import _is_third_party_anthropic_endpoint
         if _is_third_party_anthropic_endpoint(base):
-            # The runtime posts to <base>/v1/messages there and gateways commonly have no GET /v1/models
-            # (#66756); probing api.anthropic.com instead 401s a gateway token as "invalid API key" (#143023).
-            host = urlsplit(base).hostname or base
-            if base_url_host_matches(base, "azure.com"):  # Foundry runs on its own key, as the runtime does
-                from hermes_cli.runtime_provider import anthropic_foundry_key
-                key = anthropic_foundry_key(_model_cfg(), base) or key
-            r = _anthropic_messages_probe(base, key)
-            if r.status_code in (200, 400):  # an Anthropic-shaped 400 still proves route + auth
-                return _row(name, "ok", f"({host})")
-            if r.status_code in (401, 403):
-                return _row(name, "fail", f"({host} rejected the key: HTTP {r.status_code})")
-            return _row(name, "warn", f"(couldn't verify {host}: HTTP {r.status_code})")
+            return _probe_anthropic_gateway(name, base, key)
         from agent.anthropic_adapter import _COMMON_BETAS, _OAUTH_ONLY_BETAS, _CONTEXT_1M_BETA
         from agent.anthropic_credentials import _is_oauth_token
         is_oauth = _is_oauth_token(key)
@@ -237,6 +251,10 @@ def _anthropic_messages_probe(base: str, key: str):
     normalized, kwargs = _base_client_kwargs(base, None)
     auth = {"Authorization": f"Bearer {key}"} if _requires_bearer_auth(normalized) else {"x-api-key": key}
     headers = {"anthropic-version": "2023-06-01", "User-Agent": hermes_user_agent(), **auth}
+    # The adapter merges the route's custom_providers[].extra_headers last (Cloudflare Access service
+    # tokens and the like); without them a protected gateway 403s doctor while chat works.
+    from hermes_cli.config import get_custom_provider_extra_headers
+    headers.update(get_custom_provider_extra_headers(base))
     model = str(_model_cfg().get("default") or "").strip() or "claude-sonnet-4-5"
     body = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "ping"}]}
     return httpx.post(normalized + "/v1/messages", headers=headers, params=kwargs.get("default_query"), json=body, timeout=10)

@@ -47,9 +47,10 @@ function modeForConnection(
 }
 
 // onboarding.state goes to this owner (the session RPC dispatcher), so the primary's mode never stands in
-// for it. The registry lists every connection, the local one included: wait while it loads, and an owner
-// it can't name is not this install's gateway. Waiting on that owner instead would hold the boot overlay
-// with no Continue, which only decideOnboarding arms.
+// for it. The owner's dialed socket outranks the registry's connection kind: a per-profile remote override
+// on the local entry dials a remote backend. The registry lists every connection, the local one included:
+// wait while it loads, and an owner it can't name is not this install's gateway. Waiting on that owner
+// instead would hold the boot overlay with no Continue, which only decideOnboarding arms.
 function ownerRouteMode(
   owner: SessionOwnerRoute,
   connection: Pick<HermesConnection, 'connectionId' | 'mode'> | null,
@@ -57,7 +58,10 @@ function ownerRouteMode(
   registry: DesktopConnectionsRegistry | null
 ): 'local' | 'remote' | null {
   const mode =
-    ownerConnectionMode(owner) ?? modeForConnection(owner.connectionId, owner.profile, connection, primaryRoute)
+    owner.mode ??
+    dialedGatewayModeFor(owner.connectionId, owner.profile) ??
+    ownerConnectionMode(owner) ??
+    modeForConnection(owner.connectionId, owner.profile, connection, primaryRoute)
 
   if (mode) {
     return mode

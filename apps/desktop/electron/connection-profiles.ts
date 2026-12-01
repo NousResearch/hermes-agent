@@ -7,6 +7,7 @@ import {
   profileLauncherField
 } from './connection-config'
 import { DESKTOP_PROFILE_NAME_RE as PROFILE_NAME_RE } from './desktop-profile'
+import { safeLegacyRemoteTunnelFields } from './legacy-remote-config'
 
 // The `savedSsh` field a stored per-profile entry keeps: the SSH settings a
 // local entry remembers. A launcher entry carries them for the local entry it
@@ -97,6 +98,8 @@ export function sanitizeConnectionProfiles(raw: Record<string, any>) {
     if (Object.keys(headers).length > 0) {
       cleaned.headers = headers
     }
+
+    Object.assign(cleaned, safeLegacyRemoteTunnelFields(cleaned.mode, cleaned.url, (entry as any).sshTunnel))
 
     // Preserve the Hermes Cloud org tag on cloud-mode entries so Settings can
     // reopen into the same org for a per-profile cloud connection.

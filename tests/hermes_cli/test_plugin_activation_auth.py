@@ -158,6 +158,11 @@ def test_plugin_load_failure_is_visible_after_successful_gateway_reload(backend,
     assert str(root) not in str(response) + str(result) + hint
     # A bundled platform stays deferred (no activation summary) on purpose: not a failed load.
     assert plugins_activation.notify_serve_backend("telegram", root) == {"ok": True, "activation": None}
+    # Nor is a deliberately disabled plugin (``hermes plugins update`` reports activation either way):
+    # its placeholder carries the reason in ``.error``, but nothing was loaded, so nothing failed.
+    (root / "config.yaml").write_text(
+        "plugins:\n  enabled: [activation-probe]\n  disabled: [activation-probe]\n", encoding="utf-8")
+    assert plugins_activation.notify_serve_backend("activation-probe", root) == {"ok": True, "activation": None}
 
 
 @pytest.mark.parametrize("gateway_reloaded", [False, True])

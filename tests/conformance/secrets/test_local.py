@@ -660,3 +660,29 @@ def test_a_write_while_the_bound_home_is_another_profile_is_refused(tmp_path):
         assert store.get("PROBE_KEY") == "x-value"
         assert store.get_auth("probe") == {"token": "x-record"}
     assert not (y / ".env").exists() and not (y / "auth.json").exists()
+
+
+def test_a_store_opened_on_a_relative_home_keeps_reading_the_profile_it_was_opened_on(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    (first / "home").mkdir(parents=True), (second / "home").mkdir(parents=True)
+    (first / "home" / ".env").write_text("WHERE=first\n", encoding="utf-8")
+    (second / "home" / ".env").write_text("WHERE=second\n", encoding="utf-8")
+    monkeypatch.chdir(first)
+    store = LocalSecretStoreProvider().open("home")
+    monkeypatch.chdir(second)
+    with bind_state(_owner_scope(first / "home")):
+        assert store.get("WHERE") == "first"
+
+
+@pytest.mark.require_symlinks
+def test_a_store_opened_through_a_symlink_keeps_reading_the_profile_it_was_opened_on(tmp_path, monkeypatch):
+    backend, homes, _provider = local_backend(tmp_path, monkeypatch)
+    (homes["a"] / ".env").write_text("WHERE=a\n", encoding="utf-8")
+    (homes["b"] / ".env").write_text("WHERE=b\n", encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(homes["a"])
+    store = LocalSecretStoreProvider().open(link)
+    link.unlink()
+    link.symlink_to(homes["b"])
+    with backend.bind("a"):
+        assert store.get("WHERE") == "a"

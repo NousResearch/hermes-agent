@@ -70,7 +70,8 @@ class LocalSecretStore(SecretStore):
     """
 
     def __init__(self, home: str | Path) -> None:
-        self.home = Path(home)
+        # Resolved once, like the key: a relative path or a symlink on it would later name another profile.
+        self.home = Path(home).expanduser().resolve(strict=False)
         self._home_key = _home_key(self.home)
 
     def _pin(self, *, administering: bool = False) -> None:

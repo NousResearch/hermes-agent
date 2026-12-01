@@ -819,6 +819,22 @@ compression:
   # summarization on a short idle thread. Example: 1800 = compact after 30 min idle.
   idle_compact_after_seconds: 0
 
+  # Adaptive performance-aware trigger (default: disabled). For local inference
+  # (Ollama, llama.cpp, MLX, LM Studio, vLLM) decode speed can collapse long
+  # before the size threshold above fires. When enabled, sustained slow decode
+  # at a large context asks the same compressor for a compaction at the next
+  # post-tool boundary. The static threshold and all safety limits stay active.
+  # See website/docs/developer-guide/context-compression-and-caching.md.
+  # adaptive:
+  #   enabled: true
+  #   local_only: true              # only judge local endpoints
+  #   min_context_tokens: 65536     # never act below this context size
+  #   min_tokens_per_second: 8.0    # absolute decode floor
+  #   relative_speed_threshold: 0.35  # fraction of the learned healthy baseline
+  #   threshold_mode: combined      # absolute | relative | combined
+  #   consecutive_slow_samples: 3
+  #   cooldown_seconds: 300
+
   # Gateway session-hygiene turn-hold budget (default: 10). Max seconds an
   # arriving user turn is held while a still-streaming hygiene summary
   # finishes. Distinct from hygiene_timeout_seconds (compressor inactivity

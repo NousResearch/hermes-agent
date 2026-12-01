@@ -6,12 +6,17 @@ rewrite re-persists every in-memory entry — measured 20,302 of 26,939 rows orp
 production store on 2026-11-28. These cases pin the GC's keeps (live rows, caller-declared
 cross-profile liveness, young rows without a fence, skipped namespaces) and its drops
 (provable orphans at any age under a route fence; unmarked ones only past the horizon), and
-the batching that keeps every delete transaction far below the writer-mutex patience.
+the batching that keeps every delete transaction far below the writer-mutex patience. The
+watcher's success-only lease rides at the bottom: it is the GC pass's scheduler, and this is
+the suite the pass ships with.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -70,13 +75,13 @@ def test_gc_age_gates_unmarked_candidates_and_deletes_a_fenced_row_at_any_age(st
         ("one", "agent:one:a:young", entry_json("gone-young"))]
 
 
-def test_gc_respects_caller_live_set_and_skip_namespaces(store):
+def test_gc_respects_the_probe_answer_and_skip_namespaces(store):
     store.routing.upsert_routing_entry("agent:zap:local:dm:a", entry_json("zap-session"))
     store.routing.upsert_routing_entry("agent:clankville:local:dm:a", entry_json("cville-session"))
     store.routing.upsert_routing_entry("agent:main:local:dm:a", entry_json("dead-session"))
 
     outcome = store.routing.gc_orphan_routing_entries(
-        horizon_s=0, live_session_ids={"cville-session"}, skip_namespaces={"zap"})
+        horizon_s=0, live_session_ids=lambda _ids: {"cville-session"}, skip_namespaces={"zap"})
 
     assert outcome.deleted == 1 and outcome.deleted_routes == (("", "agent:main:local:dm:a"),)
     assert outcome.kept_live == 1 and outcome.kept_namespace == 1
@@ -136,3 +141,102 @@ def test_existing_session_ids_chunks_past_the_parameter_limit(store):
     found = store.sessions.existing_session_ids([f"s{i}" for i in range(605)])
     assert found == {f"s{i}" for i in range(601)}
     assert store.sessions.existing_session_ids(()) == set()
+
+
+def test_gc_zero_candidates_never_calls_the_probe(store):
+    """The liveness probe is production's sibling-store sweep, so a scan with no candidates
+    short-circuits before it: the healthy store — zero orphans, the common input — never pays for
+    the walk. (The base short-circuited into a TypeError instead: it routed the callable probe into
+    the iterable arm, and the production pass landed there on every run over a clean store.)"""
+    sessions(store, "live")
+    store.routing.upsert_routing_entry("k-live", entry_json("live"))
+    store.routing.upsert_routing_entry("k-unsound", "[1,2]")  # a stored row, still no candidate
+    calls: list[frozenset] = []
+
+    def probe(candidate_ids):
+        calls.append(candidate_ids)
+        return {"never-asked"}
+
+    outcome = store.routing.gc_orphan_routing_entries(horizon_s=0, live_session_ids=probe)
+
+    assert calls == []
+    assert (outcome.scanned, outcome.deleted, outcome.kept_live, outcome.kept_recent,
+            outcome.kept_namespace, outcome.chunks) == (0, 0, 0, 0, 0, 0)
+    assert outcome.deleted_routes == ()
+    assert store.routing.load_routing_entries() == {"k-live": entry_json("live"),
+                                                    "k-unsound": "[1,2]"}
+
+
+def test_gc_liveness_parameter_is_callable_only(store):
+    """The static id-set arm had no production caller, only tests: the parameter is the probe, and
+    an iterable handed to it fails at the call site instead of silently reading as an answer."""
+    store.routing.upsert_routing_entry("k-orphan", entry_json("gone"))
+    with pytest.raises(TypeError):
+        store.routing.gc_orphan_routing_entries(horizon_s=0, live_session_ids={"gone"})
+    assert store.routing.load_routing_entries() == {"k-orphan": entry_json("gone")}
+
+
+# ── watcher lease ─────────────────────────────────────────────────────────────
+# The 6h cadence clock is the pass's scheduler in gateway/run_watchers.py. It lives in this
+# suite because the lease is a GC-pass property; the falsifier cluster folds the outcome INFO
+# into one line and moves the harness to tests/helpers/durable.py.
+
+
+class _RaisingStore:
+    def gc_orphan_routes(self, **_kwargs):
+        raise TypeError("'function' object is not iterable")
+
+
+class _CountingStore:
+    def __init__(self, deleted: int):
+        self.deleted = deleted
+        self.calls = 0
+
+    def gc_orphan_routes(self, **_kwargs):
+        self.calls += 1
+        return self.deleted
+
+
+def _watchdog_runner(session_store):
+    """Minimal ``GatewayRunner`` for one ``_session_housekeeping`` call: the GC block's own
+    attributes, with the cache sweeps the same housekeeping pass runs stubbed to no-ops and the
+    prune silenced (``session_store_max_age_days`` unset reads 0)."""
+    from gateway.run_watchers import GatewaySessionWatchersMixin
+
+    class _Runner(GatewaySessionWatchersMixin):
+        def __init__(self):
+            self.session_store = session_store
+            self.config = SimpleNamespace()
+
+        def _sweep_idle_cached_agents(self):
+            return 0
+
+        async def _compact_idle_sessions_before_cache_expiry(self):
+            return None
+
+        def _sweep_agent_cache_under_pressure(self):
+            return None
+
+    return _Runner()
+
+
+def test_gc_lease_stamps_only_on_a_returned_pass_and_failures_warn(caplog):
+    """A pass that raised must not burn the 6h lease — the failure retries at the next
+    housekeeping tick — and must not hide at DEBUG: the swallow once made a GC that crashed on
+    every run indistinguishable from a healthy store."""
+    runner = _watchdog_runner(_RaisingStore())
+    caplog.set_level(logging.DEBUG, logger="gateway.run")
+    asyncio.run(runner._session_housekeeping())
+
+    assert "_last_routing_orphan_gc_ts" not in vars(runner)  # base: stamped anyway
+    assert [r.levelname for r in caplog.records
+            if "Routing orphan GC failed" in r.getMessage()] == ["WARNING"]  # base: DEBUG
+
+    ok = _CountingStore(deleted=0)
+    runner.session_store = ok
+    asyncio.run(runner._session_housekeeping())
+    assert ok.calls == 1  # the failed pass leased nothing: the next tick retried
+    assert runner._last_routing_orphan_gc_ts == pytest.approx(time.time(), abs=5)
+    asyncio.run(runner._session_housekeeping())
+    assert ok.calls == 1  # and the returned pass did lease
+

@@ -104,14 +104,19 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         # writer-mutex patience (see SessionStore.gc_orphan_routes).
         # The 0.0 default fires the GC on the first housekeeping tick: a restart is the operator's
         # recovery pass for a store whose orphans grew unbounded (tests may omit the attribute).
+        # The lease stamps on a pass that RETURNED: a raise retries at the next housekeeping tick
+        # instead of burning six hours on a pass that deleted nothing, and it logs WARNING — a
+        # DEBUG swallow here once hid a GC that crashed on every single run.
         gc_ts = getattr(self, "_last_routing_orphan_gc_ts", 0.0)
         if time.time() - gc_ts > _ROUTING_ORPHAN_GC_INTERVAL:
             try:
-                if (n := await asyncio.to_thread(self.session_store.gc_orphan_routes)):
-                    logger.info("Routing orphan GC: dropped %d dead routing rows", n)
+                n = await asyncio.to_thread(self.session_store.gc_orphan_routes)
             except Exception as e:
-                logger.debug("Routing orphan GC failed: %s", e)
-            self._last_routing_orphan_gc_ts = time.time()
+                logger.warning("Routing orphan GC failed: %s", e, exc_info=True)
+            else:
+                self._last_routing_orphan_gc_ts = time.time()
+                if n:
+                    logger.info("Routing orphan GC: dropped %d dead routing rows", n)
         await self._warn_expiring_nous_grants()
 
     async def _warn_expiring_nous_grants(self) -> None:

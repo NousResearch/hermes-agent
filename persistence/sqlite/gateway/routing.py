@@ -9,7 +9,7 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Optional
 
 from persistence.sqlite._state.errors import StateDbReplacedError
@@ -299,20 +299,29 @@ class SQLiteRoutingRepository:
         with translated():
             return self._delete_routing_entries_for_sessions({str(sid) for sid in session_ids})
 
-    def gc_orphan_routing_entries(self, *, horizon_s: float, live_session_ids=(),
-                                  skip_namespaces=(), batch_rows: int = 500) -> RoutingOrphanGc:
+    def gc_orphan_routing_entries(self, *, horizon_s: float,
+                                  live_session_ids: Optional[
+                                      Callable[[frozenset[str]], Iterable[str]]] = None,
+                                  skip_namespaces: Iterable[str] = (),
+                                  batch_rows: int = 500) -> RoutingOrphanGc:
         """Drop routing rows that can no longer route (the orphan GC pass; SQLite housekeeping,
         not a ``RoutingRepository`` family verb — the in-memory contract reference models no
         ``updated_at`` stamp to age-gate on). A candidate is a routing row whose entry names a
         text session id this store has no session row for; candidates still under a route fence
         or retirement marker drop at any age (the marker proves the session is gone and an id is
-        never reused), unmarked candidates keep while young (``updated_at`` within *horizon_s*),
-        while their key's namespace is in *skip_namespaces*, and while *live_session_ids* names
-        their id — a static id set, or a probe called once with the scan's whole candidate id
-        set and answering the subset that lives in stores this one cannot see (a sibling
-        profile's ``state.db``). Candidates read in one transaction; the delete is chunked so
-        every write transaction stays far below the store's write patience. ``horizon_s < 0`` or
-        ``batch_rows < 1`` raises ``ValueError``."""
+        never reused); an unmarked candidate is kept while young (``updated_at`` within
+        *horizon_s*, which covers a session row created after the route by the same writer's
+        sequence), while its key's namespace is in *skip_namespaces*, and while the probe
+        *live_session_ids* names its id — callable-only, called once with the scan's candidate id
+        set and answering the subset that lives in stores this repository cannot see (a sibling
+        profile's ``state.db`` on the shared volume); ``None`` (the default) declares no other
+        store holds any of these ids. A scan with no candidates short-circuits: the probe is never
+        called, so the healthy store never pays for the sibling sweep. Rows naming no session id
+        (malformed or session-id-less entries) are never GC'd; sweeps and rewrites own them.
+        Candidates read in one transaction; the delete is chunked so every write transaction stays
+        far below the store's write patience. ``horizon_s < 0`` or ``batch_rows < 1`` raises
+        ``ValueError``. Returns the counts, the delete-transaction count, the slowest chunk's wall
+        time and the dropped ``(routing_scope, session_key)`` pairs."""
         if horizon_s < 0:
             raise ValueError(
                 f"horizon_s must be >= 0, got {horizon_s!r}: a negative horizon builds a future "
@@ -326,6 +335,11 @@ class SQLiteRoutingRepository:
             holder = self._store.holder()
             with holder._read_ctx() as conn:
                 candidates = [dict(r) for r in conn.execute(ORPHAN_ROUTE_CANDIDATES_SQL)]
+                if not candidates:
+                    # The healthy store's common case: short-circuit inside the same read
+                    # transaction — an empty scan has no liveness to answer, so the sibling
+                    # sweep the production probe runs never fires.
+                    return RoutingOrphanGc(0, 0, 0, 0, 0, 0, 0.0, ())
                 # One read statement per candidate inside the SAME read transaction: the exact
                 # predicate every routing save applies, so GC and save can never disagree.
                 fenced = [bool(conn.execute("SELECT " + ROUTE_RETIRED_SQL,
@@ -336,8 +350,7 @@ class SQLiteRoutingRepository:
         # a gateway probe collects the namespaces it could not resolve into the very set it was
         # handed, so those routes are kept without the caller pre-enumerating failures.
         live = ({str(value) for value in live_session_ids(frozenset(row["sid"] for row in candidates))}
-                if candidates and callable(live_session_ids)
-                else {str(value) for value in live_session_ids})
+                if live_session_ids is not None else set())
         skip = {str(namespace) for namespace in skip_namespaces}
         kept_live = kept_recent = kept_namespace = 0
         doomed: list[tuple[str, str]] = []

@@ -233,6 +233,15 @@ class SessionPersistenceMixin:
 
         outcome = store.routing.gc_orphan_routing_entries(
             horizon_s=horizon_s, live_session_ids=probe, skip_namespaces=skip, batch_rows=batch_rows)
+        if outcome.scanned:
+            # One outcome INFO per pass that looked at anything, with the receipt counters:
+            # "scanned N, dropped 0" and "raised" must never read the same, and a pass over an
+            # empty scan says nothing at all.
+            logger.info(
+                "gateway.session: routing orphan GC dropped %d dead route(s) of %d candidates "
+                "(kept: %d live elsewhere, %d young, %d unresolved-namespace; %d delete chunk(s), "
+                "slowest %.3fs)", outcome.deleted, outcome.scanned, outcome.kept_live,
+                outcome.kept_recent, outcome.kept_namespace, outcome.chunks, outcome.slowest_chunk_s)
         if not outcome.deleted:
             return 0
         keys = {key for _scope, key in outcome.deleted_routes}
@@ -240,11 +249,6 @@ class SessionPersistenceMixin:
             for key in keys:
                 self._entries.pop(key, None)
         self._strip_mirror_route_keys(keys)
-        logger.info(
-            "gateway.session: routing orphan GC dropped %d dead route(s) of %d candidates "
-            "(kept: %d live elsewhere, %d young, %d unresolved-namespace; %d delete chunk(s), "
-            "slowest %.3fs)", outcome.deleted, outcome.scanned, outcome.kept_live,
-            outcome.kept_recent, outcome.kept_namespace, outcome.chunks, outcome.slowest_chunk_s)
         return outcome.deleted
 
     def _strip_mirror_route_keys(self, keys) -> None:

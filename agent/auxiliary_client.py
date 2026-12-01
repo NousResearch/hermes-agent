@@ -3003,13 +3003,13 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
     # both the pool row and config.yaml, under the same Anthropic-compatible host rule the
     # primary path applies. A foreign host is REFUSED outright rather than silently demoted to
     # the canonical host: continuing would send the explicit credential to a target the caller
-    # did not ask for (#121359). A bare loopback proxy root (the SDK appends /v1/messages) is the
-    # user's own Anthropic proxy, as on the primary (#148400); a loopback URL whose path names
-    # another protocol (``/openai/v1``) is still a foreign endpoint and stays refused.
+    # did not ask for (#121359). A loopback proxy root, bare or ``/v1`` (the SDK strips that and appends
+    # /v1/messages), is the user's own Anthropic proxy, as on the primary (#148400); a loopback URL whose
+    # path names another protocol (``/openai/v1``) is still a foreign endpoint and stays refused.
     override_url = (explicit_base_url or "").strip().rstrip("/")
     if override_url:
         parsed_override = urlparse(override_url)
-        bare_loopback_proxy = is_loopback_host(parsed_override.hostname) and not parsed_override.path.strip("/")
+        bare_loopback_proxy = is_loopback_host(parsed_override.hostname) and parsed_override.path.strip("/") in ("", "v1")
         if not (_is_anthropic_compatible_host(override_url) or bare_loopback_proxy):
             logger.warning(
                 "Auxiliary client: refusing anthropic explicit base_url %r — not an "

@@ -49,3 +49,6 @@ def test_auxiliary_client_for_local_proxy_oauth_token_matches_the_body_shape(mon
     assert "x-api-key" not in headers
     assert "claude-code/" in headers.get("user-agent", "")
     assert _try_anthropic(explicit_api_key=token, explicit_base_url="https://openrouter.ai/api/v1") == (None, None)
+    # The primary strips a trailing /v1, so that spelling is the same proxy; another protocol's path is not.
+    assert _try_anthropic(explicit_api_key=token, explicit_base_url="http://127.0.0.1:8787/v1")[0] is not None
+    assert _try_anthropic(explicit_api_key=token, explicit_base_url="http://127.0.0.1:8787/openai/v1") == (None, None)

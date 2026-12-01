@@ -55,10 +55,10 @@ def store(tmp_path: Path):
         yield db
 
 
-def _run_scripted(store, *, idle: list[bool], woken: list[bool]) -> list[float]:
+def _run_scripted(store, *, idle: list[bool], woken: list[bool], maintain=None) -> list[float]:
     runtime = HostedRoomRuntime(
         store=store, placement="profile", rooms=list, rpc=_IdleRPC(), turn_lock=_idle_turn_lock,
-        poll_interval_seconds=1.0, idle_poll_backoff_max_seconds=4.0)
+        poll_interval_seconds=1.0, idle_poll_backoff_max_seconds=4.0, maintain=maintain)
     passes = iter(idle)
 
     def scripted_cycle() -> None:  # an empty pass flags itself idle, as _run_cycle does
@@ -73,6 +73,14 @@ def _run_scripted(store, *, idle: list[bool], woken: list[bool]) -> list[float]:
 def test_idle_passes_back_off_to_the_ceiling_and_a_pass_with_rooms_waits_the_base_interval(store):
     waits = _run_scripted(store, idle=[True] * 5 + [False, True], woken=[False] * 7)
     assert waits == [1.0, 2.0, 4.0, 4.0, 4.0, 1.0, 1.0]
+
+
+def test_owed_revoke_retries_keep_the_base_interval_on_an_empty_roster(store):
+    """A profile whose last room just went is exactly when peer-grant revokes are owed: maintenance
+    that still owes work keeps the base cadence; once it is paid, the empty passes back off."""
+    owed = iter([True, True, True, False, False, False])
+    waits = _run_scripted(store, idle=[True] * 6, woken=[False] * 6, maintain=lambda: next(owed))
+    assert waits == [1.0, 1.0, 1.0, 1.0, 2.0, 4.0]
 
 
 def test_a_wakeup_ends_the_idle_backoff_on_the_real_supervisor(store):

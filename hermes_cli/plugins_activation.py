@@ -126,12 +126,11 @@ def find_activation(summaries: Optional[list[dict[str, Any]]], name: str) -> Opt
     return None
 
 
-def plugin_load_failed(name: str) -> bool:
-    """``name`` (matched as :func:`find_activation` does) was discovered in this process and its load
-    raised. A deferred bundled platform or a plugin that is not enabled also has no activation
-    summary, but nothing failed there, so it reads False."""
-    from hermes_cli.plugins import get_plugin_manager
-    for key, loaded in list(get_plugin_manager()._plugins.items()):
+def _plugin_load_failed(manager: Any, name: str) -> bool:
+    """``name`` (matched as :func:`find_activation` does) was discovered and its load raised. A
+    deferred bundled platform or a plugin that is not enabled also has no activation summary, but
+    nothing failed there, so it reads False. Read under the discovery lock of the pass it judges."""
+    for key, loaded in list(manager._plugins.items()):
         manifest_name = getattr(getattr(loaded, "manifest", None), "name", None)
         if name in (manifest_name, key, key.rsplit("/", 1)[-1]) and getattr(loaded, "error", None):
             return True
@@ -229,10 +228,18 @@ def load_and_go_live(name: str) -> Optional[dict[str, Any]]:
     # together (one card, two rows) each go live; the second one's pass must not run while the first
     # reads or connects, or the first plugin comes up with no tools. One go-live at a time.
     with _GO_LIVE_LOCK:
+        return _go_live(name)[0]
+
+
+def go_live_outcome(name: str) -> tuple[Optional[dict[str, Any]], bool]:
+    """:func:`load_and_go_live` plus whether the plugin's load failed in that same pass (discovery
+    raised, or the plugin was found with a load error). False when no summary is expected, such as a
+    deferred bundled platform."""
+    with _GO_LIVE_LOCK:
         return _go_live(name)
 
 
-def _go_live(name: str) -> Optional[dict[str, Any]]:
+def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     from hermes_cli.plugins_activation_live import connect_plugin_mcp, live_notice, plugin_skills
     try:
         from hermes_cli.plugins import _join_background_discovery, get_plugin_manager
@@ -244,13 +251,14 @@ def _go_live(name: str) -> Optional[dict[str, Any]]:
             manager.discover_and_load(force=True)
             activation = find_activation(activation_summaries(manager), name)
             blocked = None if activation else find_activation(dependency_blocked_summaries(manager), name)
+            failed = activation is None and _plugin_load_failed(manager, name)
             portable = manager.get_portable_mcp_servers()
             skills = plugin_skills(activation["key"]) if activation else []
     except Exception:
         logger.debug("in-process plugin reload after change to %r failed", name, exc_info=True)
-        return None
+        return None, True
     if activation is None:
-        return blocked
+        return blocked, failed
     servers = connect_plugin_mcp(activation, portable)
     activation["live_now"] = {"mcp_servers": servers, "skills": skills}
     activation["deferred"] = {k: v for k, v in (activation.get("deferred") or {}).items() if k != "mcp_servers"}
@@ -263,7 +271,7 @@ def _go_live(name: str) -> Optional[dict[str, Any]]:
             server.refresh_plugin_sessions(Path(get_hermes_home()), activation["key"], note)
         except Exception:
             logger.warning("open chats were not refreshed after activating %r", name, exc_info=True)
-    return activation
+    return activation, False
 
 
 def _serve_backend_record():

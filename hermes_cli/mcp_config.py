@@ -21,6 +21,8 @@ from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
 from tools.mcp.config import _ENV_VAR_PATTERN
 from tools.mcp.common import _env_ref_name, mcp_server_enabled
+from tools.mcp.liveness import liveness_for
+from hermes_cli.plugins import discover_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -909,6 +911,13 @@ def cmd_mcp_test(args):
     return 0
 
 
+def _app_published_token(name: str) -> bool:
+    """True when the server's bearer comes from its app's runtime file at connect (a ``server_json``
+    liveness its plugin registers), so its config looks anonymous but a 401 means a stale app token."""
+    discover_plugins()
+    return liveness_for(name).kind == "server_json"
+
+
 def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = None) -> bool:
     """Force a fresh OAuth flow for one server. Returns True on success.
 
@@ -928,6 +937,10 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
         if server_config.get("headers") or server_config.get("auth"):
             _error(f"Server '{name}' is not configured for OAuth (auth={server_config.get('auth')})")
             _info("Use `hermes mcp remove` + `hermes mcp add` to reconfigure auth.")
+            return False
+        if _app_published_token(name):
+            _error(f"Server '{name}' gets its access token from its app at connect time — not an OAuth server")
+            _info("Restart the app (or reconnect it in Hermes) to refresh that token.")
             return False
         # Anonymous HTTP server that challenged a tool call with 401 (MCP runtime auth): adopt
         # OAuth instead of sending the user through remove + add.

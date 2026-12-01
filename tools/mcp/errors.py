@@ -4,12 +4,12 @@ method-not-found detection and connect-error formatting. Split from tools/mcp/cl
 
 import asyncio
 import contextlib
+import contextvars
 import errno
 import importlib
 import json
 import logging
 import os
-import time
 import re
 from typing import Any, List, Optional
 from urllib.parse import urlparse
@@ -103,18 +103,20 @@ def _is_streamable_http_rejection(exc: BaseException) -> bool:
 
 
 _HTTP_REJECTION_BODY_CHARS = 300
-_TOOL_CALL_401_KEEP = 16  # unclaimed tools/call 401s kept per connection (a recovered OAuth 401 is never claimed)
+# ``{JSON-RPC id: last HTTP status}`` of the tools/call requests ONE tool handler sent. mcp >= 2.0 runs each POST
+# in a copy of the sending task's context, so the response hook writes into the call that sent the request.
+_TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "mcp_tool_call_statuses", default=None)
 
 
-def _rejected_tool_name(request) -> Optional[str]:
-    """``params.name`` of a buffered JSON-RPC ``tools/call`` request, else None (GETs, other methods, batches)."""
+def _tools_call_id(request):
+    """JSON-RPC ``id`` of a buffered ``tools/call`` request, else None (GETs, other methods, batches)."""
     try:
         body = json.loads(request.content)
     except (RuntimeError, TypeError, ValueError):  # RuntimeError: httpx RequestNotRead (streamed body)
         return None
-    params = body.get("params") if isinstance(body, dict) and body.get("method") == "tools/call" else None
-    name = params.get("name") if isinstance(params, dict) else None
-    return name if isinstance(name, str) else None
+    rid = body.get("id") if isinstance(body, dict) and body.get("method") == "tools/call" else None
+    return rid if isinstance(rid, (int, str)) else None
 
 
 def _make_http_rejection_recorder(sink: dict):
@@ -125,18 +127,17 @@ def _make_http_rejection_recorder(sink: dict):
     MCP-Protocol-Version"}``) never reach the exception, so this is the only place they can be
     observed. SSE bodies are never read (a stream would block the hook).
 
-    A 401 on a ``tools/call`` POST is also queued under ``tools_call_401`` as ``(monotonic(), tool name)``:
-    it is the only sign that call needs sign-in, and the handler of THAT tool claims it
-    (:func:`~tools.mcp.handlers._claim_tool_call_401`). Keyed by tool so a concurrent call failing for
-    another reason, or a 401 on the background GET stream, never borrows it."""
+    Every response to a ``tools/call`` POST also lands in the sending handler's :data:`_TOOL_CALL_STATUSES`
+    under the request's JSON-RPC id: a folded 401 is the only sign that call needs sign-in. The last leg
+    wins, so a 401 the OAuth flow answered by resending the same request never marks the call; a
+    concurrent call (even of the same tool) or the background GET stream writes elsewhere."""
 
     async def _record(response):
+        statuses = _TOOL_CALL_STATUSES.get()
+        if statuses is not None and (rid := _tools_call_id(response.request)) is not None:
+            statuses[rid] = response.status_code
         if response.status_code < 400:
             return
-        if response.status_code == 401 and (tool := _rejected_tool_name(response.request)) is not None:
-            queued = sink.setdefault("tools_call_401", [])
-            queued.append((time.monotonic(), tool))
-            del queued[:-_TOOL_CALL_401_KEEP]
         body = ""
         if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
             try:

@@ -1662,7 +1662,10 @@ class GatewayStartupMixin:
                 reporter.goodbye()
             except Exception:
                 logger.debug("status report: goodbye not started", exc_info=True)
-        return await asyncio.to_thread(lever, *args)
+        accepted = await asyncio.to_thread(lever, *args)
+        if reporter is not None and not accepted:
+            reporter.awake()  # staying awake: the receiver hears so now, not after the quiet minute
+        return accepted
 
     @staticmethod
     async def _start_flush_runtime_status() -> None:

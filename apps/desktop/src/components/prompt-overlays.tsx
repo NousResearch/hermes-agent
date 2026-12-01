@@ -34,7 +34,7 @@ import {
   sessionVaultSaveLoginRequest,
   sessionVaultUnlockRequest
 } from '@/store/prompts'
-import { hasOpenServerRequest, respondToServerRequest } from '@/store/server-requests'
+import { forgetServerRequest, hasOpenServerRequest, respondToServerRequest } from '@/store/server-requests'
 
 // Renders the modal mid-turn prompts the gateway raises and waits on: sudo
 // password and skill secret capture. Dangerous-command / execute_code approval
@@ -49,17 +49,25 @@ import { hasOpenServerRequest, respondToServerRequest } from '@/store/server-req
 // fire a second `*.respond` alongside onOpenChange (double-send) or block the
 // backdrop-dismiss path.
 
-/** Answer a card's server request. False when it already closed (expired / answered elsewhere).
- *  Throws `offline` when it is still open but nothing was sent (its socket dropped), so the
- *  card's catch keeps it up to answer again instead of closing as if the reply had gone. */
-function sendCardAnswer(requestId: string, result: Record<string, unknown>, offline: string): boolean {
-  if (respondToServerRequest(requestId, result)) {
+/** Answer a card's server request with `value`. False when it already closed (expired / answered
+ *  elsewhere). A real answer that could not be sent (its socket dropped) throws `offline`, so the
+ *  card's catch keeps it up to answer again instead of closing as if the reply had gone. A cancel
+ *  (empty value) needs no answer: it abandons the request so the card closes and the backend times
+ *  it out as a refusal; throwing there would trap the user behind a modal until the socket returns. */
+function sendCardAnswer(requestId: string, value: string, offline: string): boolean {
+  if (respondToServerRequest(requestId, { value })) {
     return true
   }
 
-  if (hasOpenServerRequest(requestId)) {
+  if (!hasOpenServerRequest(requestId)) {
+    return false
+  }
+
+  if (value) {
     throw new Error(offline)
   }
+
+  forgetServerRequest(requestId)
 
   return false
 }
@@ -93,7 +101,7 @@ function SudoDialog({ sessionId }: { sessionId: string | null }) {
       setSubmitting(true)
 
       try {
-        const delivered = sendCardAnswer(request.requestId, { value }, copy.gatewayDisconnected)
+        const delivered = sendCardAnswer(request.requestId, value, copy.gatewayDisconnected)
 
         // The request already expired or was answered elsewhere: a typed password went nowhere,
         // so say so instead of closing as if it had been sent. A cancel needs no answer.
@@ -217,7 +225,7 @@ function SecretDialog({ sessionId }: { sessionId: string | null }) {
       setSubmitting(true)
 
       try {
-        sendCardAnswer(request.requestId, { value: secret }, copy.gatewayDisconnected)
+        sendCardAnswer(request.requestId, secret, copy.gatewayDisconnected)
         triggerHaptic('submit')
         clearSecretRequest(request.sessionId, request.requestId)
       } catch (error) {
@@ -320,7 +328,7 @@ function VaultUnlockDialog({ sessionId }: { sessionId: string | null }) {
       try {
         // The response frame goes back over the socket the request arrived on — the
         // backend that raised the prompt, never whatever gateway is foreground.
-        sendCardAnswer(request.requestId, { value: password }, copy.gatewayDisconnected)
+        sendCardAnswer(request.requestId, password, copy.gatewayDisconnected)
         triggerHaptic('submit')
         clearVaultUnlockRequest(request.sessionId, request.requestId)
       } catch (error) {
@@ -415,7 +423,7 @@ function VaultSaveLoginDialog({ sessionId }: { sessionId: string | null }) {
       setSubmitting(true)
 
       try {
-        sendCardAnswer(request.requestId, { value: login }, copy.gatewayDisconnected)
+        sendCardAnswer(request.requestId, login, copy.gatewayDisconnected)
         triggerHaptic('submit')
         clearVaultSaveLoginRequest(request.sessionId, request.requestId)
       } catch (error) {
@@ -527,7 +535,7 @@ function VaultCodeDialog({ sessionId }: { sessionId: string | null }) {
       setSubmitting(true)
 
       try {
-        sendCardAnswer(request.requestId, { value }, copy.gatewayDisconnected)
+        sendCardAnswer(request.requestId, value, copy.gatewayDisconnected)
         triggerHaptic('submit')
         clearVaultCodeRequest(request.sessionId, request.requestId)
       } catch (error) {

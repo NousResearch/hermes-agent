@@ -53,7 +53,9 @@ leveled reference backend: ``reference_reads_ignore_tenant`` drops the tenant ha
 ``reference_failed_write_is_a_subclass`` raises its own subclass of the port's error,
 ``reference_failed_write_notes_the_value`` notes the value on the port's error,
 ``reference_failed_write_carries_the_value_in_an_attribute`` sets it as an attribute of that error,
-``reference_logs_an_exception_chained_to_the_value`` logs an exception chained to one holding it,
+``reference_logs_an_exception_chained_to_the_value`` logs an exception chained to one holding it
+(``reference_logs_the_value_in_a_context_behind_a_cause`` behind a clean cause,
+``reference_logs_the_value_in_an_exception_group_member`` as a group's member),
 ``reference_logs_the_value_in_a_record_field`` logs the value in a record's ``extra``, and
 ``reference_refused_write_lands_on_the_bound_agent`` files a refused write on the bound agent. Each
 mutant declares, next to how it is applied, the suite test that must kill it; the harness
@@ -687,12 +689,13 @@ def reference_refused_write_lands_on_the_bound_agent(monkeypatch):
 
 
 def _reference_boundary(*, raise_as=None, log_failure=False, note_args=False, log_args=False,
-                        attach_args=False, log_chained_args=False):
+                        attach_args=False, log_linked_args=""):
     """The reference writer boundary exactly as it is, but raising *raise_as(operation, key)* in
     place of the port's fixed error, logging the step's live failure when *log_failure*, noting
     what the step was handed on the error when *note_args*, logging it as a record field
     (``extra``) when *log_args*, setting it as an attribute of the error when *attach_args*, and
-    logging an exception chained to one carrying it as an attribute when *log_chained_args*."""
+    logging an exception linked to one carrying it as an attribute when *log_linked_args* names
+    the link: ``"context"``, ``"context behind a cause"`` or ``"group member"``."""
     from hermes_secret_port import write_failure
     raise_as = raise_as or write_failure
     reference_log = logging.getLogger("tests.conformance.secrets.reference")
@@ -716,11 +719,16 @@ def _reference_boundary(*, raise_as=None, log_failure=False, note_args=False, lo
             vars(error)["detail"] = repr(args)
         if log_args:
             reference_log.warning("the credential write failed", extra={"write_args": repr(args)})
-        if log_chained_args:  # no traceback anywhere, and a formatter renders neither attribute
-            cause = RuntimeError("the write step failed")
-            vars(cause)["detail"] = repr(args)
+        if log_linked_args:  # no traceback anywhere, and a formatter renders no attribute
+            holder = RuntimeError("the write step failed")
+            vars(holder)["detail"] = repr(args)
             logged = RuntimeError("the credential write failed")
-            logged.__context__ = cause
+            if log_linked_args == "group member":
+                logged = ExceptionGroup("the credential write failed", [holder])
+            else:
+                logged.__context__ = holder
+                if log_linked_args == "context behind a cause":
+                    logged.__cause__ = RuntimeError("the write was retried")
             reference_log.warning("the credential write failed", exc_info=logged)
         del fn, args, kwargs
         raise error from None
@@ -760,7 +768,22 @@ def reference_logs_an_exception_chained_to_the_value(monkeypatch):
     """The reference boundary logs an exception whose chained context carries what the failed
     step was handed as an attribute: the message, the record's fields and every frame are clean."""
     from tests.conformance.secrets.reference import MemorySecretStore
-    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(log_chained_args=True))
+    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(log_linked_args="context"))
+
+
+def reference_logs_the_value_in_a_context_behind_a_cause(monkeypatch):
+    """As above, but the logged exception also has a clean ``__cause__``: a walk that follows the
+    cause alone never reaches the context holding the value."""
+    from tests.conformance.secrets.reference import MemorySecretStore
+    monkeypatch.setattr(MemorySecretStore, "_run_writer",
+                        _reference_boundary(log_linked_args="context behind a cause"))
+
+
+def reference_logs_the_value_in_an_exception_group_member(monkeypatch):
+    """The reference boundary logs an exception group whose member carries what the failed step
+    was handed as an attribute."""
+    from tests.conformance.secrets.reference import MemorySecretStore
+    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(log_linked_args="group member"))
 
 
 def reference_logs_the_value_in_a_record_field(monkeypatch):
@@ -965,6 +988,14 @@ MUTANTS = {
                    "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
     "reference_logs_an_exception_chained_to_the_value": (
         reference_logs_an_exception_chained_to_the_value,
+        _reference("TestReferencePinning::"
+                   "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
+    "reference_logs_the_value_in_a_context_behind_a_cause": (
+        reference_logs_the_value_in_a_context_behind_a_cause,
+        _reference("TestReferencePinning::"
+                   "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
+    "reference_logs_the_value_in_an_exception_group_member": (
+        reference_logs_the_value_in_an_exception_group_member,
         _reference("TestReferencePinning::"
                    "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
     "reference_logs_the_value_in_a_record_field": (

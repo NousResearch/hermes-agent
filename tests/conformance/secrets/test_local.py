@@ -21,7 +21,8 @@ from agent.secret_scope import load_env_file
 from hermes_cli.auth import _load_auth_store
 from hermes_conformance.secrets import Backend, SecretPinningConformance
 from hermes_conformance.secrets.suite import (
-    NEW_NAME, SEED_PROVIDER, WRITE_FAILURES, _plaintext_forms, _rendered_texts, assert_no_frame_holds,
+    NEW_NAME, SEED_PROVIDER, WRITE_FAILURES, _linked_exceptions, _plaintext_forms, _rendered_texts,
+    assert_no_frame_holds,
 )
 from hermes_scope import LOCAL_OWNER, Group, Principal, Scope, push_state
 from hermes_secret_port import SecretAdminRefused, SecretPinRefused, SecretWriteFailed
@@ -523,10 +524,8 @@ def test_a_retried_write_over_an_unreadable_auth_store_keeps_no_live_error_in_a_
     assert caplog.records, "today's loader no longer logs the unreadable store"
     for kept in caplog.records:
         assert stored not in kept.getMessage()
-        error = kept.exc_info[1] if kept.exc_info else None
-        while error is not None:  # the logged error and every exception chained to it
-            assert_no_frame_holds(error, stored)
-            error = error.__cause__ or error.__context__
+        for error in _linked_exceptions(kept.exc_info[1] if kept.exc_info else None):
+            assert_no_frame_holds(error, stored)  # the logged error and every one linked to it
 
 
 @pytest.mark.parametrize("failure", ["unreadable", "unparseable", "uncopyable"])

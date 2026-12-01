@@ -234,6 +234,23 @@ def _payload(error: OSError) -> tuple:
     return (error.args, error.errno, error.strerror, error.filename, error.filename2, vars(error))
 
 
+def _linked_exceptions(exc: BaseException | None) -> list[BaseException]:
+    """*exc* and every exception reachable from it — its ``__cause__``, its ``__context__`` and,
+    for a group, its members — each once, however they loop."""
+    found: list[BaseException] = []
+    pending, seen = [exc], set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        found.append(current)
+        pending += [current.__cause__, current.__context__]
+        if isinstance(current, BaseExceptionGroup):
+            pending += current.exceptions
+    return found
+
+
 def assert_no_frame_holds(exc: BaseException, marker: str) -> None:
     """Assert the *marker* — the plaintext, or its escaped forms — appears in the locals of
     no frame the exception *exc* passes through, and none of the frames of any exception
@@ -558,12 +575,9 @@ class SecretPinningConformance:
             # Every field a structured collector keeps — the message, its arguments, any ``extra``.
             fields = {name: held for name, held in vars(kept).items() if name != "exc_info"}
             texts = [kept.getMessage(), *_rendered_texts(fields)]
-            logged, seen = (kept.exc_info[1] if kept.exc_info else None), set()
-            while logged is not None and id(logged) not in seen:  # the logged exception, each chained one:
-                seen.add(id(logged))
+            for logged in _linked_exceptions(kept.exc_info[1] if kept.exc_info else None):
                 texts += _rendered_texts({"args": logged.args, **vars(logged)})  # its payload,
                 assert_no_frame_holds(logged, marker)  # and its frames
-                logged = logged.__cause__ or logged.__context__
             for text in texts:
                 leaked = next((form for form in _plaintext_forms(marker) if form in text), None)
                 assert leaked is None, f"a kept log record holds the value: {text!r}"

@@ -244,6 +244,24 @@ async def test_debounced_replies_to_different_messages_keep_each_reply():
 
 
 @pytest.mark.asyncio
+async def test_debounced_text_never_replaces_a_queued_location():
+    """``merge_pending_message_event`` replaces a slot it cannot join, so debounced text waits
+    for the drain to take a queued location instead of overwriting it."""
+    adapter = _make_adapter()
+    location = _make_event("pin")
+    location.message_type = MessageType.LOCATION
+    session_key = build_session_key(location.source)
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    await adapter.handle_message(location)
+    await adapter.handle_message(_make_event("near here"))
+    assert await adapter._flush_text_debounce_now(session_key) is False
+    assert adapter._pending_messages.pop(session_key) is location
+    assert await adapter._flush_text_debounce_now(session_key) is True
+    assert adapter._pending_messages[session_key].text == "near here"
+
+
+@pytest.mark.asyncio
 async def test_control_and_clarify_messages_bypass_text_debounce():
     adapter = _make_adapter()
     started: list[str] = []

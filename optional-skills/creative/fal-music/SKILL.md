@@ -19,7 +19,7 @@ required_environment_variables:
 
 # fal-music — hosted music and sound-effect generation
 
-One script, one key, thirteen hosted models. Use this when the user wants an actual
+One script, one key, fourteen hosted models. Use this when the user wants an actual
 audio file (a track, a jingle, a full song with lyrics, a sound effect) and has no
 GPU for `heartmula`. Cloud generation takes
 15–120 s and costs from under a cent to about $3 per call (ElevenLabs Music at 5 min);
@@ -143,7 +143,7 @@ fal's model API; the rest bill per fal's dashboard rate card.
 
 ## Verification
 
-- `python fal_music.py --list` prints all thirteen models.
+- `python fal_music.py --list` prints all fourteen models.
 - `--dry-run` shows the exact endpoint + payload before any billable call.
 - After generation, `ffprobe -hide_banner out.mp3` reports a duration close to
   the requested one (ElevenLabs/MiniMax may land ±10 %).

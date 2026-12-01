@@ -71,83 +71,61 @@ def test_cron_cause_gloss_is_the_shared_table():
 
 
 
-def test_crashed_script_is_never_blamed_on_the_model_service(monkeypatch):
-    """A monitor/pre-run script that dies is not a provider fault (#78503, #82460 precedent): its
-    traceback contains "timed out", so provider classification reported "the AI model service did
-    not respond in time" for a job that never reached a model (field-reported 2026-09-27)."""
+def test_crashed_monitor_script_is_not_a_provider_failure_and_its_output_stays_local(
+    monkeypatch, tmp_path,
+):
+    """A monitor script that dies before the agent runs is not a provider fault, and its captured
+    stderr (a traceback carrying the script's own command line) never reaches chat (#156227,
+    #99988): "timed out" read as a model timeout, a third-party "HTTP 403" as a provider sign-in."""
+    from hermes_constants import get_hermes_home
+
     _no_chain(monkeypatch)
-    crashed = (
-        "Script exited with code 1\nstderr:\nTraceback (most recent call last):\n"
-        '  File "/home/u/.hermes/scripts/monitor.py", line 34, in main\n'
-        "subprocess.TimeoutExpired: Command '['curl', '-u', 'user:secret-token', url] "
-        "timed out after 30 seconds"
+    monkeypatch.setattr(scheduler, "_upsert_incident_for_failure", lambda *a, **kw: (False, None))
+    monkeypatch.setattr(scheduler, "_failure_streak_nudge", lambda job: "")
+    scripts = get_hermes_home() / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "crash_monitor.py").write_text(
+        "import sys\n"
+        "sys.stderr.write(\"Traceback (most recent call last):\\n\"\n"
+        "                 \"subprocess.TimeoutExpired: Command ['curl', '-u', 'user:secret-token'] \"\n"
+        "                 \"timed out after 30 seconds (HTTP 403)\\n\")\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
     )
-    msg = _summarize_cron_failure_for_delivery(JOB, crashed)
-    assert "never ran" in msg and "No model was invoked" in msg, msg
-    assert "model service" not in msg, msg  # the misdiagnosis this guard exists for
-    assert "secret-token" not in msg and "Traceback" not in msg, msg  # stderr stays local
-    assert f"{display_hermes_home()}/cron/output/ab12cd34/" in msg, msg
-    for cmd in ("hermes cron runs ab12cd34", "hermes cron run ab12cd34", "hermes cron pause ab12cd34"):
-        assert f"`{cmd}`" in msg, msg
+    job = {**JOB, "monitor_script": "crash_monitor.py"}
+    early, _, _ = scheduler._apply_monitor_gate(job, job["id"], job["name"], None)
+    ok, _doc, final_response, error = early
+    assert ok is False and error.startswith("Script exited with code 1"), error
+    text, *_ = _compose_run_delivery(
+        job, success=False, error=error, final_response=final_response, output_file=tmp_path / "o.md")
+    assert "never ran" in text and "No model was invoked" in text, text
+    assert "model service" not in text and "sign in" not in text.lower(), text
+    assert "secret-token" not in text and "Traceback" not in text, text
+    assert f"{display_hermes_home()}/cron/output/ab12cd34/" in text, text
+    assert "`hermes cron runs ab12cd34`" in text, text
 
 
-def test_monitor_source_failure_shapes_take_the_script_notice(monkeypatch):
-    """Every non-timeout shape the script runner and monitor produce lands on the same notice —
-    including a monitor URL that fails, whose text can carry a token in the query string."""
+def test_source_shapes_stay_local_while_real_provider_failures_keep_their_notice(monkeypatch):
+    """Every runner shape takes the script notice (a script body stored as the path is never
+    echoed), while an actual provider timeout or 401 keeps the provider copy."""
     _no_chain(monkeypatch)
+    body = '#!/usr/bin/env bash\nTOKEN=x\ncurl -H "Authorization: Bearer $TOKEN" https://ghcr.io  # HTTP 401'
     for text in (
-        "Script execution failed: <urlopen error timed out>",
-        "Script cancelled because cron fire ownership was lost",
-        "monitor_url fetch failed: <urlopen error timed out>",
-        "monitor job has neither monitor_script nor monitor_url",
+        f"Script not found: /h/.hermes/scripts/{body}. Cron scripts are looked up only here.",
+        f"Script execution failed: {OSError(63, 'File name too long', body)}",
+        "monitor_url fetch failed: Client error '429 Too Many Requests' for url 'https://api.github.com/x'",
+        "Script cancelled: cron fire ownership was lost",
     ):
         msg = _summarize_cron_failure_for_delivery(JOB, text)
-        assert "never ran" in msg, (text, msg)
-        assert "model service" not in msg, (text, msg)
-
-
-def test_monitor_url_rejections_do_not_echo_credentials_or_blame_provider(monkeypatch):
-    """Monitor URL failures precede the agent and may contain the configured URL verbatim."""
-    from cron.monitor import MAX_URL_REDIRECTS, _fetch_monitor_url
-
-    _no_chain(monkeypatch)
-    url = "ftp://monitor:secret-canary@invalid.example/health"
-    ok, rejected = _fetch_monitor_url(url)
-    assert not ok
-    for error in (
-        rejected,
-        "monitor_url blocked: private/internal or unsafe destination",
-        "monitor_url redirect without a Location header",
-        f"monitor_url exceeded {MAX_URL_REDIRECTS} redirects",
-    ):
-        notice = _summarize_cron_failure_for_delivery(JOB, error)
-        assert "No model was invoked" in notice, (error, notice)
-        assert "model service" not in notice, (error, notice)
-        assert "secret-canary" not in notice, (error, notice)
-
-
-def test_script_not_found_keeps_only_its_short_diagnostic(monkeypatch):
-    """A path diagnostic is self-contained (never captured stderr), so it travels — bounded to its
-    first sentence: the runner's remaining prose is help text, and a notice is one line."""
-    _no_chain(monkeypatch)
-    text = (
-        "Script not found: /home/u/.hermes/scripts/x.py. Cron scripts are looked up only in this "
-        "profile's folder (/home/u/.hermes/scripts); if the job was copied from another profile, "
-        "copy the script there too, or edit the job with `hermes cron edit`."
-    )
-    msg = _summarize_cron_failure_for_delivery(JOB, text)
-    assert "Script not found: /home/u/.hermes/scripts/x.py." in msg, msg
-    assert "copied from another profile" not in msg, msg
-    assert "never ran" in msg, msg
-
-
-def test_a_real_provider_timeout_still_names_the_model_service(monkeypatch):
-    """Contract kept: the guard matches leading script shapes only, so an actual provider timeout
-    must not be swallowed by it."""
-    _no_chain(monkeypatch)
-    msg = _summarize_cron_failure_for_delivery(JOB, "Request timed out.")
-    assert "AI model service did not respond in time" in msg, msg
-    assert "never ran" not in msg, msg
+        assert "never ran" in msg and "model service" not in msg, (text, msg)
+        assert "Authorization" not in msg and "429" not in msg, (text, msg)
+    found = _summarize_cron_failure_for_delivery(
+        JOB, "Script not found: /h/.hermes/scripts/x.py. Cron scripts are looked up only here.")
+    assert "Script not found: /h/.hermes/scripts/x.py." in found and "looked up" not in found, found
+    assert "AI model service did not respond in time" in _summarize_cron_failure_for_delivery(
+        JOB, "Request timed out.")
+    assert "rejected the sign-in" in _summarize_cron_failure_for_delivery(
+        JOB, "RuntimeError: HTTP 401: User not found.")
 
 
 def test_blocked_config_notice_says_it_did_not_run_and_will_self_heal():

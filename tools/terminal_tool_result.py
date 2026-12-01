@@ -215,6 +215,30 @@ def _verification_evidence(command, cwd, session_id, returncode, output, pipelin
     return None
 
 
+def model_facing_output(command: str, output: str, returncode: Optional[int], effective_task_id: str,
+                        env_type: str) -> str:
+    """Hook, head/tail window, ANSI strip and secret redaction for command output the model sees.
+
+    Shared by a completed foreground result and one yielded to the background mid-run
+    (``returncode`` None, as the background-process seam passes it), so a secret printed before
+    a yield is masked exactly as it is in a completed result (#160036).
+    """
+    output = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
+    output = _truncate_head_tail(output)
+    # Strip ANSI so the model never copies escapes into file writes, then
+    # redact secrets; redact_terminal_output is command-aware (env-dump
+    # commands get the KEY=value pass, source/config dumps skip it).
+    from agent.redact import redact_terminal_output  # health: allow PLC0415 -- moved as-is from finalize_foreground_result; looked up per call
+    from tools.ansi_strip import strip_ansi  # health: allow PLC0415 -- moved as-is from finalize_foreground_result
+    output = strip_ansi(output)
+    # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
+    # ENV/JSON/template passes are skipped to avoid false positives (code_file=True). But for env-dump
+    # commands (env/printenv/set/export/declare) the output IS a KEY=value credential dump, so
+    # redact_terminal_output runs the ENV pass (code_file=False) to mask opaque tokens with no vendor
+    # prefix. Real prefixes, auth headers, JWTs, private keys are masked in both modes. See issue #43025.
+    return redact_terminal_output(output.strip(), command) if output else ""
+
+
 def finalize_foreground_result(
     *, command: str, result: dict, env: Any, env_type: str, effective_task_id: str,
     task_id: Optional[str], session_id: Optional[str], session_key: str,
@@ -238,20 +262,7 @@ def finalize_foreground_result(
     output = result.get("output", "")
     returncode = result.get("returncode", 0)
     output, sudo_auth_failed, sudo_cache_cleared = _sudo_annotations(command, output, env_type)
-    output = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
-    output = _truncate_head_tail(output)
-    # Strip ANSI so the model never copies escapes into file writes, then
-    # redact secrets; redact_terminal_output is command-aware (env-dump
-    # commands get the KEY=value pass, source/config dumps skip it).
-    from agent.redact import redact_terminal_output
-    from tools.ansi_strip import strip_ansi
-    output = strip_ansi(output)
-    # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
-    # ENV/JSON/template passes are skipped to avoid false positives (code_file=True). But for env-dump
-    # commands (env/printenv/set/export/declare) the output IS a KEY=value credential dump, so
-    # redact_terminal_output runs the ENV pass (code_file=False) to mask opaque tokens with no vendor
-    # prefix. Real prefixes, auth headers, JWTs, private keys are masked in both modes. See issue #43025.
-    output = redact_terminal_output(output.strip(), command) if output else ""
+    output = model_facing_output(command, output, returncode, effective_task_id, env_type)
 
     exit_note = _interpret_exit_code(command, returncode)
     failure_hint = _failure_hint(command, returncode, output, exit_note)

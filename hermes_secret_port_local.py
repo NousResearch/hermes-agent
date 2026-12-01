@@ -48,7 +48,7 @@ def _home_key(path: str | Path) -> str:
     relative input names another directory once the cwd moves (or a symlink on it is
     retargeted), so it is resolved afresh here and never handed to the remembering helper.
     An absolute one keeps the process-wide remembered identity every per-turn check shares
-    (#145022); a write resolves the home it writes into afresh (:meth:`LocalSecretStore._pin`)."""
+    (#145022); a write resolves its agent and home afresh (:meth:`LocalSecretStore._pin`)."""
     from hermes_constants import hermes_home_key
     expanded = Path(path).expanduser()
     if not expanded.is_absolute():
@@ -100,9 +100,10 @@ class LocalSecretStore(SecretStore):
         # Both sides canonical and absolute: a relative agent is the directory it names now.
         if _home_key(agent) != self._home_key:
             raise SecretPinRefused("the bound agent is not this secret store's profile")
-        if administering and _fresh_home_key(get_hermes_home()) != self._home_key:
+        if administering and {_fresh_home_key(agent), _fresh_home_key(get_hermes_home())} != {self._home_key}:
             # Today's writers open the ambient home's files, which a partial bind can leave on another
-            # profile, and a retargeted home link names another one while its remembered key does not.
+            # profile, and a retargeted link names another profile while its remembered key does not:
+            # a write resolves the bound agent and the bound home afresh.
             raise SecretPinRefused("the bound home is not this secret store's profile")
         if administering and scope is not None and not scope.can_administer:
             # No scope bound is the local person's own call, administering, as every local

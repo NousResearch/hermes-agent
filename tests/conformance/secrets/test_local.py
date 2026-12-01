@@ -781,6 +781,31 @@ def test_a_write_through_a_retargeted_absolute_home_link_is_refused(tmp_path):
     assert (x / ".env").read_text(encoding="utf-8") == "PROBE_KEY=x-value\n"
 
 
+@pytest.mark.require_symlinks
+def test_a_write_from_a_retargeted_agent_link_into_its_old_profile_is_refused(tmp_path):
+    """A bind that keeps profile X's home (``home_override=False``) under an agent link the process
+    remembers as X but that now leads to Y: the writers would open X's files for Y's scope. A
+    write resolves the bound agent afresh too, and is refused."""
+    x, y = tmp_path / "x", tmp_path / "y"
+    x.mkdir(), y.mkdir()
+    (x / ".env").write_text("PROBE_KEY=x-value\n", encoding="utf-8")
+    link = tmp_path / "agent"
+    link.symlink_to(x)
+    store = LocalSecretStoreProvider().open(x)
+    with bind_state(_owner_scope(link)):
+        assert store.get("PROBE_KEY") == "x-value"  # the process now remembers the link as X
+    link.unlink()
+    link.symlink_to(y)
+    with bind_state(_owner_scope(x)), bind_state(_owner_scope(link), home_override=False):
+        for write in (lambda: store.set("PROBE_KEY", "rotated", level="agent"),
+                      lambda: store.delete("PROBE_KEY", level="agent"),
+                      lambda: store.set_auth("probe", {"token": "rotated"})):
+            with pytest.raises(SecretPinRefused):
+                write()
+    assert (x / ".env").read_text(encoding="utf-8") == "PROBE_KEY=x-value\n"
+    assert not (x / "auth.json").exists()
+
+
 def test_deleting_a_launch_environment_only_name_reports_that_the_view_had_it(monkeypatch):
     from hermes_constants import get_hermes_home
     monkeypatch.setenv("ZZ_LAUNCH_ONLY_KEY", "from-the-launch-env")

@@ -17,6 +17,8 @@ from hermes_cli import git_credentials, github_api, source_check
 
 TOKEN = "gho_" + "x" * 36
 LEGACY = "0123456789abcdef0123456789abcdef01234567"
+# Stateless installation token shape: ghs_<app id>_<JWT>, base64url segments joined by dots.
+STATELESS = "ghs_123456_" + "eyJhbGciOiJSUzI1NiJ9." + "eyJ" + "a-b_C" * 90 + ".sig-nature_x"
 MISE = "mise ~/.config/mise/config.toml tools: gh@2.102.0"
 
 
@@ -25,6 +27,7 @@ MISE = "mise ~/.config/mise/config.toml tools: gh@2.102.0"
     (f"{MISE}\n{TOKEN}\nwrapper done\n", TOKEN),
     (f"{TOKEN}\n", TOKEN),
     (f"{LEGACY}\n", LEGACY),
+    (f"{MISE}\n{STATELESS}\n", STATELESS),
     (f"{MISE}\n", None),
 ])
 def test_only_the_token_line_of_a_gh_capture_becomes_the_credential(monkeypatch, capture, expected):

@@ -265,42 +265,43 @@ class StatusReporter:
 
         A stop cancels this task without waiting for it, the loop cancels every task again as it
         closes, and the process then exits without joining its threads. So the report is waited
-        for here, through those cancels: a stopped gateway's process can exit up to
-        ``_STOP_TIMEOUT_S`` later when the lock, the status read or the receiver is slow to answer,
-        and the stop itself never waits. Whatever is not done by then means no report, and work
-        still queued behind a busy thread is dropped: it is not sent late."""
+        for here, through those cancels, until ``_STOP_TIMEOUT_S`` has passed: a stopped gateway's
+        process can exit about that much later when the lock, the status read or the receiver is
+        slow to answer, and the stop itself never waits. Work a thread gets to only after the
+        deadline is not run, so nothing is sent late; a post sent in time may be answered late."""
         self._stopping = True
         if not self._is_sender or self._receiver_holds_off or time.time() < self._no_beat_before:
             return
         seq = next(self._seqs)  # above a beat still on the wire, whichever reply comes first
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + _STOP_TIMEOUT_S
+        deadline = asyncio.get_running_loop().time() + _STOP_TIMEOUT_S
         if not await self._still_the_sender(deadline):
             logger.debug("status report: stopping not sent (not the sender, or no lock answer in time)")
             return
-        source = await self._done_by(deadline, self._read_scoped_source)
+        source = await self._done_by(deadline, lambda _left: self._read_scoped_source())
         if source is None:
-            logger.debug("status report: stopping not sent (status not read in time)")
+            logger.debug("status report: stopping not sent (status not read: late or failed)")
             return
         body = build_report("beat", seq=seq, boot_id=self.boot_id, source=source, running=False)
-        left = deadline - loop.time()  # what is left, not three seconds more
-        if left <= 0:
-            logger.debug("status report: stopping not sent (no time left)")
-            return
-        outcome = await self._done_by(deadline, post_report, self._target, body, timeout=left, opener=self._opener)
+        outcome = await self._done_by(  # the post's timeout is what is left, not three seconds more
+            deadline, lambda left: post_report(self._target, body, timeout=left, opener=self._opener))
         if outcome is None:
-            logger.debug("status report: stopping not answered in time")
+            logger.debug("status report: stopping not answered (late or failed)")
         else:
             logger.info("status report: stopping %s (%s)", outcome.kind, outcome.status or "no reply")
 
-    async def _done_by(self, deadline: float, fn: Callable[..., _T], *args: Any, **kwargs: Any) -> Optional[_T]:
-        """*fn* on the reporter's threads, waited for until *deadline*; None when it is not done by
-        then. Work that has not started by then is cancelled, so it never runs after the deadline."""
-        work = self._submit(fn, *args, **kwargs)
-        result = await self._outlast(asyncio.wrap_future(work), deadline)
-        if result is None:
-            work.cancel()  # a no-op once it has started
-        return result
+    async def _done_by(self, deadline: float, fn: Callable[[float], _T]) -> Optional[_T]:
+        """``fn(seconds_left)`` on the reporter's threads, waited for until *deadline* (the loop's
+        clock). None when it failed or is not done by then, so *fn* never returns None. A thread
+        that gets to it only after the deadline, behind busy ones, does not run it at all."""
+        until = time.monotonic() + (deadline - asyncio.get_running_loop().time())
+
+        def by_the_deadline() -> _T:
+            left = until - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("past the stop deadline")
+            return fn(left)
+
+        return await self._outlast(asyncio.wrap_future(self._submit(by_the_deadline)), deadline)
 
     async def _still_the_sender(self, deadline: float) -> bool:
         """The sender lock as of the stop, for the last report. Asked on the reporter's thread and

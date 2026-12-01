@@ -198,7 +198,7 @@ async def test_a_last_report_that_is_held_up_delays_the_stop_by_its_timeout_and_
         clock, monkeypatch, caplog, held_up):
     caplog.set_level(logging.DEBUG, logger="gateway.status_report")
     # Long enough for the lock and the status read of the case that sends, on a loaded machine.
-    monkeypatch.setattr(reporter_module, "_STOP_TIMEOUT_S", 0.6)
+    monkeypatch.setattr(reporter_module, "_STOP_TIMEOUT_S", 1.0)
     receiver, release, stopping, releases = Receiver(), threading.Event(), [], _releases(monkeypatch)
 
     def source():
@@ -228,10 +228,10 @@ async def test_a_last_report_that_is_held_up_delays_the_stop_by_its_timeout_and_
     await settle()
 
     assert gateway.watcher.cancelled()
-    assert 0.5 <= waited < 1.6, f"the watcher waited {waited:.2f}s for a report with a 0.6s timeout"
+    assert 0.9 <= waited < 2.4, f"the watcher waited {waited:.2f}s for a report with a 1s timeout"
     # Held up before it was sent, it is not sent late: by then the gateway has stopped.
     assert _running(receiver) == ([True, False] if held_up == "the reply" else [True])
-    said = {"the reply": "not answered in time", "the status read": "status not read in time",
+    said = {"the reply": "stopping not answered", "the status read": "status not read",
             "the lock": "no lock answer in time"}[held_up]
     assert any(said in record.getMessage() for record in caplog.records), [r.getMessage() for r in caplog.records]
     # Once what was held up has run to its end: a lock answer that comes late takes the lock again.
@@ -243,10 +243,11 @@ async def test_a_last_report_that_is_held_up_delays_the_stop_by_its_timeout_and_
     assert len(releases) == 1 and len(by_the_thread) == (1 if held_up == "the lock" else 0), releases
 
 
-@pytest.mark.parametrize("queued", ["the status read", "the post"])
-async def test_work_still_queued_at_the_deadline_never_runs_late(clock, monkeypatch, queued):
-    """Both reporter threads busy (a beat still on the wire, a goodbye): what has not started by
-    the deadline is dropped, not run after the gateway has stopped."""
+@pytest.mark.parametrize("queued", ["the status read", "the post", "the status read, the loop held"])
+async def test_work_still_queued_at_the_deadline_never_runs_late(clock, monkeypatch, caplog, queued):
+    """Both reporter threads busy (a beat still on the wire, a goodbye): what a thread gets to only
+    after the deadline is not run, so nothing is sent after the gateway has stopped."""
+    caplog.set_level(logging.DEBUG, logger="gateway.status_report")
     monkeypatch.setattr(reporter_module, "_STOP_TIMEOUT_S", 0.6)
     receiver, release, stopping, stop_reads, reporters = Receiver(), threading.Event(), [], [], []
 
@@ -262,7 +263,7 @@ async def test_work_still_queued_at_the_deadline_never_runs_late(clock, monkeypa
         return a_status_source()
 
     def take_the_lock(scope, identity):
-        if stopping and queued == "the status read":
+        if stopping and queued.startswith("the status read"):
             occupy_both_threads()
         return gateway_status.acquire_scoped_lock(scope, identity)
 
@@ -270,6 +271,10 @@ async def test_work_still_queued_at_the_deadline_never_runs_late(clock, monkeypa
     reporters.append(make_reporter(receiver, source=source))
     gateway = Gateway(reporters[0], tick=60)
     await gateway.reports(receiver)
+    if queued.endswith("the loop held"):
+        # The threads come free after the deadline, while the loop cannot yet see that it passed.
+        asyncio.get_running_loop().call_later(0.1, time.sleep, 1.0)  # health: allow HX013 -- a loop held past the deadline is the case
+        threading.Timer(0.8, release.set).start()
     try:
         stopping.append(True)
         gateway.stops_at_once()
@@ -280,7 +285,10 @@ async def test_work_still_queued_at_the_deadline_never_runs_late(clock, monkeypa
     await async_wait_until(lambda: not _reporter_threads(), timeout=5, what="the reporter's threads to end")
 
     assert _running(receiver) == [True]
-    assert stop_reads == ([] if queued == "the status read" else [True])
+    reads_the_status = queued == "the post"
+    assert stop_reads == ([True] if reads_the_status else [])
+    said = "stopping not answered" if reads_the_status else "status not read"
+    assert any(said in record.getMessage() for record in caplog.records)  # it got as far as that
     assert _locks() == []
 
 

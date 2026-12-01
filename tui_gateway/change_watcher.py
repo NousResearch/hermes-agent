@@ -197,35 +197,29 @@ _sessions_db_sig_cache: dict[str, tuple[object, tuple | None, bool]] = {}
 _MTIME_FALLBACK = "mtime-fallback"
 
 
-def _session_db_stamp(db_path: Path, wal_path: Path):
-    """Use the same stat to get the mtime and the identity of the database being watched."""
+def _db_identity(db_path: Path):
+    """The database file's ``(st_dev, st_ino)``, None when it is gone: a store swapped in by rename is a
+    different cache key even when its mtime matches."""
     try:
         info = db_path.stat()
     except OSError:
-        return None, _watcher_mtime_ns(wal_path)
-    wal_mtime = _watcher_mtime_ns(wal_path)
-    mtime = info.st_mtime_ns if wal_mtime is None else max(info.st_mtime_ns, wal_mtime)
-    return (info.st_dev, info.st_ino), mtime
+        return None
+    return info.st_dev, info.st_ino
 
 
-def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: None, track_identity=False):
-    """``read(db_path, mtime)``, cached behind the DB/WAL mtime so a watch pass stays stat-only until another
-    process commits. ``read`` returns ``(signature, is_fallback)``. A failed read after a good answer keeps it and
-    leaves the cached mtime stale so the next pass re-reads (answer -> fallback -> answer would broadcast twice);
-    otherwise the answer is ``fallback(mtime)``."""
-    wal_path = db_path.with_name(f"{db_path.name}-wal")
-    if track_identity:
-        identity, mtime = _session_db_stamp(db_path, wal_path)
-        stamp = (identity, mtime)
-    else:
-        mtime = stamp = _newest_mtime_ns((db_path, wal_path))
+def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: None):
+    """``read(db_path, mtime)``, cached behind the DB's identity and DB/WAL mtime so a watch pass stays stat-only
+    until another process commits or replaces the file. ``read`` returns ``(signature, is_fallback)``. A failed
+    read after a good answer keeps it and leaves the cached stamp stale so the next pass re-reads (answer ->
+    fallback -> answer would broadcast twice); otherwise the answer is ``fallback(mtime)``."""
+    identity = _db_identity(db_path)
+    mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
     cache_key = str(db_path)
     cached = cache.get(cache_key)
-    if cached is not None and cached[0] == stamp:
+    if cached is not None and cached[0] == (identity, mtime):
         return cached[1]
-    exists = identity is not None if track_identity else db_path.exists()
-    if not exists:
-        cache[cache_key] = (stamp, None, True)
+    if identity is None:
+        cache[cache_key] = ((identity, mtime), None, True)
         return None
     # Judge the tick before reading: a same-tick commit may be absent from the
     # read's snapshot even if the timestamp has settled by the time it returns.
@@ -236,10 +230,7 @@ def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: 
         if cached is not None and not cached[2]:
             return cached[1]
         signature, is_fallback = fallback(mtime), True
-    if track_identity and not is_fallback:
-        # Separate restored stores even if both committed the same number of changes.
-        signature = (identity, signature)
-    cache[cache_key] = ((identity, settled) if track_identity else settled, signature, is_fallback)
+    cache[cache_key] = ((identity, settled), signature, is_fallback)
     return signature
 
 
@@ -249,7 +240,9 @@ def _session_rows_sig(db_path: Path, mtime):
     with open_persistence_reader(db_path) as persistence:
         revision = persistence.maintenance.session_projection_revision(busy_timeout_s=0.05)
         if revision is not None:
-            return ("revision", revision), False
+            # A revision counts commits, not content: a restored or swapped-in store can tie it, so the
+            # file's identity is part of what it means.
+            return ("revision", _db_identity(db_path), revision), False
         projection = persistence.maintenance.session_projection_digest(busy_timeout_s=0.05)
     if projection is None:
         # A state.db without a readable sessions table (foreign schema, legacy or transient file): keep
@@ -269,9 +262,7 @@ def _session_db_content_sig(db_path: Path):
     digest -> mtime -> digest would broadcast twice.
     """
     return _db_content_sig(
-        db_path, _sessions_db_sig_cache, _session_rows_sig,
-        fallback=lambda mtime: (_MTIME_FALLBACK, mtime), track_identity=True,
-    )
+        db_path, _sessions_db_sig_cache, _session_rows_sig, fallback=lambda mtime: (_MTIME_FALLBACK, mtime))
 
 
 # Filesystem timestamps come from a coarse clock (~4 ms ticks; whole seconds on some filesystems) and

@@ -517,9 +517,23 @@ def _load_anthropic_pool():
 
 
 def _refresh_anthropic_usage_token(stale_token: str) -> Optional[str]:
-    """Force-refresh the pool entry that issued *stale_token*; the new access token or None. Never raises."""
+    """A replacement for the rejected *stale_token*, or None. Never raises.
+
+    Only a pool OAuth entry with refresh material is force-refreshed: the pool benches an entry it
+    cannot refresh, and a usage read must not disable a credential (an env token, a manual login).
+    When no entry holds *stale_token* any more, another process already renewed it: re-read the
+    read-only resolver and take the saved replacement instead of reporting the 401."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH
+
     try:
-        entry = _load_anthropic_pool().try_refresh_matching(api_key_hint=stale_token)
+        pool = _load_anthropic_pool()
+        issuer = next((e for e in pool.entries() if e.runtime_api_key == stale_token), None)
+        if issuer is None:
+            current = (resolve_anthropic_token() or "").strip()
+            return current if current != stale_token and _is_oauth_token(current) else None
+        if issuer.auth_type != AUTH_TYPE_OAUTH or not issuer.refresh_token:
+            return None
+        entry = pool.try_refresh_matching(api_key_hint=stale_token, credential_id=issuer.id)
     except Exception:
         logger.debug("Anthropic usage: pool refresh after 401 failed", exc_info=True)
         return None
@@ -624,8 +638,9 @@ PLUGIN_USAGE_HOOK_DEADLINE_S = 10.0
 
 
 def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: Optional[str]) -> Optional[AccountUsageSnapshot]:
-    """Run the profile hook under the shared deadline; past it → None. Exceptions re-raise in the
-    caller so ``fetch_account_usage`` fails open without a worker-thread traceback on ``/usage``."""
+    """Run the profile hook under the shared deadline. Exceptions, and a hook past the deadline
+    (``TimeoutError``), re-raise in the caller so ``fetch_account_usage`` fails open, names the
+    cause, and prints no worker-thread traceback on ``/usage``."""
     from agent.deadline import run_bounded_sync
     from providers.base import ProviderProfile
 
@@ -634,7 +649,9 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: Optional[
     bounded = run_bounded_sync(
         lambda: profile.fetch_account_usage(base_url=base_url, api_key=api_key),
         PLUGIN_USAGE_HOOK_DEADLINE_S, label="plugin-account-usage")
-    return None if bounded.timed_out else bounded.value
+    if bounded.timed_out:
+        raise TimeoutError(f"provider usage hook exceeded {PLUGIN_USAGE_HOOK_DEADLINE_S:g}s")
+    return bounded.value
 
 
 def describe_fetch_error(exc: BaseException) -> str:

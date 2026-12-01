@@ -168,3 +168,48 @@ def test_collecting_an_env_while_the_profile_env_cache_is_locked_does_not_deadlo
 
     assert not worker.is_alive(), "the collected env's cleanup waited on the lock its thread holds"
     assert synced.wait(10)
+
+
+def test_a_finalizer_registering_while_its_thread_holds_the_drain_lock_does_not_deadlock(tmp_path):
+    """A GC pass inside ``wait_for_finalizers`` (its thread holds the drain lock) can finalize an env
+    that hands off; registering that worker must not wait on the lock its own thread holds."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    cleaned = threading.Event()
+
+    class OtherProfileEnv(BaseEnvironment):
+        def _run_bash(self, cmd_string, *, login=False, timeout=120, stdin_data=None):
+            raise NotImplementedError
+
+        def cleanup(self):
+            cleaned.set()
+
+    token = set_hermes_home_override(tmp_path / "profiles" / "other")
+    try:
+        env = OtherProfileEnv(cwd="/", timeout=1)
+    finally:
+        reset_hermes_home_override(token)
+
+    def finalize_under_the_drain_lock():
+        with teardown_scope._FINALIZERS:
+            env.__del__()
+
+    worker = threading.Thread(target=finalize_under_the_drain_lock, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+
+    assert not worker.is_alive(), "registering the handed-off cleanup waited on its own thread's lock"
+    assert teardown_scope.wait_for_finalizers(timeout=10)
+    assert cleaned.is_set()
+
+
+def test_a_worker_that_fails_to_start_is_not_awaited_at_exit(monkeypatch):
+    def refuse(self):
+        raise RuntimeError("can't create new thread at interpreter shutdown")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    with pytest.raises(RuntimeError):
+        teardown_scope.start_finalizer_worker(lambda: None, name="hermes-env-finalize-refused")
+    monkeypatch.undo()
+
+    assert teardown_scope.wait_for_finalizers(timeout=0.5)

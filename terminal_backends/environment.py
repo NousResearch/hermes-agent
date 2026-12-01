@@ -702,7 +702,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         ``result["output"]``. ``result["cwd_observed"]``/``["cwd"]`` are set only when THIS
         command emitted a marker: a killed/timed-out command emits none. Concurrent callers
         must read ``result["cwd"]`` rather than ``self.cwd``."""
-        pipe_split = _split_cwd_marker(result.get("output", ""), self._pipe_marker) if self._pipe_marker else None
+        pipe_split = self._control_line(result, self._pipe_marker) if self._pipe_marker else None
         if pipe_split is not None:
             statuses, cleaned = pipe_split
             result["output"] = cleaned
@@ -710,7 +710,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 result["pipeline_status"] = [int(s) for s in (statuses or "").split()]
             except ValueError:
                 pass
-        split = _split_cwd_marker(result.get("output", ""), self._cwd_marker)
+        split = self._control_line(result, self._cwd_marker)
         if split is None:
             return
         cwd_path, cleaned = split
@@ -718,6 +718,15 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             result["cwd_observed"] = True
             result["cwd"] = cwd_path
         result["output"] = cleaned
+
+    @staticmethod
+    def _control_line(result: dict, marker: str) -> tuple[str | None, str] | None:
+        """``(value, output without its line)`` for *marker*: as the bounded capture cut it out of
+        the raw stream (its masked output could no longer show the line), else split from the output."""
+        taken = result.get("control_lines", {})
+        if marker in taken:
+            return taken[marker], result.get("output", "")
+        return _split_cwd_marker(result.get("output", ""), marker)
 
     # --- Hooks ---
     def _before_execute(self) -> None:

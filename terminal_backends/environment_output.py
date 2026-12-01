@@ -47,8 +47,9 @@ class _BoundedOutputCollector:
         self._scrubber = scrubber
         # What reads the masked text must not read data the shell printed: the closing
         # ``\n<marker>value<marker>\n`` lines (cwd, pipeline status; a 4-char password can sit in a
-        # path) are held raw and stored unmasked, and the *watch* phrases (lowercase; sudo's own
-        # diagnostics, whose words a password can be) are looked for in the raw text, into ``seen``.
+        # path) are held raw and cut out into ``control_lines`` (marker -> value), never stored where
+        # the window could cut them, and the *watch* phrases (lowercase; sudo's own diagnostics, whose
+        # words a password can be) are looked for in the raw text, into ``seen``.
         self._openers = tuple("\n" + marker for marker in trailing_markers if marker) if scrubber else ()
         self._trail = ""
         self._watch = watch if scrubber else ()
@@ -56,6 +57,7 @@ class _BoundedOutputCollector:
         self._watch_cues = {case(phrase.split()[0]) for phrase in self._watch for case in (str.lower, str.upper, str.title)}
         self._watch_tail = ""
         self.seen: set[str] = set()
+        self.control_lines: dict[str, str | None] = {}
         # The ``\n<marker>value<marker>\n`` line the wrapper prints before the command runs (so it
         # leads the stream) is cut out here, before the head/tail window can truncate it.
         self._control_marker = control_marker
@@ -196,7 +198,7 @@ class _BoundedOutputCollector:
         return len(raw) - held
 
     def _release_trail(self) -> None:
-        """The stream ended: scrub the held text around its control lines, which are stored raw."""
+        """The stream ended: scrub the held text around its control lines, which are cut out."""
         trail, self._trail = self._trail, ""
         while trail:
             at = self._next_opener(trail, 0)
@@ -208,7 +210,7 @@ class _BoundedOutputCollector:
             line_end = trail.find("\n", close + len(marker))
             end = line_end + 1 if line_end != -1 else len(trail)
             self._store_locked(self._scrubber.feed(trail[:at]) + self._scrubber.flush())
-            self._store_locked(trail[at:end])
+            self.control_lines[marker] = trail[at + len(marker) + 1:close] or None  # the last one wins
             trail = trail[end:]
 
     def _store_locked(self, text: str) -> None:
@@ -332,6 +334,8 @@ def _finalize_wait_result(collector: _BoundedOutputCollector, rendered: str, ret
     result = {"output": rendered, "returncode": returncode}
     if collector.seen:
         result["raw_signals"] = sorted(collector.seen)
+    if collector.control_lines:
+        result["control_lines"] = dict(collector.control_lines)
     spill = collector.close_spill()
     if spill:
         result["output_total_chars"] = collector.total_chars

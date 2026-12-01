@@ -98,9 +98,10 @@ def test_web_search_memo_never_crosses_profiles(monkeypatch):
     home_a = Path(os.environ["HERMES_HOME"])
     home_b = home_a / "profiles" / "b"
     home_b.mkdir(parents=True)
+    web_config = json.dumps({"web": {"search_backend": "memotest", "keyless_rescue": False}})
     for home, env in ((home_a, "MEMOTEST_API_KEY=key-a\n"), (home_b, "")):
-        (home / "config.yaml").write_text("web:\n  search_backend: memotest\n  keyless_rescue: false\n")
-        (home / ".env").write_text(env)
+        (home / "config.yaml").write_text(web_config, encoding="utf-8")
+        (home / ".env").write_text(env, encoding="utf-8")
 
     seen_keys = []
 

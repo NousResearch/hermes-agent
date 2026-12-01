@@ -759,8 +759,7 @@ async def _start_gateway_listener_and_runner(
         # could register a provider failed to load, or plugin loading had not finished) keeps status 1. The gateway leaves through
         # os._exit, which never prints a SystemExit, so print the message where a service manager
         # records it (journal, launchd's log file) even under --quiet.
-        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
-        code = 1 if refusal.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
+        code = refusal.exit_status
         message = str(refusal.code)
         logger.error("Gateway exiting %d: %s", code, message.strip().splitlines()[0])
         print(message, file=sys.stderr, flush=True)
@@ -847,7 +846,7 @@ def _start_gateway_early_environment_probe() -> None:
         agent_cfg = load_config_readonly().get("agent")
         if isinstance(agent_cfg, dict) and not agent_cfg.get("environment_probe", True):
             return
-        from tools.env_probe import warm_environment_probe_async
+        from agent.environment_probe import warm_environment_probe_async
         warm_environment_probe_async()
     except Exception:
         logger.debug("early environment probe did not start", exc_info=True)

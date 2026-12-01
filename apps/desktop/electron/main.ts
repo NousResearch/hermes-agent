@@ -185,6 +185,7 @@ import {
 import { applyConnectionConfigAtomically } from './connection-config-apply'
 import { sanitizeConnectionProfiles } from './connection-profiles'
 import {
+  adoptSshOwnerToken,
   backendScopeKey,
   backendScopePrefix,
   buildAgentRoster,
@@ -209,6 +210,7 @@ import {
   type SharedRegistryProfileScope,
   shouldDeferLocalEnumeration,
   shouldRetrySshInventory,
+  sshReuseTokenEnvelope,
   updateEligibility,
   upsertConnection
 } from './connection-registry'
@@ -7381,7 +7383,7 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
         return requestWithOauthFallback(connection.baseUrl, {
           ensureNativeAccessToken,
           requestWithBearer: (bearer: string): Promise<GatewayFileSaveResult> =>
-            downloadViaTokenToFile(url, null, context, deps, { bearer }),
+            downloadViaTokenToFile(url, null, context, deps, { bearer, remoteHeaders: headersForRemoteRequest(url) }),
           requestWithCookie: (): Promise<GatewayFileSaveResult> =>
             downloadViaOauthSessionToFile<Session>(url, context, {
               ...deps,
@@ -7409,7 +7411,7 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
         )
       }
 
-      return downloadViaTokenToFile(url, connection.token ?? null, context, deps)
+      return downloadViaTokenToFile(url, connection.token ?? null, context, deps, { remoteHeaders: headersForRemoteRequest(url) })
     },
     readDataUrl: (requestPath: string): Promise<string> => readGatewayFileDataUrl(connection, requestPath)
   })
@@ -8268,7 +8270,7 @@ function writeDesktopConnectionsRegistry(registry) {
  * sanitizeDesktopConnectionConfig.
  */
 function sanitizeRegistryConnection(entry) {
-  const { token, headers, ...rest } = entry
+  const { token, headers, ownerTokens: _ownerTokens, ...rest } = entry
   const decrypted = decryptDesktopSecret(token)
   // Last-known stable backend identity (from roster enumeration / Test) so
   // Settings can hint "Same backend as <label>" on connections that are two
@@ -9198,12 +9200,13 @@ async function effectiveSshConfigFingerprint(sshConfig) {
 async function bootstrapSshConnection(
   profile,
   sshConfig,
-  reuseToken,
+  reuseSource, // the route/entry holding this owner's reuse-token envelope
   source,
   resolvedEffectiveFingerprint?,
   metadata: any = {}
 ) {
   const scope = sshScopeKey(profile)
+  const reuseToken = decryptDesktopSecret(sshReuseTokenEnvelope(reuseSource, sshOwnershipKey(profile)))
   const effectiveConfigFingerprint = resolvedEffectiveFingerprint || (await effectiveSshConfigFingerprint(sshConfig))
   const resolvedConfig = { ...sshConfig, effectiveConfigFingerprint }
   const fingerprint = sshConfigFingerprint(scope, resolvedConfig)
@@ -9468,15 +9471,12 @@ function persistSshConnectionToken(profile, source, token, registryConnectionId 
     const encrypted = encryptDesktopSecret(token)
 
     // A primary legacy route can also be qualified with a stable registry id.
-    // Mirror the adopted per-serve token to both stores so the next primary
-    // launch and a later registry-scoped launch reuse the same owned process.
-    if (id) {
-      const registry = readDesktopConnectionsRegistry()
-      const entry = registry.connections.find(c => c.id === id)
+    // Mirror the adopted per-serve token to both stores (the registry keys it
+    // by owner: one serve + lock per profile, #142454) for the next launch.
+    const adopted = id && adoptSshOwnerToken(readDesktopConnectionsRegistry(), id, sshOwnershipKey(profile), encrypted)
 
-      if (entry && entry.kind === 'ssh') {
-        writeDesktopConnectionsRegistry(upsertConnection(registry, { ...entry, token: encrypted }))
-      }
+    if (adopted) {
+      writeDesktopConnectionsRegistry(adopted)
     }
 
     if (!persistence.legacySource) {
@@ -9548,7 +9548,7 @@ async function resolveRemoteBackend(
     const connection = await bootstrapSshConnection(
       persistenceSource === 'profile' ? profileKey : null,
       sshConfig,
-      decryptDesktopSecret(source.token),
+      source,
       persistenceSource,
       undefined,
       {
@@ -9591,7 +9591,7 @@ async function resolveRemoteBackend(
     connection = await bootstrapSshConnection(
       route.source === 'profile' ? profile : null,
       route.ssh,
-      decryptDesktopSecret(route.token),
+      route,
       route.source,
       undefined,
       {
@@ -10356,7 +10356,7 @@ async function connectRegistryBackend(
     const connection = await bootstrapSshConnection(
       key,
       sshConfig,
-      decryptDesktopSecret(source.token),
+      source,
       tokenPersistenceSource || `registry:${source.id}`,
       resolvedEffectiveFingerprint ? await resolvedEffectiveFingerprint : undefined,
       {
@@ -10801,7 +10801,7 @@ async function updateManagedSshConnection(source, correlationId) {
       }
 
       const scopedSource = scope.reuseToken
-        ? { ...sourceSnapshot, token: encryptDesktopSecret(scope.reuseToken) }
+        ? { ...sourceSnapshot, ownerTokens: undefined, token: encryptDesktopSecret(scope.reuseToken) }
         : sourceSnapshot
 
       if (scope.primary) {

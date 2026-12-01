@@ -208,6 +208,13 @@ def rule_applies(rule: Rule, path: str) -> bool:
     return not _matches(path, rule.exclude)
 
 
+def rule_applies_after_a_move(rule: Rule, path: str) -> bool:
+    """Whether a base file's hits of ``rule`` are counted: its ``include`` scope aside, because code that moves
+    from outside that scope into it keeps the violations it had. A hit counts only for the head unit the
+    comparison pairs it with, so a file that stays where it is is judged by ``rule_applies`` alone."""
+    return not _matches(path, rule.exclude)
+
+
 def in_scope(path: str) -> str | None:
     """Language of a tracked path the engine measures, or None."""
     if path.endswith(".py"):

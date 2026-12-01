@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) Недопустимое число {value} — используйте /undo или /undo N."
     removes_last_exchange: "Это удалит из истории последний обмен «пользователь/ассистент»."
     removes_last_turns: "Это удалит из истории последние ходы пользователя: {count}."
+  viewer_turn:
+    continued_on: "── продолжено в {surface} ──"
+    continued_elsewhere: "── продолжено в другом месте ──"
   resume:
     tool_calls_one: "[{count} вызов инструмента: {names}]"
     tool_calls_other: "[вызовов инструментов: {count}: {names}]"

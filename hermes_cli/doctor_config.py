@@ -235,16 +235,19 @@ _VENDOR_SLUG_PROVIDERS = {
 
 
 def _provider_has_credentials(runtime_provider: str) -> bool:
-    """Only API-key providers in PROVIDER_REGISTRY are checked — OAuth/SDK/custom providers have their own
-    checks elsewhere, and get_auth_status() returns a bare {logged_in: False} for anything it doesn't dispatch."""
+    """Only API-key providers in PROVIDER_REGISTRY, plus openrouter, are checked; OAuth/SDK/custom providers have
+    their own checks elsewhere. Each answer is the runtime's own lookup: openrouter (absent from the registry)
+    through auto-detection's env-key / sk-or- OPENAI_API_KEY / credential-pool check, the rest through
+    ``provider_has_credentials`` (env and .env keys, auth status, credential pool), so a ``hermes auth add``
+    key counts."""
+    from hermes_cli.auth import PROVIDER_REGISTRY, _openrouter_auto_detected
+    from hermes_cli.config import get_env_value
+    from hermes_cli.models_detect import provider_has_credentials
     if runtime_provider == "openrouter":
-        from hermes_cli.config import get_env_value
-        return any(str(get_env_value(k) or "").strip() for k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY"))
-    from hermes_cli.auth import PROVIDER_REGISTRY, get_auth_status
+        return _openrouter_auto_detected(lambda name: str(get_env_value(name) or ""))
     pconfig = PROVIDER_REGISTRY.get(runtime_provider)
     if pconfig and getattr(pconfig, "auth_type", "") == "api_key":
-        status = get_auth_status(runtime_provider) or {}
-        return bool(status.get("configured") or status.get("logged_in") or status.get("api_key"))
+        return provider_has_credentials(runtime_provider)
     return True
 
 

@@ -1,4 +1,4 @@
-# tools/ + toolsets.py + model_tools.py — model tools
+# tools/ — model tools
 
 Applies on top of the root `AGENTS.md`: settle the **Footprint Ladder** before adding anything here.
 Most capabilities should NOT be core tools. Long-form: `website/docs/developer-guide/adding-tools.md`,
@@ -8,7 +8,7 @@ Most capabilities should NOT be core tools. Long-form: `website/docs/developer-g
 
 `tools/registry.py` imports one `tools/` module at module top, `tools/context.py`, and is imported
 by every tool file; each `tools/*.py` calls
-`registry.register()` at import time; `model_tools.py` imports the registry and triggers discovery
+`registry.register()` at import time; `tools/schemas.py` imports the registry and triggers discovery
 (`discover_builtin_tools()`), then `run_agent.py`, `cli.py`, `batch_runner.py`, `environments/`
 consume it. Discovery imports the modules listed in `registry.py::_TOOL_MODULES`, in order;
 `just check` (`scripts/check_tool_discovery.py`) fails when a `tools/` file with a top-level
@@ -25,7 +25,7 @@ private vision check.
 
 For custom/local-only tools do NOT edit core: create `~/.hermes/plugins/<name>/plugin.yaml` +
 `__init__.py` and call `ctx.register_tool(...)`; plugin toolsets are discovered automatically and
-toggled without touching `tools/` or `toolsets.py` (`plugins/AGENTS.md`).
+toggled without touching `tools/` (`plugins/AGENTS.md`).
 
 1. `tools/your_tool.py`:
    ```python
@@ -40,7 +40,7 @@ toggled without touching `tools/` or `toolsets.py` (`plugins/AGENTS.md`).
    ```
 2. `tools/registry.py`: add `"tools.your_tool"` to `_TOOL_MODULES`. **Required**: discovery imports
    nothing else.
-3. `toolsets.py`: add the name to `_HERMES_CORE_TOOLS` (all platforms) or a new toolset. **Required**
+3. `tools/toolsets.py`: add the name to `_HERMES_CORE_TOOLS` (all platforms) or a new toolset. **Required**
    — discovery registers the schema, but a tool is only exposed if a toolset names it.
    `_HERMES_CORE_TOOLS` is the default bundle every platform's base toolset inherits, not dead code.
 
@@ -48,7 +48,7 @@ Rules for tool code:
 - **Schema descriptions must not name tools from other toolsets** (a browser tool saying "prefer
   web_search"). Those tools may be unavailable (missing key, disabled toolset) and the model
   hallucinates calls to them. Cross-references are added dynamically in `get_tool_definitions()` in
-  `model_tools.py` — see the `browser_cdp` / `execute_code` post-processing blocks.
+  `tools/schemas.py` — see `_DYNAMIC_SCHEMA_REWRITERS`.
 - **Paths in schema descriptions use `display_hermes_home()`** (schema is built at import; under
   multiplex it shows the launch home, which is display-only). **State files use `get_hermes_home()`**
   at call time, never `Path.home()/.hermes` and never a module constant, so each served profile gets
@@ -65,12 +65,12 @@ Rules for tool code:
   `_load_enabled_toolsets(platform)` (root: capability is a property of the SESSION).
 - **Agent-level tools** (`todo`, `memory`) are intercepted before `handle_function_call()` via the
   `INLINE_TOOL_EXECUTORS` table (`agent/inline_tool_executors.py`; `agent/AGENTS.md`).
-- **`_last_resolved_tool_names`** is a process-global in `model_tools.py`; `_run_single_child()` in
+- **`_last_resolved_tool_names`** is a process-global in `tools/schemas.py`; `_run_single_child()` in
   `agent/subagents/spawn.py` saves/restores it around child runs — readers may see it stale mid-delegation.
 - New tools integrate with existing setup UX (`hermes tools`, `hermes setup`, auto-install) rather
   than a raw env var; secrets go in `OPTIONAL_ENV_VARS` (`hermes_cli/AGENTS.md`).
 
-## Toolsets (`toolsets.py`)
+## Toolsets (`tools/toolsets.py`)
 
 Single `TOOLSETS` dict. Keys today: `browser, clarify, code_execution, cronjob, debugging,
 delegation, discord, discord_admin, file, image_gen,

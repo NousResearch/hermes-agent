@@ -515,7 +515,7 @@ def _format_interrupted_output(stdout_text: str) -> str:
 def _sanitize_output_text(text: str) -> str:
     """ANSI strip + secret redaction for tool-bound output text. Output often echoes source/config,
     so redact_code_output keeps code_file=True except on env-dump-shaped lines."""
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
     from agent.redact import redact_code_output
     return redact_code_output(strip_ansi(text))
 

@@ -1498,7 +1498,7 @@ def _session_info(agent, session: dict | None = None) -> dict:
     live_agent = agent is not None and not sess.get("_compute_host_active")
     if live_agent:
         with contextlib.suppress(Exception):
-            from model_tools import get_toolset_for_tool
+            from tools.schemas import get_toolset_for_tool
             info["tools"] = {}
             for t in getattr(agent, "tools", []) or []:
                 name = t["function"]["name"]
@@ -1572,7 +1572,7 @@ def _schedule_mcp_late_refresh(sid: str, agent) -> None:
             if int(getattr(agent, "_user_turn_count", 0) or 0) > 0 or int(getattr(agent, "_api_call_count", 0) or 0) > 0:
                 return  # conversation started: a rebuild would invalidate the cached prompt prefix
             try:
-                from tools.mcp_tool_agent import refresh_agent_mcp_tools
+                from agent.tool_snapshot import refresh_agent_mcp_tools
                 added = refresh_agent_mcp_tools(agent, quiet_mode=True)
             except Exception as exc:
                 logger.warning("Late MCP refresh: tool snapshot rebuild failed for %s: %s", sid, exc)

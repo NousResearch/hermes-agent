@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) Geçersiz sayı {value} — /undo veya /undo N kullanın."
     removes_last_exchange: "Bu işlem son kullanıcı/asistan alışverişini geçmişten kaldırır."
     removes_last_turns: "Bu işlem son {count} kullanıcı turunu geçmişten kaldırır."
+  viewer_turn:
+    continued_on: "── {surface} üzerinde devam edildi ──"
+    continued_elsewhere: "── başka bir yerde devam edildi ──"
   resume:
     tool_calls_one: "[{count} araç çağrısı: {names}]"
     tool_calls_other: "[{count} araç çağrısı: {names}]"

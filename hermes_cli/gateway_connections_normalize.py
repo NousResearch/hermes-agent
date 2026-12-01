@@ -262,6 +262,17 @@ def _remote_like_clean(clean: dict, entry: dict, kind: str) -> Optional[str]:
     return None
 
 
+_SSH_OWNERSHIP_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def normalize_ssh_owner_tokens(value: Any) -> Optional[dict]:
+    """``normalizeSshOwnerTokens``: per-owner reuse-token envelopes keyed by SSH ownership id (#142454)."""
+    if not isinstance(value, dict):
+        return None
+    kept = {k: v for k, v in value.items() if isinstance(k, str) and _SSH_OWNERSHIP_ID_RE.match(k) and v is not None}
+    return kept or None
+
+
 def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     ssh = normalize_ssh_config({**entry, "mode": "ssh"})
     if not ssh:
@@ -269,6 +280,9 @@ def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     clean.update(_ssh_fields(ssh))
     if "token" in entry:
         clean["token"] = entry["token"]
+    owner_tokens = normalize_ssh_owner_tokens(entry.get("ownerTokens"))
+    if owner_tokens:
+        clean["ownerTokens"] = owner_tokens
     return None
 
 
@@ -473,9 +487,17 @@ def connection_dial_fields_changed(before: dict, after: dict) -> bool:
     return before.get("token") != after.get("token") or before.get("headers") != after.get("headers")
 
 
+def _keep_owner_tokens(entry: dict, stored: dict) -> dict:
+    """Edit payloads never carry the per-owner reuse tokens, so an ssh edit keeps the stored set."""
+    if entry.get("kind") == "ssh" and stored.get("kind") == "ssh" and "ownerTokens" not in entry \
+            and stored.get("ownerTokens"):
+        return {**entry, "ownerTokens": stored["ownerTokens"]}
+    return entry
+
+
 def upsert_connection(registry: dict, entry: dict) -> dict:
     ids = [c["id"] for c in registry["connections"]]
-    connections = ([entry if c["id"] == entry["id"] else c for c in registry["connections"]]
+    connections = ([_keep_owner_tokens(entry, c) if c["id"] == entry["id"] else c for c in registry["connections"]]
                    if entry["id"] in ids else [*registry["connections"], entry])
     return {**registry, "connections": connections}
 

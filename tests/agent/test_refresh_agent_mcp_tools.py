@@ -15,7 +15,7 @@ import types
 import pytest
 
 from tools.mcp import client as mcp_tool
-from tools import mcp_tool_agent as _mcp_agent
+from agent import tool_snapshot as _mcp_agent
 
 
 def _tool(name):
@@ -38,8 +38,8 @@ def test_refresh_adds_late_landing_tools(monkeypatch):
     new_defs = [_tool(n) for n in ("read_file", "terminal", "mcp_granola_get_account_info")]
     monkeypatch.setattr(mcp_tool, "get_tool_definitions", lambda **kw: new_defs, raising=False)
     # get_tool_definitions is imported inside the helper from model_tools, so patch there too.
-    import model_tools
-    monkeypatch.setattr(model_tools, "get_tool_definitions", lambda **kw: new_defs)
+    from tools import schemas as tool_schemas
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", lambda **kw: new_defs)
 
     added = _mcp_agent.refresh_agent_mcp_tools(agent)
 
@@ -49,7 +49,7 @@ def test_refresh_adds_late_landing_tools(monkeypatch):
 
     side = _agent(["read_file", "terminal"])
     side.side_agent = True
-    monkeypatch.setattr(model_tools, "get_tool_definitions",
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions",
                         lambda **kw: new_defs + [_tool("manage_connections")])
 
     _mcp_agent.refresh_agent_mcp_tools(side)
@@ -83,11 +83,11 @@ def test_refresh_preserves_memory_provider_and_context_engine_tools(monkeypatch)
     )
     agent._context_engine_tool_names = {"lcm_grep"}
 
-    import model_tools
+    from tools import schemas as tool_schemas
     # The registry now ALSO has a newly-connected MCP tool, but does NOT contain
     # the memory/context tools (they're never in get_tool_definitions output).
     monkeypatch.setattr(
-        model_tools, "get_tool_definitions",
+        tool_schemas, "get_tool_definitions",
         lambda **kw: [_tool("read_file"), _tool("mcp_new_server_tool")],
     )
 
@@ -114,9 +114,9 @@ def test_refresh_does_not_reinject_disabled_memory_provider_tools(monkeypatch, d
         ]
     )
 
-    import model_tools
+    from tools import schemas as tool_schemas
     monkeypatch.setattr(
-        model_tools,
+        tool_schemas,
         "get_tool_definitions",
         lambda **kw: [_tool("read_file")],
     )
@@ -137,9 +137,9 @@ def test_refresh_respects_context_engine_toolset_gate(monkeypatch):
     )
     agent._context_engine_tool_names = set()
 
-    import model_tools
+    from tools import schemas as tool_schemas
     monkeypatch.setattr(
-        model_tools, "get_tool_definitions",
+        tool_schemas, "get_tool_definitions",
         lambda **kw: [_tool("read_file"), _tool("mcp_new_tool")],
     )
 
@@ -172,8 +172,8 @@ def test_refresh_is_thread_safe_under_concurrent_calls(monkeypatch):
         with flip_lock:
             return list(next(flip))
 
-    import model_tools
-    monkeypatch.setattr(model_tools, "get_tool_definitions", _gtd)
+    from tools import schemas as tool_schemas
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", _gtd)
 
     errors = []
 
@@ -234,9 +234,9 @@ def _registered(monkeypatch, names):
 
 
 def _serve(monkeypatch, defs):
-    import model_tools
+    from tools import schemas as tool_schemas
 
-    monkeypatch.setattr(model_tools, "get_tool_definitions", lambda **kw: list(defs))
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", lambda **kw: list(defs))
 
 
 def test_preserve_prefix_carries_a_flapping_tool_forward(monkeypatch):
@@ -470,7 +470,7 @@ def test_a_pin_never_re_adds_a_tool_this_sessions_config_excludes(monkeypatch):
     """A pin from a surface where ``terminal`` was allowed must not hand it back where config
     disables it, nor ``browser_exec`` (host Python) once ``terminal`` is gone. A client-surface
     tool (``focus_pane``) is still carried: no config choice removed it here."""
-    import model_tools
+    import tools.schemas
 
     monkeypatch.setattr(_mcp_agent, "persist_agent_tool_names", lambda agent: None)
     pin = {"version": _mcp_agent.tool_pin_version(),
@@ -486,7 +486,7 @@ def test_a_pin_never_re_adds_a_tool_this_sessions_config_excludes(monkeypatch):
 def test_reprobe_tool_availability_drops_cached_check_fn_verdicts(monkeypatch):
     """/reload-mcp is the explicit hatch: a cached False must be re-probed."""
     from tools import registry as registry_mod
-    import model_tools
+    from tools import schemas as tool_schemas
 
     verdict = {"ok": False}
 
@@ -497,13 +497,13 @@ def test_reprobe_tool_availability_drops_cached_check_fn_verdicts(monkeypatch):
     assert registry_mod._check_fn_cached(probe) is False
     verdict["ok"] = True
     assert registry_mod._check_fn_cached(probe) is False  # TTL cache replays stale verdict
-    with model_tools._tool_defs_cache_lock:
-        model_tools._tool_defs_cache[("sentinel",)] = []
+    with tool_schemas._tool_defs_cache_lock:
+        tool_schemas._tool_defs_cache[("sentinel",)] = []
 
     _mcp_agent.reprobe_tool_availability()
 
     assert registry_mod._check_fn_cached(probe) is True
-    assert ("sentinel",) not in model_tools._tool_defs_cache
+    assert ("sentinel",) not in tool_schemas._tool_defs_cache
 
 
 # ---------------------------------------------------------------------------

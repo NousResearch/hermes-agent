@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) Ongeldige getal {value} — gebruik /undo of /undo N."
     removes_last_exchange: "Dit verwyder die laaste gebruiker/assistent-uitruiling uit die geskiedenis."
     removes_last_turns: "Dit verwyder die laaste {count} gebruikersbeurte uit die geskiedenis."
+  viewer_turn:
+    continued_on: "── voortgesit op {surface} ──"
+    continued_elsewhere: "── elders voortgesit ──"
   resume:
     tool_calls_one: "[{count} gereedskapsoproep: {names}]"
     tool_calls_other: "[{count} gereedskapsoproepe: {names}]"

@@ -1154,6 +1154,10 @@ class MessageRepository(Protocol):
         """Whether an unobserved active or compaction-archived ``user`` row of the session carries ``display_metadata.gateway_input_owner == owner``."""
         ...
 
+    def gateway_input_owner_row(self, session_id: SessionId, owner: str) -> Optional[MessageId]:
+        """The id of the newest unobserved active ``user`` row of the session carrying ``display_metadata.gateway_input_owner == owner``, or ``None``."""
+        ...
+
     def latest_conversation_boundary(self, peer: ConversationPeer) -> Optional[int]:
         """The peer's conversation generation (reset boundaries crossed by its sessions), or ``None`` when never reset or a peer component is empty."""
         ...

@@ -380,14 +380,18 @@ def _unsuppress_provider_sources(provider: str) -> None:
 
 
 def _add_api_key_credential(args, provider: str, pool) -> PooledCredential:
+    # Through ``_ask``: a closed stdin or Ctrl-C/Ctrl-D at either prompt is "no answer", which
+    # ends on a clean exit with nothing saved, not a traceback.
     token = ((getattr(args, "api_key", None) or "").strip()
-             or masked_secret_prompt("Paste your API key: ").strip())
+             or _ask("Paste your API key: ", masked_secret_prompt) or "")
     if not token:
         raise SystemExit("No API key provided.")
     default_label = f"api-key-{len(pool.entries()) + 1}"
     label = (getattr(args, "label", None) or "").strip()
     if not label and sys.stdin.isatty():
-        label = line_input(f"Label (optional, default: {default_label}): ").strip()
+        label = _ask(f"Label (optional, default: {default_label}): ", line_input)
+        if label is None:
+            raise SystemExit("Cancelled; no credential added.")
     label = label or default_label
     entry = PooledCredential(
         provider=provider, id=uuid.uuid4().hex[:6], label=label, auth_type=AUTH_TYPE_API_KEY,
@@ -700,7 +704,7 @@ def auth_status_command(args) -> None:
         return
     if moved := _moved_auth_hint("status", provider):
         raise SystemExit(moved)
-    if provider in auth_mod.SINGLE_USE_REFRESH_POOL_PROVIDERS:
+    if auth_mod.uses_single_use_refresh_grants(provider):
         load_pool(provider)  # runs the forked-grant heal first so the report reflects the consolidated grant
     status = auth_mod.get_auth_status(provider)
     _print_oauth_heal_notices()
@@ -743,7 +747,57 @@ def auth_logout_command(args) -> None:
         return
     if moved := _moved_auth_hint("logout", _normalize_provider(raw_provider or "")):
         raise SystemExit(moved)
+    if target_sub := str(getattr(args, "sub", None) or "").strip():
+        # The built-in logout clears the provider's whole credential set; refuse before touching it.
+        provider = _normalize_provider(raw_provider or "") or raw_provider
+        raise SystemExit(
+            f"Provider '{provider}' does not support targeted logout with --sub {target_sub!r}; "
+            f"nothing was changed. Use `hermes auth remove {provider} <target>` to remove one "
+            f"credential, or run `hermes auth logout {provider}` without --sub to log out entirely."
+        )
     auth_mod.logout_command(SimpleNamespace(provider=raw_provider))
+
+
+def _profile_disconnect_account(provider: str, sub: str | None) -> bool:
+    """Run the provider profile's ``disconnect_account(mode="disconnect", sub=...)`` — the same hook
+    Desktop/webapp call — so a plugin implements disconnect once. False = the profile declares none."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider) if provider else None
+    disconnect_fn = getattr(profile, "disconnect_account", None)
+    if not callable(disconnect_fn):
+        return False
+    target_sub = str(sub or "").strip() or None
+    try:
+        outcome: dict[str, Any] = dict(disconnect_fn(mode="disconnect", sub=target_sub) or {})
+    except SystemExit:
+        raise
+    except Exception as exc:
+        raise SystemExit(f"{provider} disconnect failed: {type(exc).__name__}: {exc}") from exc
+    from hermes_cli.auth_plugin_providers import disconnect_refusal
+
+    if refused := disconnect_refusal(outcome, provider):
+        raise SystemExit(f"{refused[1]} Nothing was disconnected.")
+    revoked = outcome.get("revoked")
+    suffix = "" if revoked is None else (" (remote access revoked)" if revoked else " (remote revocation not confirmed)")
+    print(f"Disconnected {provider}{suffix}.")
+    return True
+
+
+def auth_disconnect_command(args) -> None:
+    """``hermes auth disconnect <provider> [--sub SUB]``: revoke remote grant + wipe local credentials."""
+    raw_provider = getattr(args, "provider", None)
+    provider = _normalize_provider(raw_provider or "")
+    if dispatch_plugin_auth("disconnect", args, provider):
+        return
+    if _profile_disconnect_account(provider, getattr(args, "sub", None)):
+        return
+    if moved := _moved_auth_hint("disconnect", provider):
+        raise SystemExit(moved)
+    raise SystemExit(
+        f"Provider '{provider or raw_provider}' does not support remote account disconnection via "
+        f"`hermes auth disconnect`. Use `hermes auth logout {provider or raw_provider}` instead."
+    )
 
 
 def _print_bedrock_status() -> None:
@@ -933,7 +987,7 @@ def auth_upgrade_command(args) -> None:
 _AUTH_ACTIONS = {
     "add": auth_add_command, "list": auth_list_command, "remove": auth_remove_command,
     "reset": auth_reset_command, "priority": auth_priority_command, "refresh": auth_refresh_command, "status": auth_status_command,
-    "logout": auth_logout_command, "upgrade": auth_upgrade_command}
+    "logout": auth_logout_command, "disconnect": auth_disconnect_command, "upgrade": auth_upgrade_command}
 
 
 def auth_command(args) -> None:

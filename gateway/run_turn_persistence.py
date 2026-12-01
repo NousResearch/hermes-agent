@@ -850,13 +850,16 @@ class GatewayTurnPersistenceMixin:
         await self._hmwa_stop_typing_for_turn(event, source)
         logger.exception("Agent error in session %s", session_key)
         status_code = getattr(e, "status_code", None)
-        from gateway.run_turn_context_overflow import is_context_overflow_exception
-        if is_context_overflow_exception(e, prepared.history, getattr(session_entry, "last_prompt_tokens", 0)):
+        from gateway.run_turn_context_overflow import is_content_policy_exception, is_context_overflow_exception
+        last_prompt_tokens = getattr(session_entry, "last_prompt_tokens", 0)
+        if is_context_overflow_exception(e, prepared.history, last_prompt_tokens):
             # Context overflow / payload too large: a deterministic rejection (#107567), and the same
             # no-grow rule as the persist path (#1630) — nothing is written into an oversized session.
             from gateway.run import _context_overflow_reply
             from gateway.session_results import record_unexecuted_failure
             return record_unexecuted_failure(_context_overflow_reply())
+        if is_content_policy_exception(e, prepared.history, last_prompt_tokens):
+            return await self._hmwa_content_policy_error_reply(e, event, source, session_entry, session_key, prepared)
         # Replay can coalesce inputs; only this input's durable marker establishes ownership.
         try:
             if prepared.message_text is not None and session_entry is not None:
@@ -878,7 +881,7 @@ class GatewayTurnPersistenceMixin:
             from agent.turn_failure_copy import relogin_command_hint
 
             _turn_agent = getattr(self._session_state(session_key).turn, "agent", None)
-            status_hint = t(_hint_key, relogin=relogin_command_hint(getattr(_turn_agent, "provider", None)))
+            status_hint = t(_hint_key, relogin=relogin_command_hint(getattr(_turn_agent, "provider", None), _turn_agent))
         elif status_code == 429:
             # Plan usage limit (resets on a schedule) vs a transient rate limit
             _err_json = {}
@@ -911,6 +914,40 @@ class GatewayTurnPersistenceMixin:
         return record_unexecuted_failure(self._hmwa_add_failed_turn_notice(
             t("gateway.errors.generic_failed_with_hint", hint=status_hint), PARTIAL_FAILED_TURN_NOTICE,
         ), error=local_error)
+
+    async def _hmwa_content_policy_error_reply(self, e, event, source, session_entry, session_key, prepared):
+        """An escaped safety-filter block: the same outcome as a refusal the agent stamps itself. The
+        user's message stays in the chat as the greyed refused notice but leaves the model's replay
+        (``_hmwa_retain_content_policy_refused_turn``); a replayed refused message re-trips the filter
+        on every later turn. The reply is the refusal copy, not a /retry offer."""
+        store = self.async_session_store
+        try:
+            if prepared.message_text is not None and session_entry is not None:
+                if not await store.has_input_owner(prepared.persistence_session_id, prepared.persistence_owner):
+                    await store.append_to_transcript(
+                        session_entry.session_id, self._hmwa_user_transcript_entry(event, prepared, time.time()))
+                # This input's own row on the live continuation, never the newest user turn: that can
+                # be an earlier exchange, a mid-turn correction, or sit on a parent compression closed.
+                located = await store.live_input_row(prepared.persistence_session_id, prepared.persistence_owner)
+                if located is None:
+                    logger.warning("content-policy refusal: no active row for the refused input in %s; "
+                                   "the chat may stay locked until the user runs /undo", session_entry.session_id)
+                else:
+                    await self._hmwa_retain_content_policy_refused_turn(located[0], session_key, located[1])
+        except Exception:
+            logger.debug("Failed to retain the refused user message after agent exception", exc_info=True)
+        from agent.api_error_summary import ApiErrorSummaryMixin
+        from agent.turn_failure_copy import content_policy_copy, provider_label_for
+        from gateway.session_results import record_unexecuted_failure
+        if not automatic_notices_allowed(source):
+            record_unexecuted_failure(t("gateway.errors.generic_failed"))
+            return None
+        turn_agent = getattr(self._session_state(session_key).turn, "agent", None)
+        provider = getattr(turn_agent, "provider", None)
+        label = provider_label_for(provider) if provider else "The provider"
+        return record_unexecuted_failure(
+            "⚠️ " + content_policy_copy(label=label, summary=ApiErrorSummaryMixin._summarize_api_error(e)),
+            "content_policy_blocked")
 
     def _hmwa_discard_stale_result(self, source, _quick_key, run_generation):
         """A newer run generation superseded this turn: drop its deferred post-delivery callback."""

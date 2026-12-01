@@ -125,7 +125,7 @@ class TestBuildSessionContextPrompt:
         try:
             with patch("tools.mcp.discovery.get_registered_mcp_server_names", return_value=[]), \
                     patch("hermes_cli.config.load_config", return_value={}), \
-                    patch("hermes_cli.tools_config._get_platform_tools", return_value=["slack"]):
+                    patch("tools.toolsets._get_platform_tools", return_value=["slack"]):
                 assert _slack_tools_loaded() is False
         finally:
             ss.reset_secret_scope(token)

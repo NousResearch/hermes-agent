@@ -2,7 +2,7 @@
 
 ``restore_agent_tool_prefix`` keeps a pinned tool's bytes so tools[] (the head of every request)
 stays cached. Once the restore drops a pinned tool that prefix has moved anyway, so a survivor whose
-description is derived from the other tool names (``model_tools._DYNAMIC_SCHEMA_REWRITERS``) must
+description is derived from the other tool names (``tools.schemas._DYNAMIC_SCHEMA_REWRITERS``) must
 not keep naming the dropped ones. A restore that drops nothing stays byte-identical to the pin.
 """
 
@@ -10,15 +10,15 @@ import copy
 import json
 import types
 
-import model_tools
-from tools import mcp_tool_agent
+from tools import schemas as tool_schemas
+from agent import tool_snapshot as mcp_tool_agent
 
 PINNED = ["terminal", "file", "code_execution"]
 
 
 def _agent(toolsets):
     agent = types.SimpleNamespace(enabled_toolsets=list(toolsets), disabled_toolsets=None, session_id=None)
-    agent.tools = model_tools.get_tool_definitions(enabled_toolsets=list(toolsets), quiet_mode=True)
+    agent.tools = tool_schemas.get_tool_definitions(enabled_toolsets=list(toolsets), quiet_mode=True)
     agent.valid_tool_names = {t["function"]["name"] for t in agent.tools}
     return agent
 

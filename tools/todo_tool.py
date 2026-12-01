@@ -294,7 +294,7 @@ TODO_SCHEMA = {
     }
 }
 
-# Pre-rename names that replay as the Todo tool. model_tools._LEGACY_TOOL_ALIASES derives its todo
+# Pre-rename names that replay as the Todo tool. tools.calls._LEGACY_TOOL_ALIASES derives its todo
 # entries from this, so the alias map and the transcript/TUI predicates below cannot drift.
 TODO_LEGACY_ALIASES = ("todo",)
 TODO_TOOL_NAMES = frozenset((TODO_SCHEMA["name"], *TODO_LEGACY_ALIASES))
@@ -333,7 +333,7 @@ def is_todo_tool_call(tool_call: Any) -> bool:
         return False
     if not isinstance(args, dict):
         return False
-    from tools.tool_search_validation import normalize_tool_call_entries
+    from tools.deferral import normalize_tool_call_entries
 
     entries, error = normalize_tool_call_entries(args)
     return not error and len(entries) == 1 and is_todo_tool_name(entries[0]["name"])

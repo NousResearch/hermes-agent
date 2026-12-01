@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) {value}은(는) 잘못된 개수예요 — /undo 또는 /undo N을 사용해 주세요."
     removes_last_exchange: "기록에서 마지막 사용자/어시스턴트 교환을 제거해요."
     removes_last_turns: "기록에서 마지막 사용자 턴 {count}개를 제거해요."
+  viewer_turn:
+    continued_on: "── {surface}에서 계속됨 ──"
+    continued_elsewhere: "── 다른 곳에서 계속됨 ──"
   resume:
     tool_calls_one: "[도구 호출 {count}회: {names}]"
     tool_calls_other: "[도구 호출 {count}회: {names}]"

@@ -354,18 +354,12 @@ def _mask_quoted_prose(command: str) -> str:
     )
 
 
-# ---- Sudo stdin guard: without SUDO_PASSWORD configured, an explicit "sudo -S" is the LLM piping
-# a guessed password via stdin (brute-force vector). Unconditional block.
-_SUDO_STDIN_RE = re.compile(r'(?:^|[;&|`\n]|&&|\|\||\$\()\s*sudo\s+-S\b', re.IGNORECASE)
-
-
 def _check_sudo_stdin_guard(command: str) -> tuple:
-    """Detect ``sudo -S`` without configured SUDO_PASSWORD -> (is_blocked, description). When
-    SUDO_PASSWORD is set, ``_transform_sudo_command`` injects ``-S`` itself, so this guard only
-    fires when the LLM wrote it explicitly."""
-    if "SUDO_PASSWORD" not in os.environ and _SUDO_STDIN_RE.search(_normalize_command_for_detection(command).lower()):
-        return (True, "sudo password guessing via stdin (sudo -S)")
-    return (False, None)
+    """Detect sudo reading a password from stdin without SUDO_PASSWORD configured -> (is_blocked,
+    description); see :mod:`approval.detection.sudo_stdin`."""
+    from approval.detection.sudo_stdin import check_sudo_stdin_guard  # health: allow PLC0415 -- the guard module builds on this module's shell parser and the gate imports the guard from here
+
+    return check_sudo_stdin_guard(command)
 
 
 def detect_hardline_command(command: str) -> tuple:
@@ -938,7 +932,7 @@ def _approval_key_aliases(pattern_key: str) -> set[str]:
 def _normalize_command_for_detection(command: str) -> str:
     """Normalize a command before pattern matching so ANSI escapes, null bytes, Unicode fullwidth
     forms, and shell splicing tricks cannot bypass detection."""
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
     # Decode $'...' first: the escape strip below would turn $'\x72\x6d' into $'x72x6d', and the
     # home fold must see the decoded absolute path.
     command = expand_ansi_c_quotes(command)
@@ -997,7 +991,7 @@ _COMMAND_WRAPPER_NON_EXECUTING_OPTIONS = {
 }
 
 _COMMAND_WRAPPER_POSITIONAL_ARGS = {"chroot": 1, "chrt": 1, "taskset": 1, "timeout": 1}
-_SHELL_COMMAND_TRANSITIONS = {"if", "then", "else", "elif", "do", "while", "until", "!"}
+_SHELL_COMMAND_TRANSITIONS = {"if", "then", "else", "elif", "do", "while", "until", "!", "coproc"}
 _SHELL_REDIRECTION_RE = re.compile(r"(?:[0-9]+)?(?:>>|<<|<>|>&|<&|>\||[<>])")
 
 _INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pattern in (

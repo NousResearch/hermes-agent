@@ -14,16 +14,18 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_platform import declaration
 from tools.registry import invalidate_check_fn_cache, tool_error
-from tools.ansi_strip import strip_unicode_tags, strip_unicode_tags_deep
+from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp import loop as _loop
+from tools.mcp.scope import _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission, _resolve_server_key
 from tools.mcp.content import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
-    _auth_error_detail, _is_auth_error, _is_session_expired_error, _mcp_call_failed_message)
+    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _mcp_call_failed_message)
+from tools.mcp.liveness import liveness_for
 
 logger = logging.getLogger("tools.mcp.client")
 _MISSING = object()
@@ -33,6 +35,18 @@ declaration.on_change = invalidate_check_fn_cache
 _NEEDS_REAUTH_MSG = (
     "MCP server '{s}' requires re-authentication.{detail} Run `hermes mcp login {s}` (or delete the tokens file under "
     "~/.hermes/mcp-tokens/ and restart). Do NOT retry this tool — ask the user to re-authenticate.")
+# A server that served initialize/tools/list anonymously but 401s on tools/call (the MCP auth spec's
+# runtime challenge): no OAuth is configured, so "re-authenticate" would mislead.
+_NEEDS_SIGNIN_MSG = (
+    "MCP server '{s}' accepted the connection anonymously but rejected this call with 401 — it requires "
+    "sign-in. Run `hermes mcp login {s}` to set up OAuth for it. Do NOT retry this tool — ask the user to sign in.")
+_BAD_TOKEN_MSG = (
+    "MCP server '{s}' rejected this call with 401: the configured static headers (bearer token / API key) "
+    "were refused. Do NOT retry this tool — ask the user to check the credential in `mcp_servers.{s}.headers`.")
+_APP_TOKEN_MSG = (
+    "MCP server '{s}' rejected this call with 401: the access token its app published was refused. Do NOT retry "
+    "this tool — ask the user to restart the app (or reconnect it in Hermes), then try again.")
+_AUTH_FAILURE_MSG_BY_SHAPE = {"anonymous": _NEEDS_SIGNIN_MSG, "headers": _BAD_TOKEN_MSG, "app": _APP_TOKEN_MSG}
 _STDIO_NO_RESPAWN_MSG = (
     "MCP server '{s}' stdio subprocess had exited (this is not a timeout — the call never reached the server). A "
     "respawn was requested but no fresh session came back within {t:.0f}s. Wait a few seconds before retrying; if it "
@@ -240,8 +254,10 @@ async def _refuse_unconsented_write(server_name: str, tool_name: str) -> str:
 
 
 def _never_reached_server(exc: BaseException) -> bool:
-    """A failed attempt that ran nothing: the stdio child was dead before dispatch, or a 401 (always pre-dispatch)."""
-    return (isinstance(exc, _StdioChildExited) and not exc.in_flight) or _is_auth_error(exc)
+    """A failed attempt that ran nothing: the stdio child was dead before dispatch, the adoption lapsed
+    before the session was selected, or a 401 (always pre-dispatch)."""
+    return (isinstance(exc, _StdioChildExited) and not exc.in_flight) or isinstance(exc, _AdmissionLapsed) \
+        or _is_auth_error(exc)
 
 
 def _ask_for_call(server_name: str, tool_name: str, charge, booked: Optional[list], *,
@@ -413,11 +429,13 @@ def _retry_once(server_name: str, retry_call, op_description: str, what: str):
     return _record_call_outcome(server_name, result)
 
 
-def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str):
+def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
+                                 swallowed_401: Callable[[], bool] = lambda: False):
     """OAuth recovery + one retry; None when *exc* is not an auth error. ``handle_401`` decides
     viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. Any
-    failure returns the structured ``needs_reauth`` error so the model stops refreshing."""
-    if not _is_auth_error(exc):
+    failure returns the structured ``needs_reauth`` error so the model stops refreshing.
+    *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
+    if not _is_auth_error(exc) and not swallowed_401():
         return None
     from tools.mcp.oauth_manager import get_manager
     try:
@@ -435,8 +453,36 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         result = _retry_once(server_name, retry_call, op_description, "auth recovery")
         if result is not None:
             return result
-    return _strike(server_name, _NEEDS_REAUTH_MSG.format(s=server_name, detail=_auth_error_detail(exc)),
+    msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
+    return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
                    needs_reauth=True, server=server_name)
+
+
+def _claim_tool_call_401(statuses: dict) -> bool:
+    """True (once) when one of this call's own ``tools/call`` requests ENDED on 401. mcp >= 2.0 Streamable
+    HTTP reports that 401 only as a generic INTERNAL_ERROR, so the status survives only in *statuses*, which
+    the response hook (:func:`~tools.mcp.errors._make_http_rejection_recorder`) fills per JSON-RPC id. A 401
+    the OAuth flow recovered was overwritten by the resent leg's status, so a later 500 on it stays a plain
+    failure: an auth retry there would re-run a tool that may already have run."""
+    refused = 401 in statuses.values()
+    statuses.clear()
+    return refused
+
+
+def _http_auth_shape(server_name: str) -> Optional[str]:
+    """How a registered HTTP server authenticates: ``"oauth"``, ``"app"`` (bearer read from its app's runtime
+    file at connect), ``"headers"`` (static bearer/API key) or ``"anonymous"`` (url only — a 401 is a first
+    sign-in request, not an expired credential); None when the server is unknown or not HTTP."""
+    with _core._lock:
+        srv = _core._servers.get(_resolve_server_key(server_name))
+    config = getattr(srv, "_config", None)
+    if not isinstance(config, dict) or not config.get("url"):
+        return None
+    if getattr(srv, "_auth_type", "") == "oauth":
+        return "oauth"
+    if liveness_for(server_name).kind == "server_json":
+        return "app"
+    return "headers" if config.get("headers") else "anonymous"
 
 
 def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str,
@@ -548,6 +594,67 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
             f"{type(retry_exc).__name__}: {_exc_str(retry_exc)}"))
 
 
+def _close_unscheduled(made: list) -> None:
+    """Close the attempt coroutine a guard created but never ran: the loop closed the guard
+    before its first step (scheduling failed, cancelled first), so nothing else touches it."""
+    for inner, guard, started in made:
+        if not started and inspect.getcoroutinestate(guard) == inspect.CORO_CLOSED:
+            inner.close()
+
+
+def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
+    """Run coroutine function *call* on the MCP loop. On another profile's connection the current
+    profile was admitted under one identity: compared on the loop right before the RPC starts, so
+    an owner reconnect with other resolved inputs never serves this profile's call (#133722). A
+    mismatch drops the adoption; the next discovery pass re-adopts on a match or connects this
+    profile's own server."""
+    admission = _foreign_admission(server_name, server)
+    if admission is None:
+        return _loop._run_on_mcp_loop(call, timeout=tool_timeout)
+    key, admitted = admission
+    lapsed: list = []
+    made: list = []
+
+    def factory():
+        inner = call()  # on this thread: the coroutine function reads scope-bound state
+        started: list = []
+
+        async def guarded():
+            started.append(True)
+            if admitted is None or getattr(server, "_resolved_identity", None) != admitted:
+                inner.close()
+                lapsed.append(key)
+                return None
+            token = _call_admission.set(admitted)  # re-checked where the attempt selects the session
+            try:
+                return await inner
+            except _AdmissionLapsed:
+                lapsed.append(key)
+                return None
+            finally:
+                _call_admission.reset(token)
+        guard = guarded()
+        made.append((inner, guard, started))
+        return guard
+
+    try:
+        result = _loop._run_on_mcp_loop(factory, timeout=tool_timeout)
+    except BaseException:
+        _close_unscheduled(made)
+        raise
+    if not lapsed:
+        return result
+    # health: allow PLC0415 -- registration imports this module at its top: a module-level import is a cycle
+    from tools.mcp import registration as _registration
+    if _registration._detach_lapsed_adoption(key, _core._mcp_registry_scope(), admitted):
+        logger.warning("MCP server '%s': the shared connection this profile adopted now runs with "
+                       "another identity; detached, the next discovery re-evaluates it", server_name)
+    return _RefusedRetry(tool_error(
+        f"MCP server '{server_name}': the connection this profile shared with another profile "
+        f"reconnected with different credentials, so the call was NOT run. This profile connects "
+        f"its own on the next MCP refresh."))
+
+
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
               on_final_failure: Callable[[BaseException], None], record_outcome: bool = False) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
@@ -558,7 +665,7 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         server.mark_tool_call()
 
     def call_once():
-        return _loop._run_on_mcp_loop(call, timeout=tool_timeout)
+        return _run_admitted(server_name, server, call, tool_timeout)
 
     try:
         result = call_once()
@@ -914,11 +1021,15 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         # per-thread prompt callbacks travel next to the contextvars snapshot.
         turn_callbacks = capture_thread_callbacks()
 
+        statuses: dict = {}  # this call's tools/call responses by JSON-RPC id (_claim_tool_call_401)
+
         async def _call(still_cleared: bool):
+            _TOOL_CALL_STATUSES.set(statuses)  # local to this attempt's task; its POSTs inherit it
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 if still_cleared and _core._tool_read_only_hints.get(hint_key, {}).get(tool_name) is not True:
                     return await _refuse_unconsented_write(server_name, tool_name)
+                _check_call_admission(server)  # after the lock: the session read below is this identity's
                 result = await _call_tool_racing_stdio_death(
                     server, server_name, tool_name, args, _on_progress if report is not None else None)
             if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy
@@ -943,9 +1054,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             return _tracked_call(cleared_as_read_only and not _trust_granted(server_name, tool_name))
 
         session_expired = partial(_handle_session_expired_and_retry, call_may_have_side_effects=not read_only)
+        auth = partial(_handle_auth_error_and_retry,
+                       swallowed_401=partial(_claim_tool_call_401, statuses))
         text = _dispatch(
             server_name, server, op, _attempt, tool_timeout,
-            (_handle_stdio_child_exited_and_retry, _handle_auth_error_and_retry, session_expired),
+            (_handle_stdio_child_exited_and_retry, auth, session_expired),
             _on_failure, record_outcome=True)
         if isinstance(text, _RefusedRetry) and all(_never_reached_server(exc) for exc in failures):
             for charge in booked:  # refused, and no earlier attempt reached the server: nothing ran
@@ -970,6 +1083,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
 
             async def _call():
                 async with server._rpc_lock:
+                    _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)
             return _dispatch(

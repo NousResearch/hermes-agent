@@ -135,7 +135,8 @@ _OPENROUTER_STATUS = {
 
 def _probe_openrouter() -> ProbeResult:
     name = "OpenRouter API"
-    key = os.getenv("OPENROUTER_API_KEY")
+    from hermes_cli.auth_openrouter import resolve_openrouter_api_key
+    key = resolve_openrouter_api_key()  # a `hermes auth add openrouter` key lives in the pool, not the env
     if not key:
         return _row(name, "warn", "(not configured)")
     try:

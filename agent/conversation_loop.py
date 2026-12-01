@@ -261,7 +261,7 @@ def _is_interpreter_shutdown_error(exc: Exception) -> bool:
         # futures..."), and the buffered ⚠️/❌ retry trace spams the shell after the TUI already exited. End
         # the turn with a single log line: no print, no traceback, no debug dump, no retry. Same class as
         # cron delivery (#55924/#58720) and concurrent tool submission — shared predicate.
-        from tools.interpreter_shutdown import interpreter_shutting_down
+        from agent.interpreter_shutdown import interpreter_shutting_down
         return interpreter_shutting_down(exc)
     return False
 
@@ -760,7 +760,7 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
         (store.sessions if store is not None else agent._session_db).update_system_prompt(
             agent.session_id, agent._cached_system_prompt)
         if persist_tools:
-            from tools.mcp_tool_agent import persist_agent_tool_names
+            from agent.tool_snapshot import persist_agent_tool_names
             persist_agent_tool_names(agent)
     except Exception as exc:
         logger.warning(failure_message, agent.session_id, exc)
@@ -769,7 +769,7 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
 def _restore_pinned_tools(agent, session_row) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
-    from tools.mcp_tool_agent import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
     built_for_this_surface = agent_tool_names(agent)
     saved_tools = session_row.get("tool_names") if session_row else None
     try:
@@ -803,7 +803,7 @@ def _refresh_bot_chat_tools(agent) -> None:
     if policy is None and platform not in ("desktop", "tui"):
         return
     try:
-        from tools.mcp_tool_agent import refresh_agent_mcp_tools
+        from agent.tool_snapshot import refresh_agent_mcp_tools
         if policy is not None:
             # Gateway-owned session (managed worker / owner turn): toolsets are frozen in its
             # launch policy, so live config edits never widen or narrow a running session.

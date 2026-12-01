@@ -40,6 +40,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, Optional
 
+from agent.vault_store import normalize_origin
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 logger = logging.getLogger(__name__)
@@ -359,11 +360,16 @@ def _current_page_origin(task_id: str) -> Optional[str]:
         return None
 
 
-def _deep_probe(selector: str) -> str:
+def _deep_probe(selector: str, *, rendered: bool = True) -> str:
     """A JS expression truthy when ``selector`` matches in the document or any open shadow root (the
-    inspection and fill scripts reach shadow-root forms, so tab selection must too)."""
-    return ("((s) => { const w = (r) => r.querySelector(s) || Array.from(r.querySelectorAll('*'))"
-            ".some((e) => e.shadowRoot && w(e.shadowRoot)); return !!w(document); })(" + json.dumps(selector) + ")")
+    inspection and fill scripts reach shadow-root forms, so tab selection must too). With ``rendered``
+    only a control the fill could use counts, by the inspection script's own visibility test: a tab
+    whose password box sits in a hidden container (an earlier step of the flow) is not a login tab."""
+    shown = ("(e) => { const st = getComputedStyle(e); return st.display !== 'none' && st.visibility !== 'hidden'"
+             " && e.getClientRects().length !== 0; }") if rendered else "() => true"
+    return ("((s, shown) => { const w = (r) => Array.from(r.querySelectorAll(s)).some(shown) || "
+            "Array.from(r.querySelectorAll('*')).some((e) => e.shadowRoot && w(e.shadowRoot)); return w(document); })("
+            + json.dumps(selector) + ", " + shown + ")")
 
 
 # Per kind: a JS probe that is truthy on a tab holding the form this kind fills.
@@ -374,15 +380,17 @@ _TAB_PROBES = {
 }
 # Input.insertText types into whatever holds focus, and a frame on the page (another origin, its own
 # process) can take focus between the focus check and the keystroke. Such a page gets the JS write,
-# which addresses the stamped control itself; the focus check refuses a frame that appears later.
-_FRAME_PROBE = _deep_probe("iframe, frame, object, embed")
+# which addresses the stamped control itself; the focus check refuses a frame that appears later. A
+# hidden frame counts too: refusing the keystroke there costs nothing.
+_FRAME_PROBE = _deep_probe("iframe, frame, object, embed", rendered=False)
 
 
-def _focus_bound_origin(task_id: str, origin: str, kind: str) -> Optional[_CheckedPage]:
-    """Point the supervisor's page session at the open tab on ``origin`` that holds a ``kind`` form
-    (browser_exec sessions open their own tabs, so the tab the supervisor attached to first is rarely the
-    login page). Returns the origin (its URL for ``origin=""``) and the session ``focus_page`` attached
-    when a tab was focused, else None (caller falls back to the current page).
+def _focus_bound_origin(task_id: str, origins: str | tuple[str, ...], kind: str) -> Optional[_CheckedPage]:
+    """Point the supervisor's page session at the open tab on one of ``origins`` that holds a ``kind``
+    form (browser_exec sessions open their own tabs, so the tab the supervisor attached to first is
+    rarely the login page); the tab browser_exec drives wins over every other on any of them. Returns
+    the focused tab's origin (``""`` matches any http(s) page) and the session ``focus_page``
+    attached, else None (caller falls back to the current page).
     A plugin page backend's current page IS the tab the agent drove, so there is nothing to focus."""
     if _page_backend(task_id) is not None:
         return None
@@ -392,10 +400,12 @@ def _focus_bound_origin(task_id: str, origin: str, kind: str) -> Optional[_Check
         supervisor = None
     if supervisor is None:
         return None
-    focused = supervisor.focus_page(origin, accept=_TAB_PROBES.get(kind))
+    focused = supervisor.focus_page(origins, accept=_TAB_PROBES.get(kind))
     if not focused.get("ok"):
         return None
-    return _CheckedPage(origin or str(focused.get("url") or ""), focused.get("session_id"))
+    if isinstance(origins, str):
+        return _CheckedPage(origins or str(focused.get("url") or ""), focused.get("session_id"))
+    return _CheckedPage(normalize_origin(str(focused.get("url") or "")), focused.get("session_id"))
 
 
 def _current_page_check(task_id: str) -> Optional[_CheckedPage]:
@@ -413,6 +423,29 @@ def _current_page_check(task_id: str) -> Optional[_CheckedPage]:
     return _CheckedPage(origin, session, page) if origin else None
 
 
+def _unreadable_page_refusal(task_id: str, no_page_error: str) -> dict[str, Any]:
+    """The refusal when no page origin could be read: why, when the browser itself is the cause.
+
+    A browser the vault cannot reach (no CDP endpoint, e.g. a direct Browser Use Cloud session) or
+    cannot read (Lightpanda, whose single page the supervisor never binds) would otherwise be told to
+    open a login page that is already open. ``no_page_error`` is the text when the browser is fine, and
+    when no browser is open yet (no session record): then no page is open either."""
+    if _page_backend(task_id) is None:
+        # health: allow PLC0415 -- browser.session loads the config module; tool registration imports this file
+        from browser.session import session_for_task
+        session = session_for_task(task_id)
+        if (session.get("features") or {}).get("lightpanda"):
+            return {"success": False, "error_type": "engine_unsupported",
+                    "error": ("browser_vault cannot read or fill pages on the Lightpanda engine. Set "
+                              "browser.engine to auto (Chromium) to use saved logins.")}
+        if session and _ensure_supervisor(task_id) is None:
+            return {"success": False, "error_type": "supervisor_required",
+                    "error": ("browser_vault needs a browser it reaches over CDP, and this session's browser "
+                              "exposes none (a direct Browser Use Cloud session, for example). Use the local "
+                              "browser, `/browser connect`, or a browser provider with a CDP endpoint.")}
+    return {"success": False, "error": no_page_error}
+
+
 def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage | dict[str, Any]:
     """The origin guard every fill of a stored secret (password, one-time code, card, address) passes
     BEFORE the backend resolves any value: the checked page (origin + the session it was checked on)
@@ -425,11 +458,11 @@ def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage
         return {"success": False, "error_type": "no_origin",
                 "error": f"Vault item {meta.id!r} has no bound origin; {meta.kind} items are filled only on "
                          "the site they were saved for."}
-    page = next((p for p in (_focus_bound_origin(task_id, c, probe_kind) for c in allowed) if p), None)
-    page = page or _current_page_check(task_id)
+    # One call over every saved origin, so the tab browser_exec drives wins on whichever of them it is on.
+    origins = allowed[0] if len(allowed) == 1 else tuple(allowed)
+    page = _focus_bound_origin(task_id, origins, probe_kind) or _current_page_check(task_id)
     if page is None:
-        return {"success": False,
-                "error": "Could not determine the current page origin. Navigate to the login page first."}
+        return _unreadable_page_refusal(task_id, "Could not determine the current page origin. Navigate to the login page first.")
     if page.origin not in allowed:
         return {"success": False, "error_type": "origin_mismatch",
                 "error": (f"Refused: current page origin ({page.origin}) does not match the vault item's bound "
@@ -525,7 +558,8 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
     _focus_bound_origin(effective_task_id, "", "login")
     origin = _current_page_origin(effective_task_id)
     if not origin:
-        return json.dumps({"success": False, "error": "Open the site's login page first; the login is saved for that page's origin."})
+        return json.dumps(_unreadable_page_refusal(
+            effective_task_id, "Open the site's login page first; the login is saved for that page's origin."))
     prompt = get_save_login_prompt_callback()
     if prompt is None or not can_prompt_here():
         return json.dumps({"success": False, "error_type": "prompt_unavailable",
@@ -603,7 +637,7 @@ def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) ->
         _focus_bound_origin(effective_task_id, "", "otp")
         page = _current_page_check(effective_task_id)
         if page is None:
-            return json.dumps({"success": False, "error": "No page with a code field is open."})
+            return json.dumps(_unreadable_page_refusal(effective_task_id, "No page with a code field is open."))
     with _pinned_page_session(effective_task_id, page) as unpinned:
         if unpinned is not None:
             return json.dumps(unpinned)

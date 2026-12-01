@@ -2467,6 +2467,9 @@ cli:
     invalid_count: "(._.) Érvénytelen szám: {value} — használd: /undo vagy /undo N."
     removes_last_exchange: "Ez eltávolítja az utolsó felhasználó/asszisztens váltást az előzményekből."
     removes_last_turns: "Ez eltávolítja az utolsó {count} felhasználói kört az előzményekből."
+  viewer_turn:
+    continued_on: "── folytatva itt: {surface} ──"
+    continued_elsewhere: "── máshol folytatva ──"
   resume:
     tool_calls_one: "[{count} eszközhívás: {names}]"
     tool_calls_other: "[{count} eszközhívás: {names}]"

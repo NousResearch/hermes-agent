@@ -232,7 +232,7 @@ def _session_toolsets(session) -> tuple:
 
 
 def _toolset_rows(params: dict, *, with_tools: bool) -> list[dict]:
-    toolsets = _tools_mod("toolsets")
+    toolsets = _tools_mod("tools.toolsets")
     session = _sessions.get(params.get("session_id", ""))
     enabled = set(_session_toolsets(session)[0] or [])
     items = []
@@ -326,7 +326,7 @@ def _refresh_live_sessions(home=None, *, preserve_prefix: bool = False,
     with _sessions_lock:
         live = [(sid, sess) for sid, sess in _sessions.items() if sess.get("agent") is not None and (
             want is None or hermes_home_key(sess.get("profile_home") or get_process_hermes_home()) == want)]
-    refresh = _tools_mod("tools.mcp_tool_agent").refresh_agent_mcp_tools
+    refresh = _tools_mod("agent.tool_snapshot").refresh_agent_mcp_tools
     for sid, sess in live:
         agent = sess["agent"]
         try:
@@ -369,7 +369,7 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
-        _tools_mod("tools.mcp_tool_agent"), _tools_mod("tools.mcp.lifecycle"), _tools_mod("tools.mcp.discovery"))
+        _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.lifecycle"), _tools_mod("tools.mcp.discovery"))
     global _mcp_reload_gen, _mcp_reload_loaded_rev
     # Revision the CALLER wants loaded; empty on legacy clients / manual /reload mcp
     # (generation-only coalescing).
@@ -1253,7 +1253,7 @@ def _(rid, params: dict) -> dict:
 # ─── Tools / toolsets / agents ───────────────────────────────────────────────
 @_rpc("tools.show", 5034)
 def _(rid, params: dict) -> dict:
-    mt = _tools_mod("model_tools")
+    mt = _tools_mod("tools.schemas")
     session = _sessions.get(params.get("session_id", ""))
     enabled, disabled = _session_toolsets(session)
     # Pre-assembly list: /tools must also show tools deferred behind the tool_search bridge (as the CLI).
@@ -1294,9 +1294,9 @@ def _configure_session_tools(rid, params: dict, sid: str, session) -> dict:
         return _err(rid, 4017, f"unknown tools action: {action}")
     if not targets:
         return _err(rid, 4018, "names required")
-    hc, tc = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.tools_config")
+    hc, tc, ts = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.tools_config"), _tools_mod("tools.toolsets")
     cfg = hc.load_config()
-    valid_toolsets = {ts_key for ts_key, _, _ in tc.CONFIGURABLE_TOOLSETS} | tc._get_plugin_toolset_keys()
+    valid_toolsets = {ts_key for ts_key, _, _ in ts.CONFIGURABLE_TOOLSETS} | ts._get_plugin_toolset_keys()
     mcp_targets = [name for name in targets if ":" in name]
     unknown = [name for name in targets if ":" not in name and name not in valid_toolsets]
     toolset_targets = [name for name in targets if ":" not in name and name in valid_toolsets]
@@ -1310,7 +1310,7 @@ def _configure_session_tools(rid, params: dict, sid: str, session) -> dict:
     missing_servers = tc._apply_mcp_change(cfg, mcp_targets, action) if mcp_targets else set()
     hc.save_config(cfg)
     info = _reset_session_agent(sid, session) if session else None
-    enabled = sorted(tc._get_platform_tools(hc.load_config(), "cli", include_default_mcp_servers=False))
+    enabled = sorted(ts._get_platform_tools(hc.load_config(), "cli", include_default_mcp_servers=False))
     changed = [
         name for name in targets
         if name not in unknown and (":" not in name or name.split(":", 1)[0] not in missing_servers)]

@@ -101,7 +101,7 @@ if not _loaded_env_paths:
     logger.info("No .env file found. Using system environment variables.")
 
 
-from model_tools import get_toolset_for_tool
+from tools.schemas import get_toolset_for_tool
 from terminal_backends.lifecycle import cleanup_vm, get_active_env
 from tools.context import set_interrupt as _set_interrupt
 from browser.session_lifecycle import cleanup_browser
@@ -1303,10 +1303,11 @@ class AIAgent(
     _build_api_kwargs = _forward("agent.chat_completion_helpers", "build_api_kwargs")
 
     def _set_tool_guardrail_halt(self, decision: ToolGuardrailDecision) -> None:
-        """Record the first guardrail decision that should stop this turn."""
+        """Record the first guardrail decision that should stop this turn; a steer is metered
+        but never stops it."""
         if decision.should_halt and self._tool_guardrail_halt_decision is None:
             self._tool_guardrail_halt_decision = decision
-        if decision.should_halt:
+        if decision.should_halt or decision.action == "steer":
             record_guardrail_decision(self, decision.action, decision.code)
 
     def _toolguard_controlled_halt_response(self, decision: ToolGuardrailDecision) -> str:
@@ -1323,7 +1324,7 @@ class AIAgent(
         decision = self._tool_guardrails.after_call(tool_name, function_args, function_result, failed=failed)
         # Identical-call stall guards observe the RAW result (before the per-call loop suffix) and are applied
         # at result construction so tool results stay append-only / cache-safe.
-        stall_notice = result_stub = stall_kind = None
+        stall_notice = result_stub = stall_kind = stall_steer = None
         if self._stall_guards_enabled():
             try:
                 observation = self._tool_guardrails.observe_call(
@@ -1331,6 +1332,7 @@ class AIAgent(
                     tool_call_id=tool_call_id, failed=failed,
                 )
                 stall_notice, result_stub, stall_kind = observation.notice, observation.stub, observation.kind
+                stall_steer = observation.steer
             except Exception as exc:
                 logger.debug("stall-guard identical-call observation failed: %s", exc)
         # Result-reference stubbing: a 2nd+ identical call with a byte-identical FRESH result enters
@@ -1339,15 +1341,12 @@ class AIAgent(
             function_result = result_stub
         if decision.action in {"warn", "halt"}:
             function_result = append_toolguard_guidance(function_result, decision)
-        record_guardrail_warnings(self, decision, stall_kind if stall_notice else None)
-        if decision.should_halt:
-            self._set_tool_guardrail_halt(decision)
-        else:
-            # observe_call may have raised the identical-call streak or batch-cycle halt (hard_stop_enabled, tool-agnostic).
-            streak_halt = self._tool_guardrails.halt_decision
-            if streak_halt is not None and streak_halt.code in ("identical_call_streak_halt", "identical_cycle_halt"):
-                function_result = append_toolguard_guidance(function_result, streak_halt)
-                self._set_tool_guardrail_halt(streak_halt)
+        record_guardrail_warnings(self, decision, stall_kind if stall_notice and stall_steer is None else None)
+        self._set_tool_guardrail_halt(decision)
+        if stall_steer is not None:
+            # Identical-call streak / batch-cycle steer: its note IS stall_notice, riding the result
+            # of the call that reached it; the turn goes on.
+            self._set_tool_guardrail_halt(stall_steer)
         if stall_notice:
             function_result = append_tool_result_note(function_result, stall_notice)
         return function_result
@@ -1478,8 +1477,8 @@ _LIST_TOOLS_USAGE = """
 
 def _print_tool_listing() -> None:
     """``--list_tools``: print toolsets (basic / composite / scenario / legacy), every tool, and usage examples."""
-    from model_tools import get_all_tool_names, get_available_toolsets
-    from toolsets import get_all_toolsets, get_toolset_info
+    from tools.schemas import get_all_tool_names, get_available_toolsets
+    from tools.toolsets import get_all_toolsets, get_toolset_info
 
     print("📋 Available Tools & Toolsets:")
     print("-" * 50)

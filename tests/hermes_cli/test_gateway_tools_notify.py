@@ -279,3 +279,49 @@ def test_idle_cli_prints_a_plugin_card_once(capsys):
         assert cli._pending_input.empty()  # a card, not a turn
     finally:
         conn.close()
+
+
+def test_idle_cli_paints_a_turn_another_surface_sent_and_never_its_own(capsys):
+    """A turn Desktop sends into this live session reaches the gateway's history (the CLI's next turn
+    sees it) but was never on this screen: the idle CLI paints it under a line naming the sender, and
+    never repaints a turn this terminal sent or one the gateway admitted for an automation."""
+    conn, client = _connected()
+    try:
+        cli = _idle_cli(conn)
+        cli.final_response_markdown, cli.tool_progress_mode = "render", "all"
+        from hermes_cli.gateway_queue import submit_queued
+        submit_queued(cli, cli._session_db, "OWN ASK")  # this terminal's own send (its row id below)
+        own_sub = dict(client.calls)["prompt.submit"]["submission_id"]
+        conn.state(SID).queued_inputs.clear()  # that /queue turn already ran and was painted here
+        rows = [{"admission_id": "adm-desk", "status": "queued", "input_id": "desk-sub", "text": "DESK ASK",
+                 "client": {"name": "hermes-desktop", "kind": "desktop"}, "automation": False},
+                {"admission_id": "adm-own", "status": "queued", "input_id": own_sub, "text": "OWN ASK"},
+                {"admission_id": "adm-auto", "status": "queued", "input_id": "auto", "text": "AUTO ASK",
+                 "automation": True},
+                {"admission_id": "adm-hidden", "status": "queued", "input_id": "widget", "text": "HIDDEN INTENT",
+                 "display_kind": "hidden"}]
+        _play(conn, client, [
+            {"jsonrpc": "2.0", "method": "event", "params": {
+                "type": "session.info", "session_id": SID, "payload": {"running": False, "pending": rows}}},
+            frame("message.start", {}, admission="adm-desk"),
+            frame("tool.start", {"tool_id": "t1", "name": "terminal", "args": {"command": "echo desk-tool"}},
+                  admission="adm-desk"),
+            frame("tool.complete", {"tool_id": "t1", "name": "terminal", "args": {"command": "echo desk-tool"},
+                                    "duration_s": 0.4}, admission="adm-desk"),
+            frame("message.complete", {"text": "DESK REPLY", "status": "complete"}, admission="adm-desk"),
+            *[item for adm, reply in (("adm-own", "OWN REPLY"), ("adm-auto", "AUTO REPLY"),
+                                      ("adm-hidden", "WIDGET REPLY")) for item in (
+                frame("message.start", {}, admission=adm),
+                frame("message.complete", {"text": reply, "status": "complete"}, admission=adm))],
+        ])
+        cli._drain_process_notifications("cli-idle")
+        out = capsys.readouterr().out
+        assert out.count("continued on Desktop") == 1
+        assert out.index("DESK ASK") < out.index("echo desk-tool") < out.index("DESK REPLY")
+        # A hidden send (a widget intent) shows its reply under its sender line, never its model-facing text.
+        assert "continued elsewhere" in out and "WIDGET REPLY" in out
+        for never in ("OWN ASK", "OWN REPLY", "AUTO ASK", "AUTO REPLY", "HIDDEN INTENT"):
+            assert never not in out
+        assert cli._pending_input.empty()  # painted, never run again from this terminal
+    finally:
+        conn.close()

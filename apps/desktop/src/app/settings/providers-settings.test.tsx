@@ -208,8 +208,8 @@ describe('ProvidersSettings', () => {
     listOAuthProviders.mockResolvedValue({
       providers: [
         provider('qwen-oauth', true, {
-          cli_command: 'hermes auth add qwen-oauth',
-          disconnect_hint: "Use `hermes auth add qwen-oauth` or that provider's CLI to remove it.",
+          cli_command: 'hermes model',
+          disconnect_hint: "Managed by that provider's CLI; remove it there.",
           disconnectable: false,
           flow: 'external',
           name: 'Qwen (via Qwen CLI)'
@@ -462,5 +462,179 @@ describe('ProvidersSettings', () => {
     fireEvent.click(row)
 
     await waitFor(() => expect(startManualLocalEndpoint).toHaveBeenCalledWith(null))
+  })
+
+  function splitAccount(patch: Partial<OAuthProvider> = {}): OAuthProvider {
+    return provider('example-account', true, {
+      connections_label: 'Example connected apps',
+      connections_url: 'https://accounts.example/connections',
+      disconnect_label: 'Disconnect Example account',
+      flow: 'pkce',
+      links: [
+        { label: 'Example plans', url: 'https://accounts.example/plans' },
+        { label: 'Learn more', url: 'https://docs.example/guide' }
+      ],
+      name: 'Example Account',
+      sign_out_label: 'Sign out here',
+      split_sign_out: true,
+      status: { email: 'user@example.com', has_refresh_token: true, logged_in: true },
+      subtitle: 'Using your Example plan',
+      ...patch
+    })
+  }
+
+  it('drives split sign-out vs disconnect controls and footer links from provider metadata', async () => {
+    getEnvVars.mockResolvedValue({})
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
+
+    await renderProvidersSettings()
+
+    expect(await screen.findByText('user@example.com')).toBeTruthy()
+    expect(screen.getByText('Using your Example plan')).toBeTruthy()
+    expect((screen.getByRole('link', { name: 'Example plans' }) as HTMLAnchorElement).href).toBe(
+      'https://accounts.example/plans'
+    )
+    expect((screen.getByRole('link', { name: 'Learn more' }) as HTMLAnchorElement).href).toBe(
+      'https://docs.example/guide'
+    )
+    // Split providers replace the single trash button with the two labelled actions.
+    expect(screen.queryByRole('button', { name: 'Remove Example Account' })).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out here' }))
+    })
+    await act(async () => {
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Sign out here' }))
+    })
+    await waitFor(() =>
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('example-account', 'default', { mode: 'sign_out' })
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Disconnect Example account' }))
+    })
+    await act(async () => {
+      fireEvent.click(
+        within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Example account' })
+      )
+    })
+    await waitFor(() =>
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('example-account', 'default', { mode: 'disconnect' })
+    )
+  })
+
+  it('falls back to generic localized split labels when the provider declares none', async () => {
+    getEnvVars.mockResolvedValue({})
+    listOAuthProviders.mockResolvedValue({
+      providers: [splitAccount({ disconnect_label: undefined, links: undefined, sign_out_label: undefined })]
+    })
+
+    await renderProvidersSettings()
+
+    expect(await screen.findByRole('button', { name: 'Sign out on this device' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Disconnect account' })).toBeTruthy()
+    expect(screen.queryAllByRole('link')).toHaveLength(0)
+  })
+
+  it('uses the provider connections URL and label when remote revocation fails', async () => {
+    const { $notifications } = await import('@/store/notifications')
+    $notifications.set([])
+    $activeGatewayProfile.set('default')
+    $settingsScopeOverride.set(null)
+    disconnectOAuthProvider.mockResolvedValue({
+      mode: 'disconnect',
+      ok: true,
+      provider: 'example-account',
+      revoke_error: 'temporarily unavailable',
+      revoked: false
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
+
+    await renderProvidersSettings()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Example account' }))
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Example account' })
+    )
+
+    await waitFor(() => expect($notifications.get().length).toBeGreaterThan(0))
+    const note = $notifications.get()[0]
+    expect(note.kind).toBe('warning')
+    expect(note.detail).toBe('temporarily unavailable')
+    expect(note.message).toContain('https://accounts.example/connections')
+    expect(note.action?.label).toBe('Example connected apps')
+    expect(note.title).toBe('Local credentials removed — remote revocation failed')
+  })
+
+  async function disconnectMiniMax(result: Record<string, unknown>) {
+    const { $notifications } = await import('@/store/notifications')
+    $notifications.set([])
+    $activeGatewayProfile.set('default')
+    $settingsScopeOverride.set(null)
+    disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'minimax-oauth', ...result })
+    listOAuthProviders.mockResolvedValue({ providers: [provider('minimax-oauth', true, { flow: 'pkce' })] })
+
+    await renderProvidersSettings()
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove MiniMax' }))
+    })
+    await act(async () => {
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
+    })
+
+    await waitFor(() => expect($notifications.get().length).toBeGreaterThan(0))
+
+    return $notifications.get()[0]
+  }
+
+  it('surfaces the revocation-failure warning with a recovery link for a single-button PKCE provider', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    const note = await disconnectMiniMax({
+      connections_url: 'https://example.com/connected-apps',
+      mode: 'disconnect',
+      revoke_error: 'revocation endpoint unavailable',
+      revoked: false
+    })
+
+    expect(disconnectOAuthProvider).toHaveBeenCalledWith('minimax-oauth', 'default')
+    expect(note.kind).toBe('warning')
+    expect(note.title).toBe('Local credentials removed — remote revocation failed')
+    expect(note.detail).toBe('revocation endpoint unavailable')
+    expect(note.message).toContain('MiniMax')
+    expect(note.message).toContain('https://example.com/connected-apps')
+    expect(note.action?.label).toBe('Manage connected apps')
+    note.action?.onClick()
+    expect(open).toHaveBeenCalledWith('https://example.com/connected-apps', '_blank', 'noopener,noreferrer')
+  })
+
+  it('omits the recovery action for a provider that returns no connections URL', async () => {
+    const note = await disconnectMiniMax({ mode: 'disconnect', revoked: false })
+
+    expect(note.kind).toBe('warning')
+    expect(note.message).toBe('Local sign-in for MiniMax was removed, but remote revocation failed.')
+    expect(note.action).toBeUndefined()
+  })
+
+  it('keeps the normal success notice when a sign-out result reports revoked: false', async () => {
+    const note = await disconnectMiniMax({ mode: 'sign_out', revoked: false })
+
+    expect(note.kind).toBe('success')
+    expect(note.title).toBe('Account removed')
+  })
+
+  it('lets the shared inline button size own the split account footer button layout', async () => {
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
+
+    await renderProvidersSettings()
+
+    for (const name of ['Sign out here', 'Disconnect Example account']) {
+      const button = await screen.findByRole('button', { name })
+      const classes = button.className.split(/\s+/)
+      // size="inline" already contributes h-auto/p-0; no local copies on top.
+      expect(classes.filter(c => c === 'h-auto')).toHaveLength(1)
+      expect(classes).not.toContain('px-0')
+      expect(classes).not.toContain('py-0')
+    }
   })
 })

@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) Ungültige Anzahl {value} — verwenden Sie /undo oder /undo N."
     removes_last_exchange: "Dies entfernt den letzten Benutzer-/Assistent-Austausch aus dem Verlauf."
     removes_last_turns: "Dies entfernt die letzten {count} Benutzer-Züge aus dem Verlauf."
+  viewer_turn:
+    continued_on: "── fortgesetzt in {surface} ──"
+    continued_elsewhere: "── anderswo fortgesetzt ──"
   resume:
     tool_calls_one: "[{count} Tool-Aufruf: {names}]"
     tool_calls_other: "[{count} Tool-Aufrufe: {names}]"

@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) 無効な件数 {value} — /undo または /undo N を使用してください。"
     removes_last_exchange: "履歴から直前のユーザー/アシスタントのやり取りを削除します。"
     removes_last_turns: "履歴から直前の {count} ユーザーターンを削除します。"
+  viewer_turn:
+    continued_on: "── {surface} で続行 ──"
+    continued_elsewhere: "── 別の場所で続行 ──"
   resume:
     tool_calls_one: "[ツール呼び出し {count} 件: {names}]"
     tool_calls_other: "[ツール呼び出し {count} 件: {names}]"

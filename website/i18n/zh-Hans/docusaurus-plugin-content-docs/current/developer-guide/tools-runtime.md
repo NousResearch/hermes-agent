@@ -11,8 +11,9 @@ Hermes 工具是自注册函数，按 toolset（工具集）分组，并通过�
 主要文件：
 
 - `tools/registry.py`
-- `model_tools.py`
-- `toolsets.py`
+- `tools/schemas.py`
+- `tools/calls.py`
+- `tools/toolsets.py`
 - `tools/terminal_tool.py`
 - `terminal_backends/*`
 
@@ -20,7 +21,7 @@ Hermes 工具是自注册函数，按 toolset（工具集）分组，并通过�
 
 每个工具模块在导入时调用 `registry.register(...)`。
 
-`model_tools.py` 负责导入/发现工具模块，并构建供模型使用的 schema 列表。
+`tools/schemas.py` 负责导入/发现工具模块，并构建供模型使用的 schema 列表。
 
 ### `registry.register()` 的工作原理
 
@@ -46,7 +47,7 @@ registry.register(
 
 ### 发现机制：`discover_builtin_tools()`
 
-当 `model_tools.py` 被导入时，会调用 `tools/registry.py` 中的 `discover_builtin_tools()`。该函数按顺序导入 `_TOOL_MODULES`（内置工具模块列表）中的每个模块：
+当 `tools/schemas.py` 被导入时，会调用 `tools/registry.py` 中的 `discover_builtin_tools()`。该函数按顺序导入 `_TOOL_MODULES`（内置工具模块列表）中的每个模块：
 
 ```python
 # tools/registry.py（简化版）
@@ -103,7 +104,7 @@ Toolset 是工具的命名集合。Hermes 通过以下方式解析它们：
 
 ### `get_tool_definitions()` 如何过滤工具
 
-主入口点为 `model_tools.get_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode)`：
+主入口点为 `tools.schemas.get_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode)`：
 
 1. **若提供了 `enabled_toolsets`** — 仅包含这些 toolset 中的工具。每个 toolset 名称通过 `resolve_toolset()` 解析，将复合 toolset 展开为单个工具名称。
 
@@ -132,7 +133,7 @@ Toolset 是工具的命名集合。Hermes 通过以下方式解析它们：
     ↓
 run_agent.py agent 循环
     ↓
-model_tools.handle_function_call(name, args, task_id, user_task)
+tools.calls.handle_function_call(name, args, task_id, user_task)
     ↓
 [Agent 循环工具？] → 由 agent 循环直接处理（todo、memory、session_search、delegate_task）
     ↓

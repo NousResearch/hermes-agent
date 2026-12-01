@@ -401,6 +401,10 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
         if auth_park is not None:
             # Parked on an OAuth failure: wake only once a re-authorization rewrote the credentials.
             wake = auth_park[0].credential_stamp() != auth_park[1]
+        elif getattr(srv, "_header_auth_park", None) is not None:
+            # Parked on rejected header credentials: a nudge with the same inputs only resends the refused token.
+            with _owner_secret_scope():
+                wake = not srv._header_auth_inputs_unchanged()
         else:
             # One free wake per park streak; once a revival has failed the parked backoff decides,
             # or every cron tick / new session respawned the broken child (official-plugins#401).

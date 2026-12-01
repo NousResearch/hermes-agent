@@ -547,7 +547,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
             already_read=hits + 1,
             # A REFUSAL the harness chose, not a failure the tool hit: without the
             # marker the failure classifiers count the block and a repeated read
-            # escalates to `repeated_exact_failure_block` over calls that never failed.
+            # escalates to `repeated_exact_failure_steer` over calls that never failed.
             **{GUARDRAIL_REFUSAL_KEY: True})
 
     return json.dumps({
@@ -992,7 +992,7 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     BOTH endpoints; only Update/Add write text and feed the binary-document
     guard; Delete and Move act on the directory entry (``entry_paths``).
     """
-    from tools.path_security import has_traversal_component
+    from utils.path_safety import has_traversal_component
 
     headers = [(m.group(3), m.group(2) in ("Update", "Add")) for m in _V4A_SINGLE_HEADER_RE.finditer(patch)]
     headers += [(g, False) for m in _V4A_MOVE_HEADER_RE.finditer(patch) for g in (m.group(2), m.group(3))]

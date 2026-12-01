@@ -187,14 +187,17 @@ async def test_after_a_freeze_the_next_report_goes_out_at_once(clock):
     running = [True]
     watcher = asyncio.create_task(reporter.run(lambda: running[0], tick=0.01))
     try:
-        await async_wait_until(lambda: len(receiver.requests) == 1, timeout=5, what="the first report")
+        # Its reply acted on, so the next beat is set from the time before the freeze.
+        await async_wait_until(lambda: reporter._due_at > clock.now, timeout=5, what="the first report and its reply")
         clock.advance(6 * 3600)  # thawed hours later: only the wall clock moved
         await async_wait_until(lambda: len(receiver.requests) == 2, timeout=5, what="a report right after the thaw")
     finally:
         running[0] = False
         await asyncio.wait_for(watcher, timeout=5)
 
-    assert [seen.body["seq"] for seen in receiver.requests] == [1, 2]
+    # The wake beat, then the last report of the gateway this test stops.
+    assert [seen.body["seq"] for seen in receiver.requests] == [1, 2, 3]
+    assert [seen.body["status"]["gateway_running"] for seen in receiver.requests] == [True, True, False]
 
 async def _quiet_minute_under_a_watcher(receiver, reporter, watcher) -> None:
     await async_wait_until(lambda: receiver.answered == 1, timeout=5, what="the first report")

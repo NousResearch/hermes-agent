@@ -1,10 +1,10 @@
-"""Tests for tools/env_probe.py — local Python toolchain probe."""
+"""Tests for agent/environment_probe.py — local Python toolchain probe."""
 
 import sys
 
 import pytest
 
-from tools import env_probe
+from agent import environment_probe as env_probe
 
 
 @pytest.fixture(autouse=True)

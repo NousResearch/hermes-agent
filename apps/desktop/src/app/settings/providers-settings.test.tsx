@@ -464,111 +464,105 @@ describe('ProvidersSettings', () => {
     await waitFor(() => expect(startManualLocalEndpoint).toHaveBeenCalledWith(null))
   })
 
-  it('displays connected Google email and separate sign-out vs disconnect controls for google-ai-ultra', async () => {
+  function splitAccount(patch: Partial<OAuthProvider> = {}): OAuthProvider {
+    return provider('example-account', true, {
+      connections_label: 'Example connected apps',
+      connections_url: 'https://accounts.example/connections',
+      disconnect_label: 'Disconnect Example account',
+      flow: 'pkce',
+      links: [
+        { label: 'Example plans', url: 'https://accounts.example/plans' },
+        { label: 'Learn more', url: 'https://docs.example/guide' }
+      ],
+      name: 'Example Account',
+      sign_out_label: 'Sign out here',
+      split_sign_out: true,
+      status: { email: 'user@example.com', has_refresh_token: true, logged_in: true },
+      subtitle: 'Using your Example plan',
+      ...patch
+    })
+  }
+
+  it('drives split sign-out vs disconnect controls and footer links from provider metadata', async () => {
     getEnvVars.mockResolvedValue({})
-    listOAuthProviders.mockResolvedValue({
-      providers: [
-        {
-          id: 'google-ai-ultra',
-          name: 'Google AI Ultra plan',
-          flow: 'pkce',
-          disconnectable: true,
-          status: {
-            logged_in: true,
-            email: 'ultra.user@example.com',
-            account_email: 'ultra.user@example.com',
-            source_label: 'ultra.user@example.com',
-            has_refresh_token: true
-          }
-        }
-      ]
-    })
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
 
-    render(
-      <>
-        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
-        <ConfirmHost />
-      </>
+    await renderProvidersSettings()
+
+    expect(await screen.findByText('user@example.com')).toBeTruthy()
+    expect(screen.getByText('Using your Example plan')).toBeTruthy()
+    expect((screen.getByRole('link', { name: 'Example plans' }) as HTMLAnchorElement).href).toBe(
+      'https://accounts.example/plans'
     )
+    expect((screen.getByRole('link', { name: 'Learn more' }) as HTMLAnchorElement).href).toBe(
+      'https://docs.example/guide'
+    )
+    // Split providers replace the single trash button with the two labelled actions.
+    expect(screen.queryByRole('button', { name: 'Remove Example Account' })).toBeNull()
 
-    // Connected email, Google Account Connections, Google AI plans, and Learn more guide links are visible.
-    expect(await screen.findByText('ultra.user@example.com')).toBeTruthy()
-    const connLink = screen.getByRole('link', { name: 'Google Account Connections' }) as HTMLAnchorElement
-    expect(connLink.href).toBe('https://myaccount.google.com/connections')
-    const plansLink = screen.getByRole('link', { name: 'Google AI plans' }) as HTMLAnchorElement
-    expect(plansLink.href).toContain('https://one.google.com/ai?')
-    const guideLink = screen.getByRole('link', { name: 'Learn more' }) as HTMLAnchorElement
-    expect(guideLink.href).toBe('https://aistudio.google.com/docs/google-ai-plan-in-other-apps')
-
-    // Local sign-out button dispatches mode='sign_out'.
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Sign out on this device' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out here' }))
     })
-    const signOutDialog = await screen.findByRole('dialog')
     await act(async () => {
-      fireEvent.click(within(signOutDialog).getByRole('button', { name: 'Sign out on this device' }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Sign out here' }))
     })
     await waitFor(() =>
-      expect(disconnectOAuthProvider).toHaveBeenCalledWith('google-ai-ultra', 'default', { mode: 'sign_out' })
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('example-account', 'default', { mode: 'sign_out' })
     )
 
-    // Remote disconnect button dispatches mode='disconnect'.
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Disconnect Google Account' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Disconnect Example account' }))
     })
-    const disconnectDialog = await screen.findByRole('dialog')
     await act(async () => {
-      fireEvent.click(within(disconnectDialog).getByRole('button', { name: 'Disconnect Google Account' }))
+      fireEvent.click(
+        within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Example account' })
+      )
     })
     await waitFor(() =>
-      expect(disconnectOAuthProvider).toHaveBeenCalledWith('google-ai-ultra', 'default', { mode: 'disconnect' })
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('example-account', 'default', { mode: 'disconnect' })
     )
   })
 
-  it('surfaces a warning with Google Account Connections link when local removal succeeds but remote revocation fails', async () => {
+  it('falls back to generic localized split labels when the provider declares none', async () => {
+    getEnvVars.mockResolvedValue({})
+    listOAuthProviders.mockResolvedValue({
+      providers: [splitAccount({ disconnect_label: undefined, links: undefined, sign_out_label: undefined })]
+    })
+
+    await renderProvidersSettings()
+
+    expect(await screen.findByRole('button', { name: 'Sign out on this device' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Disconnect account' })).toBeTruthy()
+    expect(screen.queryAllByRole('link')).toHaveLength(0)
+  })
+
+  it('uses the provider connections URL and label when remote revocation fails', async () => {
     const { $notifications } = await import('@/store/notifications')
     $notifications.set([])
     $activeGatewayProfile.set('default')
     $settingsScopeOverride.set(null)
     disconnectOAuthProvider.mockResolvedValue({
-      connections_url: 'https://myaccount.google.com/connections',
       mode: 'disconnect',
       ok: true,
+      provider: 'example-account',
       revoke_error: 'temporarily unavailable',
       revoked: false
     })
-    listOAuthProviders.mockResolvedValue({
-      providers: [
-        {
-          disconnectable: true,
-          flow: 'pkce',
-          id: 'google-ai-ultra',
-          name: 'Google AI Ultra plan',
-          status: {
-            account_email: 'ultra.user@example.com',
-            email: 'ultra.user@example.com',
-            logged_in: true
-          }
-        }
-      ]
-    })
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
 
-    render(
-      <>
-        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
-        <ConfirmHost />
-      </>
+    await renderProvidersSettings()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Example account' }))
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Example account' })
     )
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Google Account' }))
-    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Google Account' }))
 
     await waitFor(() => expect($notifications.get().length).toBeGreaterThan(0))
     const note = $notifications.get()[0]
     expect(note.kind).toBe('warning')
     expect(note.detail).toBe('temporarily unavailable')
-    expect(note.message).toContain('https://myaccount.google.com/connections')
-    expect(note.action?.label).toBe('Google Account Connections')
+    expect(note.message).toContain('https://accounts.example/connections')
+    expect(note.action?.label).toBe('Example connected apps')
     expect(note.title).toBe('Local credentials removed — remote revocation failed')
   })
 
@@ -593,7 +587,7 @@ describe('ProvidersSettings', () => {
     return $notifications.get()[0]
   }
 
-  it('surfaces the revocation-failure warning with a recovery link for a non-Google PKCE provider', async () => {
+  it('surfaces the revocation-failure warning with a recovery link for a single-button PKCE provider', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
 
     const note = await disconnectMiniMax({
@@ -614,7 +608,7 @@ describe('ProvidersSettings', () => {
     expect(open).toHaveBeenCalledWith('https://example.com/connected-apps', '_blank', 'noopener,noreferrer')
   })
 
-  it('omits the recovery action for a non-Google provider that returns no connections URL', async () => {
+  it('omits the recovery action for a provider that returns no connections URL', async () => {
     const note = await disconnectMiniMax({ mode: 'disconnect', revoked: false })
 
     expect(note.kind).toBe('warning')
@@ -629,22 +623,12 @@ describe('ProvidersSettings', () => {
     expect(note.title).toBe('Account removed')
   })
 
-  it('lets the shared inline button size own the Google footer button layout', async () => {
-    listOAuthProviders.mockResolvedValue({
-      providers: [
-        {
-          disconnectable: true,
-          flow: 'pkce',
-          id: 'google-ai-ultra',
-          name: 'Google AI Ultra plan',
-          status: { email: 'ultra.user@example.com', has_refresh_token: true, logged_in: true }
-        }
-      ]
-    })
+  it('lets the shared inline button size own the split account footer button layout', async () => {
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
 
     await renderProvidersSettings()
 
-    for (const name of ['Sign out on this device', 'Disconnect Google Account']) {
+    for (const name of ['Sign out here', 'Disconnect Example account']) {
       const button = await screen.findByRole('button', { name })
       const classes = button.className.split(/\s+/)
       // size="inline" already contributes h-auto/p-0; no local copies on top.

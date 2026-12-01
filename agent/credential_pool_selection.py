@@ -435,6 +435,19 @@ class CredentialPoolSelectionMixin:
             available = _serving(self._available_entries(model=model)[0], endpoint_url)
             return next((e for e in available if current and e.id == current.id), next(iter(available), None))
 
+    def reclaim(self, credential_id: str, *, model: Optional[str] = None) -> Optional[PooledCredential]:
+        """Entry *credential_id* once its cooldown has lifted (cleared and token-refreshed the way ``select`` would), else
+        ``None``. Never bumps ``request_count`` or round-robin order: a live session asking "may I go back?" every turn is
+        not a request. Answered from rows brought in line with the store, like ``select``'s pick, so a login another
+        process removed (``hermes auth remove``) or benched since this pool loaded is never handed back."""
+        with self._lock:
+            pending = self._available_entries(clear_expired=True, refresh=True, model=model)[1]
+        if any(e.id == credential_id for e in pending):
+            self._refresh_pending_entries([e for e in pending if e.id == credential_id])
+        with self._lock, self._store_synced():
+            available = self._available_entries(clear_expired=True, refresh=True, model=model)[0]
+        return next((e for e in available if e.id == credential_id), None)
+
 
 
 def _health(row: dict[str, Any]) -> tuple:

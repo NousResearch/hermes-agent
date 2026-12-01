@@ -25,6 +25,7 @@ from gateway.config import (
     Platform,
     platform_binds_port as _platform_binds_port,
 )
+from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import carry_inbound_dedup, hand_over_held_inbound
 from gateway.run_adapters_recovery import (
@@ -1093,7 +1094,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         one account polled once; listener: one bind+port). A queued retryable primary owns both."""
         claimed: dict[tuple, str] = {}
         for _plat, _ad in self.adapters.items():
-            fp = self._adapter_credential_fingerprint(_ad)
+            fp = self._adapter_credential_fingerprint(_ad) if registered_trait(_plat, "credential_exclusive", True) else None
             for claim in ((_plat, fp) if fp is not None else None, self._adapter_listener_claim(_plat, _ad)):
                 if claim is not None:
                     claimed[claim] = active
@@ -1833,8 +1834,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     @staticmethod
     def _adapter_credential_claim(platform: Platform, adapter: Any) -> Optional[tuple]:
-        """Return the exclusive credential resource claimed by an adapter."""
+        """Return the exclusive credential resource claimed by an adapter (None for a platform that
+        declares ``credential_exclusive=False``: every profile may run it with the same credential)."""
         from gateway.run import GatewayRunner
+        if not registered_trait(platform, "credential_exclusive", True):
+            return None
         fingerprint = GatewayRunner._adapter_credential_fingerprint(adapter)
         return None if fingerprint is None else (platform, fingerprint)
 

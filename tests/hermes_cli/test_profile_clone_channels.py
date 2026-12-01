@@ -352,3 +352,62 @@ def test_clone_all_drops_directory_shaped_channel_state(home):
     (home / "google_chat_user_tokens" / "u@x.json").write_text("{}", encoding="utf-8")
     profile_dir = create_profile("full", clone_all=True, no_alias=True)
     assert not (profile_dir / "google_chat_user_tokens").exists()
+
+
+# --- #144711: a credential every profile may share (push relay install key) is not a bot collision ---
+
+def _push_plugin(home: Path, exclusive) -> None:
+    plugin = home / "plugins" / "pushlane"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: pushlane\nkind: platform\nversion: 1.0.0\n", encoding="utf-8")
+    declared = "" if exclusive is None else f", credential_exclusive={exclusive}"
+    (plugin / "__init__.py").write_text(
+        "def register(ctx):\n"
+        "    ctx.register_platform(name='pushlane', label='Push', adapter_factory=lambda cfg: None,\n"
+        f"                          check_fn=lambda: True, required_env=['PUSHLANE_INSTALL_KEY']{declared})\n",
+        encoding="utf-8")
+
+
+@pytest.mark.parametrize(("exclusive", "warns"), [(False, False), (None, True)])
+def test_profile_list_warns_only_for_a_credential_the_platform_declares_single_owner(home, exclusive, warns):
+    """``hermes profile list`` reports a shared credential only for a platform whose credential has one
+    owner; a platform declaring ``credential_exclusive=False`` (one adapter per profile, nothing parked)
+    is not reported, and an undeclared platform still is."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.profiles import get_profile_dir
+    _push_plugin(home, exclusive)
+    env_text = "PUSHLANE_INSTALL_KEY=same-install-key\n"
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"model": {"default": "gpt-5", "provider": "openai"}, "plugins": {"enabled": ["pushlane"]}}),
+        encoding="utf-8")
+    profile_dir = get_profile_dir("prenco")
+    profile_dir.mkdir(parents=True)
+    (profile_dir / ".env").write_text(env_text, encoding="utf-8")
+
+    shared = shared_channel_credentials(profile_dir, home)
+
+    assert platform_registry.is_registered("pushlane")  # the plugin loaded: the verdict is not a refusal
+    assert shared == (["pushlane"] if warns else [])
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_multiplexer_and_migrate_preflight_follow_the_same_exclusivity_declaration(home, exclusive):
+    """The gateway's credential claim (what parks a second profile's adapter) and the migrate / doctor /
+    gateway-status duplicate finding both follow ``credential_exclusive``, so the profile-list warning
+    ("the gateway parks the duplicate and migrate refuses") stays true for every platform it names."""
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+    platform_registry.register(PlatformEntry(
+        name="pushlane", label="Push", adapter_factory=lambda cfg: None, check_fn=lambda: True,
+        credential_exclusive=exclusive))
+    try:
+        platform = Platform("pushlane")
+        cfg = GatewayConfig(platforms={platform: PlatformConfig(enabled=True, token="same-install-key")})
+        claim = GatewayRunner._adapter_credential_claim(platform, SimpleNamespace(token="same-install-key"))
+        findings = gm.duplicate_credential_lines([("default", cfg), ("prenco", cfg)])
+    finally:
+        platform_registry.unregister("pushlane")
+    assert (claim is not None) is exclusive
+    assert len(findings) == (1 if exclusive else 0)

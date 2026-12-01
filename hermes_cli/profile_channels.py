@@ -523,7 +523,9 @@ def _config_platform_tokens(config_path: Path) -> dict[str, str]:
 def shared_channel_credentials(profile_dir: Path, source_dir: Path) -> list[str]:
     """Platforms whose CONNECTING credential (bot token / app id / account) in ``profile_dir`` is
     byte-identical to ``source_dir``'s — the bots that will collide. Pure file reads: no secret
-    manager, no gateway config load, so ``hermes profile list`` can afford it per profile."""
+    manager, no gateway config load, so ``hermes profile list`` can afford it per profile. A platform
+    declaring ``credential_exclusive=False`` (a push relay key) never collides: the multiplexer runs
+    one adapter per profile with it, so it is not reported."""
     wanted = credential_env_keys()
     mine = _env_values(profile_dir / ".env", wanted)
     theirs = _env_values(source_dir / ".env", wanted)
@@ -531,7 +533,8 @@ def shared_channel_credentials(profile_dir: Path, source_dir: Path) -> list[str]
     mine_cfg = _config_platform_tokens(profile_dir / "config.yaml")
     theirs_cfg = _config_platform_tokens(source_dir / "config.yaml")
     shared.update(pid for pid, token in mine_cfg.items() if theirs_cfg.get(pid) == token)
-    return sorted(shared)
+    from gateway.platform_registry import platform_credential_exclusive
+    return sorted(pid for pid in shared if platform_credential_exclusive(pid))
 
 
 def shared_credential_warning(profile: str, platforms: list[str], source: str = "default") -> str:

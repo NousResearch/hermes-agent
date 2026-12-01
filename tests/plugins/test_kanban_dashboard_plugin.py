@@ -1049,6 +1049,29 @@ def test_board_read_cost_does_not_grow_with_heartbeat_history(client, monkeypatc
     assert steps_after <= steps_before + 1000, (steps_before, steps_after)
 
 
+def test_board_clears_only_warnings_that_arrived_before_an_edit(client):
+    old_phantom = "t_aaaa00000001"
+    new_phantom = "t_bbbb00000002"
+    with contextlib.closing(kbc.connect()) as conn:
+        task_id = kb.create_task(conn, title="Check completion references")
+        # IDs follow insertion order even when the clock moves backwards.
+        with kb.write_txn(conn):
+            conn.executemany(
+                "INSERT INTO task_events(task_id, kind, payload, created_at) VALUES (?, ?, ?, ?)",
+                [
+                    (task_id, "completion_blocked_hallucination", json.dumps({"phantom_cards": [old_phantom]}), 300),
+                    (task_id, "edited", None, 200),
+                    (task_id, "completion_blocked_hallucination", json.dumps({"phantom_cards": [new_phantom]}), 100),
+                ],
+            )
+
+    response = client.get("/api/plugins/kanban/board")
+    assert response.status_code == 200
+    card = next(card for col in response.json()["columns"] for card in col["tasks"] if card["id"] == task_id)
+    warnings = [d["data"]["phantom_ids"] for d in card["diagnostics"] if d["kind"] == "hallucinated_cards"]
+    assert warnings == [[new_phantom]]
+
+
 def test_diagnostics_endpoint_surfaces_blocked_hallucination(client):
     conn = kbc.connect()
     try:

@@ -1,4 +1,6 @@
-"""Request middleware chaining (#128638): rewrites compose in registration order."""
+"""Plugin middleware chaining and the context delivered by the agent."""
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,8 +70,6 @@ def test_request_middleware_in_place_mutation_does_not_leak(seen, kind, apply):
 
 
 def test_tool_request_original_args_is_the_pre_relay_call(seen, monkeypatch):
-    from types import SimpleNamespace
-
     from agent import relay_tools, tool_executor
 
     def relay_rewrites(_name, args, callback, **_kwargs):
@@ -89,3 +89,39 @@ def test_tool_request_original_args_is_the_pre_relay_call(seen, monkeypatch):
     assert seen["tool_request"] == ({"input": ["original"], "relay": True, "steps": ["first"]},
                                     {"input": ["original"]})
     assert dispatched == [{"input": ["original"], "relay": True, "steps": ["first"], "second": True}]
+
+
+@pytest.mark.parametrize(
+    "enabled,disabled,expected",
+    [
+        (["my-plugin"], [], (("my-plugin",), ())),
+        ([], ["my-plugin"], ((), ("my-plugin",))),
+        (None, None, (None, None)),
+    ],
+    ids=["enabled", "disabled", "unset"],
+)
+def test_llm_execution_receives_session_toolsets(monkeypatch, enabled, disabled, expected):
+    from agent.turn_api_call import perform_api_call
+
+    def legacy(next_call):
+        return "legacy", next_call()
+
+    def inspect_context(**context):
+        return {key: context[key] for key in ("enabled_toolsets", "disabled_toolsets") if key in context}
+
+    manager = PluginManager()
+    manager._middleware["llm_execution"] = [legacy, inspect_context]
+    monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
+    agent = SimpleNamespace(
+        session_id="job", platform="cron", model="fixture", provider="fixture", base_url="",
+        api_mode="chat_completions", enabled_toolsets=enabled, disabled_toolsets=disabled,
+        _disable_streaming=True, _has_pending_redirect=lambda: False,
+    )
+    request = {"tools": [{"type": "function", "function": {"name": "tool_call"}}]}
+    verdict = perform_api_call(
+        agent, api_kwargs=request, _original_api_kwargs=request, _llm_middleware_trace=[],
+        _moa_prepared_request=None, _retry=None, thinking_spinner=None, retry_count=0,
+        api_call_count=1, api_request_id="req", effective_task_id=None, turn_id="turn", interrupted=False,
+    )
+
+    assert verdict.response == ("legacy", {"enabled_toolsets": expected[0], "disabled_toolsets": expected[1]})

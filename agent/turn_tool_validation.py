@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.message_metadata import append_message
-from agent.message_sanitization import (close_interrupted_tool_sequence, coalesce_tool_call_id,
-                                          normalize_provider_tool_call_ids)
+from agent.message_sanitization import close_interrupted_tool_sequence, normalize_provider_tool_call_ids
+from session_rules.turns import coalesce_tool_call_id
 from agent.turn_failure_copy import site_copy, stamp_failure
 from hermes_constants import FINISH_REASON_LENGTH
 
@@ -183,8 +183,6 @@ def validate_tool_calls(
                 else "Skipped: another tool call in this turn used an invalid name. Please retry this tool call."
             ),
         )
-        # These error rows are this turn's tool round: an empty reply to them still gets the post-tool nudge.
-        agent._tool_round_this_turn = True
         return _verdict("continue")
     # Reset retry counter on successful tool call validation
     agent._invalid_tool_retries = 0
@@ -264,7 +262,6 @@ def validate_tool_calls(
             )
 
         _append_tool_error_results(messages, tool_calls, _json_error_result)
-        agent._tool_round_this_turn = True
         return _verdict("continue")
 
     # Reset retry counter on successful JSON validation

@@ -346,6 +346,9 @@ def _config_credential_source(cfg: dict) -> str:
         with warn_on_error(""):
             if (getattr(auth, getter)() or {}).get("logged_in"):
                 return f"{label} login"
+    with warn_on_error(""):  # its ~15 min access token lapses between sessions; a turn renews it from the refresh token
+        if str((auth.get_provider_auth_state("minimax-oauth") or {}).get("refresh_token") or "").strip():
+            return "MiniMax login"
     return ""
 
 

@@ -1,11 +1,11 @@
-"""Round-18 F8: the error-path refresh single-flight guard must be cross-process, not
+"""The error-path refresh single-flight guard must be cross-process, not
 just in-process. Separate Hermes processes sharing ~/.qwen/subscription_credentials.json
 can redeem the rotating grant concurrently; an inter-process file lock beside the
 credentials (fcntl/flock on POSIX, msvcrt on Windows) serializes them, in addition to the
 intra-process threading.Lock.
 
 Token material enters the stub resolvers as variables (never literals under credential-named
-dict keys) so the fixtures stay intact under the suite's credential-hygiene guard.
+dict keys) so the fixtures stay intact and greppable.
 """
 
 import sys

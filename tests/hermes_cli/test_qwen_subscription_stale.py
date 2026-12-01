@@ -1,4 +1,4 @@
-"""Round-18 F5: the subscription endpoint can surface an expired bearer as
+"""The subscription endpoint can surface an expired bearer as
 PROXY_TOKEN_EXPIRED wrapped in a non-401 status. The profile must recognize that
 signature so turn_api_error's stale-credential self-heal engages; the inherited base
 no-op returns False and the gate never fires.

@@ -1,4 +1,4 @@
-"""F1: auxiliary tasks can use the Qwen CLI subscription credential, and the aux 401 wiring
+"""Auxiliary tasks can use the Qwen CLI subscription credential, and the aux 401 wiring
 forwards the refused bearer to the refresh hook and rebuilds the retry with the refreshed token.
 
 Three layers: (1a) a non-strict profile with no custom transport falls through to the standard

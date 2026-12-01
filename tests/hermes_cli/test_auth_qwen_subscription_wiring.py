@@ -530,7 +530,7 @@ def test_picker_catalog_live_ids(sub_path, monkeypatch):
 
 
 def test_picker_catalog_never_force_refreshes_credentials(sub_path, monkeypatch):
-    # F2: a catalog open must not redeem the rotating grant. Even when the picker is asked to
+    # A catalog open must not redeem the rotating grant. Even when the picker is asked to
     # force-refresh the catalog, the credential layer resolves with force_refresh=False; catalog
     # freshness is handled upstream by cached_provider_model_ids, so the flag never reaches it.
     import hermes_cli.auth_qwen_subscription as aqs

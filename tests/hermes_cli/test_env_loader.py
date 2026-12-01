@@ -918,9 +918,9 @@ def test_launch_home_secrets_config_ignores_a_routed_home_override(tmp_path, mon
     worker = launch / "profiles" / "worker"
     worker.mkdir(parents=True)
     (launch / "config.yaml").write_text(
-        "secrets:\n  vault:\n    env: {A: a, B: b, C: c, D: d}\n", encoding="utf-8")
+        '{"secrets": {"vault": {"env": {"A": "a", "B": "b", "C": "c", "D": "d"}}}}', encoding="utf-8")
     (worker / "config.yaml").write_text(
-        "secrets:\n  vault:\n    env: {C: c, D: d}\n", encoding="utf-8")
+        '{"secrets": {"vault": {"env": {"C": "c", "D": "d"}}}}', encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(launch))
     assert env_loader._process_hermes_home() == launch
 

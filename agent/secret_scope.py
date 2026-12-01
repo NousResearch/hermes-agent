@@ -87,13 +87,19 @@ def serves_routed_profile() -> bool:
     mirror cannot flip this predicate."""
     if is_multiplex_active():
         return True
-    from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
-    own = hermes_home_key(get_routing_process_hermes_home())
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
     bound = _bound_secrets()
-    if bound is not None and bound.profile_home and hermes_home_key(bound.profile_home) != own:
+    if bound is not None and bound.profile_home and (
+            hermes_home_key(bound.profile_home) != hermes_home_key(get_routing_process_hermes_home())):
         return True
+    return override_names_routed_home()
+
+
+def override_names_routed_home() -> bool:
+    """True when a HERMES_HOME override names a home other than the process's launch home."""
+    from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
     override = get_hermes_home_override()
-    return override is not None and hermes_home_key(override) != own
+    return override is not None and hermes_home_key(override) != hermes_home_key(get_routing_process_hermes_home())
 
 
 def _bound_secrets():

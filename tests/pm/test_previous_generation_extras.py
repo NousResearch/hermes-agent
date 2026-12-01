@@ -97,7 +97,8 @@ def test_an_update_keeps_matrix_e2ee_for_a_generation_holding_python_olm(legacy_
 
     real = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8-sig"))
     matrix = {name: real["project"]["optional-dependencies"][name] for name in ("matrix", "matrix-e2ee")}
-    _committed(legacy_tree, "mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", "olm", recorded=["all", "matrix"])
+    _committed(legacy_tree, "mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", "olm", "unpaddedbase64",
+               "Crypto", "base58", recorded=["all", "matrix"])
     (legacy_tree / "pyproject.toml").write_text(
         PYPROJECT + "".join(f"{name}={json.dumps(specs)}\n" for name, specs in matrix.items()), encoding="utf-8")
 

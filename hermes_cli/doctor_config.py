@@ -266,6 +266,14 @@ def _provider_credential_present(provider: str) -> bool:
         pconfig = auth.PROVIDER_REGISTRY.get(provider)
         if provider == "openrouter" or (pconfig and pconfig.auth_type == "api_key"):
             return _provider_has_credentials(provider)
+        if provider == "qwen-oauth":
+            # get_qwen_auth_status refreshes an expiring token over HTTP and saves it; read it as stored.
+            from hermes_cli.auth_constants import AuthError
+            from hermes_cli.auth_qwen import resolve_qwen_runtime_credentials
+            try:
+                return bool(resolve_qwen_runtime_credentials(refresh_if_expiring=False).get("api_key"))
+            except AuthError:
+                return False
         return bool((auth.get_auth_status(provider) or {}).get("logged_in"))
     if (getattr(auth, getter)() or {}).get("logged_in"):
         return True
@@ -425,7 +433,9 @@ def _validate_model_config(config_path, issues: list) -> None:
                                 f"No credentials found for provider '{runtime_provider}'. Run 'hermes setup' or set the provider's "
                                 f"API key in {_DHH}/.env, or switch providers with 'hermes config set model.provider <name>'", issues)
     with warn_on_error(""):
-        _check_custom_provider_key_env(cfg, provider_raw, issues)
+        # Presence-sensitive: the key must be read where a turn reads it (managed overlay, ${VAR}).
+        from hermes_cli.config_effective import load_user_config_effective
+        _check_custom_provider_key_env(load_user_config_effective(config_path), provider_raw, issues)
 
 
 def _warn_builtin_name_owned_by_entry(provider_raw: str, providers, issues: list) -> None:

@@ -19,6 +19,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
+from tools.registry import CHECK_FN_CACHE_BYPASS, check_fn_cache_scope
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -95,7 +96,6 @@ class SearchMemo:
         key and config, so another profile served by this process must neither read it nor wait on
         its request (#158297). Same boundary as the check_fn cache; an unresolvable served profile
         bypasses rather than share a bucket."""
-        from tools.registry import CHECK_FN_CACHE_BYPASS, check_fn_cache_scope
         scope = check_fn_cache_scope()
         if scope == CHECK_FN_CACHE_BYPASS:
             return None

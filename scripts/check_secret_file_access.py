@@ -48,10 +48,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWLIST = ROOT / "scripts" / "secret_file_access_allowlist.json"
 ALLOWLIST_REL = "scripts/secret_file_access_allowlist.json"
-TREES = ("hermes_cli", "agent", "gateway", "tui_gateway", "cron", "plugins", "tools", "acp_adapter", "pm")
+TREES = ("hermes_cli", "agent", "gateway", "tui_gateway", "cron", "plugins", "tools", "acp_adapter", "pm",
+         "hermes_secret_port")
 SKIP_PARTS = {"tests", "__pycache__", "node_modules", "vendor"}
 # The router itself and the local backend: the one place each path is built on purpose.
-EXEMPT = {"hermes_secret_routing.py", "hermes_secret_port_local.py"}
+EXEMPT = {"hermes_secret_routing.py", "hermes_secret_port/local.py"}
 SECRET_FILES = (".env", "auth.json")
 PATH_HELPERS = {"get_env_path", "_auth_file_path", "_global_auth_file_path", "auth_json_path", "_auth_json_path"}
 ROUTING_MODULE = "hermes_secret_routing"
@@ -150,7 +151,7 @@ def scanned_files() -> list[Path]:
     files = sorted(p for p in ROOT.glob("*.py"))
     for tree in TREES:
         files.extend(sorted(p for p in (ROOT / tree).rglob("*.py") if not SKIP_PARTS & set(p.parts)))
-    return [p for p in files if p.name not in EXEMPT or p.parent != ROOT]
+    return [p for p in files if p.relative_to(ROOT).as_posix() not in EXEMPT]
 
 
 def counts() -> dict[str, list[tuple[int, str]]]:

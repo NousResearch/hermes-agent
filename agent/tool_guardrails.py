@@ -480,6 +480,8 @@ class ToolCallGuardrailController:
         if tool_name in PROGRESS_RESET_TOOL_NAMES or file_mutation_result_landed(tool_name, result):
             self._progress_since_failure.update(dict.fromkeys(self._exact_failure_counts, True))
             self._same_tool_failure_counts.clear()
+            # The state reads observe may have moved, so a read refused as unchanged runs again.
+            self._no_progress.clear()
         replay_hash = _replay_result_hash(result) if self._tracks_successful_replay(tool_name, args) else None
         if replay_hash is None:
             self._successful_streak_sig = None
@@ -553,7 +555,8 @@ class ToolCallGuardrailController:
             notice, kind = _IDENTICAL_CALL_NOTICE.format(ordinal=_ordinal(count), tool_name=tool_name), "identical_call_streak"
             # The no-progress steer in before_call only covers idempotent_tools; this streak is
             # tool-agnostic (a model replaying a successful `terminal` call), so it steers at the same
-            # threshold; the call already ran, so the steer rides its result.
+            # threshold. It stays observational (never refuses the call: an unchanged poll may be
+            # legitimate waiting); every further repeat carries the steer with its rising count.
             if count >= self.config.no_progress_block_after:
                 steer = self._steer("identical_call_streak_steer", tool_name, count, signature, ordinal=_ordinal(count))
 

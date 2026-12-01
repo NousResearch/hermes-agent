@@ -214,6 +214,19 @@ def test_identical_call_streak_steers_any_tool_without_halting():
     assert "5 times in a row" in observation.notice
 
 
+def test_a_landed_edit_lets_a_read_refused_as_unchanged_run_again():
+    """A read refused as unchanged must run again once a mutation lands: the edit may change
+    exactly what it reads (search -> patch -> same search)."""
+    controller = ToolCallGuardrailController()
+    args, result = {"pattern": "TODO", "path": "src"}, '{"matches": ["src/a.py:1"]}'
+    for _ in range(5):
+        controller.before_call("search_files", args)
+        controller.after_call("search_files", args, result, failed=False)
+    assert controller.before_call("search_files", args).action == "steer"
+    controller.after_call("patch", {"path": "src/a.py"}, '{"success": true, "diff": "..."}', failed=False)
+    assert controller.before_call("search_files", args).allows_execution
+
+
 def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_pollers():
     soft = ToolCallGuardrailController(
         ToolCallGuardrailConfig(hard_stop_enabled=False, no_progress_block_after=2)

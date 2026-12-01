@@ -25,7 +25,9 @@ param(
 #   - memories/USER.md and MEMORY.md: seed entries are appended only when no entry with
 #     the same label exists and the file stays inside its character limit.
 #   - workspace/AGENTS.md, workspace/tars/*.md and skills/tars/*: copied when missing;
-#     a differing file gets the new version beside it as *.new.md.
+#     an unedited older shipped version (found in git history) is updated in place after a
+#     timestamped backup; an edited file gets the new version beside it as *.new.md.
+#   - workspace/scripts, docs, coding: created when missing (persistent work folders).
 #   - personalities.*, terminal.cwd, timezone: set only when unset or still the default.
 #   - Cron jobs from docker/tars-cron-jobs.json: created paused, skipped by name.
 #   - Kanban (opt-in): idempotent init + toolset enable.
@@ -113,6 +115,31 @@ function Normalize-Text {
     return ($Text -replace "`r`n", "`n").Trim()
 }
 
+function Test-ShippedVersion {
+    # True when Text equals a version of Source committed earlier in this repository, i.e. a
+    # file this script installed and the operator never edited. Needs git; without it, False.
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    $relative = $Source.Substring($repoRoot.Length).TrimStart('\', '/') -replace '\\', '/'
+    $wanted = Normalize-Text $Text
+    $previousErrorAction = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $commits = @(& git -C $repoRoot log --format=%H -- $relative 2>$null)
+        if ($LASTEXITCODE -ne 0) { return $false }
+        foreach ($commit in $commits) {
+            $old = (& git -C $repoRoot show "${commit}:$relative" 2>$null) -join "`n"
+            if ($LASTEXITCODE -eq 0 -and (Normalize-Text $old) -ceq $wanted) { return $true }
+        }
+    }
+    catch {
+        return $false
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    return $false
+}
+
 function Install-ManagedFile {
     # Copy when missing, skip when identical, otherwise write <name>.new<ext> beside it.
     param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Target)
@@ -124,6 +151,15 @@ function Install-ManagedFile {
         return
     }
     if ((Normalize-Text $current) -eq (Normalize-Text $desired)) {
+        return
+    }
+    if (Test-ShippedVersion -Source $Source -Text $current) {
+        # The runtime copy is an older shipped version nobody edited: update it in place,
+        # keeping a timestamped backup next to it.
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        Invoke-InContainer -Arguments @('cp', '-p', $Target, "$Target.bak-$stamp") | Out-Null
+        Write-ContainerFile -Path $Target -Content $desired
+        Write-Host "  ~ $Target (updated; backup $Target.bak-$stamp)"
         return
     }
     $dot = $Target.LastIndexOf('.')
@@ -231,6 +267,12 @@ function Install-Workspace {
         Install-ManagedFile -Source $_.FullName -Target "$dataRoot/workspace/tars/$($_.Name)"
     }
     Install-ManagedFile -Source (Join-Path $tarsRoot 'PERSONALITY.yaml') -Target "$dataRoot/workspace/tars/PERSONALITY.yaml"
+    # Persistent folders for what TARS creates (see "Onde salvar arquivos" in AGENTS.md).
+    # mkdir -p keeps existing folders and their files untouched.
+    $folders = @('scripts', 'docs', 'coding') | ForEach-Object { "$dataRoot/workspace/$_" }
+    Invoke-InContainer -Arguments (@('mkdir', '-p') + $folders) | Out-Null
+    Invoke-InContainer -Arguments (@('chown', 'hermes:hermes') + $folders) -AllowFailure | Out-Null
+    Write-Host "  folders: $($folders -join ', ')"
 }
 
 function Install-Skills {

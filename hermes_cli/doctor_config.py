@@ -4,31 +4,10 @@ Split out of ``hermes_cli/doctor.py``."""
 from __future__ import annotations
 
 import os
-import re
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
 )
-
-
-def _has_provider_env_config(content: str) -> bool:
-    """Return True when ~/.hermes/.env assigns a provider auth/base URL setting a value.
-
-    Parsed with the runtime's own ``.env`` tokenizer, so the shipped template's commented-out
-    ``# OPENROUTER_API_KEY=`` lines, empty assignments and names that merely contain a hint
-    (``STT_OPENAI_BASE_URL``) no longer count as a configured provider (#119105). A value that is
-    only a ``${NAME}`` reference counts when the launch loader would expand it to something.
-    """
-    from agent.secret_scope import _parse_env_text
-    from hermes_cli.config import get_env_value
-    from hermes_cli.doctor import _PROVIDER_ENV_HINTS
-    assigned = _parse_env_text(content)
-
-    def _effective(value: str) -> bool:
-        ref = re.fullmatch(r"\$\{(\w+)\}", value.strip())
-        return bool(value.strip()) and (ref is None or bool(str(get_env_value(ref.group(1)) or "").strip()))
-
-    return any(_effective(str(assigned.get(key) or "")) for key in _PROVIDER_ENV_HINTS)
 
 
 # Legacy config keys still read for back-compat: warn-only with the modern replacement, never auto-migrated
@@ -191,17 +170,10 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
     env_path = HERMES_HOME / '.env'
     if env_path.exists():
         check_ok(f"{_DHH}/.env file exists")
-        # UTF-8 first; latin-1 fallback for Windows Notepad/cp1252 files (matches env_loader._load_dotenv_with_fallback).
-        try:
-            content = env_path.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError:
-            content = env_path.read_text(encoding="latin-1")
-        if _has_provider_env_config(content):
-            check_ok("API key or custom endpoint configured")
-        elif source := _config_credential_source(load_user_config_effective(HERMES_HOME / "config.yaml")):
-            check_ok("API key or custom endpoint configured", f"(from {source})")
+        if source := _config_credential_source(load_user_config_effective(HERMES_HOME / "config.yaml")):
+            check_ok("API key or custom endpoint configured", f"({source})")
         else:
-            check_warn(f"No API key found in {_DHH}/.env or config.yaml")
+            check_warn(f"No API key found in {_DHH}/.env, config.yaml or the credential pool")
             f.issues.append("Run 'hermes setup' to configure API keys")
     elif (PROJECT_ROOT / '.env').exists():  # project root as fallback
         check_ok(".env file exists (in project directory)")
@@ -273,46 +245,71 @@ def _custom_entry_field_reader(cfg: dict, provider: str):
     return lambda name: str(entry.get(name) or "").strip()
 
 
-# The refresh-free login snapshots the "Auth Providers" section prints (doctor never refreshes a token).
-_OAUTH_STATUS_GETTERS = (
-    ("Nous Portal", "get_nous_auth_status_local"), ("OpenAI Codex", "get_codex_auth_status"),
-    ("MiniMax", "get_minimax_oauth_auth_status"), ("xAI", "get_xai_oauth_auth_status"),
-)
+# Refresh-free login snapshots (the ones the "Auth Providers" section prints): doctor never refreshes a token.
+_OAUTH_STATUS_GETTERS = {
+    "nous": "get_nous_auth_status_local", "openai-codex": "get_codex_auth_status",
+    "minimax-oauth": "get_minimax_oauth_auth_status", "xai-oauth": "get_xai_oauth_auth_status",
+}
+
+
+def _env_set(name: str) -> bool:
+    from hermes_cli.config import get_env_value
+    return bool(str(get_env_value(name) or "").strip())
+
+
+def _provider_credential_present(provider: str) -> bool:
+    """The provider's own credential lookup, read-only: an API-key provider through
+    ``_provider_has_credentials``, an OAuth provider through its refresh-free login snapshot."""
+    from hermes_cli import auth
+    getter = _OAUTH_STATUS_GETTERS.get(provider)
+    if getter is None:
+        pconfig = auth.PROVIDER_REGISTRY.get(provider)
+        if provider == "openrouter" or (pconfig and pconfig.auth_type == "api_key"):
+            return _provider_has_credentials(provider)
+        return bool((auth.get_auth_status(provider) or {}).get("logged_in"))
+    if (getattr(auth, getter)() or {}).get("logged_in"):
+        return True
+    # MiniMax's ~15 min access token lapses between sessions; a turn renews it from the refresh token.
+    return provider == "minimax-oauth" and bool(
+        str((auth.get_provider_auth_state("minimax-oauth") or {}).get("refresh_token") or "").strip())
 
 
 def _config_credential_source(cfg: dict) -> str:
-    """Where a turn finds a credential that the ``.env`` scan cannot see, else ``""``.
+    """Where a turn of the configured provider finds its credential, else ``""``.
 
-    A credential can come from the process environment (systemd ``EnvironmentFile=``, a shell
-    export), live in config.yaml (``model.api_key``/``model.key_env``, or the active custom
-    entry's ``api_key``/``key_cmd``/a set ``key_env``) or in an OAuth login (#132666, #151049).
-    A bare base URL is not a credential (#119105).
+    Asked of the runtime's own resolution instead of a list of key names: ``resolve_provider``
+    names the provider a turn would use (an ``auto`` config picks it from env keys, the credential
+    pool or a signed-in OAuth provider), then that provider's own credential lookup answers, so
+    every registry provider's ``api_key_env_vars``, a ``hermes auth add`` pool key and an OAuth
+    login all count. A custom endpoint is a working setup without a key (a local llama.cpp or
+    ollama server); a remote base URL under ``auto`` with no key is not (#119105).
     """
-    from hermes_cli.config import get_env_value
-    from hermes_cli.doctor import _PROVIDER_ENV_HINTS
-    if any(str(get_env_value(key) or "").strip() for key in _PROVIDER_ENV_HINTS):
-        return "the process environment"  # exported by the shell / service manager, not the file
+    from hermes_cli.auth import resolve_provider
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.runtime_provider import _config_base_url_trustworthy_for_bare_custom
     model_cfg = cfg.get("model")
     if not isinstance(model_cfg, dict):
         model_cfg = {}
     provider_raw = str(model_cfg.get("provider") or "").strip()
     # A named entry's route reads the entry's own credential, never model.api_key / model.key_env.
     field = _custom_entry_field_reader(cfg, provider_raw)
-    source = f"provider '{provider_raw}' in config.yaml"
-    if field is None:
-        # The bare route reads model.api_key / model.key_env only; key_cmd lives on provider entries.
-        field, source = (lambda name: "" if name == "key_cmd" else str(model_cfg.get(name) or "").strip()), "model in config.yaml"
-    key_env = field("key_env") or field("api_key_env")
-    if field("api_key") or field("key_cmd") or (key_env and str(get_env_value(key_env) or "").strip()):
-        return source
-    from hermes_cli import auth
-    for label, getter in _OAUTH_STATUS_GETTERS:
-        with warn_on_error(""):
-            if (getattr(auth, getter)() or {}).get("logged_in"):
-                return f"{label} login"
-    with warn_on_error(""):  # its ~15 min access token lapses between sessions; a turn renews it from the refresh token
-        if str((auth.get_provider_auth_state("minimax-oauth") or {}).get("refresh_token") or "").strip():
-            return "MiniMax login"
+    if field is not None:
+        key_env = field("key_env") or field("api_key_env")
+        if field("api_key") or field("key_cmd") or (key_env and _env_set(key_env)):
+            return f"from provider '{provider_raw}' in config.yaml"
+        return f"custom endpoint '{provider_raw}', no key"
+    key_env = str(model_cfg.get("key_env") or "").strip()
+    if str(model_cfg.get("api_key") or "").strip() or (key_env and _env_set(key_env)):
+        return "from model in config.yaml"
+    base_url = str(model_cfg.get("base_url") or "").strip()
+    if provider_raw.lower() in {"", "auto", "custom"} and _config_base_url_trustworthy_for_bare_custom(base_url, provider_raw):
+        return f"custom endpoint {base_url}"
+    try:
+        provider = resolve_provider(provider_raw or "auto")
+    except AuthError:  # no provider configured, or an unknown name (_validate_model_config reports that)
+        return ""
+    if provider != "custom" and _provider_credential_present(provider):
+        return f"for provider '{provider}'"
     return ""
 
 

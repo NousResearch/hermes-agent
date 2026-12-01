@@ -18,7 +18,6 @@ import hermes_constants
 from hermes_cli import config as config_mod
 import hermes_cli.gateway as gateway_cli
 from hermes_cli import doctor as doctor_mod
-from hermes_cli.doctor_config import _has_provider_env_config
 from hermes_cli.doctor_report import Finding
 import shutil
 from hermes_cli import doctor_tools
@@ -111,17 +110,6 @@ class TestDoctorPlatformHints:
         assert guidance in hint
         assert f"run `{guidance}`" not in hint
         assert "hermes update" not in hint
-
-
-class TestProviderEnvDetection:
-    def test_detects_openai_api_key(self):
-        content = "OPENAI_BASE_URL=http://localhost:1234/v1\nOPENAI_API_KEY=***"
-        assert _has_provider_env_config(content)
-
-
-    def test_returns_false_when_no_provider_settings(self):
-        content = "TERMINAL_ENV=local\n"
-        assert not _has_provider_env_config(content)
 
 
 class TestDoctorToolAvailabilitySummary:
@@ -1762,20 +1750,36 @@ _INLINE_KEY_CONFIG = (
         (_INLINE_KEY_CONFIG, "TERMINAL_TIMEOUT=60\n", False, True),
         ('{"model": {"provider": "nous"}}', "TELEGRAM_BOT_TOKEN=1:a\n", True, True),
         ('{"model": {"provider": "openrouter"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, True),
+        ('{"model": {"provider": "gemini"}}', "GEMINI_API_KEY=AIza-real\n", False, True),
+        ('{"model": {"provider": "gemini"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
+        ('{"model": {"provider": "openrouter"}}', _TEMPLATE_ENV, False, "pool"),
+        ('{"model": {"provider": "custom", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
     ],
-    ids=["commented-template-and-base-url-only", "inline-config-key", "oauth-login", "env-key"],
+    ids=["commented-template-and-base-url-only", "inline-config-key", "oauth-login", "env-key",
+         "registry-key-outside-the-old-name-list", "another-providers-key", "pool-only-key", "keyless-local-endpoint"],
 )
 def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
     monkeypatch, tmp_path, config_text, env_text, nous_logged_in, configured,
 ):
     """The credential row substring-scanned the .env text: commented template keys passed it, while
-    a key in config.yaml or an OAuth login was reported missing and sent to 'hermes setup'."""
+    a key in config.yaml or an OAuth login was reported missing and sent to 'hermes setup'. The
+    row asks the runtime's resolution, so a key for any registry provider, a `hermes auth add`
+    pool key and a keyless local endpoint all count, and another provider's key does not."""
+    import json
     from hermes_cli import auth as auth_mod
 
     home = tmp_path / ".hermes"
     home.mkdir()
     (home / "config.yaml").write_text(config_text, encoding="utf-8")
     (home / ".env").write_text(env_text, encoding="utf-8")
+    if configured == "pool":
+        (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openrouter": [
+            {"id": "a1", "label": "k", "auth_type": "api_key", "priority": 0, "source": "manual",
+             "access_token": "sk-or-v1-" + "a" * 40}]}}), encoding="utf-8")
+        configured = True
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
     for getter in ("get_codex_auth_status", "get_minimax_oauth_auth_status", "get_xai_oauth_auth_status"):
         monkeypatch.setattr(auth_mod, getter, dict)

@@ -896,6 +896,7 @@ _HINT_FLAGS = ("retryable", "should_compress", "should_rotate_credential", "shou
 CONTEXT_PRESSURE_REASONS = frozenset({
     FailoverReason.context_overflow, FailoverReason.payload_too_large, FailoverReason.long_context_tier,
 })
+CONTEXT_PRESSURE_REASON_VALUES = frozenset(r.value for r in CONTEXT_PRESSURE_REASONS)  # as stamped on results
 # Reasons the retry loop keeps retrying (with backoff) even though the verdict may also carry
 # ``should_fallback``: the cascade for these runs after the backoff budget, not immediately.
 RETRYABLE_CLIENT_REASONS = CONTEXT_PRESSURE_REASONS | {

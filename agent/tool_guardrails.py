@@ -3,6 +3,11 @@
 The controller is side-effect free: it tracks per-turn tool-call observations
 and returns decisions. Runtime code decides whether a decision becomes warning
 guidance, a synthetic tool result, or a controlled turn halt.
+
+A repeated IDENTICAL call never ends the turn on any surface: past the threshold the
+decision is a ``steer`` that tells the model, inside the tool result, how many times it
+made the call and that it must change approach or answer. The iteration budget is the
+backstop for a model that ignores it (#96247).
 """
 
 from __future__ import annotations
@@ -15,7 +20,7 @@ from typing import Any, Mapping
 
 from utils import safe_json_loads
 from tools.results import (
-    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
+    GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
     tool_may_have_side_effect)
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
@@ -120,8 +125,10 @@ class LoopCapConfig:
 
 @dataclass(frozen=True)
 class ToolCallGuardrailConfig:
-    """Thresholds for per-turn tool-call loop detection. Warnings never prevent execution; hard
-    stops are opt-in on interactive platforms, default on for unattended gateway/cron platforms."""
+    """Thresholds for per-turn tool-call loop detection. Warnings never prevent execution; the
+    identical-call steer (``*_block_after`` / ``no_progress_block_after``) fires on every platform;
+    ``hard_stop_enabled`` governs only the ``same_tool_failure`` turn halt (opt-in on interactive
+    platforms, default on for unattended gateway/cron platforms)."""
 
     warnings_enabled: bool = True
     hard_stop_enabled: bool = False
@@ -159,11 +166,13 @@ class ToolCallGuardrailConfig:
 @dataclass(frozen=True)
 class IdenticalCallObservation:
     """``notice`` is appended after the result, ``stub`` replaces a byte-identical duplicate result;
-    ``kind`` names the detector behind the notice (``identical_call_streak`` / ``identical_cycle``)."""
+    ``kind`` names the detector behind the notice (``identical_call_streak`` / ``identical_cycle``);
+    ``steer`` is set once the streak or cycle reaches the steer threshold."""
 
     notice: str | None = None
     stub: str | None = None
     kind: str | None = None
+    steer: ToolGuardrailDecision | None = None
 
 
 @dataclass(frozen=True)
@@ -186,7 +195,7 @@ class ToolCallSignature:
 class ToolGuardrailDecision:
     """Decision returned by the tool-call guardrail controller."""
 
-    action: str = "allow"  # allow | warn | block | halt
+    action: str = "allow"  # allow | warn | steer | block | halt (steer: not run, turn continues)
     code: str = "allow"
     message: str = ""
     tool_name: str = ""
@@ -251,18 +260,23 @@ def classify_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str
 
 # Guardrail verdict text injected into the conversation, keyed by decision code.
 # ``same_tool_failure_warning`` is built by _tool_failure_recovery_hint (tool-specific).
+_STEER_CHANGE_COURSE = (
+    "Repeating it will not change the outcome. Change your approach (different arguments or a "
+    "different tool) or answer the user with what you already have."
+)
 _DECISION_MESSAGES: dict[str, str] = {
-    "repeated_exact_failure_block": (
-        "Blocked {tool_name}: the same tool call failed {count} times with identical arguments. "
-        "Stop retrying it unchanged; change strategy or explain the blocker."
+    "repeated_exact_failure_steer": (
+        "Not run again: you have now made this exact {tool_name} call {count} times with identical "
+        "arguments and it failed the same way each time. " + _STEER_CHANGE_COURSE
     ),
-    "idempotent_no_progress_block": (
-        "Blocked {tool_name}: this read-only call returned the same result {count} times. "
-        "Stop repeating it unchanged; use the result already provided or try a different query."
+    "idempotent_no_progress_steer": (
+        "Not run again: you have now made this exact {tool_name} call {count} times with identical "
+        "arguments and it returned the same result each time; that result is already above. " + _STEER_CHANGE_COURSE
     ),
-    "repeated_successful_call_block": (
-        "Blocked {tool_name}: the same successful call ran {count} times with identical arguments. "
-        "Do not repeat a state-changing action unchanged; use its result or take a different step."
+    "repeated_successful_call_steer": (
+        "Not run again: you have now made this exact {tool_name} call {count} times with identical "
+        "arguments and each one succeeded, so the action is already done; running it again would only "
+        "duplicate its effect. Take the next step or answer the user."
     ),
     "same_tool_failure_halt": (
         "Stopped {tool_name}: it failed {count} times this turn. "
@@ -276,14 +290,13 @@ _DECISION_MESSAGES: dict[str, str] = {
         "{tool_name} returned the same result {count} times. Use the result already provided "
         "or change the query instead of repeating it unchanged."
     ),
-    "identical_call_streak_halt": (
-        "Stopped {tool_name}: the same call with identical arguments returned the same result "
-        "{count} times in a row. Stop repeating it unchanged; use the result already provided or change strategy."
+    "identical_call_streak_steer": (
+        "This is the {ordinal} consecutive identical call to {tool_name}: you have now made it {count} "
+        "times in a row with identical arguments and it returned the same result each time. " + _STEER_CHANGE_COURSE
     ),
-    "identical_cycle_halt": (
-        "Stopped {tool_name}: the same repeating cycle of tool calls (period {period}) with identical "
-        "arguments and identical results has run {count} times. Repeating the batch unchanged is not "
-        "progress; use the results already provided or change strategy."
+    "identical_cycle_steer": (
+        "You have now repeated the same cycle of {period} tool calls (ending with {tool_name}) {count} "
+        "times with identical arguments and identical results. " + _STEER_CHANGE_COURSE
     ),
     "loop_web_search_cap": (
         "Blocked web_search: this turn has already made {cap} web searches, the per-turn limit. "
@@ -369,7 +382,7 @@ class ToolCallGuardrailController:
         self, action: str, code: str, tool_name: str, count: int, signature: ToolCallSignature,
         *, message: str | None = None, **fmt: Any,
     ) -> ToolGuardrailDecision:
-        """Build a warn/block/halt decision; block/halt is also recorded as the turn's halt decision."""
+        """Build a warn/steer/block/halt decision; block/halt is also recorded as the turn's halt decision."""
         if message is None:
             message = _DECISION_MESSAGES[code].format(tool_name=tool_name, count=count, **fmt)
         decision = ToolGuardrailDecision(action, code, message, tool_name, count, signature)
@@ -386,27 +399,29 @@ class ToolCallGuardrailController:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
         # Argument-only replay protection: the (block_after+1)-th identical successful call never runs.
+        # Steers (every surface) refuse the replay and count it, so a model that ignores the steer
+        # reads a rising count; the turn goes on and the iteration budget is the backstop.
         elif (
-            self.config.hard_stop_enabled
-            and self._tracks_successful_replay(tool_name, args)
+            self._tracks_successful_replay(tool_name, args)
             and self._successful_streak_count >= self.config.no_progress_block_after
         ):
-            return self._decide(
-                "block", "repeated_successful_call_block", tool_name, self._successful_streak_count, signature,
-            )
+            self._successful_streak_count += 1
+            return self._steer("repeated_successful_call_steer", tool_name, self._successful_streak_count, signature)
 
-        # Loop caps apply regardless of hard_stop_enabled (which only governs the detector).
-        cap_block = self._check_loop_cap(tool_name, args, signature)
-        if cap_block is not None or not self.config.hard_stop_enabled:
-            return cap_block or allow
         # A mutation since this call last failed makes the retry a new experiment.
         exact_count = 0 if self._progress_since_failure.get(signature) else self._exact_failure_counts.get(signature, 0)
         if exact_count >= self.config.exact_failure_block_after:
-            return self._decide("block", "repeated_exact_failure_block", tool_name, exact_count, signature)
+            self._exact_failure_counts[signature] = exact_count + 1
+            return self._steer("repeated_exact_failure_steer", tool_name, exact_count + 1, signature)
         record = self._no_progress.get(signature) if self._is_idempotent(tool_name) else None
         if record is not None and record[1] >= self.config.no_progress_block_after:
-            return self._decide("block", "idempotent_no_progress_block", tool_name, record[1], signature)
-        return allow
+            self._no_progress[signature] = (record[0], record[1] + 1)
+            return self._steer("idempotent_no_progress_steer", tool_name, record[1] + 1, signature)
+        # Loop caps apply regardless of hard_stop_enabled.
+        return self._check_loop_cap(tool_name, args, signature) or allow
+
+    def _steer(self, code: str, tool_name: str, count: int, signature: ToolCallSignature, **fmt: Any) -> ToolGuardrailDecision:
+        return self._decide("steer", code, tool_name, count, signature, **fmt)
 
     def after_call(
         self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,
@@ -533,13 +548,14 @@ class ToolCallGuardrailController:
         count = self._identical_streak_count
 
         notice = kind = None
+        steer = None
         if not is_stall_guard_repeatable(tool_name) and count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
             notice, kind = _IDENTICAL_CALL_NOTICE.format(ordinal=_ordinal(count), tool_name=tool_name), "identical_call_streak"
-            # The no-progress BLOCK in before_call only covers idempotent_tools; this streak
-            # is tool-agnostic, so with hard stops on, halt at the same threshold (a model
-            # replaying a successful `terminal` call otherwise runs to the budget).
-            if self.config.hard_stop_enabled and count >= self.config.no_progress_block_after and self._halt_decision is None:
-                self._decide("halt", "identical_call_streak_halt", tool_name, count, signature)
+            # The no-progress steer in before_call only covers idempotent_tools; this streak is
+            # tool-agnostic (a model replaying a successful `terminal` call), so it steers at the same
+            # threshold; the call already ran, so the steer rides its result.
+            if count >= self.config.no_progress_block_after:
+                steer = self._steer("identical_call_streak_steer", tool_name, count, signature, ordinal=_ordinal(count))
 
         # Batch-cycle detection (oh-my-pi#10521): a repeating multi-call cycle resets the
         # consecutive streak on every alternation, so check the call history for a period-p lap.
@@ -552,11 +568,11 @@ class ToolCallGuardrailController:
             if cycle is not None:
                 period, laps = cycle
                 notice, kind = _IDENTICAL_CYCLE_NOTICE.format(count=laps, period=period, tool_name=tool_name), "identical_cycle"
-                if self.config.hard_stop_enabled and laps >= self.config.no_progress_block_after and self._halt_decision is None:
-                    self._decide("halt", "identical_cycle_halt", tool_name, laps, signature, period=period)
+                if laps >= self.config.no_progress_block_after:
+                    steer = self._steer("identical_cycle_steer", tool_name, laps, signature, period=period)
 
         # Successful replay (streak kept by after_call, which runs first): the fresh result IS the
-        # duplicated effect, not progress. The block itself lives in before_call (hard stops only).
+        # duplicated effect, not progress. The refusing steer itself lives in before_call.
         success_count = self._successful_streak_count if signature == self._successful_streak_sig else 0
         if notice is None and not failed and success_count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
             notice = _IDENTICAL_SUCCESS_NOTICE.format(ordinal=_ordinal(success_count), tool_name=tool_name)
@@ -565,7 +581,9 @@ class ToolCallGuardrailController:
         stub = None
         if is_plain_str and count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:
             stub = self._build_result_reference_stub(tool_name, args)
-        return IdenticalCallObservation(notice=notice, stub=stub, kind=kind)
+        if steer is not None:
+            notice = toolguard_note(steer)  # the steer supersedes the advisory notice it escalates
+        return IdenticalCallObservation(notice=notice, stub=stub, kind=kind, steer=steer)
 
     def _detect_identical_cycle(self) -> tuple[int, int] | None:
         """Detect a repeating identical-call cycle ending at the latest observed call.
@@ -641,8 +659,12 @@ class ToolCallGuardrailController:
 
 
 def toolguard_synthetic_result(decision: ToolGuardrailDecision) -> str:
-    """Build a synthetic role=tool content string for a blocked tool call."""
-    return json.dumps({"error": decision.message, "guardrail": decision.to_metadata()}, ensure_ascii=False)
+    """Build a synthetic role=tool content string for a blocked or steered tool call. A steer is a
+    harness refusal (nothing failed), so failure classifiers never count it."""
+    body: dict[str, Any] = {"error": decision.message, "guardrail": decision.to_metadata()}
+    if decision.action == "steer":
+        body[GUARDRAIL_REFUSAL_KEY] = True
+    return json.dumps(body, ensure_ascii=False)
 
 
 def append_tool_result_note(result: Any, note: str) -> Any:
@@ -659,12 +681,17 @@ def append_tool_result_note(result: Any, note: str) -> Any:
     return result
 
 
+def toolguard_note(decision: ToolGuardrailDecision) -> str:
+    """The bracketed guidance line a warn/steer/halt decision adds to a tool result."""
+    label = {"halt": "Tool loop hard stop", "steer": "Tool loop steer"}.get(decision.action, "Tool loop warning")
+    return f"[{label}: {decision.code}; count={decision.count}; {decision.message}]"
+
+
 def append_toolguard_guidance(result: Any, decision: ToolGuardrailDecision) -> Any:
     """Append runtime guidance to the current tool result content."""
     if decision.action not in {"warn", "halt"} or not decision.message:
         return result
-    label = "Tool loop hard stop" if decision.action == "halt" else "Tool loop warning"
-    return append_tool_result_note(result, f"[{label}: {decision.code}; count={decision.count}; {decision.message}]")
+    return append_tool_result_note(result, toolguard_note(decision))
 
 
 def _tool_failure_recovery_hint(tool_name: str, count: int) -> str:

@@ -95,27 +95,18 @@ def _hard_stop_config(**overrides) -> dict:
     return cfg
 
 
-def test_gateway_platform_uses_hard_stop_default_without_cli_opt_in():
-    agent = _make_agent("web_search", platform="telegram")
-    args = {"query": "same"}
-
-    _seed_exact_failures(agent, "web_search", args, count=5)
-
-    decision = agent._tool_guardrails.before_call("web_search", args)
-    assert decision.action == "block"
-    assert decision.code == "repeated_exact_failure_block"
-
-
-@pytest.mark.parametrize("platform", ["desktop", "acp"])
-def test_interactive_platforms_keep_warning_only_default(platform):
+@pytest.mark.parametrize("platform", ["telegram", "cron", "cli", "tui", "desktop", "acp"])
+def test_every_platform_steers_a_repeated_identical_call_the_same_way(platform):
+    """#96247: gateway/cron used to halt and attended surfaces only warned; now every surface
+    refuses the 6th identical call with the same steer and none stops the turn."""
     agent = _make_agent("web_search", platform=platform)
     args = {"query": "same"}
 
     _seed_exact_failures(agent, "web_search", args, count=5)
 
     decision = agent._tool_guardrails.before_call("web_search", args)
-    assert decision.action == "allow"
-    assert decision.code == "allow"
+    assert (decision.action, decision.code, decision.count) == ("steer", "repeated_exact_failure_steer", 6)
+    assert not decision.should_halt
 
 
 def test_default_sequential_path_warns_repeated_exact_failure_without_blocking_execution():
@@ -140,7 +131,7 @@ def test_default_sequential_path_warns_repeated_exact_failure_without_blocking_e
     assert messages[0]["role"] == "tool"
     assert messages[0]["tool_call_id"] == "c-soft"
     assert "repeated_exact_failure_warning" in messages[0]["content"]
-    assert "repeated_exact_failure_block" not in messages[0]["content"]
+    assert "repeated_exact_failure_steer" not in messages[0]["content"]
     assert agent._tool_guardrail_halt_decision is None
 
 
@@ -165,7 +156,8 @@ def test_config_enabled_hard_stop_blocks_repeated_exact_failure_before_execution
     assert len(messages) == 1
     assert messages[0]["role"] == "tool"
     assert messages[0]["tool_call_id"] == "c-block"
-    assert "repeated_exact_failure_block" in messages[0]["content"]
+    assert "repeated_exact_failure_steer" in messages[0]["content"]
+    assert agent._tool_guardrail_halt_decision is None
 
 
 def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_messages():
@@ -236,7 +228,7 @@ def test_config_enabled_hard_stop_concurrent_path_does_not_submit_blocked_calls_
 
     assert executed == [("web_search", allowed_args, "c-allow")]
     assert [m["tool_call_id"] for m in messages] == ["c-block", "c-allow"]
-    assert "repeated_exact_failure_block" in messages[0]["content"]
+    assert "repeated_exact_failure_steer" in messages[0]["content"]
     assert json.loads(messages[1]["content"]) == {"ok": "allowed"}
     assert starts == [("c-allow", "web_search", allowed_args)]
     started_events = [event for event in progress_events if event[0] == "tool.started"]
@@ -345,7 +337,7 @@ def test_relay_rewrite_is_guarded_before_dispatch_in_concurrent_path():
 
     dispatch.assert_not_called()
     assert starts == []
-    assert "repeated_exact_failure_block" in messages[0]["content"]
+    assert "repeated_exact_failure_steer" in messages[0]["content"]
 
 
 def test_plugin_pre_tool_block_wins_without_counting_as_toolguard_block():
@@ -469,16 +461,16 @@ _REPLAY_CALLS = {
 
 
 @pytest.mark.parametrize("tool_name, config, platform, dispatched", [
-    ("kanban_comment", {}, "cli", 7),  # attended default: warned, never blocked
-    ("kanban_comment", _hard_stop_config(), "cli", 5),  # hard stops opted in
-    ("kanban_comment", {}, "telegram", 5),  # unattended platforms hard-stop by default
+    ("kanban_comment", {}, "cli", 5),  # #96247: every surface steers the same way
+    ("kanban_comment", _hard_stop_config(), "cli", 5),  # hard stops do not change it
+    ("kanban_comment", {}, "telegram", 5),  # unattended platforms: steered, not halted
     ("terminal", _hard_stop_config(), "cli", 7),  # changing command output is observation
     ("mcp__ci__get_build_status", _hard_stop_config(), "cli", 7),  # a poll whose progress moves
 ])
 def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name, config, platform, dispatched):
     """#137170: an identical state-changing call that keeps succeeding with only a fresh id is warned
-    from the 3rd success and, with hard stops on, never reaches dispatch a 6th time; a call whose
-    result changes beyond its ids (progress) is observation and never counts."""
+    from the 3rd success and never reaches dispatch a 6th time (#96247: it is steered and the turn
+    goes on); a call whose result changes beyond its ids (progress) is observation and never counts."""
     agent = _make_agent(tool_name, config=config, platform=platform)
     args, result_for = _REPLAY_CALLS[tool_name]
     agent.client.chat.completions.create.side_effect = [
@@ -504,11 +496,8 @@ def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name
         assert not any("succeeded" in c for c in tool_contents)
         return
     assert ["each one succeeded" in c for c in tool_contents[:5]] == [False, False, True, True, True]
-    if dispatched == 5:
-        assert result["turn_exit_reason"] == "guardrail_halt"
-        assert "repeated_successful_call_block" in tool_contents[-1]
-    else:
-        assert result["final_response"] == "done"
+    assert all("repeated_successful_call_steer" in c for c in tool_contents[5:]) and len(tool_contents) == 7
+    assert result["final_response"] == "done" and "guardrail" not in result
 
 
 def test_run_conversation_successful_replay_notice_lands_on_multimodal_result():
@@ -554,13 +543,13 @@ def test_guardrail_halt_emits_final_response_through_stream_delta_callback():
     queue and emits a finish chunk with zero content (indistinguishable
     from a crash for Open WebUI and similar clients).
     """
+    # Distinct failing queries: the same_tool_failure halt (identical calls only steer, #96247).
     agent = _make_agent("web_search", max_iterations=10, config=_hard_stop_config())
-    same_args = {"query": "same"}
     responses = [
         _mock_response(
             content="",
             finish_reason="tool_calls",
-            tool_calls=[_mock_tool_call("web_search", json.dumps(same_args), f"c{i}")],
+            tool_calls=[_mock_tool_call("web_search", json.dumps({"query": f"q{i}"}), f"c{i}")],
         )
         for i in range(1, 10)
     ]

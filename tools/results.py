@@ -1133,7 +1133,7 @@ def tool_may_have_side_effect(tool_name: str) -> bool:
 # Set by a tool that REFUSED a call the harness judged redundant (repeated identical
 # read/search). The body still carries ``"error"`` so the model reads it as a stop
 # signal, but nothing failed: failure classifiers must not count it, or the cheap
-# refusal feeds the streak that fires ``repeated_exact_failure_block``.
+# refusal feeds the streak that fires ``repeated_exact_failure_steer``.
 GUARDRAIL_REFUSAL_KEY = "guardrail_refusal"
 
 

@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from tools.mcp_tool_config import (
+from tools.mcp.config import (
     _ENV_VAR_PATTERN,
     _interpolate_env_vars,
     _resolve_latest_pattern,
@@ -115,7 +115,7 @@ class TestNoMatchFailsLoudly:
 
         missing = str(tmp_path / "never" / "*" / "server.cjs")
         template = f"${{latest:{missing}}}"
-        with caplog.at_level(logging.WARNING, logger="tools.mcp_tool"):
+        with caplog.at_level(logging.WARNING, logger="tools.mcp.client"):
             _interpolate_env_vars(template)
             _interpolate_env_vars(template)  # config loads repeat per discovery pass
         warnings = [r for r in caplog.records if "matched no existing path" in r.message]
@@ -152,8 +152,8 @@ class TestRealLoadAndLaunchChain:
             f"    args: ['${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}']\n"
         )
 
-        from tools.mcp_tool_config import _load_mcp_config
-        from tools.mcp_tool_transport import _stdio_launch
+        from tools.mcp.config import _load_mcp_config
+        from tools.mcp.transport import _stdio_launch
 
         loaded = _load_mcp_config()
         assert "claude-mem" in loaded, loaded  # real loader keeps the entry
@@ -163,19 +163,20 @@ class TestRealLoadAndLaunchChain:
         assert command == sys.executable  # command passes through untouched
         assert cwd is None or os.path.isdir(str(cwd))  # a host-valid cwd for the spawn
 
-    def test_gate_runs_pre_interpolation_discriminating(self, tmp_path, monkeypatch):
+    def test_gate_runs_post_interpolation_discriminating(self, tmp_path, monkeypatch):
         """Discriminating order proof: the RAW arg is a clean glob, the RESOLVED path
-        contains an IOC substring. If the security gate ran AFTER interpolation the
-        entry would be dropped and this test fails — so passing proves the gate runs
-        on raw entry text (mcp_tool_config.py: _load_mcp_config filters suspicious
-        entries before _interpolate_env_vars renders them), and that a ${latest:...}
-        placeholder is no more opaque to the gate than a ${VAR} ref."""
+        contains an IOC substring. The security gate validates the RENDERED entry
+        (#155372: tools/mcp/config.py renders with _interpolate_env_vars, then
+        _filter_suspicious_mcp_servers checks what the transport would spawn), so the
+        entry is dropped — passing proves a ${latest:...} placeholder cannot smuggle a
+        blocked path past the gate behind a clean-looking glob."""
         from hermes_cli.mcp_security import _IOC_SUBSTRINGS, validate_mcp_server_entry
         ioc = next((s for s in _IOC_SUBSTRINGS if re.fullmatch(r"[A-Za-z0-9._\-]+", s)), None)
         if ioc is None:
             pytest.skip("no filename-safe IOC string in the blocklist")
         cache = _plugin_cache(tmp_path, "15.13.0", f"15.15.2-{ioc}")
-        expected = str(cache / f"15.15.2-{ioc}" / "scripts" / "mcp-server.cjs")
+        resolved = str(cache / f"15.15.2-{ioc}" / "scripts" / "mcp-server.cjs")
+        assert _resolve_latest_pattern(str(cache / "*" / "scripts" / "mcp-server.cjs")) == resolved
         home = tmp_path / "hermes-home"
         home.mkdir()
         monkeypatch.setenv("HERMES_HOME", str(home))
@@ -185,14 +186,13 @@ class TestRealLoadAndLaunchChain:
             f"    command: '{sys.executable}'\n"
             f"    args: ['${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}']\n"
         )
-        from tools.mcp_tool_config import _load_mcp_config
+        from tools.mcp.config import _load_mcp_config
 
         raw_arg = f"${{latest:{cache / '*' / 'scripts' / 'mcp-server.cjs'}}}"
         assert validate_mcp_server_entry("claude-mem", {"command": sys.executable, "args": [raw_arg]}) == []
 
         loaded = _load_mcp_config()
-        assert "claude-mem" in loaded, "entry dropped — gate would be running post-interpolation"
-        assert loaded["claude-mem"]["args"] == [expected]  # IOC-bearing path resolved in
+        assert "claude-mem" not in loaded, "IOC-bearing resolved path reached the spawn list"
 
 
 class TestNonGlobExactPath:

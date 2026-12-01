@@ -52,3 +52,24 @@ def test_status_and_debug_rows_count_pool_credentials(pool_only_home, capsys):
     assert debug["deepseek"].endswith("set (auth pool)")
     # A provider whose only pool row is an emptied env reference still reads as missing.
     assert "✗" in rows["Z.AI"] and debug["zai"].endswith("not set")
+
+
+def test_doctor_reads_a_pool_only_openrouter_key_like_the_runtime(pool_only_home, monkeypatch):
+    """Doctor's config check and its OpenRouter connectivity probe read the env var only, so a
+    `hermes auth add openrouter` key failed "no API key is configured" and probed as not configured."""
+    import httpx
+    from hermes_cli import doctor_config, doctor_connectivity
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    config_path = pool_only_home / "config.yaml"
+    config_path.write_text("model:\n  provider: openrouter\n  default: anthropic/claude-sonnet-4\n", encoding="utf-8")
+    sent = []
+    monkeypatch.setattr(httpx, "get", lambda url, headers=None, **kw: sent.append(headers) or SimpleNamespace(status_code=200))
+    issues: list = []
+
+    doctor_config._validate_model_config(config_path, issues)
+    probe = doctor_connectivity._probe_openrouter()
+
+    assert not [i for i in issues if "No credentials found for provider 'openrouter'" in i]
+    assert sent == [{"Authorization": "Bearer " + _POOL["openrouter"][0]["access_token"]}]
+    assert "✓" in probe.lines[0][0] and not probe.issues

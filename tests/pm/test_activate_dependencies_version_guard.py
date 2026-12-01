@@ -62,7 +62,8 @@ def test_store_python_refuses_a_generation_built_for_another_python(tmp_path, mo
     root, _state, site = _foreign_generation(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "prefix", sys.base_prefix)
     monkeypatch.setattr(environments, "store_root", lambda _root: Path(sys.base_prefix).parent)
-    monkeypatch.setattr(sys, "path", [*sys.path, str(site)])
+    unresolvable = "unresolvable\0entry"
+    monkeypatch.setattr(sys, "path", [*sys.path, unresolvable, str(site)])
     with pytest.raises(environments.NoCommittedEnvironment, match=r"built for Python \d+\.\d+, but this process runs"):
         environments.activate_dependencies(root)
-    assert str(site) not in sys.path
+    assert str(site) not in sys.path and unresolvable in sys.path

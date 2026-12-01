@@ -151,6 +151,10 @@ class TestVaultStore:
         assert normalize_origin("http://[fd00:db8::1]/login") == "http://[fd00:db8::1]"
         assert normalize_origin("http://[FD00:DB8::1]:8080/") == "http://[fd00:db8::1]:8080"
         assert normalize_origin("http://[::1]:80") == "http://[::1]"
+        # the browser's serialization: zero groups compressed, an IPv4-mapped tail in hex
+        assert normalize_origin("http://[FD00:0DB8:0:0::1]/") == "http://[fd00:db8::1]"
+        assert normalize_origin("http://[::ffff:127.0.0.1]:8080/") == "http://[::ffff:7f00:1]:8080"
+        assert normalize_origin("http://[2001:db8:0:0:1:0:0:1]/") == "http://[2001:db8::1:0:0:1]"
         with pytest.raises(VaultError):
             normalize_origin("example.com")
 

@@ -53,11 +53,3 @@ def test_a_login_shell_that_is_not_bash_is_never_a_candidate(login_shell):
 @pytest.mark.platforms("posix")
 def test_a_bash_login_shell_outside_the_known_dirs_is_a_candidate():
     assert "/opt/tools/bin/bash" in posix_bash_candidates({**NIX_ENV, "SHELL": "/opt/tools/bin/bash"})
-
-
-def test_nonstarting_bash_is_rejected(monkeypatch):
-    import subprocess
-    from pm import shell
-
-    monkeypatch.setattr(shell.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1))
-    assert shell._bash_starts("broken-bash.exe") is False

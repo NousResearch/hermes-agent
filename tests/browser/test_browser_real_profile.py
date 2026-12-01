@@ -307,9 +307,10 @@ class TestRealProfileCdpLaunch:
         assert "--headless=new" in argv
         assert "--password-store=basic" not in argv and "--use-mock-keychain" not in argv
         # Chrome >= 158 (macOS) deletes the snapshot's cookies unless the per-user-data-dir keychain key is off.
-        # Chrome honours only the LAST --disable-features, so it must be that one and keep Translate.
+        # Chrome honours only the LAST --disable-features, so there is one and it keeps Translate.
         features = [a for a in argv if a.startswith("--disable-features=")]
-        assert features[-1].split("=", 1)[1].split(",") == ["Translate", "KeychainKeyProviderUserDataDirProtection"]
+        assert [f.split("=", 1)[1].split(",") for f in features] == [
+            ["Translate", "KeychainKeyProviderUserDataDirProtection"]]
         assert not set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) & set(argv)
         assert (copy_dir / "Default" / "Cookies").read_text(encoding="utf-8") == "copied-cookies"
         running = launcher.get_browser(rp.real_profile_key())
@@ -1146,3 +1147,20 @@ class TestWindowsLockedProfileCopy:
         dst, err = bc.snapshot_real_profile("chrome", src=str(root))
         assert dst is None
         assert err
+
+
+def test_a_configured_disable_features_switch_keeps_the_real_profile_keychain_fix(monkeypatch):
+    """A user's ``browser.chromium_args`` --disable-features comes last; Chromium honours only the last
+    switch, so it must carry the Keychain-key feature too or Chrome 158+ (macOS) deletes the cookies."""
+    from browser import launcher
+    from browser import session_real_profile as rp
+
+    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: ["--disable-features=AutofillServerCommunication"])
+    argv = launcher.build_chromium_argv("/usr/bin/chrome", "/copy", packaged=False, headed=False,
+                                        sandbox_bypass=False, extra_args=rp._REAL_PROFILE_EXTRA_FLAGS)
+
+    features = [a for a in argv if a.startswith("--disable-features=")]
+    assert len(features) == 1
+    assert set(features[0].split("=", 1)[1].split(",")) == {
+        "Translate", "KeychainKeyProviderUserDataDirProtection", "AutofillServerCommunication"}
+    assert argv[-1] == "about:blank"

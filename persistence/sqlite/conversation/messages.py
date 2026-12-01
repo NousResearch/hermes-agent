@@ -38,7 +38,7 @@ from ._store.messages import (
     _row_to_message_dict, _stamp_tool_call_uids, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
     clear_messages, conversation_revision, deactivate_message, deactivate_messages_by_display_kind, display_message_count,
     find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
-    get_messages_around, get_messages_as_conversation, get_resume_conversations, has_gateway_input_owner,
+    get_messages_around, get_messages_as_conversation, get_resume_conversations, gateway_input_owner_row, has_gateway_input_owner,
     has_platform_message_id, latest_conversation_boundary, latest_conversation_role, latest_message_row_id,
     message_count, purge_stale_tool_call_markers, replace_messages, resolve_active_row_id,
     set_latest_matching_message_display_kind, set_message_reaction, set_user_message_content, take_unseen_reactions,
@@ -47,7 +47,7 @@ from ._store.messages_sql import _parse_tool_calls
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER
-from ._store.search import get_anchored_view
+from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
 from ._errors import refusals
@@ -628,11 +628,12 @@ class SQLiteMessageRepository:
         with _refusals(holder):
             with holder._read_ctx_with_timeout(1.0) as conn:
                 row = conn.execute(
-                    "SELECT session_id, active, compacted FROM messages WHERE id = ?", (message_id,)).fetchone()
+                    f"SELECT m.session_id, m.active, m.compacted, {SUPERSEDED_ORIGINAL_SQL} AS superseded"
+                    " FROM messages m WHERE m.id = ?", (message_id,)).fetchone()
         if row is None:
             return None
         return MessageStorageState(session_id=SessionId(row["session_id"]),
-                                   visibility=_visibility(row["active"], row["compacted"]))
+                                   visibility=_visibility(row["active"], row["compacted"]), superseded=bool(row["superseded"]))
 
     def latest_row_id(self, session_id: SessionId, *, role: str = "user", offset: int = 0,
                       require_text: bool = True) -> Optional[MessageId]:
@@ -681,6 +682,12 @@ class SQLiteMessageRepository:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             return has_gateway_input_owner(holder, session_id, owner)
+
+    def gateway_input_owner_row(self, session_id: SessionId, owner: str) -> Optional[MessageId]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            row_id = gateway_input_owner_row(holder, session_id, owner)
+        return None if row_id is None else MessageId(row_id)
 
     def latest_conversation_boundary(self, peer: ConversationPeer) -> Optional[int]:
         holder = self._store.holder()

@@ -55,7 +55,7 @@ def workspace_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_emit", lambda *a, **k: None)
     monkeypatch.setattr(server, "_session_info", lambda agent, session: {"cwd": session["cwd"]})
     monkeypatch.setattr(server, "_persist_session_git_meta", lambda *a, **k: None)
-    monkeypatch.setattr("tools.terminal_tool_lifecycle.cleanup_vm", lambda *a: None)
+    monkeypatch.setattr("terminal_backends.lifecycle.cleanup_vm", lambda *a: None)
     monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **k: [])
     monkeypatch.setattr("model_tools.check_toolset_requirements", lambda *a, **k: {})
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", MagicMock())

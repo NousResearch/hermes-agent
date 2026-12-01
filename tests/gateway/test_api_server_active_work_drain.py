@@ -26,7 +26,7 @@ from hermes_constants import get_hermes_home
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.gateway.restart_test_helpers import make_restart_runner
-from tools import browser_session_lifecycle as bt_lifecycle
+from browser import session_lifecycle as bt_lifecycle
 
 # Safety net so a regression parks the executor thread forever instead of
 # hanging CI.  No assertion below depends on elapsed time.
@@ -620,9 +620,9 @@ class TestShutdownSettleWindow:
         which it always is for API turns — and the post-interrupt tool kill
         lands on a turn that was asked to stop microseconds earlier.
         """
-        import tools.process_registry as _pr
+        import terminal_backends.process_registry as _pr
         import tools.terminal_tool as _tt
-        from tools import terminal_tool_lifecycle
+        from terminal_backends import lifecycle as terminal_tool_lifecycle
 
         runner, adapter = make_restart_runner()
         runner._restart_drain_timeout = 0.01  # force the drain-timeout path
@@ -669,9 +669,9 @@ class TestShutdownSettleWindow:
         and previously went straight to the tool-subprocess kill. The settle
         loop must re-signal when API work is still live at exit.
         """
-        import tools.process_registry as _pr
+        import terminal_backends.process_registry as _pr
         import tools.terminal_tool as _tt
-        from tools import terminal_tool_lifecycle
+        from terminal_backends import lifecycle as terminal_tool_lifecycle
 
         runner, adapter = make_restart_runner()
         runner._restart_drain_timeout = 0.01

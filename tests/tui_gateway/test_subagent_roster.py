@@ -10,7 +10,7 @@ import pytest
 def roster(monkeypatch, tmp_path):
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
-    from tools import delegate_tool_registry as reg
+    from agent.subagents import registry as reg
     from tui_gateway import server
 
     db = open_persistence(profile_scope(home=tmp_path))
@@ -52,7 +52,7 @@ def test_roster_resolves_a_background_process_route_key_to_its_stored_conversati
     (``agent:main:local:dm:...``) as its ``session_key``, not the stored id; the roster still reports it
     under the stored conversation that route belongs to, so a background-only row lights after a reload."""
     from tests.fixtures.storage_seed import seed_session
-    from tools.process_registry import ProcessSession, process_registry
+    from terminal_backends.process_registry import ProcessSession, process_registry
     from tui_gateway import server
 
     _, call = roster

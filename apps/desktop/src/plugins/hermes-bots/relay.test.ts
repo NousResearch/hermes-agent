@@ -741,8 +741,8 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     [{ registry: true }, 'This Mac'],
     [{ registry: false }, 'a']
   ])('names the machine by its registry label (%o -> %s)', async ({ registry }, expected) => {
-    // tools/bot_mode_probe.py injects "@handle on <connection_label or connection_id>" into every
-    // bot's roster, and tools/bot_relay.py names the machine the same way when it refuses a target
+    // bots/roster_probe.py injects "@handle on <connection_label or connection_id>" into every
+    // bot's roster, and bots/relay.py names the machine the same way when it refuses a target
     // as offline. The route carries identity only, so the label has to come from the registry —
     // without it every peer bot addresses its teammates by raw connection id. A Desktop build with
     // no registry rejects the call, and the id stays.

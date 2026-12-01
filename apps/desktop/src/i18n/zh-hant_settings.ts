@@ -237,6 +237,10 @@ export const zhHantSettings = {
           label: '背景工作完成',
           description: '背景終端機指令已完成。'
         },
+        inbox: {
+          label: '排程工作結果',
+          description: '排程工作已完成，結果已送達收件匣。'
+        },
         credits: {
           label: '額度提醒',
           description: '額度存取被暫停或恢復。'
@@ -256,6 +260,15 @@ export const zhHantSettings = {
           insecure: '需要 HTTPS，例如 Tailscale serve。使用一般 HTTP 時只有分頁標題會閃爍。',
           unsupported: '此瀏覽器無法顯示通知。分頁標題仍會閃爍。'
         }
+      },
+      phonePresence: {
+        title: '此電腦（手機通知）',
+        description: '此視窗告訴 Hermes 你是否在這裡。如何處理由手機通知外掛決定。',
+        unsupported: '在此後端上，手機通知不受你的活動影響。',
+        disconnected: '未連線。',
+        watchingComputer: (time: string) => `當此視窗中開啟對話時，Hermes 會得知你上次使用這台電腦的時間。上次輸入在 ${time} 前。`,
+        watchingWindow: (time: string) => `當此視窗中開啟對話時，Hermes 會得知你上次使用此視窗的時間。上次輸入在 ${time} 前。`,
+        watchingWindowNoInput: '當此視窗中開啟對話時，Hermes 會得知你上次使用此視窗的時間。尚未偵測到任何輸入。'
       },
       test: '傳送測試通知',
       testTitle: 'Hermes',
@@ -1544,6 +1557,14 @@ export const zhHantSettings = {
       removeKeyManaged: provider => `${provider} 由 API 金鑰設定。請從 API Keys 中移除。`,
       removedTitle: '帳號已移除',
       removedMessage: provider => `${provider} 已移除。`,
+      revokeFailedTitle: '已移除本機憑證 — 遠端撤銷失敗',
+      revokeFailedMessage: provider => `已移除 ${provider} 的本機登入，但遠端撤銷失敗。`,
+      revokeFailedMessageWithUrl: (provider, url) => `已移除 ${provider} 的本機登入，但遠端撤銷失敗。請在 ${url} 撤銷存取權。`,
+      manageConnections: '管理已連結的應用程式',
+      signOutLocal: '在此裝置上登出',
+      disconnectAccount: '中斷帳戶連結',
+      signOutConfirm: '登入此帳戶的其他裝置將保持連線。',
+      disconnectConfirm: '這會在服務提供者處撤銷 Hermes 的存取權，並移除此裝置上的憑證。',
       failedRemove: provider => `無法移除 ${provider}`,
       noProviderKeys: '沒有可用的提供方 API 金鑰。',
       searchKeys: '搜尋提供方…',

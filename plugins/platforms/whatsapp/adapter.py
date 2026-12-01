@@ -251,7 +251,10 @@ def _spawn_bridge_process(argv: list, log_fh, env: dict, umask: int = -1) -> sub
     """Start the Node bridge as an owned child. It leads its own session (so a container stop
     reaches it directly, #127047) and dies with this process however this process dies: a SIGKILLed
     or OOM-killed gateway no longer leaves its bridge serving the port and the WhatsApp session.
-    ``umask`` is the session store's (``ensure_private_store``): Baileys writes creds.json and the
+    On Windows the detach flags give it its own process group and hidden console, and spawn_owned
+    drops their job breakaway: it stays in the gateway's jobs, so their teardown reaps it, and a
+    gateway in a job that forbids breakaway can start it at all (WinError 5, #68128). ``umask`` is the session
+    store's (``ensure_private_store``): Baileys writes creds.json and the
     signal keys at the process umask."""
     return spawn_owned(argv, purpose="whatsapp-bridge", stdin=subprocess.DEVNULL, stdout=log_fh,
                        stderr=log_fh, env=env, creationflags=windows_detach_flags(), umask=umask)
@@ -825,7 +828,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # child env, never Hermes' credentials. Under a multiplexed secondary the launch env carries the
         # DEFAULT profile's WHATSAPP_* values, so every bridge-consumed key is re-resolved from this
         # profile (dropped on a scoped miss), never inherited from the launch env.
-        from tools.environments.local import hermes_subprocess_env
+        from terminal_backends.local import hermes_subprocess_env
         bridge_env = with_hermes_node_path(hermes_subprocess_env())
         reply_prefix = _wenv("WHATSAPP_REPLY_PREFIX")
         if reply_prefix:
@@ -984,8 +987,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             lock_acquired = True
         except Exception as e:
             logger.warning("[%s] Could not acquire session lock (non-fatal): %s", self.name, e)
+        self._register_lid_mapping_dir(self._profile_home, self._session_path)
         try:
-            if not self._ensure_bridge_deps(bridge_path.parent):
+            if not await asyncio.to_thread(self._ensure_bridge_deps, bridge_path.parent):
                 return False
             # The session holds the account's keys and bridge.log its QR pairing payloads (#80090).
             store_umask = ensure_private_store(self._session_path, home=self._profile_home)

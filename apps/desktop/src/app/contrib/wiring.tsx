@@ -23,7 +23,6 @@ import { FreeTierSignInDialog } from '@/components/free-tier/sign-in-dialog'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
 import { NotificationStack } from '@/components/notifications'
 import { DesktopOnboardingOverlay } from '@/components/onboarding'
-import { firstRunIntro } from '@/components/onboarding/first-run/kickoff'
 import { OnboardingEnd } from '@/components/onboarding/onboarding-end'
 import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
@@ -48,13 +47,6 @@ import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, shownInMode } from '@/store/interface-mode'
 import { $pinnedSessionIds, pinSession, restoreWorktree, unpinSession } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
-import { markOnboardingDecided } from '@/store/onboarding-presence'
-import {
-  $onboardingChatOpener,
-  decideOnboarding,
-  type OnboardingRequest,
-  type OnboardingResume
-} from '@/store/onboarding-run'
 import { $previewTarget } from '@/store/preview'
 import {
   $activeGatewayProfile,
@@ -94,7 +86,7 @@ import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $titlebarAppActionsSide, titlebarAppActionsClusterCounts } from '@/store/titlebar-app-actions'
 import { armWakeWord, stopClientCapture } from '@/store/wake-word'
-import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
+import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -170,6 +162,7 @@ import {
 } from './hooks/use-background-sync'
 import { useDesktopIntegrations } from './hooks/use-desktop-integrations'
 import { useDesktopMetrics } from './hooks/use-desktop-metrics'
+import { useFirstRunOnboarding } from './hooks/use-first-run-onboarding'
 import { usePetBridge } from './hooks/use-pet-bridge'
 import { PreviewSigninsBoot } from './hooks/use-preview-signins-boot'
 import { useQuickEntryBridge } from './hooks/use-quick-entry-bridge'
@@ -218,29 +211,6 @@ function useRouteRequestNavigation(navigate: ReturnType<typeof useNavigate>): vo
     routeRequestSeenRef.current = routeRequest.seq
     navigate(routeRequest.path)
   }, [navigate, routeRequest])
-}
-
-// The main window asks the backend whether first-run onboarding is due and opens it with main's
-// intro around it; every other window never runs it, so its first-run surfaces are free at once.
-// Settings' Run onboarding again opens its chat through the same opener.
-function useFirstRunOnboarding(request: OnboardingRequest, open: OnboardingResume, gatewayOpen: boolean): void {
-  useEffect(() => {
-    if (!isMainWindow()) {
-      markOnboardingDecided()
-    } else if (gatewayOpen) {
-      void decideOnboarding(request, open, { intro: firstRunIntro() })
-    }
-  }, [gatewayOpen, open, request])
-
-  useEffect(() => {
-    if (!isMainWindow()) {
-      return
-    }
-
-    $onboardingChatOpener.set(open)
-
-    return () => $onboardingChatOpener.set(null)
-  }, [open])
 }
 
 // Recovery actions raised by toast buttons (Restart Hermes, Open Billing, cron
@@ -1299,7 +1269,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <SharedMetricsConsentDialog
           enabled={gatewayState === 'open'}
           profile={activeGatewayProfile}
-          requestGateway={requestGateway}
         />
       )}
       {/* One host for every free-tier sign-in entry point (Settings › Billing,

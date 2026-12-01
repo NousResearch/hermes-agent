@@ -3,7 +3,8 @@ enabling `web` via `hermes tools` left it there, silently stripping web_search."
 from unittest.mock import patch
 
 from hermes_cli.setup_quick import _blank_slate_minimal_toolsets
-from hermes_cli.tools_config import _get_platform_tools, _save_platform_tools, toolsets_partially_stripped
+from hermes_cli.tools_config import _save_platform_tools, toolsets_partially_stripped
+from tools.toolsets import _get_platform_tools
 
 
 def test_blank_slate_list_excludes_search_but_keeps_kanban():

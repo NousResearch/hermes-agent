@@ -1,4 +1,4 @@
-"""Round-18 F6: the dashboard GET status card must be read-only like the CLI status
+"""The dashboard GET status card must be read-only like the CLI status
 (#68004). A near-expiry stored token must not issue a refresh POST or write the shared
 file from a GET the desktop polls.
 """

@@ -1,10 +1,9 @@
-"""Round-18 F7: a successful refresh whose shared-file state changed mid-flight must
+"""A successful refresh whose shared-file state changed mid-flight must
 adopt the newer concurrent state (mirroring the invalid_grant branch), not return the
 locally-minted token, which under a rotating grant can be the revoked one.
 
-Credential values are passed as variables into the fixture builders: the test harness
-redacts string literals written directly under credential-named dict keys, so the
-builders take the token material as parameters (the convention the provider tests use).
+Credential values are passed as variables into the fixture builders so the values stay
+intact and greppable (the convention the provider tests use).
 """
 
 import json

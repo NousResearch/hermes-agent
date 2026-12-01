@@ -1,4 +1,4 @@
-"""Round-18 F9: hermes doctor must show a Qwen Plus login row, read-only (refresh=False),
+"""hermes doctor must show a Qwen Plus login row, read-only (refresh=False),
 under its own warn_on_error boundary like the xAI row. Doctor must never trigger a refresh.
 """
 

@@ -1,8 +1,8 @@
-"""Round-19 pins for the Qwen Plus picker catalog.
+"""Pins for the Qwen Plus picker catalog.
 
-F2: a catalog fetch must not redeem the rotating grant (force_refresh must not reach the
+A catalog fetch must not redeem the rotating grant (force_refresh must not reach the
 credential layer); the credential fingerprint stays stable so the disk cache row serves.
-F3: a 200-JSON body of unexpected shape degrades to the CLI-cached ids, never raises.
+A 200-JSON body of unexpected shape degrades to the CLI-cached ids, never raises.
 """
 
 import json

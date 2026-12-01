@@ -48,12 +48,13 @@ def _in_fresh_thread(fn):
     def run():
         try:
             fn()
-        except Exception as exc:  # surfaced to the test below
+        except BaseException as exc:  # surfaced to the test below, SystemExit included
             errors.append(exc)
 
     t = threading.Thread(target=run)
     t.start()
     t.join(timeout=30)
+    assert not t.is_alive(), "the call did not finish"
     assert not errors, errors
 
 

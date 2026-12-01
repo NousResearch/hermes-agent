@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import Callable
 
 from agent.runtime_scope import bind_profile_scope
+from agent.secret_scope import is_multiplex_active
 from hermes_cli.config_backend import ConfigBackendUnavailable  # a SystemExit: a config-plane outage
 from hermes_constants import get_hermes_home
+from hermes_scope import current_scope
 from tools.environments.sandbox_scope import hosted_scope
 
 logger = logging.getLogger(__name__)
@@ -30,31 +32,60 @@ _FINALIZERS = threading.Condition(threading.RLock())
 _finalizers_pending = 0
 
 
-@contextlib.contextmanager
-def profile_home_scope(home):
-    """Bind local profile *home* (home, secrets and terminal policy together) for a body that runs
-    outside that profile's scope.
+def _bind_launch_home_here() -> bool:
+    """On a cross-profile finalizer worker nothing is bound, so a launch-profile env would run
+    without the launch scope that multiplexed hosting requires (its secrets are no longer the
+    process env). Single-profile hosting reads the process env directly and needs no bind."""
+    return (getattr(_TEARDOWN_STATE, "cross_profile_worker", False) and current_scope() is None
+            and is_multiplex_active())
 
-    A no-op when *home* is unknown, already the home in effect here, or inside a hosted scope: a
-    hosted sandbox's operations already carry the scope that created them (``ScopedEnvironment``),
-    and a hosted activity may not switch profiles. External secret sources are not hydrated; the
-    body only needs the profile's paths and its own ``.env``. The no-op for the home in effect
-    keeps a same-profile finalizer that runs inline away from the profile loaders and their locks
-    (``load_env_file``), which the collecting thread may be holding. When the config backend is
-    unavailable for the bind (``ConfigBackendUnavailable``, a ``SystemExit`` that would end the
-    caller's thread), the body runs in the profile already in effect, as it did before teardown
-    was owner-bound: the sandbox still gets terminated, and its files land in that profile.
+
+@contextlib.contextmanager
+def profile_home_scope(home, *, teardown: bool = False):
+    """Bind local profile *home* (home, secrets and terminal policy together) for a body that runs
+    outside that profile's scope; yields whether the body runs in that profile.
+
+    Nothing is bound when *home* is unknown, already the home in effect here (outside a
+    cross-profile finalizer worker, see :func:`_bind_launch_home_here`), or inside a hosted scope:
+    a hosted sandbox's operations already carry the scope that created them
+    (``ScopedEnvironment``), and a hosted activity may not switch profiles. External secret
+    sources are not hydrated. Skipping the home in effect keeps a same-profile finalizer that runs
+    inline away from the profile loaders and their locks (``load_env_file``), which the collecting
+    thread may be holding.
+
+    When the config backend is unavailable for the bind (``ConfigBackendUnavailable``, a
+    ``SystemExit`` that would end the caller's thread), the body runs in the profile in effect and
+    False is yielded. With *teardown* that is the agreed fallback (the sandbox still goes, its
+    files land in the profile in effect, as before teardown was owner-bound), logged once and kept
+    for every nested scope of the same teardown, so one teardown never spans two profiles.
     """
-    if home is None or hosted_scope() is not None or Path(home) == get_hermes_home():
-        yield
+    if getattr(_TEARDOWN_STATE, "fallback", False):
+        yield False
+        return
+    if home is None or hosted_scope() is not None or (
+            Path(home) == get_hermes_home() and not _bind_launch_home_here()):
+        yield True
         return
     with contextlib.ExitStack() as bound:
         try:
             bound.enter_context(bind_profile_scope(home, hydrate_secrets=False))
         except ConfigBackendUnavailable:
-            logger.warning("Config for profile %s is unavailable; running its teardown in %s instead",
-                           home, get_hermes_home(), exc_info=True)
-        yield
+            unavailable = True
+            if teardown:
+                logger.warning("Config for profile %s is unavailable; running its teardown in %s instead",
+                               home, get_hermes_home(), exc_info=True)
+            else:
+                logger.debug("Config for profile %s is unavailable", home, exc_info=True)
+        else:
+            unavailable = False
+        if not (unavailable and teardown):
+            yield not unavailable
+            return
+        _TEARDOWN_STATE.fallback = True
+        try:
+            yield False
+        finally:
+            _TEARDOWN_STATE.fallback = False
 
 
 @contextlib.contextmanager
@@ -81,7 +112,7 @@ def owner_scope(env):
     backends) resolve the launch profile's home instead. The body counts as a teardown for
     :func:`teardown_in_progress`, marked before any profile state is built.
     """
-    with teardown_in_progress(), profile_home_scope(getattr(env, "_owner_hermes_home", None)):
+    with teardown_in_progress(), profile_home_scope(getattr(env, "_owner_hermes_home", None), teardown=True):
         yield
 
 
@@ -110,6 +141,7 @@ def start_finalizer_worker(run: Callable[[], None], *, name: str, owner_home) ->
     same_profile = owner_home is None or Path(owner_home) == get_hermes_home()
     context = contextvars.copy_context() if same_profile else contextvars.Context()
     def main() -> None:
+        _TEARDOWN_STATE.cross_profile_worker = not same_profile
         try:
             context.run(run)
         finally:

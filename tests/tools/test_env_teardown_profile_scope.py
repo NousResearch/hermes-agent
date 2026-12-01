@@ -47,12 +47,13 @@ def _in_fresh_thread(fn):
     def run():
         try:
             fn()
-        except Exception as exc:  # surfaced to the test below
+        except BaseException as exc:  # surfaced to the test below, SystemExit included
             errors.append(exc)
 
     t = threading.Thread(target=run)
     t.start()
     t.join(timeout=30)
+    assert not t.is_alive(), "the call did not finish"
     assert not errors, errors
 
 
@@ -232,23 +233,122 @@ def test_an_unbindable_owner_is_still_torn_down_in_the_profile_in_effect(tmp_pat
     assert "running its teardown in" in caplog.text
 
 
-def test_sync_back_under_an_unbindable_owner_locks_the_home_it_writes(tmp_path, monkeypatch):
-    """The fallback sync-back maps files into the profile in effect; its .sync.lock must be that
-    profile's too, not the owner's, or a concurrent sync of that profile is not serialized."""
+def _skill_sync_manager(owner: Path, launch: Path):
+    """A real FileSyncManager built in *owner*: its files resolve lazily against the home in effect,
+    and the remote returns one new skill file."""
+    import io
+    import tarfile
+
     from tools.environments.file_sync import FileSyncManager
 
-    owner = _profile_home(tmp_path)
-    locks = []
+    for home in (owner, launch):
+        (home / "skills" / "s").mkdir(parents=True, exist_ok=True)
+        (home / "skills" / "s" / "SKILL.md").write_text("pushed", encoding="utf-8")
+
+    def files():
+        skills = get_hermes_home() / "skills"
+        return [(str(p), f"/root/.hermes/skills/{p.relative_to(skills).as_posix()}") for p in sorted(skills.rglob("*.md"))]
+
+    def download(dest):
+        with tarfile.open(dest, "w") as tar:
+            for name, body in {"root/.hermes/skills/s/SKILL.md": b"pushed",
+                               "root/.hermes/skills/s/new.md": b"from the remote"}.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(body)
+                tar.addfile(info, io.BytesIO(body))
+
+    uploads = []
     mgr = _in_owner(owner, lambda: FileSyncManager(
-        get_files_fn=list, upload_fn=lambda *a: None, delete_fn=lambda *a: None,
-        bulk_download_fn=lambda dest: None))
-    mgr._pushed_hashes = {"/root/.hermes/skills/x.md": "0"}
-    monkeypatch.setattr(mgr, "_sync_back_transaction", lambda hermes_home=None: locks.append(hermes_home))
+        get_files_fn=files, upload_fn=lambda *a: uploads.append(a), delete_fn=lambda *a: None,
+        bulk_download_fn=download))
+    mgr._pushed_hashes = {"/root/.hermes/skills/s/SKILL.md": "0"}
+    return mgr, uploads
+
+
+def test_sync_back_under_an_unbindable_owner_writes_and_locks_one_home(tmp_path, monkeypatch):
+    launch = get_hermes_home()
+    owner = _profile_home(tmp_path)
+    mgr, _ = _skill_sync_manager(owner, launch)
     _config_unavailable(monkeypatch)
 
     _in_fresh_thread(mgr.sync_back)
 
-    assert locks == [get_hermes_home()]
+    assert (launch / "skills" / "s" / "new.md").read_bytes() == b"from the remote"
+    assert (launch / ".sync.lock").exists()
+    assert not (owner / "skills" / "s" / "new.md").exists()
+    assert not (owner / ".sync.lock").exists()
+
+
+def test_a_teardown_that_fell_back_keeps_its_nested_sync_back_in_the_same_profile(tmp_path, monkeypatch):
+    """The config comes back between the teardown's bind and its sync-back's: the sync-back stays
+    in the fallback profile, so one teardown never splits its files across two profiles."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from tools.environments import teardown_scope
+
+    launch = get_hermes_home()
+    owner = _profile_home(tmp_path)
+    mgr, _ = _skill_sync_manager(owner, launch)
+    real_bind, calls = teardown_scope.bind_profile_scope, []
+
+    def flapping(home, **kw):
+        calls.append(home)
+        if len(calls) == 1:
+            raise ConfigBackendUnavailable("remote config is unreachable")
+        return real_bind(home, **kw)
+
+    monkeypatch.setattr(teardown_scope, "bind_profile_scope", flapping)
+
+    class _SyncingEnv(_RecordingEnv):
+        def cleanup(self):
+            mgr.sync_back()
+
+    env = _in_owner(owner, _SyncingEnv)
+    _in_fresh_thread(lambda: _teardown_env(env, "task-1"))
+
+    assert calls == [owner]
+    assert (launch / "skills" / "s" / "new.md").exists()
+    assert not (owner / "skills" / "s" / "new.md").exists()
+
+
+def test_sync_under_an_unbindable_owner_uploads_nothing(tmp_path, monkeypatch):
+    launch = get_hermes_home()
+    owner = _profile_home(tmp_path)
+    mgr, uploads = _skill_sync_manager(owner, launch)
+    _config_unavailable(monkeypatch)
+
+    _in_fresh_thread(lambda: mgr.sync(force=True))
+
+    assert uploads == []
+
+
+def test_a_launch_profile_env_collected_in_another_profile_binds_the_launch_scope(tmp_path, monkeypatch):
+    """Multiplexed: a launch-profile env collected during another profile's turn goes to an empty
+    worker, which must bind the launch scope rather than run with nothing bound."""
+    from hermes_scope import current_scope
+    from tools.environments import teardown_scope
+
+    monkeypatch.setattr(teardown_scope, "is_multiplex_active", lambda: True)
+    launch = get_hermes_home()
+    seen = []
+
+    class _LaunchEnv(_RecordingEnv):
+        def cleanup(self):
+            scope = current_scope()
+            seen.append(None if scope is None else Path(scope.agent).resolve())
+
+    holder = [_LaunchEnv()]
+
+    def drop_during_another_profiles_turn():
+        token = set_hermes_home_override(_profile_home(tmp_path))
+        try:
+            holder.clear()  # the last reference: __del__ runs on this thread, under the other profile
+        finally:
+            reset_hermes_home_override(token)
+
+    _in_fresh_thread(drop_during_another_profiles_turn)
+    assert teardown_scope.wait_for_finalizers(timeout=10)
+
+    assert seen == [launch.resolve()]
 
 
 def test_modal_still_terminates_when_its_sync_back_fails(tmp_path):

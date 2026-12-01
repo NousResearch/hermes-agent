@@ -365,6 +365,8 @@ def display_rows(store, target):
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
     from storage_limits import resolved_max_resume_messages
     max_messages = resolved_max_resume_messages()
+    # A write racing the reads below can only produce rows newer than this key. The revision counters
+    # are monotonic, so that newer state is never served under the older fingerprint on a later call.
     revision = store.messages.conversation_revision(target, include_lineage=True)
     key = _display_rows_cache_key(store, target, revision, max_messages)
     with _DISPLAY_ROWS_CACHE_LOCK:

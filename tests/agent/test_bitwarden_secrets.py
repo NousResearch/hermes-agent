@@ -407,8 +407,10 @@ def test_stale_fallback_skipped_on_auth_failure(monkeypatch, tmp_path):
         )
 
 
+# The retry hint sits past the 200-char excerpt kept in the exception message.
 _429_STDERR = ('Error:\n   0: Received error message from server: [429 Too Many Requests] '
-               '{"object":"error","message":"Slow down! Too many requests. Try again in 1s."}')
+               '{"object":"error","message":"Slow down! Too many requests.", "pad":"' + "x" * 150
+               + '", "detail":"Try again in 3s."}')
 _AUTH_REJECT = '[400 Bad Request] {"error":"invalid_client"}'
 
 
@@ -447,7 +449,7 @@ def test_transient_bws_failures_serve_stale_cache_auth_rejects_never_do(
         with pytest.raises(RuntimeError, match="bws exited 1"):
             fetch()
     assert len(calls) == bws_calls
-    assert sleeps == [1.5] * (bws_calls - 1)
+    assert sleeps == [3.5] * (bws_calls - 1)
 
 
 def test_rate_limited_fetch_recovers_on_retry_through_the_source(monkeypatch, tmp_path):

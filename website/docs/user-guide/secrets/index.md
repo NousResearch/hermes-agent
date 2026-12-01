@@ -43,7 +43,7 @@ Two orchestrator-level knobs make one shared vault safe across [profiles](../pro
 
 Both apply to every source — bundled and plugin — because they live in the orchestrator, not the backends.
 
-One more shared-vault caveat: when several profiles share a single Bitwarden **machine account**, their gateways can start together and Bitwarden rate-limits the burst with `429 Too Many Requests`. Hermes treats that as transient — it retries after the delay the server suggests and, if the retries are exhausted, falls back to the encrypted stale cache within `max_stale_seconds` (see the [Bitwarden page](bitwarden.md)) instead of starting the profile without its secrets. If bursts are frequent, stagger the gateway restarts (`hermes -p <profile> gateway restart`) or give each profile its own machine account.
+One more shared-vault caveat: when several profiles share a single Bitwarden **machine account**, their gateways can start together and Bitwarden rate-limits the burst with `429 Too Many Requests`. Hermes treats that as transient: it retries after the delay the server suggests (up to two retries) and, if they are exhausted, falls back to the last successful fetch when one is cached — the plaintext disk cache by default (when `cache_ttl_seconds` is above 0), or, with `encrypted_cache.enabled: true`, the encrypted cache when it is younger than a positive `encrypted_cache.max_stale_seconds` (see the [Bitwarden page](bitwarden.md)). With no usable cached copy the fetch still fails and the profile starts without those secrets. If bursts are frequent, stagger the gateway restarts (`hermes -p <profile> gateway restart`) or give each profile its own machine account.
 
 ## Secrets in child processes
 

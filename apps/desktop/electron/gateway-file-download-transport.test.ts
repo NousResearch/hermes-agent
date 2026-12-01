@@ -252,7 +252,7 @@ test('cookie transport preserves the session, waits for the dialog without a dea
         url: 'https://gateway.example/file',
         session,
         useSessionCookies: true,
-        redirect: 'follow'
+        redirect: 'manual'
       })
       expect(options.session).toBe(session)
 
@@ -278,6 +278,28 @@ test('cookie transport preserves the session, waits for the dialog without a dea
   expect(request.aborted).toBe(true)
   expect(await fs.promises.readdir(directory)).toEqual([])
   response.destroy()
+})
+
+test('cookie transport refuses a redirect instead of saving the sign-in page it leads to', async (): Promise<void> => {
+  const request: CookieRequest = new CookieRequest()
+  const showSaveDialog = vi.fn(async (): Promise<GatewaySaveDialogResult> => ({ canceled: true }))
+
+  const pending: Promise<GatewayFileSaveResult> = downloadViaOauthSessionToFile(
+    'https://gateway.example/file',
+    context,
+    {
+      getSession: (): FixtureSession => ({ partition: 'persist:gateway-test' }),
+      request: (): GatewayOauthDownloadRequest => request,
+      showSaveDialog
+    },
+    { timeoutMs: 2000 }
+  )
+
+  request.emit('redirect', 302, 'GET', 'https://access.example/login')
+  await expect(pending).rejects.toThrow('Unexpected download redirect (302)')
+  expect(request.aborted).toBe(true)
+  expect(showSaveDialog).not.toHaveBeenCalled()
+  expect(await fs.promises.readdir(directory)).toEqual([])
 })
 
 test('cookie connection timeout aborts before headers and never opens a dialog', async (): Promise<void> => {

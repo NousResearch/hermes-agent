@@ -696,6 +696,8 @@ class TestCommandProviderSpawnGroupKwargs:
             return Proc()
 
         monkeypatch.setattr("speech.command_provider.subprocess.Popen", fake_popen)
+        # A fake process has no handle to bind into the owned-children job or resume.
+        monkeypatch.setattr("hermes_cli.process_identity._bind_owned_child", lambda proc: None)
 
         result = _run_command_tts("echo hi", timeout=1)
 

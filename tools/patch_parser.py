@@ -11,12 +11,45 @@ import posixpath
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.file_operations_common import PatchResult
 
 from tools.file_operations_common import PatchResult
+
+
+class PatchShape(Enum):
+    """The two edits a ``patch`` tool call can carry. Values are the legacy ``mode`` names."""
+    REPLACE = "replace"
+    V4A = "patch"
+
+
+PATCH_SHAPE_ERROR = (
+    "patch takes one of two shapes: path + old_string + new_string (find-and-replace), "
+    "or patch alone (a V4A '*** Begin Patch' ... '*** End Patch' body). Send one and leave "
+    "the other's fields out."
+)
+
+
+def patch_shape(args: Mapping[str, Any]) -> Optional[PatchShape]:
+    """Which edit a ``patch`` call carries, read from its arguments; ``None`` when they fit
+    neither shape, or both and no string ``mode`` of ``"replace"`` or ``"patch"`` picks one.
+
+    Models that fill every schema field send unused ones as ``""`` or ``null``, so only a
+    non-empty value counts. ``new_string`` is no signal: ``""`` is a real deletion. The
+    unadvertised ``mode`` argument only breaks a tie, so recorded calls that sent a ``path``
+    alongside a V4A body replay as they did.
+    """
+    body = args.get("patch")
+    v4a = isinstance(body, str) and bool(body) and not body.isspace()
+    replace = bool(args.get("path")) or bool(args.get("old_string"))
+    if v4a != replace:
+        return PatchShape.V4A if v4a else PatchShape.REPLACE
+    if not v4a:
+        return None
+    mode = args.get("mode")
+    return {"replace": PatchShape.REPLACE, "patch": PatchShape.V4A}.get(mode) if isinstance(mode, str) else None
 
 
 class OperationType(Enum):
@@ -180,7 +213,7 @@ def _overlay_key(path: str, file_ops: Any) -> str:
 def _backend_is_windows(env: Any, cwd: str) -> bool:
     """A local env on a Windows host, or a backend whose cwd is a drive path. Remote
     sandboxes (docker, ssh, modal ...) are POSIX shells even when Hermes runs on Windows."""
-    from tools.environments.local import _IS_WINDOWS
+    from terminal_backends.local import _IS_WINDOWS
     return bool(_IS_WINDOWS and getattr(env, "is_local", False)) or bool(
         re.match(r"^[A-Za-z]:[\\/]", cwd))
 
@@ -196,14 +229,21 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     pending_content: dict = {}
     removed_paths: set = set()
 
-    def _read(path: str) -> tuple[Optional[str], Optional[str]]:
+    def _read_checked(path: str) -> tuple[Optional[str], Optional[str], bool]:
+        """(content, error, too_large): too_large means the file exists on disk but is past
+        read_file_raw's cap; the patch's own overlay always answers first."""
         key = _overlay_key(path, file_ops)
         if key in pending_content:
-            return pending_content[key], None
+            return pending_content[key], None, False
         if key in removed_paths:
-            return None, "file not found"
+            return None, "file not found", False
         r = file_ops.read_file_raw(path)
-        return (None, r.error) if r.error else (r.content, None)
+        if r.error:
+            return None, r.error, bool(getattr(r, "_too_large", False))
+        return r.content, None, False
+
+    def _read(path: str) -> tuple[Optional[str], Optional[str]]:
+        return _read_checked(path)[:2]
 
     def _occupied(path: str) -> Optional[str]:
         """Why an Add target or Move destination is not free, or None. Only a read that reports
@@ -268,7 +308,9 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             continue
         real_change_count += 1
         if op.operation == OperationType.DELETE:
-            if _read(op.file_path)[1]:
+            # A file over read_file_raw's cap exists; Delete needs no content, so it stays legal.
+            _content, read_err, too_large = _read_checked(op.file_path)
+            if read_err and not too_large:
                 errors.append(f"{op.file_path}: file not found for deletion")
             else:
                 _remove(op.file_path)
@@ -423,10 +465,12 @@ def _apply_add(op: PatchOperation, file_ops: Any) -> ApplyResult:
 def _apply_delete(op: PatchOperation, file_ops: Any) -> ApplyResult:
     """Delete a file, producing a real unified diff of the removed content."""
     read_result = file_ops.read_file_raw(op.file_path)  # re-read guards validate/apply races
-    if read_result.error:
+    too_large = getattr(read_result, "_too_large", False)  # exists, just past the read cap: no diff
+    if read_result.error and not too_large:
         return _fail(f"Cannot delete {op.file_path}: file not found")
     result = file_ops.delete_file(op.file_path)
-    diff = _unified_diff(op.file_path, read_result.content, None) or f"# Deleted: {op.file_path}"
+    diff = (None if too_large else _unified_diff(op.file_path, read_result.content, None)) \
+        or f"# Deleted: {op.file_path}"
     return _fail(result.error) if result.error else ApplyResult(True, diff)
 
 

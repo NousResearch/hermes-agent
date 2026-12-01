@@ -93,6 +93,34 @@ def test_null_platform_toolsets_fall_back_to_platform_default():
     assert enabled == default_enabled
 
 
+def test_explicit_empty_platform_toolsets_merge_no_mcp_servers():
+    """An explicitly saved empty list means zero toolsets and no MCP merge."""
+    config = {
+        "mcp_servers": {"claudius": {"url": "http://x"}, "evil": {"url": "http://y"}},
+        "platform_toolsets": {"cli": []},
+    }
+
+    assert _get_platform_tools(config, "cli") == set()
+
+    config["platform_toolsets"]["cli"] = ["no_mcp"]
+    assert _get_platform_tools(config, "cli") == set()
+
+
+def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
+    """Only the explicit empty list is zero: an absent key still gets every enabled server, a named
+    server still narrows to itself, and a non-empty list still inherits the enabled servers."""
+    servers = {"alpha": {"url": "http://x"}, "beta": {"url": "http://y"}}
+
+    assert _get_platform_tools({"mcp_servers": servers, "platform_toolsets": {"email": []}}, "email") == set()
+    assert {"alpha", "beta"} <= _get_platform_tools({"mcp_servers": servers}, "email")
+    assert _get_platform_tools(
+        {"mcp_servers": servers, "platform_toolsets": {"email": ["terminal", "alpha"]}}, "email",
+    ) == {"terminal", "alpha"}
+    assert _get_platform_tools(
+        {"mcp_servers": servers, "platform_toolsets": {"email": ["terminal"]}}, "email",
+    ) == {"terminal", "alpha", "beta"}
+
+
 def test_scalar_platform_toolsets_fall_back_to_platform_default():
     """A non-list platform value is ignored by the resolver."""
     config = {"platform_toolsets": {"cli": "bogus"}}
@@ -462,7 +490,7 @@ class TestBrowserExecEngineCheckedForEveryBrowserRow:
             "shutil.which", return_value=None
         ), patch("subprocess.run"), patch("pm.ensure"), patch(
             "hermes_cli.browser_runtime.chromium_executable", return_value="/pm/chrome"
-        ), patch("tools.browser_lightpanda.find_lightpanda_binary", return_value=None):
+        ), patch("browser.lightpanda.find_lightpanda_binary", return_value=None):
             _run_post_setup(key)
         ensure.assert_called_once()
 
@@ -1031,7 +1059,7 @@ class TestLightpandaPostSetup:
     def test_reports_binary_when_found(self, _stub_browser_use_install):
         from hermes_cli.tools_config import _run_post_setup
 
-        with patch("tools.browser_lightpanda.find_lightpanda_binary", return_value="/opt/lightpanda"), \
+        with patch("browser.lightpanda.find_lightpanda_binary", return_value="/opt/lightpanda"), \
              patch("hermes_cli.tools_config_post_setup._print_success") as ok, \
              patch("hermes_cli.tools_config_post_setup._print_warning") as warn:
             _run_post_setup("lightpanda")
@@ -1041,9 +1069,9 @@ class TestLightpandaPostSetup:
 
     def test_prints_install_hint_when_missing(self):
         from hermes_cli.tools_config import _run_post_setup
-        from tools.browser_lightpanda import LIGHTPANDA_INSTALL_URL
+        from browser.lightpanda import LIGHTPANDA_INSTALL_URL
 
-        with patch("tools.browser_lightpanda.find_lightpanda_binary", return_value=None), \
+        with patch("browser.lightpanda.find_lightpanda_binary", return_value=None), \
              patch("hermes_cli.tools_config_post_setup._print_warning") as warn, \
              patch("hermes_cli.tools_config_post_setup._print_info") as info:
             _run_post_setup("lightpanda")
@@ -1058,9 +1086,9 @@ class TestLightpandaPostSetup:
         )
 
         assert "lightpanda" in valid_post_setup_keys()
-        with patch("tools.browser_lightpanda.find_lightpanda_binary", return_value="/opt/lightpanda"):
+        with patch("browser.lightpanda.find_lightpanda_binary", return_value="/opt/lightpanda"):
             assert _POST_SETUP_READY["lightpanda"]() is True
-        with patch("tools.browser_lightpanda.find_lightpanda_binary", return_value=None):
+        with patch("browser.lightpanda.find_lightpanda_binary", return_value=None):
             assert _POST_SETUP_READY["lightpanda"]() is False
         # Not in the forced-setup gate: a missing binary must not nag every
         # user who toggles the browser toolset.

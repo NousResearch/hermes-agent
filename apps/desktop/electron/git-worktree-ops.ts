@@ -8,11 +8,15 @@ import path from 'node:path'
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit } from './no-console-git'
 
-function runGit(gitBin, args, cwd): Promise<string> {
-  return execGit(gitBin, args, { cwd, timeoutMs: 30_000 }).then(result => {
+function runGit(gitBin, args, cwd, timeoutMs = 30_000): Promise<string> {
+  return execGit(gitBin, args, { cwd, timeoutMs }).then(result => {
     if (result.code !== 0) {
-      const error = new Error(result.stderr || `git exited ${result.code}`) as Error & { stderr?: string }
+      const error = new Error(result.stderr || `git exited ${result.code}`) as Error & {
+        stderr?: string
+        code?: number | null
+      }
 
+      error.code = result.code
       error.stderr = result.stderr
       throw error
     }
@@ -236,16 +240,93 @@ async function mainRoot(gitBin, cwd) {
   return main ? main.path : cwd
 }
 
-function uniqueDir(base) {
-  let dir = base
-  let n = 1
+// Reserve the directory before spawning git. Two windows can request the same
+// slug concurrently; a failed attempt must never clean up the other checkout.
+function reserveWorktreeDir(base: string) {
+  fs.mkdirSync(path.dirname(base), { recursive: true })
 
-  while (fs.existsSync(dir)) {
-    n += 1
-    dir = `${base}-${n}`
+  for (let n = 1; ; n++) {
+    const dir = n === 1 ? base : `${base}-${n}`
+
+    try {
+      fs.mkdirSync(dir)
+
+      return dir
+    } catch (err) {
+      if (err.code !== 'EEXIST') {
+        throw err
+      }
+    }
+  }
+}
+
+// A killed checkout leaves a different registration from a completed checkout
+// whose post-checkout hook failed. Only Git's own initialization lock qualifies.
+async function removeInterruptedCheckout(gitBin, root, dir, branch, createdBranch) {
+  const listing = await runGit(gitBin, ['worktree', 'list', '--porcelain', '-z'], root)
+  const record = listing
+    .split('\0\0')
+    .map(row => row.split('\0'))
+    .find(fields => fields[0].startsWith('worktree ') && path.resolve(fields[0].slice(9)) === path.resolve(dir))
+
+  if (record?.includes('locked initializing') && record.includes(`branch refs/heads/${branch}`)) {
+    await runGit(gitBin, ['worktree', 'remove', '--force', '--force', dir], root)
+
+    // -b created this ref. Let Git keep it if another checkout claimed it
+    // or its tip has unmerged work; the original interruption still surfaces.
+    if (createdBranch) {
+      await gitOk(gitBin, ['branch', '-d', '--', branch], root)
+    }
+
+    return true
   }
 
-  return dir
+  return false
+}
+
+async function checkoutWorktree(gitBin, root, baseDir, branch, flags: string[], start: string[]) {
+  const dir = reserveWorktreeDir(baseDir)
+  const reservation = fs.statSync(dir)
+  const args = [
+    '-c',
+    'checkout.workers=8',
+    '-c',
+    'checkout.thresholdForParallelism=100',
+    'worktree',
+    'add',
+    ...flags,
+    dir,
+    ...start
+  ]
+
+  try {
+    await runGit(gitBin, args, root, 120_000)
+
+    return dir
+  } catch (err) {
+    // Git may already have rolled back and another window reused the name.
+    const current = fs.lstatSync(dir, { throwIfNoEntry: false })
+    if (current?.dev === reservation.dev && current.ino === reservation.ino) {
+      if (
+        (err.code === 'ETIMEDOUT' || err.code === null) &&
+        (await removeInterruptedCheckout(gitBin, root, dir, branch, flags.includes('-b')))
+      ) {
+        throw err
+      }
+
+      // An early rejection (e.g. an existing branch) leaves our empty
+      // reservation. A nonempty unregistered directory is never ours to erase.
+      try {
+        fs.rmdirSync(dir)
+      } catch (cleanupError) {
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(cleanupError.code)) {
+          throw cleanupError
+        }
+      }
+    }
+
+    throw err
+  }
 }
 
 async function addExistingBranchWorktree(gitBin, root, name) {
@@ -290,20 +371,28 @@ async function addExistingBranchWorktree(gitBin, root, name) {
     return { path: root, branch, repoRoot: root }
   }
 
-  const dir = uniqueDir(path.join(root, '.worktrees', slugify(branch)))
+  const baseDir = path.join(root, '.worktrees', slugify(branch))
 
   if (remote) {
     // Best effort freshness: after a failure (offline, branch gone from the
     // remote) the last known ref is still there to branch from.
     fetched = fetched || (await fetchTrackingRef(gitBin, root, remote, branch))
 
-    if (!(await gitOk(gitBin, ['worktree', 'add', '--track', '-b', branch, dir, requested], root))) {
+    let dir: string
+
+    try {
+      dir = await checkoutWorktree(gitBin, root, baseDir, branch, ['--track', '-b', branch], [requested])
+    } catch (err) {
+      if (typeof err.code !== 'number') {
+        throw err
+      }
+
       // `--track` needs remote.<remote>.fetch to map the ref back to a remote
       // branch; a narrow clone maps only its tag. Branch untracked, then
       // register the branch and wire upstream, but only for a branch the fetch
       // just proved exists: a configured refspec whose source is gone makes
       // every later plain `git fetch` fail.
-      await runGit(gitBin, ['worktree', 'add', '-b', branch, dir, requested], root)
+      dir = await checkoutWorktree(gitBin, root, baseDir, branch, ['-b', branch], [requested])
 
       if (fetched) {
         await gitOk(gitBin, ['remote', 'set-branches', '--add', remote, branch], root)
@@ -314,7 +403,7 @@ async function addExistingBranchWorktree(gitBin, root, name) {
     return { path: dir, branch, repoRoot: root }
   }
 
-  await runGit(gitBin, ['worktree', 'add', dir, branch], root)
+  const dir = await checkoutWorktree(gitBin, root, baseDir, branch, [], [branch])
 
   return { path: dir, branch, repoRoot: root }
 }
@@ -337,9 +426,9 @@ async function addWorktree(repoPath, options, gitBin) {
 
   const slug = slugify(opts.name || `work-${Date.now().toString(36)}`)
   const branch = sanitizeBranch(opts.branch) || `hermes/${slug}`
-  const dir = uniqueDir(path.join(root, '.worktrees', slug))
-
-  const args = ['worktree', 'add', '-b', branch, dir]
+  const baseDir = path.join(root, '.worktrees', slug)
+  const flags = ['-b', branch]
+  const start: string[] = []
 
   if (opts.base) {
     // Remote-tracking branches may be stale or missing if the user hasn't
@@ -364,19 +453,21 @@ async function addWorktree(repoPath, options, gitBin) {
       // wants a standalone local branch — like `git checkout origin/main &&
       // git checkout -b new-branch` — not a branch silently wired to the
       // remote's upstream. `--no-track` prevents that.
-      args.push('--no-track')
+      flags.push('--no-track')
     }
 
-    args.push(base)
+    start.push(base)
   }
 
+  let dir: string
+
   try {
-    await runGit(gitBin, args, root)
+    dir = await checkoutWorktree(gitBin, root, baseDir, branch, flags, start)
   } catch (err) {
     // Branch name may already exist — retry checking out the existing branch
     // into a fresh worktree dir instead of failing the whole flow.
-    if (/already exists/i.test(err.stderr || '')) {
-      await runGit(gitBin, ['worktree', 'add', dir, branch], root)
+    if (typeof err.code === 'number' && /already exists/i.test(err.stderr || '')) {
+      dir = await checkoutWorktree(gitBin, root, baseDir, branch, [], [branch])
     } else {
       throw err
     }

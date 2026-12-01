@@ -651,3 +651,63 @@ test('gitBin=null degrades worktree reads and refuses mutations without spawning
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test.skipIf(process.platform === 'win32')(
+  'an interrupted checkout releases its worktree and can be retried',
+  async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-interrupted-checkout-'))
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
+    const wrapper = path.join(repo, 'interruptible-git')
+
+    try {
+      await ensureGitRepo('git', repo)
+      fs.writeFileSync(path.join(repo, '.gitattributes'), 'slow.txt filter=interrupt\n')
+      fs.writeFileSync(path.join(repo, 'slow.txt'), 'tracked contents\n')
+      git('add', '.gitattributes', 'slow.txt')
+      git(...IDENT, 'commit', '-qm', 'checkout fixture')
+      git('branch', 'existing')
+      fs.writeFileSync(wrapper, '#!/bin/sh\nexport CHECKOUT_PARENT=$$\nexec git "$@"\n', { mode: 0o755 })
+
+      for (const options of [{ name: 'fresh', branch: 'fresh' }, { existingBranch: 'existing' }]) {
+        const branch = options.existingBranch || options.branch
+        // Git has registered the worktree and attached its branch by the time it smudges the file.
+        git('config', 'filter.interrupt.smudge', 'kill -KILL "$CHECKOUT_PARENT"; cat')
+        await assert.rejects(addWorktree(repo, options, wrapper))
+        assert.equal(fs.existsSync(path.join(repo, '.worktrees', branch)), false)
+        assert.equal((await listWorktrees(repo, 'git')).length, 1)
+        assert.equal(Boolean(git('branch', '--list', branch)), Boolean(options.existingBranch))
+
+        git('config', '--unset', 'filter.interrupt.smudge')
+        const result = await addWorktree(repo, options, 'git')
+        assert.equal(fs.readFileSync(path.join(result.path, 'slow.txt'), 'utf8'), 'tracked contents\n')
+        await removeWorktree(repo, result.path, {}, 'git')
+      }
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true })
+    }
+  }
+)
+
+test('concurrent adds with the same name each keep their own checkout', async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-concurrent-checkout-'))
+
+  try {
+    await ensureGitRepo('git', repo)
+    const requests = ['first', 'second'].map(branch => addWorktree(repo, { branch, name: 'shared' }, 'git'))
+    const results = await Promise.allSettled(requests)
+    const paths = results.map(result => {
+      assert.equal(result.status, 'fulfilled')
+      const { path: checkout, branch } = result.value
+      assert.equal(
+        execFileSync('git', ['branch', '--show-current'], { cwd: checkout, encoding: 'utf8' }).trim(),
+        branch
+      )
+
+      return checkout
+    })
+
+    assert.equal(new Set(paths).size, 2)
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true })
+  }
+})

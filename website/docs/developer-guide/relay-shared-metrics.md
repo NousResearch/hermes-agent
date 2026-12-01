@@ -782,6 +782,7 @@ Once the ingest has accepted or refused a package, the database keeps only its
 send state and drops its copy of the body; the file is the local history copy.
 Each package records the Hermes version,
 OS family, architecture, and install method as bounded client resources.
+Termux reports its OS family as `android` (its Python reports Linux).
 Unrecognized platform or installation values are exported as `unknown`; raw
 platform strings, hostnames, and paths are never included. Fully packaged
 aggregate rows and successfully exported package rows and files are retained

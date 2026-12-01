@@ -890,6 +890,36 @@ def test_auth_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
     assert "bar" not in payload["suppressed_sources"]
 
 
+def test_auth_list_alias_filter_shows_the_pool_remove_edits(tmp_path, monkeypatch, capsys):
+    """`auth list <alias>` numbers the same rows `auth remove <alias> N` deletes."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _write_auth_store(
+        tmp_path,
+        {
+            "version": 1,
+            "providers": {},
+            "credential_pool": {
+                "bar": [{"id": "bar-key", "label": "canonical-demo", "auth_type": "api_key",
+                         "priority": 0, "source": "manual", "access_token": "bar-secret"}],
+                "foo": [{"id": "foo-key", "label": "alias-demo", "auth_type": "api_key",
+                         "priority": 0, "source": "manual", "access_token": "foo-secret"}],
+            },
+        },
+    )
+    monkeypatch.setattr("hermes_cli.auth._plugin_aliases", lambda: {"foo": "bar"})
+
+    from hermes_cli.auth_commands import auth_list_command, auth_remove_command
+
+    auth_list_command(type("Args", (), {"provider": "foo"})())
+    listed_first = next(line for line in capsys.readouterr().out.splitlines() if "#1" in line)
+    auth_remove_command(type("Args", (), {"provider": "foo", "target": "1"})())
+
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    remaining = {row["label"] for rows in payload["credential_pool"].values() for row in rows}
+    assert listed_first.split()[1] not in remaining
+
+
 def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))

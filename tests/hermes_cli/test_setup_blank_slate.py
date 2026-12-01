@@ -20,7 +20,7 @@ class TestBlankSlateMinimalToolsets:
         share a tool with a kept toolset — it would silently strip that tool
         from the blank-slate agent (#57315, #58281).
         """
-        from toolsets import resolve_toolset
+        from tools.toolsets import resolve_toolset
         cfg = {}
         _blank_slate_minimal_toolsets(cfg)
         kept_tools = set()
@@ -56,7 +56,7 @@ class TestBlankSlateMinimalToolsets:
         _legacy = ToolSearchConfig.from_raw({"enabled": "on", "defer": []})
         monkeypatch.setattr("tools.tool_search.load_config", lambda: _legacy)
         monkeypatch.setattr("tools.tool_search.load_config_readonly", lambda: _legacy)
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         cfg = {}
         _blank_slate_minimal_toolsets(cfg)
         _blank_slate_minimize_config(cfg)

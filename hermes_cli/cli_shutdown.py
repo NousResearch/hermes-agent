@@ -91,7 +91,7 @@ def _arm_exit_watchdog(timeout_s: float | None = None, *, from_signal: bool = Fa
         _flush_logging_and_stdio()
         # os._exit skips cleanup: a foreground command in its own process group would outlive us.
         with suppress(Exception):
-            from tools.environments.base import kill_live_foreground_processes
+            from terminal_backends.environment import kill_live_foreground_processes
             kill_live_foreground_processes(now=True)
         os._exit(0)
 
@@ -125,18 +125,18 @@ def _shutdown_agent_memory_provider(agent) -> None:
 
 
 def _stop_cli_wake_word() -> None:
-    from tools.wake_word import stop_listening
+    from speech.wake_word.listener import stop_listening
     if _cli()._cli_wake_owner is not None:
         stop_listening(owner=_cli()._cli_wake_owner)
 
 
 def _interrupt_async_delegations() -> None:
-    from tools.async_delegation import interrupt_all
+    from agent.subagents.background import interrupt_all
     interrupt_all(reason="CLI shutdown")
 
 
 def _shutdown_mcp_servers() -> None:
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+    from tools.mcp.lifecycle import shutdown_mcp_servers
     shutdown_mcp_servers()
 
 
@@ -161,6 +161,12 @@ def _gateway_owns_session_end(agent) -> bool:
     {end_reason}``) makes the owner run finalize and the memory commit (gateway/session_viewer_close)."""
     from hermes_cli.gateway_agent import GatewayAgent
     return isinstance(agent, GatewayAgent)
+
+
+def _is_gateway_viewer(cli) -> bool:
+    """The CLI is a viewer of a gateway-owned session store (its ``end_session`` is a detach)."""
+    from hermes_cli.gateway_session_store import GatewaySessionStore
+    return isinstance(getattr(cli, "_session_db", None), GatewaySessionStore)
 
 
 def _should_emit_cleanup_session_finalize(session_id: str | None) -> bool:
@@ -281,12 +287,20 @@ def _flush_one_shot_session_store(cli) -> None:
     db = getattr(agent, "_session_db", None) or getattr(cli, "_session_db", None)
     if db is None:
         return
+    from agent.agent_init_session import agent_interface
+    store = agent_interface(agent)
     try:
-        db.flush_token_counts()
+        if store is not None:
+            store.usage.flush_usage()
+        else:
+            db.flush_token_counts()
     except Exception:
         logger.debug("one-shot token-count drain failed", exc_info=True)
     try:
-        db.end_session(session_id, "cli_close")
+        if store is not None:
+            store.sessions.end(session_id, "cli_close")
+        else:
+            db.end_session(session_id, "cli_close")
     except Exception:
         logger.debug("one-shot end_session failed", exc_info=True)
 
@@ -304,7 +318,7 @@ def _wait_for_oneshot_background_completions(cli) -> None:
     See #90879.
     """
     from cli import _oneshot_agent_and_session
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     if getattr(cli, "_quiet_notify_linger_done", False):
         return
@@ -357,6 +371,11 @@ def _finalize_single_query(cli) -> None:
     """
     import cli as cli_module
     from cli import _flush_one_shot_session_store, _notify_single_query_session_finalize, _run_cleanup, _shutdown_agent_memory_provider, _wait_for_oneshot_background_completions
+    # A non-quiet -q turn reported done/error on the terminal, which outlives the process under
+    # OSC 7501: clear it like /quit does, before the linger keeps the process around.
+    clear_status = getattr(cli, "_clear_program_status", None)
+    if clear_status is not None:
+        clear_status()
     try:
         try:
             _flush_one_shot_session_store(cli)

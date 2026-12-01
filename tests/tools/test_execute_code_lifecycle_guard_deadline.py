@@ -15,12 +15,11 @@ import tools.terminal_tool as terminal_module
 
 
 def test_wedged_lifecycle_probe_returns_bounded_error_without_running(monkeypatch):
-    from tools import process_registry
+    from gateway import systemd_scope
 
-    monkeypatch.setattr(cet, "SANDBOX_AVAILABLE", True)
     monkeypatch.setattr(cet, "_load_config", lambda: {"timeout": 0.05})
     monkeypatch.setattr(terminal_module, "_PRE_EXEC_GUARD_MIN_TIMEOUT_S", 0)
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: time.sleep(1))
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: time.sleep(1))  # health: allow HX013 -- this delay is the wedged probe under test
     ran: list[str] = []
     monkeypatch.setattr(cet, "_get_env_config", lambda: ran.append("env") or {"env_type": "local"}, raising=False)
 
@@ -36,9 +35,9 @@ def test_wedged_lifecycle_probe_returns_bounded_error_without_running(monkeypatc
 def test_interpreter_kill_in_execute_code_names_the_owned_process_route(monkeypatch):
     """Sibling surface of the terminal guard (#113667): an image-name kill inside a cell gets the same
     proc_* / explicit-PID rejection, not the generic lifecycle text."""
-    from tools import process_registry
+    from gateway import systemd_scope
 
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     result = json.loads(cet.execute_code('import subprocess; subprocess.run(["pkill", "-9", "python3"])'))
     assert "proc_" in result["error"] and "explicit PID" in result["error"]
     generic = json.loads(cet.execute_code('import os; os.system("hermes gateway restart")'))

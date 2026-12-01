@@ -18,6 +18,8 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
+from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+
 logger = logging.getLogger(__name__)
 
 
@@ -46,8 +48,9 @@ AUTO_APPROVE_ASK = "ask"
 AUTO_APPROVE_WORKSPACE = "workspace_session"
 AUTO_APPROVE_SESSION = "session"
 
-_V4A_FILE_RE = re.compile(r'^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$', re.MULTILINE)
-_V4A_MOVE_RE = re.compile(r'^\*\*\*\s+Move\s+File:\s*(.+?)\s*->\s*(.+)$', re.MULTILINE)
+# ``\s*`` after the stars as in tools/patch_parser.py: a header the parser applies must not escape approval.
+_V4A_FILE_RE = re.compile(r'^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$', re.MULTILINE)
+_V4A_MOVE_RE = re.compile(r'^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$', re.MULTILINE)
 
 
 def set_edit_approval_requester(requester: EditApprovalRequester | None) -> Token:
@@ -73,7 +76,7 @@ def _required_path(arguments: dict[str, Any]) -> str:
     path = str(arguments.get("path") or "")
     if not path:
         raise ValueError("path required")
-    from tools.file_tools_paths import _resolve_path_for_task
+    from terminal_backends.workspace_paths import _resolve_path_for_task
     return str(_resolve_path_for_task(path))
 
 
@@ -127,23 +130,53 @@ def _proposal_for_patch_v4a(arguments: dict[str, Any]) -> EditProposal:
     )
 
 
-# (tool_name, patch mode or None) -> proposal builder.
+# (tool_name, patch shape or None) -> proposal builder.
 _PROPOSAL_BUILDERS = {
-    ("write_file", None): _proposal_for_write_file, ("patch", "replace"): _proposal_for_patch_replace,
-    ("patch", "patch"): _proposal_for_patch_v4a,
+    ("write_file", None): _proposal_for_write_file, ("patch", PatchShape.REPLACE): _proposal_for_patch_replace,
+    ("patch", PatchShape.V4A): _proposal_for_patch_v4a,
 }
 
 
 def build_edit_proposal(tool_name: str, arguments: dict[str, Any]) -> EditProposal | None:
     """Return an edit proposal for supported file mutation calls."""
-    mode = arguments.get("mode", "replace") if tool_name == "patch" else None
-    builder = _PROPOSAL_BUILDERS.get((tool_name, mode))
+    shape = None
+    if tool_name == "patch" and (shape := patch_shape(arguments)) is None:
+        raise ValueError(PATCH_SHAPE_ERROR)
+    builder = _PROPOSAL_BUILDERS.get((tool_name, shape))
     return builder(arguments) if builder else None
 
 
+def _path_is_sensitive(candidate: Path) -> bool:
+    lowered = {part.lower() for part in candidate.parts}
+    return bool(lowered & {".git", ".ssh"}) or candidate.name.lower() in SENSITIVE_AUTO_APPROVE_NAMES
+
+
 def _is_sensitive_auto_approve_path(path: str) -> bool:
-    lowered = {part.lower() for part in Path(path).expanduser().parts}
-    return bool(lowered & {".git", ".ssh"}) or Path(path).name.lower() in SENSITIVE_AUTO_APPROVE_NAMES
+    """Whether *path* as written OR its symlink-resolved target is sensitive.
+
+    The literal name alone lets ``notes.txt -> ~/.ssh/authorized_keys`` (or a
+    symlinked parent dir) through; the target alone loses a literal ``.git``
+    component whose link points at an innocuously named directory. Unresolvable
+    paths fail closed: they ask."""
+    expanded = Path(path).expanduser()
+    if _path_is_sensitive(expanded):
+        return True
+    try:
+        return _path_is_sensitive(expanded.resolve(strict=False))
+    except (OSError, RuntimeError):
+        return True
+
+
+def _literal_paths(proposal: EditProposal) -> tuple[str, ...]:
+    """Target paths exactly as the model wrote them.
+
+    ``path`` is always included and V4A targets only for a V4A call (``patch_shape``, the
+    handler's own reading), so a stray ``patch`` string cannot shadow the real ``path``."""
+    args = proposal.arguments
+    literal = [str(args["path"])] if args.get("path") else []
+    if proposal.tool_name == "patch" and patch_shape(args) is PatchShape.V4A:
+        literal.extend(_extract_v4a_patch_paths(args["patch"]))
+    return tuple(literal)
 
 
 def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | None = None) -> bool:
@@ -155,6 +188,11 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
     # must run per real target or a sensitive/escaped file hides in the join.
     paths = proposal.paths or (proposal.path,)
     if policy == AUTO_APPROVE_ASK or any(_is_sensitive_auto_approve_path(p) for p in paths):
+        return False
+    # Builders canonicalize the target (symlinks followed), so a literal ``.git``
+    # link to an innocuously named directory survives only in the raw arguments.
+    # Lexical only: a relative literal has no trustworthy base here.
+    if any(_path_is_sensitive(Path(p).expanduser()) for p in _literal_paths(proposal)):
         return False
     resolved = [Path(p).expanduser().resolve(strict=False) for p in paths]
     if policy == AUTO_APPROVE_SESSION:

@@ -7,7 +7,7 @@ import requests
 from urllib3 import HTTPSConnectionPool
 from urllib3.exceptions import MaxRetryError
 
-from agent.redact import redact_cdp_url
+from agent.redact_cdp_path import redact_cdp_url
 from tools import browser_cdp_tool
 
 TOKEN = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6a7B8c9D0e1F2"
@@ -88,3 +88,9 @@ def test_browser_cdp_logs_do_not_echo_the_token(monkeypatch, caplog):
     assert any("page-URL probe failed" in m for m in messages) and any("unexpected error" in m for m in messages)
     assert TOKEN not in "\n".join(messages) and TOKEN not in caplog.text
     assert all(record.exc_info is None for record in caplog.records)
+
+
+def test_redact_cdp_url_masks_every_query_credential_and_maps_none_to_empty():
+    out = redact_cdp_url("wss://provider.example/session?token=aaa-secret&apikey=bbb-secret")
+    assert "aaa-secret" not in out and "bbb-secret" not in out
+    assert redact_cdp_url(None) == ""

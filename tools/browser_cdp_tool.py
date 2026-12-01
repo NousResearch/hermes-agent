@@ -14,7 +14,7 @@ import logging
 import traceback
 from typing import Any, Callable, Dict, Optional
 
-from agent.redact import redact_cdp_url
+from agent.redact_cdp_path import redact_cdp_url
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)

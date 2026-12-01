@@ -66,11 +66,9 @@ def _anthropic_pool_status() -> Optional[dict[str, Any]]:
     ``hermes auth add anthropic`` writes ONLY the pool (never ``.anthropic_oauth.json``), so
     without this leg the card reads "Not connected" while that login serves every request (#130480).
     Raw read (``read_credential_pool``): no seeding or persist from a status poll."""
-    try:
-        from hermes_cli.auth import read_credential_pool
-        rows = [row for row in read_credential_pool("anthropic") if _is_hermes_owned_anthropic_login(row)]
-    except Exception:
-        return None
+    from hermes_cli.auth import read_credential_pool
+
+    rows = [row for row in read_credential_pool("anthropic") if _is_hermes_owned_anthropic_login(row)]
     if not rows:
         return None
     row = min(rows, key=lambda item: item.get("priority") if isinstance(item.get("priority"), int) else 0)

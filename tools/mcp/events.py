@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any, Optional
 
 from tools.mcp.common import _parse_boolish
+from tools.mcp import project_scope as _project_scope
 from tools.registry import tool_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -479,8 +480,7 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
                 server_name, server, op, _call, tool_timeout,
                 (_handlers._handle_auth_error_and_retry, _handlers._handle_session_expired_and_retry),
                 lambda exc: logger.error("MCP %s/%s failed: %s", server_name, label, exc))
-        from tools.mcp.project_scope import leased_handler
-        return leased_handler(_handler)
+        return _project_scope.leased_handler(_handler)
     return _factory
 
 

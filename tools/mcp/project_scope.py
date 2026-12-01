@@ -26,13 +26,19 @@ import concurrent.futures
 import contextvars
 import logging
 import os
+import re
 import threading
 import time
 from functools import wraps
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
+from agent.async_utils import safe_schedule_threadsafe
+from agent.runtime_cwd import resolve_agent_cwd
+from hermes_cli.config import load_config_readonly
 from tools.mcp.common import _core
+from tools.mcp import config as _config
 from tools.mcp import loop as _loop
+from tools.terminal_scope import TerminalPolicyUnavailable, get_terminal_scope, terminal_env
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -95,18 +101,16 @@ def _caller_cwd() -> str:
     way: no clone, the baseline child serves the call — raising out of here would break every
     scoped stdio call from that session (review finding 8c residual).
     realpath: ``/p``, ``/p/`` and a symlink to it are one project."""
-    from tools.terminal_scope import TerminalPolicyUnavailable, get_terminal_scope, terminal_env
     try:
-        backend = terminal_env("TERMINAL_ENV", "local")
+        backend = (terminal_env("TERMINAL_ENV", "local") or "local").strip().lower()
     except TerminalPolicyUnavailable:  # refusal scope: no-clone, never a mid-call raise
         return ""
-    if (backend or "local").strip().lower() == "local" and get_terminal_scope() is None:
+    if backend == "local" and get_terminal_scope() is None:
         # An in-process gateway bridges no TERMINAL_ENV for ``terminal.backend: docker/ssh`` (the
         # launcher bridge exists only for spawned children) — chain the config key like the worker
         # side's _effective_terminal_backend, or the gate clones for a coincidental host path of a
         # remote workspace (review finding 8c residual). A bound policy already merged its own
         # profile's terminal config, so the launch config is consulted only when unbound.
-        from hermes_cli.config import load_config_readonly
         try:
             terminal_cfg = (load_config_readonly() or {}).get("terminal") or {}
         except OSError:  # a stat failure behind the config cache must not error the MCP call
@@ -116,7 +120,6 @@ def _caller_cwd() -> str:
             return ""
     if backend != "local":
         return ""
-    from agent.runtime_cwd import resolve_agent_cwd
     try:
         return os.path.realpath(str(resolve_agent_cwd()))
     except OSError:  # the launch dir itself was deleted: nothing better to scope by
@@ -186,10 +189,13 @@ def _discard_orphan_clone(orphan: Any, server_name: str, cwd: str) -> None:
     _hand_clone_pids_to_reaper(orphan)
 
 
-def _server_for_call(server_name: str, key: Any, baseline: Any, *, connect: bool = True) -> Any:
-    """The transport this call must use: *baseline*, or this project's clone (connected lazily
-    when *connect*). None when the clone cannot be connected (the handlers already turn a missing
-    server into a clean "not connected" reply)."""
+def _server_for_call(server_name: str, key: Any, baseline: Any, *,
+                     connector: Optional[Callable[..., Any]] = None) -> Any:
+    """The transport this call must use: *baseline*, or this project's clone, connected lazily
+    through *connector* (``discovery._connect_server``, handed in because discovery is this
+    module's caller; None looks an existing clone up without connecting). None when the clone
+    cannot be connected (the handlers already turn a missing server into a clean "not connected"
+    reply)."""
     cwd = _clone_cwd(baseline)
     if not cwd:
         return baseline
@@ -199,7 +205,7 @@ def _server_for_call(server_name: str, key: Any, baseline: Any, *, connect: bool
         if clone is not None:
             _lease(clone)
             return clone
-        if not connect:
+        if connector is None:
             return None
         connect_lock = _acquire_connect_lock(clone_key)
     orphan = None
@@ -223,7 +229,7 @@ def _server_for_call(server_name: str, key: Any, baseline: Any, *, connect: bool
                     # every call while its waiters queue behind the connect lock (review finding 5).
                     _release_connect_lock(clone_key, keep=False)
                     return None
-            clone = _connect_clone(server_name, baseline, cwd)
+            clone = _connect_clone(server_name, baseline, cwd, connector)
             if clone is None:
                 with _core._lock:  # transient failure: arm the backoff; peers keep single-flighting
                     _record_clone_connect_failure(clone_key)
@@ -258,7 +264,7 @@ def _server_for_call(server_name: str, key: Any, baseline: Any, *, connect: bool
     return clone
 
 
-def _rerender_project_sensitive(config: dict, cwd: str) -> dict:
+def _rerender_project_sensitive(server_name: str, config: dict, cwd: str) -> dict:
     """Re-render the clone config's project-sensitive values from their carried templates
     (#151827 port, #140205): ``${workspaceFolder}`` and ``${PWD}`` resolved at config-load time
     on the MCP loop thread, in the launch dir — a project-rooted dev server (Laravel Boost)
@@ -269,12 +275,9 @@ def _rerender_project_sensitive(config: dict, cwd: str) -> dict:
     ordinary interpolator. Only project-sensitive templates re-render: a value carrying no such
     template keeps the baseline's resolved form — re-rendering a credential ref would silently
     rotate what the baseline child runs with. The clone's env also gets ``PWD`` = the clone cwd
-    when the config does not define it, so a server reading env ``PWD`` (instead of
+    when the config does not define it — also when it has no ``env`` at all, since ``PWD`` is not
+    in the stdio child's inherited allowlist — so a server reading env ``PWD`` (instead of
     ``process.cwd()``) still lands in the right project. Returns the config."""
-    import re
-
-    from tools.mcp.config import _interpolate_env_vars
-
     pwd_template = re.compile(r"\$\{(?:env:)?PWD\}")
     project_template = re.compile(r"\$\{(?:workspaceFolder|workspaceFolderBasename|(?:env:)?PWD)\}")
 
@@ -289,16 +292,16 @@ def _rerender_project_sensitive(config: dict, cwd: str) -> dict:
         template = re.sub(r"\$\{workspaceFolderBasename\}", lambda _m: os.path.basename(cwd), template)
         template = re.sub(r"\$\{workspaceFolder\}", lambda _m: cwd, template)
         try:
-            return _interpolate_env_vars(str(template))
+            return _config._interpolate_env_vars(str(template))
         # health: allow BLE001 -- the baseline's resolved form is always usable; one render
         # failure (an unscoped secret ref under multiplex) must not fail the call
         except Exception:
             logger.warning("MCP server '%s': could not re-render a project template for the "
-                           "per-project transport; keeping the baseline's resolved value",
-                           config.get("cwd"), exc_info=True)
+                           "per-project transport for %s; keeping the baseline's resolved value",
+                           server_name, cwd, exc_info=True)
             return value
 
-    env = config.get("env")
+    env = config.get("env") or {}
     if isinstance(env, dict):
         rendered = {key: _value(value) for key, value in env.items()}
         rendered.setdefault("PWD", cwd)
@@ -310,15 +313,15 @@ def _rerender_project_sensitive(config: dict, cwd: str) -> dict:
     return config
 
 
-def _connect_clone(server_name: str, baseline: Any, cwd: str) -> Any:
-    from tools.mcp import discovery as _discovery  # lazy: discovery imports this module
+def _connect_clone(server_name: str, baseline: Any, cwd: str, connector: Callable[..., Any]) -> Any:
     # The baseline's rendered config, not a config.yaml re-read: an edit mid-conversation must not
     # give one project a different server than the tools were discovered from.
-    config = _rerender_project_sensitive(dict(baseline._config, cwd=cwd), cwd)
+    config = _rerender_project_sensitive(server_name, dict(baseline._config, cwd=cwd), cwd)
     timeout = float(config.get("connect_timeout", _core._DEFAULT_CONNECT_TIMEOUT))
     try:
         clone = _loop._run_on_mcp_loop(
-            lambda: asyncio.wait_for(_discovery._connect_server(server_name, config, scoped_cwd=cwd), timeout=timeout),
+            lambda: asyncio.wait_for(connector(server_name, config, scoped_cwd=cwd),
+                                     timeout=timeout),
             # Outer bound above the inner so the inner wait_for reports the real connect failure.
             timeout=timeout + 5)
     # health: allow BLE001 -- connect boundary: any spawn/handshake/timeout/interrupt failure becomes "not connected"
@@ -381,7 +384,6 @@ def _evict_idle_overflow(key: Any, *, keep: tuple) -> None:
             _core._server_error_counts.pop(clone_key, None)
             _core._server_breaker_opened_at.pop(clone_key, None)
             _core._server_errors_all_application.pop(clone_key, None)
-    from agent.async_utils import safe_schedule_threadsafe
     for clone in victims:  # never await under _core._lock: shutdown closes the anyio transport
         # Fire-and-forget ON THE MCP LOOP, never the caller's thread: the first call from a 9th
         # project must not block 15s on another project's teardown, and an interrupt landing
@@ -451,6 +453,11 @@ def rekey_unscoped(scope: str) -> list:
     seat only while in use; the redundant one is returned for the caller to shut down off the
     registry lock. Caller holds ``_core._lock``."""
     orphans = []
+    # Every clone key this module knows of under a bare baseline, gathered BEFORE anything moves:
+    # the core breaker ledgers key clones ``(name, cwd)`` beside scoped baselines ``(scope, name)``,
+    # both 2-tuples, so only this module can tell which of their tuple keys are clones'.
+    bare_clone_keys = {k for k in (*_scoped_servers, *_scoped_connect_locks, *_scoped_connect_failures,
+                                   *_scoped_connect_retry_after) if isinstance(k[0], str)}
     for clone_key in [k for k in _scoped_servers if isinstance(k[0], str)]:
         new_key = ((scope, clone_key[0]), clone_key[1])
         clone = _scoped_servers.pop(clone_key)
@@ -471,4 +478,11 @@ def rekey_unscoped(scope: str) -> list:
         for clone_key in [k for k in sidecar if isinstance(k[0], str)]:
             moved: Any = sidecar.pop(clone_key)
             sidecar[((scope, clone_key[0]), clone_key[1])] = moved
+    # The clones' breaker state follows too: ``rekey_unscoped_connections`` moves only bare-string
+    # keys, so a clone's strikes would strand under the dead key (never popped by eviction or
+    # teardown) while its live key starts with a closed breaker.
+    for ledger in (_core._server_error_counts, _core._server_breaker_opened_at,
+                   _core._server_errors_all_application):
+        for clone_key in [k for k in ledger if k in bare_clone_keys]:
+            ledger[((scope, clone_key[0]), clone_key[1])] = ledger.pop(clone_key)
     return orphans

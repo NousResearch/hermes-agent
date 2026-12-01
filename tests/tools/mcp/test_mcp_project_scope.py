@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from agent.runtime_cwd import clear_session_cwd, set_session_cwd
+from tools.mcp.discovery import _connect_server
 
 _PROBE = '''\
 import json, os, sys, time
@@ -402,8 +403,8 @@ def test_a_clone_connect_completing_in_the_prunes_registry_window_is_discarded(r
     real_connect = scope._connect_clone
     clone_ref: dict = {}
 
-    def parked_connect(server_name, baseline_, cwd):
-        clone = real_connect(server_name, baseline_, cwd)  # a real child, fully connected
+    def parked_connect(server_name, baseline_, cwd, connector):
+        clone = real_connect(server_name, baseline_, cwd, connector)  # a real child, fully connected
         clone_ref["clone"] = clone
         connected.set()
         resume.wait(30)  # park between the completed connect and the insert gate
@@ -485,7 +486,7 @@ def test_the_insert_gate_refuses_a_torn_down_baseline(root, monkeypatch):
 
     set_session_cwd(str(project))
     try:
-        got = scope._server_for_call(name, name, baseline)
+        got = scope._server_for_call(name, name, baseline, connector=_connect_server)
     finally:
         clear_session_cwd()
 
@@ -530,7 +531,7 @@ def test_a_discarded_clone_whose_shutdown_failed_is_handed_to_the_reaper(root, m
     try:
         set_session_cwd(str(project))
         try:
-            assert scope._server_for_call(name, name, baseline) is None
+            assert scope._server_for_call(name, name, baseline, connector=_connect_server) is None
         finally:
             clear_session_cwd()
 
@@ -707,7 +708,7 @@ def test_two_connect_generations_never_overwrite_each_others_clone(root, monkeyp
     winner, loser = mcp_tool.MCPServerTask(name), mcp_tool.MCPServerTask(name)
     arrived, go = [], [threading.Event(), threading.Event()]
 
-    def _gated_connect(server_name, baseline_, cwd_):
+    def _gated_connect(server_name, baseline_, cwd_, connector_):
         with mcp_tool._lock:
             slot = len(arrived)
             arrived.append(slot)
@@ -720,7 +721,7 @@ def test_two_connect_generations_never_overwrite_each_others_clone(root, monkeyp
     def _call_thread(tag):
         set_session_cwd(str(project))
         try:
-            results[tag] = scope._server_for_call(name, name, baseline)
+            results[tag] = scope._server_for_call(name, name, baseline, connector=_connect_server)
         finally:
             clear_session_cwd()
 
@@ -776,7 +777,7 @@ def test_a_peer_queued_on_the_same_lock_reuses_the_installed_clone(root, monkeyp
     clone_shell = mcp_tool.MCPServerTask(name)
     connect_go = threading.Event()
 
-    def _gated_connect(server_name, baseline_, cwd_):
+    def _gated_connect(server_name, baseline_, cwd_, connector_):
         connect_go.wait(timeout=30)
         return clone_shell
 
@@ -786,7 +787,7 @@ def test_a_peer_queued_on_the_same_lock_reuses_the_installed_clone(root, monkeyp
     def _call_thread(tag):
         set_session_cwd(str(project))
         try:
-            results[tag] = scope._server_for_call(name, name, baseline)
+            results[tag] = scope._server_for_call(name, name, baseline, connector=_connect_server)
         finally:
             clear_session_cwd()
 
@@ -1150,7 +1151,6 @@ def test_cancelled_eviction_shutdown_hands_child_to_reaper(monkeypatch):
     """
     from concurrent.futures import Future
 
-    from agent import async_utils
     from tools.mcp import client as mcp_tool, project_scope as scope
 
     name = "cancelled-eviction-shutdown"
@@ -1171,7 +1171,7 @@ def test_cancelled_eviction_shutdown_hands_child_to_reaper(monkeypatch):
         coro.close()  # cancellation before shutdown starts; no child spawned by this test
         return shutdown_future
 
-    monkeypatch.setattr(async_utils, "safe_schedule_threadsafe", _schedule)
+    monkeypatch.setattr(scope, "safe_schedule_threadsafe", _schedule)
     monkeypatch.setattr(scope, "_hand_clone_pids_to_reaper", handed_off.append)
     with scope._core._lock:
         scope._scoped_servers[victim_key] = victim
@@ -1186,3 +1186,93 @@ def test_cancelled_eviction_shutdown_hands_child_to_reaper(monkeypatch):
         with scope._core._lock:
             for key in (victim_key, *keep_keys):
                 scope._scoped_servers.pop(key, None)
+
+
+def test_a_clone_reconnect_clears_its_own_breaker_never_the_baselines(root):
+    """A clone's reconnect handshake resets the breaker on the MCP loop thread, keyed by the
+    session cwd its run task inherited from the call that spawned it. Were that context lost (a
+    loop hop that does not copy it), every project's reconnect would close the BASELINE's breaker
+    and leave the clone's own open until its cooldown - the stale-breaker bug (#16788) for clones."""
+    from tests.waiting import wait_until
+    from tools.mcp import client as mcp_tool, loop as mcp_loop, project_scope as pscope
+    from tools.mcp.lifecycle import shutdown_mcp_servers
+
+    name = "cwdprobe_reconnect_breaker"
+    _register(root, name)
+    _call(name, cwd=str(root / "a"))
+    clone_key = (name, os.path.realpath(str(root / "a")))
+    clone = pscope._scoped_servers[clone_key]
+    threshold = mcp_tool._CIRCUIT_BREAKER_THRESHOLD
+    try:
+        for key in (name, clone_key):
+            mcp_tool._server_error_counts[key] = threshold
+            mcp_tool._server_breaker_opened_at[key] = time.monotonic()
+        assert mcp_loop._signal_reconnect_and_wait(name, clone, op_description="test reconnect")
+        wait_until(lambda: not mcp_tool._server_error_counts.get(clone_key), timeout=15,
+                   what="the clone's reconnect to clear its own breaker")
+        assert clone_key not in mcp_tool._server_breaker_opened_at
+        assert mcp_tool._server_error_counts.get(name) == threshold \
+            and name in mcp_tool._server_breaker_opened_at, \
+            "a project clone's reconnect closed the baseline's breaker for every project"
+    finally:
+        _clear_project_ledgers((name, clone_key))
+        shutdown_mcp_servers(scope=None, names={name})
+
+
+def test_the_rekey_moves_each_clones_breaker_state_and_key(root):
+    """``rekey_unscoped_connections`` moves only bare-string ledger keys, so a clone's breaker
+    strikes stranded under ``(name, cwd)``: never popped by eviction or teardown, while the clone's
+    live key started with a closed breaker. They follow the clone."""
+    from tools.mcp import client as mcp_tool, project_scope as pscope
+    from tools.mcp.scope import rekey_unscoped_connections
+
+    name = "cwdprobe_rekey_breaker"
+    old_key, new_key = (name, "/p/a"), (("rekey-breaker-scope", name), "/p/a")
+    failed_old, failed_new = (name, "/p/b"), (("rekey-breaker-scope", name), "/p/b")
+    clone = mcp_tool.MCPServerTask(name)
+    clone._scoped_cwd = "/p/a"
+    with mcp_tool._lock:
+        pscope._scoped_servers[old_key] = clone
+        pscope._scoped_connect_failures[failed_old] = 1  # a project whose clone never connected
+        for key in (old_key, failed_old):
+            mcp_tool._server_error_counts[key] = mcp_tool._CIRCUIT_BREAKER_THRESHOLD
+            mcp_tool._server_breaker_opened_at[key] = 123.0
+    try:
+        rekey_unscoped_connections("rekey-breaker-scope")
+        for old, new in ((old_key, new_key), (failed_old, failed_new)):
+            assert old not in mcp_tool._server_error_counts and old not in mcp_tool._server_breaker_opened_at, \
+                f"the clone's breaker state stranded under the pre-flip key {old}"
+            assert mcp_tool._server_error_counts.get(new) == mcp_tool._CIRCUIT_BREAKER_THRESHOLD \
+                and mcp_tool._server_breaker_opened_at.get(new) == 123.0, f"the breaker did not follow to {new}"
+    finally:
+        with mcp_tool._lock:
+            pscope._scoped_servers.pop(new_key, None)
+            pscope._scoped_servers.pop(old_key, None)
+        _clear_project_ledgers((old_key, new_key, failed_old, failed_new))
+
+
+def test_a_clone_without_an_env_block_still_gets_its_project_pwd():
+    """``PWD`` is not in the stdio child's inherited allowlist, so a server with no ``env:`` block
+    got none at all - only configs that happened to declare ``env`` got the clone's project."""
+    from tools.mcp import project_scope as pscope
+
+    bare = pscope._rerender_project_sensitive("srv", {"command": "x"}, "/p/a")
+    declared = pscope._rerender_project_sensitive("srv", {"command": "x", "env": {"PWD": "/mine"}}, "/p/a")
+
+    assert bare["env"] == {"PWD": "/p/a"}
+    assert declared["env"]["PWD"] == "/mine", "a configured PWD was overridden"
+
+
+def test_the_backend_name_is_normalised_before_the_clone_gate(root, monkeypatch):
+    """``TERMINAL_ENV`` is compared case- and space-insensitively everywhere else; the clone gate
+    normalised it for the unbound check and compared it raw after, so a bound terminal policy
+    whose backend reads ``Local`` disabled cloning for every session under it."""
+    from tools.mcp import project_scope as pscope
+
+    monkeypatch.setattr(pscope, "terminal_env", lambda name, default=None: " Local ")
+    monkeypatch.setattr(pscope, "get_terminal_scope", lambda: {"TERMINAL_ENV": " Local "})
+    set_session_cwd(str(root / "a"))
+    try:
+        assert pscope._caller_cwd() == os.path.realpath(str(root / "a"))
+    finally:
+        clear_session_cwd()

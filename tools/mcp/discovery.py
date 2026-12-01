@@ -17,6 +17,7 @@ from tools.mcp import config as _config
 from tools.mcp import errors as _errors
 from tools.mcp import lifecycle as _lifecycle
 from tools.mcp import loop as _loop
+from tools.mcp import project_scope as _project_scope
 from tools.mcp import registration as _registration
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 from tools.mcp.scope import _key_name, _key_scope, _key_visible_in_scope, _resolve_server_key, _server_key
@@ -323,7 +324,6 @@ def _get_connected_server_for_call(server_name: str, *, scoped: bool = True) -> 
     ``scoped=False`` skips the clone and always answers the baseline — for the handlers that
     manage per-server state shared by every project (the events utilities).
     """
-    from tools.mcp import project_scope as _project_scope
     with _core._lock:
         key = _resolve_server_key(server_name)
         server = _core._servers.get(key)
@@ -333,7 +333,7 @@ def _get_connected_server_for_call(server_name: str, *, scoped: bool = True) -> 
         with _core._lock:
             server = _core._servers.get(key)
     if scoped:
-        server = _project_scope._server_for_call(server_name, key, server)
+        server = _project_scope._server_for_call(server_name, key, server, connector=_connect_server)
     if server is not None and server.session is None and server._is_recycled_stdio():
         _request_lazy_reconnect(server_name, server)
     return server

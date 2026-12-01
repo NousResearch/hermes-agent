@@ -28,6 +28,8 @@ from tools.mcp.sampling import ElicitationHandler, SamplingHandler
 from tools.mcp.transport import MCPServerTransportMixin
 from tools.mcp.server_run import MCPServerRunMixin
 from tools.mcp.health import MCPServerHealthMixin
+from tools.mcp import project_scope as _project_scope
+from tools.mcp.scope import _resolve_server_key
 
 
 # Wall-clock bound on the fail-open OSV malware preflight before a stdio spawn; just ABOVE
@@ -599,15 +601,16 @@ def _breaker_key(server_name: str) -> Any:
     key (design PR63759-PORT-DESIGN.md section 4.0 — clones carry their own breaker key, so one
     project's failing server never opens the baseline's breaker in every other project). The
     session cwd that picked the call's transport picks this key (same thread), and a clone connect
-    that FAILED also keys here: the sidecar key is derived, not read off an installed clone."""
-    from tools.mcp.scope import _resolve_server_key
+    that FAILED also keys here: the sidecar key is derived, not read off an installed clone. A
+    clone's own reconnect resets on the MCP loop, inside its run task, which inherited the context
+    of the call that spawned it (``run_coroutine_threadsafe`` copies the caller's context), so the
+    same session cwd derives the clone's key there too."""
     with _lock:
         key = _resolve_server_key(server_name)
         baseline = _servers.get(key)
     if baseline is None:
         return key
-    from tools.mcp.project_scope import _clone_cwd
-    cwd = _clone_cwd(baseline)
+    cwd = _project_scope._clone_cwd(baseline)
     return (key, cwd) if cwd else key
 
 

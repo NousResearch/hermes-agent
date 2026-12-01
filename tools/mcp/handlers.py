@@ -18,6 +18,8 @@ from tools.ansi_strip import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp import loop as _loop
+from tools.mcp import project_scope as _project_scope
+from tools.mcp import scope as _scope
 from tools.mcp.content import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -402,17 +404,15 @@ def _lookup_reconnectable_server(server_name: str, require_loop: bool = False, *
     signalling an object the retry never uses cannot heal the call (T00015 contract). Without
     *used*, the legacy caller-scoped resolution (the caller's project clone, else the baseline).
     With *require_loop*, also None unless the MCP loop is running (nothing to wait on)."""
-    from tools.mcp import project_scope as _project_scope
     if used is not None:
         with _core._lock:
             live = used in _core._servers.values() or used in _project_scope._scoped_servers.values()
         srv = used if live else None
     else:
-        from tools.mcp.scope import _resolve_server_key
         with _core._lock:
-            key = _resolve_server_key(server_name)
+            key = _scope._resolve_server_key(server_name)
             srv = _core._servers.get(key)
-        srv = _project_scope._server_for_call(server_name, key, srv, connect=False)
+        srv = _project_scope._server_for_call(server_name, key, srv)
     ok = srv is not None and hasattr(srv, "_reconnect_event") and (_mcp_loop_running() or not require_loop)
     return srv if ok else None
 
@@ -970,8 +970,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 charge.refund()
         # Off the MCP loop on purpose: image prep is CPU work (bounded vision pool) that must not stall other servers' I/O.
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
-    from tools.mcp.project_scope import leased_handler
-    return leased_handler(_handler)
+    return _project_scope.leased_handler(_handler)
 
 
 def _make_utility_handler(op: str, log_label: str, rpc, render, required: Optional[str] = None):
@@ -995,8 +994,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 server_name, server, op, _call, tool_timeout,
                 (_handle_auth_error_and_retry, _handle_session_expired_and_retry),
                 lambda exc: logger.error("MCP %s/%s failed: %s", server_name, log_label, exc))
-        from tools.mcp.project_scope import leased_handler
-        return leased_handler(_handler)
+        return _project_scope.leased_handler(_handler)
     return _factory
 
 

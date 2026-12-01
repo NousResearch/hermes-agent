@@ -9,6 +9,7 @@ from typing import Dict, Optional
 from hermes_cli.process_identity import is_owner_death_supervisor, release_process_groups
 from tools.mcp.common import _core
 from tools.mcp import loop as _loop
+from tools.mcp import project_scope as _project_scope
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -179,8 +180,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         servers_snapshot = [_core._servers[key] for key in selected]
         # A baseline's per-project clones own real children: they go down with it, or every
         # /reload-mcp and config prune would leak one process per project the user visited.
-        from tools.mcp.project_scope import pop_clones
-        servers_snapshot += pop_clones(None if wildcard else set(selected))
+        servers_snapshot += _project_scope.pop_clones(None if wildcard else set(selected))
         if names is not None:
             selected_status = set(selected)
         elif wildcard:
@@ -211,8 +211,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         # was scheduled (``_shutdown`` owns the clear); its real job is the never-scheduled path
         # (loop gone), which only has tombstones when ``servers_snapshot`` was empty — i.e. none.
         # A re-registered same-named server must be able to grow clones again (review finding 1).
-        from tools.mcp.project_scope import _torn_down_baselines
-        _torn_down_baselines.difference_update(selected)
+        _project_scope._torn_down_baselines.difference_update(selected)
 
     # Fast path: nothing to shut down. The connect-cooldown maps can still be populated here — a server that
     # failed to connect is never recorded in ``_servers`` (that is the very premise of the #50394 cooldown),

@@ -51,7 +51,7 @@ Si tu habilidad es especializada, contribuida por la comunidad o de nicho, es me
 
 ## Proveedores de Memoria: Publicar como Plugin Independiente
 
-**Ya no aceptamos nuevos proveedores de memoria en este repositorio.** El conjunto de proveedores integrados en `plugins/memory/` (byterover, retaindb) está cerrado, y los antiguos proveedores integrados hindsight, honcho, supermemory, mem0, openviking y holographic ahora se distribuyen desde el catálogo de plugins. Si quieres añadir un nuevo backend de memoria, publícalo como un **repositorio de plugin independiente** que los usuarios instalen en `~/.hermes/plugins/` (o a través de un entry point de pip).
+**Ya no aceptamos nuevos proveedores de memoria en este repositorio.** `plugins/memory/` ya no contiene proveedores (byterover y retaindb pasaron a los plugins de Hermes Labs en noviembre de 2026), y los antiguos proveedores integrados hindsight, honcho, supermemory, mem0, openviking y holographic ahora se distribuyen desde el catálogo de plugins. Si quieres añadir un nuevo backend de memoria, publícalo como un **repositorio de plugin independiente** que los usuarios instalen en `~/.hermes/plugins/` (o a través de un entry point de pip).
 
 Los plugins de memoria independientes:
 
@@ -61,7 +61,7 @@ Los plugins de memoria independientes:
 - Pueden registrar sus propios subcomandos CLI a través de `register_cli(subparser)` en un archivo `cli.py`
 - Obtienen todos los mismos hooks de ciclo de vida y plomería de configuración que los proveedores incluidos en el árbol
 
-Los PRs que añadan un nuevo directorio bajo `plugins/memory/` serán cerrados con un puntero para publicar el proveedor como su propio repositorio. Los proveedores en árbol existentes se mantienen; las correcciones de errores para ellos son bienvenidas.
+Los PRs que añadan un nuevo directorio bajo `plugins/memory/` serán cerrados con un puntero para publicar el proveedor como su propio repositorio.
 
 Esto no es una barra de calidad — es una decisión de acoplamiento y mantenimiento. Los proveedores de memoria son el tipo de plugin más común y no deberían vivir todos en este árbol.
 
@@ -156,7 +156,7 @@ hermes-agent/
 │   ├── file_operations.py        # read_file, write_file, búsqueda, patch, etc.
 │   ├── web_tools.py              # web_search, web_extract (Paralelo/Firecrawl + resumición Gemini)
 │   ├── vision_tools.py           # Análisis de imágenes a través de modelos multimodales
-│   ├── delegate_tool.py          # Lanzamiento de subagentes y ejecución paralela de tareas
+│   ├── delegate_task_tool.py     # La herramienta delegate_task (los subagentes se crean y ejecutan en agent/subagents/)
 │   ├── code_execution_tool.py    # Python sandboxado con acceso a herramientas vía RPC
 │   ├── session_search_tool.py    # Búsqueda en conversaciones pasadas con FTS5 + ventanas ancladas
 │   ├── cronjob_tools.py          # Gestión de tareas programadas
@@ -291,10 +291,10 @@ registry.register(
 )
 ```
 
-**Conectar a un toolset (requerido):** Las herramientas integradas se auto-descubren: cualquier
-archivo `tools/*.py` que contenga una llamada de nivel superior `registry.register(...)` es
-importado por `discover_builtin_tools()` en `tools/registry.py` cuando `model_tools`
-se carga. **No** hay una lista de importaciones manual en `model_tools.py` que mantener.
+**Listar el módulo y conectarlo a un toolset (ambos requeridos):** Añade el nombre del módulo
+a `_TOOL_MODULES` en `tools/registry.py`. `discover_builtin_tools()` importa exactamente esa
+lista cuando `model_tools` se carga, y `just check` falla cuando un archivo con una llamada de
+nivel superior `registry.register(...)` no está en ella.
 
 Todavía debes añadir el nombre de la herramienta a la lista apropiada en `toolsets.py`
 (por ejemplo `_HERMES_CORE_TOOLS` o un toolset dedicado); de lo contrario la herramienta

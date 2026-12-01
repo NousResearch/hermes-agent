@@ -297,7 +297,9 @@ class ManagedWorker:
             stopper.cancel()
             arrived.cancel()
 
-    def interrupt(self):
+    def interrupt(self, message=None):
+        """The ``interrupt(message=None)`` ABI ``request_hard_interrupt`` falls back to; the worker
+        takes no message, only Stop."""
         self.control({'type': 'stop'})
 
     def respond(self, kind, prompt_id, value):

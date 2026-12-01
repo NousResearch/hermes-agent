@@ -289,8 +289,8 @@ class SubagentLifecycleService:
             if request.correlation_id and correlation_key in _REGISTRY.correlations:
                 raise SubagentLifecycleError("Duplicate correlation_id for this parent session.")
         # Lazy: delegate construction stays internal, plugins never import private delegation helpers.
-        from tools.delegate_tool import _build_child_preserving_parent_tools, _credential_overrides, DEFAULT_MAX_ITERATIONS
-        from tools.delegate_tool_config import _load_config, _resolve_delegation_credentials
+        from agent.subagents.spawn import _build_child_preserving_parent_tools, _credential_overrides, DEFAULT_MAX_ITERATIONS
+        from agent.subagents.config import _load_config, _resolve_delegation_credentials
         # Routing precedence: request.provider > delegation config > parent.
         routing_cfg = {"provider": request.provider, "model": request.model or ""} if request.provider is not None else _load_config()
         try:
@@ -381,7 +381,7 @@ class SubagentLifecycleService:
         with _REGISTRY.lock:
             if record.result is not None:
                 return False
-        from tools.delegate_tool_registry import steer_subagent
+        from agent.subagents.registry import steer_subagent
         return steer_subagent(record.handle.subagent_id, text.strip())
 
     def _record(self, handle: SubagentHandle | Mapping[str, Any]) -> Optional[_Record]:
@@ -416,7 +416,7 @@ class SubagentLifecycleService:
                 record.state = SubagentState.RUNNING
             record.started_at = record.updated_at = time.time()
         try:
-            from tools.delegate_tool import _run_child_lifecycle
+            from agent.subagents.spawn import _run_child_lifecycle
             raw = _run_child_lifecycle(0, goal, record.agent, parent)
             is_dict = isinstance(raw, dict)
             raw = raw if is_dict else {}

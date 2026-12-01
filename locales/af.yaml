@@ -135,13 +135,13 @@ gateway:
     branched_thread_many: "⑂ Vertak na **{title}** in 'n nuwe draad ({count} boodskappe gekopieer)\nDraad: {thread}\nOorspronklik: `{parent}` — hierdie klets bly daarop\nTak: `{new}`\nGebruik `/branch --here` om in hierdie klets te vertak."
     thread_fallback: "Geen draad kon hier geskep word nie, so die tak het hierdie klets se sessie vervang."
   commands:
-    usage: "Gebruik: `/commands [page]`"
+    usage: "Gebruik: `/help [page]`"
     skill_header: "⚡ **Vaardigheidsopdragte**:"
     default_desc: "Vaardigheidsopdrag"
     none: "Geen opdragte beskikbaar nie."
     header: "📚 **Opdragte** ({total} altesaam, bladsy {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← vorige"
-    nav_next: "volgende → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← vorige"
+    nav_next: "volgende → `/{command} {page}`"
     out_of_range: "_(Versoekte bladsy {requested} was buite reikwydte; bladsy {page} word vertoon.)_"
   compress:
     not_enough: "Nie genoeg gesprek om saam te pers nie (ten minste 4 boodskappe nodig)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes-opdragte**\n"
     skill_header: "\n⚡ **Vaardigheidsopdragte** ({count} aktief):"
-    more_use_commands: "\n... en nog {count}. Gebruik `/commands` vir die volledige bladsy-lys."
+    more_use_commands: "\n... en nog {count}. Gebruik `/help 1` vir die volledige bladsy-lys."
   insights:
     invalid_days: "Ongeldige --days waarde: {value}"
     error: "Fout met genereer van insigte: {error}"
@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... ({count} meer reëls)_"
     block: "💭 **Redenering:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp gekanselleer. MCP-gereedskap onveranderd."
-    always_followup: "ℹ️ Toekomstige `/reload-mcp`-oproepe sal sonder bevestiging loop. Heraktiveer via `approvals.mcp_reload_confirm: true` in config.yaml."
-    confirm_prompt: "⚠️ **Bevestig /reload-mcp**\n\nOm MCP-bedieners te herlaai, herbou die gereedskapsstel vir hierdie sessie en **maak die verskaffer se prompt-kasie ongeldig** — die volgende boodskap sal alle invoertokens herstuur. Op modelle met lang konteks of hoë redenering kan dit duur wees.\n\nKies:\n• **Eenmaal Goedkeur** — herlaai nou\n• **Altyd Goedkeur** — herlaai nou en stop hierdie prompt permanent\n• **Kanselleer** — laat MCP-gereedskap onveranderd\n\n_Teks-alternatief: antwoord `/approve`, `/always`, of `/cancel`._"
+    cancelled: "🟡 /reload mcp gekanselleer. MCP-gereedskap onveranderd."
+    always_followup: "ℹ️ Toekomstige `/reload mcp`-oproepe sal sonder bevestiging loop. Heraktiveer via `approvals.mcp_reload_confirm: true` in config.yaml."
+    confirm_prompt: "⚠️ **Bevestig /reload mcp**\n\nOm MCP-bedieners te herlaai, herbou die gereedskapsstel vir hierdie sessie en **maak die verskaffer se prompt-kasie ongeldig** — die volgende boodskap sal alle invoertokens herstuur. Op modelle met lang konteks of hoë redenering kan dit duur wees.\n\nKies:\n• **Eenmaal Goedkeur** — herlaai nou\n• **Altyd Goedkeur** — herlaai nou en stop hierdie prompt permanent\n• **Kanselleer** — laat MCP-gereedskap onveranderd\n\n_Teks-alternatief: antwoord `/approve`, `/always`, of `/cancel`._"
     header: "🔄 **MCP-bedieners herlaai**\n"
     reconnected: "♻️ Herverbind: {names}"
     added: "➕ Bygevoeg: {names}"
@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... en nog {count}"
     untracked_label: "**Ongevolg:**"
     truncated_note: "\n... (afgekap — {lines} reëls altesaam; gebruik /diff --stat vir 'n opsomming)"
+  mute:
+    unmuted: "🔊 Klets ontdemp — ek luister weer."
+    usage: "Gebruik: `/mute [duration]` — bv. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Gedemp vir {remaining}. Ek ignoreer boodskappe in hierdie klets tot dan — skuinsstreep-opdragte werk steeds, `/mute` hef dit vroeër op."
+    muted_indefinite: "🔇 Gedemp. Ek ignoreer boodskappe in hierdie klets totdat jy `/mute` stuur — skuinsstreep-opdragte werk steeds."
   set_home:
     save_failed: "Kon nie tuiste-kanaal stoor nie: {error}"
     success: "✅ Tuiste-kanaal gestel op **{name}** (ID: {chat_id}).\nKron-take en kruisplatform-boodskappe sal hier afgelewer word."
@@ -443,7 +448,7 @@ gateway:
     cache_unknown_runtime: "Prompt-kas: onbekend (hierdie looptyd stel sy eie kasopsies wat Hermes nie kan sien nie)."
     cache_unknown_storage: "Prompt-kas: onbekend (die sessiestoor kon nie gelees word nie)."
     cache_warming_off: "Lewendhouers: af (twee keer gemis)."
-    cache_tier_pending: "Vlak: 5m tot die eerste pouse langer as 5 minute, dan 1h."
+    cache_tier_pending: "Vlak: 5m totdat die 5-minuut-kas die eerste keer verval, dan 1h."
     cache_learned: "Geleer: {rule}."
     cache_confidence:
       proven: "bewys"
@@ -479,6 +484,7 @@ gateway:
     stopped: "⚡ Gestop. Jy kan met hierdie sessie voortgaan."
     no_active: "Geen aktiewe taak om te stop nie."
     force_stopped_pending: "⚡ Gedwonge gestop. Die agent was nog besig om te begin — sessie ontsluit."
+    processes_stopped: "Het ook {count} agtergrondproses(se) gestop wat hierdie klets begin het."
   title:
     db_unavailable: "Sessie-databasis is nie beskikbaar nie."
     warn_prefix: "⚠️ {error}"
@@ -559,6 +565,9 @@ gateway:
     label_cost_included: "Koste: ingesluit"
     label_context: "Konteks: {used} / {total} ({pct}%)"
     label_compressions: "Saamperserings: {count}"
+    label_prompt_cache: "Prompt-kas: {state}"
+    cache_live: "lewendig, {remaining} oor (tot {until})"
+    cache_cold: "koud (die volgende boodskap verwerk die volle prompt weer)"
     breakdown_header: "🧩 **Konteksverdeling** _(geskat)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Stelselopdrag"
@@ -587,6 +596,7 @@ gateway:
     mode_log: "⚙️ Gereedskap-vordering: **LOG** — stil in die klets; gereedskaps-oproepe word na ~/.hermes/logs/tool_calls.log geskryf."
     saved_suffix: "_(gestoor vir **{platform}** — neem effek by die volgende boodskap)_"
     save_failed: "_(kon nie in konfigurasie stoor nie: {error})_"
+    usage: "Gebruik: `/verbose` wissel deur gereedskapvordering; `/verbose {modes}` stel dit."
   voice:
     enabled_voice_only: "Stemmodus geaktiveer.\nEk sal met stem antwoord wanneer jy stemboodskappe stuur.\nGebruik /voice tts om stemantwoorde vir alle boodskappe te kry."
     disabled_text: "Stemmodus gedeaktiveer. Slegs teks-antwoorde."
@@ -831,7 +841,7 @@ gateway:
     no_command: "Vinnige opdrag '/{command}' het geen opdrag gedefinieer nie."
     unsupported_type: "Vinnige opdrag '/{command}' het 'n nie-ondersteunde tipe (ondersteun: 'exec', 'alias')."
     no_target: "Vinnige opdrag '/{command}' het geen teiken gedefinieer nie."
-  unknown_command: "Onbekende opdrag `/{command}`. Tik /commands om te sien wat beskikbaar is, of stuur weer sonder die voorste skuinsstreep om dit as 'n gewone boodskap te stuur."
+  unknown_command: "Onbekende opdrag `/{command}`. Tik /help om te sien wat beskikbaar is, of stuur weer sonder die voorste skuinsstreep om dit as 'n gewone boodskap te stuur."
   session:
     auto_reset_notice: "◐ Sessie herstel nadat dit gestop is. Gesprekgeskiedenis uitgevee.\nGebruik /resume om 'n vorige sessie te blaai en te herstel.\n"
     auto_reset_context_exhausted: "\n\n🔄 Sessie outomaties herstel — die gesprek het die maksimum konteksgrootte oorskry en kon nie verder saamgepers word nie. Jou volgende boodskap sal 'n vars sessie begin."
@@ -896,19 +906,19 @@ gateway:
     tier_admin: "Vlak: **administrateur**\nSkuinsstreep-opdragte: almal beskikbaar"
     tier_user: "Vlak: gebruiker\nSkuinsstreep-opdragte wat jy kan uitvoer: {commands}"
   platform:
-    usage: "Gebruik: /platform <list|pause|resume> [name]\n  /platform list — wys platformstatus\n  /platform pause <name> — hou op om 'n falende platform te herprobeer\n  /platform resume <name> — plaas 'n gepouseerde platform weer in die tou"
+    usage: "Gebruik: /platforms <list|pause|resume> [name]\n  /platforms list — wys platformstatus\n  /platforms pause <name> — hou op om 'n falende platform te herprobeer\n  /platforms resume <name> — plaas 'n gepouseerde platform weer in die tou"
     header: "**Gateway-platforms**"
     connected: "Verbind: {platforms}"
     reason_default: "gepouseer"
-    reason_manual: "gepouseer via /platform pause"
-    item_paused: "  · {name} — GEPOUSEER ({reason}). Hervat met `/platform resume {name}`."
+    reason_manual: "gepouseer via /platforms pause"
+    item_paused: "  · {name} — GEPOUSEER ({reason}). Hervat met `/platforms resume {name}`."
     item_retrying: "  · {name} — herprobeer (poging {attempts})"
     none_failed: "Misluk/gepouseer: (geen)"
-    usage_action: "Gebruik: /platform {action} <name>"
+    usage_action: "Gebruik: /platforms {action} <name>"
     unknown: "Onbekende platform: {name}"
     not_queued_pause: "{name} is nie in die herprobeer-tou nie (dit is óf verbind óf nie geaktiveer nie)."
     already_paused: "{name} is reeds gepouseer."
-    paused: "✓ {name} gepouseer. Hervat met `/platform resume {name}` of `hermes gateway restart` om terug te stel."
+    paused: "✓ {name} gepouseer. Hervat met `/platforms resume {name}` of `hermes gateway restart` om terug te stel."
     not_queued_resume: "{name} is nie in die herprobeer-tou nie — niks om te hervat nie."
     already_retrying: "{name} herprobeer reeds — geen hervatting nodig nie."
     resumed: "✓ {name} hervat — herprobeer by die volgende waghond-tik."
@@ -927,18 +937,6 @@ gateway:
     unknown_subcommand: "Onbekende /memory-subopdrag. Gebruik: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Slegs gateway-administrateurs kan die permanente goedkeuringsmodus verander."
-  heartbeat:
-    unavailable: "Hartklop onbeskikbaar (geen sessie nie)."
-    paused: "⏸ Hartklop gepouseer: {prompt}"
-    none_set: "Geen hartklop gestel nie."
-    no_resume: "Geen hartklop om te hervat nie."
-    resumed: "▶ Hartklop hervat (elke {interval}): {prompt}"
-    cleared: "✓ Hartklop verwyder."
-    usage: "Gebruik: /heartbeat every <interval> <prompt>  (bv. /heartbeat every 10m Kontroleer CI)\nOok: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Interval te klein — minimum is {min_seconds}s."
-    prompt_required: "Gebruik: /heartbeat every <interval> <prompt> — die prompt is verpligtend."
-    invalid_prefix: "Ongeldige hartklop"
-    set: "♥ Hartklop gestel (elke {interval}): {prompt}\nVuur as 'n gewone beurt af wanneer hierdie sessie ledig is en die interval verstreke is. Bestaan slegs terwyl die gateway loop — gebruik `hermes cron` vir blywende skedules."
   refine:
     unavailable: "Verfyn onbeskikbaar (geen sessie nie)."
     nothing_yet: "Nog niks om te verfyn nie — stuur eers 'n boodskap."
@@ -952,8 +950,8 @@ gateway:
     start_failed: "/review kon nie begin nie: {error}"
   subgoal:
     no_goal: "Geen aktiewe doelwit nie. Stel een met /goal <text>."
-    usage_remove: "Gebruik: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n> moet 'n heelgetal wees (indeks vanaf 1)."
+    usage_remove: "Gebruik: /goal remove <n>"
+    remove_not_int: "/goal remove: <n> moet 'n heelgetal wees (indeks vanaf 1)."
     removed: "✓ Subdoelwit {index} verwyder: {text}"
     cleared_one: "✓ {count} subdoelwit verwyder."
     cleared_other: "✓ {count} subdoelwitte verwyder."
@@ -970,7 +968,12 @@ gateway:
     complete: "Uitvoer voltooi."
     failed: "Fout met uitvoer van sessie: {error}"
   sessions:
-    usage_search: "Gebruik: `/sessions search <query>`"
+    usage_search: "Gebruik: `/resume search <query>`"
+    listing_empty: "Geen sessies gevind nie.\nGebruik `/title My Sessie` om hierdie klets te benoem, of `/resume full` om onbenoemde sessies in te sluit."
+    listing_current: "(huidig)"
+    listing_footer_pick: "Hervat: `{command} 1` ('n nommer hierbo), `/resume <titel>` of `/resume <sessie-id>`."
+    listing_footer_ids: "Hervat: `/resume <titel>` of `/resume <sessie-id>`."
+    listing_footer_more: "Meer: `/resume all`, `/resume full`, `/resume search <navraag>`."
     all_requires_admin: "_Let wel: `all` (kruis-geselslys) vereis 'n opgestelde administrateur; slegs hierdie geselsie se sessies word gewys._"
     title_matching: "Sessies wat by “{query}” pas"
     title_all: "Sessies"
@@ -978,6 +981,10 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Kon nie konfigurasie laai nie: {error}"
   topup:
+    billing_usage: "Gebruik: /billing [topup|upgrade]"
+    upgrade_link: "Verander jou plan op die portaal: {url}"
+    billing_unreachable: "Kon nie die faktureringsdiens bereik nie — kontroleer jou verbinding en probeer weer."
+    team_account: "Hierdie rekening is op {org}. Spanne deel een saldo · gebruik /billing topup om fondse by te voeg."
     header: "💳 **Nous-saldo**"
     portal_link: "Bestuur fakturering op die portaal: {url}"
     hint: "Laai op en bestuur fakturering in die blaaier — jou saldo word daarna hier opgedateer."
@@ -1022,8 +1029,6 @@ platform:
       video_failed: "⚠️ Kon nie die video-aanhegsel aflewer nie."
       file_failed: "⚠️ Kon nie die lêeraanhegsel aflewer nie ({name})."
       attachment_failed: "⚠️ Kon nie die aanhegsel aflewer nie."
-  weixin:
-    voice_as_attachment: "[stemboodskap as aanhegsel]"
   signal:
     batch_pacing_notice: "(Nog beelde op pad — wag ~{wait} vir Signal se tarieflimiet, bondel {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -1146,6 +1151,8 @@ platform:
         description: "Wys beskikbare opdragte"
       insights:
         arg_days: "Aantal dae om te ontleed (verstek: 7)"
+      reload:
+        arg_target: "Wat om te herlaai"
       reload_skills:
         description: "Deursoek ~/.hermes/skills/ weer vir nuwe of verwyderde vaardighede"
       voice:
@@ -1408,34 +1415,6 @@ platform:
     reaction:
       unauthorized: "Slegs 'n gemagtigde Matrix-gebruiker kan hierdie kontroles gebruik."
       not_requester: "Slegs die gebruiker wat hierdie aksie aangevra het, kan hierdie kontroles gebruik."
-  feishu:
-    clarify:
-      title: "Hermes het jou insette nodig"
-      other: "✏️ Ander (tik antwoord)"
-      awaiting_typed: "Wag vir getikte antwoord van {user}…"
-    picker:
-      apply_error: "Fout met toepassing van keuse: {error}"
-    approval:
-      action_session: "Sessie"
-      action_always: "Altyd"
-      resolved_once: "Eenmalig goedgekeur"
-      resolved_session: "Vir sessie goedgekeur"
-      resolved_always: "Permanent goedgekeur"
-      resolved_deny: "Geweier"
-      resolved_fallback: "Afgehandel"
-      resolved_by_user: "{icon} **{label}** deur {user}"
-    update_prompt:
-      title: "☤ Opdatering het jou insette nodig"
-      default_hint: "\n\nVerstek: `{default}`"
-      answer_yes: "✓ Ja"
-      answer_no: "✗ Nee"
-      word_yes: "Ja"
-      word_no: "Nee"
-      answered_title: "{icon} Opdateringsprompt beantwoord: {answer}"
-      answered_by: "Beantwoord deur **{user}**"
-    media:
-      gif_downgraded: "[GIF as lêer gestuur]"
-      gif_downgraded_caption: "[GIF as lêer gestuur]\n{caption}"
   google_chat:
     clarify:
       other_button: "Ander / tik antwoord"
@@ -1493,21 +1472,9 @@ platform:
       expired: "Daardie versoek het verval — stuur jou boodskap weer."
     standalone:
       attachments_not_deliverable: "[{count} aanhegsel(s) gegenereer; nie afleverbaar vanaf cron nie]"
-  wecom:
-    media:
-      kind_image: "Beeld"
-      kind_video: "Video"
-      kind_voice: "Stemboodskap"
-      file_too_large: "Lêergrootte {size_mb}MB oorskry WeCom se limiet van 20MB en kan nie gestuur word nie. Probeer die lêer saampers of kleiner maak."
-      voice_format_downgraded: "Stemformaat {content_type} word nie ondersteun nie (WeCom aanvaar slegs AMR); eerder as 'n lêer gestuur."
-      size_downgraded: "{label}-grootte {size_mb}MB oorskry die limiet van {cap}; eerder as 'n lêer gestuur."
   email:
     image_line: "Beeld: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Dink"
-      done: "🥳Klaar"
   irc:
     quit_message: "Hermes Agent skakel af"
     standalone_quit: "afgelewer"
@@ -1518,6 +1485,11 @@ platform:
     prompt_other: "✏️ Ander (tik antwoord)"
     prompt_expired: ⌛ Daardie navraag wag nie meer op 'n antwoord nie. Stuur jou antwoord as 'n gewone boodskap.
 slash:
+  folded:
+    goal-add: "Voeg ekstra kriteria by die aktiewe doelwit of bestuur dit"
+    model-runtime: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"
+    status-egress: "Wys Docker-uitgangsinstaanbediener-status"
+    help-pages: "Blaai deur alle opdragte en vaardighede (bladsy vir bladsy)"
   rewind:
     description: "Spoel terug na 'n vroeëre opdrag om dit te wysig & weer te stuur, of vurk van daar af (Esc Esc)"
   approve:
@@ -1584,14 +1556,8 @@ slash:
     description: "Pers gesprekskonteks saam (voeg 'here [N]' by om die onlangse N beurte te behou; --preview wys wat sou gebeur)"
   rollback:
     description: "Lys of herstel lêerstelsel-kontrolepunte (herstel behou jou handwysigings; --all oorskryf)"
-  snapshot:
-    description: "Skep of herstel toestand-momentopnames van Hermes-konfigurasie/-toestand"
-  export:
-    description: "Voer 'n profiel (konfigurasie, vaardighede, tema) na 'n deelbare argief uit"
-  import:
-    description: "Voer 'n gedeelde profielargief as 'n nuwe profiel in"
   stop:
-    description: "Beëindig alle lopende agtergrondprosesse"
+    description: "Onderbreek die lopende beurt en stop hierdie sessie se agtergrond-subagente en -prosesse"
   discard:
     description: "Gooi 'n beurt weg wat verlore is toe Hermes herbegin het sodat hierdie klets se tou weer loop"
   pause:
@@ -1610,8 +1576,6 @@ slash:
     description: "Voeg 'n boodskap ná die volgende gereedskapsoproep in sonder om te onderbreek"
   goal:
     description: "Stel 'n staande doelwit waaraan Hermes oor beurte heen werk totdat dit bereik is"
-  heartbeat:
-    description: "Stel 'n herhalende prompt wat hierdie sessie weer binnegaan wanneer dit ledig is"
   refine:
     description: "Hersien hierdie gesprek nou en stoor lesse in geheue/vaardighede"
   review:
@@ -1622,12 +1586,8 @@ slash:
     description: "Skryf 'n markdown-implementeringsplan na .hermes/plans/ sonder om enigiets uit te voer"
   moa:
     description: "Voer een prompt deur die verstek Mixture of Agents-voorafinstelling en herstel dan jou model"
-  subgoal:
-    description: "Voeg ekstra kriteria by die aktiewe doelwit of bestuur dit"
   status:
     description: "Wys sessie-, model-, token- en konteksinligting"
-  egress:
-    description: "Wys Docker-uitgangsinstaanbediener-status"
   context:
     description: "Wys gedetailleerde konteksvenster-aansig met gebruiksmeter, kategorieverdeling, kompressiestatistieke en deurset"
   whoami:
@@ -1640,22 +1600,16 @@ slash:
     description: "Wys huidige konfigurasie"
   model:
     description: "Verander model (sessie-omvang; --global om permanent te stoor)"
-  codex-runtime:
-    description: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"
   personality:
     description: "Stel 'n voorafbepaalde persoonlikheid"
   statusbar:
     description: "Wissel die konteks-/modelstatusbalk"
-  battery:
-    description: "Wissel 'n kleurgekodeerde battery-aanwyser in die statusbalk"
   timestamps:
     description: "Wissel [HH:MM]-tydstempels op boodskappe en /history"
   diff:
     description: "Wys git-veranderinge in die werkgids"
   verbose:
     description: "Wissel gereedskap-vorderingsvertoon: off -> new -> all -> verbose"
-  focus:
-    description: "Wissel fokusaansig — wys net jou prompt en die finale antwoord"
   footer:
     description: "Wissel die gateway se looptyd-metadata-voetstuk op finale antwoorde"
   yolo:
@@ -1668,8 +1622,6 @@ slash:
     description: "Vinnige modus — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Wys of verander die vertoon-skin/tema"
-  indicator:
-    description: "Kies die TUI se besig-aanwyserstyl"
   voice:
     description: "Wissel stemmodus"
   wake:
@@ -1688,8 +1640,6 @@ slash:
     description: "Lys vaardigheidsbundels (aliasse /<name> vir meerdere vaardighede)"
   pet:
     description: "Wissel of neem 'n petdex-gelukbringer aan (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Genereer 'n nuwe petdex-troeteldier uit 'n beskrywing"
   learn:
     description: "Leer 'n herbruikbare vaardigheid uit enigiets wat jy beskryf (gidse, URL's, hierdie geselsie, notas)"
   init:
@@ -1705,17 +1655,11 @@ slash:
   kanban:
     description: "Multiprofiel-samewerkingsbord (take, skakels, kommentaar)"
   reload:
-    description: "Herlaai .env-veranderlikes in die lopende sessie"
-  reload-mcp:
-    description: "Herlaai MCP-bedieners vanaf konfigurasie"
-  reload-skills:
-    description: "Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"
+    description: "Herlaai .env, MCP-bedieners (mcp) of vaardighede (skills)"
   browser:
     description: "Koppel blaaiergereedskap via CDP aan jou lewendige Chromium-familie-blaaier"
   plugins:
     description: "Lys geïnstalleerde plugins en hul status"
-  commands:
-    description: "Blaai deur alle opdragte en vaardighede (bladsy vir bladsy)"
   help:
     description: "Wys beskikbare opdragte (/help skills lys vaardigheidsopdragte, /help <teks> filter)"
   palette:
@@ -1724,16 +1668,14 @@ slash:
     description: "Herbegin die gateway ordelik nadat aktiewe lopies voltooi is"
   usage:
     description: "Wys tokengebruik en tariefperke; `reset` los 'n gebankte Codex-limiet-terugstelling in"
-  subscription:
-    description: "Bekyk jou Nous-plan en verander dit in die blaaier"
   login:
     description: "Meld aan met 'n Nous-rekening (behou jou koppelaars)"
-  topup:
-    description: "Wys jou Nous-saldo en bestuur fakturering op die portaal"
+  backup:
+    description: "Toestand-momentopnames en deelbare profielargiewe (snapshot, export, import)"
+  billing:
+    description: "Jou Nous-balans en plan; `topup` voeg krediete by, `upgrade` verander jou plan"
   platforms:
-    description: "Wys gateway-/boodskapplatform-status"
-  platform:
-    description: "Pouseer, hervat of lys 'n falende gateway-platform"
+    description: "Wys boodskapplatformstatus; pouseer of hervat 'n falende platform se herverbindings"
   copy:
     description: "Kopieer die laaste assistent-antwoord na die knipbord"
   paste:
@@ -1777,6 +1719,7 @@ cli:
     placeholder_busy_interrupt: "tik om hierdie beurt te herlei · Tab plaas dit in die tou vir daarna"
     placeholder_busy_queue: "tik om 'n boodskap vir ná hierdie beurt in die tou te plaas"
   billing:
+    subcommand_usage: "Gebruik: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Kon nie faktureringsinligting laai nie"
     not_logged_in: "Nie by Nous Portal aangemeld nie."
@@ -1809,9 +1752,9 @@ cli:
     plan_free: "Gratis"
     renews_suffix: " · hernu {date}"
     plan_line: "Plan: {plan}{renews}"
-    free_models_only_hint: "> Gratis · slegs gratis modelle. Voer /subscription uit om betaalde modelle te bereik."
-    low_balance_usage: "! Lae saldo · {amount} oor. Voer /topup of /subscription uit."
-    usage_cta: "Voer /subscription uit om jou plan te verander · /topup om jou saldo aan te vul"
+    free_models_only_hint: "> Gratis · slegs gratis modelle. Voer /billing upgrade uit om betaalde modelle te bereik."
+    low_balance_usage: "! Lae saldo · {amount} oor. Voer /billing topup of /billing upgrade uit."
+    usage_cta: "Voer /billing upgrade uit om jou plan te verander · /billing topup om jou saldo aan te vul"
     choice_cancel: "Kanselleer"
     choice_back: "Terug"
     choice_go_back: "Gaan terug"
@@ -1911,16 +1854,16 @@ cli:
     monthly_cap_reached: "🔴 Maandelikse bestedingsperk bereik."
     try_again_in_min: " (probeer weer oor ~{minutes} min)"
     too_many_charges: "🟡 Te veel afskrywings op die oomblik{mins}. Dit is nie 'n betalingsmislukking nie."
-    remote_spending_needs_approval: "🔴 Afstandbesteding benodig goedkeuring — voer /topup uit om dit toe te laat, en probeer dan weer."
+    remote_spending_needs_approval: "🔴 Afstandbesteding benodig goedkeuring — voer /billing topup uit om dit toe te laat, en probeer dan weer."
     your_topup: "jou oplaai"
     charge_stepup_explain: "Om vanaf hierdie terminale af te skryf, moet jy Afstandbesteding een keer toelaat. Dit open jou blaaier om te magtig, en dan gaan {amount} reg hier voort."
     charge_stepup_noninteractive: "Voer `hermes portal` uit en laat Afstandbesteding toe, en probeer dan weer."
-    charge_stepup_declined: "Geen afskrywing gemaak nie. Voer /topup uit wanneer jy Afstandbesteding wil toelaat."
+    charge_stepup_declined: "Geen afskrywing gemaak nie. Voer /billing topup uit wanneer jy Afstandbesteding wil toelaat."
     charge_stepup_not_granted: "Kon nie Afstandbesteding toelaat nie — 'n org-administrateur of -eienaar moet dit goedkeur. Jou kaart is nie afgeskryf nie."
-    allowed_but_org_off: "Afstandbesteding is vir hierdie terminale toegelaat, maar dit is steeds af vir hierdie org. 'n Faktureringsadministrateur kan dit aanskakel op die portaal se Hermes Agent-blad; voer dan /topup weer uit."
+    allowed_but_org_off: "Afstandbesteding is vir hierdie terminale toegelaat, maar dit is steeds af vir hierdie org. 'n Faktureringsadministrateur kan dit aanskakel op die portaal se Hermes Agent-blad; voer dan /billing topup weer uit."
     allowed_no_card: "Afstandbesteding toegelaat — maar daar is nog geen kaart op rekord nie."
     topup_on_portal_to_continue: "Laai op en bestuur fakturering op die portaal om voort te gaan."
-    allowed_run_topup: "Afstandbesteding toegelaat. Voer /topup uit om voort te gaan."
+    allowed_run_topup: "Afstandbesteding toegelaat. Voer /billing topup uit om voort te gaan."
     choice_resume_topup: "Hervat {amount}-oplaai"
     desc_resume_topup: "voltooi die aangehoue aankoop"
     resume_topup_title: "Hervat jou oplaai"
@@ -1958,7 +1901,7 @@ cli:
     load_failed_label: "Kon nie intekening laai nie"
     team_header: "Spanintekening"
     a_team_org: "'n span-org"
-    team_connected: "Hierdie terminale is aan {org} gekoppel. Spanne werk op 'n gedeelde saldo · gebruik /topup om fondse by te voeg."
+    team_connected: "Hierdie terminale is aan {org} gekoppel. Spanne werk op 'n gedeelde saldo · gebruik /billing topup om fondse by te voeg."
     personal_note: "Persoonlike intekeninge hoort by jou persoonlike rekening."
     your_plan: "jou plan"
     cancels: "kanselleer"
@@ -1979,7 +1922,7 @@ cli:
     low_balance: "! Lae saldo · {amount} oor. Laai op of gradeer op voor 'n afsnyding halfpad deur 'n lopie."
     plan_changes_need_admin: "Planveranderinge vereis 'n org-administrateur/eienaar."
     manage_url_line: "Bestuur jou intekening: {url}"
-    open_then_rerun: "Open dit in jou blaaier en voer dan /subscription weer uit."
+    open_then_rerun: "Open dit in jou blaaier en voer dan /billing upgrade weer uit."
     start_subscription: "Begin 'n intekening"
     choose_plan: "Kies 'n plan"
     start_opens_portal: "Om 'n intekening te begin, open die portaal sodat jy jou kaart kan byvoeg."
@@ -1988,7 +1931,7 @@ cli:
     cancelled_no_plan_started: "🟡 Gekanselleer. Geen plan begin nie."
     opening_portal_to_start: "Open die portaal om {plan} te begin…"
     open_url_to_start: "Open hierdie URL om {plan} te begin: {url}"
-    finish_in_browser: "Voltooi dit in jou blaaier en voer dan /subscription weer uit."
+    finish_in_browser: "Voltooi dit in jou blaaier en voer dan /billing upgrade weer uit."
     manage_your_subscription: "Bestuur jou intekening"
     desc_open_subscription_page: "open die intekeningblad in jou blaaier"
     choice_copy_link: "Kopieer skakel"
@@ -2044,14 +1987,14 @@ cli:
     pending_scheduled: "Geskeduleer — jou plan verander nie vandag nie. Jy behou dit tot die einde van die faktureringsperiode, dan skakel dit oor."
     pending_cancel_scheduled: "Geskeduleer — jou plan bly aktief tot die einde van die faktureringsperiode, dan kanselleer dit. Niks verander vandag nie."
     pending_resumed: "Ongedaan gemaak — jy bly op jou huidige plan."
-    rerun_to_review: "Voer /subscription enige tyd weer uit om dit na te gaan."
+    rerun_to_review: "Voer /billing upgrade enige tyd weer uit om dit na te gaan."
     stepup_explain: "Om jou plan vanaf die terminale te verander, moet jy Afstandbesteding een keer toelaat. Dit open jou blaaier om te magtig, en dan gaan jou verandering reg hier voort."
-    stepup_noninteractive: "Voer `hermes portal` uit en laat Afstandbesteding toe, en voer dan /subscription weer uit."
+    stepup_noninteractive: "Voer `hermes portal` uit en laat Afstandbesteding toe, en voer dan /billing upgrade weer uit."
     stepup_declined: "Geen verandering gemaak nie. Laat Afstandbesteding toe wanneer jy gereed is."
     stepup_not_granted: "Kon nie Afstandbesteding toelaat nie — 'n org-administrateur of -eienaar moet dit vir hierdie org goedkeur."
     remote_spending_not_allowed_yet: "🟡 Afstandbesteding is nog nie toegelaat nie. Laat dit toe en probeer dan weer."
     upgrade_ambiguous: "🟡 Kon nie die opgradering bevestig nie — jou kaart is moontlik afgeskryf, moontlik nie."
-    rerun_to_check_plan: "Voer /subscription weer uit om jou plan na te gaan voordat jy weer probeer."
+    rerun_to_check_plan: "Voer /billing upgrade weer uit om jou plan na te gaan voordat jy weer probeer."
   model:
     switched: "✓ Model verander: {model}"
     acting_model: "Werkende model (word vir die lopie gefaktureer): {model}"
@@ -2570,7 +2513,7 @@ cli:
     delivering_leftover_steer: "⏩ Lewer oorblywende /steer as volgende beurt af: '{preview}'"
     reasoning_label: "Redenering"
     reasoning_more_lines: "... ({count} meer reëls — /reasoning full om te wys)"
-    billing_cta_nous: "Voer [bold]/topup[/] uit om krediete by te voeg, of [bold]/subscription[/] om jou plan te verander."
+    billing_cta_nous: "Voer [bold]/billing topup[/] uit om krediete by te voeg, of [bold]/billing upgrade[/] om jou plan te verander."
     billing_cta_provider: "Voeg krediete by met {provider}"
     your_provider: "jou verskaffer"
     billing_cta_switch: "Of skakel verskaffer oor met [bold]/model <model> --provider <provider>[/]."
@@ -2664,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "geen battery bespeur nie, so niks sal hier vertoon word nie"
     battery_currently: " — tans {reading}"
     battery_state: "Battery-aanwyser {state}{detail}"
-    battery_usage: "Gebruik: /battery [on|off|status]"
+    battery_usage: "Gebruik: /statusbar battery [on|off|status]"
     battery_on: "Battery-aanwyser aan{detail}"
     battery_off: "Battery-aanwyser af"
     latency_label: "{value}s"
@@ -2682,6 +2625,8 @@ cli:
     ctx_fallback: " terugval"
     ctx_unknown: "ktx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● lewendig"
+    cache_cold: "○ koud"
     stash_header_one: "📌 Bergplek ({count} item)"
     stash_header_other: "📌 Bergplek ({count} items)"
     stash_footer: "↑↓ Enter=herstel  D=skrap  Esc"
@@ -2767,7 +2712,7 @@ cli:
       valid_scope: "Bereik:       by verstek sessie-gebonde, --global om permanent te stoor"
       effort_set: "✓ Redenering-inspanning gestel op '{effort}' {scope}"
     indicator:
-      usage: "Gebruik: /indicator [{styles}]"
+      usage: "Gebruik: /statusbar indicator [{styles}]"
       status: "Besig-aanwyserstyl: {style}"
       unknown_style: "(._.) Onbekende aanwyserstyl: {arg}"
       label: "Besig-aanwyserstyl"
@@ -2787,7 +2732,7 @@ cli:
       progress_save: "┊ stoor…"
       progress_drawing: "┊ teken {state}…"
       describe_prompt: "(o_o) Beskryf jou troeteldier: "
-      usage: "(o_o) Gebruik: /hatch <beskrywing>  (bv. /hatch 'n klein kuberjakkals)"
+      usage: "(o_o) Gebruik: /pet hatch <beskrywing>  (bv. /pet hatch 'n klein kuberjakkals)"
       default_name: "Troeteldier"
       designing: "(o_o) Ontwerp '{concept}'… ('n minuut se beeldmodel-oproepe)"
       base_failed: "(x_x) Kon nie 'n basisvoorkoms genereer nie: {error}"
@@ -2827,9 +2772,9 @@ cli:
       chat_turn_undone: "Geselsbeurt ongedaan gemaak om by die herstelde lêertoestand te pas."
     snapshot:
       unknown_subcommand: "Onbekende subopdrag: {subcommand}"
-      usage: "Gebruik: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "Gebruik: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "Nog geen toestand-momentopnames nie."
-      create_hint: "Skep een: /snapshot create [label]"
+      create_hint: "Skep een: /backup snapshot create [label]"
       list_header: "Toestand-momentopnames ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2838,21 +2783,21 @@ cli:
       col_label: "Etiket"
       created: "Momentopname geskep: {snapshot_id}"
       nothing_to_snapshot: "Geen toestandlêers gevind om vas te lê nie."
-      usage_restore: "Gebruik: /snapshot restore <snapshot-id>"
+      usage_restore: "Gebruik: /backup snapshot restore <snapshot-id>"
       most_recent: "Mees onlangse: {snapshot_id}"
       invalid_number: "Ongeldige momentopname-nommer. Gebruik 1-{max}."
       restored: "Toestand herstel vanaf: {snapshot_id}"
       restart_recommended: "Herbegin word aanbeveel sodat gateway-/kontroleskermprosesse die state.db-veranderinge oorneem."
       not_found: "Momentopname nie gevind nie: {snapshot_id}"
       restore_incomplete: "Momentopname {snapshot_id} is nie volledig herstel nie; sommige lêers is geweier (sien logs)"
-      usage_prune: "Gebruik: /snapshot prune [behou-aantal]"
+      usage_prune: "Gebruik: /backup snapshot prune [behou-aantal]"
       pruned: "{deleted} ou momentopname(s) gesnoei ({keep} word behou)."
     export:
-      usage: "Gebruik: /export [profiel] [-o output.tar.gz]"
+      usage: "Gebruik: /backup export [profiel] [-o output.tar.gz]"
       exported: "✓ '{name}' uitgevoer na {path}"
-      share_hint: "Deel dit: die ander gebruiker voer /import of `hermes profile import <archive>` uit."
+      share_hint: "Deel dit: die ander gebruiker voer /backup import of `hermes profile import <archive>` uit."
     import:
-      usage: "Gebruik: /import <archive.tar.gz> [--name <name>]"
+      usage: "Gebruik: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Profiel '{name}' ingevoer by {path}"
       wrapper_created: "Omhulsel geskep: {path}"
       use_it: "Gebruik dit: hermes -p {name}"
@@ -2938,7 +2883,7 @@ cli:
       resumed_other: "↻ Sessie {session_id}{title} hervat ({count} gebruikersboodskappe, {total} altesaam)"
       resumed_empty: "↻ Sessie {session_id}{title} hervat — geen boodskappe nie, begin van voor."
       not_found: "Sessie nie gevind nie: {target}"
-      not_found_hint: "Gebruik /sessions of `hermes sessions list` om beskikbare sessies te sien."
+      not_found_hint: "Gebruik /resume of `hermes sessions list` om beskikbare sessies te sien."
       compressed_redirect: "Sessie {session_id} is in {resolved_id} saamgepers; die afstammeling word met jou transkripsie hervat."
     sessions:
       none_yet: "(._.) Nog geen vorige sessies nie."
@@ -3115,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect en /browser disconnect bestuur 'n Chromium-blaaier op die gateway-gasheer — slegs beskikbaar wanneer aan 'n plaaslike gateway gekoppel."
       checking: "Kontroleer Chromium-blaaier se afstandontfouting by {url}..."
       status_gateway_default: "🌐 Blaaier: die gateway se verstek-blaaier (geen lewendige CDP-verbinding nie)"
-    heartbeat:
-      label: "Hartklopte"
-      paused: "⏸ Hartklop gepouseer: {prompt}"
-      none_set: "Geen hartklop gestel nie."
-      none_to_resume: "Geen hartklop om te hervat nie."
-      resumed: "▶ Hartklop hervat (elke {interval}): {prompt}"
-      cleared: "✓ Hartklop verwyder."
-      usage: "Gebruik: /heartbeat every <interval> <prompt>   (bv. /heartbeat every 10m Kontroleer CI)"
-      usage_also: "Ook: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Interval te klein — minimum is {min_seconds}s."
-      prompt_required: "Gebruik: /heartbeat every <interval> <prompt> — die prompt is verpligtend."
-      invalid_label: "Ongeldige hartklop"
-      set: "♥ Hartklop gestel (elke {interval}): {prompt}"
-      set_note: "Vuur as 'n gewone beurt af wanneer die sessie ledig is en die interval verstryk het. Bestuur met /heartbeat pause | resume | clear; bestaan net solank hierdie Hermes-proses loop — gebruik `hermes cron` vir blywende skedules."
     refine:
       nothing_yet: "Nog niks om te verfyn nie — stuur eers 'n boodskap."
       empty: "Nog niks om te verfyn nie — die gesprek is leeg."
@@ -3147,8 +3078,8 @@ cli:
       goal_defers_note: "Let wel: 'n aktiewe /goal dryf hierdie sessie — lus-wekkings word uitgestel totdat die doelwit klaar is, pouseer of geparkeer word."
     subgoal:
       no_goal: "Geen aktiewe doelwit nie. Stel een met /goal <teks>."
-      usage_remove: "Gebruik: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n> moet 'n heelgetal wees (indeks begin by 1)."
+      usage_remove: "Gebruik: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n> moet 'n heelgetal wees (indeks begin by 1)."
       removed: "✓ Subdoelwit {index} verwyder: {text}"
       cleared_one: "✓ {count} subdoelwit verwyder."
       cleared_other: "✓ {count} subdoelwitte verwyder."
@@ -3171,7 +3102,7 @@ cli:
       editor_failed: "(>_<) Kon nie redigeerder oopmaak nie: {error}"
       empty: "(._.) Leë prompt — niks gestuur nie."
     focus:
-      usage: "Gebruik: /focus [on|off|status]"
+      usage: "Gebruik: /verbose focus [on|off|status]"
     toggle:
       save_failed: "Kon nie {setting}-instelling in config.yaml stoor nie"
     footer:
@@ -3218,6 +3149,7 @@ cli:
     type_help: "Tik /help vir die volledige lys."
     ambiguous: "Dubbelsinnige opdrag: {command}"
     did_you_mean_many: "Het jy een hiervan bedoel: {candidates}?"
+    messaging_only: "{command} werk in boodskap-kletse (Telegram, Discord, Slack, …), nie in die CLI nie — niks is gestuur nie."
   config:
     title: "(^_^) Konfigurasie"
     loaded: "(gelaai)"
@@ -3308,7 +3240,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP-bedienerkonfigurasie het verander — herlaai oorgeslaan (outo-herlaai gedeaktiveer)."
     not_applied_run: "Nuwe instellings is NOG NIE toegepas nie. Om dit nou toe te pas, voer uit:"
-    cache_note: "⚠️  Let wel: /reload-mcp herbou die gereedskapstel en maak die verskaffer se prompt-kasie ongeldig (volgende boodskap herstuur alle invoertokens)."
+    cache_note: "⚠️  Let wel: /reload mcp herbou die gereedskapstel en maak die verskaffer se prompt-kasie ongeldig (volgende boodskap herstuur alle invoertokens)."
     changed_reloading: "🔄 MCP-bedienerkonfigurasie het verander — herlaai verbindings..."
   plugin:
     command_error: "Plugin-opdragfout: {error}"
@@ -3320,7 +3252,7 @@ cli:
     timed_out: "Vinnige opdrag se tyd het verstryk (30s)"
     error: "Vinnige opdrag-fout: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — Waarskuwing: prompt-kasie word ongeldig"
+    title: "⚠️  /reload mcp — Waarskuwing: prompt-kasie word ongeldig"
     detail: "Om MCP-bedieners te herlaai, herbou die gereedskapstel vir hierdie sessie en\nmaak die verskaffer se prompt-kasie ongeldig. Die volgende boodskap sal\nalle invoertokens herstuur (kan duur wees op modelle met lang konteks of\nhoë redenering)."
     choice_once: "Eenmaal Goedkeur"
     choice_once_hint: "herlaai nou"
@@ -3329,7 +3261,7 @@ cli:
     choice_cancel: "Kanselleer"
     choice_cancel_hint: "laat MCP-gereedskap onveranderd"
     unchanged: "MCP-gereedskap onveranderd."
-    always_msg: "🔒 Toekomstige /reload-mcp-oproepe sal sonder bevestiging loop."
+    always_msg: "🔒 Toekomstige /reload mcp-oproepe sal sonder bevestiging loop."
     once_verb: "herlaai"
     reloading: "🔄 Herlaai MCP-bedieners..."
     reconnected: "♻️  Herverbind: {names}"
@@ -3390,6 +3322,7 @@ cli:
     label_current_context: "Huidige konteks:"
     label_messages: "Boodskappe:"
     label_compressions: "Saamperserings:"
+    label_prompt_cache: "Prompt-kas:"
   verbose:
     label_off: "Gereedskap-vordering: AF"
     detail_off: "stil modus, net die finale antwoord."
@@ -3399,6 +3332,7 @@ cli:
     detail_all: "wys elke gereedskapsoproep."
     label_verbose: "Gereedskap-vordering: OMSLAGTIG"
     detail_verbose: "volle argumente, resultate en denkblokke."
+    usage: "Gebruik: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Jy:"
     you_value: "cli (plaaslike terminaal)"
@@ -3637,7 +3571,7 @@ tips:
   t022: "/browser connect koppel blaaiergereedskap via CDP aan jou lopende Chromium-familie-blaaier."
   t023: "/plugins lys geïnstalleerde plugins en hul status."
   t024: "/cron bestuur geskeduleerde take — stel herhalende prompte op met aflewering na enige platform."
-  t025: "/reload-mcp herlaai die MCP-bedienerkonfigurasie sonder om te herbegin."
+  t025: "/reload mcp herlaai die MCP-bedienerkonfigurasie sonder om te herbegin."
   t026: "/usage wys tokengebruik, kosteverdeling en sessieduur."
   t027: "/insights wys gebruiksanalise vir die laaste 30 dae."
   t028: "/paste kyk of daar 'n beeld op jou knipbord is en heg dit aan jou volgende boodskap."
@@ -3898,7 +3832,7 @@ tips:
   t283: "Die vaardigheidskwarantyn by ~/.hermes/skills/.hub/quarantine/ hou vaardighede wat op sekuriteitshersiening wag."
   t284: "/steer <prompt> voeg 'n nota na die volgende gereedskapsoproep in — stuur die rigting middel in 'n taak sonder om te onderbreek."
   t285: "/goal <text> stel 'n staande Ralph-lus-doelwit — Hermes gaan outomaties beurt na beurt voort totdat 'n beoordelaar sê dit is klaar."
-  t286: "/snapshot create [label] stoor 'n volledige toestand-momentopname van die Hermes-konfigurasie; /snapshot restore <id> keer later daarna terug."
+  t286: "/backup snapshot create [label] stoor 'n volledige toestand-momentopname van die Hermes-konfigurasie; /backup snapshot restore <id> keer later daarna terug."
   t287: "/copy [N] kopieer die laaste assistent-antwoord na jou knipbord, of die N-de van agter af met 'n nommer."
   t288: "/redraw forseer 'n volledige UI-herteken, wat terminaaldrywing na 'n tmux-grootteverandering of muiskeuse-artefakte herstel."
   t289: "/agents (alias /tasks) wys aktiewe agente en lopende agtergrondtake oor die huidige sessie."
@@ -3953,11 +3887,11 @@ tips:
   t338: "/status wys sessie-inligting met een oogopslag: ID, titel, model, tokengebruik en verstreke tyd."
   t339: "/image <path> heg 'n plaaslike beeldlêer aan jou volgende prompt sonder plak of sleep-en-los."
   t340: "/platforms wys die verbindingsstatus van die gateway en boodskapplatforms direk van binne die klets."
-  t341: "/commands blaai deur die volledige lys van slash-opdragte + geïnstalleerde vaardighede — handig op platforms sonder tab-voltooiing."
+  t341: "/help blaai deur die volledige lys van slash-opdragte + geïnstalleerde vaardighede — handig op platforms sonder tab-voltooiing."
   t342: "/toolsets lys elke beskikbare gereedskapstel sodat jy weet wat -t/--toolsets aanvaar."
   t343: "/voice tts skakel slegs-TTS-modus aan of af — die agent antwoord hardop, maar jy tik steeds jou prompte."
-  t344: "/reload-skills skandeer ~/.hermes/skills/ weer sodat inprop-vaardighede verskyn sonder om die sessie te herbegin."
-  t345: "/indicator kaomoji|emoji|unicode|ascii kies die styl van die TUI-besig-aanwyser wat tydens agent-lopies gewys word."
+  t344: "/reload skills skandeer ~/.hermes/skills/ weer sodat inprop-vaardighede verskyn sonder om die sessie te herbegin."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii kies die styl van die TUI-besig-aanwyser wat tydens agent-lopies gewys word."
   t346: "/debug upload laai 'n opsomming op (weergawes, konfigurasiesleutels, foutetellings; geen logteks nie) en gee 'n deelbare skakel terug — werk ook in die klets."
   t347: "hermes -z \"<prompt>\" is die suiwerste eenmalige lopie: finale antwoord op stdout, niks anders nie — ideaal om in skripte te pyp."
   t348: "hermes chat --pass-session-id spuit die sessie-ID in die stelselprompt in sodat die agent daarna kan verwys."
@@ -4028,3 +3962,8 @@ shared:
   undo_rollback:
     list: "↶ Lêers wat in die ongedane beurte verander is: {files}. Voer /rollback uit om kontrolepunte te lys en een te herstel."
     more: "+{count} meer"
+commands:
+  retired: "`/{old}` is nou `/{new}`."
+  platforms_messaging_only: "`/platforms {action}` werk op 'n lopende gateway se adapter: stuur dit vanuit 'n boodskapklets."
+  backup_usage: "Gebruik: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — toestand-momentopnames van Hermes se konfigurasie/toestand\n/backup export [profile] [-o output.tar.gz] — voer 'n profiel uit na 'n deelbare argief\n/backup import <archive.tar.gz> [--name <name>] — voer 'n gedeelde profielargief in as 'n nuwe profiel"
+  reload_usage: "Gebruik: /reload <mcp|skills>\n/reload mcp — Herlaai MCP-bedieners vanaf konfigurasie\n/reload skills — Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"

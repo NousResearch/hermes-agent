@@ -14,7 +14,7 @@ import time
 import pytest
 
 from agent.interrupt_control import InterruptControlMixin
-from tools import interrupt as interrupt_mod
+from tools import context as interrupt_mod
 from tools.process_registry import process_registry
 from tools.terminal_tool import terminal_tool
 

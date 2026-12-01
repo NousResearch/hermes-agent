@@ -14,7 +14,7 @@ def two_profiles(tmp_path, monkeypatch):
     from agent import secret_scope
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
-    from tools import delegate_tool_registry as reg
+    from agent.subagents import registry as reg
     from tools.process_registry import process_registry
     from tui_gateway import launch_profile_policy, server
 

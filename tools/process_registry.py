@@ -6,13 +6,11 @@ Nothing runs on the host unless TERMINAL_ENV=local; other backends run in their 
 
 import codecs
 from contextlib import suppress
-import json
 import logging
 import os
 import platform
 import shlex
 import signal
-import stat
 import subprocess
 import tempfile
 import threading
@@ -21,19 +19,19 @@ import uuid
 from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
-# systemd transient scopes exist only on Linux; gate every scope-path branch on this
-# (not merely "not Windows") so macOS and other POSIX platforms never touch systemd.
-# See #70716.
-_IS_LINUX = platform.system() == "Linux"
 from tools.environments.sandbox_scope import hosted_scope, producer_fields
 from tools.environments.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import windows_hide_flags
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, NamedTuple, Optional
+from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import get_hermes_home
 
-from tools.process_registry_notifications import (
+from gateway.systemd_scope import (
+    _IS_LINUX, _build_systemd_scope_argv, _is_supervised_gateway_process, _stop_systemd_unit,
+    _systemd_run_user_scope_available, systemd_user_bus_env)
+
+from agent.completion_notices.rendering import (
     format_process_notification, heartbeat_output_tail, is_child_process_notification, should_surface_notification)
 from tools.process_registry_checkpoint import ProcessCheckpointMixin
 from tools.process_registry_env_scope import ProcessEnvScopeMixin
@@ -43,7 +41,7 @@ from tools.process_registry_termination import ProcessTerminationMixin
 from tools.process_registry_results import load_completed_results, save_completed_result
 from tools.process_registry_env_log import fallback_exit_code, log_delta_command, parse_log_delta_reply
 from tools.process_registry_wsl import _is_wsl_launcher_command
-from tools.process_registry_wait import max_wait_timeout, process_deadline_floor
+from tools.process_registry_wait import max_wait_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -94,413 +92,6 @@ _READER_FINAL_DRAIN_WAIT_SECONDS = 1.0
 WATCH_GLOBAL_MAX_PER_WINDOW = 15
 WATCH_GLOBAL_WINDOW_SECONDS = 10
 WATCH_GLOBAL_COOLDOWN_SECONDS = 30
-
-
-# --- systemd cgroup isolation for gateway-spawned local executors ------------------
-# Under a systemd gateway with MemoryMax, local background commands inherit the gateway's
-# cgroup, so a memory-heavy executor can get the ENTIRE gateway killed by systemd-oomd;
-# ``systemd-run --user --scope`` gives the worker its own transient cgroup. Usability is
-# probed and cached for a bounded TTL (binary present but user D-Bus absent in system services/containers).
-# A memory-heavy executor (Codex, tests, Node) can push the whole cgroup past MemoryMax and trigger
-# systemd-oomd to kill the ENTIRE gateway — taking down the messaging control plane and silently losing the
-# active turn. We probe whether ``systemd-run --user --scope`` is actually usable (the binary can
-# exist on the PATH while the user D-Bus session is unavailable — common for system services and
-# containers), and cache the verdict for a bounded TTL. See #70716.
-_SYSTEMD_SCOPE_AVAILABLE: Optional[bool] = None
-_SYSTEMD_SCOPE_PROBE_LOCK = threading.Lock()
-_SYSTEMD_SCOPE_PROBED_AT = 0.0
-# Both verdicts expire: the user bus can vanish after a True (session logout without linger,
-# #110803) and reappear after a False (linger enabled later, #104893).
-_SYSTEMD_SCOPE_PROBE_TTL_SECONDS = 60.0
-# systemd >= 254 expands ``$$``/``${X}`` in a ``--scope`` command line itself unless told not to;
-# older systemd-run rejects the option (and never expanded there), so the probe drops it on rejection.
-_SYSTEMD_RUN_NO_EXPAND = True
-_MIN_WORKER_MEMORY_MAX_BYTES = 64 * 1024 * 1024
-_DEFAULT_WORKER_MEMORY_MAX_BYTES = 1024 * 1024 * 1024
-_WORKER_MEMORY_MAX_CAP_BYTES = 4 * 1024 * 1024 * 1024
-
-
-def _worker_memory_max_bytes() -> int:
-    """Finite per-worker cgroup limit that can never widen host risk.
-    ``TERMINAL_LOCAL_MEMORY_MAX_MB`` is honored only when it *tightens* the safe
-    bound (min of the gateway's cgroup-v2 ``memory.max`` and half of physical RAM,
-    capped at 4 GiB), so an oversized override cannot exceed the enclosing slice.
-
-    The proposed local-memory-guard environment override is honored when it tightens the safe bound, so this
-    isolation composes with PR #57121 instead of inventing a second knob.
-    """
-    override_bound: Optional[int] = None
-    override = os.getenv("TERMINAL_LOCAL_MEMORY_MAX_MB", "").strip()
-    if override:
-        try:
-            parsed = int(override) * 1024 * 1024
-        except ValueError:
-            parsed = -1
-        if parsed >= _MIN_WORKER_MEMORY_MAX_BYTES:
-            override_bound = parsed
-        else:
-            logger.warning(
-                "Ignoring invalid TERMINAL_LOCAL_MEMORY_MAX_MB=%r; "
-                "expected an integer representing at least %d MiB",
-                override, _MIN_WORKER_MEMORY_MAX_BYTES // (1024 * 1024))
-    candidates: list[int] = []
-    try:
-        for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines():
-            if line.startswith("0::"):
-                relative = line.partition("::")[2].lstrip("/")
-                raw_limit = (
-                    Path("/sys/fs/cgroup") / relative / "memory.max"
-                ).read_text(encoding="utf-8-sig").strip()
-                if raw_limit.isdigit():
-                    cgroup_limit = int(raw_limit)
-                    if cgroup_limit >= _MIN_WORKER_MEMORY_MAX_BYTES:
-                        candidates.append(cgroup_limit)
-                break
-    except (OSError, ValueError):
-        pass
-
-    try:
-        physical_bytes = int(os.sysconf("SC_PHYS_PAGES")) * int(
-            os.sysconf("SC_PAGE_SIZE")
-        )
-        physical_bound = min(
-            _WORKER_MEMORY_MAX_CAP_BYTES,
-            max(_MIN_WORKER_MEMORY_MAX_BYTES, physical_bytes // 2),
-        )
-        candidates.append(physical_bound)
-    except (OSError, ValueError, TypeError):
-        pass
-    safe_bound = min(candidates) if candidates else _DEFAULT_WORKER_MEMORY_MAX_BYTES
-    return min(override_bound, safe_bound) if override_bound else safe_bound
-
-
-def _systemd_scope_argv(binary: str, unit_name: str, *argv: str) -> list[str]:
-    """``systemd-run --user --scope`` argv shared by the probe and real spawns.
-    ``--collect`` self-cleans the scope after exit; ``--unit`` names it for systemctl.
-    No ``OOMPolicy=``: transient scopes reject it on systemd <253 (#102486).
-    ``--expand-environment=no`` keeps the command byte-identical (#132385)."""
-    no_expand = ["--expand-environment=no"] if _SYSTEMD_RUN_NO_EXPAND else []
-    return [
-        binary, "--user", "--scope", "--quiet", *no_expand, "--unit", unit_name, "--collect",
-        "--property", "MemoryAccounting=yes",
-        "--property", f"MemoryMax={_worker_memory_max_bytes()}",
-        "--", *argv,
-    ]
-
-
-def _default_user_runtime_dir() -> Path:
-    """``/run/user/<uid>``; a function so tests can point it at a temp dir with a real socket."""
-    return Path(f"/run/user/{os.getuid()}")  # windows-footgun: ok — only reached behind the _IS_LINUX gate in systemd_user_bus_env
-
-
-def _secure_user_runtime_dir(path: Path) -> bool:
-    """Accept only an absolute, owned, non-writable real directory."""
-    try:
-        metadata = path.lstat()
-        return (
-            path.is_absolute()
-            and stat.S_ISDIR(metadata.st_mode)
-            and metadata.st_uid == os.getuid()  # windows-footgun: ok — only reached behind the _IS_LINUX gate in systemd_user_bus_env
-            and metadata.st_mode & 0o022 == 0
-        )
-    except OSError:
-        return False
-
-
-def systemd_user_bus_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """Build an environment that can reach this user's lingering systemd manager.
-
-    System-level gateway units run as an unprivileged ``User=`` but normally do
-    not inherit login-session variables.  When the conventional runtime
-    directory is owned by this uid and its bus exists, derive the two standard
-    variables.  Derived fresh on every call rather than adopted once at boot:
-    linger may be enabled after the gateway started (existing installs), so
-    the bus can appear later and the probe's failure TTL must be able to
-    recover (#104893).
-    The returned copy is passed explicitly to the probe and every scoped spawn;
-    ``os.environ`` is left unchanged.
-    """
-    env = dict(os.environ if base_env is None else base_env)
-    if not _IS_LINUX:
-        return env
-    configured = env.get("XDG_RUNTIME_DIR")
-    if configured and _secure_user_runtime_dir(Path(configured)):
-        runtime_dir = Path(configured)
-    else:
-        runtime_dir = _default_user_runtime_dir()
-        if not _secure_user_runtime_dir(runtime_dir):
-            return env
-
-    bus_path = runtime_dir / "bus"
-    try:
-        bus_metadata = bus_path.lstat()
-    except OSError:
-        return env
-    if not stat.S_ISSOCK(bus_metadata.st_mode) or bus_metadata.st_uid != os.getuid():  # windows-footgun: ok — behind the _IS_LINUX gate above
-        return env
-
-    env["XDG_RUNTIME_DIR"] = str(runtime_dir)
-    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus_path}"
-    return env
-
-
-def _systemd_scope_cached() -> Optional[bool]:
-    """Cached probe verdict, or None when a (re)probe is due."""
-    if _SYSTEMD_SCOPE_AVAILABLE is None:
-        return None
-    stale = time.monotonic() - _SYSTEMD_SCOPE_PROBED_AT >= _SYSTEMD_SCOPE_PROBE_TTL_SECONDS
-    return None if stale else _SYSTEMD_SCOPE_AVAILABLE
-
-
-def _systemd_run_user_scope_available() -> bool:
-    """True if ``systemd-run --user --scope`` can create a cgroup.
-    ``shutil.which`` alone is insufficient: system services and containers may lack
-    the user D-Bus bus even with the binary on PATH (every spawn would fail with
-    ``Failed to connect to user bus``), so a cheap probe is run and cached.
-
-    Use ``/bin/sh -c 'exit 0'``: NixOS provides ``/bin/sh`` but not ``/bin/true``
-    (#105365), regardless of the gateway service's PATH."""
-    global _SYSTEMD_SCOPE_AVAILABLE, _SYSTEMD_SCOPE_PROBED_AT, _SYSTEMD_RUN_NO_EXPAND
-    verdict = _systemd_scope_cached()
-    if verdict is not None:
-        return verdict
-    # Double-checked locking: a concurrent first-use spawn must not observe a temporary
-    # False mid-probe, or it would launch back inside the gateway cgroup.
-    with _SYSTEMD_SCOPE_PROBE_LOCK:
-        verdict = _systemd_scope_cached()
-        if verdict is not None:
-            return verdict
-        available = False
-        if _IS_LINUX:
-            try:
-                import shutil
-
-                binary = shutil.which("systemd-run")
-                if binary:
-                    # Unique unit avoids collisions; the timeout bounds D-Bus.
-                    probe_unit = f"hermes-probe-scope-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-                    for _attempt in range(2):
-                        result = subprocess.run(
-                            _systemd_scope_argv(binary, probe_unit, "/bin/sh", "-c", "exit 0"),
-                            stdin=subprocess.DEVNULL, capture_output=True,
-                            timeout=3,
-                            env=systemd_user_bus_env(),
-                            check=False,
-                        )
-                        if not (result.returncode and _SYSTEMD_RUN_NO_EXPAND
-                                and b"expand-environment" in (result.stderr or b"")):
-                            break
-                        # systemd < 254 rejects the option: drop it and probe again.
-                        _SYSTEMD_RUN_NO_EXPAND = False
-                    available = result.returncode == 0
-                    if not available:
-                        logger.debug(
-                            "systemd-run --user --scope probe failed (rc=%s): %s",
-                            result.returncode, (result.stderr or b"").decode("utf-8", "replace").strip(),
-                        )
-            except Exception as exc:
-                logger.debug("systemd-run --user --scope probe error: %s", exc)
-        _SYSTEMD_SCOPE_AVAILABLE = available
-        _SYSTEMD_SCOPE_PROBED_AT = time.monotonic()
-        return available
-
-
-def _is_supervised_gateway_process() -> bool:
-    """Whether this process is the live, supervised Hermes gateway itself.
-    Supervisor markers and ``_HERMES_GATEWAY`` are inherited by every descendant (and
-    importing ``gateway.run`` sets the latter), so also require ownership of the live
-    gateway PID file — scopes are for the gateway, not terminal children or CLIs.
-    Reads the launch marker (``HERMES_SUPERVISED_CHILD`` included), not the restart-route
-    probe: a Windows Scheduled-Task gateway sets only that marker, and the self-kill guards
-    gated here must protect it too (#113667)."""
-    if os.environ.get("_HERMES_GATEWAY") != "1":
-        return False
-    try:
-        from gateway.restart import is_supervised_gateway_launch
-        from gateway.status import get_running_pid
-
-        return is_supervised_gateway_launch() and get_running_pid(cleanup_stale=False) == os.getpid()
-    except Exception as exc:
-        logger.debug("Could not verify supervised gateway process identity: %s", exc)
-        return False
-
-
-def _build_systemd_scope_argv(shell_argv: list[str], unit_suffix: str) -> list[str]:
-    """Wrap *shell_argv* in a ``systemd-run --user --scope`` invocation with its own
-    memory accounting, so an OOM in the worker cannot kill the gateway cgroup.
-
-    ``--collect`` makes the transient scope self-clean after exit; ``--unit`` gives it a recognisable name
-    for ``systemctl --user status`` / journalctl. See #70716.
-    """
-    import shutil
-
-    binary = shutil.which("systemd-run")
-    if binary is None:
-        # Caller should have probed availability; never pass None into Popen anyway.
-        return shell_argv
-    return _systemd_scope_argv(binary, f"hermes-worker-{unit_suffix}", *shell_argv)
-
-
-_scope_degraded_warned = False
-
-
-class RestartSafeScopeUnavailable(RuntimeError):
-    """A ``require_restart_safe_scope=True`` child could not get its transient scope.
-
-    Host-level (no user D-Bus / no ``systemd-run``), never a property of the
-    child being launched: callers that keep per-job retry budgets must not
-    charge it (a kanban card parked ``blocked`` for an unreachable bus, #114720).
-    """
-
-
-def _warn_scope_degraded_once(detail: str, *, consequence: str) -> None:
-    """Warn once per process: the condition is host-level and the probe verdict
-    is cached, so this would otherwise fire on every cron dispatch."""
-    global _scope_degraded_warned
-    if _scope_degraded_warned:
-        return
-    _scope_degraded_warned = True
-    logger.warning("%s; %s", detail, consequence)
-
-
-_CRON_DEGRADED_CONSEQUENCE = (
-    "cron children are dispatched as direct external subprocesses without restart-safe "
-    "cgroup isolation (killed if the gateway restarts mid-job). Set "
-    "cron.require_restart_safe_scope=true in config.yaml to fail closed instead."
-)
-_UNIT_DEGRADED_CONSEQUENCE = (
-    "workers are spawned unmanaged inside this systemd unit's cgroup and will be KILLED when the "
-    "unit exits (Type=oneshot dispatch timers lose every worker within a second). Give the unit's "
-    "user a session bus (`loginctl enable-linger <user>`) so workers get their own scope, or set "
-    "KillMode=process on the unit."
-)
-
-
-class GatewayChildDispatch(NamedTuple):
-    """How a managed-gateway child is launched.
-
-    ``in_process``: not a managed systemd gateway, ``argv is command``, the caller
-    keeps its in-process path.  ``scoped``: ``argv`` is the systemd-run wrapper.
-    ``degraded``: no user scope could be created; ``argv`` is the direct command but
-    the caller MUST still launch it as an external subprocess — the distinct mode
-    exists so this case can never collapse into ``in_process`` and recreate the
-    restart interruption #101940 closed.
-    """
-
-    mode: Literal["in_process", "scoped", "degraded"]
-    argv: list[str]
-
-
-def scoped_spawn_lost_user_bus(spawn_env: dict[str, str]) -> bool:
-    """After a ``systemd-run --user --scope`` wrapper exits before its child could start: True
-    when the user bus is gone (:func:`systemd_user_bus_env` derives nothing), in which case the
-    cached True verdict is replaced so the next dispatch re-probes and degrades instead of
-    consuming another occurrence on the same dead wrapper (#110803).
-
-    *spawn_env* is the environment the wrapper was launched with: re-deriving from it (minus the
-    bus address it carried) honours a configured ``XDG_RUNTIME_DIR`` exactly as the spawn did, so
-    an unrelated wrapper exit on a host whose bus lives outside ``/run/user/<uid>`` is not
-    misread as a lost bus."""
-    global _SYSTEMD_SCOPE_AVAILABLE, _SYSTEMD_SCOPE_PROBED_AT
-    base_env = dict(spawn_env)
-    base_env.pop("DBUS_SESSION_BUS_ADDRESS", None)
-    if "DBUS_SESSION_BUS_ADDRESS" in systemd_user_bus_env(base_env):
-        return False
-    with _SYSTEMD_SCOPE_PROBE_LOCK:
-        _SYSTEMD_SCOPE_AVAILABLE = False
-        _SYSTEMD_SCOPE_PROBED_AT = time.monotonic()
-    return True
-
-
-def restart_safe_gateway_child_argv(
-    command: list[str], *, unit_suffix: str, require_restart_safe_scope: bool,
-    outlives_parent: bool = False,
-) -> GatewayChildDispatch:
-    """Place a managed-systemd gateway child outside the gateway cgroup.
-
-    A systemd-supervised gateway restart kills every process in the service
-    cgroup, so children that must survive it run in a transient user scope.
-    Hosts with no user systemd session (containers, LXCs without linger) cannot
-    create one; hard-failing there is a silent cron outage, so callers state the
-    policy: ``require_restart_safe_scope=True`` raises
-    :class:`RestartSafeScopeUnavailable` (kanban's long-lived workers), ``False``
-    degrades to a direct external subprocess with a once-per-process warning
-    (cron, behind ``cron.require_restart_safe_scope``).
-
-    ``outlives_parent=True`` (fire-and-forget kanban workers): any *other*
-    systemd unit — a ``Type=oneshot`` dispatch timer, an operator's sequencer
-    service — tears its cgroup down when it exits, so the child is scope-wrapped
-    there too (#113612). Whether that unit actually kills its children
-    (``KillMode``, lifetime) is not knowable here, so without a user bus it
-    degrades with a loud warning instead of refusing: a long-lived
-    ``Type=simple`` sequencer without linger keeps working. A cron job blocks its
-    caller until it finishes and never needs this.
-    """
-    if not _IS_LINUX:
-        return GatewayChildDispatch("in_process", command)
-    if not os.environ.get("INVOCATION_ID"):
-        return GatewayChildDispatch("in_process", command)
-    supervised_gateway = _is_supervised_gateway_process()
-    if not supervised_gateway and not outlives_parent:
-        return GatewayChildDispatch("in_process", command)
-
-    def _degrade(detail: str) -> GatewayChildDispatch:
-        if supervised_gateway:
-            if require_restart_safe_scope:
-                # Stored as the cron execution's error and shown on the job row: name the remedy.
-                raise RestartSafeScopeUnavailable(
-                    f"cannot create restart-safe systemd scope for gateway child: {detail}"
-                )
-            _warn_scope_degraded_once(f"managed gateway: {detail}", consequence=_CRON_DEGRADED_CONSEQUENCE)
-        else:
-            _warn_scope_degraded_once(f"systemd unit dispatch: {detail}", consequence=_UNIT_DEGRADED_CONSEQUENCE)
-        return GatewayChildDispatch("degraded", command)
-
-    if not _systemd_run_user_scope_available():
-        return _degrade(
-            "systemd-run --user --scope is unavailable (usually no reachable user D-Bus session at "
-            f"/run/user/{os.getuid()}/bus). On a system-level service install, run "  # windows-footgun: ok — behind the _IS_LINUX return above
-            "`sudo loginctl enable-linger <gateway-user>` and restart the gateway."
-        )
-    scoped = _build_systemd_scope_argv(command, unit_suffix=unit_suffix)
-    if scoped == command:
-        return _degrade("systemd-run disappeared after the availability probe")
-    return GatewayChildDispatch("scoped", scoped)
-
-
-def _stop_systemd_unit(unit_name: str) -> bool:
-    """Stop a transient systemd user scope by unit name.
-    Reaps the *entire* cgroup — catching double-forked descendants reparented to init
-    inside the scope that survive a plain PID signal (SIGTERM all, SIGKILL after
-    ``TimeoutStopSec``). True if stopped or already gone; False if ``systemctl`` is
-    unavailable or the stop failed.
-
-    See #70716.
-    """
-    import shutil
-
-    binary = shutil.which("systemctl")
-    if binary is None:
-        return False
-    try:
-        result = subprocess.run(
-            [binary, "--user", "stop", unit_name],
-            capture_output=True,
-            timeout=15,
-            stdin=subprocess.DEVNULL,
-            env=systemd_user_bus_env(),
-            check=False,
-        )
-        if result.returncode != 0:
-            stderr = (result.stderr or b"").decode(errors="replace").strip()
-            if any(marker in stderr.lower() for marker in ("not loaded", "not found", "does not exist")):
-                return True
-            logger.debug("systemctl --user stop %s exited %d: %s", unit_name, result.returncode, stderr)
-            return False
-        return True
-    except Exception as exc:
-        logger.debug("systemctl --user stop %s failed: %s", unit_name, exc)
-        return False
 
 
 def format_uptime_short(seconds: int) -> str:
@@ -700,7 +291,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # owner replays them explicitly (GatewayRunner._start_recover_previous_run) and the
         # first consumer through restore_completions() (#123265). Importing the module is
         # side-effect free and keeps its import-order contract for later completion writers.
-        import tools.async_delegation
+        import agent.subagents.background
         # Completions the agent already consumed via wait()/read_log() (output in
         # hand): drain loops AND gateway/tui watchers skip them.
         self._completion_consumed: set = set()
@@ -1705,7 +1296,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         deadline = time.monotonic() + max(float(timeout), 0.0)
         interval = max(float(poll_interval), 0.05)
         try:
-            from tools.interrupt import is_interrupted as _is_interrupted
+            from tools.context import is_interrupted as _is_interrupted
         except Exception:
             _is_interrupted = lambda: False
         interrupted = False
@@ -1805,7 +1396,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
         token = set_hermes_home_override(None)
         try:
-            from tools.async_delegation import restore_undelivered_completions
+            from agent.subagents.background import restore_undelivered_completions
             return restore_undelivered_completions(self.completion_queue)
         except Exception as exc:
             logger.warning("Could not restore async delegation completions: %s", exc)
@@ -2047,7 +1638,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         mid-turn user message (steer/redirect → ``request_yield``) releases the wait.
         ``timeout`` defaults to (and is clamped by) TERMINAL_TIMEOUT. Returns a dict
         with status exited|timeout|interrupted|not_found|error and an output snapshot."""
-        from tools.interrupt import consume_yield as _consume_yield, is_interrupted as _is_interrupted
+        from tools.context import consume_yield as _consume_yield, is_interrupted as _is_interrupted
 
         max_timeout = max_wait_timeout()
         # The schema says minimum=1 but not every caller enforces it; timeout=0 is
@@ -2533,7 +2124,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
     def _prune_if_needed(self):
         """Drop expired, then oldest-over-cap finished sessions (hold _lock); keep pending scope stops and unpublished notices."""
-        from tools.process_registry_awaiting import retained_for_delivery
+        from agent.completion_notices.awaiting import retained_for_delivery
         now = time.time()
         prunable = {sid: s for sid, s in self._finished.items()
                     if not getattr(s, "_scope_stop_pending", False) and not retained_for_delivery(s)}
@@ -2560,62 +2151,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
 
 process_registry = ProcessRegistry()
-
-
-# --- the "process_manage" tool schema + handler -----------------------------------
-from tools.registry import registry, tool_error
-
-PROCESS_SCHEMA = {
-    "name": "process_manage",
-    # The enum names the verbs; the description keeps only non-obvious semantics
-    # (write-vs-submit is the one real trap: a lone \n on a Windows PTY is not Enter).
-    # See #95681.
-    "description": (
-        "Poll, wait on, send input to, or kill terminal(background=true) processes. "
-        "Completed results remain retrievable by session_id when resuming their owning conversation "
-        "(up to 7 days, newest 64 results per profile; rolling output tail). "
-        "poll: status + new output. log: full output, paged. wait: block "
-        "until exit or timeout (partial output on timeout). write vs "
-        "submit: submit appends Enter — use it to answer prompts; write "
-        "sends raw bytes, no newline. close: EOF stdin. kill: terminate. "
-        "handoff (subagents only): transfer a running process you started to your parent agent, which then "
-        "receives its completion; `data` = one sentence on its purpose. Subagent-owned processes are otherwise "
-        "killed when the subagent finishes and their notifications never reach the parent."
-    ),
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "action": {
-                "type": "string",
-                "enum": ["list", "poll", "log", "wait", "kill", "write", "submit", "close", "handoff"]
-            },
-            "session_id": {
-                "type": "string",
-                "description": "From terminal background output; any unique prefix works ('4dae' for proc_4dae56ca81f6). Required except for 'list'."
-            },
-            "data": {
-                "type": "string",
-                "description": "Stdin text for write/submit; purpose sentence for handoff."
-            },
-            "timeout": {
-                "type": "integer",
-                "description": "Max seconds for 'wait'.",
-                "minimum": 1
-            },
-            "offset": {
-                "type": "integer",
-                "description": "Log line offset (default: last 200)."
-            },
-            "acknowledge": {"type": "boolean", "description": "'poll' on an exited process: you handled its result, so skip its notify_on_complete turn."},
-            "limit": {
-                "type": "integer",
-                "description": "Max log lines.",
-                "minimum": 1
-            }
-        },
-        "required": ["action"]
-    }
-}
 
 
 def transform_process_output(output: str, *, command: str, returncode: Optional[int], task_id: str = "") -> str:
@@ -2653,61 +2188,3 @@ def _redact_process_result(result: dict) -> dict:
     if isinstance(command, str) and command:
         result["command"] = redact_sensitive_text(command, code_file=True)
     return result
-
-
-def _list_processes(task_id) -> dict:
-    # Also surface session-scoped background processes (e.g. a forgotten preview
-    # server): they share the gateway session_key and can block session reset.
-    from tools.process_registry_access import caller_session_key
-    return {"processes": [
-        _redact_process_result(p)
-        for p in process_registry.list_sessions(
-            task_id=task_id, session_key=caller_session_key() or None, include_retained=True)]}
-
-
-# action -> (handler(session_id, args) -> dict, redact output?). Output-bearing
-# actions are redacted; stdin actions return only status.
-_SESSION_ACTIONS = {
-    "poll": (lambda sid, a: process_registry.poll(sid, acknowledge=a.get("acknowledge") is True), True),
-    "log": (lambda sid, a: process_registry.read_log(sid, offset=a.get("offset"), limit=a.get("limit", 200)), True),
-    "wait": (lambda sid, a: process_registry.wait(sid, timeout=a.get("timeout")), True),
-    "kill": (lambda sid, a: process_registry.kill_process(sid), True),
-    "write": (lambda sid, a: process_registry.write_stdin(sid, str(a.get("data", ""))), False),
-    "submit": (lambda sid, a: process_registry.submit_stdin(sid, str(a.get("data", ""))), False),
-    "close": (lambda sid, a: process_registry.close_stdin(sid), False),
-}
-
-
-def _handle_process(args, **kw):
-    action = args.get("action", "")
-    # Coerce to string — some models send session_id as an integer
-    session_id = str(args.get("session_id", "")) if args.get("session_id") is not None else ""
-    if action == "list":
-        return json.dumps(_list_processes(kw.get("task_id")), ensure_ascii=False)
-    if action == "handoff":
-        if not session_id:
-            return tool_error("session_id is required for handoff")
-        from tools.process_registry_handoff import handoff_process
-        return json.dumps(handoff_process(session_id, args, kw.get("task_id")), ensure_ascii=False)
-    if action in _SESSION_ACTIONS:
-        if not session_id:
-            return tool_error(f"session_id is required for {action}")
-        from tools.process_registry_access import resolve_actionable
-        allowed, session_id = resolve_actionable(session_id, kw.get("task_id"))
-        if not allowed:
-            return json.dumps(_not_found(session_id), ensure_ascii=False)
-        handler, redact = _SESSION_ACTIONS[action]
-        from tools.process_registry_wait_policy import apply_wait_poll_policy
-        result = apply_wait_poll_policy(action, session_id, handler(session_id, args))
-        return json.dumps(_redact_process_result(result) if redact else result, ensure_ascii=False)
-    return tool_error(f"Unknown process action: {action}. Use: list, poll, log, wait, kill, write, submit, close, handoff")
-
-
-registry.register(
-    name="process_manage",
-    toolset="terminal",
-    schema=PROCESS_SCHEMA,
-    handler=_handle_process,
-    emoji="⚙️",
-    deadline_floor=process_deadline_floor,
-)

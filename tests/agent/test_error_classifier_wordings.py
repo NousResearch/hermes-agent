@@ -25,10 +25,32 @@ class TestInvalidKeyAs400:
         assert result.should_rotate_credential is True
         assert result.should_compress is False
 
-    def test_unrelated_400_invalid_argument_stays_format_error(self):
-        e = MockAPIError('Error code: 400 - {"code":"invalid-argument","error":"Unknown parameter: foo"}',
-                         status_code=400, body={"code": "invalid-argument", "error": "Unknown parameter: foo"})
-        assert classify_api_error(e, provider="xai").reason == FailoverReason.format_error
+    @pytest.mark.parametrize("message, body, provider", [
+        ('Error code: 400 - {"code":"invalid-argument","error":"Unknown parameter: foo"}',
+         {"code": "invalid-argument", "error": "Unknown parameter: foo"}, "xai"),
+        # OpenRouter relaying the UPSTREAM's rejection of a BYOK key: the OpenRouter key itself is fine.
+        ("Error code: 400 - Provider returned error",
+         {"error": {"message": "Provider returned error", "code": 400, "metadata": {
+             "raw": '{"error":{"message":"API key not valid. Please pass a valid API key."}}',
+             "provider_name": "Google AI Studio"}}}, "openrouter"),
+    ])
+    def test_400_that_does_not_judge_this_key_does_not_rotate(self, message, body, provider):
+        result = classify_api_error(MockAPIError(message, status_code=400, body=body), provider=provider)
+        assert (result.reason, result.should_rotate_credential) == (FailoverReason.format_error, False)
+
+    def test_native_gemini_list_body_key_rejection_rotates(self):
+        """The Interactions builder unwraps Google's one-element-list body only into its message; the
+        exception keeps the raw list response, so the parsed ErrorInfo reason is the only key signal."""
+        import importlib
+        import httpx
+        interactions = importlib.import_module("plugins.model_providers.google.interactions")
+        body = [{"error": {"code": 400, "message": "Bad Request", "status": "INVALID_ARGUMENT", "details": [
+            {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]}}]
+        response = httpx.Response(400, json=body, request=httpx.Request("POST", "https://example.invalid/v1beta"))
+        error = interactions.http_error(response, body_text=None, api_key="AQ." + "B" * 48,
+                                        base_url="https://example.invalid/v1beta")
+        result = classify_api_error(error, provider="gemini")
+        assert (result.reason, result.should_rotate_credential) == (FailoverReason.auth, True)
 
     @pytest.mark.parametrize("message, body, provider", [
         # LiteLLM proxy without a database cannot look up a virtual key (#150575).

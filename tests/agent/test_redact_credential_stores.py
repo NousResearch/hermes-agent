@@ -148,6 +148,7 @@ class TestCredentialStoreReads:
     @pytest.mark.parametrize("line, leak", [
         ("machine example.com login bob password open\\ sesame\n", "sesame"),
         ('machine h login bob password "open\\"sesame tail"\n', 'sesame tail"'),
+        ("machine h login bob password open\\\n", "open"),  # a lone trailing backslash stays in the token
     ])
     def test_netrc_backslash_escaped_values_are_masked_whole(self, line, leak):
         # #157366: ``\ `` escapes a space inside a bare value and ``\"`` a quote inside a quoted
@@ -156,13 +157,6 @@ class TestCredentialStoreReads:
         for out in (redact_sensitive_text(line, force=True, file_read=True, secret_file=True),
                     redact_terminal_output(line, "cat ~/.netrc", force=True)):
             assert leak not in out
-
-    def test_netrc_trailing_lone_backslash_is_masked(self):
-        # A value ending in a lone backslash must not split: the escape run is part of the token.
-        text = "machine h login bob password open\\\n"
-        for out in (redact_sensitive_text(text, force=True, file_read=True, secret_file=True),
-                    redact_terminal_output(text, "cat ~/.netrc", force=True)):
-            assert "open" not in out.replace("«redacted", "").replace("***", "")
 
 
 GOLDEN_NO_BACKSLASH_LINES = [

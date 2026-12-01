@@ -13,6 +13,7 @@ nothing unless a value is mid-print.
 
 from __future__ import annotations
 
+import bisect
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -61,14 +62,32 @@ def _release_point(text: str, held_candidates: list[str], present: list[tuple[st
     short_ends: dict[str, int] = {}
     for value in held_candidates:
         held = max(held, _partial_prefix_len(text, value, held, short_ends))
-    cut = len(text) - held
-    moved = True
-    while moved:
-        moved = False
-        for value, _placeholder in present:
-            at = text.find(value, max(0, cut - len(value) + 1), cut + len(value) - 1)
-            if at != -1 and at < cut:
-                cut, moved = at, True
+    return _masked_span_start(text, present, len(text) - held)
+
+
+def _masked_span_start(text: str, present: list[tuple[str, str]], cut: int) -> int:
+    """Start of the span ``_mask`` would replace that straddles *cut*, else *cut*. ``str.replace``
+    masks each value leftmost and non-overlapping, longest value first, a shorter one only outside
+    the spans already masked, so those spans are disjoint and at most one straddles: the cut moves
+    back once, by less than the longest value. Moving to every overlapping occurrence instead lets a
+    self-overlapping value (``12341234`` in ``1234`` repeated) walk the cut to 0 and hold the whole
+    stream. Spans are found from the text's start, which lies on a span boundary (the last cut)."""
+    starts: list[int] = []  # masked spans of longer values, sorted and disjoint
+    ends: list[int] = []
+    for value, _placeholder in present:
+        size, stop = len(value), cut + len(value) - 1  # a match starting at or past the cut cannot straddle it
+        at = text.find(value, 0, stop)
+        while at != -1:
+            end = at + size
+            index = bisect.bisect_left(starts, end)
+            if index and ends[index - 1] > at:  # inside a longer value's span: not a match after its replace
+                at = text.find(value, at + 1, stop)
+                continue
+            if at < cut < end:
+                return at
+            starts.insert(index, at)
+            ends.insert(index, end)
+            at = text.find(value, end, stop)
     return cut
 
 

@@ -39,11 +39,23 @@ class _BoundedOutputCollector:
     _CONTROL_SCAN_CHARS = 4096
 
     def __init__(self, max_chars: int, spill_path: Path | None = None, control_marker: str = "",
-                 scrubber: ExactValueStreamScrubber | None = None):
+                 scrubber: ExactValueStreamScrubber | None = None, trailing_markers: tuple[str, ...] = (),
+                 watch: tuple[str, ...] = ()):
         self.max_chars = max(1, int(max_chars))
         # The window and ``render`` cut raw text; a cut through a registered secret would leave a
         # fragment the result-time exact scrub no longer matches, so values are masked on the way in.
         self._scrubber = scrubber
+        # What reads the masked text must not read data the shell printed: the closing
+        # ``\n<marker>value<marker>\n`` lines (cwd, pipeline status; a 4-char password can sit in a
+        # path) are held raw and stored unmasked, and the *watch* phrases (lowercase; sudo's own
+        # diagnostics, whose words a password can be) are looked for in the raw text, into ``seen``.
+        self._openers = tuple("\n" + marker for marker in trailing_markers if marker) if scrubber else ()
+        self._trail = ""
+        self._watch = watch if scrubber else ()
+        self._watch_span = max(map(len, self._watch), default=0)
+        self._watch_cues = {case(phrase.split()[0]) for phrase in self._watch for case in (str.lower, str.upper, str.title)}
+        self._watch_tail = ""
+        self.seen: set[str] = set()
         # The ``\n<marker>value<marker>\n`` line the wrapper prints before the command runs (so it
         # leads the stream) is cut out here, before the head/tail window can truncate it.
         self._control_marker = control_marker
@@ -140,7 +152,64 @@ class _BoundedOutputCollector:
             self._append_locked(text)
 
     def _append_locked(self, text: str) -> None:
-        self._store_locked(self._scrubber.feed(text) if self._scrubber is not None and text else text)
+        if self._scrubber is None or not text:
+            self._store_locked(text)
+            return
+        if self._watch:
+            self._watch_raw(text)
+        raw = self._trail + text
+        cut = self._trailer_start(raw)
+        self._trail = raw[cut:]
+        if cut:
+            self._store_locked(self._scrubber.feed(raw[:cut]))
+
+    def _watch_raw(self, text: str) -> None:
+        window = self._watch_tail + text
+        self._watch_tail = window[-self._watch_span:]
+        # Lowercase only text carrying a phrase's first word, so a verbose stream stays at memchr speed.
+        if any(cue in window for cue in self._watch_cues):
+            lowered = window.lower()
+            self.seen.update(phrase for phrase in self._watch if phrase in lowered)
+
+    def _next_opener(self, text: str, start: int) -> int:
+        found = [at for opener in self._openers if (at := text.find(opener, start)) != -1]
+        return min(found, default=-1)
+
+    def _trailer_start(self, raw: str) -> int:
+        """Where the closing control lines may begin in *raw*: an opener (past the bound, it was the
+        command's own output), else the longest end that is a proper prefix of one."""
+        if not self._openers:
+            return len(raw)
+        bound = 2 * (self._CONTROL_SCAN_CHARS + 2 * max(map(len, self._openers)))
+        start = self._next_opener(raw, 0)
+        while start != -1 and len(raw) - start > bound:
+            start = self._next_opener(raw, start + 1)
+        if start != -1:
+            return start
+        held = 0
+        for opener in self._openers:
+            tail = raw[-(len(opener) - 1):]
+            at = tail.find("\n")
+            while at != -1 and not opener.startswith(tail[at:]):
+                at = tail.find("\n", at + 1)
+            held = max(held, len(tail) - at if at != -1 else 0)
+        return len(raw) - held
+
+    def _release_trail(self) -> None:
+        """The stream ended: scrub the held text around its control lines, which are stored raw."""
+        trail, self._trail = self._trail, ""
+        while trail:
+            at = self._next_opener(trail, 0)
+            marker = next((o[1:] for o in self._openers if at != -1 and trail.startswith(o, at)), "")
+            close = trail.find(marker, at + len(marker) + 1) if marker else -1
+            if close == -1:
+                self._store_locked(self._scrubber.feed(trail))
+                return
+            line_end = trail.find("\n", close + len(marker))
+            end = line_end + 1 if line_end != -1 else len(trail)
+            self._store_locked(self._scrubber.feed(trail[:at]) + self._scrubber.flush())
+            self._store_locked(trail[at:end])
+            trail = trail[end:]
 
     def _store_locked(self, text: str) -> None:
         if not text:
@@ -188,6 +257,7 @@ class _BoundedOutputCollector:
         with self._lock:
             self._release_pending(final=True)
             if self._scrubber is not None and final:
+                self._release_trail()
                 self._store_locked(self._scrubber.flush())
             if len(suffix) >= self.max_chars:
                 return suffix[-self.max_chars :]
@@ -216,15 +286,17 @@ class _BoundedOutputCollector:
     def held_back(self) -> str:
         """The partial secret prefix a ``final=False`` render left out (raw; '' when none)."""
         with self._lock:
-            return self._scrubber.held_back() if self._scrubber is not None else ""
+            return self._scrubber.held_back() + self._trail if self._scrubber is not None else ""
 
 
-def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "") -> _BoundedOutputCollector:
+def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "", *,
+                          trailing_markers: tuple[str, ...] = (), watch: tuple[str, ...] = ()) -> _BoundedOutputCollector:
     """Build the collector for one ``_wait_for_process`` call. ``bounded_capture`` (foreground
     terminal path only) caps retention at ``tool_output.max_bytes`` and tees overflow to a
     spill file under ``$HERMES_HOME/cache/terminal-output`` (created only on actual overflow;
     spills older than 7 days are pruned opportunistically). Otherwise the collector is
-    effectively unbounded so internal consumers keep full-fidelity output."""
+    effectively unbounded so internal consumers keep full-fidelity output. *trailing_markers* and
+    *watch* matter only to the bounded (masking) collector: see ``_BoundedOutputCollector``."""
     if not bounded_capture:
         return _BoundedOutputCollector(_UNBOUNDED_CAPTURE_CHARS, control_marker=control_marker)
     scrubber = ExactValueStreamScrubber()  # bound to this profile here, not on the drain thread
@@ -236,7 +308,8 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "")
     spill_path = None
     from tools.context import host_feature_enabled
     if not host_feature_enabled("tool_host_artifacts"):  # a hosted agent's output is never teed here
-        return _BoundedOutputCollector(capture_limit, control_marker=control_marker, scrubber=scrubber)
+        return _BoundedOutputCollector(capture_limit, control_marker=control_marker, scrubber=scrubber,
+                                       trailing_markers=trailing_markers, watch=watch)
     try:
         spill_dir = get_hermes_home() / "cache" / "terminal-output"
         spill_path = spill_dir / f"out-{int(time.time())}-{os.getpid()}-{id(proc) & 0xffff:x}.log"
@@ -251,12 +324,14 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "")
     except Exception:
         spill_path = None
     return _BoundedOutputCollector(capture_limit, spill_path=spill_path, control_marker=control_marker,
-                                   scrubber=scrubber)
+                                   scrubber=scrubber, trailing_markers=trailing_markers, watch=watch)
 
 
 def _finalize_wait_result(collector: _BoundedOutputCollector, rendered: str, returncode: int | None) -> dict:
     """Assemble a wait result, attaching spill metadata when overflow occurred."""
     result = {"output": rendered, "returncode": returncode}
+    if collector.seen:
+        result["raw_signals"] = sorted(collector.seen)
     spill = collector.close_spill()
     if spill:
         result["output_total_chars"] = collector.total_chars

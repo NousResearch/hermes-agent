@@ -21,6 +21,7 @@ from agent.tool_dispatch_helpers import _redact_secret_source_content
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from tools import terminal_tool as tt
 from terminal_backends import sudo as tts
+from terminal_backends.lifecycle import cleanup_all_environments
 
 TYPED = "Hunter2-typed-sudo-pw"
 
@@ -47,6 +48,7 @@ def _clean(monkeypatch):
     yield
     tts._reset_cached_sudo_passwords()
     tt.set_sudo_password_callback(None)
+    cleanup_all_environments()  # the next test's shell starts with its own PATH and directory
 
 
 @contextmanager
@@ -94,6 +96,32 @@ def test_no_fragment_of_the_leftover_password_survives_the_output_cap(tmp_path, 
         output = json.loads(_redact_secret_source_content(tt.terminal_tool(command, timeout=30)))["output"]
         assert "truncated" in output.lower() or "omitted" in output.lower()
         assert not [frag for frag in fragments if frag in output], (pad, output)
+
+
+@pytest.mark.platforms("posix")
+def test_a_password_inside_the_new_directory_name_does_not_lose_the_session_cwd(tmp_path, monkeypatch):
+    _cached_sudo_with_typed_password(tmp_path, monkeypatch)
+    tts._set_cached_sudo_password("sudo")
+    project = tmp_path / "sudo-project"
+    project.mkdir()
+
+    result = json.loads(tt.terminal_tool(f"cd {project} && sudo true", timeout=30))
+
+    assert result["cwd"] == str(project.resolve()), result
+
+
+@pytest.mark.platforms("posix")
+def test_a_rejected_password_that_is_a_word_of_sudos_message_is_dropped_from_the_cache(tmp_path, monkeypatch):
+    _cached_sudo_with_typed_password(tmp_path, monkeypatch)
+    (tmp_path / "bin" / "sudo").write_text(
+        '#!/bin/sh\nfor a in "$@"; do [ "$a" = -A ] && exit 1; done\nread -r pw\n'
+        'echo "sudo: 3 incorrect password attempts" >&2\nexit 1\n', encoding="utf-8")
+    tts._set_cached_sudo_password("sudo")
+
+    result = json.loads(tt.terminal_tool("sudo true", timeout=30))
+
+    assert result.get("sudo_cache_cleared") is True, result
+    assert tts._get_cached_sudo_password() == ""
 
 
 def test_piped_password_is_masked_for_its_profile_only_and_survives_a_source_republish(tmp_path, monkeypatch):
@@ -166,18 +194,25 @@ def test_background_output_split_anywhere_reads_as_the_whole_text_scrub_after_ex
             session.mark_exited(0)
         assert session.output_buffer == redact_exact_values(text), (text, cuts)
 
+    # A self-overlapping value repeated without end: the carry stays under twice the longest value.
+    tts._register_piped_sudo_password("12341234")
+    session = ProcessSession(id="proc_repeat", command="repeat")
+    carried = []
+    for _ in range(100):
+        session.append_output_if_running("1234")
+        carried.append(len(session._scrubber.held_back()))
+    assert max(carried) < 2 * len("hunter2-Prod-DB!"), carried
+
 
 @pytest.mark.platforms("posix")
 def test_killed_background_process_keeps_output_that_ends_in_a_value_prefix():
-    import time
-
     from terminal_backends.process_registry import process_registry
+    from tests.waiting import wait_until
 
     tts._register_piped_sudo_password("hunter2")
     session_id = json.loads(tt.terminal_tool("printf 'stage hun'; sleep 30", background=True, timeout=30))["session_id"]
-    deadline = time.time() + 10
-    while process_registry.get(session_id)._scrubber.held_back() != "hun" and time.time() < deadline:
-        time.sleep(0.05)
+    wait_until(lambda: process_registry.get(session_id)._scrubber.held_back() == "hun", timeout=10,
+               what="the value prefix held back")
 
     receipt = process_registry.kill_process(session_id)
 

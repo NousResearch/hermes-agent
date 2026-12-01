@@ -102,7 +102,7 @@ def test_republish_replaces_the_profile_set(tmp_path):
     redact_secret_sources.publish_secret_source_values(home, {"VENDOR_TOKEN": OPAQUE})
     redact_secret_sources.publish_secret_source_values(home, {"OTHER_SECRET": "Zr4kWq8mNp2x"})
     with _profile(home):
-        assert redact_sensitive_text(f"{OPAQUE} Zr4kWq8mNp2x") == f"{OPAQUE} «redacted:secret-source»"
+        assert redact_sensitive_text(f"{OPAQUE} Zr4kWq8mNp2x") == f"{OPAQUE} «redacted:secret-source:OTHER_SECRET»"
 
 
 def test_ordinary_config_from_a_bulk_source_is_not_a_global_scrub(tmp_path):
@@ -138,7 +138,7 @@ def test_short_values_stay_readable_and_overlapping_values_mask_whole(tmp_path):
         home, {"API_KEY": "k3y-42", "VENDOR_TOKEN": OPAQUE, "SVC_TOKEN": longer, "SVC_CERT": "line-one\nline-two"})
     with _profile(home):
         assert redact_secret_sources.redact_secret_source_values("port k3y-42") == "port k3y-42"
-        assert redact_secret_sources.redact_secret_source_values(f"x {longer}") == "x «redacted:secret-source»"
+        assert redact_secret_sources.redact_secret_source_values(f"x {longer}") == "x «redacted:secret-source:SVC_TOKEN»"
         assert "line-two" not in redact_secret_sources.redact_secret_source_values("cert line-one\nline-two")
 
 
@@ -148,7 +148,21 @@ def test_json_serialised_value_is_masked(tmp_path):
     redact_secret_sources.publish_secret_source_values(home, {"API_SECRET": value})
     with _profile(home):
         wire = redact_secret_sources.redact_secret_source_values(json.dumps({"out": f"pw {value}"}))
-    assert "yU7iO1p" not in wire and "«redacted:secret-source»" in wire
+    assert "yU7iO1p" not in wire and "«redacted:secret-source:API_SECRET»" in wire
+
+
+def test_marker_names_the_variable_and_stays_a_marker(tmp_path):
+    # Inspired by Devin's Oct 28 release note "redaction markers name the secret they matched": the
+    # agent learns WHICH variable holds the value it cannot see, so it can use ``$VENDOR_TOKEN``.
+    home = _home(tmp_path, "a")
+    redact_secret_sources.publish_secret_source_values(
+        home, {"VENDOR_TOKEN": OPAQUE, "vendor-secret key»": "Zr4kWq8mNp2x"})
+    with _profile(home):
+        out = redact_sensitive_text(f"curl -H 'X-Key: {OPAQUE}' ; echo Zr4kWq8mNp2x ; SVC={OPAQUE}")
+    assert OPAQUE not in out and "Zr4kWq8mNp2x" not in out
+    assert out.count("«redacted:secret-source:VENDOR_TOKEN»") == 2
+    # A name that is not a shell identifier never enters the marker (it could break its grammar).
+    assert "echo «redacted:secret-source» ;" in out
 
 
 def test_failed_repull_keeps_the_still_live_value_masked(tmp_path, monkeypatch):

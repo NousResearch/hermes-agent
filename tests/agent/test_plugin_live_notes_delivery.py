@@ -160,7 +160,7 @@ def test_secret_source_value_in_deferred_note_is_redacted_on_model_egress(tmp_pa
         else:
             emitted = pop_plugin_notices(agent)
         assert secret not in emitted
-        assert "«redacted:secret-source»" in emitted
+        assert "«redacted:secret-source:VENDOR_TOKEN»" in emitted
     finally:
         publish_secret_source_values(tmp_path, {})
         reset_hermes_home_override(token)

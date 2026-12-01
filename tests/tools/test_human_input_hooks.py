@@ -13,7 +13,8 @@ import pytest
 
 from approval import gate as approval_module
 from approval import context as approval_context, gateway_wait as approval_gateway_wait
-from tools import terminal_tool, terminal_tool_sudo
+from tools import terminal_tool
+from terminal_backends import sudo as terminal_tool_sudo
 from approval.prompt import prompt_dangerous_approval
 from tools.clarify_tool import clarify_tool
 

@@ -18,7 +18,8 @@ import pytest
 
 import terminal_backends.docker as docker_mod
 import terminal_backends.ssh as ssh_mod
-from tools import terminal_tool, terminal_tool_lifecycle
+from tools import terminal_tool
+from terminal_backends import lifecycle as terminal_tool_lifecycle
 from terminal_backends import teardown_scope
 from terminal_backends.environment import BaseEnvironment
 from terminal_backends.file_sync import FileSyncManager

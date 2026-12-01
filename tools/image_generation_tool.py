@@ -299,7 +299,7 @@ def _looks_like_absolute_file_path(value: str) -> bool:
 
 def _active_terminal_env(task_id: str | None):
     try:
-        from tools.terminal_tool_lifecycle import get_active_env
+        from terminal_backends.lifecycle import get_active_env
         return get_active_env(task_id or "default")
     except Exception as exc:
         logger.debug("Could not inspect active terminal environment: %s", exc)
@@ -322,7 +322,7 @@ def _agent_cache_base_for_env(env: Any) -> str | None:
             return f"{str(remote_home).rstrip('/')}/.hermes"
         if env.__class__.__name__ in _CONTAINER_HOME_ENVS:
             return "/root/.hermes"
-    from tools.terminal_scope import terminal_env
+    from terminal_backends.terminal_scope import terminal_env
     backend = (terminal_env("TERMINAL_ENV") or "local").strip().lower()
     return _CACHE_BASE_BY_BACKEND.get(backend)
 
@@ -344,7 +344,7 @@ def _postprocess_image_generate_result(raw: str, task_id: str | None = None) -> 
     if not cache_base:
         return raw
     try:
-        from tools.credential_files import map_cache_path_to_container
+        from terminal_backends.credential_files import map_cache_path_to_container
         agent_path = map_cache_path_to_container(image, container_base=cache_base)
     except Exception as exc:
         logger.debug("Could not translate image cache path for backend: %s", exc)

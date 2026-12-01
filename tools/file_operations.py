@@ -254,7 +254,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # ``cd:`` line reads like a sandbox/mount fault at the requested path.
         cwd_error = ""
         if exit_code == 126 and "cd: " in output:
-            from tools.terminal_tool_config import _is_container_backend
+            from terminal_backends.config import _is_container_backend
             env_type = getattr(self.env, "env_type", None)
             hint = ("; for container backends use a path inside the container, e.g. /workspace"
                     if env_type and _is_container_backend(env_type) else "")
@@ -529,7 +529,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         host's). A host path under the configured workspace mount is rewritten
         to that container path first, so a Windows drive path is readable
         inside Docker. Must run BEFORE shell escaping — ~ doesn't expand in quotes."""
-        from tools.terminal_tool_config import translate_mounted_host_path
+        from terminal_backends.config import translate_mounted_host_path
         host_root = getattr(self.env, "host_cwd", None)
         container_root = getattr(self.env, "host_cwd_mount", None) or "/workspace"
         translated = translate_mounted_host_path(path, host_root or "", container_root)

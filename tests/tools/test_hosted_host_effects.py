@@ -227,7 +227,7 @@ def test_local_shell_hook_still_runs(tmp_path, monkeypatch):
 
 
 def _hosted_background(monkeypatch, command="echo TENANT-PROCESS-PRIVATE"):
-    import tools.process_registry as processes
+    import terminal_backends.process_registry as processes
     from tools.registry import registry
     r = processes.process_registry
     original = c.RecordingSandboxEnvironment.execute
@@ -267,8 +267,8 @@ def test_background_process_metadata_and_result_stay_off_host(provider, monkeypa
 
 def test_local_process_checkpoint_and_receipt_unchanged():
     from hermes_constants import get_hermes_home
-    from tools import process_registry as processes
-    from tools.process_registry_results import save_completed_result
+    from terminal_backends import process_registry as processes
+    from terminal_backends.process_registry_results import save_completed_result
     r = processes.ProcessRegistry()
     session = processes.ProcessSession(id="proc_localcheck", command="echo LOCAL-PROCESS")
     with r._lock:

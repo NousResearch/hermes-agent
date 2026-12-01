@@ -127,7 +127,7 @@ def _interpret_exit_code(command: str, exit_code: int) -> str | None:
 def _sudo_annotations(command: str, output: str, env_type: str) -> tuple[str, bool, bool]:
     """Sudo failure handling -> (output, auth_failed, cache_cleared)."""
     import tools.terminal_tool as tt
-    from tools.terminal_tool_sudo import (
+    from terminal_backends.sudo import (
         _handle_sudo_failure, _invalidate_cached_sudo_on_auth_failure, _no_sudo_user,
         _sudo_wrong_password_failure,
     )

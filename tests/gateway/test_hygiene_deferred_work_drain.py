@@ -140,7 +140,7 @@ async def test_stop_interrupts_deferred_worker_before_teardown():
         patch("gateway.status.remove_pid_file"),
         patch("gateway.status.write_runtime_status"),
         patch("cron.scheduler.mark_job_run"),
-        patch("tools.process_registry.process_registry.kill_all", return_value=0),
+        patch("terminal_backends.process_registry.process_registry.kill_all", return_value=0),
         patch("tools.terminal_tool.cleanup_all_environments"),
         patch("browser.session_lifecycle.cleanup_all_browsers"),
     ):

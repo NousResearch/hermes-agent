@@ -3931,7 +3931,7 @@ export interface ProcessListParams {
 export interface ProcessListResult {
   processes?: ProcessEntry[]
 }
-/** ``tools/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``. */
+/** ``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``. */
 export interface ProcessEntry {
   session_id: string
   command?: string
@@ -3959,7 +3959,7 @@ export interface ProcessKillParams {
   process_id: string
   profile?: string | null
 }
-/** ``tools/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses. */
+/** ``terminal_backends/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses. */
 export interface ProcessKillResult {
   status: ProcessKillStatus
   session_id?: string | null

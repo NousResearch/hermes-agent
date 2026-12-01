@@ -81,7 +81,7 @@ def test_sandbox_read_of_relative_path_in_deleted_cwd_errors_instead_of_reading_
 
 
 def test_sandbox_background_start_in_deleted_cwd_carries_the_fallback_note(tmp_path):
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     from tools.terminal_tool_background import spawn_background_process
 
     doomed = tmp_path / "proj" / "sub"
@@ -106,7 +106,7 @@ def test_sandbox_background_start_in_deleted_cwd_carries_the_fallback_note(tmp_p
 def test_sandbox_job_that_deletes_its_cwd_is_still_tracked_and_session_cwd_is_untouched(tmp_path):
     """The poller reads the job's log by absolute path from "/": a job removing its own cwd must not
     turn every poll into a cd failure (a false exit -1), and polling must not move ``env.cwd``."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     doomed = tmp_path / "proj"
     doomed.mkdir()

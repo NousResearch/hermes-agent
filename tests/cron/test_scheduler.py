@@ -22,7 +22,7 @@ from cron.scheduler import (
     _summarize_cron_failure_for_delivery,
 )
 from cron.scheduler_delivery import _resolve_origin, _send_media_via_adapter
-from tools.env_passthrough import clear_env_passthrough
+from terminal_backends.env_passthrough import clear_env_passthrough
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
@@ -1316,13 +1316,13 @@ class TestRunJobSkillBacked:
 
         def _skill_view(name):
             assert name == "notion"
-            from tools.env_passthrough import register_env_passthrough
+            from terminal_backends.env_passthrough import register_env_passthrough
 
             register_env_passthrough(["NOTION_API_KEY"])
             return json.dumps({"success": True, "content": "# notion\nUse Notion."})
 
         def _run_conversation(prompt, *, task_id=None):
-            from tools.env_passthrough import get_all_passthrough
+            from terminal_backends.env_passthrough import get_all_passthrough
 
             assert isinstance(task_id, str)
             assert task_id.startswith("cron:skill-env-job:")

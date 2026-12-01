@@ -102,7 +102,7 @@ if not _loaded_env_paths:
 
 
 from model_tools import get_toolset_for_tool
-from tools.terminal_tool_lifecycle import cleanup_vm, get_active_env
+from terminal_backends.lifecycle import cleanup_vm, get_active_env
 from tools.context import set_interrupt as _set_interrupt
 from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface

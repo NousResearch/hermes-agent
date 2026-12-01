@@ -433,7 +433,7 @@ def present_sections(config):
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
                  client_local=False):
     from agent.runtime_cwd import resolve_agent_cwd
-    from tools.terminal_scope import build_profile_terminal_scope, default_terminal_scope
+    from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
     from hermes_constants import get_hermes_home
 
     source = params.get('source', 'cli')
@@ -1291,7 +1291,7 @@ def policy_scope(policy, *, authority=None, home=None):
         raise AuthorityRefusal('workspace_unavailable', field='cwd', detail=policy.cwd)
     from agent.runtime_cwd import set_session_cwd
     from agent.runtime_scope import bind_terminal_policy
-    from tools.terminal_scope import reset_terminal_scope
+    from terminal_backends.terminal_scope import reset_terminal_scope
     terminal = json.loads(policy.terminal_json)
     live = policy.read_profile(authority, for_turn=True)
     if policy.config_secret_ref is not None:

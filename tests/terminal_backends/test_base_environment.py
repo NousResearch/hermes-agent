@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tools import terminal_tool_sudo
+from terminal_backends import sudo as terminal_tool_sudo
 from terminal_backends.environment import BaseEnvironment
 from terminal_backends.environment_output import _BoundedOutputCollector
 

@@ -36,7 +36,7 @@ def _under(home, fn):
 
 
 def test_checkpoint_and_snapshot_paths_follow_active_profile(two_profiles):
-    import tools.process_registry as pr
+    import terminal_backends.process_registry as pr
     from terminal_backends import modal
 
     prof_a, prof_b = two_profiles

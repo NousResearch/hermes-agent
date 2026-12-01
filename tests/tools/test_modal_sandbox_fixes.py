@@ -152,8 +152,8 @@ class TestCwdHandling:
             captured.update(kwargs)
             return sentinel
 
-        from tools.terminal_tool_backends import _create_environment
-        monkeypatch.setattr("tools.terminal_tool_backends._DockerEnvironment", _fake_docker_environment)
+        from terminal_backends.backends import _create_environment
+        monkeypatch.setattr("terminal_backends.backends._DockerEnvironment", _fake_docker_environment)
 
         env = _create_environment(
             env_type="docker",
@@ -230,7 +230,7 @@ class TestHostPrefixList:
         """The host-shape predicate is platform-independent data: every drive letter, either slash,
         is a host path (#60962). On POSIX ``D:\\proj`` is also non-absolute so the container guard
         already rejected it; on a Windows host it IS absolute and only this predicate catches it."""
-        from tools.terminal_tool_config import _is_host_cwd
+        from terminal_backends.config import _is_host_cwd
         for host_path in ("C:\\Users\\me", "D:\\proj", "e:/work", "Z:\\"):
             assert _is_host_cwd(host_path) is True, host_path
         for not_host in ("/workspace", "/srv/app", "relative/dir", "C", "C:"):

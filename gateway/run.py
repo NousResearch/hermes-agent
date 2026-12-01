@@ -1635,7 +1635,7 @@ def _terminal_scope_cwd(default: str = "") -> str:
     """Scope-aware TERMINAL_CWD read for footer/context surfaces. Only an import failure falls back:
     an active refusal scope must raise, not use the launch cwd."""
     try:
-        from tools.terminal_scope import terminal_env as _ts_env
+        from terminal_backends.terminal_scope import terminal_env as _ts_env
     except ImportError:
         return os.environ.get("TERMINAL_CWD", default)
     return _ts_env("TERMINAL_CWD", default)
@@ -2477,7 +2477,7 @@ def _reap_gateway_turn_processes(
                 "is_still_current check failed for turn %s (%s); reaping anyway",
                 task_id, source, exc_info=True)
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     try:
         killed = process_registry.kill_started_since(task_id, process_baseline, source=source)
     except Exception:

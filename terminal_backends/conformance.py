@@ -166,7 +166,7 @@ def _identity(scope: Scope) -> SandboxIdentity:
 
 
 def _env_for(task_id: str) -> Any:
-    from tools.terminal_tool_lifecycle import get_active_env
+    from terminal_backends.lifecycle import get_active_env
     env = get_active_env(task_id)
     assert env is not None, "the terminal call did not leave an environment"
     return env
@@ -410,7 +410,7 @@ def check_idle_sandbox_kept_while_working(provider: RecordingSandboxProvider, a:
     """A sandbox whose agent has a background process still running is never reaped as idle,
     whatever task id that process was started under."""
     from tools import terminal_tool
-    from tools.terminal_tool_lifecycle import _cleanup_inactive_envs
+    from terminal_backends.lifecycle import _cleanup_inactive_envs
     with _bind(a):
         started = call_tool("terminal", {"command": "sleep 600", "background": True}, task_id="t")
     assert started.get("session_id"), f"the background spawn failed: {started}"
@@ -428,7 +428,7 @@ def check_idle_sandbox_kept_while_working(provider: RecordingSandboxProvider, a:
 def check_idle_sandbox_suspended_not_destroyed(provider: RecordingSandboxProvider, a: Scope) -> None:
     """An idle sandbox is suspended (``stop_idle``), not destroyed, and the call reaches the backend
     under its owning agent's scope though the reaper runs with none bound."""
-    from tools.terminal_tool_lifecycle import _cleanup_inactive_envs
+    from terminal_backends.lifecycle import _cleanup_inactive_envs
     with _bind(a):
         call_tool("terminal", {"command": "true"}, task_id="t")
     _age_sandbox(a)
@@ -451,7 +451,7 @@ def check_process_notifications_private(provider: RecordingSandboxProvider, a: S
     and a drain under B (even with the same session key, or no filter at all) neither delivers,
     consumes, suppresses nor drops them: they stay queued, and A's own drain receives them. Its live
     output never reaches the (scope-less) UI sink."""
-    from tools.process_registry import ProcessSession, process_registry as registry
+    from terminal_backends.process_registry import ProcessSession, process_registry as registry
     key = _identity(a).key
     secret = f"PRIVATE-{_marker(a)}"
     session = ProcessSession(

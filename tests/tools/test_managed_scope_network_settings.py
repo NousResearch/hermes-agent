@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from hermes_cli import managed_scope
-from tools import env_passthrough
+from terminal_backends import env_passthrough
 from utils import url_safety
 
 

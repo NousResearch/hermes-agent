@@ -26,7 +26,7 @@ def _scope():
 
 def _cwd_mount_enabled() -> bool:
     """The terminal's own predicate, so the file panel agrees with what the container mounted."""
-    from tools.terminal_tool_config import _tenv_bool
+    from terminal_backends.config import _tenv_bool
 
     return _tenv_bool("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "false")
 
@@ -45,7 +45,7 @@ def _docker_sandbox_dir_candidates(session_key: str = "", workspace_key: str = "
     tenv, _persistent = _scope()
     try:
         from terminal_backends.path_utils import sanitize_task_id_for_path
-        from tools.terminal_tool_config import home_profile_name, profile_container_key
+        from terminal_backends.config import home_profile_name, profile_container_key
         base = profile_container_key(home_profile_name())
     except Exception:  # health: allow BLE001 -- path translation fails closed; a miss is a 404, not a 500
         return ["default"]

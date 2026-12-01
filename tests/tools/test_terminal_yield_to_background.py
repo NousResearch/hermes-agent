@@ -15,7 +15,7 @@ import pytest
 
 from agent.interrupt_control import InterruptControlMixin
 from tools import context as interrupt_mod
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 from tools.terminal_tool import terminal_tool
 
 pytestmark = pytest.mark.platforms("linux")

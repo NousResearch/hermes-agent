@@ -16,7 +16,7 @@ from gateway.session_context import set_session_vars
 from gateway.session_state import SessionState
 from model_tools import handle_function_call
 from approval.context import set_current_session_key
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 class _IdleAgent:

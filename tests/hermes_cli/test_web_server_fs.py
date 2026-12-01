@@ -1232,7 +1232,7 @@ def test_fs_reads_translate_after_binding_profile_terminal_scope(client, tmp_pat
     target = tmp_path / "isolated report.txt"
     target.write_text("isolated output", encoding="utf-8")
 
-    from tools.terminal_scope import get_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope
 
     def translate(path, session_key="", workspace_key="", *, quiet=False, workspace_cwd=""):
         if path == Path("/workspace/isolated report.txt") and get_terminal_scope() is not None:
@@ -1242,7 +1242,7 @@ def test_fs_reads_translate_after_binding_profile_terminal_scope(client, tmp_pat
     monkeypatch.setattr(
         "gateway.platforms.base._translate_docker_container_media_path", translate,
     )
-    monkeypatch.setattr("tools.terminal_scope.build_profile_terminal_scope", _no_scope_builder)
+    monkeypatch.setattr("terminal_backends.terminal_scope.build_profile_terminal_scope", _no_scope_builder)
     monkeypatch.setenv("TERMINAL_ENV", "docker")
 
     response = client.get("/api/fs/read-text", params={"path": "/workspace/isolated report.txt"})

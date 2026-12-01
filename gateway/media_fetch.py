@@ -69,7 +69,7 @@ def _active_remote_env():
     from agent.prompt_builder import _REMOTE_TERMINAL_BACKENDS, _plugin_backend_is_remote
     from gateway.platforms.base import _tenv
     from gateway.session_context import get_session_env
-    from tools.terminal_tool_lifecycle import get_active_env
+    from terminal_backends.lifecycle import get_active_env
     backend = _tenv("TERMINAL_ENV", "local").strip().lower()
     if backend not in _REMOTE_TERMINAL_BACKENDS and not _plugin_backend_is_remote(backend):
         return None

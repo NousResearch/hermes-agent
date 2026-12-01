@@ -17,8 +17,8 @@ import threading
 
 import pytest
 
-from tools import terminal_scope
-from tools.terminal_scope import (
+from terminal_backends import terminal_scope
+from terminal_backends.terminal_scope import (
     TerminalPolicyRefusal,
     TerminalPolicyUnavailable,
     get_terminal_scope,

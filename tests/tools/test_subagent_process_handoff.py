@@ -14,7 +14,7 @@ import pytest
 
 from agent.subagents.spawn import _register_subagent, _unregister_subagent
 from tools.process_manage_tool import _handle_process
-from tools.process_registry import ProcessRegistry, process_registry
+from terminal_backends.process_registry import ProcessRegistry, process_registry
 from agent.completion_notices.rendering import _process_accounting_lines, format_process_notification
 
 

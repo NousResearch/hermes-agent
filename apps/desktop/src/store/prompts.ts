@@ -88,8 +88,13 @@ export interface ApprovalRequest extends KeyedPrompt {
   choices?: string[]
   command: string
   description: string
-  /** What the card asks for; absent means a command (`ApprovalRequestParams.kind`). */
-  kind?: ApprovalKind
+  /** What the card asks for; absent means a command (`ApprovalRequestParams.kind`). A hosted
+   *  artifact upload is drawn as an upload card on the command card's frame (approval-labels). */
+  kind?: ApprovalKind | HostedArtifactApprovalKind
+  /** An upload card's title from the backend. */
+  title?: string
+  /** An upload card's facts (counts, bytes, audience), for its sentence in the user's language. */
+  summary?: unknown
   requestId?: string
   /** One short line under the folder or site. */
   risk?: string
@@ -103,6 +108,12 @@ export interface ApprovalRequest extends KeyedPrompt {
 // `approval` request and answer as a command. These cards can outlive the turn
 // that raised them: the sandbox, not the agent loop, waits on the answer.
 export type ApprovalKind = 'command' | 'access' | 'network'
+/** A hosted artifact upload (`tools/hosted_artifacts.py` UPLOAD_KIND_*): a new page, or a new version. */
+export type HostedArtifactApprovalKind = 'hosted_artifact_create' | 'hosted_artifact_update'
+
+const isHostedArtifactApprovalKind = (kind: unknown): kind is HostedArtifactApprovalKind =>
+  kind === 'hosted_artifact_create' || kind === 'hosted_artifact_update'
+
 export type ApprovalAccessLevel = 'read' | 'read_write'
 
 export interface ApprovalAccessTarget {
@@ -118,7 +129,7 @@ export interface ApprovalNetworkTarget {
 
 export type ApprovalTarget = ApprovalAccessTarget | ApprovalNetworkTarget
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'kind' | 'risk' | 'target'>
+type ApprovalKindFields = Pick<ApprovalRequest, 'kind' | 'risk' | 'summary' | 'target' | 'title'>
 
 // Code points that draw nothing, end the line or reorder the text around them: controls, format
 // characters (zero-width, bidirectional marks, overrides and isolates), unassigned and private-use
@@ -166,6 +177,13 @@ export const withSpaceRuns = (name: string): string =>
  *  `approval.pending` entries, resume snapshots). Missing or unknown kinds read
  *  as a command, so an older or newer backend never gets a blank card. */
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
+  // An upload card keeps its kind, the backend's title and its facts; it is a command-style card.
+  if (raw && isHostedArtifactApprovalKind(raw.kind)) {
+    const title = wireText(raw.title)
+
+    return { kind: raw.kind, ...(title ? { title } : {}), ...(raw.summary !== undefined ? { summary: raw.summary } : {}) }
+  }
+
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network')) {
     return {}
   }
@@ -187,7 +205,7 @@ export function approvalKindFields(raw: Record<string, unknown> | null | undefin
 }
 
 export const isCommandApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean =>
-  !request.kind || request.kind === 'command'
+  !request.kind || request.kind === 'command' || isHostedArtifactApprovalKind(request.kind)
 
 /** A folder or site request that names no folder or site. It is refused and never parked:
  *  its card would offer Allow for something the user cannot read. */
@@ -221,6 +239,8 @@ interface PendingApprovalPayload {
   kind?: unknown
   label?: unknown
   path?: unknown
+  title?: unknown
+  summary?: unknown
   request_id?: unknown
   risk?: unknown
   smart_denied?: boolean

@@ -643,10 +643,12 @@ gateway:
   exec_approval:
     header: "يريد Hermes تشغيل أمر يحتاج إلى موافقتك"
     reason_label: "سبب التنبيه"
+    upload_reason_label: "طريقة الرد"
     default_reason: "أمر خطير"
     smart_deny_line: "رفض ذكي: تجاوز المالك ينطبق على هذه العملية وحدها."
     smart_deny_heading: "⚠️ **رفض ذكي — تجاوز المالك لعملية واحدة:**"
     timed_out_notice: "⌛ انتهت مهلة الموافقة بعد {window} — لم يُنفَّذ الأمر. اطلب منّي المحاولة مجددًا إن كنت لا تزال تريده، أو ارفع قيمة approvals.timeout في config.yaml."
+    timed_out_upload_notice: "⌛ انتهت مهلة الموافقة بعد {window} — لم يُرفع أي شيء. اطلب منّي مجددًا إن كنت لا تزال تريده."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "السماح مرة"
     action_session: "السماح للجلسة"

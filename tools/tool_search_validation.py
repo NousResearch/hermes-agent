@@ -9,6 +9,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from tools.registry import tool_error
+from tools import hosted_artifacts
 from tools.tool_search_catalog import BRIDGE_TOOL_NAMES, _registry_entry
 
 logger = logging.getLogger("tools.tool_search")
@@ -145,6 +146,7 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         except Exception:
             logger.debug("Deferred-argument coercion failed for %s", name, exc_info=True)
             candidate_args = dict(args)
+        candidate_args = hosted_artifacts.tool_call_arguments(name, candidate_args)  # the nulls its handler leaves out
         try:
             from jsonschema.exceptions import best_match
             from jsonschema.validators import validator_for

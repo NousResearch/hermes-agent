@@ -643,10 +643,12 @@ gateway:
   exec_approval:
     header: "Hermes хоче виконати команду, яка потребує вашого дозволу"
     reason_label: "Чому позначено"
+    upload_reason_label: "Як відповісти"
     default_reason: "небезпечна команда"
     smart_deny_line: "Smart DENY: перевизначення власника діє лише для цієї однієї операції."
     smart_deny_heading: "⚠️ **Smart DENY — перевизначення власника для однієї операції:**"
     timed_out_notice: "⌛ Час схвалення минув через {window} — команду НЕ виконано. Попросіть мене спробувати ще раз, якщо вона все ще потрібна, або збільште approvals.timeout у config.yaml."
+    timed_out_upload_notice: "⌛ Час схвалення минув через {window} — нічого не завантажено. Попросіть мене ще раз, якщо це все ще потрібно."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Дозволити один раз"
     action_session: "Дозволити на сеанс"

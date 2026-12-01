@@ -1043,7 +1043,7 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
 
 def _init_session_state(agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
     checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb, persistence=None):
-    agent.session_start = datetime.now()
+    agent.session_start = getattr(agent, "session_start", None) or datetime.now()  # init_agent sets it first
     agent.session_id = session_id or new_session_id(agent.session_start)
     _publish_session_id(agent.session_id)
 
@@ -2134,10 +2134,10 @@ def init_agent(
     _set_defaults(agent, _STREAM_STATE)
     _build_client(agent, api_key, base_url, fallback_model)
     _init_fallback_chain(agent, fallback_model)
-    _load_tools(agent, enabled_toolsets, disabled_toolsets)
+    agent.session_start, agent.session_id = (now := datetime.now()), (session_id := session_id or new_session_id(now))
+    _load_tools(agent, enabled_toolsets, disabled_toolsets)  # after the session id: hosted artifacts latch per session
     persistence = persistence if persistence is not None else stand_in_interface(session_db)
-    _init_session_state(
-        agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
+    _init_session_state(agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
         checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
         persistence=persistence)
 

@@ -643,10 +643,12 @@ gateway:
   exec_approval:
     header: "Ba mhaith le Hermes ordú a rith a dteastaíonn do chead uaidh"
     reason_label: "Cén fáth ar bratacháladh é"
+    upload_reason_label: "Conas freagra a thabhairt"
     default_reason: "ordú contúirteach"
     smart_deny_line: "DIÚLTÚ cliste: ní bhaineann sárú an úinéara ach leis an oibríocht amháin seo."
     smart_deny_heading: "⚠️ **DIÚLTÚ cliste — sárú úinéara d'oibríocht amháin:**"
     timed_out_notice: "⌛ Chuaigh an cead thar am tar éis {window} — NÍOR ritheadh an t-ordú. Iarr orm triail eile a bhaint as más mian leat é fós, nó ardaigh approvals.timeout i config.yaml."
+    timed_out_upload_notice: "⌛ Chuaigh an cead thar am tar éis {window} — níor uaslódáladh aon rud. Iarr orm arís más mian leat é fós."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Ceadaigh Uair Amháin"
     action_session: "Ceadaigh don Seisiún"

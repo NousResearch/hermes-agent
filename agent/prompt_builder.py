@@ -260,6 +260,73 @@ SESSION_SEARCH_GUIDANCE = (
 # (agent/context_compressor_tail.py::with_skill_safety_rule): fresh sessions no longer pay for it.
 SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skill_manage for future reuse."
 
+# Hosted artifacts (the artifact_* tools): only sessions whose tool list has them get this, and the
+# surface sentences are chosen once per session from its platform, so the prompt stays byte-stable.
+# Nothing is uploaded on the agent's own initiative. Surfaces that can't show a local page publish only
+# when the user asks (the agent may suggest it once and waits for a yes); the desktop keeps pages local,
+# so the user sees one first and shares it from its card when they choose to.
+HOSTED_ARTIFACTS_PUBLISH_GUIDANCE = (
+    "Don't call artifact_create or artifact_update unless the user asks you to publish, save or upload "
+    "something as a page, or to change one that is already published. When something you made looks worth "
+    "keeping or sharing, you may suggest saving it as a page they can open and share, once and in one short "
+    "sentence, then wait for their yes before calling artifact_create. "
+)
+HOSTED_ARTIFACTS_DESKTOP_GUIDANCE = (
+    "For a page the user may want to keep or share (anything they call an artifact, page, site, app, game, "
+    "report or mockup), write the complete HTML document in a ```html block in your reply instead of a file with "
+    "::preview, which stays for widgets that live in the chat, like charts: the app shows the block as a "
+    "card that opens in the side panel, and the page stays on their computer until they press Share on it, "
+    "which saves it privately to their Nous account and lets them choose who can see it. The first time you "
+    "make such a page in a chat, end your reply with one short sentence saying it's private to them and "
+    "that Share on its card lets them send it to others. Asking you to make an artifact means this page, not "
+    "artifact_create: don't call artifact_create or artifact_update unless the user asks you to publish, "
+    "upload or save a page to their Nous account, or to change one that is already published; "
+    "when they ask you to share a page you made here, tell them to press Share on its card. "
+)
+HOSTED_ARTIFACTS_GUIDANCE = (
+    "To change a hosted artifact, call artifact_update with base_version set to the version you last saw; "
+    "on a stale_base error, re-read it with artifact_get and retry from head_version. Give the user an "
+    "artifact's viewer_url, never its content_url (a short-lived ticket for the embedded view). "
+    "Hermes also shows the user an approval card for every upload (artifact_create, and each new version "
+    "with artifact_update), so once they've asked for one, don't ask them to confirm it again in chat; if "
+    "they deny the card, nothing was sent: don't retry or "
+    "ask again unless they bring it up. In a scheduled job an upload runs only if the user chose \"Always\" "
+    "on that card, so when you set up a job that publishes artifacts, tell them that. "
+    "Artifacts are private by default, and only the user changes who can see one, on its share page. When "
+    "they ask you to share one, call artifact_share with what they asked for (org, members, groups or "
+    "emails). "
+)
+_HOSTED_ARTIFACTS_SHARE_TAIL = (
+    "; there is no need to confirm in chat first. If it holds personal data, point that out and offer to "
+    "remove personal data first. Taking access away (making it private again) is applied directly."
+)
+# What a share the agent asked for turns into: the desktop draws a Share button on the artifact's card;
+# every other surface shows the share page's link (tools.hosted_artifacts.ShareLink).
+HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE = (
+    "Hermes doesn't apply it but shows them a Share button that opens a Share panel with what they asked for "
+    "filled in, so tell them to click it and finish there" + _HOSTED_ARTIFACTS_SHARE_TAIL
+)
+HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE = (
+    "Hermes doesn't apply it but shows them a link to its share page with what they asked for filled in, so "
+    "tell them to open that link and confirm there" + _HOSTED_ARTIFACTS_SHARE_TAIL
+)
+HOSTED_ARTIFACTS_SURFACE_HINTS = {
+    "desktop": "This app shows a card with its link for each artifact you create, update or show.",
+    "cli": "This terminal cannot render artifacts; it prints each artifact's viewer link after the call.",
+    "tui": "This terminal cannot render artifacts; it shows each artifact's viewer link after the call.",
+}
+HOSTED_ARTIFACTS_LINK_HINT = "This chat cannot render artifacts inline: share the viewer_url as a link."
+
+
+def hosted_artifacts_guidance(platform: str | None) -> str:
+    """The artifact tools' guidance for a session on *platform* (``desktop``, ``cli``, ``tui`` or a chat)."""
+    name = (platform or "").lower().strip()
+    surface = HOSTED_ARTIFACTS_SURFACE_HINTS.get(name, HOSTED_ARTIFACTS_LINK_HINT)
+    desktop = name == "desktop"
+    first = HOSTED_ARTIFACTS_DESKTOP_GUIDANCE if desktop else HOSTED_ARTIFACTS_PUBLISH_GUIDANCE
+    share = HOSTED_ARTIFACTS_SHARE_BUTTON_GUIDANCE if desktop else HOSTED_ARTIFACTS_SHARE_LINK_GUIDANCE
+    return f"{surface} {first}{HOSTED_ARTIFACTS_GUIDANCE}{share}"
+
 KANBAN_GUIDANCE = (
     "# Kanban task execution protocol\n"
     "You have been assigned ONE task from the shared board at `~/.hermes/kanban.db`. Your task id is in "

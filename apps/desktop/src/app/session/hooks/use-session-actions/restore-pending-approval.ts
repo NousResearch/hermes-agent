@@ -22,6 +22,7 @@ export function restorePendingApproval(response: SessionResumeResult, sessionId:
     choices: pending.choices,
     command: pending.command ?? '',
     description: pending.description ?? 'dangerous command',
+    kind: typeof pending.kind === 'string' ? pending.kind : undefined,
     requestId: typeof pending.request_id === 'string' ? pending.request_id : undefined,
     sessionId,
     smartDenied: pending.smart_denied === true,

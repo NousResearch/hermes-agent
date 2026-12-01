@@ -18,7 +18,8 @@ from typing import Any, Callable, Optional
 from agent.i18n import t
 from gateway.platforms.base import fit_prefix
 from gateway.platforms.base_exec_approval import (
-    approval_timeout_seconds, ea_default_reason_text, ea_reason_label_text, format_approval_timed_out_notice)
+    approval_timeout_seconds, card_copy_for, ea_default_reason_text, ea_reason_label_text,
+    format_approval_timed_out_notice, format_upload_timed_out_notice)
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,9 @@ def register_timeout_notice(
     timeout_s = approval_data.get("timeout_s")
     if timeout_s is None:
         timeout_s = approval_timeout_seconds()
-    flagged = approval_data.get("description") or ea_default_reason_text()
+    # An upload's card (card_copy_for) says nothing was uploaded, and drops its how-to-answer note.
+    upload = card_copy_for(approval_data) is not None
+    flagged = "" if upload else (approval_data.get("description") or ea_default_reason_text())
 
     def settle(reason: str) -> None:
         if reason != "timeout":
@@ -54,14 +57,15 @@ def register_timeout_notice(
         if callable(still_current) and not still_current():
             return
         runner._schedule(
-            _post_timeout_notice(runner._ctx, command, card_message_id, timeout_s, flagged),
+            _post_timeout_notice(runner._ctx, command, card_message_id, timeout_s, flagged, upload=upload),
             "Approval timeout notice scheduling error")
 
     register_gateway_settle(session_key, request_id, settle)
 
 
 async def _post_timeout_notice(
-        ctx, command: str, card_message_id: Optional[str], timeout_s: int, reason: str = "") -> None:
+        ctx, command: str, card_message_id: Optional[str], timeout_s: int, reason: str = "", *,
+        upload: bool = False) -> None:
     from gateway.run import _interim_metadata
 
     from gateway.bot_peer_notices import automatic_notices_allowed
@@ -69,7 +73,7 @@ async def _post_timeout_notice(
     adapter = ctx._status_adapter
     if not automatic_notices_allowed(getattr(ctx, "source", None)):
         return
-    notice = format_approval_timed_out_notice(timeout_s)
+    notice = format_upload_timed_out_notice(timeout_s) if upload else format_approval_timed_out_notice(timeout_s)
     metadata = _interim_metadata(ctx._status_thread_metadata)
     try:
         # Plain markdown, not the card's platform markup: ``edit_message`` re-formats it itself.

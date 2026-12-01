@@ -15,10 +15,15 @@ No imports from ``gateway.platforms.base`` or ``gateway.run`` — both import th
 
 from __future__ import annotations
 
+import contextvars
+import logging
 import re
-from typing import Any, Optional
+from contextlib import contextmanager
+from typing import Any, Iterator, Optional
 
 from agent.i18n import t
+
+logger = logging.getLogger(__name__)
 
 # Bare strings; adapters add their own bold/HTML around them.
 EA_HEADER_TEXT = "Hermes wants to run a command that needs your OK"
@@ -29,15 +34,64 @@ APPROVAL_TIMED_OUT_NOTICE = (
     "⌛ Approval timed out after {window} — the command was NOT run. "
     "Ask me to try again if you still want it, or raise approvals.timeout in config.yaml.")
 
+# The heading and note label of the card being rendered, when it asks about something that is not a
+# command (``approval_card_copy``). Read by the two accessors below, so every adapter's own markup
+# around them, and the plain-text prompts, follow without knowing about it.
+_CARD_COPY: contextvars.ContextVar[Optional[tuple[str, str]]] = contextvars.ContextVar(
+    "exec_approval_card_copy", default=None)
+
 
 def ea_header_text() -> str:
-    """Localized ``EA_HEADER_TEXT``."""
-    return t("gateway.exec_approval.header")
+    """Localized ``EA_HEADER_TEXT``, or the heading of the non-command card being rendered."""
+    copy = _CARD_COPY.get()
+    return copy[0] if copy else t("gateway.exec_approval.header")
 
 
 def ea_reason_label_text() -> str:
-    """Localized ``EA_REASON_LABEL_TEXT``."""
-    return t("gateway.exec_approval.reason_label")
+    """Localized ``EA_REASON_LABEL_TEXT``, or the note label of the non-command card being rendered."""
+    copy = _CARD_COPY.get()
+    return copy[1] if copy else t("gateway.exec_approval.reason_label")
+
+
+# What ``tools.hosted_artifacts`` calls an upload's approval (``UPLOAD_KIND_*``). Literals, so choosing
+# a card's wording imports nothing on the path every approval takes; a test pins them to the tool's.
+_UPLOAD_KINDS = frozenset({"hosted_artifact_create", "hosted_artifact_update"})
+_HEADING_MAX_CHARS = 120
+
+
+def card_copy_for(approval_data: Any) -> Optional[tuple[str, str]]:
+    """``(heading, note label)`` for an approval that is not a command, else None. A hosted artifact
+    upload is headed by its own question ("Save this as a page you can share?") rather than "wants to
+    run a command", and its note (the description, which says how to answer) is not labelled as why a
+    command was flagged.
+
+    Runs for every approval a chat shows, before the card is sent, so it never raises: anything
+    unexpected keeps the command wording, and the card goes out exactly as it did before."""
+    try:
+        if not isinstance(approval_data, dict) or approval_data.get("kind") not in _UPLOAD_KINDS:
+            return None
+        title = approval_data.get("title")
+        heading = " ".join(title.split())[:_HEADING_MAX_CHARS] if isinstance(title, str) else ""
+        return (heading, t("gateway.exec_approval.upload_reason_label")) if heading else None
+    except Exception:  # health: allow BLE001 -- the wording is cosmetic; the card must still go out
+        logger.debug("Approval card kept the command wording", exc_info=True)
+        return None
+
+
+def current_card_copy() -> Optional[tuple[str, str]]:
+    """The copy the card being rendered uses (``approval_card_copy``), for an adapter that keeps it with
+    the card to draw it again later (after the answer, say); None for a command card."""
+    return _CARD_COPY.get()
+
+
+@contextmanager
+def approval_card_copy(copy: Optional[tuple[str, str]]) -> Iterator[None]:
+    """Render the card inside this block with *copy* (``card_copy_for``); None changes nothing."""
+    token = _CARD_COPY.set(copy)
+    try:
+        yield
+    finally:
+        _CARD_COPY.reset(token)
 
 
 def ea_smart_deny_line_text() -> str:
@@ -85,6 +139,11 @@ def format_approval_deadline_line(timeout_s: int) -> str:
 
 def format_approval_timed_out_notice(timeout_s: int) -> str:
     return approval_timed_out_notice(format_approval_window(timeout_s))
+
+
+def format_upload_timed_out_notice(timeout_s: int) -> str:
+    """The timed-out notice for an upload's card (``card_copy_for``): nothing was uploaded."""
+    return t("gateway.exec_approval.timed_out_upload_notice", window=format_approval_window(timeout_s))
 
 
 def code_fence(command: str) -> str:

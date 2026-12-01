@@ -167,6 +167,19 @@ describe('external link helpers', () => {
     expect($previewTabs.get()).toHaveLength(0)
   })
 
+  it('sends a hosted artifact viewer page to the OS browser, where the Portal sign-in lives', () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+    installDesktopBridge({ openExternal: openExternal as unknown as Window['hermesDesktop']['openExternal'] })
+    const viewer = 'https://portal.example.com/a/01jabcdefghjkmnpqrstvwxyz0'
+
+    render(<ExternalLink href={viewer}>Counter</ExternalLink>)
+
+    fireEvent.click(screen.getByRole('link', { name: 'Counter' }))
+
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(viewer)
+    expect($previewTabs.get()).toHaveLength(0)
+  })
+
   it('sends an Electron plain click to the OS browser when always external is on', () => {
     const openExternal = vi.fn().mockResolvedValue(undefined)
     installDesktopBridge({ openExternal: openExternal as unknown as Window['hermesDesktop']['openExternal'] })

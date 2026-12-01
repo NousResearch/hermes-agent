@@ -643,10 +643,12 @@ gateway:
   exec_approval:
     header: "Hermes가 승인이 필요한 명령을 실행하려고 해요"
     reason_label: "표시된 이유"
+    upload_reason_label: "응답 방법"
     default_reason: "위험한 명령"
     smart_deny_line: "스마트 거부: 소유자 재정의는 이 작업 한 번에만 적용돼요."
     smart_deny_heading: "⚠️ **스마트 거부 — 한 번의 작업에 대한 소유자 재정의:**"
     timed_out_notice: "⌛ {window} 후 승인 시간이 초과되어 명령이 실행되지 않았어요. 여전히 원하시면 다시 요청하시거나, config.yaml의 approvals.timeout을 늘려 주세요."
+    timed_out_upload_notice: "⌛ {window} 후 승인 시간이 초과되어 아무것도 업로드되지 않았어요. 여전히 원하시면 다시 요청해 주세요."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "한 번 허용"
     action_session: "세션 동안 허용"

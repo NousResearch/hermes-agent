@@ -255,12 +255,39 @@ def _nous_sign_in_poller(session_id: str, sess: dict[str, Any]) -> None:
     gen = sess.get("_sign_in")
     if gen is None:
         return
+    signed_in = False
     try:
         for state in gen:
             _record_sign_in_state(sess, state)
+            signed_in = signed_in or getattr(state, "kind", "") == "completed"
     finally:
         with contextlib.suppress(Exception):
             gen.close()     # unwinds the suspended HTTP client if we leave early
+    if signed_in:
+        _attach_hosted_artifacts(sess.get("profile"))
+
+
+# How long a finished Nous sign-in waits for the hosted artifacts server before it reports done.
+_HOSTED_ARTIFACTS_ATTACH_WAIT_S = 10.0
+
+
+def _attach_hosted_artifacts(profile: Optional[str]) -> None:
+    """Connect the hosted artifacts server for a profile that just signed in to Nous, before the sign-in
+    reports done, so the user's first chat gets the artifact tools. Waits at most
+    :data:`_HOSTED_ARTIFACTS_ATTACH_WAIT_S`: a slow artifacts service never holds up the sign-in (the
+    connect carries on in the background, and the gateway's own check retries it anyway)."""
+    def _run() -> None:
+        try:
+            from hermes_cli.web_routers.hosted_artifacts import connect_after_sign_in
+            connect_after_sign_in(profile)
+        except Exception as exc:  # health: allow BLE001 -- best effort; housekeeping connects it later
+            _log.debug("Hosted artifacts: connect after sign-in failed: %s", exc)
+
+    from agent.memory_provider import spawn_context_thread
+
+    worker = spawn_context_thread(_run, name="hosted-artifacts-sign-in")
+    worker.start()
+    worker.join(timeout=_HOSTED_ARTIFACTS_ATTACH_WAIT_S)
 
 
 @_oauth_poller("minimax")

@@ -643,10 +643,12 @@ gateway:
   exec_approval:
     header: "Hermes 想要运行一条需要你确认的命令"
     reason_label: "标记原因"
+    upload_reason_label: "如何回复"
     default_reason: "危险命令"
     smart_deny_line: "智能拒绝：所有者覆盖仅对本次操作生效。"
     smart_deny_heading: "⚠️ **智能拒绝——所有者对单次操作的覆盖：**"
     timed_out_notice: "⌛ 审批已超时（{window}）——命令未运行。如仍需要，请让我再试一次，或提高 config.yaml 中的 approvals.timeout。"
+    timed_out_upload_notice: "⌛ 审批已超时（{window}）——未上传任何内容。如仍需要，请再让我试一次。"
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "允许一次"
     action_session: "本会话允许"

@@ -643,10 +643,12 @@ gateway:
   exec_approval:
     header: "O Hermes quer executar um comando que precisa da sua aprovação"
     reason_label: "Motivo da sinalização"
+    upload_reason_label: "Como responder"
     default_reason: "comando perigoso"
     smart_deny_line: "NEGAR inteligente: a exceção do proprietário vale apenas para esta operação."
     smart_deny_heading: "⚠️ **NEGAR inteligente — exceção do proprietário para uma operação:**"
     timed_out_notice: "⌛ A aprovação expirou após {window} — o comando NÃO foi executado. Peça para eu tentar novamente se ainda quiser, ou aumente approvals.timeout em config.yaml."
+    timed_out_upload_notice: "⌛ A aprovação expirou após {window} — nada foi enviado. Peça novamente se ainda quiser."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Permitir uma vez"
     action_session: "Permitir na sessão"

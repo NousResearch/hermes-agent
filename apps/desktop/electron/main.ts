@@ -321,6 +321,8 @@ import {
 } from './hardening'
 import { isHermesProcess } from './hermes-process'
 import { assertNotPassiveSpawn } from './host-backend-singleton'
+import { installSubframeNavigationFence } from './hosted-artifact-fence'
+import { hostedArtifactFramePolicy } from './hosted-artifact-frame'
 import { requestHudClose } from './hud-close'
 import { cursorPointInWindow } from './hud-cursor'
 import { startHudGameOverlayWatch } from './hud-game-overlay'
@@ -393,7 +395,7 @@ import {
   waitForManagedUpdateOperations
 } from './managed-ssh-update'
 import { registerMcpOauthCallbackIpc } from './mcp-oauth-callback-ipc'
-import { isMediaCapturePermission } from './media-capture-permission'
+import { installMediaPermissions } from './media-capture-permission'
 import { createMediaProtocolHandler, MEDIA_PROTOCOL, mediaProtocolDownloadName } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
 import { createMinimizeToTray } from './minimize-to-tray'
@@ -791,6 +793,8 @@ if (process.env.HERMES_DESKTOP_TMPDIR) {
 
 const DEV_SERVER = process.env.HERMES_DESKTOP_DEV_SERVER
 const IS_PACKAGED = app.isPackaged || Boolean(process.env.HERMES_DESKTOP_IS_PACKAGED)
+// Unpackaged (development) runs may also frame the local artifacts server.
+const HOSTED_ARTIFACT_FRAME_POLICY = hostedArtifactFramePolicy(IS_PACKAGED)
 const IS_MAC = process.platform === 'darwin'
 const IS_WINDOWS = process.platform === 'win32'
 const IS_WSL = isWslEnvironment()
@@ -6714,24 +6718,6 @@ function installDownloadHandling() {
   })
 }
 
-function installMediaPermissions() {
-  // Async request handler: the prompt-style path (most platforms).
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
-    callback(isMediaCapturePermission(permission, details))
-  })
-
-  // Synchronous check handler: Chromium consults this for getUserMedia on
-  // Windows in addition to (or instead of) the request handler. Without it,
-  // the check defaults to false and capture is denied before the request
-  // handler ever runs. The check handler carries no mediaTypes metadata, so
-  // the shared predicate runs with `undefined` details and allows the capture
-  // permissions — identical policy to the request handler below, just without
-  // the metadata refinement (absent metadata is allowed there too).
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
-    return isMediaCapturePermission(permission, undefined)
-  })
-}
-
 // ---------------------------------------------------------------------------
 // OAuth remote-gateway auth.
 //
@@ -11620,6 +11606,12 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   // Always deny, never open as a side effect: GHSA-9f4c-93c8-jc8g. Trusted
   // links arrive via `hermes:openExternal`, not here. See window-open-policy.ts.
   win.webContents.setWindowOpenHandler(createWindowOpenHandler(origin => rememberLog(`[window-open] denied: ${origin}`)))
+  // Hosted artifact frames stay on their own origin, and only origins this
+  // build may frame are entered (hosted-artifact-fence.ts).
+  installSubframeNavigationFence(win.webContents, {
+    policy: HOSTED_ARTIFACT_FRAME_POLICY,
+    log: rememberLog
+  })
   win.webContents.on('will-navigate', (event, url) => {
     if ((DEV_SERVER && url.startsWith(DEV_SERVER)) || (!DEV_SERVER && url.startsWith('file:'))) {
       return
@@ -17340,7 +17332,7 @@ app.whenReady().then(async () => {
   // decision lives in the extracted helper.
   enableRendererAccessibility({ appApi: app })
 
-  installMediaPermissions()
+  installMediaPermissions(session.defaultSession, HOSTED_ARTIFACT_FRAME_POLICY)
   installDownloadHandling()
   registerMediaProtocol()
   installEmbedReferer()

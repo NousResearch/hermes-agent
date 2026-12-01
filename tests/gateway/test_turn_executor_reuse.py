@@ -108,3 +108,51 @@ def test_a_reused_worker_does_not_log_as_the_previous_turns_session():
         assert tag == "", f"the reused thread logs as {tag!r}"
     finally:
         ex.shutdown(wait=True)
+
+
+def _runner_executor():
+    from gateway.run import GatewayRunner
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._executor_lock = threading.Lock()
+    runner._executor = None
+    runner._housekeeping_executor = None
+    runner._executor_closing = False
+    return runner, runner._get_executor()
+
+
+def test_a_cold_submit_starts_its_worker_off_the_event_loop(monkeypatch):
+    """With no parked worker, the loop must not wait in Thread.start for the GIL (#153063)."""
+    import asyncio
+
+    runner, ex = _runner_executor()
+    real_start = threading.Thread.start
+    starters = []
+
+    def recording_start(self):
+        starters.append(threading.current_thread())
+        return real_start(self)
+
+    async def turn_burst():
+        loop_thread = threading.current_thread()
+        loop = asyncio.get_running_loop()
+        with monkeypatch.context() as m:
+            m.setattr(threading.Thread, "start", recording_start)
+            results = await asyncio.gather(*(loop.run_in_executor(ex, lambda i=i: i) for i in range(4)))
+        return loop_thread, results
+
+    loop_thread, results = asyncio.run(turn_burst())
+    assert results == [0, 1, 2, 3]
+    assert starters, "no worker was started"
+    assert loop_thread not in starters, "submit started a worker thread on the event loop"
+    assert runner._shutdown_executor(drain_timeout=5) == 0
+
+
+def test_shutdown_counts_a_worker_accepted_just_before_it():
+    """An item accepted before shutdown still runs and is joined by the drain, never left uncounted."""
+    runner, ex = _runner_executor()
+    release = threading.Event()
+    fut = ex.submit(release.wait, 5)
+    assert runner._shutdown_executor(drain_timeout=0.2) == 1, "the accepted turn's worker was not counted"
+    release.set()
+    assert fut.result(5) is True

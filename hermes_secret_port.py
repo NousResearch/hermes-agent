@@ -16,7 +16,10 @@ backend holds entries at three levels:
 A read resolves the bound scope's view: the agent level first, then the owner-wide entries of the
 agent's owner (never the actor's own: a member's owner-wide secrets never reach a group's agent,
 whose owner is the group), then tenant-wide. The level a write lands at is decided by the store
-from the bound scope plus the explicit ``level`` argument, never from a caller-supplied id.
+from the bound scope plus the explicit ``level`` argument, never from a caller-supplied id. An
+auth record is the one exception, by contract: ``set_auth`` takes no ``level`` and every backend
+files the record at the agent level, where ``auth.json`` keeps it today (owner-wide and
+tenant-wide auth records are not part of this port).
 
 Writes are administration. ``set``, ``delete`` and ``set_auth`` are refused with
 :class:`SecretAdminRefused` unless the bound scope may administer the agent

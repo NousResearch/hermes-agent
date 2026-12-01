@@ -287,17 +287,6 @@ def mkstemp_beside(target: str | Path, **kw: Any) -> tuple[int, str]:
         return tempfile.mkstemp(dir=link_dir, **kw)
 
 
-def lock_path_beside(target: str | Path, suffix: str = ".lock") -> Path:
-    """Lock file for *target*, beside the file :func:`atomic_replace` writes into, so every symlink to
-    one shared file takes one lock. Beside the link instead when that directory is not writable to us
-    and holds no usable lock yet: the same fallback :func:`mkstemp_beside` takes for its temp file."""
-    link_lock = Path(target).with_suffix(suffix)
-    shared = Path(_publish_path(str(target))).with_suffix(suffix)
-    if shared == link_lock or os.access(shared if shared.exists() else shared.parent, os.W_OK):
-        return shared
-    return link_lock
-
-
 def fsync_directory(path: str | Path) -> None:
     """Best-effort fsync of a directory entry so a just-renamed file survives power loss.
 

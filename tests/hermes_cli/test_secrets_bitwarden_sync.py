@@ -70,3 +70,16 @@ def test_fetch_status_respects_override(monkeypatch):
     monkeypatch.setenv("EXISTING_VAR", "mine")
     assert "will be overwritten" in bw_cli._fetch_status("EXISTING_VAR", "BWS_ACCESS_TOKEN", True)
     assert "will be kept" in bw_cli._fetch_status("EXISTING_VAR", "BWS_ACCESS_TOKEN", False)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_preserve_existing_wins_over_the_default_override_in_preview_and_apply(sync_env, monkeypatch, apply):
+    """``secrets.preserve_existing`` keeps a local value even against ``override_existing`` (the
+    startup rule): sync must neither advertise nor perform the replacement."""
+    cfg = _cfg()
+    cfg["secrets"]["preserve_existing"] = ["EXISTING_VAR"]
+    monkeypatch.setattr(bw_cli, "load_config", lambda: cfg)
+    monkeypatch.setenv("EXISTING_VAR", "mine")
+    assert _sync(apply) == 0
+    assert os.environ["EXISTING_VAR"] == "mine"
+    assert _action(sync_env, "EXISTING_VAR") == "[dim]skip (already set)[/dim]"

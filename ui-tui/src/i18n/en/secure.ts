@@ -10,7 +10,10 @@ export const secureEn = {
       title: 'sudo password required'
     },
     secret: {
-      forEnvVar: (envVar: string) => `for ${envVar}`
+      forEnvVar: (envVar: string) => `for ${envVar}`,
+      portalFor: (envVar: string, target: string) =>
+        `for ${envVar} → ${target} · write-only · never written to .env · never shown to the agent`,
+      portalTarget: 'Portal Secrets Plane'
     },
     vault: {
       unlockTitle: (displayName: string) => `Unlock ${displayName} for this session`,

@@ -797,6 +797,8 @@ prompt.rewind.prime: "esc à nouveau pour modifier le message précédent"
 rpc.requestFailed: "échec de la requête"
 
 secure.secret.forEnvVar: "pour {0}"
+secure.secret.portalFor: "pour {0} → {1} · écriture seule · jamais écrit dans .env · jamais montré à l'agent"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "mot de passe sudo requis"
 secure.vault.unlockHint: "mot de passe principal · masqué · transmis uniquement à la CLI du gestionnaire · Échap le laisse verrouillé"
 secure.vault.unlockTitle: "Déverrouiller {0} pour cette session"

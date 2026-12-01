@@ -797,6 +797,8 @@ prompt.rewind.prime: "újra esc az előző üzenet szerkesztéséhez"
 rpc.requestFailed: "a kérés sikertelen"
 
 secure.secret.forEnvVar: "ehhez: {0}"
+secure.secret.portalFor: "ehhez: {0} → {1} · csak írható · sosem kerül a .env fájlba · az ügynök sosem látja"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "sudo jelszó szükséges"
 secure.vault.unlockHint: "mesterjelszó · rejtett · csak a kezelő CLI-nek megy · Esc zárolva hagyja"
 secure.vault.unlockTitle: "{0} feloldása erre a munkamenetre"

@@ -5417,6 +5417,10 @@ export const esOverrides = {
     secretTitle: 'Se requiere un secreto',
     secretDesc: 'Hermes necesita una credencial para continuar.',
     secretPlaceholder: 'valor secreto',
+    secretPortalTarget: 'Portal Secrets Plane',
+    secretPortalAssurance:
+      'Este secreto va directamente al Portal Secrets Plane de tu equipo, que es de solo escritura. Nunca se guarda en un archivo .env local ni se muestra al agente.',
+    secretPortalSubmit: 'Guardar en Portal',
     vaultUnlockSendFailed: 'No se pudo enviar la contraseña maestra',
     vaultUnlockTitle: (name: string) => `Desbloquear ${name}`,
     vaultUnlockDesc: (name: string) =>

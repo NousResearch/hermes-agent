@@ -3826,7 +3826,11 @@ export const ruOverrides = {
     sudoPlaceholder: 'пароль sudo',
     secretTitle: 'Требуется секрет',
     secretDesc: 'Hermes нужны учётные данные, чтобы продолжить.',
-    secretPlaceholder: 'значение секрета'
+    secretPlaceholder: 'значение секрета',
+    secretPortalTarget: 'Portal Secrets Plane',
+    secretPortalAssurance:
+      'Этот секрет отправляется прямо в Portal Secrets Plane вашей команды (только запись). Он никогда не записывается в локальный файл .env и не показывается агенту.',
+    secretPortalSubmit: 'Сохранить в Portal'
   },
   desktop: {
     audioReadFailed: 'Не удалось прочитать записанное аудио',

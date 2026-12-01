@@ -797,6 +797,8 @@ prompt.rewind.prime: "再按一次 esc 編輯上一則訊息"
 rpc.requestFailed: "請求失敗"
 
 secure.secret.forEnvVar: "用於 {0}"
+secure.secret.portalFor: "用於 {0} → {1} · 唯寫 · 絕不寫入 .env · 絕不會顯示給代理"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "需要 sudo 密碼"
 secure.vault.unlockHint: "主密碼 · 隱藏輸入 · 僅傳送給密碼管理器 CLI · Esc 保持鎖定"
 secure.vault.unlockTitle: "在本次工作階段解鎖 {0}"

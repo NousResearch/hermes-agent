@@ -5433,6 +5433,10 @@ export const deOverrides = {
     secretTitle: 'Geheimnis erforderlich',
     secretDesc: 'Hermes benötigt eine Zugangsdaten, um fortzufahren.',
     secretPlaceholder: 'Geheimnis-Wert',
+    secretPortalTarget: 'Portal Secrets Plane',
+    secretPortalAssurance:
+      'Dieses Geheimnis geht direkt in die nur beschreibbare Portal Secrets Plane Ihres Teams. Es wird nie in eine lokale .env-Datei geschrieben und dem Agenten nie gezeigt.',
+    secretPortalSubmit: 'In Portal speichern',
     vaultUnlockSendFailed: 'Master-Passwort konnte nicht gesendet werden',
     vaultUnlockTitle: name => `${name} entsperren`,
     vaultUnlockDesc: name =>

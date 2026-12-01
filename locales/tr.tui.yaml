@@ -797,6 +797,8 @@ prompt.rewind.prime: "önceki mesajı düzenlemek için tekrar esc"
 rpc.requestFailed: "istek başarısız oldu"
 
 secure.secret.forEnvVar: "{0} için"
+secure.secret.portalFor: "{0} için → {1} · yalnızca yazma · asla .env dosyasına yazılmaz · ajana asla gösterilmez"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "sudo parolası gerekli"
 secure.vault.unlockHint: "ana parola · gizli · yalnızca yönetici CLI'sına gider · Esc kilitli bırakır"
 secure.vault.unlockTitle: "Bu oturum için {0} kilidini aç"

@@ -797,6 +797,8 @@ prompt.rewind.prime: "もう一度 esc で前のメッセージを編集"
 rpc.requestFailed: "リクエストに失敗しました"
 
 secure.secret.forEnvVar: "{0} 用"
+secure.secret.portalFor: "{0} 用 → {1} · 書き込み専用 · .env には書き込まれません · エージェントには表示されません"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "sudo パスワードが必要です"
 secure.vault.unlockHint: "マスターパスワード · 非表示 · マネージャーの CLI にのみ渡されます · Esc でロックしたまま"
 secure.vault.unlockTitle: "このセッションで {0} のロックを解除"

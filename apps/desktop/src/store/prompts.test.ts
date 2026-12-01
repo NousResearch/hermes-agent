@@ -393,6 +393,24 @@ describe('secret prompt store', () => {
     clearSecretRequest('s1', 'r1')
     expect($secretRequest.get()).toBeNull()
   })
+
+  it('keeps the Portal intake delivery and its destination label', () => {
+    setSecretRequest({
+      delivery: 'portal_intake',
+      envVar: 'OPENAI_API_KEY',
+      prompt: 'Model access',
+      requestId: 'r2',
+      sessionId: 's1',
+      targetLabel: 'Portal Secrets Plane (portal.nousresearch.com)'
+    })
+
+    expect($secretRequest.get()).toMatchObject({
+      delivery: 'portal_intake',
+      targetLabel: 'Portal Secrets Plane (portal.nousresearch.com)'
+    })
+
+    clearSecretRequest('s1', 'r2')
+  })
 })
 
 describe('clearAllPrompts', () => {

@@ -56,23 +56,37 @@ export function SudoPrompt({ cols, onSubmit, t }: SecurePromptProps) {
   return <MaskedPrompt cols={cols} icon="🔐" label={T.secure.sudo.title} onSubmit={onSubmit} t={t} />
 }
 
-/** Masked prompt for a secret the backend wants stored under `envVar`; `prompt` is the backend's own wording. */
+/** Masked prompt for a secret the backend wants stored under `envVar`; `prompt` is the backend's own wording.
+ *  `delivery: 'portal_intake'` names the destination instead: the answer goes straight to Portal's
+ *  write-only Secrets Plane, never to the local `.env`, and is never shown to the agent. */
 export function SecretPrompt({
   cols,
+  delivery,
   envVar,
   onSubmit,
   prompt,
-  t
-}: SecurePromptProps & { envVar: string; prompt: string }) {
+  t,
+  targetLabel
+}: SecurePromptProps & {
+  delivery?: 'local_env' | 'portal_intake'
+  envVar: string
+  prompt: string
+  targetLabel?: string
+}) {
   const T = useT()
+  const portal = delivery === 'portal_intake'
 
   return (
     <MaskedPrompt
       cols={cols}
-      icon="🔑"
+      icon={portal ? '🛡' : '🔑'}
       label={prompt}
       onSubmit={onSubmit}
-      sub={T.secure.secret.forEnvVar(envVar)}
+      sub={
+        portal
+          ? T.secure.secret.portalFor(envVar, targetLabel || T.secure.secret.portalTarget)
+          : T.secure.secret.forEnvVar(envVar)
+      }
       t={t}
     />
   )

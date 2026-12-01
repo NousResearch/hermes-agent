@@ -5835,11 +5835,14 @@ export interface SudoRequestParams {
 export interface ValueResult {
   value: string
 }
+/** ``delivery`` says where the answer goes: ``local_env`` (absent, the default) saves it in this profile's ``.env``; ``portal_intake`` posts it straight to Portal's write-only secret intake for the team's Secrets Plane and nothing is written locally. ``target_label`` names that destination for the prompt (e.g. ``Portal Secrets Plane (portal.example.com)``). */
 export interface SecretRequestParams {
   session_id: string
   env_var: string
   prompt: string
   metadata?: Record<string, unknown> | null
+  delivery?: 'local_env' | 'portal_intake' | null
+  target_label?: string | null
 }
 export interface VaultUnlockRequestParams {
   session_id: string

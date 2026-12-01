@@ -3645,6 +3645,10 @@ export const jaOverrides = {
     secretTitle: 'シークレットが必要です',
     secretDesc: 'Hermes は続行するための認証情報が必要です。',
     secretPlaceholder: 'シークレット値',
+    secretPortalTarget: 'Portal Secrets Plane',
+    secretPortalAssurance:
+      'このシークレットはチームの書き込み専用 Portal Secrets Plane に直接送られます。ローカルの .env ファイルに書き込まれることも、エージェントに表示されることもありません。',
+    secretPortalSubmit: 'Portal に保存',
     vaultUnlockSendFailed: 'マスターパスワードを送信できませんでした',
     vaultUnlockTitle: name => `${name} のロックを解除`,
     vaultUnlockDesc: name =>

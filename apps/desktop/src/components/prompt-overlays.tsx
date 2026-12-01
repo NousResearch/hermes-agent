@@ -3,6 +3,7 @@
 import { useStore } from '@nanostores/react'
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -233,13 +234,28 @@ function SecretDialog({ sessionId }: { sessionId: string | null }) {
     return null
   }
 
+  // portal_intake: the answer goes to Portal's write-only Secrets Plane, never to this profile's .env.
+  const portal = request.delivery === 'portal_intake'
+
   return (
     <Dialog onOpenChange={onOpenChange} open>
       <DialogContent showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle icon={KeyRound}>{request.envVar || copy.secretTitle}</DialogTitle>
+          <DialogTitle icon={portal ? ShieldLock : KeyRound}>{request.envVar || copy.secretTitle}</DialogTitle>
           <DialogDescription>{request.prompt || copy.secretDesc}</DialogDescription>
         </DialogHeader>
+
+        {portal && (
+          <div className="grid gap-2" data-secret-destination="portal">
+            <Badge className="max-w-full whitespace-normal leading-snug" variant="success">
+              <ShieldLock />
+              {request.targetLabel || copy.secretPortalTarget}
+            </Badge>
+            <p className="text-xs text-(--ui-text-secondary)" role="note">
+              {copy.secretPortalAssurance}
+            </p>
+          </div>
+        )}
 
         <form className="grid gap-3" onSubmit={onSubmit}>
           <Input
@@ -255,7 +271,13 @@ function SecretDialog({ sessionId }: { sessionId: string | null }) {
               {t.common.cancel}
             </Button>
             <Button disabled={submitting || !value} type="submit">
-              {submitting ? <Loader2 className="size-3.5 animate-spin" /> : t.common.send}
+              {submitting ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : portal ? (
+                copy.secretPortalSubmit
+              ) : (
+                t.common.send
+              )}
             </Button>
           </DialogFooter>
         </form>

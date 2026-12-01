@@ -354,6 +354,10 @@ export const arChat = {
     secretTitle: 'مطلوب سر',
     secretDesc: 'أدخل القيمة المطلوبة لمتابعة المهمة.',
     secretPlaceholder: 'القيمة السرية',
+    secretPortalTarget: 'Portal Secrets Plane',
+    secretPortalAssurance:
+      'يذهب هذا السر مباشرةً إلى Portal Secrets Plane الخاص بفريقك، وهو للكتابة فقط. لا يُكتب أبدًا في ملف .env محلي ولا يُعرض على الوكيل.',
+    secretPortalSubmit: 'حفظ في Portal',
     vaultUnlockSendFailed: 'تعذر إرسال كلمة المرور الرئيسية',
     vaultUnlockTitle: name => `فتح قفل ${name}`,
     vaultUnlockDesc: name =>

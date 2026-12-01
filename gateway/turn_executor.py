@@ -8,6 +8,7 @@ import contextvars
 import logging
 import queue
 import threading
+from contextlib import suppress
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ class _UnboundedThreadExecutor(concurrent.futures.Executor):
         self._n = 0
         self._idle_timeout = idle_timeout
         self._to_start: queue.SimpleQueue = queue.SimpleQueue()
+        self._cancel_queued = False  # shutdown(cancel_futures=True): drop items not started yet
         # Started here, once per executor, so no loop-side submit starts a thread.
         # health: allow HX012 -- the starter only starts workers; each item runs in a fresh empty Context
         self._starter = threading.Thread(target=self._start_workers, name=f"{thread_name_prefix}_starter", daemon=True)
@@ -105,16 +107,22 @@ class _UnboundedThreadExecutor(concurrent.futures.Executor):
     def _start_workers(self) -> None:
         """Start a worker for each item a loop-side submit queued, until shutdown's sentinel.
 
-        start() runs OUTSIDE the lock: it is the GIL wait the loop must not share."""
+        start() runs OUTSIDE the lock: it is the GIL wait the loop must not share. An item cancelled
+        while queued (its awaiter went away, or ``shutdown(cancel_futures=True)``) starts nothing."""
         while (item := self._to_start.get()) is not None:
-            with self._lock:
-                worker, t = self._new_worker(item, start=False)
             fut = item[0]
+            with self._lock:
+                if self._cancel_queued:
+                    fut.cancel()
+                worker, t = (None, None) if fut.cancelled() else self._new_worker(item, start=False)
             del item
+            if t is None:
+                continue
             try:
                 t.start()
             except RuntimeError as exc:  # the OS thread limit: the awaiting caller gets it, as submit raised it
-                fut.set_exception(exc)
+                with suppress(concurrent.futures.InvalidStateError):  # cancelled meanwhile: nobody waits
+                    fut.set_exception(exc)
                 continue
             finally:
                 del fut
@@ -162,13 +170,14 @@ class _UnboundedThreadExecutor(concurrent.futures.Executor):
             return worker.inbox.get()
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False):
-        # cancel_futures is accepted for API parity only: nothing waits for a worker, and items the
-        # starter has not started yet were accepted, so they run.
+        # Nothing waits for a worker. Items the starter has not started yet were accepted: they run,
+        # unless cancel_futures drops them, as ThreadPoolExecutor drops its queued work. Either way the
+        # starter is done before _threads is read, so callers reading it after shutdown(wait=False)
+        # (GatewayRunner._stop_pool) see every item that will run.
         with self._lock:
             self._shutdown = True
+            self._cancel_queued = cancel_futures
             idle, self._idle = self._idle, []
-        # Items accepted before shutdown still run: the starter starts them all, then exits on the
-        # sentinel, so _threads is complete for callers that read it after shutdown(wait=False).
         self._to_start.put(None)
         self._starter.join()
         with self._lock:

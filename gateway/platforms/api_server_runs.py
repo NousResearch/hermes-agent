@@ -97,28 +97,45 @@ def _submit_api_worker(loop, fn):
 
     Increment on the submitting (handler) thread so the count is live before the worker can
     exit; decrement in the worker thread's own ``finally`` so handler cancellation cannot drop
-    it early. When submission itself fails (executor shut down, or no thread can be started
-    -> RuntimeError) the worker never runs, so the count is released here instead — a leaked
-    count would make the shutdown close gate skip the SessionDB close for the process lifetime.
+    it early. When the worker never runs, the count is released here instead: submission fails
+    (executor shut down -> RuntimeError), its thread cannot be started (delivered on the future
+    by a loop-side cold start), or the item is cancelled before it starts. A leaked count would
+    make the shutdown close gate skip the SessionDB close for the process lifetime. Whoever claims
+    the submission's count first owns it; a worker that starts after the future settled re-holds one.
     """
     global _API_WORKER_LIVE
     with _API_WORKER_LOCK:
         _API_WORKER_LIVE += 1
+    claimed = []
+
+    def _adjust(delta: int) -> None:
+        global _API_WORKER_LIVE
+        with _API_WORKER_LOCK:
+            _API_WORKER_LIVE += delta
+
+    def _claim() -> bool:
+        with _API_WORKER_LOCK:
+            first = not claimed
+            claimed.append(True)
+            return first
 
     def _counted():
+        if not _claim():  # the future settled first and released the count: hold one for this run
+            _adjust(1)
         try:
             return fn()
         finally:
-            global _API_WORKER_LIVE
-            with _API_WORKER_LOCK:
-                _API_WORKER_LIVE -= 1
+            _adjust(-1)
 
     try:
-        return loop.run_in_executor(api_turn_executor(), _counted)
+        future = loop.run_in_executor(api_turn_executor(), _counted)
     except BaseException:
-        with _API_WORKER_LOCK:
-            _API_WORKER_LIVE -= 1
+        _adjust(-1)
         raise
+    future.add_done_callback(lambda _f: _claim() and _adjust(-1))
+    return future
+
+
 _ROOM_RETENTION_REQUEST_KEY = (
     RequestKey("hermes.room_run_retention_until", float) if RequestKey is not None
     else "hermes.room_run_retention_until")

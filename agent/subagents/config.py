@@ -99,7 +99,7 @@ def _get_max_concurrent_children() -> int:
         _DEFAULT_MAX_CONCURRENT_CHILDREN,
         f"delegation.max_concurrent_children=%r is not a valid integer; using default {_DEFAULT_MAX_CONCURRENT_CHILDREN}",
     )
-    if result > 10 and _load_config().get("max_concurrent_children") is not None:
+    if result > 10:
         _warn_once(
             "_HIGH_CONCURRENCY_WARNED", "delegation.max_concurrent_children=%d: each child consumes API tokens "
             "independently. High values multiply cost linearly.", result,

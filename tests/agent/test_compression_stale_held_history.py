@@ -64,3 +64,29 @@ def test_a_compression_queued_behind_a_commit_does_not_summarize_stale_history(
     assert summary.call_count == 0
     assert returned is stale
     assert len(summaries) == 1 and "FIRST SUMMARY" in str(summaries[0])
+
+
+def test_a_failed_staleness_read_skips_the_cycle_and_frees_the_lock(tmp_path, monkeypatch):
+    """A store read that fails proves nothing: no summary is written from an unchecked history, and
+    the compression lock is released at once, so the next attempt runs instead of waiting it out."""
+    from persistence.core.errors import StoreContention
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    store = storage_handle(tmp_path)
+    sid = "unreadable-check-session"
+    seed_session(store, sid, "telegram", model="test/model")
+    seed_messages(store, sid, *(
+        {"role": role, "content": f"{role} message {i} {FILLER}"}
+        for i in range(10) for role in ("user", "assistant")))
+    agent = _agent(store, sid)
+    try:
+        with patch.object(agent.context_compressor, "_generate_summary", return_value="SUMMARY") as summary:
+            with patch.object(type(store.messages), "active_message_ids",
+                              side_effect=StoreContention("database is locked")):
+                agent._compress_context(_loaded(store, sid), "sys", approx_tokens=80_000, force=True)
+            skipped = summary.call_count
+            agent._compress_context(_loaded(store, sid), "sys", approx_tokens=80_000, force=True)
+    finally:
+        agent.close()
+
+    assert (skipped, summary.call_count) == (0, 1)

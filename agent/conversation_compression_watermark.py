@@ -8,7 +8,10 @@ stays with its only caller in the origin module's commit path.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
+
+logger = logging.getLogger("agent.conversation_compression")
 
 
 def held_archive_watermark(
@@ -111,14 +114,24 @@ def held_history_predates_commit(
     stamps its id, a commit stamps fresh ids) and holds no archived row. Whether the held tip is live does
     not matter (the turn may have flushed a row after the commit). A deleted row with no newer summary is
     not a commit, and a locally repaired row (a merge) is not either, so neither blocks compaction.
-    Unknown provenance (no row ids, a handle without the storage interface) stays fresh.
+    Unknown provenance (no row ids, a handle without the storage interface) stays fresh. A failed store
+    read proves nothing either way, so it answers stale: the caller releases its lease and skips this
+    cycle rather than unwinding with the lock held or summarizing what it could not check.
     """
     from agent.context_compressor import _DB_PERSISTED_MARKER
+    from persistence.core.errors import PersistenceError
 
     rows = [m for m in (*messages, *(verbatim_tail or ())) if isinstance(m, dict)]
     named = {m["_row_id"] for m in rows if isinstance(m.get("_row_id"), int) and not isinstance(m["_row_id"], bool)}
     exact = {m["_row_id"] for m in rows if m.get(_DB_PERSISTED_MARKER) and m.get("_row_id") in named}
-    if persistence is None or not exact or exact <= set(persistence.messages.active_message_ids(session_id)):
+    if persistence is None or not exact:
         return False
-    return any(row.compressed_summary and row.id not in named
-               for row in persistence.messages.read_transcript(session_id))
+    try:
+        if exact <= set(persistence.messages.active_message_ids(session_id)):
+            return False
+        return any(row.compressed_summary and row.id not in named
+                   for row in persistence.messages.read_transcript(session_id))
+    except PersistenceError as exc:
+        logger.warning("held-history check for session %s failed (%s); skipping this compression cycle",
+                       session_id, type(exc).__name__)
+        return True

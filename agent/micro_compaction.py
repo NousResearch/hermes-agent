@@ -179,9 +179,10 @@ class MicroCompactionMixin:
         """Return True when the rolling summary is large enough to defrag."""
         return estimate_tokens_rough(self._micro_compact_rolling_summary) >= self._micro_compact_defrag_threshold_tokens
 
-    def _micro_language_reference(self, messages: list[dict[str, Any]], before: int) -> str:
-        """The newest real user message before *before*, serialized (redacted) and capped; "" when none."""
-        for message in reversed(messages[:before]):
+    def _micro_language_reference(self, messages: list[dict[str, Any]]) -> str:
+        """The newest real user message (protected tail included: a language switch counts), serialized
+        (redacted) and capped; "" when none."""
+        for message in reversed(messages):
             if (isinstance(message, dict) and message.get("role") == "user"
                     and not self._is_synthetic_compression_user_turn(message)
                     and _content_text_for_contains(message.get("content")).strip()):
@@ -196,7 +197,7 @@ class MicroCompactionMixin:
             return False
         # Empty base turns the merge prompt into a rewrite-compactly instruction.
         self._micro_compact_rolling_summary = ""
-        self._micro_language_ref = self._micro_language_reference(messages, len(messages))
+        self._micro_language_ref = self._micro_language_reference(messages)
         fresh_summary = self._micro_summarize_one(old_summary)
         self._micro_compact_rolling_summary = fresh_summary or old_summary
         if not fresh_summary:
@@ -300,7 +301,7 @@ class MicroCompactionMixin:
 
         exchange_text = self._serialize_for_summary(messages[exchange_start:exchange_end])
         _exchange_tokens = estimate_tokens_rough(exchange_text)
-        self._micro_language_ref = self._micro_language_reference(messages, exchange_start)
+        self._micro_language_ref = self._micro_language_reference(messages)
         updated_summary = self._micro_summarize_one(exchange_text)
         if updated_summary is None:
             _outcome = self._record_micro_failure(exchange_start, exchange_end)

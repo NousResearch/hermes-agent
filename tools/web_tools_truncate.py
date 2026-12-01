@@ -72,7 +72,7 @@ def _store_full_text(url: str, content: str) -> Optional[str]:
                 f"\n\n[... stored copy truncated at {MAX_STORED_TEXT_CHARS:,} chars "
                 f"of {len(content):,}; re-extract a more specific URL for the rest ...]"
             )
-        from tools.spill_safety import write_text_exclusive
+        from utils.spill_safety import write_text_exclusive
         # Deterministic name in a well-known dir: refuse symlinks (lstat-unlink + exclusive create);
         # same-URL re-extraction legitimately overwrites. Not private: cache/web is bind-mounted
         # into remote backends' container UID.

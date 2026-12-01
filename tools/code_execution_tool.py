@@ -90,7 +90,7 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
     try:
         import hashlib
         from hermes_constants import get_hermes_dir
-        from tools.spill_safety import ensure_spill_dir, write_text_exclusive
+        from utils.spill_safety import ensure_spill_dir, write_text_exclusive
         from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
             stdout_text = (stdout_text[:MAX_SPILLED_STDOUT_BYTES]

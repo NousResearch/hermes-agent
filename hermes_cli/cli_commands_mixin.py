@@ -501,7 +501,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         cwd = os.getenv("TERMINAL_CWD", os.getcwd())
         if mode == "session":
             return self._print_session_diff(cwd, stat_only)
-        from tools.working_diff import collect_working_diff
+        from hermes_cli.working_diff import collect_working_diff
         result = collect_working_diff(cwd, mode=mode, paths=paths or None)
         if not result.get("success"):
             return print(f"  {result.get('error') or _t('shared.could_not_generate_diff')}")

@@ -178,6 +178,8 @@ def test_backend_failure_is_visible_independently_of_gateway_reload(
     monkeypatch.setattr(urllib.request, "urlopen", failed_request)
     monkeypatch.setattr("gateway.control_socket.reload_gateway_plugins",
                         lambda *args, **kwargs: {"reloaded": gateway_reloaded, "activations": []})
+    # A gateway is installed for this profile, so an unanswered reload still asks for a restart.
+    monkeypatch.setattr(plugins_activation, "_gateway_present", lambda: True)
     result = plugins_activation.activate_plugin_now("activation-probe", in_process=False)
     hint = plugins_activation.activation_hint(result)
 

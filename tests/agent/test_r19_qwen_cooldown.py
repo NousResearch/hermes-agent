@@ -229,3 +229,19 @@ def test_recovered_cooldown_wait_honors_interrupt():
     verdict = _drive_handle_api_error(retry, sleeper=sleeper)
     assert verdict.action == "return"
     assert verdict.result is interrupted
+
+
+def test_huge_refresh_cooldown_reads_none_not_overflow(sub_env):
+    # A finite-but-huge retryAfter.refresh (10**400) must read as None, not raise OverflowError
+    # in the float subtraction — mirrors the device gate's float()+isfinite guard.
+    sub_env.write_text(
+        json.dumps({
+            "revision": "11111111-2222-3333-4444-555555555555",
+            "baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL,
+            "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
+            "retryAfter": {"refresh": 10**400},
+        }),
+        encoding="utf-8",
+    )
+    from hermes_cli.auth_qwen_subscription import qwen_subscription_refresh_cooldown_seconds
+    assert qwen_subscription_refresh_cooldown_seconds() is None

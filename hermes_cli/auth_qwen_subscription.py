@@ -331,8 +331,10 @@ def qwen_subscription_refresh_cooldown_seconds() -> float | None:
     if not isinstance(data, dict):
         return None
     try:
-        cooldown_ms = int((data.get("retryAfter") or {}).get("refresh", 0))
+        cooldown_ms = float((data.get("retryAfter") or {}).get("refresh", 0))
     except (TypeError, ValueError, OverflowError, AttributeError):
+        return None
+    if not math.isfinite(cooldown_ms):
         return None
     wait_seconds = (cooldown_ms - time.time() * 1000) / 1000
     return wait_seconds if wait_seconds > 0 else None
@@ -367,9 +369,11 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
 
     # The CLI's requestWithCooldown: a recorded 429 cooldown bars the request until it passes.
     try:
-        cooldown_ms = int((creds.get("retryAfter") or {}).get("refresh", 0))
+        cooldown_ms = float((creds.get("retryAfter") or {}).get("refresh", 0))
     except (TypeError, ValueError, OverflowError, AttributeError):
-        cooldown_ms = 0
+        cooldown_ms = 0.0
+    if not math.isfinite(cooldown_ms):
+        cooldown_ms = 0.0
     wait_seconds = (cooldown_ms - time.time() * 1000) / 1000
     if wait_seconds > 0:
         raise AuthError(

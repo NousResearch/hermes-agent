@@ -268,6 +268,17 @@ def test_refresh_invalid_json_terminates(sub_env):
     assert exc.value.code == "qwen_subscription_refresh_invalid_json"
 
 
+def test_refresh_huge_cooldown_does_not_overflow(sub_env):
+    # A finite-but-huge retryAfter.refresh must not raise OverflowError in the cooldown gate;
+    # it reads as no active cooldown and the refresh proceeds (mirrors the device gate guard).
+    creds = _make_subscription_creds(retryAfter={"refresh": 10**400})
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(payload=_token_payload())) as post:
+        refreshed = _refresh_qwen_subscription_tokens(creds)
+    assert post.call_count == 1
+    assert refreshed["tokens"]["access_token"] == "refreshed-at"
+
+
 # ---------------------------------------------------------------------------
 # Runtime resolution / status
 # ---------------------------------------------------------------------------

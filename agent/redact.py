@@ -19,6 +19,7 @@ from agent.file_safety import _BLOCKED_PROJECT_ENV_BASENAMES as _ENV_FILE_BASENA
 from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
 from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
+from agent.redact_output_gate import mask_labelled_untyped_yaml
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
@@ -1325,7 +1326,7 @@ def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
     return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
 
 
-def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
+def _redact_assignments(text: str, *, mask_nonreusable: bool = False, secret_context: bool = False) -> str:
     """ENV / config / JSON / YAML assignment passes (skipped for code files). Passes
     that would match ``token=``/``key=`` URL params skip ``://`` text (web-URL query
     params are intentionally passed through, see redact_sensitive_text).
@@ -1397,6 +1398,7 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
                 return m.group(0)
             return f"{key}{sep}{quote}{mask(inner)}{quote}"
         text = _YAML_ASSIGN_RE.sub(_redact_yaml, text)
+        text = mask_labelled_untyped_yaml(text, mask, _should_redact_assignment, _YAML_CFG_NAMES) if secret_context else text
     return text
 
 
@@ -1554,7 +1556,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         text = _redact_credential_store_lines(text, mask_nonreusable=file_read)
         aws_command_lines = aws_credential_process_keys(text)
     if not code_file:
-        text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(t, mask_nonreusable=file_read))
+        text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(t, mask_nonreusable=file_read, secret_context=secret_file))
 
     # Flags and connection-string keys carry a credential in command text, so they are not
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and
@@ -1791,12 +1793,13 @@ def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool
 
 def redact_terminal_output(output: str, command: str | None = None, *, force: bool = False) -> str:
     """Single redaction policy for ALL terminal-output surfaces: the ENV/YAML-assignment
-    pass runs only when ``command`` is an env dump or reads a secret-bearing file (``.env``,
-    shell rc, a credential store like ``.netrc``, Hermes ``config.yaml``); otherwise
-    code_file=True avoids false positives on source/config dumps."""
+    pass runs when ``command`` is an env dump, reads a secret-bearing file (``.env``, shell
+    rc, a credential store), or the OUTPUT itself is credential-shaped (``python -c``/``jq``
+    still print stores — #157915); otherwise code_file=True avoids false positives on dumps."""
     if not output:
         return output
-    secret_file = _command_reads_secret_file(command)
+    from agent.redact_output_gate import mask_labelled_untyped_yaml, output_is_credential_dump
+    secret_file = _command_reads_secret_file(command) or output_is_credential_dump(output)
     code_file = not (secret_file or is_env_dump_command(command))
     redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
     # Source-preserving output still gets the Python-repr pass on high-confidence

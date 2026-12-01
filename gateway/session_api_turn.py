@@ -275,7 +275,7 @@ _STARTUP_SWEEPS: dict = {}
 _STARTUP_SWEEPS_LOCK = threading.Lock()
 
 
-def _collect_unheld_api_images_off_loop(store):
+def _collect_unheld_api_images_off_loop(store, authority):
     """Startup's retained-image sweep reads every transcript row (``_history_mentions``): on a large
     store that is minutes of CPU, and run inline it blocked the event loop past the liveness
     watchdog, so every restart was killed with exit 75 and retried until the page cache was warm.
@@ -283,8 +283,13 @@ def _collect_unheld_api_images_off_loop(store):
     profile's home override). Concurrent turns are safe: ``release_unheld_media`` re-checks holders
     under the write lock, as the post-delete sweep in ``api_server`` already relies on; a store
     failure is logged inside ``collect_unheld_api_images``. An adapter reconnect re-runs recovery:
-    while this store's sweep is still running, it is not started again."""
+    while this store's sweep is still running, it is not started again. The sweep is the profile's
+    work (``track_owner_thread``): retirement waits for it before releasing the store, and a
+    retiring profile starts none."""
     from gateway.session_ingress_media import collect_unheld_api_images
+    from gateway.session_runtime_workers import track_owner_thread
+    if getattr(authority, 'retiring', False):
+        return
     key = str(store.scope.profile_dir)
     with _STARTUP_SWEEPS_LOCK:
         running = _STARTUP_SWEEPS.get(key)
@@ -293,6 +298,7 @@ def _collect_unheld_api_images_off_loop(store):
         ctx = contextvars.copy_context()
         sweep = _STARTUP_SWEEPS[key] = threading.Thread(
             target=ctx.run, args=(collect_unheld_api_images, store), name='api-image-startup-sweep', daemon=True)
+        track_owner_thread(authority, sweep)
     sweep.start()
 
 
@@ -319,7 +325,7 @@ def recover_authority_api_turns(adapter, authority):
     finally:
         # Started after this pass's own reads: on a store without a pooled reader the scan holds the
         # read path, and recovery here must not queue behind it.
-        _collect_unheld_api_images_off_loop(store)
+        _collect_unheld_api_images_off_loop(store, authority)
 
 
 async def run_api_turn(adapter, *, approval_notify_callback=None, approval_session_key=None, **kwargs):

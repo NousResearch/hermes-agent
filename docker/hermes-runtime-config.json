@@ -27,5 +27,6 @@
     "tool_loop_guardrails.hard_stop_after.same_tool_failure":  8,
     "tool_loop_guardrails.hard_stop_after.idempotent_no_progress":  5,
     "tool_loop_guardrails.loop_caps.max_web_searches":  20,
-    "tool_loop_guardrails.loop_caps.max_subagents":  8
+    "tool_loop_guardrails.loop_caps.max_subagents":  8,
+    "tool_budget.mcp_result_size_chars":  16000
 }

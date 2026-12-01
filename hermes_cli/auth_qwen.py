@@ -73,12 +73,14 @@ def _refresh_qwen_cli_tokens(tokens: dict[str, Any], timeout_seconds: float = 20
             timeout=timeout_seconds,
         )
     except Exception as exc:
-        raise _qwen_err(f"Qwen OAuth refresh failed: {exc}", "qwen_refresh_failed") from exc
+        raise _qwen_err(f"Qwen OAuth refresh failed: {exc}", "qwen_refresh_unreachable") from exc
 
     if response.status_code >= 400:
         body = response.text.strip()
+        # A 4xx is the token endpoint refusing the grant; a 5xx is its outage, not a verdict on the login.
+        code = "qwen_refresh_failed" if response.status_code < 500 else "qwen_refresh_unreachable"
         raise _qwen_err(
-            f"Qwen OAuth refresh failed. {QWEN_OAUTH_DISCONTINUED}" + (f" Response: {body}" if body else ""), "qwen_refresh_failed",
+            f"Qwen OAuth refresh failed. {QWEN_OAUTH_DISCONTINUED}" + (f" Response: {body}" if body else ""), code,
         )
 
     try:

@@ -481,6 +481,9 @@ def oauth_relogin_command(provider: Any) -> str:
     slug = str(provider or "").strip().lower()
     if slug == "nous":
         return f"hermes {profile_cli_selector()}portal"
+    if slug == QWEN_OAUTH_PROVIDER:
+        # `auth add` only re-reads the discontinued login's token file; `hermes model` picks a replacement.
+        return f"hermes {profile_cli_selector()}model"
     if _login_owned_by_external_cli(slug):
         # `auth add` refuses a plugin with no auth_handler. The plugin's own CLI login comes first:
         # `hermes model` runs it too, but then saves the provider as the default.
@@ -488,6 +491,24 @@ def oauth_relogin_command(provider: Any) -> str:
 
         return declared_login_command(plugin_profile(slug)) or f"hermes {profile_cli_selector()}model"
     return f"hermes {profile_cli_selector()}auth add {slug} --type oauth"
+
+
+# Qwen OAuth was discontinued upstream (2026-04-15): no sign-in renews its token, so every
+# surface names one remedy, an API-key Qwen provider picked in `hermes model` (#161244).
+QWEN_OAUTH_PROVIDER = "qwen-oauth"
+_QWEN_API_KEY_PROVIDERS = ("alibaba-token-plan", "alibaba-coding-plan", "alibaba")
+_DISCONTINUED_LOGIN_COPY = "{label} rejected your saved sign-in, so the model can't be reached. {remedy}"
+
+
+def discontinued_login_remedy(provider: Any) -> str:
+    """The switch-provider sentence for a provider whose sign-in can no longer be renewed, else ""."""
+    if str(provider or "").strip().lower() != QWEN_OAUTH_PROVIDER:
+        return ""
+    *rest, last = (provider_label_for(slug) for slug in _QWEN_API_KEY_PROVIDERS)
+    return (
+        "Qwen OAuth sign-in was discontinued, so Hermes can't sign you in again: switch to an "
+        f"API-key Qwen provider with `{oauth_relogin_command(provider)}`: {', '.join(rest)} or {last}."
+    )
 
 
 def declared_login_command(profile: Any) -> str:
@@ -569,9 +590,12 @@ def nonretryable_copy(
         f"'{prefix_suggestion}'?"
         if prefix_suggestion else ""
     )
+    remedy = discontinued_login_remedy(provider) if getattr(classified, "is_auth", False) else ""
+    if remedy:
+        template = _DISCONTINUED_LOGIN_COPY
     relogin = oauth_relogin_command(provider) if "{relogin}" in template else ""
     body = template.format(label=label, model=model, home=display_hermes_home(), prefix_hint=prefix_hint,
-                           relogin=relogin)
+                           relogin=relogin, remedy=remedy)
     return f"{body}\n\nProvider said: {summary}"
 
 

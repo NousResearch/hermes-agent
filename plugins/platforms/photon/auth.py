@@ -69,8 +69,8 @@ def _load_auth() -> dict[str, Any]:
 
 
 def _save_auth(data: dict[str, Any]) -> None:
-    from hermes_secret_routing import routed_provider
-    if routed_provider() is not None:  # the selected secret store keeps the records, not this file
+    from hermes_secret_routing import auth_save_routed
+    if auth_save_routed(data):  # the selected secret store keeps the records (or this image is its), not this file
         from hermes_cli.auth import _save_auth_store
         _save_auth_store(data)
         return

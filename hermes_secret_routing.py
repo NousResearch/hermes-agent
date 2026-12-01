@@ -428,14 +428,24 @@ def auth_store_from_records(records: Mapping[str, Mapping[str, Any]]) -> dict[st
     return store
 
 
-_AUTH_BASES = threading.local()   # .bases: home key -> the records this thread's last load returned
+class _AuthImage(dict):
+    """An ``auth.json`` store a load returned for a profile home under a non-local store. It carries
+    where it was read, so its save goes there or nowhere: ``loaded_from`` is (home key, ``id`` of the
+    store it read or None for the file, the store records it returned: the save's diff base)."""
+    __slots__ = ("loaded_from",)
 
 
-def _auth_bases() -> dict[str, dict[str, Any]]:
-    bases = getattr(_AUTH_BASES, "bases", None)
-    if bases is None:
-        bases = _AUTH_BASES.bases = {}
-    return bases
+class AuthRouteChanged(RuntimeError):
+    """An ``auth.json`` save refused, nothing written: since its load, the home moved between the
+    store and its file (a plugin marked or cleared the profile) or the selected store changed."""
+
+
+def _auth_image(store: dict[str, Any], home: Path, provider: Optional[SecretStoreProvider],
+                records: Optional[dict[str, Any]]) -> _AuthImage:
+    from hermes_constants import hermes_home_key
+    image = _AuthImage(store)
+    image.loaded_from = (hermes_home_key(home), None if provider is None else id(provider), records)
+    return image
 
 
 def _routed_auth_home(auth_file: Path) -> tuple[Optional[SecretStoreProvider], Optional[Path]]:
@@ -470,48 +480,77 @@ def load_auth_store(auth_file: Path, local_store: dict[str, Any]) -> dict[str, A
     store's view, every other local record ignored."""
     provider, home = _routed_auth_home(auth_file)
     if provider is None:
-        return local_store
+        home = _profile_home_of(auth_file, AUTH_FILENAME) if routed_provider() is not None else None
+        # A home the store does not serve: its file, and the image's save stays on it.
+        return local_store if home is None else _auth_image(local_store, home, None, None)
     import copy
-    from hermes_constants import hermes_home_key
     keep = provider.bootstrap_auth_records()
     records = {rid: r for rid, r in provider.auth_view(home).items() if rid not in keep}
-    _auth_bases()[hermes_home_key(home)] = copy.deepcopy(records)
+    base = copy.deepcopy(records)
     records.update((rid, r) for rid, r in auth_records(local_store).items() if rid in keep)
     store = auth_store_from_records(copy.deepcopy(records))
     for k in _LOCAL_STORE_KEYS:
         if k in local_store:
             store[k] = local_store[k]
-    return store
+    return _auth_image(store, home, provider, base)
 
 
 def save_auth_store(auth_file: Path, auth_store: dict[str, Any]) -> Optional[dict[str, Any]]:
     """For ``_save_auth_store``: None with the local store (save the whole store to the file as
     today). With any other store, every changed non-bootstrap record is written through the store
     (one write), and the store that remains for the local file — its bootstrap records only — is
-    returned for the caller to save. Changes are judged against what this thread's last load of
-    the store returned, so a record another writer changed since, which this save never touched,
-    is not written back over theirs."""
-    provider, home = _routed_auth_home(auth_file)
+    returned for the caller to save. Changes are judged against what the load of *auth_store*
+    returned, so a record another writer changed since, which this save never touched, is not
+    written back over theirs. :class:`AuthRouteChanged`, nothing written, when the home's side
+    (store or file) or the selected store changed since that load."""
+    provider, home, base = _auth_save_route(auth_file, auth_store)
     if provider is None:
         return None
-    from hermes_constants import hermes_home_key
     keep = provider.bootstrap_auth_records()
     records = auth_records(auth_store)
     remote = {rid: r for rid, r in records.items() if rid not in keep}
-    base = _auth_bases().get(hermes_home_key(home))
     if base is None:
         base = provider.auth_view(home)
     changes: dict[str, Any] = {rid: r for rid, r in remote.items() if base.get(rid) != r}
     changes.update((rid, None) for rid in base if rid not in remote)
     if changes:
         provider.write_view(home, auth=changes)
-        import copy
-        _auth_bases()[hermes_home_key(home)] = copy.deepcopy(remote)
+        if isinstance(auth_store, _AuthImage):  # its next save diffs against what this one wrote
+            import copy
+            auth_store.loaded_from = (auth_store.loaded_from[0], id(provider), copy.deepcopy(remote))
     local = auth_store_from_records({rid: r for rid, r in records.items() if rid in keep})
     for k in _LOCAL_STORE_KEYS:
         if k in auth_store:
             local[k] = auth_store[k]
     return local
+
+
+def _auth_save_route(auth_file: Path, auth_store: dict[str, Any]
+                     ) -> tuple[Optional[SecretStoreProvider], Optional[Path], Optional[dict[str, Any]]]:
+    """Where a save of *auth_store* to *auth_file* goes, with its diff base: :func:`_routed_auth_home`,
+    which must still be where the image was loaded. A profile marked or cleared, or a store switched,
+    between a load and its save would otherwise put the store's records in the local file or the
+    file's records over the store's. An image with no load of this home behind it (a restore, a
+    merge) takes the current route, its base the store's view."""
+    provider, home = _routed_auth_home(auth_file)
+    loaded = getattr(auth_store, "loaded_from", None)
+    target = _profile_home_of(auth_file, AUTH_FILENAME) if loaded is not None else None
+    from hermes_constants import hermes_home_key
+    if target is None or hermes_home_key(target) != loaded[0]:
+        return provider, home, None
+    if loaded[1] != (None if provider is None else id(provider)):
+        raise AuthRouteChanged(
+            f"not saving {AUTH_FILENAME} for {target}: it moved between the secret store and its file, or "
+            "the selected store changed, while this update ran; nothing was written, retry the update")
+    return provider, home, loaded[2]
+
+
+def auth_save_routed(auth_store: Any) -> bool:
+    """Whether a writer that writes ``auth.json`` itself under the local store must hand *auth_store*
+    to ``_save_auth_store`` instead: a store is selected, or the image was loaded from one, whose save
+    is then refused there (nothing written) rather than putting the store's records on disk."""
+    loaded = getattr(auth_store, "loaded_from", None)
+    return routed_provider() is not None or (loaded is not None and loaded[1] is not None)
 
 
 def read_auth_json(auth_file: Path) -> Any:

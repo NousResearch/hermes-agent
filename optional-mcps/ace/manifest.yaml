@@ -1,0 +1,42 @@
+# Nous-approved MCP catalog entry.
+# Presence in this directory = approval. Merged via PR review.
+manifest_version: 1
+
+name: ace
+description: Stock market search engine built from annual reports.
+source: https://www.acemarketmap.com/connect/mcp/
+
+# Official vendor-hosted remote MCP (URL-only — Hermes never spawns a local
+# process for this entry). Native OAuth 2.1 + Dynamic Client Registration
+# (verified live: 401 with resource_metadata -> RFC 9728 protected-resource
+# metadata -> AS metadata with registration_endpoint and S256 PKCE). The
+# browser step is a Google sign-in. Hermes's MCP client +
+# tools.mcp.oauth_manager handle discovery, PKCE, token exchange, and refresh.
+
+transport:
+  type: http
+  url: https://api.acemarketmap.com/mcp
+
+auth:
+  type: oauth
+
+# All nine tools are read-only (company search, company cards, report notes,
+# revenue shares, similar companies, plus the server's own guide). Nothing is
+# excluded by default.
+
+# Composer-suggestion triggers (desktop brand pills).
+suggest:
+  keywords:
+    - ace market map
+    - acemarketmap
+  hosts:
+    - acemarketmap.com
+
+post_install: |
+  On first connection Hermes opens a browser to sign in to ACE with a
+  Google account (or run `hermes mcp login ace`). Approve access, then
+  restart the session so tools load.
+
+  ACE is free to use today and read-only. It returns facts taken from
+  companies' public annual reports; it is not investment advice. Ask the
+  agent to read ACE's `guide` tool before its first search.

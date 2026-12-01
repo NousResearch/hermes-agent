@@ -2,7 +2,7 @@
 
 The template only seeds a volume's first boot; ``scripts/unitalk_apply_defaults.py`` runs on every
 boot and fills the image/video defaults in wherever the home has not chosen a provider itself, and
-turns video generation on once per home.
+turns video generation and the knowledge-base plugin on once per home.
 """
 from __future__ import annotations
 
@@ -170,3 +170,68 @@ def test_template_turns_video_on_with_the_boot_video_default() -> None:
     assert template["video_gen"] == _load_script_module().VIDEO_GEN_DEFAULT
     from hermes_cli.tools_config import _get_platform_tools
     assert "video_gen" in _get_platform_tools(template, "cli")
+
+
+def _plugins(path: Path) -> dict:
+    return _section(path, "plugins")
+
+
+def test_existing_home_gets_the_knowledge_base_plugin_enabled(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump({"plugins": {"enabled": ["email-platform"], "disabled": ["honcho"]}}),
+                      encoding="utf-8")
+
+    proc = _run(tmp_path)
+
+    assert proc.returncode == 0, proc.stderr
+    assert _plugins(config) == {"enabled": ["email-platform", "knowledge-base"], "disabled": ["honcho"]}
+
+
+def test_a_disabled_knowledge_base_plugin_stays_disabled(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump({"plugins": {"enabled": [], "disabled": ["knowledge-base"]}}), encoding="utf-8")
+
+    proc = _run(tmp_path)
+
+    assert proc.returncode == 0, proc.stderr
+    assert _plugins(config)["enabled"] == []
+
+
+def test_knowledge_base_switched_off_after_the_first_boot_stays_off(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump({"plugins": {"enabled": []}}), encoding="utf-8")
+    assert _run(tmp_path).returncode == 0
+    switched_off = yaml.safe_load(config.read_text(encoding="utf-8"))
+    assert switched_off["plugins"]["enabled"] == ["knowledge-base"]
+    switched_off["plugins"]["enabled"] = []
+    config.write_text(yaml.safe_dump(switched_off), encoding="utf-8")
+
+    proc = _run(tmp_path)
+
+    assert proc.returncode == 0, proc.stderr
+    assert _plugins(config)["enabled"] == []
+
+
+def test_stamped_home_without_a_plugins_section_gets_knowledge_base(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("_config_version: 53\nagent:\n  max_turns: 42\n", encoding="utf-8")
+
+    proc = _run(tmp_path)
+
+    assert proc.returncode == 0, proc.stderr
+    assert _plugins(config) == {"enabled": ["knowledge-base"]}
+
+
+def test_home_awaiting_the_plugin_opt_in_migration_gets_knowledge_base_after_it(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("_config_version: 20\nagent:\n  max_turns: 42\n", encoding="utf-8")
+    assert _run(tmp_path).returncode == 0
+    assert _plugins(config) is None
+    migrated = yaml.safe_load(config.read_text(encoding="utf-8"))
+    migrated["plugins"] = {"enabled": ["my-plugin"]}
+    config.write_text(yaml.safe_dump(migrated), encoding="utf-8")
+
+    proc = _run(tmp_path)
+
+    assert proc.returncode == 0, proc.stderr
+    assert _plugins(config)["enabled"] == ["my-plugin", "knowledge-base"]

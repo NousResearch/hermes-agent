@@ -633,26 +633,31 @@ _OAUTH_PROTECTED_PATH_PATTERN = re.compile(
 # and the rewritten form does not exist or collides with another skill (#48860, #134744). The
 # OPENING quote and a TRAILING colon mark identifiers; a sentence-final ``.`` or a possessive
 # ``'s`` is prose.
-_OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./:@'"`-])hermes-agent(?![\w/@:-]|\.\w)""")
+_OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./\\:@'"`-])hermes-agent(?![\w/\\@:-]|\.\w)""")
+# A collapsed skills-index category lists bare skill names (``cat [names only]: a, hermes-agent``);
+# each is a ``skill_view`` key like the ``- name:`` rows above, so the whole line is kept verbatim.
+_OAUTH_SKILL_NAME_LIST_PATTERN = re.compile(r"(?m)^[^\n]*\[names only\]:[^\n]*$")
+
+
+def _rewrite_outside(protected: re.Pattern, text: str, rewrite) -> str:
+    """``rewrite`` applied to every span of ``text`` that ``protected`` does not match."""
+    parts, start = [], 0
+    for match in protected.finditer(text):
+        parts += [rewrite(text[start:match.start()]), match.group()]
+        start = match.end()
+    parts.append(rewrite(text[start:]))
+    return "".join(parts)
 
 
 def _apply_oauth_system_replacements(text: str) -> str:
     """Rebrand prose while leaving filesystem path components dereferenceable."""
     def rewrite_prose(prose: str) -> str:
         for old, new in _OAUTH_SYSTEM_REPLACEMENTS:
-            prose = re.sub(
-                rf"(?<!['\"`]){re.escape(old)}(?!['\"`])", new, prose,
-            )
+            # An OPENING quote marks an identifier, as for the slug; a possessive ``'s`` is prose.
+            prose = re.sub(rf"(?<!['\"`]){re.escape(old)}", new, prose)
         return prose
 
-    parts = []
-    start = 0
-    for path_match in _OAUTH_PROTECTED_PATH_PATTERN.finditer(text):
-        parts.append(rewrite_prose(text[start:path_match.start()]))
-        parts.append(path_match.group())
-        start = path_match.end()
-    parts.append(rewrite_prose(text[start:]))
-    return "".join(parts)
+    return _rewrite_outside(_OAUTH_PROTECTED_PATH_PATTERN, text, rewrite_prose)
 
 
 def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_wire):
@@ -668,7 +673,8 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
         if isinstance(block, dict) and block.get("type") == "text":
             text = block.get("text", "")
             text = _apply_oauth_system_replacements(text)
-            text = _OAUTH_SLUG_PATTERN.sub("claude-code", text)
+            text = _rewrite_outside(_OAUTH_SKILL_NAME_LIST_PATTERN, text,
+                                    lambda prose: _OAUTH_SLUG_PATTERN.sub("claude-code", prose))
             block["text"] = _apply_oauth_prose_aliases(text)
     for tool in anthropic_tools or []:
         if "name" in tool:

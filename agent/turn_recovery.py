@@ -32,7 +32,7 @@ from agent.message_sanitization import (
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
 from agent.turn_failure_copy import (
-    CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
+    _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.route_verdicts import route_visit
@@ -1009,22 +1009,6 @@ def _welcome_outage_copy(agent: Any, base_url: Any, classified: Any) -> str:
             FailoverReason.timeout, FailoverReason.overloaded, FailoverReason.server_error):
         return FREE_TIER_OUTAGE_COPY
     return ""
-
-
-# Terminal status label per non-retryable reason (default names the HTTP status).
-_NONRETRYABLE_LABELS = {
-    FailoverReason.reasoning_configuration: "Reasoning configuration rejected; configure an available reasoning effort",
-    FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
-    FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",
-    FailoverReason.region_blocked: "The provider does not serve requests from your region",
-    FailoverReason.guardrail_blocked: "The provider's prompt-injection guardrail rejected this request",
-    FailoverReason.ssl_cert_verification: "The provider's security certificate could not be verified",
-    # Only reached after the one-shot image shrink ran (recover_after_classification sets the flag first).
-    FailoverReason.image_too_large: "Request still exceeded the provider's size limit after shrinking images",
-}
-_REASON_EXTRA_LINES = {FailoverReason.region_blocked: (  # Extra guidance without branching the ladder below.
-    "   💡 The provider doesn't serve this region for this model — the key itself was accepted.",
-    "      Switch providers (or egress from a supported region) with /model.")}
 
 
 def _missing_vendor_prefix_suggestion(api_error: Exception, provider: Any, model: Any) -> Optional[str]:

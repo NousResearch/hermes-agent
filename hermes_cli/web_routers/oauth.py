@@ -997,27 +997,32 @@ async def submit_oauth_code(
         raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
     with _oauth_sessions_lock:
         sess = _oauth_sessions.get(body.session_id)
-    if not sess:
-        raise HTTPException(status_code=404, detail="Session not found or expired")
-    if sess["provider"] != provider_id:
-        raise HTTPException(status_code=400, detail="Provider mismatch for session")
-    if sess.get("profile") != requested_profile:
-        raise HTTPException(status_code=400, detail="OAuth session profile mismatch")
-    pkce_session = sess.get("_pkce_session")
-    on_complete = sess.get("_on_pkce_complete")
-    if sess.get("flow") != "pkce" or pkce_session is None:
+        if not sess:
+            raise HTTPException(status_code=404, detail="Session not found or expired")
+        if sess["provider"] != provider_id:
+            raise HTTPException(status_code=400, detail="Provider mismatch for session")
+        if sess.get("profile") != requested_profile:
+            raise HTTPException(status_code=400, detail="OAuth session profile mismatch")
+        if sess.get("cancelled") or sess.get("status") != "pending":
+            raise HTTPException(status_code=409, detail="OAuth session is no longer pending")
+        pkce_session = sess.get("_pkce_session")
+        on_complete = sess.get("_on_pkce_complete")
+        flow = sess.get("flow")
+    if flow != "pkce" or pkce_session is None:
         raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
 
     def _complete() -> dict[str, Any]:
         tokens = pkce_session.submit_code(body.code)
         meta: dict[str, Any] = {}
-        if callable(on_complete):
-            meta = dict(on_complete(tokens) or {})
-        from hermes_cli.auth import mark_provider_active_if_unset
-
-        mark_provider_active_if_unset(provider_id)
-        email = meta.get("account_email") or meta.get("email")
         with _oauth_sessions_lock:
+            if sess.get("cancelled") or sess.get("status") != "pending":
+                return {"ok": False, "status": sess.get("status") or "cancelled", "message": "OAuth session was cancelled."}
+            if callable(on_complete):
+                meta = dict(on_complete(tokens) or {})
+            from hermes_cli.auth import mark_provider_active_if_unset
+
+            mark_provider_active_if_unset(provider_id)
+            email = meta.get("account_email") or meta.get("email")
             sess["status"] = "approved"
             if email:
                 sess["account_email"] = email

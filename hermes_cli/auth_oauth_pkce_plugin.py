@@ -704,8 +704,32 @@ def pkce_auth_handler(cfg: OAuthPKCEConfig) -> Callable[[str, Any], bool]:
                 print(f"{provider}: expired (needs refresh) — run `hermes auth refresh {provider}`")
             return True
         if action == "logout":
+            target_sub = str(getattr(args, "sub", None) or "").strip()
             pool = load_pool(provider)
-            count = len(pool.entries())
+            entries = pool.entries()
+            if target_sub:
+                matching = [
+                    idx
+                    for idx, e in enumerate(entries, start=1)
+                    if target_sub in {
+                        str(e.id or "").strip(),
+                        str(e.label or "").strip(),
+                        str((e.extra or {}).get("sub") or "").strip(),
+                        str((e.extra or {}).get("google_sub") or "").strip(),
+                    }
+                ]
+                if not matching:
+                    raise _err(
+                        provider,
+                        f"no credential matching --sub {target_sub!r} found for {provider}; "
+                        "existing credentials were kept.",
+                        "oauth_logout_target_not_found",
+                    )
+                for idx in reversed(matching):
+                    pool.remove_index(idx)
+                print(f"Logged out of {provider} ({len(matching)} credential(s) removed)")
+                return True
+            count = len(entries)
             for index in range(count, 0, -1):
                 pool.remove_index(index)
             print(f"Logged out of {provider} ({count} credential(s) removed)")

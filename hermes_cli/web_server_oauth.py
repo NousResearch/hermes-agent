@@ -184,7 +184,8 @@ def _oauth_poller(label: str):
             if not sess:
                 return
             try:
-                fn(session_id, sess)
+                if fn(session_id, sess) is False:
+                    return
                 with _oauth_sessions_lock:
                     # A body that already settled the session (a sign-in the user declined in the
                     # browser is ``denied`` with a ``reason``) keeps its verdict.
@@ -427,14 +428,14 @@ def _profile_pkce_poller(session_id: str, sess: dict[str, Any]) -> None:
         with _oauth_sessions_lock:
             if sess.get("cancelled") and sess.get("status") == "pending":
                 sess["status"] = "cancelled"
-        return
+        return False
 
     with _profile_scope(sess.get("profile")), _oauth_sessions_lock:
         if sess.get("cancelled"):
             sess["status"] = "cancelled"
-            return
+            return False
         if sess.get("status") != "pending":
-            return
+            return False
         if callable(on_complete):
             meta = on_complete(tokens) or {}
             email = meta.get("account_email") or meta.get("email")

@@ -14,10 +14,12 @@ before the exit. s6 restarts the dashboard on the selected generation; that proc
 collects what the old one pinned.
 
 "Nothing a user is in the middle of" also covers what the fence's idle proof does not see: an open
-chat terminal (its PTY child, the embedded TUI and any ``tui_gateway`` it started, is a separate
-process the exit would kill, even when detached and waiting for a reattach), an attached in-process
-chat session, and a background process an agent started. Every unreadable probe keeps the
-dashboard up.
+browser connection (any WebSocket: chat terminal, console, chat sidebar, audio stream), a chat or
+host terminal kept alive for a reattach (its PTY child, the embedded TUI and any ``tui_gateway`` it
+started, is a separate process the exit would kill), an attached in-process chat session, and a
+background process an agent started. These are checked once more while the fence holds admission
+frozen, and a new terminal or console command reserves admission before it starts, so nothing can
+start between that check and the exit. Every unreadable probe keeps the dashboard up.
 """
 
 from __future__ import annotations
@@ -46,6 +48,9 @@ def user_session_open() -> Optional[str]:
         from hermes_cli.web_server_chat import PTY_REGISTRY
         from tools.process_registry import process_registry
 
+        sockets = getattr(app.state, "live_sockets", None)  # counted at the ASGI boundary when supervised
+        if sockets is not None and sockets.live_count():
+            return "browser connection"
         if PTY_REGISTRY.open_count():
             return "chat terminal"
         if any(registry.open_count() for registry in list(getattr(app.state, "_host_terminal_registries", ()))):
@@ -92,12 +97,16 @@ class GenerationObserver:
             return None
         return f"Dashboard: {reason}."
 
+    def confirm(self) -> bool:
+        """Nothing open, read again while the fence holds admission frozen."""
+        return self._sessions() == ""
 
-def start_generation_watchdog(server, *, project_root: Path, observe: Optional[Callable[[], Optional[str]]] = None,
+
+def start_generation_watchdog(server, *, project_root: Path, observe: Optional[GenerationObserver] = None,
                               fence=None, poll_s: float = DEFAULT_SKEW_POLL_S,
                               max_polls: Optional[int] = None) -> threading.Thread:
     """Daemon thread that sets ``server.should_exit`` once the dashboard pins a superseded generation
     and is provably idle. Call only for a dashboard whose supervisor restarts it."""
-    return _run_retirement_watchdog(server, observe=observe or GenerationObserver(project_root), fence=fence,
-                                    poll_s=poll_s, max_polls=max_polls,
-                                    thread_name="dependency-generation-watchdog")
+    observer = observe or GenerationObserver(project_root)
+    return _run_retirement_watchdog(server, observe=observer, fence=fence, poll_s=poll_s, max_polls=max_polls,
+                                    thread_name="dependency-generation-watchdog", confirm=observer.confirm)

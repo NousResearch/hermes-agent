@@ -17,7 +17,8 @@ from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisco
 
 from agent.interrupt_scope import InterruptScope, bind_interrupt_scope
 from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_registry_snapshot
-from hermes_cli.pty_session import RegistryFull
+from hermes_cli.backend_retirement import retirement
+from hermes_cli.pty_session import RegistryFull, terminal_admission
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_chat import (
     _build_sidecar_url, _close_stalled_pty_input, _get_console_executor, _legacy_pump, _pty_fail, _ws_auth_ok,
@@ -273,6 +274,17 @@ async def console_ws(ws: WebSocket) -> None:
     command_generation = 0
 
     async def run_command(line: str, *, confirmed: bool, command_id: int) -> None:
+        nonlocal active_task
+        # A command is work a retiring backend must wait for (or refuse), like an agent turn.
+        with retirement.work() as admitted:
+            if admitted:
+                return await run_admitted_command(line, confirmed=confirmed, command_id=command_id)
+        if command_id == command_generation:
+            active_task = None
+        await out.error_then_complete("Hermes is restarting; run the command again in a moment.", line, command_id,
+                                      "error")
+
+    async def run_admitted_command(line: str, *, confirmed: bool, command_id: int) -> None:
         nonlocal active_task, pending_confirmation, command_generation
         scope = InterruptScope()
         worker = _get_console_executor().submit(
@@ -554,8 +566,9 @@ async def pty_ws(ws: WebSocket) -> None:
     if attach_token is None:
         # Legacy path: 1:1 socket<->PTY, killed on disconnect.
         try:
-            bridge = _spawn()
-        except PtyUnavailableError as exc:
+            with terminal_admission():  # this socket is already counted; only the spawn needs fencing
+                bridge = _spawn()
+        except (PtyUnavailableError, RegistryFull) as exc:
             await _pty_fail(ws, exc)
             return
         except (FileNotFoundError, OSError) as exc:

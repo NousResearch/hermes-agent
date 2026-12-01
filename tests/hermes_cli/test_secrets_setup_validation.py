@@ -81,22 +81,6 @@ def _op_args(binary_path: str) -> argparse.Namespace:
     )
 
 
-def _prepare_onepassword(monkeypatch, tmp_path, events: list) -> None:
-    monkeypatch.setattr(op_cli, "_op_version", lambda binary: "2.30.0")
-    monkeypatch.setattr(op_cli, "load_config", dict)
-    monkeypatch.setattr(op_cli, "get_env_path", lambda: tmp_path / ".env")
-    monkeypatch.setattr(
-        op_cli,
-        "save_env_value",
-        lambda name, value: events.append(("save_env", name, value)),
-    )
-    monkeypatch.setattr(
-        op_cli,
-        "save_config",
-        lambda config: events.append("save_config"),
-    )
-
-
 @pytest.mark.parametrize(
     ("outcome", "rc", "message"),
     [
@@ -109,9 +93,16 @@ def _prepare_onepassword(monkeypatch, tmp_path, events: list) -> None:
 def test_onepassword_setup_saves_only_a_verified_token(
     monkeypatch, tmp_path, capsys, outcome, rc, message
 ):
-    events: list = []
-    _prepare_onepassword(monkeypatch, tmp_path, events)
+    """Through the real save path: only an accepted candidate reaches .env and os.environ."""
+    from hermes_cli.config import get_env_path, load_config
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "working-token")
+    monkeypatch.setattr(op_cli, "_op_version", lambda binary: "2.30.0")
+    env_file = get_env_path()
+    env_file.write_text("OP_SERVICE_ACCOUNT_TOKEN=working-token\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     if outcome == "unrunnable":
         binary = tmp_path / "op-dir"
@@ -123,12 +114,11 @@ def test_onepassword_setup_saves_only_a_verified_token(
     assert op_cli.cmd_setup(_op_args(str(binary))) == rc
 
     assert message in " ".join(capsys.readouterr().out.split())
-    if rc == 0:
-        assert events == [("save_env", "OP_SERVICE_ACCOUNT_TOKEN", "candidate-token"), "save_config"]
-        assert op_cli.os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "candidate-token"
-    else:
-        assert events == []
-        assert op_cli.os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "working-token"
+    expected = "candidate-token" if rc == 0 else "working-token"
+    assert f"OP_SERVICE_ACCOUNT_TOKEN={expected}" in env_file.read_text(encoding="utf-8")
+    assert op_cli.os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == expected
+    enabled = load_config().get("secrets", {}).get("onepassword", {}).get("enabled", False)
+    assert enabled is (rc == 0)
 
 
 def test_onepassword_candidate_token_probe_runs_without_connect_credentials(monkeypatch):

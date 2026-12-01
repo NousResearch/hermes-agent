@@ -213,7 +213,6 @@ def cmd_setup(args: argparse.Namespace) -> int:
     for w in warnings:
         console.print(f"  [yellow]warning:[/yellow] {console_safe(w)}")
     save_env_value(token_env, token)
-    os.environ[token_env] = token
     console.print(f"  [green]✓[/green] access token stored in {get_env_path()} as {token_env}")
     secrets_cfg.update(enabled=True, project_id=project_id, server_url=server_url)
     for key, default in (("access_token_env", token_env), ("cache_ttl_seconds", 300),

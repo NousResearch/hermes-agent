@@ -138,17 +138,21 @@ deployments:
    HTTP surface (the Fly proxy exposes exactly one port, the dashboard's). It
    is in `PUBLIC_API_PATHS` so the dashboard cookie gate lets the bearer-JWT
    callback through to the verifier. The dashboard verifies the JWT, resolves
-   the job's profile, then **forwards** the fire to hop 2 on loopback with the
-   NAS bearer preserved — it does NOT execute the job itself.
-2. **Gateway `APIServerAdapter`** (`gateway/platforms/api_server.py`, loopback
-   bind, default port 8642) — re-verifies the JWT (defense in depth) and runs
-   the job with the gateway's **live platform adapters**, which is what makes
-   delivery work for relay-fronted logical platforms and E2EE rooms (the
-   standalone send path can serve neither). Self-host API-server deployments
-   that expose the api_server directly hit hop 2 without hop 1.
+   the job's profile, then **hands** the fire to hop 2 with the NAS bearer
+   preserved — it does NOT execute the job itself.
+2. **Gateway `cron-fire` control-socket verb** (`gateway/cron_fire.py`) — the
+   gateway's owner-only local control socket, which every running gateway
+   binds, so the hop does not depend on the API server channel (it may be off
+   or have no key). The active cron provider re-verifies the JWT
+   (`CronScheduler.verify_fire`, defense in depth) and the job runs with the
+   gateway's **live platform adapters**, which is what makes delivery work for
+   relay-fronted logical platforms and E2EE rooms (the standalone send path can
+   serve neither). Self-host API-server deployments that point the callback at
+   the api_server directly reach its `POST /api/cron/fire` route instead
+   (`gateway/platforms/api_server.py`), with the same admission rules.
 
 Gateway unreachable from hop 1 (scale-to-zero wake still booting, restart
-window, api_server disabled) → the dashboard returns **503** and NAS retries
+window, gateway stopped) → the dashboard returns **503** and NAS retries
 (non-2xx = retryable, below); the store CAS de-dupes the eventual double fire.
 There is deliberately no in-dashboard execution fallback. The verifier is
 `plugins/cron/chronos/verify.py`.

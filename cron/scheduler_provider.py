@@ -169,6 +169,12 @@ class CronScheduler(ABC):
         report it as scheduled). Built-in: no-op."""
         return
 
+    def verify_fire(self, token: str) -> dict[str, Any] | None:
+        """Claims of a valid inbound fire token, else None. Callers MUST refuse the fire on None and
+        call this off the event loop (verifying may fetch signing keys). Built-in: accepts nothing,
+        it has no external caller."""
+        return None
+
     def recover_interrupted(self) -> int:
         """Run profile-local attempt recovery for every provider lifecycle."""
         from cron.executions import recover_interrupted_executions

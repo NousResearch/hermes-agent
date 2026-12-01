@@ -258,10 +258,9 @@ class LocalSecretStore(SecretStore):
             try:
                 # Every step that touches the record's bytes runs inside the writer boundary,
                 # inside the lock — the load first, so the store parses before the record is
-                # bound in any frame below this one (today's loader logs a load failure with
-                # the live exception, and a log handler that keeps that record renders its
-                # traceback frames later — no frame it unwound holds the record), then the
-                # record's own copy, the merge into the loaded store and the atomic save.
+                # bound in any frame below this one and a failed load unwinds no frame holding
+                # it, then the record's own copy, the merge into the loaded store and the atomic
+                # save.
                 store = self._run_writer("set_auth", provider, auth._load_auth_store)
                 record_copy = self._run_writer("set_auth", provider, dict, record)
                 self._run_writer("set_auth", provider, _merge_own, store, provider, record_copy)

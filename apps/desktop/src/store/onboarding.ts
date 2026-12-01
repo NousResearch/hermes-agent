@@ -75,6 +75,9 @@ export type OnboardingFlow =
       currentModel: string
       label: string
       providerSlug: string
+      // The pair came from the config a `saved_model` command (`hermes model`) just wrote: Begin
+      // must not write it back (#161244).
+      savedModel?: boolean
       saving: boolean
       // A Nous sign-in's account and what the free tier's apps did, shown on the screen it happened on.
       signedIn?: OnboardingSignedIn
@@ -614,6 +617,7 @@ async function completeWithModelConfirm(
     currentModel: defaults.defaultModel,
     // A saved model names its own provider: the card's provider may be the login it replaced.
     label: defaults.label ?? providerLabel,
+    savedModel: defaultsFrom === SAVED_MODEL,
     saving: false,
     signedIn
   })
@@ -1575,16 +1579,20 @@ export async function confirmOnboardingModel(ctx: OnboardingContext) {
     return
   }
 
-  if (manual) {
+  // A saved model is already on disk (and a pick from the picker was saved by setOnboardingModel).
+  if (manual && !flow.savedModel) {
     // Best-effort: the overlay is already on its way out (cinematic exit
     // choreography in the caller isn't gated on this), so a failure here is
     // reported and swallowed rather than left blocking — same as the rest of
     // this file's non-blocking gateway calls. The alternative (silently
     // keeping the previous default) is still safer than the bug this fixes.
     try {
-      const res = await setMainModelAssignment({ provider: flow.providerSlug, model: flow.currentModel }, undefined, {
-        skipConfirmPrompt: true
-      })
+      const res = await setMainModelAssignment(
+        { provider: flow.providerSlug, model: flow.currentModel },
+        // The profile the flow was opened for: unscoped, multiplex writes it to the window's default.
+        ctx.scope ?? $desktopOnboarding.get().targetScope,
+        { skipConfirmPrompt: true }
+      )
 
       notifyGatewayTools(res.gateway_tools)
     } catch (error) {

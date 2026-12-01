@@ -312,6 +312,11 @@ _MEMORY_CEILING_ERROR_CODES = frozenset({
     "prefill_memory_exceeded", "prefill_memory_aborted", "omlx_prefill_memory_exceeded",
 })
 
+# HF Text Generation Inference / TEI overflow wordings. Plural "inputs" dodges every "input token"
+# entry below. TGI's router maps validation errors to HTTP 422
+# (sibling 422 rules are temperature/top_p/stop), so the 422 handler checks these too.
+_TGI_OVERFLOW_PATTERNS = ("`inputs` tokens + `max_new_tokens`", "`inputs` must have less than")
+
 # Bare "max_tokens" is load-bearing: the output-cap-retry path keys off it;
 # empty-response advisories mentioning it are intercepted earlier. Groups:
 # generic; vLLM; Ollama; llama.cpp; Chinese; Z.AI (1210); Bedrock; Together.
@@ -326,12 +331,37 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     "tokens in request more than max tokens allowed",
     "input is too long", "max input token", "input token", "exceeds the maximum number of input tokens",
     # Together/Fireworks-style: "Input length 131393 exceeds the maximum allowed input length of 131040
-    # tokens."  No other pattern in this list matches that wording. (port of anomalyco/opencode#37848)
+    # tokens."  No other pattern in this list matches that wording.
     "maximum allowed input length",
+    # DeepInfra: "requested input length 135000 exceeds maximum input length 131072".
+    "exceeds maximum input length",
+    *_TGI_OVERFLOW_PATTERNS,
+    # DashScope / Model Studio: "Range of input length should be [1, 129024]" — `max_tokens` range errors
+    # share the "Range of … should be" frame, so the pattern names `input length`.
+    "range of input length should be",
+    # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
+    "must be less than max_seq_len",
 )
 
+# Invalid-key rejections some providers return as HTTP 400 instead of 401: xAI's generic
+# ``invalid-argument`` ("Incorrect API key provided"), Google's ``INVALID_ARGUMENT`` with
+# ``details[].reason == API_KEY_INVALID`` ("API key not valid").
+_400_AUTH_PATTERNS = (
+    "incorrect api key provided", "api key not valid", "api_key_invalid",
+    # LiteLLM proxy without a database: a virtual key it cannot look up, or no key at all (#150575).
+    "no connected db", "no api key passed in",
+)
+# Google's machine-readable ErrorInfo reason; the human message can be a bare "Bad Request" (#150942).
+_400_AUTH_ERROR_INFO_REASONS = frozenset({"API_KEY_INVALID"})
+
+
+def _error_info_reasons(body: Any) -> set[str]:
+    """``reason`` of every ``google.rpc.ErrorInfo``-shaped entry in ``error.details``."""
+    details = _error_obj(body).get("details")
+    return {str(d.get("reason")) for d in details if isinstance(d, dict)} if isinstance(details, list) else set()
+
 # Last entry: OpenRouter 404 when no endpoint supports tool calling —
-# model_not_found triggers fallback instead of burning retries (#58446).
+# model_not_found triggers fallback instead of burning retries.
 # Codex ChatGPT-account entitlement 400 — the account can never use the named slug (#71970, #106475).
 CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER = "model is not supported when using codex with a chatgpt account"
 
@@ -1437,6 +1467,11 @@ def _classify_400(c: _Ctx) -> Verdict:
     # INVALID_REQUEST_BODY and Z.AI's "request size exceeds the limit" trips "exceeds the limit".
     if _is_byte_size_limit_message(msg):
         return _V_PAYLOAD_TOO_LARGE
+    # Invalid API key reported as 400 (xAI ``invalid-argument``, Google ``INVALID_ARGUMENT`` +
+    # ``API_KEY_INVALID``): the credential is bad, so rotate/fall back as a 401 would. Must precede
+    # request-validation and the generic format_error tail, which neither rotate the pool nor name the key.
+    if any(p in msg for p in _400_AUTH_PATTERNS) or _error_info_reasons(c.body) & _400_AUTH_ERROR_INFO_REASONS:
+        return _V_AUTH_ROTATE
     # Before overflow: GPT-5's "Unsupported parameter: 'max_tokens'" contains it.
     if any(p in msg for p in _400_VALIDATION_PATTERNS) or code in _400_VALIDATION_CODES:
         return _V_FORMAT_ERROR
@@ -1472,6 +1507,8 @@ def _classify_image_tool_422(c: _Ctx) -> Verdict:
     """422: pydantic relays report the same content-field shapes as 400 (#104731, #112473)."""
     if _oversized_message_content_rejection(c.body):
         return _V_IMAGE_TOO_LARGE
+    if any(p in c.msg for p in _TGI_OVERFLOW_PATTERNS):
+        return _V_CONTEXT_OVERFLOW
     return _first_match(c.msg, _IMAGE_TOOL_RULES) or _V_FORMAT_ERROR
 
 

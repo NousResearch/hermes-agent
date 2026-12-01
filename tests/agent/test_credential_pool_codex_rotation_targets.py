@@ -112,3 +112,20 @@ def test_unmatched_401_rotation_refreshes_an_expired_codex_token(load, monkeypat
 
     assert nxt is not None and len(posts) == 1 and lock_free == [True]
     assert not auth_codex._codex_access_token_is_expiring(nxt.access_token, 0)
+
+
+def test_rotation_never_returns_a_row_removed_during_its_refresh(load, monkeypatch):
+    def remove_while_refreshing(access_token, refresh_token, **_kw):
+        if refresh_token == "rt-0":  # `hermes auth remove` from another thread lands mid-refresh
+            with pool._lock:
+                pool._entries = [e for e in pool._entries if e.id != "codex-0"]
+        return {"access_token": _jwt("same", 7200), "refresh_token": refresh_token + "-next"}
+
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", remove_while_refreshing)
+    pool = load([_row(0, _jwt("same", -60)), _row(1, _jwt("same", -60))])
+
+    nxt = pool.mark_exhausted_and_rotate(
+        status_code=401, error_context={"reason": "unauthorized"}, api_key_hint="expired-bearer")
+
+    assert nxt is not None and nxt.id == "codex-1"
+    assert [e.id for e in pool.entries()] == ["codex-1"]

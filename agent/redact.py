@@ -21,7 +21,9 @@ from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
+from agent.redact_cdp_path import mask_cdp_path_tokens
 from agent.redact_discord import _redact_discord_tokens
+from agent.redact_field_dumps import _LABELLED_FIELD_RE, _YAML_CFG_NAMES
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     redact_credential_store_lines,
@@ -183,9 +185,7 @@ _PREFIX_PATTERNS = [
     # prefix, so the charset stays broad and the length floor does the discriminating.
     r"am_(?:org_)?[A-Za-z0-9]{20,}",
     r"sk_[A-Za-z0-9_]{10,}",            # ElevenLabs TTS key (sk_ underscore, not sk- dash)
-    # Tavily keys may have short hyphen-delimited segments before a long opaque body.
-    # Requiring that final body keeps package names and placeholders out (#156299).
-    r"tvly-(?:[A-Za-z0-9]{1,8}-){0,3}[A-Za-z0-9]{10,}",
+    r"tvly-(?:[A-Za-z0-9]{1,8}-){0,3}[A-Za-z0-9]{10,}",  # Tavily key: short segments, long final body (#156299)
     r"exa_[A-Za-z0-9]{10,}",            # Exa search API key
     r"gsk_[A-Za-z0-9]{10,}",            # Groq Cloud API key
     r"syt_[A-Za-z0-9]{10,}",            # Matrix access token
@@ -334,10 +334,6 @@ _CFG_ANCHORED_RE = re.compile(
 # An unterminated quote masks to end-of-line; no branch crosses LF or CRLF.
 # NOTE(perf): possessive where the successor is disjoint; the leading class
 # stays backtrackable (see _CFG_DOTTED_RE).
-_YAML_CFG_NAMES = (
-    r"(?:api[ _.\-]?key|token|secret|passwd|password|credential"
-    r"|client[ _.\-]?key[ _.\-]?data|(?:private|signing|encryption|master|hmac)[ _.\-]?key)"
-)
 _YAML_ASSIGN_RE = re.compile(
     rf"(^[ \t]*+{_LINE_NUMBER_GUTTER}[A-Za-z0-9_.\-]*{_YAML_CFG_NAMES}[A-Za-z0-9_.\-]*+)(:[ \t]*+)"
     r"(\"(?:\\[^\r\n]|[^\"\\\r\n])*\"|'(?:''|[^'\r\n])*'|['\"][^\r\n]*|[^\s&]++)",
@@ -345,16 +341,6 @@ _YAML_ASSIGN_RE = re.compile(
 )
 
 _YAML_CFG_WORD_RE = re.compile(_YAML_CFG_NAMES, re.IGNORECASE)
-
-# Only the explicit dump label is allowed; never relax the YAML prose anchor.
-_LABELLED_FIELD_RE = re.compile(
-    rf"(^[ \t]{{0,64}}{_LINE_NUMBER_GUTTER}(?:db[ \t]{{1,8}})?field[ \t]{{1,8}}"
-    rf"[A-Za-z0-9_.\-]{{0,64}}{_YAML_CFG_NAMES}[A-Za-z0-9_.\-]{{0,64}})"
-    r"(:[ \t]{0,16}(?:[A-Za-z][A-Za-z0-9_\[\],.]{0,63}[ \t]{0,16}=[ \t]{0,16}|(?=['\"])))"
-    r"(\"(?:\\[^\r\n]|[^\"\\\r\n])*+\"|'(?:''|[^'\r\n])*+'|['\"][^\r\n]*+"
-    r"|<[^<>\r\n]{1,128}>|\$\{[^}\r\n]{1,128}\}|[^\s&]++)",
-    re.IGNORECASE | re.MULTILINE,
-)
 
 # Word-boundary validation for the key patterns above: their classes allow
 # arbitrary affixes (``client_secret``, ``s3.secret-key``), which also matched
@@ -778,9 +764,6 @@ _SIGNAL_PHONE_RE = re.compile(r"(?<![0-9A-Za-z_.])(\+[1-9]\d{6,14})(?![A-Za-z0-9
 # (DB protocols are covered by _DB_CONNSTR_RE).
 _URL_WITH_QUERY_RE = re.compile(r"(https?|wss?|ftp)://([^\s/?#]+)([^\s?#]*)\?([^\s#]+)(#\S*)?")
 _URL_USERINFO_RE = re.compile(r"(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@")
-# Token-in-path CDP gateways (``https://cdp.example.com/<token>``, or urllib3's ``with url: /<token>/...``): mask a 32+ char path
-# segment, never the host after ``//``; keep Chrome's own ``/devtools/<kind>/<id>``, whose id is a UUID or 32 hex chars.
-_CDP_PATH_TOKEN_RE = re.compile(r"(/devtools/[a-z_]+/(?:[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|[0-9A-Fa-f]{32}))(?![^/\s?#'\"<>])|(?<=/)(?<!://)[^/\s?#'\"<>]{32,}")
 
 # Strict provider-egress URL redaction: delimiters stay in capture groups so the
 # query/fragment layout is preserved byte-for-byte; the key is decoded
@@ -1270,7 +1253,7 @@ def redact_cdp_url(value: object) -> str:
         lambda m: f"{m.group(1)}://{m.group(2)}{m.group(3)}?{_redact_query_string(m.group(4))}{m.group(5) or ''}",
         text,
     )
-    text = _CDP_PATH_TOKEN_RE.sub(lambda m: m.group(1) or "***", text)
+    text = mask_cdp_path_tokens(text)
     return _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}://{m.group(2)}:***@", text)
 
 
@@ -1431,9 +1414,8 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
                 return m.group(0)
             if labelled and not _key_has_secret_keyword(key):
                 return m.group(0)
-            policy_key = key
-            if labelled and "=" in sep and not _has_password_keyword(key):
-                policy_key = "api_token"
+            # A typed dump's ``= value`` is judged as a token value, whatever its key's name exemptions.
+            policy_key = "api_token" if labelled and "=" in sep and not _has_password_keyword(key) else key
             if not _should_redact_assignment(policy_key, inner, check_keyword=True):
                 return m.group(0)
             return f"{key}{sep}{quote}{mask(inner)}{quote}"

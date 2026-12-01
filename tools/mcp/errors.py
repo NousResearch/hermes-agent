@@ -157,7 +157,7 @@ def _credentials_rejected_error(server_name: str, rejection: dict) -> Optional[M
     return McpCredentialsRejectedError(
         f"MCP server '{server_name}': credentials rejected (HTTP {status} from {method} {url}"
         f"{': ' + body if body else ''}); update the Authorization header or token for this server in "
-        "config.yaml or .env, then run /reload-mcp", status=status)
+        "config.yaml or .env, then run /reload mcp", status=status)
 
 
 def _unwrap_exception_group(exc: BaseException) -> BaseException:

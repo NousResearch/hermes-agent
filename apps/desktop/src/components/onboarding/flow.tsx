@@ -27,7 +27,7 @@ import {
 } from '@/store/onboarding'
 
 import { DecodedLabel, GlyphText, HackeryButton, useScramble } from './glyph'
-import { providerTitle } from './providers'
+import { GOOGLE_UNPAID_TERMS_URL, isGoogleAccountProvider, providerTitle } from './providers'
 
 export function FlowPanel({
   ctx,
@@ -118,10 +118,18 @@ export function FlowPanel({
   }
 
   if (flow.status === 'external_pending') {
+    const isGoogle = isGoogleAccountProvider(flow.provider)
+
     return (
       <Step title={t.onboarding.signInWith(title)}>
         <p className="text-sm text-muted-foreground">{t.onboarding.externalPending(title)}</p>
         <CodeBlock copied={flow.copied} onCopy={() => void copyExternalCommand()} text={flow.provider.cli_command} />
+        {isGoogle ? (
+          <p className="text-xs text-muted-foreground">
+            {t.onboarding.googleUltra.unpaidTermsNotice}{' '}
+            <DocsLink href={GOOGLE_UNPAID_TERMS_URL}>{t.onboarding.googleUltra.unpaidTermsLink}</DocsLink>
+          </p>
+        ) : null}
         <FlowFooter
           left={
             flow.provider.docs_url ? (

@@ -18,6 +18,21 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   featuredPitch: 'Одна подписка, 300+ передовых моделей — рекомендуемый способ запускать Hermes',
   fireworksPitch: 'Прямой API моделей — передовые модели на хостинге Fireworks',
   openRouterPitch: 'Один ключ, сотни моделей — надёжный вариант по умолчанию',
+  googleUltra: {
+    headline: 'Используйте ваш Google AI Ultra plan',
+    combinedSummary: 'Google (Google AI Ultra plan или Gemini API key)',
+    signInRow: 'Sign in with Google (AI Ultra)',
+    usingPlan: 'Используется ваш Google AI Ultra plan',
+    unpaidTermsNotice: 'Запросы регулируются условиями Gemini API:',
+    unpaidTermsLink: 'Unpaid Services Terms',
+    accountConnections: 'Google Account Connections',
+    aiPlans: 'Google AI plans',
+    userGuide: 'Подробнее',
+    signOutLocal: 'Выйти на этом устройстве',
+    disconnectAccount: 'Отключить Google Account',
+    signOutConfirm: 'Подключение Google Account на других устройствах сохранится.',
+    disconnectConfirm: 'Доступ Hermes в Google будет отозван, а учётные данные на этом устройстве удалены.'
+  },
   apiKeyOptions: {
     fireworks: {
       short: 'прямой API моделей',

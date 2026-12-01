@@ -300,6 +300,21 @@ export const zhHantBoot = {
     localModelsTitle: '本地執行模型',
     localModelsPitch: '無需帳號——下載模型，在本機執行',
     openRouterPitch: '一個金鑰，數百個模型 — 穩定的預設選擇',
+    googleUltra: {
+      headline: '使用您的 Google AI Ultra plan',
+      combinedSummary: 'Google (Google AI Ultra plan 或 Gemini API key)',
+      signInRow: 'Sign in with Google (AI Ultra)',
+      usingPlan: '正在使用您的 Google AI Ultra plan',
+      unpaidTermsNotice: '請求遵循 Gemini API',
+      unpaidTermsLink: 'Unpaid Services Terms',
+      accountConnections: 'Google Account Connections',
+      aiPlans: 'Google AI plans',
+      userGuide: '瞭解詳情',
+      signOutLocal: '在此裝置登出',
+      disconnectAccount: '中斷連結 Google Account',
+      signOutConfirm: '其他裝置上的 Google 帳號連結仍會保持有效。',
+      disconnectConfirm: '這會撤銷 Google 上 Hermes 的存取權並移除此裝置上的憑證。'
+    },
     apiKeyOptions: {
       fireworks: { short: '直接模型 API', description: '直接存取 Fireworks AI 託管的模型。' },
       openrouter: { short: '一個金鑰，多個模型', description: '用一個金鑰存取數百個模型。適合新安裝的預設選擇。' },

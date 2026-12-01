@@ -291,6 +291,15 @@ class ProviderProfile:
     start_device_login: Callable[[], Any] | None = None
     poll_device_login: Callable[[Any], Any] | None = None
     save_device_login: Callable[[Any], None] | None = None
+    # In-app PKCE browser sign-in (Desktop "Continue with Google" / PKCE card):
+    # ``start_pkce_login()`` binds loopback + builds authorize_url and returns a session handle
+    # supporting ``wait_and_complete`` / ``submit_code`` / ``close``.
+    start_pkce_login: Callable[[], Any] | None = None
+    # ``disconnect_account(mode="disconnect", sub=None) -> Mapping``: split local sign-out
+    # (``mode="sign_out"``) vs remote revocation + local wipe (``mode="disconnect"``) for Desktop/API.
+    disconnect_account: Callable[..., Any] | None = None
+    # Proactive OAuth refresh skew in seconds before ``expires_at_ms``; None = pool default (120 s).
+    proactive_refresh_margin_seconds: int | None = None
     # ``model_setup_flow(config, current_model, args)``: this provider's own ``hermes model`` step
     # (credential prompt, catalog, persist); None = the generic flow for its auth_type.
     model_setup_flow: Callable[[Any, str, Any], Any] | None = None

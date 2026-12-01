@@ -398,3 +398,48 @@ def _profile_device_poller(session_id: str, sess: dict[str, Any]) -> None:
             sess["error_message"] = result.get("message") or _DEVICE_LOGIN_ENDINGS.get(status) or "Sign-in failed"
             return
         profile.save_device_login(result.get("credential"))
+
+
+@_oauth_poller("provider-pkce")
+def _profile_pkce_poller(session_id: str, sess: dict[str, Any]) -> None:
+    """Wait for a loopback PKCE callback owned by a provider profile's ``start_pkce_login``."""
+    from hermes_cli.auth_oauth_pkce_plugin import OAuthLoginCancelled
+    from hermes_cli.web_server_profiles import _profile_scope
+
+    pkce_session = sess.get("_pkce_session")
+    on_complete = sess.get("_on_pkce_complete")
+    if pkce_session is None:
+        return
+
+    def _is_cancelled() -> bool:
+        with _oauth_sessions_lock:
+            return bool(sess.get("cancelled") or sess.get("status") != "pending")
+
+    try:
+        tokens = pkce_session.wait_for_callback(cancelled=_is_cancelled)
+    except OAuthLoginCancelled as exc:
+        with _oauth_sessions_lock:
+            sess["status"] = "denied"
+            sess["error_message"] = str(exc)
+        return
+
+    if tokens is None:
+        with _oauth_sessions_lock:
+            if sess.get("cancelled") and sess.get("status") == "pending":
+                sess["status"] = "cancelled"
+        return
+
+    with _profile_scope(sess.get("profile")), _oauth_sessions_lock:
+        if sess.get("cancelled"):
+            sess["status"] = "cancelled"
+            return
+        if sess.get("status") != "pending":
+            return
+        if callable(on_complete):
+            meta = on_complete(tokens) or {}
+            email = meta.get("account_email") or meta.get("email")
+            if email:
+                sess["account_email"] = email
+        from hermes_cli.auth import mark_provider_active_if_unset
+
+        mark_provider_active_if_unset(sess["provider"])

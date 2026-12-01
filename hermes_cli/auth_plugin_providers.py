@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 # ``openrouter not in PROVIDER_REGISTRY``.
 _REGISTRY_PLUGIN_SKIP = frozenset({"kimi-coding", "kimi-coding-cn", "zai", "openrouter", "custom"})
 
-PLUGIN_AUTH_ACTIONS = ("add", "status", "logout", "refresh")
+PLUGIN_AUTH_ACTIONS = ("add", "status", "logout", "disconnect", "refresh")
 
 # Names whose PROVIDER_REGISTRY row came from a plugin profile (not the built-in rows). Only these
 # can be "OAuth-shaped with nobody to log them in": a bundled OAuth provider (nous, openai-codex …)

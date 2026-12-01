@@ -927,7 +927,7 @@ def _auth_store_logged_in(auth_file: Path, registry, strict_profile_scope: bool)
         if active and not (
             strict_profile_scope and active_config and active_config.auth_type == "api_key"
         ):
-            return bool(get_auth_status(active).get("logged_in"))
+            return bool((st := get_auth_status(active)).get("logged_in") or st.get("needs_refresh"))
     except Exception:
         pass
     return False

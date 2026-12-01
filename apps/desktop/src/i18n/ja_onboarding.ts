@@ -20,6 +20,21 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   localModelsTitle: 'モデルをローカルで実行',
   localModelsPitch: 'アカウント不要——モデルをダウンロードしてこのマシンで実行',
   openRouterPitch: '1 つのキーで数百のモデル — 堅実なデフォルト',
+  googleUltra: {
+    headline: 'Google AI Ultra plan を使用',
+    combinedSummary: 'Google (Google AI Ultra plan または Gemini API key)',
+    signInRow: 'Sign in with Google (AI Ultra)',
+    usingPlan: 'Google AI Ultra plan を使用中',
+    unpaidTermsNotice: 'リクエストには Gemini API の以下が適用されます:',
+    unpaidTermsLink: 'Unpaid Services Terms',
+    accountConnections: 'Google Account Connections',
+    aiPlans: 'Google AI plans',
+    userGuide: '詳細を見る',
+    signOutLocal: 'このデバイスからサインアウト',
+    disconnectAccount: 'Google Account の接続を解除',
+    signOutConfirm: '他のデバイスの Google アカウント接続は維持されます。',
+    disconnectConfirm: 'Google 側の Hermes アクセスが取り消され、このデバイスの認証情報が削除されます。'
+  },
   apiKeyOptions: {
     fireworks: {
       short: 'モデル API に直接接続',

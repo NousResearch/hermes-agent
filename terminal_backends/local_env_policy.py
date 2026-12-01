@@ -60,10 +60,14 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     # from here, at import, would re-mirror them over a plugin's own registry entry.
     "NOUS_API_KEY", "QWEN_API_KEY",
     # Hermes' own secrets read in code: the anonymous-inference secret, dashboard auth
-    # (basic, OIDC, drain) and the Google Meet realtime key.
+    # (basic, OIDC, drain), the Google Meet realtime key, and Google Desktop OAuth tokens/DPoP material.
     "HERMES_ANON_API_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
     "HERMES_DASHBOARD_BASIC_AUTH_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_MEET_REALTIME_KEY",
+    "HERMES_GOOGLE_OAUTH_ACCESS_TOKEN", "HERMES_GOOGLE_OAUTH_REFRESH_TOKEN",
+    "HERMES_GOOGLE_OAUTH_CLIENT_SECRET", "HERMES_GOOGLE_DPOP_PRIVATE_JWK",
+    "GOOGLE_OAUTH_ACCESS_TOKEN", "GOOGLE_OAUTH_REFRESH_TOKEN",
+    "GOOGLE_OAUTH_CLIENT_SECRET", "USER_OAUTH_ACCESS_TOKEN",
     # Keys of the ByteRover/RetainDB providers (now Hermes Labs plugins): a profile's .env still loads
     # them, and no OPTIONAL_ENV_VARS row declares them any more.
     "BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL",
@@ -669,6 +673,11 @@ _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     # Remote-compute / infrastructure secrets
     "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "DAYTONA_API_KEY",
+    # Google Desktop OAuth tokens, client secret, and DPoP private JWK
+    "HERMES_GOOGLE_OAUTH_ACCESS_TOKEN", "HERMES_GOOGLE_OAUTH_REFRESH_TOKEN",
+    "HERMES_GOOGLE_OAUTH_CLIENT_SECRET", "HERMES_GOOGLE_DPOP_PRIVATE_JWK",
+    "GOOGLE_OAUTH_ACCESS_TOKEN", "GOOGLE_OAUTH_REFRESH_TOKEN",
+    "GOOGLE_OAUTH_CLIENT_SECRET", "USER_OAUTH_ACCESS_TOKEN",
 }) | _ADAPTER_SECRET_ENV | _left_core_env(secrets_only=True) | _secret_source_bootstrap_env() | DEPLOYMENT_STAMP_ENV
 # ^ every declared adapter secret, every secret source's bootstrap token and every deployment stamp is Tier 1
 _ALWAYS_STRIP_FOLDED: frozenset[str] = frozenset(k.upper() for k in _ALWAYS_STRIP_KEYS)

@@ -10,9 +10,10 @@ factories into the ``ProviderProfile`` hooks::
 Hermes owns the security boundary: HTTPS-only endpoints (plain HTTP only for a loopback-literal host,
 i.e. a local development IdP), token endpoint host checked against the same allowlist as the authorize
 URL BEFORE any request, S256 PKCE, CSRF ``state`` compared in constant time, an RFC 8252 loopback
-listener on the literal ``127.0.0.1`` (explicit port, ``0`` = OS-assigned), persistence as a
-``PooledCredential`` and single-use refresh tokens re-read from the store under the auth lock. No token,
-``state`` or verifier is ever logged.
+listener on the literal ``127.0.0.1`` (explicit port, ``0`` = OS-assigned), manual callback URL paste
+fallback for remote/SSH hosts, clean ``error=access_denied`` cancellation without disturbing existing
+accounts, a 10-minute default timeout, persistence as a ``PooledCredential`` and single-use refresh
+tokens re-read from the store under the auth lock. No token, ``state`` or verifier is ever logged.
 
 Lives in ``hermes_cli`` because everything it drives (loopback helpers, the auth store lock, the pool)
 does; every core import is deferred into the callables so a plugin may import this module while
@@ -23,19 +24,31 @@ from __future__ import annotations
 
 import hmac
 import logging
+import os
 import secrets
+import select
+import sys
+import threading
 import time
 import uuid
 import webbrowser
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
-from urllib.parse import urlencode, urlparse
+from dataclasses import dataclass, field, replace
+from http.server import BaseHTTPRequestHandler
+from typing import Any, Callable, Mapping, Optional
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
+
+from hermes_cli.auth_constants import AuthError
 
 logger = logging.getLogger(__name__)
 
 POOL_SOURCE = "manual:loopback_pkce"  # ``manual:`` prefix = never pruned by load_pool() re-seeding
 _LOOPBACK_LITERALS = frozenset({"127.0.0.1", "::1"})
 REDIRECT_HOSTS = frozenset({"127.0.0.1", "localhost"})
+DEFAULT_OAUTH_TIMEOUT_SECONDS = 600.0  # 10 minutes (allows time for account/plan checkout)
+
+
+class OAuthLoginCancelled(AuthError):
+    """Neutral retryable cancellation when the user declines OAuth consent (``error=access_denied``)."""
 
 
 @dataclass(frozen=True)
@@ -53,23 +66,24 @@ class OAuthPKCEConfig:
     extra_token_params: Mapping[str, str] = field(default_factory=dict)
     # Hosts the token endpoint may live on; default = the authorize URL's host (and its subdomains).
     allowed_hosts: tuple[str, ...] = ()
-    timeout_seconds: float = 180.0
+    timeout_seconds: float = DEFAULT_OAUTH_TIMEOUT_SECONDS
     label: str = ""
-    # Confidential client behind a broker: called with the grant fields (``grant_type``, ``code`` /
-    # ``refresh_token``, ``redirect_uri``, ``code_verifier``) INSTEAD of POSTing ``token_url``; returns
-    # the token-endpoint JSON or raises ``AuthError``. The broker holds the client secret, so the
-    # plugin owns that transport and ``token_url`` is unused.
+    # Confidential or DPoP-bound client behind a custom transport: called with the grant fields
+    # (``grant_type``, ``code`` / ``refresh_token``, ``redirect_uri``, ``code_verifier``) INSTEAD of
+    # POSTing ``token_url``; returns the token-endpoint JSON or raises ``AuthError``.
     token_request: Optional[Callable[[dict[str, str]], Mapping[str, Any]]] = None
     # Fields added later go last so positional construction of the earlier fields keeps its meaning.
     scope_separator: str = " "  # RFC 6749 says space; a few IdPs (Linear) require a comma-joined list
     # Host written into the redirect URI. The listener always binds 127.0.0.1; "localhost" is for IdPs
     # that refuse IP-address redirect URIs (QuickBooks).
     redirect_host: str = "127.0.0.1"
+    # Generate a fresh 32-byte OIDC ``nonce`` for the authorize URL and pass it to ``token_request``.
+    oidc_nonce: bool = False
+    # Offer manual callback URL paste alongside the loopback listener on remote/headless sessions.
+    allow_manual_callback_paste: bool = True
 
 
-def _err(provider: str, message: str, code: str):
-    from hermes_cli.auth_constants import AuthError
-
+def _err(provider: str, message: str, code: str) -> AuthError:
     return AuthError(f"{provider}: {message}", provider=provider, code=code)
 
 
@@ -90,7 +104,7 @@ def _endpoint_host(provider: str, name: str, url: str) -> str:
 def validate_config(provider: str, cfg: OAuthPKCEConfig) -> None:
     """Refuse a misdeclared config before any network request (login AND refresh call this)."""
     if cfg.token_request is not None:
-        return  # brokered: no client or token endpoint of our own to check
+        return  # custom token transport validates its own endpoints
     if not str(cfg.client_id or "").strip():
         raise _err(provider, "OAuth client_id is missing.", "oauth_client_id_missing")
     authorize_host = _endpoint_host(provider, "authorize_url", cfg.authorize_url)
@@ -106,14 +120,15 @@ def validate_config(provider: str, cfg: OAuthPKCEConfig) -> None:
 
 
 def _post_token(provider: str, cfg: OAuthPKCEConfig, data: dict[str, str], *, code: str) -> dict[str, Any]:
-    """POST the token endpoint (or the plugin's broker) and return the rotated pool fields; the payload
-    is never logged."""
+    """POST the token endpoint (or the plugin's custom transport) and return the rotated pool fields;
+    the payload is never logged."""
     from hermes_cli.auth import _default_verify
     from hermes_cli.auth_constants import httpx
 
     if cfg.token_request is not None:
         return _token_fields(provider, cfg.token_request(dict(data)), data, code)
     body = {**cfg.extra_token_params, **data, "client_id": cfg.client_id}
+    body.pop("nonce", None)  # OIDC nonce is never a standard /token form field
     if cfg.audience:
         body.setdefault("audience", cfg.audience)
     try:
@@ -142,7 +157,7 @@ def _token_fields(provider: str, payload: Mapping[str, Any], data: dict[str, str
     }
 
 
-def _token_http_error(provider: str, response: Any, fallback_code: str):
+def _token_http_error(provider: str, response: Any, fallback_code: str) -> AuthError:
     """Map a failed token HTTP response. A grant-dead JSON ``error`` value becomes the
     error's ``code`` — the pool's plugin recovery treats those codes as terminal. The
     response body is not logged."""
@@ -168,58 +183,480 @@ def _pool_provider(args: Any) -> str:
     return profile.name if profile is not None else raw
 
 
-def login(provider: str, cfg: OAuthPKCEConfig, *, open_browser: bool = True) -> dict[str, Any]:
-    """Run the browser Authorization-Code + PKCE flow; returns the pool fields for the new grant."""
+def parse_oauth_callback_url(
+    callback_url: str,
+    *,
+    expected_state: str,
+    provider: str = "",
+    label: str = "",
+) -> dict[str, Any]:
+    """Parse a manually pasted loopback callback URL into validated callback parameters.
+
+    Verifies ``state`` in constant time before inspecting ``error`` or ``code``. Raises
+    :class:`ValueError` if *callback_url* is not a callback URL with query parameters,
+    :class:`OAuthLoginCancelled` on ``error=access_denied``, and :class:`AuthError` on other
+    callback errors or state mismatch.
+    """
+    cleaned = str(callback_url or "").strip().strip("\"'<>")
+    if not cleaned:
+        raise ValueError("Empty callback URL.")
+    parsed = urlsplit(cleaned)
+    if not parsed.query:
+        raise ValueError("Callback URL must include query parameters (?code=...&state=...).")
+    params = parse_qs(parsed.query)
+    callback = {
+        "code": (params.get("code") or [None])[0],
+        "state": (params.get("state") or [None])[0],
+        "error": (params.get("error") or [None])[0],
+        "error_description": (params.get("error_description") or [None])[0],
+    }
+    _validate_callback_params(provider or "oauth", callback, expected_state=expected_state, label=label)
+    return callback
+
+
+def _validate_callback_params(
+    provider: str,
+    callback: Mapping[str, Any],
+    *,
+    expected_state: str,
+    label: str = "",
+) -> str:
+    """Verify ``state`` in constant time, handle ``error=access_denied``, and return ``code``."""
+    returned_state = str(callback.get("state") or "")
+    if not expected_state or not hmac.compare_digest(returned_state.encode("utf-8"), expected_state.encode("utf-8")):
+        raise _err(provider, "callback state mismatch — the redirect did not come from this login. Aborting.",
+                   "oauth_state_mismatch")
+    error = str(callback.get("error") or "").strip()
+    if error == "access_denied":
+        display = label or provider
+        raise OAuthLoginCancelled(
+            f"{display} sign-in was canceled. Existing accounts were kept unchanged. "
+            f"Run `hermes auth add {provider}` whenever you want to try again.",
+            provider=provider,
+            code="oauth_access_denied",
+            relogin_required=False,
+            retryable=True,
+        )
+    if error:
+        detail = str(callback.get("error_description") or error)
+        raise _err(provider, f"authorization failed: {detail}", "oauth_authorization_denied")
+    code = str(callback.get("code") or "").strip()
+    if not code:
+        raise _err(provider, "callback carried no authorization code.", "oauth_no_code")
+    return code
+
+
+def _make_pkce_callback_handler(
+    expected_path: str, *, display_name: str,
+) -> tuple[type[BaseHTTPRequestHandler], dict[str, Any]]:
+    """Loopback callback handler with neutral copy when the user selects Cancel (``access_denied``)."""
+    result: dict[str, Any] = {"code": None, "state": None, "error": None, "error_description": None}
+    result_lock = threading.Lock()
+
+    class _PKCECallbackHandler(BaseHTTPRequestHandler):
+        timeout = 60
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path != expected_path:
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b"Not found.")
+                return
+
+            params = parse_qs(parsed.query)
+            with result_lock:
+                result.update({key: params.get(key, [None])[0] for key in result})
+                err_val = result["error"]
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            if err_val == "access_denied":
+                heading = f"{display_name} sign-in canceled."
+            elif err_val:
+                heading = f"{display_name} authorization failed."
+            else:
+                heading = f"{display_name} authorization received."
+            self.wfile.write(
+                f"<html><body><h1>{heading}</h1>You can close this tab.</body></html>".encode()
+            )
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    return _PKCECallbackHandler, result
+
+
+def _stdin_supports_poll() -> bool:
+    if os.name != "posix":
+        return False
+    try:
+        return bool(sys.stdin and sys.stdin.isatty() and sys.stdin.fileno() >= 0)
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _extract_manual_callback_params(raw_url: str) -> Optional[dict[str, Any]]:
+    """Parse raw pasted URL into a callback dict without raising on blank/non-URL lines."""
+    cleaned = str(raw_url or "").strip().strip("\"'<>")
+    if not cleaned:
+        return None
+    parsed = urlsplit(cleaned)
+    if not parsed.query:
+        return None
+    params = parse_qs(parsed.query)
+    if not any(params.get(k) for k in ("code", "error", "state")):
+        return None
+    return {
+        "code": (params.get("code") or [None])[0],
+        "state": (params.get("state") or [None])[0],
+        "error": (params.get("error") or [None])[0],
+        "error_description": (params.get("error_description") or [None])[0],
+    }
+
+
+def _await_loopback_or_manual_callback(
+    server: Any,
+    result: dict[str, Any],
+    *,
+    timeout_seconds: float,
+    err: Callable[[str, str], AuthError],
+    timeout_code: str,
+    allow_stdin_paste: bool = False,
+    manual_callback_reader: Optional[Callable[[], Optional[str]]] = None,
+) -> dict[str, Any]:
+    """Serve *server* until a loopback redirect or manual pasted callback URL arrives, or deadline."""
+    from agent.memory_provider import spawn_context_thread
+
+    thread = spawn_context_thread(
+        server.serve_forever,
+        name="oauth-pkce-loopback",
+        daemon=True,
+        kwargs={"poll_interval": 0.05},
+    )
+    thread.start()
+
+    manual_lock = threading.Lock()
+    manual_result: dict[str, Any] = {}
+    reader_stop = threading.Event()
+
+    if manual_callback_reader is not None:
+        def _run_reader() -> None:
+            while not reader_stop.is_set():
+                try:
+                    raw = manual_callback_reader()
+                except (EOFError, KeyboardInterrupt):
+                    return
+                except Exception:  # health: allow BLE001 -- user-supplied reader callback
+                    return
+                if raw is None:
+                    return
+                parsed = _extract_manual_callback_params(raw)
+                if parsed is not None:
+                    with manual_lock:
+                        manual_result.update(parsed)
+                    return
+
+        spawn_context_thread(_run_reader, name="oauth-pkce-manual-paste", daemon=True).start()
+
+    deadline = time.monotonic() + max(0.05, float(timeout_seconds))
+    poll_stdin = allow_stdin_paste and manual_callback_reader is None and _stdin_supports_poll()
+    try:
+        while time.monotonic() < deadline:
+            if result["code"] or result["error"]:
+                return dict(result)
+            with manual_lock:
+                if manual_result:
+                    return dict(manual_result)
+            if poll_stdin:
+                try:
+                    ready, _, _ = select.select([sys.stdin], [], [], 0.05)
+                except (OSError, ValueError):
+                    poll_stdin = False
+                    ready = []
+                if ready:
+                    line = sys.stdin.readline()
+                    if not line:
+                        poll_stdin = False
+                    else:
+                        parsed = _extract_manual_callback_params(line)
+                        if parsed is not None:
+                            return parsed
+                        if line.strip():
+                            print("Paste the full callback URL containing ?code=...&state=... (or wait for browser redirect):")
+                continue
+            time.sleep(0.05)
+    finally:
+        reader_stop.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=1.0)
+    raise err("Authorization timed out waiting for the local callback.", timeout_code)
+
+
+def _print_manual_paste_hint(redirect_uri: str) -> None:
+    print(
+        "If you cannot forward the loopback port (for example on a remote VM or container),\n"
+        "complete sign-in in your local browser; after the browser shows a connection-refused\n"
+        f"page for {redirect_uri}?code=...&state=..., copy the full URL from the address bar\n"
+        "and paste it here:\n"
+    )
+
+
+class PKCELoopbackSession:
+    """In-flight browser PKCE session backed by a loopback listener plus optional manual callback submit."""
+
+    def __init__(
+        self,
+        *,
+        provider: str,
+        cfg: OAuthPKCEConfig,
+        server: Any,
+        result: dict[str, Any],
+        auth_url: str,
+        redirect_uri: str,
+        verifier: str,
+        state: str,
+        nonce: str,
+    ) -> None:
+        self.provider = provider
+        self.cfg = cfg
+        self._server = server
+        self._result = result
+        self.auth_url = auth_url
+        self.redirect_uri = redirect_uri
+        self._verifier = verifier
+        self._state = state
+        self._nonce = nonce
+        self.expires_in = int(cfg.timeout_seconds)
+        self.poll_interval = 2
+        self._lock = threading.Lock()
+        self._serving = False
+        self._closed = False
+        self._exchanged = False
+
+    def _exchange_callback(self, callback: Mapping[str, Any]) -> dict[str, Any]:
+        code = _validate_callback_params(
+            self.provider,
+            callback,
+            expected_state=self._state,
+            label=self.cfg.label or self.provider,
+        )
+        return self._exchange_code(code)
+
+    def _exchange_code(self, code: str) -> dict[str, Any]:
+        with self._lock:
+            if self._exchanged:
+                raise _err(self.provider, "Authorization code was already exchanged.", "oauth_already_exchanged")
+            self._exchanged = True
+        grant: dict[str, str] = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": self.redirect_uri,
+            "code_verifier": self._verifier,
+        }
+        if self.cfg.oidc_nonce and self._nonce and self.cfg.token_request is not None:
+            grant["nonce"] = self._nonce
+        return _post_token(self.provider, self.cfg, grant, code="oauth_token_exchange_failed")
+
+    def wait_for_callback(self, *, cancelled: Optional[Callable[[], bool]] = None) -> Optional[dict[str, Any]]:
+        """Serve the loopback listener until a callback arrives, *cancelled* becomes True, or timeout."""
+        from agent.memory_provider import spawn_context_thread
+
+        with self._lock:
+            if self._closed or self._exchanged:
+                return None
+            self._serving = True
+
+        thread = spawn_context_thread(
+            self._server.serve_forever,
+            name="oauth-pkce-loopback",
+            daemon=True,
+            kwargs={"poll_interval": 0.05},
+        )
+        thread.start()
+        deadline = time.monotonic() + max(0.05, float(self.cfg.timeout_seconds))
+        try:
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if self._closed or self._exchanged:
+                        return None
+                if cancelled is not None and cancelled():
+                    return None
+                if self._result["code"] or self._result["error"]:
+                    return self._exchange_callback(dict(self._result))
+                time.sleep(0.05)
+        finally:
+            self.close()
+            thread.join(timeout=1.0)
+        raise _err(self.provider, "Authorization timed out waiting for the local callback.", "oauth_callback_timeout")
+
+    def submit_code(self, raw_code_or_url: str) -> dict[str, Any]:
+        """Exchange either a pasted loopback callback URL (``?code=...&state=...``) or a bare auth code."""
+        cleaned = str(raw_code_or_url or "").strip().strip("\"'<>")
+        if not cleaned:
+            raise _err(self.provider, "Authorization code or callback URL is required.", "oauth_no_code")
+        try:
+            parsed = _extract_manual_callback_params(cleaned)
+            if parsed is not None:
+                return self._exchange_callback(parsed)
+            return self._exchange_code(cleaned)
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            serving = self._serving
+        if serving:
+            try:
+                self._server.shutdown()
+            except (OSError, RuntimeError):
+                logger.debug("Loopback PKCE server shutdown ignored error", exc_info=True)
+        try:
+            self._server.server_close()
+        except (OSError, RuntimeError):
+            logger.debug("Loopback PKCE server close ignored error", exc_info=True)
+
+
+def start_pkce_session(provider: str, cfg: OAuthPKCEConfig) -> PKCELoopbackSession:
+    """Bind the loopback callback server and construct the PKCE authorize URL for in-app/Desktop flows."""
     from hermes_cli.auth_device_flow import (
-        _bind_loopback_callback_server, _can_open_graphical_browser, _make_loopback_callback_handler,
-        _pkce_code_challenge, _pkce_code_verifier, _print_loopback_ssh_hint, _serve_loopback_callback)
+        _bind_loopback_callback_server,
+        _pkce_code_challenge,
+        _pkce_code_verifier,
+    )
 
     validate_config(provider, cfg)
     path = cfg.redirect_path if cfg.redirect_path.startswith("/") else f"/{cfg.redirect_path}"
     err = lambda message, code: _err(provider, message, code)
-    handler_cls, result = _make_loopback_callback_handler(path, display_name=cfg.label or provider)
+    display_name = cfg.label or provider
+    handler_cls, result = _make_pkce_callback_handler(path, display_name=display_name)
     server = _bind_loopback_callback_server(
         "127.0.0.1", int(cfg.redirect_port), handler_cls, err=err, bind_failed_code="oauth_callback_bind_failed")
     redirect_uri = f"http://{cfg.redirect_host}:{server.server_address[1]}{path}"
     verifier = _pkce_code_verifier()
     state = secrets.token_urlsafe(32)
+    nonce = ""
     params = {
-        **cfg.extra_authorize_params, "client_id": cfg.client_id, "response_type": "code",
-        "redirect_uri": redirect_uri, "state": state, "code_challenge": _pkce_code_challenge(verifier),
-        "code_challenge_method": "S256"}
+        **cfg.extra_authorize_params,
+        "client_id": cfg.client_id,
+        "response_type": "code",
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "code_challenge": _pkce_code_challenge(verifier),
+        "code_challenge_method": "S256",
+    }
+    if cfg.oidc_nonce:
+        nonce = str(cfg.extra_authorize_params.get("nonce") or "").strip() or secrets.token_urlsafe(32)
+        params["nonce"] = nonce
+    if cfg.scopes:
+        params["scope"] = cfg.scope_separator.join(cfg.scopes)
+    if cfg.audience:
+        params["audience"] = cfg.audience
+    authorize_url = f"{cfg.authorize_url}{'&' if urlparse(cfg.authorize_url).query else '?'}{urlencode(params)}"
+    return PKCELoopbackSession(
+        provider=provider,
+        cfg=cfg,
+        server=server,
+        result=result,
+        auth_url=authorize_url,
+        redirect_uri=redirect_uri,
+        verifier=verifier,
+        state=state,
+        nonce=nonce,
+    )
+
+
+def login(
+    provider: str,
+    cfg: OAuthPKCEConfig,
+    *,
+    open_browser: bool = True,
+    manual_callback_reader: Optional[Callable[[], Optional[str]]] = None,
+) -> dict[str, Any]:
+    """Run the browser Authorization-Code + PKCE flow; returns the pool fields for the new grant."""
+    from hermes_cli.auth_device_flow import (
+        _bind_loopback_callback_server,
+        _can_open_graphical_browser,
+        _is_remote_session,
+        _pkce_code_challenge,
+        _pkce_code_verifier,
+        _print_loopback_ssh_hint,
+    )
+
+    validate_config(provider, cfg)
+    path = cfg.redirect_path if cfg.redirect_path.startswith("/") else f"/{cfg.redirect_path}"
+    err = lambda message, code: _err(provider, message, code)
+    display_name = cfg.label or provider
+    handler_cls, result = _make_pkce_callback_handler(path, display_name=display_name)
+    server = _bind_loopback_callback_server(
+        "127.0.0.1", int(cfg.redirect_port), handler_cls, err=err, bind_failed_code="oauth_callback_bind_failed")
+    redirect_uri = f"http://{cfg.redirect_host}:{server.server_address[1]}{path}"
+    verifier = _pkce_code_verifier()
+    state: Optional[str] = secrets.token_urlsafe(32)
+    nonce = ""
+    params = {
+        **cfg.extra_authorize_params,
+        "client_id": cfg.client_id,
+        "response_type": "code",
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "code_challenge": _pkce_code_challenge(verifier),
+        "code_challenge_method": "S256",
+    }
+    if cfg.oidc_nonce:
+        nonce = str(cfg.extra_authorize_params.get("nonce") or "").strip() or secrets.token_urlsafe(32)
+        params["nonce"] = nonce
     if cfg.scopes:
         params["scope"] = cfg.scope_separator.join(cfg.scopes)
     if cfg.audience:
         params["audience"] = cfg.audience
     authorize_url = f"{cfg.authorize_url}{'&' if urlparse(cfg.authorize_url).query else '?'}{urlencode(params)}"
 
-    print(f"\nOpen this URL to authorize Hermes with {cfg.label or provider}:\n  {authorize_url}\n")
+    remote_or_headless = _is_remote_session() or not open_browser or not _can_open_graphical_browser()
+    allow_paste = bool(cfg.allow_manual_callback_paste and (manual_callback_reader is not None or remote_or_headless))
+
+    print(f"\nOpen this URL to authorize Hermes with {display_name}:\n  {authorize_url}\n")
     print(f"Waiting for callback on {redirect_uri} (timeout {int(cfg.timeout_seconds)}s, Ctrl+C to cancel)...")
     _print_loopback_ssh_hint(redirect_uri)
+    if allow_paste:
+        _print_manual_paste_hint(redirect_uri)
     if open_browser and _can_open_graphical_browser():
         try:
             webbrowser.open(authorize_url)
         except Exception:
             print("Could not open the browser automatically; use the URL above.")
     try:
-        callback = _serve_loopback_callback(
-            server, result, timeout_seconds=cfg.timeout_seconds, err=err, timeout_code="oauth_callback_timeout")
+        callback = _await_loopback_or_manual_callback(
+            server,
+            result,
+            timeout_seconds=cfg.timeout_seconds,
+            err=err,
+            timeout_code="oauth_callback_timeout",
+            allow_stdin_paste=allow_paste,
+            manual_callback_reader=manual_callback_reader,
+        )
     except KeyboardInterrupt:
+        state = None
         print("\nLogin cancelled.")
         raise SystemExit(130)
 
-    if callback.get("error"):
-        raise err(f"authorization failed: {callback.get('error_description') or callback['error']}",
-                  "oauth_authorization_denied")
-    if not hmac.compare_digest(str(callback.get("state") or ""), state):
-        raise err("callback state mismatch — the redirect did not come from this login. Aborting.",
-                  "oauth_state_mismatch")
-    code = str(callback.get("code") or "").strip()
-    if not code:
-        raise err("callback carried no authorization code.", "oauth_no_code")
-    return _post_token(provider, cfg, {
-        "grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri, "code_verifier": verifier,
-    }, code="oauth_token_exchange_failed")
+    expected_state = state or ""
+    state = None  # clear pending state once callback finishes
+    code = _validate_callback_params(provider, callback, expected_state=expected_state, label=display_name)
+    grant: dict[str, str] = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+        "code_verifier": verifier,
+    }
+    if cfg.oidc_nonce and nonce and cfg.token_request is not None:
+        grant["nonce"] = nonce
+    return _post_token(provider, cfg, grant, code="oauth_token_exchange_failed")
 
 
 def _is_usable(access_token: Any, expires_at_ms: Any, now_ms: int) -> bool:
@@ -235,12 +672,26 @@ def pkce_auth_handler(cfg: OAuthPKCEConfig) -> Callable[[str, Any], bool]:
 
         provider = _pool_provider(args)
         if action == "add":
-            tokens = login(provider, cfg, open_browser=not getattr(args, "no_browser", False))
+            active_cfg = cfg
+            timeout_arg = getattr(args, "timeout", None)
+            if timeout_arg is not None and float(timeout_arg) > 0:
+                active_cfg = replace(cfg, timeout_seconds=float(timeout_arg))
+            try:
+                tokens = login(
+                    provider,
+                    active_cfg,
+                    open_browser=not getattr(args, "no_browser", False),
+                    manual_callback_reader=getattr(args, "manual_callback_reader", None),
+                )
+            except OAuthLoginCancelled as exc:
+                print(str(exc))
+                return True
             entry = load_pool(provider).add_entry(PooledCredential(
-                provider=provider, id=uuid.uuid4().hex[:6], label=cfg.label or provider,
+                provider=provider, id=uuid.uuid4().hex[:6], label=active_cfg.label or provider,
                 auth_type=AUTH_TYPE_OAUTH, priority=0, source=POOL_SOURCE, **tokens,
-                extra={"oauth_pkce": {"client_id": cfg.client_id, "scope": cfg.scope_separator.join(cfg.scopes)}}))
-            print(f"Signed in to {cfg.label or provider}; credential {entry.id} added to the pool.")
+                extra={"oauth_pkce": {"client_id": active_cfg.client_id,
+                                      "scope": active_cfg.scope_separator.join(active_cfg.scopes)}}))
+            print(f"Signed in to {active_cfg.label or provider}; credential {entry.id} added to the pool.")
             return True
         if action == "status":
             entries = load_pool(provider).entries()

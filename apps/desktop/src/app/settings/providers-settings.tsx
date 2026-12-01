@@ -7,6 +7,11 @@ import {
   FEATURED_ID,
   FeaturedProviderRow,
   FireworksProviderRow,
+  GOOGLE_ACCOUNT_CONNECTIONS_URL,
+  GOOGLE_AI_PLANS_URL,
+  GOOGLE_UNPAID_TERMS_URL,
+  GOOGLE_USER_GUIDE_URL,
+  isGoogleAccountProvider,
   LocalModelsProviderRow,
   OpenRouterProviderRow,
   ProviderRow,
@@ -155,6 +160,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
 function OAuthPicker({
   disconnecting,
   onDisconnect,
+  onSignOutLocal,
   onTerminalDisconnect,
   onWantApiKey,
   onWantLocalModels,
@@ -163,6 +169,7 @@ function OAuthPicker({
 }: {
   disconnecting: null | string
   onDisconnect: (provider: OAuthProvider) => void
+  onSignOutLocal: (provider: OAuthProvider) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
   onWantApiKey: () => void
   onWantLocalModels: () => void
@@ -223,6 +230,7 @@ function OAuthPicker({
               key={p.id}
               onDisconnect={onDisconnect}
               onSelect={select}
+              onSignOutLocal={onSignOutLocal}
               onTerminalDisconnect={onTerminalDisconnect}
               provider={p}
             />
@@ -255,22 +263,121 @@ function OAuthPicker({
   )
 }
 
+function resolveConnectedGoogleEmail(provider: OAuthProvider, isGoogle: boolean): string | null {
+  if (!isGoogle) {
+    return null
+  }
+
+  const direct = provider.status?.email?.trim() || provider.status?.account_email?.trim()
+
+  if (direct) {
+    return direct
+  }
+
+  const label = provider.status?.source_label?.trim()
+
+  return label && label.includes('@') ? label : null
+}
+
+function GoogleConnectedFooter({
+  canDisconnect,
+  disconnecting,
+  onDisconnect,
+  onSignOutLocal,
+  provider
+}: {
+  canDisconnect: boolean
+  disconnecting: boolean
+  onDisconnect: (provider: OAuthProvider) => void
+  onSignOutLocal: (provider: OAuthProvider) => void
+  provider: OAuthProvider
+}) {
+  const { t } = useI18n()
+  const googleCopy = t.onboarding.googleUltra
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 pb-2.5 text-[0.68rem] leading-4 text-muted-foreground/80">
+      {canDisconnect ? (
+        <>
+          <Button
+            className="h-auto px-0 py-0 text-[0.68rem] leading-4"
+            disabled={disconnecting}
+            onClick={() => onSignOutLocal(provider)}
+            size="inline"
+            type="button"
+            variant="text"
+          >
+            {googleCopy.signOutLocal}
+          </Button>
+          <Button
+            className="h-auto px-0 py-0 text-[0.68rem] leading-4 text-destructive hover:text-destructive/80"
+            disabled={disconnecting}
+            onClick={() => onDisconnect(provider)}
+            size="inline"
+            type="button"
+            variant="text"
+          >
+            {googleCopy.disconnectAccount}
+          </Button>
+        </>
+      ) : null}
+      <a
+        className="underline underline-offset-2 hover:text-foreground"
+        href={GOOGLE_ACCOUNT_CONNECTIONS_URL}
+        rel="noopener noreferrer"
+        target="_blank"
+      >
+        {googleCopy.accountConnections}
+      </a>
+      <a
+        className="underline underline-offset-2 hover:text-foreground"
+        href={GOOGLE_AI_PLANS_URL}
+        rel="noopener noreferrer"
+        target="_blank"
+      >
+        {googleCopy.aiPlans}
+      </a>
+      <a
+        className="underline underline-offset-2 hover:text-foreground"
+        href={GOOGLE_USER_GUIDE_URL}
+        rel="noopener noreferrer"
+        target="_blank"
+      >
+        {googleCopy.userGuide}
+      </a>
+      <a
+        className="underline underline-offset-2 hover:text-foreground"
+        href={GOOGLE_UNPAID_TERMS_URL}
+        rel="noopener noreferrer"
+        target="_blank"
+      >
+        {googleCopy.unpaidTermsLink}
+      </a>
+    </div>
+  )
+}
+
 function ConnectedProviderRow({
   disconnecting,
   onDisconnect,
   onSelect,
+  onSignOutLocal,
   onTerminalDisconnect,
   provider
 }: {
   disconnecting: boolean
   onDisconnect: (provider: OAuthProvider) => void
   onSelect: (provider: OAuthProvider) => void
+  onSignOutLocal: (provider: OAuthProvider) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
   provider: OAuthProvider
 }) {
   const { t } = useI18n()
   const copy = t.settings.providers
+  const googleCopy = t.onboarding.googleUltra
+  const isGoogle = isGoogleAccountProvider(provider)
   const title = providerTitle(provider)
+  const connectedEmail = resolveConnectedGoogleEmail(provider, isGoogle)
   const Trail = provider.flow === 'external' ? Terminal : ChevronRight
   // Hermes can clear this provider's creds via the API.
   const canDisconnect = provider.disconnectable ?? provider.flow !== 'external'
@@ -281,65 +388,81 @@ function ConnectedProviderRow({
   const showHint = !canDisconnect && !terminalDisconnect
 
   return (
-    <div className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-[6px] transition-colors hover:bg-(--ui-control-hover-background)">
-      <RowButton
-        className="min-w-0 px-3 py-2.5 text-left"
-        onClick={() => (terminalDisconnect ? onTerminalDisconnect(provider) : onSelect(provider))}
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-[length:var(--conversation-text-font-size)] font-semibold">{title}</span>
-          <span className="inline-flex shrink-0 items-center gap-1 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-            <Check className="size-3" />
-            {copy.connected}
-          </span>
-        </div>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{t.onboarding.flowSubtitles[provider.flow]}</p>
-        {showHint && (
-          <p className="mt-0.5 truncate text-[0.68rem] leading-5 text-muted-foreground/70">
-            {provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title)}
+    <div className="group rounded-[6px] transition-colors hover:bg-(--ui-control-hover-background)">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
+        <RowButton
+          className="min-w-0 px-3 py-2.5 text-left"
+          onClick={() => (terminalDisconnect ? onTerminalDisconnect(provider) : onSelect(provider))}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[length:var(--conversation-text-font-size)] font-semibold">{title}</span>
+            <span className="inline-flex shrink-0 items-center gap-1 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+              <Check className="size-3" />
+              {copy.connected}
+            </span>
+          </div>
+          {connectedEmail ? (
+            <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{connectedEmail}</p>
+          ) : null}
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            {isGoogle ? googleCopy.usingPlan : t.onboarding.flowSubtitles[provider.flow]}
           </p>
-        )}
-      </RowButton>
-      <div className="flex items-center gap-1 pr-2">
-        {terminalDisconnect ? (
-          <Button
-            aria-label={`${copy.disconnect} ${title} in terminal`}
-            onClick={() => onTerminalDisconnect(provider)}
-            size="icon-xs"
-            type="button"
-            variant="ghost"
-          >
-            <Terminal className="size-4" />
-          </Button>
-        ) : (
-          <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
-        )}
-        {canDisconnect && (
-          <Button
-            aria-label={`${t.common.remove} ${title}`}
-            disabled={disconnecting}
-            onClick={() => onDisconnect(provider)}
-            size="icon-xs"
-            type="button"
-            variant="ghost"
-          >
-            {disconnecting ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
-          </Button>
-        )}
-        {terminalDisconnect && (
-          <Tip label={copy.disconnectInTerminal}>
+          {showHint && (
+            <p className="mt-0.5 truncate text-[0.68rem] leading-5 text-muted-foreground/70">
+              {provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title)}
+            </p>
+          )}
+        </RowButton>
+        <div className="flex items-center gap-1 pr-2">
+          {terminalDisconnect ? (
             <Button
-              aria-label={`${copy.disconnect} ${title}`}
+              aria-label={`${copy.disconnect} ${title} in terminal`}
               onClick={() => onTerminalDisconnect(provider)}
               size="icon-xs"
               type="button"
               variant="ghost"
             >
-              <Trash2 className="size-3" />
+              <Terminal className="size-4" />
             </Button>
-          </Tip>
-        )}
+          ) : (
+            <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
+          )}
+          {canDisconnect && !isGoogle && (
+            <Button
+              aria-label={`${t.common.remove} ${title}`}
+              disabled={disconnecting}
+              onClick={() => onDisconnect(provider)}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              {disconnecting ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
+            </Button>
+          )}
+          {terminalDisconnect && (
+            <Tip label={copy.disconnectInTerminal}>
+              <Button
+                aria-label={`${copy.disconnect} ${title}`}
+                onClick={() => onTerminalDisconnect(provider)}
+                size="icon-xs"
+                type="button"
+                variant="ghost"
+              >
+                <Trash2 className="size-3" />
+              </Button>
+            </Tip>
+          )}
+        </div>
       </div>
+      {isGoogle ? (
+        <GoogleConnectedFooter
+          canDisconnect={canDisconnect}
+          disconnecting={disconnecting}
+          onDisconnect={onDisconnect}
+          onSignOutLocal={onSignOutLocal}
+          provider={provider}
+        />
+      ) : null}
     </div>
   )
 }
@@ -491,13 +614,15 @@ export function ProvidersSettings({
     })
   }
 
-  async function handleDisconnect(provider: OAuthProvider) {
+  async function handleSignOutLocal(provider: OAuthProvider) {
     const name = providerTitle(provider)
+    const googleCopy = t.onboarding.googleUltra
 
     const ok = await confirm({
-      confirmLabel: t.settings.providers.disconnect,
+      confirmLabel: googleCopy.signOutLocal,
+      description: googleCopy.signOutConfirm,
       destructive: true,
-      title: t.settings.providers.removeConfirm(name)
+      title: `${googleCopy.signOutLocal}?`
     })
 
     if (!ok) {
@@ -507,7 +632,50 @@ export function ProvidersSettings({
     setDisconnecting(provider.id)
 
     try {
-      const result = await disconnectOAuthProvider(provider.id, scopeProfile)
+      const result = await disconnectOAuthProvider(provider.id, scopeProfile, { mode: 'sign_out' })
+
+      if (!result?.ok) {
+        notifyError(new Error('No stored credentials were removed'), t.settings.providers.failedRemove(name))
+
+        return
+      }
+
+      notify({
+        durationMs: 3_000,
+        kind: 'success',
+        title: t.settings.providers.removedTitle,
+        message: t.settings.providers.removedMessage(name)
+      })
+      await refreshOAuthProviders().catch(() => undefined)
+    } catch (err) {
+      notifyError(err, t.settings.providers.failedRemove(name))
+    } finally {
+      setDisconnecting(null)
+    }
+  }
+
+  async function handleDisconnect(provider: OAuthProvider) {
+    const name = providerTitle(provider)
+    const isGoogle = isGoogleAccountProvider(provider)
+    const googleCopy = t.onboarding.googleUltra
+
+    const ok = await confirm({
+      confirmLabel: isGoogle ? googleCopy.disconnectAccount : t.settings.providers.disconnect,
+      description: isGoogle ? googleCopy.disconnectConfirm : undefined,
+      destructive: true,
+      title: isGoogle ? `${googleCopy.disconnectAccount}?` : t.settings.providers.removeConfirm(name)
+    })
+
+    if (!ok) {
+      return
+    }
+
+    setDisconnecting(provider.id)
+
+    try {
+      const result = isGoogle
+        ? await disconnectOAuthProvider(provider.id, scopeProfile, { mode: 'disconnect' })
+        : await disconnectOAuthProvider(provider.id, scopeProfile)
 
       if (!result?.ok) {
         notifyError(new Error('No stored credentials were removed'), t.settings.providers.failedRemove(name))
@@ -608,6 +776,7 @@ export function ProvidersSettings({
       <OAuthPicker
         disconnecting={disconnecting}
         onDisconnect={provider => void handleDisconnect(provider)}
+        onSignOutLocal={provider => void handleSignOutLocal(provider)}
         onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}
         onWantApiKey={() => onViewChange('keys')}
         onWantLocalModels={() => onViewChange('local')}

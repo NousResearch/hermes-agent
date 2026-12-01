@@ -20,6 +20,21 @@ export const enOnboarding: Translations['onboarding'] = {
   localModelsTitle: 'Run models locally',
   localModelsPitch: 'No account needed — download a model and run it on this machine',
   openRouterPitch: 'One key, hundreds of models — a solid default',
+  googleUltra: {
+    headline: 'Use your Google AI Ultra plan',
+    combinedSummary: 'Google (Google AI Ultra plan or Gemini API key)',
+    signInRow: 'Sign in with Google (AI Ultra)',
+    usingPlan: 'Using your Google AI Ultra plan',
+    unpaidTermsNotice: 'Requests follow the Gemini API',
+    unpaidTermsLink: 'Unpaid Services Terms',
+    accountConnections: 'Google Account Connections',
+    aiPlans: 'Google AI plans',
+    userGuide: 'Learn more',
+    signOutLocal: 'Sign out on this device',
+    disconnectAccount: 'Disconnect Google Account',
+    signOutConfirm: 'Your Google Account connection on other devices stays active.',
+    disconnectConfirm: "This revokes Hermes' access with Google and removes credentials on this device."
+  },
   apiKeyOptions: {
     fireworks: {
       short: 'direct model API',
@@ -30,7 +45,10 @@ export const enOnboarding: Translations['onboarding'] = {
       description: 'Hosts hundreds of models behind a single key. Good default for new installs.'
     },
     openai: { short: 'GPT-class models', description: 'Direct access to OpenAI models.' },
-    gemini: { short: 'Gemini models', description: 'Direct access to Google Gemini models.' },
+    gemini: {
+      short: 'Gemini API key',
+      description: 'Direct access to Gemini models from Google with a Gemini API key.'
+    },
     xai: { short: 'Grok models', description: 'Direct access to xAI Grok models.' },
     local: {
       short: 'self-hosted',

@@ -76,9 +76,12 @@ export interface ElevenLabsVoicesResponse {
 }
 
 export interface OAuthProviderStatus {
+  /** Signed-in account email when provided by the provider (e.g. Google AI Ultra plan). */
+  account_email?: null | string
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
   account_tier?: null | string
+  email?: null | string
   error?: string
   expires_at?: null | string
   /** Nous only: true when the stored token belongs to a free-tier identity
@@ -116,6 +119,7 @@ export type OAuthStartResponse =
       auth_url: string
       expires_in: number
       flow: 'pkce'
+      poll_interval?: number
       session_id: string
     }
   | {
@@ -128,6 +132,7 @@ export type OAuthStartResponse =
     }
 
 export interface OAuthSubmitResponse {
+  account_email?: null | string
   message?: string
   ok: boolean
   status: 'approved' | 'error'

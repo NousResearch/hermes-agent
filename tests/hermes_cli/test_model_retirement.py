@@ -7,6 +7,7 @@ import pytest
 @pytest.mark.parametrize(("provider", "model", "retired"), [
     ("openai-codex", "gpt-5.5", True),
     ("chatgpt", "openai/gpt-5.4-900k", True),
+    ("openai-codex", "openai:gpt-5.5", True),
     ("openai-api", "gpt-5.5", False),  # API keys are not affected by the ChatGPT-sign-in retirement
 ])
 def test_retired_codex_primary_warns_at_startup_and_in_doctor(provider, model, retired, capsys):

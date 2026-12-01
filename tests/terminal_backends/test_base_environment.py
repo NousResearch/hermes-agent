@@ -98,6 +98,13 @@ def test_prompted_sudo_password_authenticates_once_in_real_local_backend(tmp_pat
     (bin_dir / "sudo").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     assert shutil.which("sudo") == str(bin_dir / "sudo")  # never a host sudo
+    # The backend's login shell rebuilds PATH from the host profile (macOS /etc/profile runs
+    # path_helper, which puts /usr/bin first, so a CI runner's passwordless sudo won), then
+    # sources ~/.profile: put the shim first there, the way a user's own profile orders tools.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".profile").write_text(f'PATH="{bin_dir}:$PATH"; export PATH\n', encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("SUDO_PASSWORD", raising=False)
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     terminal_tool_sudo._reset_cached_sudo_passwords()

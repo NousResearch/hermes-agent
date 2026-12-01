@@ -36,18 +36,18 @@ import { batteryCommand, flagFromArg, indicatorCommand, saveDisplayPref } from '
 // The JSON spellings `session.save` (the pre-export RPC) can honour.
 const LEGACY_SAVE_FORMATS = new Set(['json', 'snapshot'])
 
-/** `/save [format] [filename] [redact|--redact]`: only a trailing token is the redact flag. */
+/** `/save [format] [filename] [redact] [overwrite]`: only trailing tokens are flags (any order). */
 const parseSaveArgs = (arg: string) => {
   const parts = arg.trim().split(/\s+/).filter(Boolean)
-  const redact = /^-{0,2}redact$/i.test(parts.at(-1) ?? '')
+  const flags = new Set<string>()
 
-  if (redact) {
-    parts.pop()
+  while (parts.length && /^-{0,2}(redact|overwrite)$/i.test(parts.at(-1) ?? '')) {
+    flags.add((parts.pop() ?? '').replace(/^-+/, '').toLowerCase())
   }
 
   const [format = 'json', filename] = parts
 
-  return { filename, format, redact }
+  return { filename, format, overwrite: flags.has('overwrite'), redact: flags.has('redact') }
 }
 
 /** `/config`: the projection as indented `key: value` lines (YAML-shaped, like the classic CLI). */
@@ -570,7 +570,7 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
-    help: 'save the conversation: /save [json|md|html] [filename] [redact]',
+    help: 'save the conversation: /save [json|md|html] [filename] [redact] [overwrite]',
     name: 'save',
     run: (arg, ctx) => {
       const hasConversation = ctx.local
@@ -588,7 +588,7 @@ export const coreCommands: SlashCommand[] = [
       // T10: the shared owner renders the transcript (session.export) and Ink writes the file on
       // the user's machine, as the classic CLI's `/save [json|md|html] [filename] [redact]` did.
       // The same verb serves a remote Desktop, where the gateway's disk is not the user's.
-      const { filename, format, redact } = parseSaveArgs(arg)
+      const { filename, format, overwrite, redact } = parseSaveArgs(arg)
 
       if (ctx.gateway.gw?.isCanonical) {
         // The user's folder, fixed now: a local session's cwd, else the launch HERMES_CWD (a remote
@@ -606,7 +606,10 @@ export const coreCommands: SlashCommand[] = [
             }
 
             try {
-              const notice = t('slashCmd.core.save.saved', writeSessionExport(r, filename, cwd))
+              const { kept, path } = writeSessionExport(r, filename, cwd, overwrite)
+
+              const notice =
+                t('slashCmd.core.save.saved', path) + (kept ? `\n${t('slashCmd.core.save.keptExisting', kept)}` : '')
 
               if (!ctx.stale()) {
                 ctx.transcript.sys(notice)

@@ -50,13 +50,15 @@ class CLIBacktrackMixin:
         predicate /undo counts turns with, so an ordinal here is the ordinal it rewinds. An image
         prompt gives what the user typed: the vision note or attach hint the model got is dropped,
         and the image is not re-attached (an armed edit sends text only)."""
-        from session_rules.turns import user_originated_turn_view, typed_prompt_content
+        from session_rules.turns import typed_ask_view, user_originated_turn_view, typed_prompt_content
         from agent.image_routing import split_image_notes
         from hermes_cli.cli_session_mixin import _user_turn_indices
         history = self.conversation_history or []
         prompts = []
         for index in _user_turn_indices(history):
             view = user_originated_turn_view(history[index]) or {}
+            # An image turn's ask, without the recalled memory and notes its parts carry for the model.
+            view = typed_ask_view({**history[index], "content": view.get("content")}) or view
             text = self._undo_content_to_text(typed_prompt_content(view.get("content"), history[index]))
             prompts.append(split_image_notes(text)[0])
         return prompts

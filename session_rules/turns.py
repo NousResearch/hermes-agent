@@ -1,6 +1,6 @@
 """The pure turn policy the store applies inside its transactions, shared by the application and every backend.
 
-Which user rows are human turns (compaction carriers split into their handoff scaffold and live ask, synthetic nudges and display-only rows excluded), how a carrier projects for display, what /retry may resend, how content is sanitized and projected for the durable row, the alternation repair of a replayed transcript, tool-call identity across rows, and the skill-scaffold describer previews use. Standard library and the persistence contracts only.
+Which user rows are human turns (compaction carriers split into their handoff scaffold and live ask, synthetic nudges and display-only rows excluded), how a carrier projects for display, how an image turn shows without its injected context, what /retry may resend, how content is sanitized and projected for the durable row, the alternation repair of a replayed transcript, tool-call identity across rows, and the skill-scaffold describer previews use. Standard library and the persistence contracts only.
 """
 
 from __future__ import annotations
@@ -387,6 +387,51 @@ def typed_prompt_content(content: Any, message: Any) -> Any:
         return [{**part, "text": part["text"].replace(PRE_LLM_BLOCK_WITHHELD_PROMPT, typed)}
                 if isinstance(part, dict) and isinstance(part.get("text"), str) else part for part in content]
     return content
+
+
+def typed_ask_view(message: Any) -> Optional[dict[str, Any]]:
+    """*message* as its user sent it, for transcript views, when it is a user row stamped with ``TYPED_ASK``;
+    else None. The stamp is taken before the turn's injected context (recalled memory, ``pre_llm_call`` and
+    gateway notes) is appended to its parts, so the content ends where the stamped text ends, keeping the
+    image parts right after it (a flattened row's ``[screenshot]`` lines): the row as it would be stored had
+    nothing been injected. Content that does not lead with the stamp (a TUI turn's submit-time row, which
+    the persist override reshapes) shows the stamp. Model-facing readers keep ``content`` (#119190)."""
+    ask = _display_metadata_str(message, TYPED_ASK)
+    if ask is None or message.get("role") != "user":
+        return None
+    content = message.get("content")
+    shown = (_lines_through_ask(content, ask) if isinstance(content, str)
+             else _parts_through_ask(content, ask) if isinstance(content, list) else None)
+    return {**message, "content": ask if shown is None else shown}
+
+
+def _parts_through_ask(parts: list, ask: str) -> Optional[list]:
+    """The leading *parts* whose text is *ask*, plus the image parts right after them; None when they do not
+    lead with it. A turn has a handful of parts, so re-flattening each prefix stays cheap."""
+    for end in range(len(parts) + 1):
+        if flatten_message_text(parts[:end]) == ask:
+            while end < len(parts) and isinstance(parts[end], dict) and parts[end].get("type") in _IMAGE_PART_TYPES:
+                end += 1
+            return parts[:end]
+    return None
+
+
+def _lines_through_ask(text: str, ask: str) -> Optional[str]:
+    """The same cut on a flattened row: the leading lines that spell *ask* once its image lines are skipped,
+    plus the image lines right after them; None when *text* does not lead with *ask*."""
+    lines, wanted = text.split("\n"), ask.split("\n") if ask else []
+    end = matched = 0
+    while matched < len(wanted):
+        if end == len(lines):
+            return None
+        if lines[end] == wanted[matched]:
+            matched += 1
+        elif not _IMAGE_MARKER_LINE_RE.fullmatch(lines[end]):
+            return None
+        end += 1
+    while end < len(lines) and _IMAGE_MARKER_LINE_RE.fullmatch(lines[end]):
+        end += 1
+    return "\n".join(lines[:end])
 
 
 _DB_PERSISTED_MARKER = "_db_persisted"
@@ -1164,6 +1209,10 @@ def _image_marker(part: dict) -> str:
     url = part.get("image_url")
     detail = part.get("detail") or (url.get("detail") if isinstance(url, dict) else None)
     return f"[screenshot detail={detail}]" if detail in ("low", "high", "auto") else "[screenshot]"
+
+
+# A line ``_image_marker`` wrote (``agent.image_replay`` parses it back into the image part).
+_IMAGE_MARKER_LINE_RE = re.compile(r"\[screenshot(?: detail=(?:low|high|auto))?\]")
 
 
 _CONTENT_JSON_PREFIX = CONTENT_JSON_PREFIX

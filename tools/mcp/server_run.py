@@ -606,7 +606,9 @@ class MCPServerRunMixin:
             return False
         try:
             inputs, _names = _transport._connect_inputs(self.name, fresh)
-        except _transport.LiveEndpointUnavailable:
+        except Exception:  # unresolvable (no live endpoint, a malformed edit): the probe runs and reports it
+            logger.debug("MCP server '%s': cannot resolve its connection inputs; letting the parked probe run",
+                         self.name, exc_info=True)
             return False
         return _registration._identity_digest(inputs) == self._header_auth_park
 

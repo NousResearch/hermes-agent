@@ -311,12 +311,17 @@ def _resolve_cron_context_deliver(deliver: Optional[str]) -> Optional[str]:
 def _same_origin(base_url: str, configured: str) -> bool:
     """Origin (scheme, host, effective port) equality, as for any bearer secret moved to a
     new URL: a host-only or subdomain match would let a job send the stored key over plain
-    HTTP, to another port, or to a host the operator never configured."""
+    HTTP, to another port, or to a host the operator never configured. The loopback names
+    (``localhost``, ``127.0.0.1``, ``::1``) are one host: the key never leaves the machine, and
+    scheme and port must still match (#73694). ``0.0.0.0`` is a bind address, not loopback."""
+    from agent.proxy_bypass import is_loopback_host
     from utils import base_url_origin
     try:
         want, got = base_url_origin(configured), base_url_origin(base_url)
     except ValueError:  # malformed URL (e.g. unclosed IPv6 bracket) cannot match
         return False
+    if want[1] and is_loopback_host(want[1]) and is_loopback_host(got[1]):
+        return got[0] == want[0] and got[2] == want[2]
     return bool(want[1]) and got == want
 
 

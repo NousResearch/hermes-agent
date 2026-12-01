@@ -257,25 +257,31 @@ def live_bootstrap_env(home, provider):
 
 class ProfileRead(NamedTuple):
     """A profile ``.env`` as a store that keeps it off disk serves it: the merged values (the file's
-    bootstrap names plus the store's view), and the store and snapshot version they came from."""
+    bootstrap names plus the store's view), and the store and snapshot version they came from.
+    *store_keys* are the store's names among them (never a bootstrap name) and *home_key* the home's
+    key, both decided here so the dotenv loader marks the store's names without calling the store."""
     values: dict[str, str]
     provider: SecretStoreProvider
     home: Path
     version: int
+    store_keys: frozenset[str]
+    home_key: str
 
 
 def routed_profile_read(env_path: Path) -> Optional[ProfileRead]:
     """None with the local store (or a file that is not a profile ``.env``, or a home the store does
     not serve); with any other store, the profile's values and the store and snapshot behind them."""
     from agent import secret_scope
+    from hermes_constants import hermes_home_key
     provider, home = _routed_env_home(env_path)
     if provider is None or home is None:
         return None
     merged = {k: v for k, v in secret_scope.load_env_file(env_path).items() if stays_local(provider, k)}
     pinned = _PROFILE_SNAPSHOT.get()
     snapshot = pinned[1] if pinned is not None and pinned[0] == Path(home) else provider.current_snapshot(home)
-    merged.update((k, v) for k, v in snapshot.env.items() if not stays_local(provider, k))
-    return ProfileRead(merged, provider, Path(home), snapshot.version)
+    store_keys = frozenset(k for k in snapshot.env if not stays_local(provider, k))
+    merged.update((k, v) for k, v in snapshot.env.items() if k in store_keys)
+    return ProfileRead(merged, provider, Path(home), snapshot.version, store_keys, hermes_home_key(home))
 
 
 def read_profile_env(env_path: Path) -> dict[str, str]:
@@ -327,9 +333,11 @@ class _Publication(NamedTuple):
 
 #: Home key -> the store's current publication there (:func:`record_profile_publication`).
 _PUBLICATIONS: dict[str, _Publication] = {}
-#: Home key -> every name the store ever published there, revoked ones too. Both maps are replaced,
-#: never mutated, so they are read without ``_PUBLISH_LOCK``: publication holds that lock across the
-#: loader, which takes the config lock a secret read can already hold.
+#: Home key -> every name the store ever published there, revoked ones too. The dotenv loader adds a
+#: name under its lock before it writes the store's value (:func:`mark_store_published`), so a reader
+#: that copies ``os.environ`` first and reads this afterwards never sees a store value unmarked. Both
+#: maps are replaced, never mutated, so they are read without ``_PUBLISH_LOCK``: publication holds that
+#: lock across the loader, which takes the config lock a secret read can already hold.
 _PUBLISHED_NAMES: dict[str, frozenset[str]] = {}
 
 
@@ -337,6 +345,11 @@ def published_env_names(home):
     """Store-owned launch names, including revoked ones: never a frozen-env fallback."""
     from hermes_constants import hermes_home_key
     return set(_PUBLISHED_NAMES.get(hermes_home_key(home), ()))
+
+
+def mark_store_published(home_key: str, name: str) -> None:
+    """For the dotenv loader only, under its lock and before it writes *name* from a store's read."""
+    _PUBLISHED_NAMES[home_key] = _PUBLISHED_NAMES.get(home_key, frozenset()) | {name}
 
 
 def published_env_value(home, name: str) -> Optional[str]:
@@ -425,9 +438,8 @@ def record_profile_publication(read: ProfileRead, written: Mapping[str, str], or
     the load's place in the write order, taken under that lock and stamped on every name any dotenv
     load writes. Recorded: the store's names this load wrote (never a bootstrap name) that it is still
     the last dotenv writer of, where ``os.environ`` still holds them as the sanitizer left them; a name
-    another layer has written since, even with the same bytes, is that layer's. Every store name it
-    wrote joins :func:`published_env_names` all the same: a launch capture taken meanwhile may hold
-    the store's value, which must never come back as a frozen-env fallback. A load that wrote before
+    another layer has written since, even with the same bytes, is that layer's (the loader already
+    marked every store name it wrote as :func:`published_env_names`). A load that wrote before
     the one already recorded does not replace it, whichever store either read: it only drops its own
     writes that record does not own (the newer view does not serve them). Otherwise the previous
     record's names this read no longer serves are retired (:func:`_retire_unserved`). Everything is
@@ -436,13 +448,13 @@ def record_profile_publication(read: ProfileRead, written: Mapping[str, str], or
     from hermes_constants import hermes_home_key
     key = hermes_home_key(read.home)
     with _PUBLISH_LOCK, dotenv_publication_lock():
-        stored = {name: value for name, value in written.items() if not stays_local(read.provider, name)}
         values = {}
-        for name, value in stored.items():
+        for name, value in written.items():
+            if stays_local(read.provider, name):
+                continue
             published = _as_published(name, value)
             if dotenv_last_write_order(name) == order and os.environ.get(name) == published:
                 values[name] = published
-        _PUBLISHED_NAMES[key] = _PUBLISHED_NAMES.get(key, frozenset()) | frozenset(stored)
         cell = _PUBLICATIONS.get(key)
         if cell is not None and cell.order > order:
             for name in values.keys() - cell.values.keys():

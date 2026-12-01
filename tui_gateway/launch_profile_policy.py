@@ -286,9 +286,12 @@ def _build_launch_secret_scope(home, *, process_home: Optional[bool] = None,
                                template_env: Optional[dict[str, str]] = None):
     from agent.secret_scope import _is_global_env, _build_profile_secret_scope
     from hermes_secret_port.routing import published_env_names, routed_provider
+    # The env first, the store's names after: the loader marks a name before it writes the store's
+    # value, so every store value this copy holds is already marked.
+    env = _launch_env()
     owned = published_env_names(home) if routed_provider() is not None else ()
     from gateway.bridged_env import follow_bridged_env
-    scope = {k: v for k, v in _launch_env().items() if not _is_global_env(k) and k not in owned}
+    scope = {k: v for k, v in env.items() if not _is_global_env(k) and k not in owned}
     # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
     # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
     follow_bridged_env(scope)

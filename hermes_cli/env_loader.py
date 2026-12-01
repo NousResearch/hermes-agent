@@ -633,6 +633,7 @@ def _load_dotenv_with_fallback(
     ``load_pass`` groups the layered files of one ``load_hermes_dotenv`` call: within a pass a later layer
     (project, managed) still sees the earlier layer's output, as it always did; only OTHER passes' output
     is peeled. A bare call (``hermes send``'s direct reload) is its own pass."""
+    from hermes_secret_port.routing import mark_store_published
     assignments, store_read = _parse_dotenv_read(path, profile=not project)
     written: dict[str, str] = {}
     with _DOTENV_LOCK:
@@ -655,6 +656,8 @@ def _load_dotenv_with_fallback(
             baseline = record[0] if ours else current
             if name == "PATH":
                 remember_inherited_path()  # a new terminal never reads this file; doctor judges that PATH
+            if store_read is not None and name in store_read.store_keys:
+                mark_store_published(store_read.home_key, name)  # the store's before its value is visible
             os.environ[name] = value
             _DOTENV_PUBLISHED[name] = (baseline, value, load_pass)
             _ENV_LAST_WRITE_ORDER[_env_name_key(name)] = write_order

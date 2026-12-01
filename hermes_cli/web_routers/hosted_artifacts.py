@@ -68,7 +68,7 @@ async def hosted_artifacts_status(request: Request, profile: Optional[str] = Non
 
 def _call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     from tools import hosted_artifacts
-    from tools.mcp_tool_handlers import _make_tool_handler
+    from tools.mcp.handlers import _make_tool_handler
 
     with hosted_artifacts.user_initiated():
         raw = _make_tool_handler(hosted_artifacts.SERVER_NAME, tool, PUBLISH_TIMEOUT_S)(args)
@@ -78,7 +78,7 @@ def _call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
 def _connect() -> None:
     """Not used in this profile since the app started: connect only the hosted server."""
     from tools import hosted_artifacts
-    from tools.mcp_tool_discovery import _get_connected_server_for_call, discover_mcp_tools
+    from tools.mcp.discovery import _get_connected_server_for_call, discover_mcp_tools
 
     if _get_connected_server_for_call(hosted_artifacts.SERVER_NAME) is None:
         discover_mcp_tools(allowed_mcp_names=[hosted_artifacts.SERVER_NAME])
@@ -144,7 +144,7 @@ async def hosted_artifact_sharing(request: Request, artifact_id: str, profile: O
     members, groups, invites, pin}`` (counts, and the share page the Share button opens), or ``{ok: False,
     reason?}``. Refused unless this profile's account may use hosted artifacts."""
     from tools import hosted_artifacts
-    from tools.mcp_tool_handlers import _make_tool_handler
+    from tools.mcp.handlers import _make_tool_handler
 
     _require_token(request)
     if not re.fullmatch(hosted_artifacts.ARTIFACT_ID_PATTERN, artifact_id):
@@ -187,7 +187,7 @@ async def share_hosted_artifact(body: HostedArtifactOrgShare, request: Request, 
     click is the consent, so it runs as user-initiated; it sends only ``org``, never people. Answers who
     can see it now (as ``/sharing`` does) or ``{ok: False, error}``."""
     from tools import hosted_artifacts
-    from tools.mcp_tool_handlers import _make_tool_handler
+    from tools.mcp.handlers import _make_tool_handler
 
     _require_token(request)
     if not re.fullmatch(hosted_artifacts.ARTIFACT_ID_PATTERN, body.artifact_id):

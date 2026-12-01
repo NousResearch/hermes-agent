@@ -19,11 +19,15 @@ class MissingReceipt(ValueError):
 
 def validate_identity(tag: str, commit: str, name: str) -> None:
     # Stable attempts stage and fetch under their attempt ref, so the receipt
-    # identity admits rc.N-vX.Y.Z beside plain (and canary) vX.Y.Z tags.
+    # identity admits rc.N-vX.Y.Z beside plain vX.Y.Z and canary.<stamp>-vX.Y.Z tags.
+    # A commit claim (commit.<stamp>-vX.Y.Z) stages under its own claim archive too;
+    # its version is no release version, which is why it never reaches a feed.
+    from hermes_cli.update_channel import is_commit_tag, release_version
     from scripts.releases.versioning import parse_attempt_ref
 
     if (not isinstance(tag, str)
-            or not ((tag.startswith("v") and is_release_version(tag[1:])) or parse_attempt_ref(tag))
+            or not (is_release_version(release_version(tag) or "") or parse_attempt_ref(tag)
+                    or is_commit_tag(tag))
             or not re.fullmatch(r"[a-f0-9]{40}", commit or "")
             or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name or "")):
         raise ValueError("Invalid release handoff identity")
@@ -272,11 +276,11 @@ def _fetch_receipts(receipts: list[dict], root: Path,
             creds, base, bucket = credentials
             r2.download_object(creds, base, bucket, key,
                                root / row["path"], r2.amz_timestamp(),
-                               expected_size=row["size"], expected_sha256=row["sha256"])
+                               expected_size=row["size"], expected_sha256=row["sha256"], ranged=True)
         else:
             assert public_base is not None
             r2.download_public_object(public_base, key, root / row["path"],
-                                      expected_size=row["size"], expected_sha256=row["sha256"])
+                                      expected_size=row["size"], expected_sha256=row["sha256"], ranged=True)
     for receipt in receipts:
         (root / receipt_name(receipt["name"])).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return receipts
@@ -286,7 +290,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["stage", "fetch"])
     parser.add_argument("--tag", default=os.environ.get("HERMES_PAYLOAD_TAG") or os.environ.get("RELEASE_TAG"), required=False)
-    parser.add_argument("--commit-build", default=os.environ.get("HERMES_BUILD_COMMIT"),
+    # Explicit only: a commit claim's legs export HERMES_BUILD_COMMIT (its Commit<sha7> identity)
+    # beside the claim tag, and stage under the claim archive like every candidate.
+    parser.add_argument("--commit-build", default=None,
                         help="Commit-only mode: stage/fetch under releases/commit/<sha>/ "
                              "with schema-2 receipts (no tag; exact full SHA required)")
     parser.add_argument("--channel-request", type=Path, help="Pinned admitted channel request JSON")

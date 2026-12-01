@@ -312,7 +312,7 @@ def _set_verbose(rid, params, key, value, session):
 
 
 def _set_focus(rid, params, key, value, session):
-    # /focus: enabling stashes the configured tool_progress mode and pins it "off"; disabling restores.
+    # /verbose focus: enabling stashes the configured tool_progress mode and pins it "off"; disabling restores.
     from hermes_cli.focus_view import FOCUS_TOOL_PROGRESS_MODE, normalize_tool_progress_mode, resolve_focus_arg
     d_f = _display_cfg()
     cur_focus = bool(d_f.get("focus_view", False))
@@ -362,9 +362,9 @@ def _set_yolo(rid, params, key, value, session):
         row_id = getattr(session.get("agent"), "session_id", None) or session["session_key"]
 
         def persist(on):
-            with _session_db(session) as db:
-                if db is not None:
-                    db.set_session_yolo(row_id, on)
+            with _session_db(session) as db, _persistence_for(db) as persistence:
+                if persistence is not None:
+                    persistence.sessions.set_yolo(row_id, on)
         enable = toggle_session_yolo(session["session_key"], _BOOL_WORDS.get(raw), persist=persist)
         _emit_session_info(params.get("session_id", ""), session)
     else:

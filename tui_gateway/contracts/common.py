@@ -52,6 +52,8 @@ class Usage(OpenModel):
     cost_usd: float | None = None
     cost_status: str | None = None
     plan_gauge: PlanGauge | None = None
+    # When the prompt cache goes cold, epoch seconds (a past value, 0 included: cold now); absent = unknown.
+    cache_warm_until: float | None = None
 
 
 class ProjectRef(Result):
@@ -187,7 +189,7 @@ class TranscriptMessage(OpenModel):
 
 
 class SubagentStatus(WireEnum):
-    """Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` /
+    """Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` /
     ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal."""
 
     queued = "queued"
@@ -222,7 +224,7 @@ class PendingApproval(OpenModel):
 
 
 class MessageReaction(OpenModel):
-    """One persisted reaction row (``hermes_state_messages.set_message_reaction``); ``seen`` is
+    """One persisted reaction row (``MessageRepository.set_reaction``); ``seen`` is
     stamped once announced."""
 
     emoji: str
@@ -254,6 +256,18 @@ class AccountOwner(Params):
 
 
 ConnectorOwner = Annotated[SessionOwner | AccountOwner, Field(discriminator="type")]
+
+
+class CanonicalClientIdentity(Params):
+    """A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64
+    printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and
+    ``mobile`` are known; another is kept off the label, not refused). Attribution only: on
+    ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello
+    (``client.capabilities`` ``client``)."""
+
+    name: str
+    version: str | None = None
+    kind: str | None = None
 
 
 class OkResult(Result):

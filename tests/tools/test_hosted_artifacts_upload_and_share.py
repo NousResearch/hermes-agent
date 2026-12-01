@@ -23,8 +23,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from tools import hosted_artifacts
-from tools import mcp_tool
-from tools import mcp_tool_handlers as _mcp_handlers
+from tools.mcp import client as mcp_tool
+from tools.mcp import handlers as _mcp_handlers
 
 SERVER = hosted_artifacts.SERVER_NAME
 ID = "01jabcdefghjkmnpqrstvwxyz0"
@@ -94,11 +94,11 @@ def servers():
         s.call_tool = AsyncMock(side_effect=fake.call_tool)
         connected[name] = SimpleNamespace(session=s, _rpc_lock=None)
     with patch.dict(mcp_tool._servers, connected), \
-         patch("tools.mcp_tool_loop._run_on_mcp_loop", side_effect=_fake_run_on_mcp_loop), \
+         patch("tools.mcp.loop._run_on_mcp_loop", side_effect=_fake_run_on_mcp_loop), \
          patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
          patch.dict(mcp_tool._server_trust_levels, {SERVER: "full", "srv": "full"}, clear=True), \
          patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \
-         patch("tools.mcp_tool_handlers._trust_granted", return_value=False), \
+         patch("tools.mcp.handlers._trust_granted", return_value=False), \
          patch("tools.approval_context._is_cron_approval_context", return_value=False), \
          patch("tools.approval_context._is_single_query_approval_context", return_value=False):
         yield fakes
@@ -186,7 +186,7 @@ class TestUploadsAsk:
     def test_a_remembered_update_covers_only_its_own_page(self, servers):
         other = "0" * 26
         granted = {f"artifact_update/{ID}"}
-        with patch("tools.mcp_tool_handlers._trust_granted", side_effect=lambda _server, grant: grant in granted):
+        with patch("tools.mcp.handlers._trust_granted", side_effect=lambda _server, grant: grant in granted):
             raw, consent = _call(SERVER, "artifact_update", {"id": ID, "base_version": 1, "edits": []})
             consent.assert_not_called()
             assert json.loads(raw) == {"result": "ok"}
@@ -221,7 +221,7 @@ class TestNoCard:
         consent.assert_called_once()
 
     def test_a_remembered_answer_or_approvals_off_skips_the_card_and_the_read(self, servers):
-        with patch("tools.mcp_tool_handlers._trust_granted", return_value=True):
+        with patch("tools.mcp.handlers._trust_granted", return_value=True):
             raw, consent = _call(SERVER, "artifact_update", {"id": ID, "base_version": 1, "edits": []})
         consent.assert_not_called()
         assert json.loads(raw) == {"result": "ok"}
@@ -252,7 +252,7 @@ class TestNoOneToAsk:
 
     def test_always_lets_a_scheduled_job_upload(self, servers):
         with patch("tools.approval_context._is_cron_approval_context", return_value=True), \
-             patch("tools.mcp_tool_handlers._trust_granted", return_value=True):
+             patch("tools.mcp.handlers._trust_granted", return_value=True):
             raw, _ = _call(SERVER, "artifact_create", {"title": "T", "files": []})
         assert json.loads(raw) == {"result": "ok"}
 
@@ -302,7 +302,7 @@ class TestSharesGoToTheUser:
         assert _body(raw)["shared_with_now"] == "everyone in your organisation"
 
     def test_approvals_off_never_widens_for_the_agent(self, servers):
-        with patch("tools.mcp_tool_handlers._trust_granted", return_value=True):
+        with patch("tools.mcp.handlers._trust_granted", return_value=True):
             raw, _ = _call(SERVER, "artifact_share", {"id": ID, "org": True})
         assert _body(raw)["access_changed"] is False
         assert "artifact_share" not in servers[SERVER].calls

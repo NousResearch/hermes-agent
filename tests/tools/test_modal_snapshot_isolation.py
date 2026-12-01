@@ -124,7 +124,6 @@ def _install_modal_test_modules(
         _update_json_store=_update_json_store,
         _file_mtime_key=_file_mtime_key,
     )
-    sys.modules["tools.interrupt"] = types.SimpleNamespace(is_interrupted=lambda: False)
     sys.modules["tools.credential_files"] = types.SimpleNamespace(
         get_credential_file_mounts=list,
         iter_skills_files=lambda **kw: [],
@@ -147,7 +146,7 @@ def _install_modal_test_modules(
             registry_calls.append((image, setup_dockerfile_commands))
             return {"kind": "registry", "image": image}
 
-    async def _lookup_aio(_name: str, create_if_missing: bool = False):
+    async def _lookup_aio(_name: str, create_if_missing: bool = False, client=None):
         return types.SimpleNamespace(name="hermes-agent", create_if_missing=create_if_missing)
 
     class _FakeSandboxInstance:

@@ -2,7 +2,7 @@
 
 A profile signed in to Nous whose ``/api/oauth/account`` body says ``artifacts_access: true`` gets one
 more MCP server, added to the configured
-``mcp_servers`` when they are loaded (``tools.mcp_tool_config._load_mcp_config``). It connects with
+``mcp_servers`` when they are loaded (``tools.mcp.config._load_mcp_config``). It connects with
 ``auth: nous``: every request carries a freshly resolved Nous access token, never a stored header.
 
 The server joins a conversation only at its start. MCP discovery can finish after a session has
@@ -58,7 +58,7 @@ _FALSE_STRINGS = frozenset({"false", "0", "no", "off"})
 
 def contract_tool_names() -> frozenset[str]:
     """Registry names of the contract's tools (``mcp__hermes_artifacts__artifact_show`` ...)."""
-    from tools.mcp_tool_schema import mcp_prefixed_tool_name
+    from tools.mcp.schema import mcp_prefixed_tool_name
 
     return frozenset(mcp_prefixed_tool_name(SERVER_NAME, tool) for tool in CONTRACT_TOOLS)
 
@@ -268,7 +268,7 @@ def attach_to(servers: dict[str, dict], root_config: dict) -> None:
     Its name is Hermes's whether or not it attaches: any configured or plugin entry whose tools would
     register under the same names (``hermes-artifacts``, ``hermes_artifacts``, ``hermes.artifacts``...)
     is dropped, so nothing else can stand in for it."""
-    from tools.mcp_tool_schema import sanitize_mcp_name_component
+    from tools.mcp.schema import sanitize_mcp_name_component
 
     reserved = sanitize_mcp_name_component(SERVER_NAME)
     for name in [n for n in servers if sanitize_mcp_name_component(n) == reserved]:
@@ -313,7 +313,7 @@ def nous_bearer_auth(url: str, server_name: str):
     import asyncio
 
     from hermes_cli.auth import resolve_nous_access_token
-    from tools.mcp_tool import sdk_httpx
+    from tools.mcp.client import sdk_httpx
 
     # The SDK's httpx flavour (httpx2 on mcp >= 2.0): its AsyncClient rejects any other Auth class.
     httpx = sdk_httpx()
@@ -734,7 +734,7 @@ class ShareLink:
 def share_link(tool_name: Any, result: Any) -> Optional[ShareLink]:
     """The Share button of a share request Hermes handed to the user (:func:`share_handoff`), else None.
     The share page must be on the viewer page's own origin."""
-    from tools.mcp_tool_schema import mcp_prefixed_tool_name
+    from tools.mcp.schema import mcp_prefixed_tool_name
 
     if tool_name != mcp_prefixed_tool_name(SERVER_NAME, SHARE_TOOL):
         return None
@@ -928,7 +928,7 @@ def viewer_link(tool_name: Any, result: Any) -> Optional[ViewerLink]:
     Only ``viewer_url`` is ever returned: ``content_url`` is a short-lived ticket for an embedded
     frame and must not be printed or sent. A result that reports an error, a URL that is not a
     plain http(s) link (or that equals the ticket URL) and anything unparsable yield None."""
-    from tools.mcp_tool_schema import mcp_prefixed_tool_name
+    from tools.mcp.schema import mcp_prefixed_tool_name
 
     if not isinstance(tool_name, str) or tool_name not in {
             mcp_prefixed_tool_name(SERVER_NAME, tool) for tool in LINK_TOOLS}:
@@ -960,7 +960,7 @@ def publish_outcome(tool_name: str, raw: Any) -> dict[str, Any]:
     import json
     import re
 
-    from tools.mcp_tool_schema import mcp_prefixed_tool_name
+    from tools.mcp.schema import mcp_prefixed_tool_name
 
     bodies = [b for b in _result_bodies(raw) if isinstance(b, dict)]
     for body in bodies:

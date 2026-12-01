@@ -56,10 +56,10 @@ class _Handler:
 def _publish(body: dict, handler: _Handler, *, decision=ATTACHED, connected=True):
     discover = MagicMock()
     with patch.object(routes, "_decision", return_value=decision), \
-         patch("tools.mcp_tool_handlers._make_tool_handler", handler), \
-         patch("tools.mcp_tool_discovery._get_connected_server_for_call",
+         patch("tools.mcp.handlers._make_tool_handler", handler), \
+         patch("tools.mcp.discovery._get_connected_server_for_call",
                return_value=object() if connected else None), \
-         patch("tools.mcp_tool_discovery.discover_mcp_tools", discover):
+         patch("tools.mcp.discovery.discover_mcp_tools", discover):
         result = asyncio.run(routes.publish_hosted_artifact(routes.HostedArtifactPublish(**body), REQUEST))
     return result, discover
 
@@ -149,8 +149,8 @@ def _get_answer(share: dict) -> str:
 
 def _sharing(artifact_id: str, handler: _Handler, *, decision=ATTACHED):
     with patch.object(routes, "_decision", return_value=decision), \
-         patch("tools.mcp_tool_handlers._make_tool_handler", handler), \
-         patch("tools.mcp_tool_discovery._get_connected_server_for_call", return_value=object()):
+         patch("tools.mcp.handlers._make_tool_handler", handler), \
+         patch("tools.mcp.discovery._get_connected_server_for_call", return_value=object()):
         return asyncio.run(routes.hosted_artifact_sharing(REQUEST, artifact_id))
 
 
@@ -182,8 +182,8 @@ class TestSharing:
 
 def _share(body: dict, handler: _Handler, *, decision=ATTACHED):
     with patch.object(routes, "_decision", return_value=decision), \
-         patch("tools.mcp_tool_handlers._make_tool_handler", handler), \
-         patch("tools.mcp_tool_discovery._get_connected_server_for_call", return_value=object()):
+         patch("tools.mcp.handlers._make_tool_handler", handler), \
+         patch("tools.mcp.discovery._get_connected_server_for_call", return_value=object()):
         return asyncio.run(routes.share_hosted_artifact(routes.HostedArtifactOrgShare(**body), REQUEST))
 
 
@@ -218,8 +218,8 @@ class TestConnectAfterSignIn:
         discover, forget = MagicMock(), MagicMock()
         with patch.object(routes, "_decision", return_value=decision), \
              patch("tools.hosted_artifacts.forget_decision", forget), \
-             patch("tools.mcp_tool_discovery._get_connected_server_for_call", return_value=None), \
-             patch("tools.mcp_tool_discovery.discover_mcp_tools", discover):
+             patch("tools.mcp.discovery._get_connected_server_for_call", return_value=None), \
+             patch("tools.mcp.discovery.discover_mcp_tools", discover):
             attached = routes.connect_after_sign_in("work")
         return attached, discover, forget
 

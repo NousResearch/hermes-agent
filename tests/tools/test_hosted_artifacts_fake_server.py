@@ -182,7 +182,7 @@ def test_a_version_keeps_the_provenance_its_request_stated():
     from mcp.client.session import ClientSession
     from mcp.client.streamable_http import streamable_http_client
 
-    from tools.mcp_tool import sdk_httpx
+    from tools.mcp.client import sdk_httpx
 
     base, stop, store = fake.serve_in_thread(token="t")
     source = {"session_id": "s1", "cron_job_id": "j1", "cron_job_name": "Nightly"}

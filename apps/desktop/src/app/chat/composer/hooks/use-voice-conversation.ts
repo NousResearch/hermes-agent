@@ -89,7 +89,7 @@ export function useVoiceConversation({
 }: VoiceConversationOptions) {
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
-  const { handle, level } = useMicRecorder(voiceCopy)
+  const { handle, levelStore } = useMicRecorder(voiceCopy)
   // The scope's session owner (a Bot's own connection + profile) picks the TTS
   // voice; a ref keeps the long-lived turn closures below reading the current
   // value.
@@ -378,7 +378,7 @@ export function useVoiceConversation({
     }
 
     try {
-      // VAD tuning mirrors `tools.voice_mode` defaults so the browser loop matches the CLI.
+      // VAD tuning mirrors `speech.voice.mode` defaults so the browser loop matches the CLI.
       // `silenceMs` honours `voice.silence_duration` (seeded by useHermesConfig): only a
       // user-set value overrides the desktop's tuned 1.25 s hold, which every turn sits
       // through as dead air.
@@ -540,7 +540,7 @@ export function useVoiceConversation({
           return
         }
 
-        // Fail-closed echo guard (tools/voice_mode_transcript.is_tts_echo):
+        // Fail-closed echo guard (speech/voice_mode_transcript.is_tts_echo):
         // over speakers the reply bleeds into the mic and trips the playback-
         // phase trigger. A transcript matching what was being spoken is
         // Hermes hearing itself — treat it as silence: no submit, and clear
@@ -1117,5 +1117,5 @@ export function useVoiceConversation({
     wasEnabledRef.current = enabled
   }, [enabled, end, start])
 
-  return { end, level, muted, start, status, stopTurn, toggleMute }
+  return { end, levelStore, muted, start, status, stopTurn, toggleMute }
 }

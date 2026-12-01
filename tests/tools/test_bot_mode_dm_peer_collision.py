@@ -7,7 +7,8 @@ re-read every profile's friendly names for an ordinary bare-peer send.
 import json
 
 from tests.tools.test_bot_mode_dm import _FakeAgent, _capture_spawn, _managed_home, _rename
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from tools import bot_mode_probe, bot_relay
+from tools.message_agent_tool import message_agent_tool
 
 
 def test_refusal_never_offers_a_handle_another_peer_owns(tmp_path, monkeypatch):
@@ -19,7 +20,7 @@ def test_refusal_never_offers_a_handle_another_peer_owns(tmp_path, monkeypatch):
     _rename(home, "aaa", title="Ops")
     _rename(home, "bbb", title="Ops")
 
-    result = json.loads(bot_mode_dm.message_agent_tool(target="ops", message="ping", agent=_FakeAgent(home)))
+    result = json.loads(message_agent_tool(target="ops", message="ping", agent=_FakeAgent(home)))
 
     assert "ambiguous" in result["error"]
     assert "or @bbb to reach it" in result["error"]
@@ -37,7 +38,7 @@ def test_bare_peer_send_reads_local_aliases_once(tmp_path, monkeypatch):
     real = bot_mode_probe.local_alias_map
     monkeypatch.setattr(bot_mode_probe, "local_alias_map", lambda root: reads.append(root) or real(root))
 
-    result = json.loads(bot_mode_dm.message_agent_tool(target="ops", message="ping", agent=_FakeAgent(home)))
+    result = json.loads(message_agent_tool(target="ops", message="ping", agent=_FakeAgent(home)))
 
     assert result["status"] == "queued"
     assert len(reads) == 1

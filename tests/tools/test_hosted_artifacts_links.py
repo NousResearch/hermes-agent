@@ -8,7 +8,7 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 
 from tools.hosted_artifacts import ShareLink, ViewerLink, viewer_link
-from tools.mcp_tool_handlers import _render_call_tool_result
+from tools.mcp.handlers import _render_call_tool_result
 
 VIEWER = "https://portal.example.com/a/01hx"
 TICKET = "https://01hx.frame.example.com/__av?t=secret-ticket"

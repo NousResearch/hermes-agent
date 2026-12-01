@@ -215,7 +215,7 @@ def _write_config(home, data):
 
 
 def test_load_mcp_config_carries_the_managed_server_for_an_entitled_profile(tmp_path, monkeypatch):
-    from tools import mcp_tool_config
+    from tools.mcp import config as mcp_tool_config
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _write_config(tmp_path, {"artifacts": {"base_url": BASE}, "mcp_servers": {"mine": {"url": "https://m.example.test/mcp"}}})
@@ -283,7 +283,7 @@ def test_bearer_goes_only_to_the_exact_endpoint_at_request_time(monkeypatch, req
     import asyncio
 
     from hermes_cli import auth as hermes_auth
-    from tools.mcp_tool import sdk_httpx
+    from tools.mcp.client import sdk_httpx
 
     httpx = sdk_httpx()
     monkeypatch.setattr(ha, "_profile_config", lambda: ha.ArtifactsConfig(base_url=BASE))
@@ -308,7 +308,7 @@ def test_same_origin_redirect_does_not_receive_the_bearer(monkeypatch):
     from mcp.shared._httpx_utils import request_within_origin
 
     from hermes_cli import auth as hermes_auth
-    from tools.mcp_tool import sdk_httpx
+    from tools.mcp.client import sdk_httpx
 
     httpx = sdk_httpx()
     monkeypatch.setattr(ha, "bearer_allowed", lambda _url: True)
@@ -330,7 +330,7 @@ def test_same_origin_redirect_does_not_receive_the_bearer(monkeypatch):
 def test_profile_bound_connections_are_never_adopted_across_profiles(auth, adoptable):
     """The hosted server's connection carries its owner's Nous sign-in: another profile with the same
     route must connect with its own, exactly as for an OAuth server."""
-    from tools.mcp_tool_registration import _same_server_route
+    from tools.mcp.registration import _same_server_route
 
     config = dict(ha.server_entry(URL), auth=auth)
     server = SimpleNamespace(_config=config, _resolved_identity="digest")
@@ -349,7 +349,7 @@ def test_nulls_never_reach_the_hosted_server():
 
 
 def test_the_mcp_tool_handler_sends_the_hosted_server_no_nulls(monkeypatch):
-    from tools import mcp_tool_handlers
+    from tools.mcp import handlers as mcp_tool_handlers
 
     seen = []
 
@@ -469,7 +469,7 @@ def test_probe_constant_is_stable():
 
 
 def test_nous_auth_is_the_mcp_sdks_auth_class(monkeypatch):
-    from tools.mcp_tool import sdk_httpx
+    from tools.mcp.client import sdk_httpx
 
     monkeypatch.setattr(ha, "_profile_config", lambda: ha.ArtifactsConfig(base_url=BASE))
     monkeypatch.setattr(ha, "_read_account", _account)
@@ -612,7 +612,7 @@ def test_the_call_sends_its_provenance_as_request_meta(meta, sent):
     # The handler's call_meta rides session.call_tool(meta=...) (the SDK adds progressToken itself).
     import asyncio
 
-    from tools.mcp_tool_handlers import _call_tool_racing_stdio_death
+    from tools.mcp.handlers import _call_tool_racing_stdio_death
 
     calls = []
 

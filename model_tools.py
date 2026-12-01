@@ -640,6 +640,20 @@ def _emit_post_tool_call_hook(
         logger.debug("post_tool_call hook error: %s", _hook_err)
 
 
+def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optional[list[str]],
+                             disabled_toolsets: Optional[list[str]]) -> list[str]:
+    """Tools an execute_code script may import: the session's direct tools plus, when its
+    tool_call bridge is live, every deferred tool that bridge reaches. The execute_code
+    description is built before Tool Search deferral, so it already lists them (#161857)."""
+    if "tool_call" not in enabled_tools:
+        return enabled_tools
+    from tools import tool_search as ts
+    reachable = ts.scoped_deferrable_names(get_tool_definitions(
+        enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+        quiet_mode=True, skip_tool_search_assembly=True) or [])
+    return sorted(set(enabled_tools) | reachable)
+
+
 def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                           enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
                           ids: Optional[CallIds] = None):
@@ -912,6 +926,8 @@ def handle_function_call(
 
         # duration_ms (monotonic) is exposed to post_tool_call / transform_tool_result.
         start = time.monotonic()
+        if function_name == "execute_code" and enabled_tools is not None:
+            enabled_tools = _execute_code_tool_names(enabled_tools, enabled_toolsets, disabled_toolsets)
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
                                enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware)
         duration_ms = _elapsed_ms(start)

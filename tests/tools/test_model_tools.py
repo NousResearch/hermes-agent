@@ -609,6 +609,33 @@ def test_tool_defs_cache_key_sees_config_replacement_with_pinned_mtime(tmp_path)
         assert _tool_defs_cache_key(None, None, False) != before
 
 
+@pytest.mark.parametrize("bridge_live", [True, False])
+def test_execute_code_script_imports_a_deferred_tool_its_bridge_reaches(tmp_path, monkeypatch, bridge_live):
+    """#161857: the execute_code description lists deferred sandbox tools, so a script must be able
+    to import them whenever the session's tool_call bridge reaches them; without the bridge it can't."""
+    from hermes_constants import get_hermes_home
+    import model_tools
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    (get_hermes_home() / "config.yaml").write_text(
+        "tools:\n  tool_search:\n    enabled: 'on'\n    defer: [read_file]\n", encoding="utf-8")
+    model_tools._clear_tool_defs_cache()
+    target = tmp_path / "note.txt"
+    target.write_text("deferred-ok", encoding="utf-8")
+    direct = ["execute_code", "terminal"] + (["tool_search", "tool_describe", "tool_call"] if bridge_live else [])
+    code = f"from hermes_tools import read_file\nprint(read_file({str(target)!r})['content'])"
+    try:
+        result = json.loads(handle_function_call("execute_code", {"code": code}, task_id="t161857",
+                                                 enabled_tools=direct))
+    finally:
+        model_tools._clear_tool_defs_cache()
+    if bridge_live:
+        assert result["status"] == "success", result
+        assert "deferred-ok" in result["output"]
+    else:
+        assert "cannot import name 'read_file'" in result.get("output", ""), result
+
+
 class TestNamesARunningReleaseImports:
     """A process that started on a release up to v0.23.5 keeps its loaded modules after `hermes update`
     and reads this file from the new tree. Its code imports these names from it inside functions."""

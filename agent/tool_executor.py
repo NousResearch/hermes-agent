@@ -55,7 +55,7 @@ from agent.tool_dispatch_helpers import (
     _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
-from tools.terminal_tool_lifecycle import get_active_env
+from terminal_backends.lifecycle import get_active_env
 from tools.context import propagate_context_to_thread
 from tools.results import (
     maybe_persist_tool_result,
@@ -111,7 +111,7 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
     if not file_path:
         return
     from agent.file_safety import is_nt_namespace_path
-    from tools.file_tools_paths import _resolve_path_for_task, container_backend_for_task
+    from terminal_backends.workspace_paths import _resolve_path_for_task, container_backend_for_task
 
     if container_backend_for_task(effective_task_id or "default") is not None:
         return  # container paths: nothing to checkpoint on the host
@@ -153,19 +153,19 @@ _AUTHORIZATION_GATE_LOCK_TIMEOUT_S = 360.0
 
 
 def _authorization_gate_lock_timeout() -> float:
-    """Authorization-lock bound = ``tools.approval_human_wait.human_wait_ceiling`` (approval timeout +
+    """Authorization-lock bound = ``approval.human_wait.human_wait_ceiling`` (approval timeout +
     margin, capped so it can't overflow Lock.acquire): never break serialization while a
     prompt is answerable, never let a wedged holder park workers forever. Deliberately NOT
     min()'d with the fallback so the gate never gives up early.
 
-    Delegates to ``tools.approval_human_wait.human_wait_ceiling`` — the same bound that clamps a human-wait window's
+    Delegates to ``approval.human_wait.human_wait_ceiling`` — the same bound that clamps a human-wait window's
     deadline contribution — so the two can't drift. Long enough that serialization is never broken while a
     legitimate approval prompt is still answerable; short enough that a wedged holder (hanging
     ``pre_tool_call`` plugin, dead approval client) cannot park other workers forever (#79719). Resolved
     once per gate (per batch), so a mid-process ``approvals.timeout`` change applies from the next batch.
     """
     try:
-        from tools.approval_human_wait import human_wait_ceiling
+        from approval.human_wait import human_wait_ceiling
 
         # human_wait_ceiling is platform-safety-capped (agent/deadline.py MAX_SAFE_TIMEOUT_S): a huge
         # approvals.timeout can no longer overflow Lock.acquire's time_t on macOS (#83220). Deliberately NOT
@@ -327,6 +327,7 @@ class _ToolCallRef:
         return result
 
     def emit_invalid_arguments(self, agent, result: str) -> None:
+        turn_tool_tally.count_attempt(agent)  # every unparseable call passes here once, both batch paths
         self.emit_post(
             agent, result, trace=[],
             status="error", error_type="invalid_tool_arguments", error_message="Tool arguments must be a valid JSON object",
@@ -491,7 +492,7 @@ class _ConcurrentToolAuthorizationGate:
 
     The acquire is BOUNDED: on expiry the worker prompts unserialized rather than starving
     the batch behind a wedged plugin/approval client. Exclusion is measured at the SOURCE
-    of the human wait (``tools.approval.human_wait_seconds``), NOT as gate residency —
+    of the human wait (``approval.gate.human_wait_seconds``), NOT as gate residency —
     residency-based exclusion let a wedged plugin keep the deadline from ever firing.
 
     Serialization keeps concurrent approval prompts from interleaving on the user's screen. The acquire is
@@ -514,7 +515,7 @@ class _ConcurrentToolAuthorizationGate:
             # Snapshot on the SUBMITTING thread: excluded_seconds() is polled from the
             # batch wait loop, whose context may differ from the workers'.
             try:
-                from tools.approval_context import get_current_session_key
+                from approval.context import get_current_session_key
 
                 self._session_key = get_current_session_key()
             except Exception:
@@ -527,7 +528,7 @@ class _ConcurrentToolAuthorizationGate:
 
     def _human_wait_seconds(self) -> float:
         try:
-            from tools.approval_human_wait import human_wait_seconds
+            from approval.human_wait import human_wait_seconds
 
             return human_wait_seconds(self._session_key)
         except Exception:
@@ -589,7 +590,7 @@ def _interrupt_worker_tids(agent, tids, *, reason=_NO_REASON) -> None:
 def _set_worker_activity_callback(agent) -> None:
     """The activity callback is thread-local: bind it on THIS thread so tool-layer heartbeats fire."""
     with contextlib.suppress(Exception):
-        from tools.environments.base import set_activity_callback
+        from terminal_backends.environment import set_activity_callback
 
         set_activity_callback(agent._touch_activity)
 
@@ -1069,7 +1070,7 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
         elif function_name == "terminal":
             command = function_args.get("command", "")
             if _is_destructive_command(command):
-                from tools.file_tools_paths import container_backend_for_task
+                from terminal_backends.workspace_paths import container_backend_for_task
                 if container_backend_for_task(effective_task_id or "default") is None:
                     from agent.runtime_cwd import scope_terminal_cwd
                     cwd = function_args.get("workdir") or scope_terminal_cwd() or os.getcwd()

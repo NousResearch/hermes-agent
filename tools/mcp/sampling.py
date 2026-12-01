@@ -352,8 +352,8 @@ class ElicitationHandler:
         """Collect the answer on the agent's own surface: the form through the turn's clarify callback
         when one is bound and a user can answer, else the yes/no approval prompt (headless sessions
         decline there) with the consent content that answer can honestly fill."""
-        from tools import approval_context as _ctx
-        from tools.approval_prompt import request_elicitation_consent
+        from approval import context as _ctx
+        from approval.prompt import request_elicitation_consent
         from tools.mcp.elicitation_form import FormOutcome, ask_form, current_form_asker
 
         asker = current_form_asker()

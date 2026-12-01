@@ -232,7 +232,7 @@ def test_delegate_child_kanban_cli_cannot_delete_parent_board(
     assert kb.board_exists("victim")
 
     from agent.delegation_context import delegated_child_context
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     code = (
         "from hermes_cli import kanban; "

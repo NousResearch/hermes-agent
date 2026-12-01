@@ -163,7 +163,7 @@ def _workspace_folder() -> str:
     """Absolute workspace root for ``${workspaceFolder}``: the session's authoritative root
     (terminal cwd / task override / $TERMINAL_CWD), else cwd."""
     try:
-        from tools.file_tools_paths import _authoritative_workspace_root
+        from terminal_backends.workspace_paths import _authoritative_workspace_root
         root = _authoritative_workspace_root()
     except Exception:
         root = None
@@ -202,7 +202,7 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
     precisely so subprocesses can consume them), plus the server config's own ``env``."""
     from agent.secret_scope import get_secret
     from hermes_cli.env_loader import secret_source_names
-    from tools.environments.local_env_policy import hermes_consumed_credentials
+    from terminal_backends.local_env_policy import hermes_consumed_credentials
     env = {
         key: value for key, value in os.environ.items()
         if key in _SAFE_ENV_KEYS or key.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE or key.startswith("XDG_")}

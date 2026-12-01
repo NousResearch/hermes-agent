@@ -45,6 +45,8 @@ whole number: from then on the sender reports at that interval, kept within `int
 process starts at `interval_s`, and its first report goes out at once.
 
 A goodbye is sent once, with a short timeout and no retry, and is skipped while a `wait` or a
-`backoff` is running. No beat follows it for `goodbye_quiet_s` seconds; a beat after that means the
-gateway is still, or again, running. A `wait` or `backoff` asked for in the goodbye's reply holds the
-next beat as it would after a beat.
+`backoff` is running. No beat follows it for up to `goodbye_quiet_s` seconds. A sender whose
+suspend was not accepted, or that sees its wall clock jump as it does when its machine resumes,
+ends that silence with a beat; the beat waits for the goodbye's reply, for at most the goodbye's
+timeout. A beat after a goodbye means the gateway is still, or again, running. A `wait` or
+`backoff` asked for in the goodbye's reply holds the next beat as it would after a beat.

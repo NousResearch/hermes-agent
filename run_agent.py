@@ -102,7 +102,7 @@ if not _loaded_env_paths:
 
 
 from model_tools import get_toolset_for_tool
-from tools.terminal_tool_lifecycle import cleanup_vm, get_active_env
+from terminal_backends.lifecycle import cleanup_vm, get_active_env
 from tools.context import set_interrupt as _set_interrupt
 from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
@@ -318,7 +318,7 @@ class AIAgent(
     def _session_row_model_config(self) -> Any:
         """``model_config`` for the lazily created session row: the init config plus a live /yolo toggled
         before the first turn (``hermes --resume`` restores it)."""
-        from tools.approval_yolo import with_session_yolo
+        from approval.yolo import with_session_yolo
         return with_session_yolo(self._session_init_model_config, self.session_id)
 
     def _ensure_db_session(self) -> None:
@@ -644,9 +644,9 @@ class AIAgent(
             "on chatgpt.com/backend-api/codex (no stream events, no error). "
             "This is a known backend-side pattern that has affected ChatGPT "
             "Plus accounts intermittently. "
-            "Workaround: try `gpt-5.4` on the same OAuth profile, "
-            "or switch to a different model/provider in your fallback chain. "
-            "Some ChatGPT Codex accounts do not support `gpt-5.4-codex`. "
+            "gpt-5.5 is also retired from Codex with ChatGPT sign-in: switch to `gpt-6.1-sol` "
+            "(`gpt-6-luna` on Free/Go plans) with `hermes model`, "
+            "or to a different model/provider in your fallback chain. "
             "See hermes-agent#21444 for symptom history."
         )
 

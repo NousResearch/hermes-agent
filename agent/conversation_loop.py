@@ -719,7 +719,7 @@ def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
     if not stored_prompt:
         return False
     try:
-        from tools.bot_mode_probe import (
+        from bots.roster_probe import (
             BOT_CHAT_TITLE,
             stored_bot_chat_prompt_needs_upgrade,
             stored_prompt_capability_stale,

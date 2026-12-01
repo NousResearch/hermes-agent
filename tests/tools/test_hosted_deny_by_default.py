@@ -25,8 +25,8 @@ from agent.runtime_scope import bind_state
 from hermes_scope import Principal, Scope
 from tests.tools.test_sandbox_scope_conformance import A, B
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
-from tools.environments.sandbox_scope import sandbox_identity
+from terminal_backends import conformance as c
+from terminal_backends.hosted_scope import sandbox_identity
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 
@@ -460,7 +460,7 @@ def test_an_idle_hosted_sandbox_is_never_destroyed(provider, monkeypatch):
     """Even if a backend lost ``stop_idle`` after creation, the reaper suspends (or fails) rather than
     destroying the workspace."""
     from tools import terminal_tool
-    from tools.terminal_tool_lifecycle import _cleanup_inactive_envs
+    from terminal_backends.lifecycle import _cleanup_inactive_envs
     with bind_state(A):
         c.call_tool("terminal", {"command": "true"}, task_id="t")
     terminal_tool._last_activity[sandbox_identity(A).key] = time.time() - 1000

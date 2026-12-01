@@ -367,9 +367,8 @@ _ONE_OFF_COPY: dict[str, str] = {
         "your settings (compression.enabled). Run /compress to shrink it now, /new to start "
         "fresh, or pick a model with a bigger context window."
     ),
-    # Wording deliberately avoids the overflow phrases gateway/run_turn.py matches on
-    # (``_CONTEXT_OVERFLOW_ERROR_PHRASES``): this failure is transient, so the user's
-    # message must stay in the transcript and the session must not be auto-reset.
+    # Transient: stamped ``server_error`` (agent/turn_overflow.py), so the gateway keeps the user's
+    # message in the transcript and does not auto-reset the session.
     "server_context_rejection": (
         "The model server rejected this request as too large, but this conversation is only "
         "about {tokens:,} tokens — well under the {window:,}-token window Hermes knows for "

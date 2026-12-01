@@ -3232,7 +3232,7 @@ def test_command_dispatch_reviews_staged_skill_writes(tmp_path, monkeypatch):
     # review command into the routing refusal, stranding staged writes with no surface
     # left. The review slice (pending/approve/reject/diff/approval) must answer; the
     # CLI-hub mutations must keep refusing.
-    from tools import write_approval as wa
+    from approval import write_approval as wa
 
     home = tmp_path / "home"
     home.mkdir()
@@ -3289,7 +3289,7 @@ def test_command_dispatch_skills_gate_off_answers_instead_of_refusing(tmp_path, 
 def test_command_dispatch_memory_pending_reviews_staged_writes(tmp_path, monkeypatch):
     # Same fallback for /memory (#118812): the store must resolve under the session's
     # profile home, applying the write on approve instead of dropping it.
-    from tools import write_approval as wa
+    from approval import write_approval as wa
 
     home = tmp_path / "home"
     home.mkdir()
@@ -3931,7 +3931,7 @@ def test_session_resume_profile_uses_profile_db_cwd(monkeypatch, tmp_path):
         lambda _agent, session=None: {"cwd": session.get("cwd") if session else ""},
     )
 
-    from tools import approval
+    from approval import gate as approval
 
     monkeypatch.setattr(approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(approval, "load_permanent_allowlist", lambda: None)
@@ -3991,7 +3991,7 @@ def test_session_cwd_set_profile_session_updates_profile_db(monkeypatch, tmp_pat
     monkeypatch.setattr(server, "_persistence_for",
                         lambda db: contextlib.nullcontext(types.SimpleNamespace(sessions=Sessions(db))))
 
-    from tools import terminal_tool_lifecycle
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
 
     _stores_open_as(monkeypatch, lambda _path: profile_db)
     monkeypatch.setattr(server, "_get_db", lambda: LaunchDB())
@@ -6110,7 +6110,7 @@ def test_init_session_fires_reset_hook(monkeypatch):
         lambda event, session_id, *_args: hooks.append((event, session_id)),
     )
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
@@ -7373,7 +7373,7 @@ def test_notification_poller_live_loop_requeues_foreign_completion_for_owner(
     """A foreign live-loop dequeue is handed back to its proven owner."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     delivered = {"a": [], "b": []}
     emitted = []
@@ -7437,7 +7437,7 @@ def test_completion_ownership_lineage_lookup_failure_fails_closed(monkeypatch):
     """A provenance lookup failure cannot turn an addressed event into ours."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     class _BrokenDB:
         def resolve_resume_target(self, _session_key):
@@ -7483,7 +7483,7 @@ def test_notification_poller_live_loop_drops_addressed_orphan(
     """A live poll never injects an addressed event whose owner is gone."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     delivered = []
     emitted = []
@@ -7535,7 +7535,7 @@ def test_notification_poller_drops_orphaned_events(monkeypatch, routing):
     """Addressed completions whose owner is gone are dropped, not hijacked."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     emitted = []
     delivered = []
@@ -7597,7 +7597,7 @@ def test_notification_poller_delivers_owned_events(
     """Direct, UI-origin, and compression-lineage owners are delivered."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     class _CompressionDB:
         def resolve_resume_target(self, key):
@@ -7805,7 +7805,7 @@ def test_run_prompt_submit_requeues_foreign_completion(
 ):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     _configure_immediate_prompt_run(monkeypatch, tmp_path)
     turns = []
@@ -7844,7 +7844,7 @@ def test_run_prompt_submit_requeues_foreign_completion(
 def test_run_prompt_submit_delivers_completion_observed_by_poll(monkeypatch, tmp_path):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     _configure_immediate_prompt_run(monkeypatch, tmp_path)
     turns = []
@@ -7886,7 +7886,7 @@ def test_run_prompt_submit_requeues_all_unstarted_notifications_with_real_thread
 ):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     _configure_immediate_prompt_run(
         monkeypatch, tmp_path, immediate_threads=False
@@ -7980,7 +7980,7 @@ def test_run_prompt_submit_delivers_completion_owned_through_compression_lineage
 ):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     class _CompressionDB:
         def resolve_resume_target(self, key):
@@ -8034,7 +8034,7 @@ def test_run_prompt_submit_delivers_completion_owned_through_compression_lineage
 def test_run_prompt_submit_prefers_origin_ui_session_id(monkeypatch, tmp_path):
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     _configure_immediate_prompt_run(monkeypatch, tmp_path)
     ownership_checks = []
@@ -8564,7 +8564,7 @@ def test_session_create_drops_pending_title_on_valueerror(monkeypatch):
 
 
 def test_config_set_yolo_toggles_session_scope():
-    from tools.approval import clear_session, is_session_yolo_enabled
+    from approval.gate import clear_session, is_session_yolo_enabled
 
     server._sessions["sid"] = _session()
     try:
@@ -8667,7 +8667,7 @@ def test_config_get_approval_mode_fails_safe_to_manual_for_invalid_explicit_valu
 
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
     # _load_approval_mode delegates to the canonical resolver in
-    # tools.approval, which reads via hermes_cli.config.load_config —
+    # approval.gate, which reads via hermes_cli.config.load_config —
     # that path resolves HERMES_HOME from the environment, not
     # server._hermes_home.
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -8706,7 +8706,7 @@ def test_config_set_approval_mode_persists_three_way_value_and_emits_live_status
     monkeypatch.setattr(server, "_hermes_home", tmp_path)
     # config.set writes via server._hermes_home, but the post-write
     # session.info emit resolves the effective mode through the canonical
-    # tools.approval resolver (load_config → env HERMES_HOME).
+    # approval.gate resolver (load_config → env HERMES_HOME).
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     emitted = []
     monkeypatch.setattr(server, "_emit", lambda *args: emitted.append(args))
@@ -11434,7 +11434,7 @@ def test_slash_exec_r7_read_commands_use_metadata_mirror_flag_on(monkeypatch):
 
 
 def test_prompt_submit_sets_approval_session_key(monkeypatch):
-    from tools.approval import get_current_session_key
+    from approval.gate import get_current_session_key
 
     captured = {}
 
@@ -15287,7 +15287,7 @@ def test_session_create_close_race_does_not_orphan_resources(monkeypatch):
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
 
     # Shim register/unregister to observe leaks
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(
         _approval,
@@ -15405,7 +15405,7 @@ def test_session_create_no_race_keeps_worker_alive(monkeypatch):
     monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(
@@ -15553,7 +15553,7 @@ def test_session_create_continues_when_state_db_is_unavailable(monkeypatch):
     monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: emits.append(a))
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
@@ -16284,7 +16284,7 @@ def test_session_create_persists_seeded_branch_child(monkeypatch):
     monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
@@ -16411,7 +16411,7 @@ def test_session_create_branch_seed_failure_does_not_break_create(monkeypatch):
     monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
@@ -16483,7 +16483,7 @@ def test_session_create_seed_failure_after_row_compensates(monkeypatch):
     monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
@@ -16543,7 +16543,7 @@ def test_session_create_seed_disk_full_keeps_row_for_retry(monkeypatch):
     monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
@@ -16602,7 +16602,7 @@ def test_session_create_without_parent_still_defers_row(monkeypatch):
     monkeypatch.setattr(server, "_wire_callbacks", lambda _sid: None)
     monkeypatch.setattr(server, "_emit", lambda *a, **kw: None)
 
-    import tools.approval as _approval
+    import approval.gate as _approval
 
     monkeypatch.setattr(_approval, "register_gateway_notify", lambda key, cb: None)
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
@@ -18003,7 +18003,7 @@ def test_notification_poller_delivers_completion(monkeypatch):
     """Poller picks up completion events and triggers agent turns."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     turns = []
     emitted = []
@@ -18075,7 +18075,7 @@ def test_notification_poller_skips_consumed(monkeypatch):
     """Already-consumed completions are not dispatched by the poller."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     turns = []
 
@@ -18131,7 +18131,7 @@ def test_notification_poller_starts_no_turn_after_stop(monkeypatch):
     automatic model turn; it waits (requeued) until the user submits again."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     started = []
     sess = _session(running=False, _turn_cancel_requested=True)
@@ -18176,7 +18176,7 @@ def test_notification_poller_requeues_when_busy(monkeypatch):
     """When the agent is busy, the poller requeues the event."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     emitted = []
 
@@ -18360,7 +18360,7 @@ def test_notification_poller_emits_distinct_watch_matches_once(monkeypatch):
     """Distinct watch matches from one process emit; exact replay is deduped."""
     import queue as _queue_mod
 
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     turns = []
     emitted = []
@@ -18666,7 +18666,7 @@ def test_close_session_by_id_is_idempotent_and_full(monkeypatch):
 
     monkeypatch.setattr(server, "_finalize_session", _fake_finalize)
     monkeypatch.setattr(
-        "tools.approval.unregister_gateway_notify",
+        "approval.gate.unregister_gateway_notify",
         lambda key: calls.__setitem__("unreg", calls["unreg"] + 1), raising=False,
     )
     server._sessions["sid-1"] = {"session_key": "k1", "agent": A(), "slash_worker": W()}
@@ -20391,7 +20391,7 @@ def test_clarify_callback_uses_configured_timeout(monkeypatch):
 def test_clarify_timeout_seconds_maps_non_positive_to_unlimited(monkeypatch, configured, expected):
     """A ``<= 0`` clarify timeout means unlimited and reaches the server request as None
     (wait(None) waits forever) rather than an immediate wait(0) skip."""
-    monkeypatch.setattr("tools.clarify_gateway.get_clarify_timeout", lambda: configured)
+    monkeypatch.setattr("approval.clarify_gateway.get_clarify_timeout", lambda: configured)
 
     assert server._clarify_timeout_seconds() == expected
 

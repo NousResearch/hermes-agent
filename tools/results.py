@@ -403,7 +403,7 @@ def _is_host_side_env(env) -> bool:
     yet) or a backend whose files are the host's. Others resolve ``read_file`` inside the sandbox."""
     if env is None:
         return True
-    from tools.environments.base import env_uses_host_filesystem
+    from terminal_backends.environment import env_uses_host_filesystem
 
     return env_uses_host_filesystem(env)
 
@@ -457,7 +457,7 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     container created before spillover joined the mount list lacks the bind mount and must
     fall back to the in-sandbox write."""
     try:
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         visible = to_agent_visible_cache_path(host_path)
     except Exception as exc:
         logger.debug("Spillover path translation failed: %s", exc)
@@ -500,7 +500,7 @@ def _safe_result_filename(tool_use_id: str, ext: str = "txt") -> str:
     return f"{safe_stem}.{ext}"
 
 
-# Built-in backends that publish ``cache/pruned`` (``tools.credential_files._CACHE_DIRS``): docker bind-mounts
+# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): docker bind-mounts
 # it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
 _ARCHIVE_PUBLISHING_BACKENDS = frozenset({"docker", "modal", "ssh", "daytona", "vercel_sandbox"})
 
@@ -510,8 +510,8 @@ def _archive_backend() -> str | None:
     (host paths) or a backend that publishes the folder. None keeps every result whole: a plugin or unknown
     backend (nothing says it mounts the folder), a hosted scope (its own sandbox, no host cache), or an
     unresolvable policy (refusal scope). Decided on the backend: the prune holds no environment to probe."""
-    from tools.environments.sandbox_scope import hosted_scope
-    from tools.terminal_scope import TerminalPolicyUnavailable, terminal_env
+    from terminal_backends.hosted_scope import hosted_scope
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable, terminal_env
 
     if hosted_scope() is not None:
         return None
@@ -536,7 +536,7 @@ def _archive_stub_path(host_path: str) -> str:
     from hermes_constants import display_hermes_home, get_hermes_home
 
     if _archive_backend() != "local":
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
 
         return to_agent_visible_cache_path(host_path)
     rel = Path(host_path).relative_to(get_hermes_home())
@@ -1032,7 +1032,7 @@ def _persist_hosted(content: str, tool_use_id: str, env) -> str | None:
     failed write — the caller truncates inline). Nothing is written on this host, and the file name
     carries the sandbox identity, so two agents' equal tool-use ids never share a file. ``None``
     outside a hosted scope: the caller keeps the host spillover."""
-    from tools.environments.sandbox_scope import (
+    from terminal_backends.hosted_scope import (
         CrossAgentHandleRefused, admit_env, current_sandbox_key)
     sandbox_key = current_sandbox_key()
     if not sandbox_key:

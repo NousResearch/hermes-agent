@@ -37,7 +37,7 @@ def _is_bot_mode_session(session: dict) -> bool:
     title lands after turn 1 and ``pending_title`` is cleared once it does), then the
     live title from the session store.
     """
-    from tools.bot_mode_probe import BOT_CHAT_TITLE
+    from bots.roster_probe import BOT_CHAT_TITLE
     hint = str(getattr(session.get("agent"), "_session_title_hint", "") or "").strip()
     if hint:  # any explicit hint decides; only an empty one costs a session-store read
         return hint == BOT_CHAT_TITLE
@@ -464,7 +464,7 @@ def _run_post_turn_followups(
     # and compression-chain aware (same fail-closed gate as the poller): session B must
     # not consume session A's event.  Unclaimable events are requeued for the poller.
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         # _release_turn_scopes / _post_turn_housekeeping have released the worker's runtime scopes. Queue ownership,
         # notification policy and nested dispatch still belong to this session.
         from agent.completion_notices.awaiting import drained_for
@@ -681,7 +681,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     fail-closed refusal scope).  The config-model sync is skipped under a /model --once
     override (not pinned as model_override, the sync would clobber it); a model picked
     mid-turn is applied first so the explicit pick wins over a config change."""
-    from tools.approval_context import set_current_session_key
+    from approval.context import set_current_session_key
     scopes = st.scopes
     scopes.approval = set_current_session_key(session["session_key"])
     scopes.session_tokens = _set_session_context(session["session_key"], ui_session_id=sid)
@@ -1092,7 +1092,7 @@ def _release_turn_scopes(sid: str, session: dict, st: _TurnRun) -> None:
     scopes = st.scopes
     with contextlib.suppress(Exception):
         if scopes.approval is not None:
-            from tools.approval_context import reset_current_session_key
+            from approval.context import reset_current_session_key
             reset_current_session_key(scopes.approval)
     _clear_session_context(scopes.session_tokens)
 

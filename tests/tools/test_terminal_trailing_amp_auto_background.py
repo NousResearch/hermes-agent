@@ -23,7 +23,7 @@ def _env_config(cwd):
 def test_trailing_amp_runs_as_tracked_background_through_the_same_guards(tmp_path, monkeypatch):
     """Real local backend + registry: one tracked session, the payload runs once, the approval
     guard sees the command that actually runs, and the result says what Hermes did."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     from tools.terminal_tool import terminal_tool
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
@@ -100,7 +100,7 @@ def test_converted_command_never_gets_relaunch_hint_even_with_another_hint(tmp_p
 def test_conversion_never_changes_what_runs_or_how_it_is_approved(command):
     """Either the old refusal stands, or the converted command is the same shell program with
     the same approval identity, minus only the background operator."""
-    from tools.approval_detection import detect_dangerous_command
+    from approval.detection.patterns import detect_dangerous_command
     from tools.terminal_tool_guards import trailing_amp_background_command
 
     stripped = trailing_amp_background_command(command)

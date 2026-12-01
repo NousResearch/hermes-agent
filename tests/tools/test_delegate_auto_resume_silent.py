@@ -14,7 +14,7 @@ from tests.tools.test_delegate_continue import _parent, _ScriptedModel
 from tests.tools.test_delegate_resumable import _db_rows
 from tests.tools.test_delegate_resumable_pins import _store_path
 from tests.waiting import wait_until
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 def _events(delegation_id):

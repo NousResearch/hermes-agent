@@ -877,7 +877,7 @@ def _(rid, params: dict) -> dict:
     session, err = _sess_nowait(params, rid)
     if err:
         return err
-    from tools.bot_relay import DeliveryAuthor
+    from bots.relay import DeliveryAuthor
 
     # Only the relay handler can build a DeliveryAuthor. A dict here is a client claiming a sender.
     raw_author = params.get("_turn_author")
@@ -1545,9 +1545,9 @@ _PREVIEW_RESTART_HISTORY_NOTE = (
 # ── approvals ───────────────────────────────────────────────────────────────
 
 def _approval_reply(rid, result_key, call):
-    """``_ok({result_key: call(tools.approval)})``, 5004 on any failure."""
+    """``_ok({result_key: call(approval.gate)})``, 5004 on any failure."""
     try:
-        from tools import approval
+        from approval import gate as approval
         return _ok(rid, {result_key: call(approval)})
     except Exception as e:
         return _err(rid, 5004, str(e))
@@ -1563,7 +1563,7 @@ def _approval_respond_session_fallback(params: dict):
     request_id = str(params.get("request_id") or "")
     if request_id:
         try:
-            from tools.approval import list_gateway_approvals
+            from approval.gate import list_gateway_approvals
             with _sessions_lock:
                 live = list(_sessions.items())
             for sid, session in live:

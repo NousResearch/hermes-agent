@@ -287,7 +287,7 @@ class GatewayNotificationOwnershipMixin:
         if verdict != "retry" or not completion_ids:
             return
         from agent.subagents.background import requeue_admitted_completion
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         runner = cast(Any, self)
         with runner._completion_delivery_lock:
             for delegation_id in completion_ids:

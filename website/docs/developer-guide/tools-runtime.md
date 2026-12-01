@@ -14,7 +14,7 @@ Primary files:
 - `model_tools.py`
 - `toolsets.py`
 - `tools/terminal_tool.py`
-- `tools/environments/*`
+- `terminal_backends/*`
 
 ## Tool registration model
 
@@ -181,7 +181,7 @@ When a tool handler is async, `run_async()` bridges it to the sync dispatch path
 
 ## The DANGEROUS_PATTERNS approval flow
 
-The terminal tool integrates a dangerous-command approval system defined in `tools/approval.py`:
+The terminal tool integrates a dangerous-command approval system defined in `approval/gate.py`:
 
 1. **Pattern detection** — `DANGEROUS_PATTERNS` is a list of `(regex, description)` tuples covering destructive operations:
    - Recursive deletes (`rm -rf`)
@@ -222,8 +222,8 @@ It also supports:
 - PTY mode
 - approval callbacks for dangerous commands
 
-`tools/process_registry_checkpoint.py` owns running-process checkpoints and
-PID-safe adoption. Completed output is separate: `tools/process_registry_results.py`
+`terminal_backends/process_registry_checkpoint.py` owns running-process checkpoints and
+PID-safe adoption. Completed output is separate: `terminal_backends/process_registry_results.py`
 writes one atomic, redacted receipt per process under the profile's
 `logs/process-results/`. Producers cannot overwrite another parent's results by
 rewriting the shared PID checkpoint. The registry persists the receipt before

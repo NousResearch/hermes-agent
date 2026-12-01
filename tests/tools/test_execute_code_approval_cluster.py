@@ -6,7 +6,7 @@ Covers the canonical fix for issues #4146, #27303, #30882, #33057:
      turn's ContextVars AND thread-local approval/sudo callbacks into worker
      threads, and clears the callbacks on teardown.
   2. Local and remote file-RPC carry the cell's authority in real processes.
-  3. tools.approval.check_execute_code_guard — the entry-point guard decision
+  3. approval.gate.check_execute_code_guard — the entry-point guard decision
      matrix (isolated backends, yolo/off, cron-deny, headless-local,
      gateway approve/deny/timeout/missing-notify, smart mode).
   4. tools.code_execution_env._scrub_child_env — broad HERMES_ prefix dropped,
@@ -22,10 +22,10 @@ import threading
 
 import pytest
 
-from tools import approval as A
-from tools import approval_detection
-from tools import approval_context
-from tools import approval_smart
+from approval import gate as A
+from approval.detection import patterns as approval_detection
+from approval import context as approval_context
+from approval import smart as approval_smart
 from tools.context import propagate_context_to_thread
 from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
 from tests.tools._child_env_fixtures import child_env

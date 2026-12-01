@@ -215,7 +215,7 @@ async def approvals(connection, ref, params, *, ack=False):
     with live.event_stream.lock:
         pending = [(route, prompt) for route, prompt in live.controls.pending.values() if prompt['kind'] == 'approval']
     if ack:
-        from tools.approval import ack_gateway_approval
+        from approval.gate import ack_gateway_approval
         route = next((route for route, prompt in pending if prompt['prompt_id'] == params['request_id']), None)
         return {'acknowledged': route is not None and ack_gateway_approval(route, params['request_id'])}
     return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
@@ -291,7 +291,7 @@ async def _owned_targets(connection, ref, params, *, select):
     def targets(lineage):
         _require_current_route(authority, ref)
         agent, records = _owner_objects(authority, ref)
-        module = sys.modules.get('tools.process_registry')
+        module = sys.modules.get('terminal_backends.process_registry')
         if module is None:
             return None, []
         registry = module.process_registry
@@ -683,7 +683,7 @@ def _owned_locked(registry, keys, owners):
 
 
 def process_snapshot(authority, ref, agent, records, lineage):
-    module = sys.modules.get('tools.process_registry')
+    module = sys.modules.get('terminal_backends.process_registry')
     if module is None:
         return []
     registry = module.process_registry

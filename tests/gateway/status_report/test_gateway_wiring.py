@@ -263,6 +263,31 @@ async def test_a_goodbye_goes_out_before_either_suspend_lever_is_done(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lever", ["in-guest", "brokered"])
+@pytest.mark.parametrize(("accepted", "then"), [(False, ["beat"]), (None, ["beat"]), (True, [])],
+                         ids=["refused", "any falsy answer", "accepted"])
+async def test_only_a_suspend_that_was_not_accepted_is_followed_by_a_beat_at_once(monkeypatch, lever, accepted, then):
+    """A gateway whose suspend was refused stays awake and says so on its next poll; one whose
+    suspend was accepted keeps the quiet minute."""
+    runner, _relay, pulled = _suspendable(monkeypatch, lever)
+    receiver = Receiver()
+    reporter = runner._status_reporter = await _sender(receiver)
+
+    def pull(*args, **kwargs):
+        pulled.append(receiver.goodbye_arrived.wait(timeout=5))  # the lever answers with the goodbye already out
+        return accepted
+
+    _levers(monkeypatch, pull)
+
+    await runner._scale_to_zero_self_suspend()
+    await settle()
+    await reporter.poll()
+
+    assert pulled == [True]
+    assert receiver.kinds == ["beat", "goodbye", *then]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lever,redial", [("in-guest", ["release"]), ("brokered", [])])
 async def test_a_hanging_receiver_neither_delays_nor_stops_the_lever(monkeypatch, lever, redial):
     runner, relay, pulled = _suspendable(monkeypatch, lever)

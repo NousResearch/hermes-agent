@@ -1,4 +1,4 @@
-"""``message_agent``'s chain gate through the real tool entry (``tools/bot_mode_dm_chain.py``): the
+"""``message_agent``'s chain gate through the real tool entry (``bots/dm_chain.py``): the
 recipient identity it compares, notify-only replies on every transport, released no-sends (#137027)."""
 
 import json
@@ -7,8 +7,8 @@ import pytest
 
 from agent import bot_chain
 from gateway.bot_loop_guard import BotLoopGuardSettings
-from tools import bot_relay
-from tools.bot_mode_probe import NO_REPLY_MARKER
+from bots import relay as bot_relay
+from bots.roster_probe import NO_REPLY_MARKER
 from tools.message_agent_tool import message_agent_tool
 
 # _fresh_probe_cache is the autouse probe-cache reset; importing it applies it here too.
@@ -29,7 +29,7 @@ def _bot_turn(agent, author_id, message="hi", **envelope):
 def test_recipients_are_keyed_by_the_identity_their_turns_carry(tmp_path):
     """Greptile 4467193900: ``@hermes`` is the default bot, whose turns carry ``bot:default``; two peers'
     same-named agents stay two recipients; a relay row is ``bot:<connection>/<profile>``."""
-    from tools.bot_mode_dm_chain import recipient_key
+    from bots.dm_chain import recipient_key
 
     home = _managed_home(tmp_path, teammates=("researcher",), peers=("peer-a", "peer-b"))
     # The sender's own relay folder, which delivery reads too.
@@ -44,7 +44,7 @@ def test_recipients_are_keyed_by_the_identity_their_turns_carry(tmp_path):
 
 def test_a_peer_reply_is_keyed_as_the_peers_author_id(tmp_path):
     """A peer dm reaches us as ``bot:<its hostname>/<profile>``; answering it by peer name is the reply."""
-    from tools.bot_mode_dm_chain import recipient_key
+    from bots.dm_chain import recipient_key
 
     home = _managed_home(tmp_path, peers=("spark",))
     sender = _sender(home, author={"id": "bot:spark/default", "name": "hermes", "is_bot": True})
@@ -55,7 +55,7 @@ def test_a_peer_reply_is_keyed_as_the_peers_author_id(tmp_path):
 def _sender(home, author=None):
     from types import SimpleNamespace
 
-    from tools import bot_mode_probe as probe
+    from bots import roster_probe as probe
 
     agent = _FakeAgent(home)
     agent._turn_author = author

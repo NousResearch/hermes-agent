@@ -244,6 +244,33 @@ def test_resolver_recovers_when_probe_confirms_reset(tmp_path, monkeypatch):
     assert entry["last_error_reset_at"] is None
 
 
+def test_resolver_probe_recovery_keeps_other_accounts_benched(tmp_path, monkeypatch):
+    """#138121: a positive probe proves ONE account's quota is back; another pool account
+    still at 100% must keep its cooldown instead of being un-benched with it."""
+    now = time.time()
+    store = _pool_only_rate_limited_store(now)
+    other = dict(store["credential_pool"]["openai-codex"][0])
+    other.update({"id": "cred-still-exhausted", "priority": 1, "access_token": "tok-other",
+                  "last_error_reset_at": now + 4 * 24 * 3600})
+    store["credential_pool"]["openai-codex"].append(other)
+    hermes_home = tmp_path / "hermes"
+    _write_auth_store(hermes_home, store)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    probed = []
+    monkeypatch.setattr(
+        auth_codex, "_probe_codex_quota_restored", lambda token, **kw: probed.append(token) or True
+    )
+
+    assert resolve_codex_runtime_credentials()["api_key"] == "tok-quota"
+
+    stored = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
+    rows = {row["id"]: row for row in stored["credential_pool"]["openai-codex"]}
+    assert probed == ["tok-quota"]
+    assert rows["cred-quota"]["last_status"] is None
+    assert rows["cred-still-exhausted"]["last_status"] == "exhausted"
+    assert rows["cred-still-exhausted"]["last_error_reset_at"] == other["last_error_reset_at"]
+
+
 def test_resolver_selects_entry_with_expired_millisecond_reset(tmp_path, monkeypatch):
     """#103349: a millisecond ``last_error_reset_at`` that is already in the past must not
     read as far-future in selection while the rate-limit lookup reads it as elapsed."""

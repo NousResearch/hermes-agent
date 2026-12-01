@@ -217,6 +217,27 @@ def test_loopback_webapp_oauth_callback_refuses_without_setting_cookies(loopback
                        for name in browser.cookies.keys())
 
 
+def test_loopback_webapp_repeated_native_callback_says_signed_in(loopback_webapp):
+    """A repeat of a completed native sign-in's callback on the loopback Webapp (#147738) says the
+    app is signed in, though the first callback used up the broker the native exemption needs."""
+    browser = loopback_webapp.browser()
+    r = browser.get("/auth/native/authorize", params={
+        "provider": "stub", "code_challenge": "c" * 43, "code_challenge_method": "S256",
+        "redirect_uri": "http://127.0.0.1:53999/cb", "state": "app-state"}, follow_redirects=False)
+    assert r.status_code == 302, r.text
+    callback = urlsplit(r.headers["location"])
+    pkce_cookies = dict(browser.cookies)
+    first = browser.get(f"/auth/callback?{callback.query}", follow_redirects=False)
+    assert first.status_code == 302 and first.headers["location"].startswith("http://127.0.0.1:53999/cb")
+
+    repeat = loopback_webapp.browser()
+    repeat.cookies.update(pkce_cookies)
+    again = repeat.get(f"/auth/callback?{callback.query}", follow_redirects=False)
+    assert again.status_code == 200, again.text
+    assert "signed in" in again.text.lower()
+    assert "location" not in again.headers
+
+
 @pytest.mark.parametrize("provider", ["basic", "stub"])
 def test_loopback_webapp_rejects_replayed_session_cookies_across_rest_and_host_terminal(loopback_webapp, provider):
     """RFC 6265 §8.5 defense: valid login cookies (even with matching webapp_signin binding and no

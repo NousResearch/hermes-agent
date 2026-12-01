@@ -431,10 +431,16 @@ async def auth_native_authorize(
     return resp
 
 
-def _repeated_callback(request: Request, state: str, parts: dict[str, str]):
+def _repeated_callback(request: Request, state: str):
     """The answer to a callback whose sign-in already completed (``completed_callbacks``), or
-    ``None``. Never redeems the provider's single-use code again: a native sign-in's tab says the
-    app is signed in, a browser's goes to its landing page as the first callback did."""
+    ``None``. Requires this browser's PKCE cookie holding *state*, like any callback. Never
+    redeems the provider's single-use code again: a native sign-in's tab says the app is signed
+    in, a browser's goes to its landing page as the first callback did. Checked before the
+    loopback Webapp's refusal, whose native exemption needs the broker the first callback used up."""
+    pkce_raw = read_pkce_cookie(request, webapp_sign_in.cookie_gateway(request))
+    parts = parse_pkce_payload(pkce_raw) if pkce_raw else {}
+    if not state or state != parts.get("state", ""):
+        return None
     native = completed_callbacks.completed(state)
     if native is None:
         return None
@@ -452,6 +458,8 @@ def _repeated_callback(request: Request, state: str, parts: dict[str, str]):
 async def auth_callback(
     request: Request, code: str = "", state: str = "", error: str = "",
     error_description: str = ""):
+    if (repeat := _repeated_callback(request, state)) is not None:
+        return repeat
     _refuse_private_launch_browser_login(request, allow_native=True)
     pkce_raw = read_pkce_cookie(request, webapp_sign_in.cookie_gateway(request))
     if not pkce_raw:
@@ -470,8 +478,6 @@ async def auth_callback(
     if not state or state != parts.get("state", ""):
         _login_failure(request, provider_name, "state_mismatch")
         raise _http(400, "OAuth state mismatch (CSRF check failed)")
-    if (repeat := _repeated_callback(request, state, parts)) is not None:
-        return repeat
     try:
         session = p.complete_login(
             code=code, state=state, code_verifier=parts.get("verifier", ""),

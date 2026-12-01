@@ -1,4 +1,4 @@
-"""A garbage-collected environment's cleanup never blocks the thread that collected it (#158591).
+"""A garbage-collected environment's cleanup never blocks an event loop or a thread inside a teardown (#158591).
 
 Incident: a gateway on the SSH backend exited 75 (event loop missed its liveness probes). The
 loop thread was inside ``BaseEnvironment.__del__`` -> ``SSHEnvironment.cleanup`` ->
@@ -18,7 +18,7 @@ import pytest
 
 import tools.environments.docker as docker_mod
 import tools.environments.ssh as ssh_mod
-from tools import terminal_tool
+from tools import terminal_tool, terminal_tool_lifecycle
 from tools.environments import teardown_scope
 from tools.environments.base import BaseEnvironment
 from tools.environments.file_sync import FileSyncManager
@@ -129,7 +129,7 @@ def test_exit_drain_waits_for_a_docker_teardown_a_collected_env_started(monkeypa
         release.set()
         return real_docker_drain(timeout)
 
-    monkeypatch.setattr(teardown_scope, "wait_for_finalizers", finalizer_drain)
+    monkeypatch.setattr(terminal_tool_lifecycle, "wait_for_finalizers", finalizer_drain)
     monkeypatch.setattr(docker_mod.DockerEnvironment, "wait_for_all_teardowns", staticmethod(docker_drain))
 
     async def drop_env():
@@ -209,7 +209,25 @@ def test_a_worker_that_fails_to_start_is_not_awaited_at_exit(monkeypatch):
 
     monkeypatch.setattr(threading.Thread, "start", refuse)
     with pytest.raises(RuntimeError):
-        teardown_scope.start_finalizer_worker(lambda: None, name="hermes-env-finalize-refused")
+        teardown_scope.start_finalizer_worker(lambda: None, name="hermes-env-finalize-refused", owner_home=None)
     monkeypatch.undo()
 
     assert teardown_scope.wait_for_finalizers(timeout=0.5)
+
+
+def test_a_start_interrupted_after_launch_counts_its_worker_once(monkeypatch):
+    real_start = threading.Thread.start
+    ran = threading.Event()
+
+    def start_then_interrupt(self):
+        real_start(self)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(threading.Thread, "start", start_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        teardown_scope.start_finalizer_worker(ran.set, name="hermes-env-finalize-interrupted", owner_home=None)
+    monkeypatch.undo()
+
+    assert ran.wait(10)
+    assert teardown_scope.wait_for_finalizers(timeout=5)
+    assert teardown_scope._finalizers_pending == 0

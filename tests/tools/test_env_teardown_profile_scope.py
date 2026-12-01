@@ -208,9 +208,10 @@ def test_vercel_snapshot_store_lands_in_owning_profile(tmp_path):
     _assert_store_in_owner(owner, "vercel_sandbox_snapshots.json", "task-1", "snap-reviewer")
 
 
-def test_teardown_runs_when_the_owner_profile_cannot_be_bound(tmp_path, monkeypatch, caplog):
+def test_an_unbindable_owner_fails_the_teardown_without_ending_the_reaper(tmp_path, monkeypatch, caplog):
     """A config-backend outage raises ``ConfigBackendUnavailable`` (a ``SystemExit``) while the owner
-    is bound; the sandbox must still be torn down, and the reaper thread must survive."""
+    is bound. The teardown fails like any other cleanup error: the reaper thread keeps running, and
+    nothing runs against the launch profile's files in the owner's place."""
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from tools.environments import teardown_scope
 
@@ -223,28 +224,30 @@ def test_teardown_runs_when_the_owner_profile_cannot_be_bound(tmp_path, monkeypa
 
     _in_fresh_thread(lambda: _teardown_env(env, "task-1"))
 
-    assert len(env.seen) == 1
-    assert "running it unbound" in caplog.text
+    assert env.seen == []
+    assert "Error cleaning up environment for task task-1" in caplog.text
 
 
-def test_handed_off_cleanup_of_a_launch_home_env_binds_that_profile():
-    """The finalizer worker starts with an empty context; a launch-home env's cleanup there still
-    runs in its profile's scope (secrets and terminal policy), as it did inline."""
-    from hermes_scope import current_scope
+def test_handed_off_cleanup_of_a_same_profile_env_keeps_the_collecting_context():
+    """Collected on a loop thread, a same-profile env's cleanup moves to a worker but still sees the
+    context it would have seen inline (the profile's secrets and terminal policy)."""
+    import contextvars
 
+    from tools.environments import teardown_scope
+
+    marker = contextvars.ContextVar("marker")
     seen = []
 
     class _LoopCollected(_RecordingEnv):
         def cleanup(self):
-            scope = current_scope()
-            seen.append(None if scope is None else Path(scope.agent).resolve())
+            seen.append((threading.current_thread() is threading.main_thread(), marker.get(None)))
 
     async def drop():
+        marker.set("collector")
         env = _LoopCollected()
         del env  # collected on the loop thread: handed to a finalizer worker
 
-    from tools.environments import teardown_scope
     asyncio.run(drop())
     assert teardown_scope.wait_for_finalizers(timeout=10)
 
-    assert seen == [get_hermes_home().resolve()]
+    assert seen == [(False, "collector")]

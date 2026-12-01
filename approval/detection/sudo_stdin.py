@@ -117,6 +117,23 @@ def _unprojected_env_split_runs_sudo(variant: str, start: int, word: str) -> boo
     return bool(words) and re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(words[0]))[-1].lower() in _SUDO_WORDS
 
 
+def _wrapper_chain_sudo_starts(variant: str):
+    """Offsets of sudo words inside a leading exec-wrapper chain (``xargs sudo -S id``,
+    ``nice -n 5 sudo -S id``): the shared word walk stops at wrappers it has no grammar for, and
+    the wrapper peel blanks sudo along with the rest of the chain."""
+    from tools.approval_detection import _deobfuscate_shell_word_for_detection, _iter_shell_command_starts, _read_shell_word
+    from tools.approval_wrappers import _wrapper_prefix_end
+
+    for start in _iter_shell_command_starts(variant):
+        end, pos = _wrapper_prefix_end(variant, start), start
+        while pos < end:
+            word_start, pos, word = _read_shell_word(variant, pos)
+            if word_start == pos:
+                break
+            if re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower() in _SUDO_WORDS:
+                yield word_start
+
+
 def _scan(command: str) -> tuple:
     from tools.approval_detection import (
         _command_parser_limit_exceeded, _deobfuscate_shell_word_for_detection,
@@ -137,13 +154,32 @@ def _scan(command: str) -> tuple:
                 return (True, SUDO_STDIN_DESCRIPTION)
             if _unprojected_env_split_runs_sudo(variant, start, word):
                 return (True, SUDO_STDIN_DESCRIPTION)
+        for start in _wrapper_chain_sudo_starts(variant):
+            if _sudo_requests_stdin(_shell_command_segment(variant, start)):
+                return (True, SUDO_STDIN_DESCRIPTION)
     # eval code nested past the carrier depth was not inspected: fail closed like the hardline floor.
     return (True, _PARSER_LIMIT_DESCRIPTION) if capped else (False, None)
 
 
+# A command can only spell sudo reading stdin when, with quoting and escapes removed, it names sudo
+# and holds a short bundle with S or a --st... option, unless an expansion could build either.
+# Checked first so the full command-position walk runs only on commands that may need it.
+_EXPANSION_CHARS = frozenset("$`{")
+_STDIN_FLAG_HINT_RE = re.compile(r"-[A-Za-z]*S|--st")
+
+
+def _may_request_sudo_stdin(command: str) -> bool:
+    from tools.approval_detection import _normalize_command_for_detection
+
+    if not _EXPANSION_CHARS.isdisjoint(command):
+        return True
+    text = re.sub(r"[\\'\"]", "", _normalize_command_for_detection(command))
+    return "sudo" in text.lower() and _STDIN_FLAG_HINT_RE.search(text) is not None
+
+
 def check_sudo_stdin_guard(command: str) -> tuple:
     """``(is_blocked, description)`` for a command that makes sudo read a password from stdin."""
-    if "SUDO_PASSWORD" in os.environ:
+    if "SUDO_PASSWORD" in os.environ or not _may_request_sudo_stdin(command):
         return (False, None)
     try:
         with _parser_budget.parser_budget(command):

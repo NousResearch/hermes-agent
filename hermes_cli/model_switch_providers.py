@@ -751,7 +751,8 @@ class _PickerBuild:
         pcfg = PROVIDER_REGISTRY.get(slug)
         if not pcfg:
             return
-        url = os.environ.get(pcfg.base_url_env_var, "") if getattr(pcfg, "base_url_env_var", "") else ""
+        from hermes_cli.model_switch import _scoped_key_env
+        url = _scoped_key_env(getattr(pcfg, "base_url_env_var", "") or "")
         normed = _norm_url(url or getattr(pcfg, "inference_base_url", "") or "")
         if normed:
             self.builtin_endpoints.add(normed)
@@ -958,7 +959,8 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
         cp_config = PROVIDER_REGISTRY.get(cp.slug)
         has_creds = False
         if cp_config and cp_config.api_key_env_vars:
-            lit = {ev for ev in cp_config.api_key_env_vars if os.environ.get(ev)}
+            from hermes_cli.model_switch import _scoped_key_env
+            lit = {ev for ev in cp_config.api_key_env_vars if _scoped_key_env(ev)}
             has_creds = bool(lit)
             # A regional "-cn" twin lit only by key vars shared with its non-CN sibling is a
             # phantom row: hide it unless it is the current provider, and only when it has a
@@ -1212,15 +1214,17 @@ def _build_curated_lists(current_provider: str, current_base_url: str, current_m
     # Left live even on the non-blocking path: it is a loopback endpoint with a 1.5s timeout, so it
     # cannot be the degraded remote provider this path must never wait on.
     is_current_lmstudio = current_provider.strip().lower() == "lmstudio"
-    if "lmstudio" not in curated and (os.environ.get("LM_API_KEY") or os.environ.get("LM_BASE_URL") or is_current_lmstudio):
+    from hermes_cli.model_switch import _scoped_key_env
+    lm_key, lm_env_base = _scoped_key_env("LM_API_KEY"), _scoped_key_env("LM_BASE_URL")
+    if "lmstudio" not in curated and (lm_key or lm_env_base or is_current_lmstudio):
         from hermes_cli.models_local import fetch_lmstudio_models
         from hermes_cli.auth import AuthError
         lm_base = (
-            os.environ.get("LM_BASE_URL")
+            lm_env_base
             or (current_base_url if is_current_lmstudio and current_base_url else None)
             or "http://127.0.0.1:1234/v1")
         try:
-            live = fetch_lmstudio_models(api_key=os.environ.get("LM_API_KEY", ""), base_url=lm_base, timeout=1.5)
+            live = fetch_lmstudio_models(api_key=lm_key, base_url=lm_base, timeout=1.5)
         except AuthError:
             live = []
         if not live and is_current_lmstudio and current_model:

@@ -101,12 +101,16 @@ def resolve_modal_backend_state(modal_mode: object | None, *, has_direct: bool,
 
 def _scoped_credential(name: str) -> str:
     """Read a credential env var under the active profile secret scope; raw env fallback only
-    if ``agent.secret_scope`` cannot import (a packaging edge must never lose the key)."""
+    if ``agent.secret_scope`` cannot import (a packaging edge must never lose the key). An
+    unscoped multiplexed read misses (``""``): the process env is the launch profile's."""
     try:
-        from agent.secret_scope import get_secret
-        return (get_secret(name, "") or "").strip()
-    except Exception:  # pragma: no cover — secret_scope is in-repo
+        from agent.secret_scope import UnscopedSecretError, get_secret
+    except ImportError:  # pragma: no cover — secret_scope is in-repo
         return (os.getenv(name, "") or "").strip()
+    try:
+        return (get_secret(name, "") or "").strip()
+    except UnscopedSecretError:
+        return ""
 
 
 def _dotenv_value(env_var: str) -> str:
@@ -116,6 +120,14 @@ def _dotenv_value(env_var: str) -> str:
         return str(get_env_value(env_var) or "").strip()
     except Exception:  # pragma: no cover — config is in-repo
         return ""
+
+
+def _active_store_has_pool_rows(pool_key: str) -> bool:
+    """True when the ACTIVE profile's own auth.json holds pool rows for *pool_key*, not the
+    read-only global-root fallback (another profile's account under multiplexing)."""
+    from agent.credential_pool import _store_owns_pool_provider
+    from hermes_cli.auth import _load_auth_store
+    return _store_owns_pool_provider(_load_auth_store(), pool_key)
 
 
 def _env_source_suppressed(provider_id: str, env_var: str) -> bool:
@@ -136,8 +148,9 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
     """Resolve a voice-provider API key (single owner for STT/TTS lookup). Order: explicit
     ``config_value`` -> profile secret scope / env -> ``.env`` via ``env_getter`` (or
     ``hermes_cli.config.get_env_value``) -> credential pool for ``provider_id``. Under an
-    active multiplex turn the profile scope is authoritative: a miss returns ``""`` rather
-    than borrowing another profile's env or pool. Never raises. The env/.env tier is skipped
+    active multiplex turn the profile scope is authoritative for env/.env, and the pool is read
+    only when the active profile's own auth.json holds rows for it (never the global-root
+    fallback another profile owns, #156913). Never raises. The env/.env tier is skipped
     entirely while ``env:<env_var>`` is suppressed for ``provider_id`` (#116155).
 
     Resolution order (fixes #68003 — keys added via ``hermes auth add <provider>`` were invisible to the
@@ -149,13 +162,9 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
     env_suppressed = _env_source_suppressed(provider_id, env_var)
     if not env_suppressed and (key := _scoped_credential(env_var)):
         return key
-    try:
-        from agent.secret_scope import is_multiplex_active
-        if is_multiplex_active():
-            return ""
-    except Exception:  # pragma: no cover — secret_scope is in-repo
-        pass
-    if not env_suppressed:
+    from agent.secret_scope import is_multiplex_active
+    multiplexed = is_multiplex_active()
+    if not env_suppressed and not multiplexed:
         key = str(env_getter(env_var) or "").strip() if env_getter else _dotenv_value(env_var)
     if key or not provider_id:
         return key
@@ -163,6 +172,8 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
         from agent.credential_pool import load_pool
         # config.yaml ``providers.<name>`` entries are pooled under ``custom:<name>``.
         for pool_key in (provider_id, f"custom:{provider_id}"):
+            if multiplexed and not _active_store_has_pool_rows(pool_key):
+                continue
             pool = load_pool(pool_key)
             entry = pool.peek() if pool is not None and pool.has_credentials() else None
             key = str(getattr(entry, "runtime_api_key", "") or getattr(entry, "access_token", "")
@@ -179,8 +190,8 @@ def resolve_openai_audio_api_key() -> str:
     latter). Must go through the secret scope: a raw ``os.environ`` read could bill another
     profile's account under multiplex.
 
-    Outside a multiplexed turn, ``OPENAI_API_KEY`` additionally falls back to the credential pool (``hermes
-    auth add openai-api``) via ``resolve_provider_secret`` — same #68003 fix as the other voice providers.
+    ``OPENAI_API_KEY`` additionally falls back to the profile's credential pool (``hermes auth add
+    openai-api``) via ``resolve_provider_secret`` — same #68003 fix as the other voice providers.
     The dedicated voice-tools override remains env/scope-only.
     """
     return (resolve_provider_secret("VOICE_TOOLS_OPENAI_KEY", "")

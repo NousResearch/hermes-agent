@@ -125,6 +125,63 @@ def test_do_list_platform_env_is_ignored(three_source_env, monkeypatch):
     assert seen["platform"] is None
 
 
+def _capture_width(width: int, skills) -> str:
+    """Run do_list at a fixed console width against a supplied skill catalog."""
+    import tools.skills_hub as hub
+    from tools import skills_sync
+    from tools import skills_tool
+
+    catalog = [{**s, "load_name": s["name"], "tier": "local"} for s in skills]
+    sink = StringIO()
+    console = Console(file=sink, force_terminal=False, color_system=None, width=width)
+    with patch.object(hub, "HubLockFile", lambda: _DummyLockFile([])), \
+            patch.object(skills_tool, "_skill_catalog", lambda **_kw: list(catalog)), \
+            patch.object(skills_sync, "_read_manifest", dict):
+        do_list(console=console)
+    return sink.getvalue()
+
+
+_LONG_NAME = "clint-coding-requests-with-a-long-tail"
+_LONG_SKILLS = [{"name": _LONG_NAME, "category": "software-development", "description": "x"}]
+
+
+def test_do_list_never_ellipsizes_a_skill_name_when_narrow():
+    """A cut name (`clint-coding-se…`) is a broken identifier, not cosmetics: it cannot be
+    pasted into skill_view, and `hermes skills list | grep <name>` silently found nothing
+    because piped output is 80 columns wide. Narrow output must stay greppable."""
+    out = _capture_width(80, _LONG_SKILLS)
+
+    assert _LONG_NAME in out
+    assert "…" not in out
+    assert "software-development" in out
+
+
+def test_do_list_still_draws_a_table_when_every_cell_fits():
+    out = _capture_width(200, _LONG_SKILLS)
+
+    assert "┃" in out
+    assert _LONG_NAME in out
+
+
+def test_do_list_tolerates_missing_category_and_trust():
+    """Skill records carry None for unset fields; measuring columns must not crash on them."""
+    out = _capture_width(80, [{"name": "bare-skill", "category": None, "description": "x"}])
+
+    assert "bare-skill" in out
+
+
+def test_fits_full_table_accounts_for_rich_padding_and_borders():
+    from hermes_cli.skills_hub import _fits_full_table
+
+    rows = [("ab", "cd", "ef", "gh", "enabled")]
+    # Column widths are content-vs-header maxima: 4, 8, 6, 5, 7.
+    widths = [4, 8, 6, 5, 7]
+    rendered = sum(w + 2 for w in widths) + len(widths) + 1  # padding + borders
+
+    assert _fits_full_table(rows, rendered) is True
+    assert _fits_full_table(rows, rendered - 1) is False
+
+
 # ---------------------------------------------------------------------------
 # Cross-registry hijack regression tests
 #

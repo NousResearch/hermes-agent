@@ -201,8 +201,8 @@ class StatusReporter:
         """Start the last report before this machine suspends and return at once: the caller never
         waits for the receiver. One attempt with a short timeout, on its own task, which confirms
         the sender lock first. Skipped by a gateway that is not the sender, or no longer is,
-        while the receiver holds the sender off, and once the gateway has begun to stop: its last
-        report has said so, and a goodbye after it would have the receiver read a sleeping machine."""
+        while the receiver holds the sender off, and once the gateway has begun to stop: a goodbye
+        then, after its last report or in its place, would have the receiver read a sleeping machine."""
         if not self._is_sender or self._receiver_holds_off or self._stopping:
             return
         self._retry_body = None
@@ -266,9 +266,9 @@ class StatusReporter:
         A stop cancels this task without waiting for it, the loop cancels every task again as it
         closes, and the process then exits without joining its threads. So the report is waited
         for here, through those cancels: a stopped gateway's process can exit up to
-        ``_STOP_TIMEOUT_S`` later when the receiver is slow to answer, and the stop itself never
-        waits. Whatever is not done by then (the lock, the status read) means no report: it is not
-        sent late."""
+        ``_STOP_TIMEOUT_S`` later when the lock, the status read or the receiver is slow to answer,
+        and the stop itself never waits. Whatever is not done by then means no report, and work
+        still queued behind a busy thread is dropped: it is not sent late."""
         self._stopping = True
         if not self._is_sender or self._receiver_holds_off or time.time() < self._no_beat_before:
             return
@@ -276,15 +276,31 @@ class StatusReporter:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _STOP_TIMEOUT_S
         if not await self._still_the_sender(deadline):
+            logger.debug("status report: stopping not sent (not the sender, or no lock answer in time)")
             return
-        source = await self._outlast(asyncio.wrap_future(self._submit(self._read_scoped_source)), deadline)
+        source = await self._done_by(deadline, self._read_scoped_source)
         if source is None:
+            logger.debug("status report: stopping not sent (status not read in time)")
             return
         body = build_report("beat", seq=seq, boot_id=self.boot_id, source=source, running=False)
-        outcome = await self._outlast(asyncio.wrap_future(self._submit(  # what is left, not three seconds more
-            post_report, self._target, body, timeout=deadline - loop.time(), opener=self._opener)), deadline)
-        if outcome is not None:
+        left = deadline - loop.time()  # what is left, not three seconds more
+        if left <= 0:
+            logger.debug("status report: stopping not sent (no time left)")
+            return
+        outcome = await self._done_by(deadline, post_report, self._target, body, timeout=left, opener=self._opener)
+        if outcome is None:
+            logger.debug("status report: stopping not answered in time")
+        else:
             logger.info("status report: stopping %s (%s)", outcome.kind, outcome.status or "no reply")
+
+    async def _done_by(self, deadline: float, fn: Callable[..., _T], *args: Any, **kwargs: Any) -> Optional[_T]:
+        """*fn* on the reporter's threads, waited for until *deadline*; None when it is not done by
+        then. Work that has not started by then is cancelled, so it never runs after the deadline."""
+        work = self._submit(fn, *args, **kwargs)
+        result = await self._outlast(asyncio.wrap_future(work), deadline)
+        if result is None:
+            work.cancel()  # a no-op once it has started
+        return result
 
     async def _still_the_sender(self, deadline: float) -> bool:
         """The sender lock as of the stop, for the last report. Asked on the reporter's thread and

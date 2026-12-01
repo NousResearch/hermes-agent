@@ -194,7 +194,9 @@ async def test_the_report_outlasts_the_cancels_of_a_stopping_gateway_and_the_loc
 
 
 @pytest.mark.parametrize("held_up", ["the reply", "the status read", "the lock"])
-async def test_a_last_report_that_is_held_up_delays_the_stop_by_its_timeout_and_no_longer(clock, monkeypatch, held_up):
+async def test_a_last_report_that_is_held_up_delays_the_stop_by_its_timeout_and_no_longer(
+        clock, monkeypatch, caplog, held_up):
+    caplog.set_level(logging.DEBUG, logger="gateway.status_report")
     # Long enough for the lock and the status read of the case that sends, on a loaded machine.
     monkeypatch.setattr(reporter_module, "_STOP_TIMEOUT_S", 0.6)
     receiver, release, stopping, releases = Receiver(), threading.Event(), [], _releases(monkeypatch)
@@ -226,9 +228,12 @@ async def test_a_last_report_that_is_held_up_delays_the_stop_by_its_timeout_and_
     await settle()
 
     assert gateway.watcher.cancelled()
-    assert waited >= 0.5, f"the watcher waited {waited:.2f}s for a report with a 0.6s timeout"
+    assert 0.5 <= waited < 1.6, f"the watcher waited {waited:.2f}s for a report with a 0.6s timeout"
     # Held up before it was sent, it is not sent late: by then the gateway has stopped.
     assert _running(receiver) == ([True, False] if held_up == "the reply" else [True])
+    said = {"the reply": "not answered in time", "the status read": "status not read in time",
+            "the lock": "no lock answer in time"}[held_up]
+    assert any(said in record.getMessage() for record in caplog.records), [r.getMessage() for r in caplog.records]
     # Once what was held up has run to its end: a lock answer that comes late takes the lock again.
     await async_wait_until(lambda: not _reporter_threads(), timeout=5, what="the reporter's threads to end")
     assert _locks() == []
@@ -236,6 +241,69 @@ async def test_a_last_report_that_is_held_up_delays_the_stop_by_its_timeout_and_
     # asked: the loop does not wait on a lock directory that is slow.
     by_the_thread = [name for name in releases if name.startswith("status-report")]
     assert len(releases) == 1 and len(by_the_thread) == (1 if held_up == "the lock" else 0), releases
+
+
+@pytest.mark.parametrize("queued", ["the status read", "the post"])
+async def test_work_still_queued_at_the_deadline_never_runs_late(clock, monkeypatch, queued):
+    """Both reporter threads busy (a beat still on the wire, a goodbye): what has not started by
+    the deadline is dropped, not run after the gateway has stopped."""
+    monkeypatch.setattr(reporter_module, "_STOP_TIMEOUT_S", 0.6)
+    receiver, release, stopping, stop_reads, reporters = Receiver(), threading.Event(), [], [], []
+
+    def occupy_both_threads():
+        for _ in range(2):
+            reporters[0]._submit(release.wait, 5)
+
+    def source():
+        if stopping:
+            stop_reads.append(True)
+            if queued == "the post":
+                occupy_both_threads()
+        return a_status_source()
+
+    def take_the_lock(scope, identity):
+        if stopping and queued == "the status read":
+            occupy_both_threads()
+        return gateway_status.acquire_scoped_lock(scope, identity)
+
+    monkeypatch.setattr(reporter_module, "acquire_scoped_lock", take_the_lock)
+    reporters.append(make_reporter(receiver, source=source))
+    gateway = Gateway(reporters[0], tick=60)
+    await gateway.reports(receiver)
+    try:
+        stopping.append(True)
+        gateway.stops_at_once()
+        await gateway.ended(timeout=3)
+    finally:
+        release.set()
+    await settle()
+    await async_wait_until(lambda: not _reporter_threads(), timeout=5, what="the reporter's threads to end")
+
+    assert _running(receiver) == [True]
+    assert stop_reads == ([] if queued == "the status read" else [True])
+    assert _locks() == []
+
+
+async def test_a_last_report_with_no_time_left_to_send_is_not_sent(clock, monkeypatch):
+    monkeypatch.setattr(reporter_module, "_STOP_TIMEOUT_S", 0.6)
+    build = reporter_module.build_report
+
+    def slow_build(*args, **kwargs):
+        if kwargs.get("running") is False:
+            time.sleep(0.7)  # health: allow HX013 -- the loop held past the deadline is the case
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(reporter_module, "build_report", slow_build)
+    receiver = Receiver()
+    gateway = Gateway(make_reporter(receiver), tick=60)
+    await gateway.reports(receiver)
+
+    gateway.stops_at_once()
+    await gateway.ended(timeout=3)
+    await settle()
+
+    assert _running(receiver) == [True]
+    assert _locks() == []
 
 
 async def test_a_watcher_cancelled_while_the_gateway_runs_says_nothing(clock):

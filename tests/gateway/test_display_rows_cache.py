@@ -73,6 +73,29 @@ def test_cached_rows_are_private_copies(tmp_path):
         assert second[1][0]['content'] == 'one'
 
 
+def test_nested_tool_call_rows_are_private_copies_on_cold_and_hit(tmp_path):
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        seed_session(store, 'root', 'cli')
+        seed_messages(store, 'root', {'role': 'user', 'content': 'q'},
+                      {'role': 'assistant', 'content': '',
+                       'tool_calls': [{'id': 'call_1', 'type': 'function',
+                                       'function': {'name': 'f', 'arguments': '{"a":1}'}}]})
+        original = '{"a":1}'
+        cold = display_rows(store, 'root')
+        cold_call = next(row for row in cold[1] if row.get('tool_calls'))['tool_calls'][0]
+        assert cold_call['function']['arguments'] == original
+        cold_call['function']['arguments'] = '{"a":"COLD"}'
+
+        hit = display_rows(store, 'root')
+        hit_call = next(row for row in hit[1] if row.get('tool_calls'))['tool_calls'][0]
+        assert hit_call['function']['arguments'] == original
+        hit_call['function']['arguments'] = '{"a":"HIT"}'
+
+        again = display_rows(store, 'root')
+        again_call = next(row for row in again[1] if row.get('tool_calls'))['tool_calls'][0]
+        assert again_call['function']['arguments'] == original
+
+
 def test_in_place_rewrites_invalidate_the_cache(tmp_path, monkeypatch):
     with open_persistence(profile_scope(home=tmp_path)) as store:
         seed_session(store, 'root', 'cli')

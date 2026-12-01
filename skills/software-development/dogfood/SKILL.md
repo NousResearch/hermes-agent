@@ -83,6 +83,7 @@ Batch each step's actions into one `browser_exec` call. For each page or feature
 
 4. **Test interactive elements** systematically:
    - Click buttons and links: `js("document.querySelector('#submit').click()")`, or `click_at_xy(x, y)` with a centre from step 2
+   - Any Python value the JS needs (a selector, typed text, page text): pass it with `js_call("(s, t) => ...", sel, text)` instead of splicing it into the JS string; write multi-line JS as `r"""..."""` so `\n` stays a JS escape
    - Fill forms: `fill_input('input[name=email]', 'test input')`
    - Test keyboard navigation: `cdp('Input.dispatchKeyEvent', type='keyDown', key='Tab', code='Tab', windowsVirtualKeyCode=9)` followed by the matching `keyUp`, then `js('document.activeElement.outerHTML.slice(0, 200)')` to see where focus landed; same pattern with `key='Enter'`, `code='Enter'`, `windowsVirtualKeyCode=13`
    - Scroll through content: `js('window.scrollBy(0, 800)')`
@@ -150,7 +151,7 @@ All browser actions are `browser_exec` calls; these are the helpers and idioms u
 | Go to a URL | `new_tab(url)` once (or `new_tab('about:blank')` before registering the hook), then `goto_url(url)`; follow with `wait_for_load()` |
 | Page state | `page_info()` |
 | DOM / accessibility tree | `js(...)` extraction, or `cdp('Accessibility.getFullAXTree')` filtered in Python |
-| Click | `js("document.querySelector(sel).click()")` or `click_at_xy(x, y)` |
+| Click | `js_call("(s) => document.querySelector(s).click()", sel)` or `click_at_xy(x, y)` |
 | Type into an input | `fill_input(selector, text)` |
 | Scroll | `js('window.scrollBy(0, 800)')` |
 | Go back | `js('history.back()')` |

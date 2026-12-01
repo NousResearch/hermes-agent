@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
 import os
 import tempfile
@@ -107,6 +108,20 @@ def make_new_tab(new_tab: Callable[..., Any], cdp: Callable[..., Any],
     return new_tab_in_front
 
 
+def make_js_call(js: Callable[..., Any]) -> Callable[..., Any]:
+    def js_call(fn, *args, target_id=None):
+        """Call the JS function expression ``fn`` with Python values as its arguments, and return its value.
+        Each argument crosses as a JSON literal, so quotes, apostrophes, newlines and backslashes in page
+        text or selectors never have to be escaped by hand:
+        js_call("(sel, text) => { document.querySelector(sel).value = text }", "#q", "d'água\\nline 2")."""
+        if not isinstance(fn, str) or not fn.strip():
+            raise TypeError("js_call(fn, *args): fn must be a JS function expression string, "
+                            "e.g. js_call('(sel) => document.querySelector(sel).innerText', '#main')")
+        arg_list = ", ".join(json.dumps(a) for a in args)
+        return js(f"({fn.strip().rstrip(';').rstrip()})({arg_list})", target_id=target_id)
+    return js_call
+
+
 def _is_harness_helper(fn: Any) -> bool:
     """True for the harness's own helper; a same-named function from the agent's workspace
     ``agent_helpers.py`` (loaded into the helpers module at import) is the agent's choice."""
@@ -145,6 +160,9 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
                                                              activate_hidden=check)
     if activate != ACTIVATE_NEVER and _is_harness_helper(helpers.new_tab):
         helpers.new_tab = make_new_tab(helpers.new_tab, helpers.cdp, activate=check)
+    # A js_call the agent's workspace agent_helpers.py already defines is the agent's choice.
+    if not callable(getattr(helpers, "js_call", None)):
+        helpers.js_call = make_js_call(helpers.js)
 
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]

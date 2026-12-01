@@ -10,6 +10,15 @@
         "minimum": 1,
         "type": "integer"
       },
+      "mode": {
+        "description": "Omit for normal searches (general, news, CVEs). 'academic' for scientific papers/scholarly sources; 'deep' for in-depth research needing semantic search. Both cost more, use only when needed.",
+        "enum": [
+          "default",
+          "academic",
+          "deep"
+        ],
+        "type": "string"
+      },
       "query": {
         "description": "The search query to look up on the web. You may include backend-supported operators such as site:example.com, filetype:pdf, intitle:word, -term, or \"exact phrase\".",
         "type": "string"

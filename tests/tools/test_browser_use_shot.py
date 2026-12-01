@@ -171,3 +171,29 @@ def test_autospawn_route_activates_only_when_the_harness_actually_reached_cloud(
     assert result.get("success") is True, result.get("stderr") or result
     activations = [c["targetId"] for c in calls if c["method"] == "Target.activateTarget"]
     assert activations == (["T1", "T2"] if daemon_kind == "cloud" else []), calls
+
+
+def test_js_call_passes_python_values_as_json_literals(run_exec):
+    # Quotes, an apostrophe, a newline and a backslash: each would break JS spliced into the source by hand.
+    code = 'print(js_call("(s, t) => [s, t];", "#q", "d\'água\\n\\\\ \\"x\\""))'
+    result, _, calls = run_exec(True, code=code)
+
+    assert result.get("success") is True, result.get("stderr") or result
+    evals = [c["expression"] for c in calls if c["method"] == "Runtime.evaluate"]
+    assert evals == ['((s, t) => [s, t])("#q", ' + json.dumps("d'água\n\\ \"x\"") + ")"], evals
+
+
+def test_js_call_keeps_one_the_agent_workspace_already_defines():
+    from tools import browser_use_shot
+
+    own = lambda *a, **k: "mine"
+    helpers = SimpleNamespace(js_call=own, js=lambda e, target_id=None: e, cdp=None, current_tab=None,
+                              capture_screenshot=None, new_tab=None)
+    browser_use_shot.install(helpers)
+    assert helpers.js_call is own
+
+    del helpers.js_call
+    browser_use_shot.install(helpers)
+    assert helpers.js_call("(a) => a", [1, "x"], target_id=None) == '((a) => a)([1, "x"])'
+    with pytest.raises(TypeError):
+        helpers.js_call("  ")

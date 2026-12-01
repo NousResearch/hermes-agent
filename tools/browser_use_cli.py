@@ -780,6 +780,32 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+# The model writes JS inside Python strings by hand and js() hands it to Chrome verbatim, so a Python escape
+# or a quote in page text surfaces as a JS SyntaxError (seen live on TARS, 2026-12). One recovery hint per
+# failure class, first match wins (as execute_code's _sandbox_failure_hint).
+_JS_FAILURE_HINTS = (
+    (re.compile(r"JavaScript evaluation failed[^\n]*?SyntaxError"),
+     "The JS source reached Chrome malformed. Usual causes: a Python escape (\\n, \\t, \\', \\\") in a "
+     "normal string became a raw character inside a JS string literal, a quote/apostrophe in page text or a "
+     "selector closed the literal early, or text was pasted into the JS with + / f-string. Fix: write the JS "
+     "in a raw triple-quoted string (r\"\"\"...\"\"\") and pass every Python value through "
+     "js_call(\"(sel, text) => ...\", sel, text), which sends each one as a JSON literal."),
+    (re.compile(r"JavaScript evaluation failed[^\n]*?ReferenceError: (\w+) is not defined"),
+     "JS cannot see Python variables: if `{0}` is a Python name, pass it as an argument with "
+     "js_call(\"({0}) => ...\", {0}) instead of writing it into the JS source."),
+)
+
+
+def _js_failure_hint(*texts: str) -> Optional[str]:
+    """A recovery hint for a js() failure in this call's output, or None (bounded scan, never raises)."""
+    window = "\n".join(t[:8000] for t in texts if t)
+    for pattern, hint in _JS_FAILURE_HINTS:
+        m = pattern.search(window)
+        if m:
+            return hint.format(*m.groups())
+    return None
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
@@ -897,6 +923,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
     if stderr:
         result["stderr"] = stderr
+    if hint := _js_failure_hint(stderr, result["output"]):
+        result["hint"] = hint
     screenshot = _find_screenshot(proc.stdout, started)
     if screenshot:
         result["screenshot_path"] = screenshot
@@ -930,7 +958,7 @@ _HEADER_VISION = (
 
 _TEXT_FIRST = (
     "page_info() for state, js() for reading/extracting DOM text, fill_input(selector, text) for inputs, and "
-    "js(\"document.querySelector('…').click()\") for clicks."
+    "js_call(\"(s) => document.querySelector(s).click()\", selector) for clicks."
 )
 
 # The non-native header states a transport fact (screenshots do not ride back inside THIS
@@ -960,6 +988,10 @@ _HELPERS_DIGEST = (
     "navigates the current tab, wait_for_load() after navigation, page_info() summarizes the current page "
     "state, js(expr) evaluates a JS expression and returns its value (js('document.title'); wrap function "
     "bodies as js('(() => {...})()') — a bare '() => {...}' returns the function itself, uncalled), "
+    "js_call(fn, *args) calls a JS function with Python values passed as JSON — use it whenever the JS needs a "
+    "selector, text or any Python value, never splice values into JS source (js_call(\"(s) => "
+    "document.querySelector(s).click()\", sel)); write multi-line JS as a raw string r\"\"\"...\"\"\" so "
+    "Python escapes (\\n, \\') stay JS escapes, "
     "fill_input(selector, text) types into inputs, click_at_xy(x, y) clicks viewport coordinates, "
     "capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is raw CDP — "
     "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "

@@ -819,6 +819,24 @@ class TestBrowserExec:
         assert "error" in result
         assert "session" in result["error"].lower()
 
+    @pytest.mark.parametrize("error, expected", [
+        ("RuntimeError: JavaScript evaluation failed at line 0, column 37: SyntaxError: Invalid or unexpected "
+         "token; expression: document.body.innerText.split('", "js_call("),
+        ("RuntimeError: JavaScript evaluation failed: ReferenceError: sel is not defined; expression: "
+         "document.querySelector(sel).click()", 'js_call("(sel) => ...", sel)'),
+    ], ids=["syntax", "python-name-in-js"])
+    def test_js_failure_carries_a_recovery_hint(self, tmp_path, monkeypatch, error, expected):
+        cli = _fake_cli(tmp_path, f"cat > /dev/null\necho \"{error}\" >&2\nexit 1\n")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert result["success"] is False
+        assert expected in result["hint"], result
+
+    def test_python_syntax_error_gets_no_js_hint(self, tmp_path, monkeypatch):
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "SyntaxError: unterminated string literal" >&2\nexit 1\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        assert "hint" not in json.loads(bu_cli.browser_exec("print(1)"))
+
     def test_nonzero_exit_reports_failure_and_stderr(self, tmp_path, monkeypatch):
         cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "boom" >&2\nexit 3\n')
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])

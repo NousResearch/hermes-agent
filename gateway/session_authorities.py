@@ -308,9 +308,13 @@ async def async_owner_scope(authority):
     largest single cost of RPC dispatch on a multiplexed gateway with many sessions open."""
     runner = getattr(authority, 'runner', None)
     home = Path(str(authority.profile_id))
-    if not getattr(getattr(runner, 'config', None), 'multiplex_profiles', False) or not home.is_absolute():
-        with owner_scope(authority):  # the launch scope (frozen sources) or nullcontext: no profile files
+    if not getattr(getattr(runner, 'config', None), 'multiplex_profiles', False):
+        from tui_gateway.launch_profile_policy import async_launch_profile_scope_if_multiplexed
+        async with async_launch_profile_scope_if_multiplexed():  # owner_scope's launch branch, reads off-loop
             yield
+        return
+    if not home.is_absolute():
+        yield  # owner_scope binds nothing for a symbolic id
         return
     prepared = await asyncio.to_thread(_prepare_owner_scope, home)
     if prepared is None:

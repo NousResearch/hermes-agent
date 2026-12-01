@@ -11,11 +11,13 @@ idle time, stops stamping, and is still released once the derived bound passes.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
 from typing import Callable, Optional
 
+from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import AwakeIdleMeter
 from cron.executions import touch_execution_progress
 
@@ -30,6 +32,7 @@ owner_progress: dict[str, float] = {}
 def _inactivity_watchdog_loop(
     *, get_idle_seconds: Callable[[], float], limit_s: float, poll_s: float, stop: threading.Event,
     future_done: Callable[[], bool], meter: Optional[AwakeIdleMeter] = None,
+    trip_sample: Optional[dict] = None,
 ) -> bool:
     """Poll idle time until limit (-> True), stop, or the future completes (-> False). Uses
     ``threading.Event.wait``, not asyncio, so a blocked event loop cannot disable the watchdog.
@@ -38,6 +41,10 @@ def _inactivity_watchdog_loop(
     ``run_job`` thread cannot disable this watchdog the way ``asyncio.sleep`` / ``wait_for`` would (family A
     of #94285 — the 4118s-idle-on-a-600s-limit cron hang). Returns True when *limit_s* of inactivity was
     observed.
+
+    When *trip_sample* is a dict, the sample that crossed the limit is written into it
+    (``idle_s`` = the meter-adjusted value compared against *limit_s*, ``raw_idle_s`` = the value
+    ``get_idle_seconds`` returned), so the raise reports the figure that caused the kill.
     """
     # A sleeping host freezes the job with it, so time asleep never counts as inactivity.
     if meter is None:
@@ -49,9 +56,42 @@ def _inactivity_watchdog_loop(
             idle = float(get_idle_seconds() or 0.0)
         except Exception:
             idle = 0.0
-        if meter.measure(idle) >= limit_s:
+        measured = meter.measure(idle)
+        if measured >= limit_s:
+            if trip_sample is not None:
+                trip_sample["idle_s"] = measured
+                trip_sample["raw_idle_s"] = idle
             return True
     return False
+
+
+def raise_inactivity_timeout(agent, job_name: str, limit_s: float, tripped_idle: Optional[float] = None) -> None:
+    """Log the agent's last activity, hard-interrupt it and raise TimeoutError.
+
+    *tripped_idle* is the idle sample the watchdog crossed *limit_s* on. The activity summary is
+    re-read here only for the context fields: a run that re-stamped between the trip and this raise
+    (a stream resuming after a host sleep) would otherwise be reported as "idle for 1s (limit 600s)",
+    a figure that cannot explain its own kill.
+    """
+    _activity = {}
+    if hasattr(agent, "get_activity_summary"):
+        with contextlib.suppress(Exception):
+            _activity = agent.get_activity_summary()
+    _last_desc = _activity.get("last_activity_desc", "unknown")
+    # None when the run was killed before its first activity stamp: the message must still build.
+    _secs_ago = float(_activity.get("seconds_since_activity") or 0.0)
+    _reported = _secs_ago if tripped_idle is None else float(tripped_idle)
+    logger.error(
+        "Job '%s' idle for %.0fs (inactivity limit %.0fs; activity re-read at raise: %.0fs) "
+        "| last_activity=%s | iteration=%s/%s | tool=%s",
+        job_name, _reported, limit_s, _secs_ago,
+        _last_desc, _activity.get("api_call_count", 0), _activity.get("max_iterations", 0),
+        _activity.get("current_tool") or "none")
+    request_hard_interrupt(agent, "Cron job timed out (inactivity)", tool_reason="cron inactivity watchdog")
+    raise TimeoutError(
+        f"Cron job '{job_name}' idle for "
+        f"{int(_reported)}s (limit {int(limit_s)}s) "
+        f"— last activity: {_last_desc}")
 
 
 class ExecutionProgressStamper:

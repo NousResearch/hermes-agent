@@ -5,13 +5,13 @@
     "properties": {
       "limit": {
         "default": 2000,
-        "description": "Maximum number of lines to read (default: 2000, max: 2000). Reads are additionally capped at a ~100K-character budget with a next_offset continuation.",
+        "description": "Maximum number of lines to read. Reads are additionally capped at a ~100K-character budget with a next_offset continuation.",
         "maximum": 2000,
         "type": "integer"
       },
       "offset": {
         "default": 1,
-        "description": "Line number to start reading from (1-indexed, default: 1); negative reads the last N lines",
+        "description": "Line number to start reading from (1-indexed); negative reads the last N lines",
         "type": "integer"
       },
       "path": {

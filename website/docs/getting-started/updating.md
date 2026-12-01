@@ -684,6 +684,20 @@ The default removal can preserve configuration and user data. `--full` also
 removes data. `--data` removes user data without deleting package-owned code.
 These modes are destructive; make a backup first.
 
+Every mode checks `HERMES_HOME` before it removes anything, and exits non-zero
+with the reason (nothing removed) when the directory is a filesystem root, your
+home folder or a folder above it, inside the installation directory, not a
+directory at all, or holds no Hermes state: a `config.yaml` Hermes wrote (or one
+with only keys Hermes reads; a project's own `config.yaml` does not count), a
+`state.db` database, an `auth.json` credential store, or the installer's
+`hermes-agent` checkout. `--data` leaves a small
+`.hermes-data-removed` file behind so a later `--full` or default uninstall still
+recognises the home it cleaned. `--full` also refuses a `HERMES_HOME`
+that is itself a symlink; point `HERMES_HOME` at the real directory instead. A
+full uninstall from the default profile keeps `profiles/` unless you agree to
+remove the named profiles, and `--yes --full` never removes them. If the home
+cannot be fully removed, the uninstall exits non-zero and says what is left.
+
 For MSIX/Store, use Windows Settings → Apps → Installed apps. For macOS,
 quit Hermes and move the app for your channel to Trash: `Hermes Agent.app`
 (stable), `Hermes Agent Canary.app` (canary), or `Hermes.app` for a

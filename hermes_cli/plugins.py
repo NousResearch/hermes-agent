@@ -237,6 +237,7 @@ class LoadedPlugin:
     commands_registered: list[str] = field(default_factory=list)
     enabled: bool = False
     error: Optional[str] = None
+    load_failed: bool = False  # its import or register() raised or overran its deadline
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
 
@@ -1200,6 +1201,15 @@ def plugin_command_absent_nowait(name: str) -> bool:
     return _loaded_registry_nowait(lambda manager: name not in manager._plugin_commands)
 
 
+def failed_plugin_loads_nowait() -> Optional[list[LoadedPlugin]]:
+    """``PluginManager.failed_loads()`` once this home's plugins are loaded; None while that is unknown
+    (no sweep finished, the last one raised, or another thread's sweep holds the discovery lock; the
+    sweeping thread itself would see its partial registry). Safe on an event loop."""
+    failed: list[LoadedPlugin] = []
+    loaded = _loaded_registry_nowait(lambda manager: failed.extend(manager.failed_loads()) or True)
+    return failed if loaded else None
+
+
 def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:
     """Return a stable snapshot of callbacks registered for a hook."""
     return get_plugin_manager().iter_hook_callbacks(hook_name)
@@ -1523,12 +1533,16 @@ def get_plugin_toolsets() -> list[tuple]:
         from tools.registry import registry
     except Exception:
         return []
+    from toolsets import TOOLSETS
     # Group plugin tool names by their toolset, then map each toolset back to the plugin that
     # registered it (first owner wins) for the description.
     toolset_tools: dict[str, list[str]] = {}
     for tool_name in manager._plugin_tool_names:
         entry = registry.get_entry(tool_name)
-        if entry:
+        # A toolset that toolsets.py declares stays a core toolset when a plugin adds a tool to it,
+        # the rule toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
+        # be turned on for every platform (tools_config._enabled_plugin_toolsets).
+        if entry and entry.toolset not in TOOLSETS:
             toolset_tools.setdefault(entry.toolset, []).append(entry.name)
     toolset_plugin: dict[str, LoadedPlugin] = {}
     for loaded in manager._plugins.values():

@@ -197,7 +197,7 @@ class TestTerminalSchema:
 
     def test_cut_completion_says_so_and_points_at_the_log(self):
         """The rendered notice names the cut and the process log; a whole output renders as before."""
-        from tools.process_registry_notifications import format_process_notification
+        from agent.completion_notices.rendering import format_process_notification
         base = {"type": "completion", "session_id": "proc_abc", "command": "hermes peer dm mini",
                 "exit_code": 0, "output": "Reply from mini:\ntail"}
         cut = format_process_notification({**base, "output_cut": 3000})
@@ -389,7 +389,7 @@ def test_background_without_notify_emits_silent_process_hint(monkeypatch, tmp_pa
 
     assert result["session_id"] == "proc_silent_test"
     hint = result.get("hint", "")
-    from tools.process_registry import PROCESS_SCHEMA
+    from tools.process_manage_tool import PROCESS_SCHEMA
     assert f"{PROCESS_SCHEMA['name']}(action=" in hint
     assert hint, "Silent background process must include a hint field"
     assert "notify_on_complete" in hint, (

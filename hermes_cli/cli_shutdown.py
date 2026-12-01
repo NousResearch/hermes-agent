@@ -125,18 +125,18 @@ def _shutdown_agent_memory_provider(agent) -> None:
 
 
 def _stop_cli_wake_word() -> None:
-    from tools.wake_word import stop_listening
+    from speech.wake_word.listener import stop_listening
     if _cli()._cli_wake_owner is not None:
         stop_listening(owner=_cli()._cli_wake_owner)
 
 
 def _interrupt_async_delegations() -> None:
-    from tools.async_delegation import interrupt_all
+    from agent.subagents.background import interrupt_all
     interrupt_all(reason="CLI shutdown")
 
 
 def _shutdown_mcp_servers() -> None:
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+    from tools.mcp.lifecycle import shutdown_mcp_servers
     shutdown_mcp_servers()
 
 

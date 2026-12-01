@@ -31,7 +31,7 @@ a key the user saves through the marking plugin's host process lands in the file
 plugin supplies what its own host process needs.
 
 Nor does a host process start a command the profile's own files name: the host features that do
-(``tools.hosted_tool_policy.RUNS_PROFILE_COMMANDS``: shell hooks, MCP stdio servers, cron scripts,
+(``tools.context.RUNS_PROFILE_COMMANDS``: shell hooks, MCP stdio servers, cron scripts,
 inline skill shell) are off for a marked home, so ``hermes hooks test`` runs no hook, and the MCP
 probe behind ``hermes mcp test`` / ``mcp add`` refuses before it starts or calls a server. A
 ``quick_commands`` entry of ``type: exec`` is such a command too: the classic CLI, the gateway and

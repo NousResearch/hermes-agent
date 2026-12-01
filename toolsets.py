@@ -2,6 +2,8 @@
 
 from typing import Dict, List, Any, Set, Optional, Tuple
 
+from tools.registry import registry as tool_registry
+
 
 # Shared tool list for CLI and all messaging platform toolsets (edit once, all
 # platforms follow). Desktop GUI affordances are deliberately NOT here: they live
@@ -34,6 +36,9 @@ _HERMES_CORE_TOOLS = [
     # Service-gated connector account status and authorization links.
     "manage_connections",
 ]
+# An assignment and not a method call: a process that started on a release up to v0.23.5 keeps its
+# loaded registry after an update and imports this file against it.
+tool_registry.core_tool_names = frozenset(_HERMES_CORE_TOOLS)
 
 # Webhook payloads are untrusted third-party content: no file/system execution.
 _HERMES_WEBHOOK_SAFE_TOOLS = ["web_search", "web_extract", "vision_analyze", "clarify"]
@@ -487,7 +492,7 @@ def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str
     variant (``agent.oneshot_footprint.oneshot_tool_schemas``). Applied to FRESH definitions (load, MCP refresh)
     before any merge: a pinned or carried entry keeps the bytes already sent."""
     from agent.oneshot_footprint import agent_is_oneshot, oneshot_tool_schemas
-    from tools.delegate_tool_config import agent_joins_delegation
+    from agent.subagents.config import agent_joins_delegation
     drops = agent_tool_drops(agent)
     tools = [tool for tool in tools if (tool.get("function") or {}).get("name") not in drops] if drops else list(tools)
     return oneshot_tool_schemas(tools) if agent_is_oneshot(agent) or agent_joins_delegation(agent) else tools

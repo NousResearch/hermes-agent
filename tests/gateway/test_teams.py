@@ -797,16 +797,16 @@ class TestTeamsBotFrameworkAttachments:
                 captured["headers"] = headers or {}
                 return _FakeStreamCtx(_FakeStreamResponse())
 
-        with patch("tools.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
-             patch("tools.url_safety.is_safe_url", lambda url: True):
+        with patch("utils.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
+             patch("utils.url_safety.is_safe_url", lambda url: True):
             # BF host: bearer attached
             data = await adapter._fetch_attachment_bytes("https://smba.trafficmanager.net/emea/v3/attachments/x")
         assert captured["headers"].get("Authorization") == "Bearer the-token"
         assert data == b"\x89PNG fake"
 
         adapter._get_botframework_token = AsyncMock(return_value="the-token")
-        with patch("tools.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
-             patch("tools.url_safety.is_safe_url", lambda url: True):
+        with patch("utils.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
+             patch("utils.url_safety.is_safe_url", lambda url: True):
             # Attacker lookalike host: NO bearer (exact-match allowlist)
             await adapter._fetch_attachment_bytes("https://evil-trafficmanager.net/steal")
         assert "Authorization" not in captured["headers"], (
@@ -946,8 +946,8 @@ class TestTeamsBotFrameworkAttachments:
                 captured["headers"] = headers or {}
                 return _FakeStreamCtx(_FakeStreamResponse())
 
-        with patch("tools.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
-             patch("tools.url_safety.is_safe_url", lambda url: True):
+        with patch("utils.url_safety.create_ssrf_safe_async_client", lambda **kw: _FakeClient()), \
+             patch("utils.url_safety.is_safe_url", lambda url: True):
             with pytest.raises(_httpx.HTTPStatusError):
                 await adapter._fetch_attachment_bytes("https://smba.trafficmanager.net/v3/attachments/x")
         assert "Authorization" not in captured["headers"]

@@ -244,6 +244,34 @@ async def test_debounced_replies_to_different_messages_keep_each_reply():
 
 
 @pytest.mark.asyncio
+async def test_debounced_turns_that_fit_nowhere_wait_in_arrival_order():
+    """With the slot and the buffer both holding other replies, a further reply or another
+    sender's message waits as its own turn instead of being dropped or taking a wrong quote."""
+    adapter = _make_adapter()
+    adapter.config.extra["group_sessions_per_user"] = False  # one shared room session
+    session_key = adapter._event_session_key(_make_event("x", chat_type="group"))
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    def message(text, user_id, target=None):
+        event = _make_event(text, chat_type="group", user_id=user_id)
+        if target:
+            event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        return event
+
+    for event in (message("about x", "u1", "x"), message("about y", "u1", "y"),
+                  message("mine", "u2"), message("about z", "u1", "z")):
+        await adapter.handle_message(event)
+    turns = []
+    for _ in range(5):  # each turn's exit: flush the buffer if it fits, then the drain takes the slot
+        await adapter._flush_text_debounce_now(session_key)
+        if (turn := adapter._pending_messages.pop(session_key, None)) is None:
+            break
+        turns.append((turn.text, turn.source.user_id, turn.reply_to_text))
+    assert turns == [("about x", "u1", "quoted x"), ("about y", "u1", "quoted y"),
+                     ("mine", "u2", None), ("about z", "u1", "quoted z")]
+
+
+@pytest.mark.asyncio
 async def test_debounced_text_never_replaces_a_queued_location():
     """``merge_pending_message_event`` replaces a slot it cannot join, so debounced text waits
     for the drain to take a queued location instead of overwriting it."""

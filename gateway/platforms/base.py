@@ -1499,6 +1499,8 @@ class TextDebounceState:
     task: asyncio.Task | None
     first_ts: float
     last_ts: float
+    # Turns neither this buffer nor the pending slot could join, in arrival order (each becomes the buffer when it flushes).
+    queued: list[MessageEvent] = dataclasses.field(default_factory=list)
 
     def cancel_timer(self, *, unless: asyncio.Task | None = None) -> None:
         """Cancel the pending flush timer (if live and not ``unless``)."""
@@ -3700,21 +3702,18 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 if existing_pending is not None and self._pending_takes_text(existing_pending, event):
                     merge_pending_message_event(self._pending_messages, session_key, event, merge_text=True)
                     return
-                if not state.event.same_burst_sender(event):
-                    return
-                # The slot and this buffer (the only places a queued turn waits) both quote other
-                # messages: the text joins the buffer, which keeps its own reply context.
+                # Neither slot nor buffer can take it without a wrong quote: it waits as its own turn.
+                if state.queued and self._can_merge_text_debounce_events(state.queued[-1], event):
+                    state.queued[-1].absorb_debounced_text(event)
+                else:
+                    state.queued.append(event)
+                return
         now = time.monotonic()
         if state is None:
             state = TextDebounceState(event=event, task=None, first_ts=now, last_ts=now)
             store[session_key] = state
         else:
-            if event.text:
-                state.event.text = _append_text(state.event.text, event.text)
-            state.event.absorb_reply_expected(event)
-            state.event.absorb_reply_context(event)  # reply_to_* stays the quote; answers anchor on message_id
-            if (latest_message_id := getattr(event, "message_id", None)) is not None:
-                state.event.message_id = str(latest_message_id)
+            state.event.absorb_debounced_text(event)
             state.last_ts = now
         state.cancel_timer()
         delay = self._text_debounce_delay(session_key)
@@ -3746,6 +3745,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return False
         store.pop(session_key, None)
         merge_pending_message_event(self._pending_messages, session_key, state.event, merge_text=True)
+        if state.queued:  # the next waiting turn becomes the buffer; the drain flushes it after this one
+            now = time.monotonic()
+            store[session_key] = TextDebounceState(
+                event=state.queued[0], task=None, first_ts=now, last_ts=now, queued=state.queued[1:])
         return True
 
     def _discard_text_debounce(self, session_key: str) -> None:

@@ -70,8 +70,8 @@ def test_masked_prompt_on_a_terminal_keeps_key_sequences_out_of_the_secret(monke
 
     def setraw_then_type(fd, *args):
         real_setraw(fd, *args)  # flushes pending input, so keys go in once the prompt is raw
-        # Up arrow (CSI), Home (SS3), Delete (CSI with a parameter), a lone Escape press.
-        os.write(master, b"ab\x1b[Acd\x1bOHef\x1b[3~g\x1bh\r")
+        # Up arrow (CSI), Home (SS3), Delete (CSI with a parameter), Linux-console F1, a lone Escape.
+        os.write(master, b"ab\x1b[Acd\x1bOHef\x1b[3~g\x1b[[A\x1bh\r")
 
     monkeypatch.setattr(tty, "setraw", setraw_then_type)
     # newline="\n" as POSIX sys.stdin has it: the default would hold a final "\r" back.

@@ -103,9 +103,13 @@ def _posix_key_reader(read: Callable[[], str]) -> Callable[[], str]:
             return ch
         follow = take()
         if follow == "[":
-            # Parameter/intermediate bytes run until a final byte in @..~ (or the stream ends).
-            while (tail := take()) and not "@" <= tail <= "~":
-                pass
+            # Parameter/intermediate bytes run until a final byte in @..~ (or the stream ends);
+            # the Linux console sends F1-F5 as ESC [ [ A..E, so a second "[" opens the same key.
+            tail = take()
+            if tail == "[":
+                tail = take()
+            while tail and not "@" <= tail <= "~":
+                tail = take()
         elif follow == "O":
             take()
         else:

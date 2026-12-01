@@ -21,7 +21,7 @@ from agent.secret_scope import load_env_file
 from hermes_cli.auth import _load_auth_store
 from hermes_conformance.secrets import Backend, SecretPinningConformance
 from hermes_conformance.secrets.suite import (
-    NEW_NAME, SEED_PROVIDER, WRITE_FAILURES, _plaintext_forms, assert_no_frame_holds,
+    NEW_NAME, SEED_PROVIDER, WRITE_FAILURES, _plaintext_forms, _rendered_texts, assert_no_frame_holds,
 )
 from hermes_scope import LOCAL_OWNER, Group, Principal, Scope, push_state
 from hermes_secret_port import SecretAdminRefused, SecretPinRefused, SecretWriteFailed
@@ -476,6 +476,35 @@ def test_a_store_lock_that_fails_to_release_fails_as_the_ports_own_error(tmp_pat
             store.set_auth(SEED_PROVIDER, {"token": "written"})
     assert str(failed.value) == f"the credential write failed: set_auth {SEED_PROVIDER!r}"
     assert failed.value.__cause__ is None and failed.value.__context__ is None
+
+
+def test_a_write_over_a_corrupt_auth_store_leaves_its_credentials_in_no_log_record(tmp_path, monkeypatch, caplog):
+    """Today's loader starts an unparseable ``auth.json`` over, after copying it aside, and logs
+    both: no record a write leaves holds the corrupt file's credentials — not in an argument (a
+    JSON error's ``doc`` is the whole file), and, when the copy fails too, not in the frames of a
+    kept exception whose context is that JSON error."""
+    import shutil
+    backend, homes, _provider = local_backend(tmp_path, monkeypatch)
+    store = backend.open("a")
+    stored = "zCorrupt Stored Credential 51e8"
+    (homes["a"] / "auth.json").write_text('{"providers": {"other": {"token": "' + stored + '"}',
+                                          encoding="utf-8")  # cut short: unparseable
+
+    def uncopyable(*args, **kwargs):
+        raise OSError(13, "the corrupt store could not be copied aside")
+
+    monkeypatch.setattr(shutil, "copy2", uncopyable)
+    with caplog.at_level(logging.DEBUG), backend.bind("a"):
+        store.set_auth(SEED_PROVIDER, {"token": "written"})
+    assert caplog.records, "today's loader no longer logs the corrupt store"
+    for kept in caplog.records:
+        held = [kept.getMessage(), *_rendered_texts({k: v for k, v in vars(kept).items() if k != "exc_info"})]
+        for arg in kept.args if isinstance(kept.args, tuple) else ():
+            if isinstance(arg, BaseException):
+                held += _rendered_texts(vars(arg))
+        assert not [text for text in held if stored in text], f"a kept log record holds {stored!r}"
+        if kept.exc_info and kept.exc_info[1] is not None:
+            assert_no_frame_holds(kept.exc_info[1], stored)
 
 
 def test_a_record_the_write_cannot_copy_fails_as_the_ports_own_error(tmp_path, monkeypatch):

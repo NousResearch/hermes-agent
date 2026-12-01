@@ -747,13 +747,13 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
         try:
             shutil.copy2(auth_file, corrupt_path)
             preserved = True
-        except Exception:
+        except Exception as copy_failure:  # logged as text: its context is the parse error
             preserved = False
-            logger.debug("auth: could not preserve a copy of the corrupt store at %s", corrupt_path,
-                         exc_info=True)
+            logger.debug("auth: could not preserve a copy of the corrupt store at %s: %s", corrupt_path,
+                         str(copy_failure))
         logger.warning(
             "auth: failed to parse %s (%s), starting with empty store. %s %s",
-            auth_file, exc,
+            auth_file, str(exc),  # never the error itself: a JSON error's doc is the whole file
             "Corrupt file preserved at" if preserved else "A copy could NOT be preserved at",
             corrupt_path)
         return _empty_auth_store()

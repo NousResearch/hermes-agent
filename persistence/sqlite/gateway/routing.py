@@ -103,13 +103,15 @@ class SQLiteRoutingRepository:
         return found
 
     def _delete_routing_entries_for_sessions(self, session_ids: set[str]) -> int:
-        """Drop ``gateway_routing`` rows pointing at any of *session_ids*."""
-        doomed = [(scope, key) for scope, key, _ in self._routing_entries_for_sessions(session_ids)]
-        if not doomed:
+        """Drop ``gateway_routing`` rows pointing at any of *session_ids*. The read only decides whether
+        to write: the delete matches on the row's current entry inside its own write, so a route a
+        concurrent save re-pointed at a live session between the read and the delete survives."""
+        if not self._routing_entries_for_sessions(session_ids):
             return 0
-        self._store.holder()._write_sql(
-            "DELETE FROM gateway_routing WHERE scope = ? AND session_key = ?", doomed, many=True)
-        return len(doomed)
+        return self._store.holder()._write_rowcount(
+            "DELETE FROM gateway_routing WHERE (CASE WHEN json_valid(entry_json) THEN"
+            " CASE WHEN json_type(entry_json) = 'object' THEN json_extract(entry_json, '$.session_id') END END)"
+            " IN (SELECT value FROM json_each(?))", (json.dumps(sorted(session_ids)),))
 
     # ── writes ──────────────────────────────────────────────────────────────
 

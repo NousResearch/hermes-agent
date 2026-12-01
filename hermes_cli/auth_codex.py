@@ -852,6 +852,15 @@ def _refresh_expired_codex_probe_token(
         return None
 
 
+def _codex_pool_owner_store() -> Optional[Path]:
+    """Store that owns the openai-codex pool rows (None = the active profile's).
+
+    Same owner rule as ``persist_pool_entries``: a profile with no Codex rows of its own
+    borrows the global-root pool, so writes to those rows must land where they live."""
+    from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
+    return None if _profile_owns_pool_provider("openai-codex") else _borrowed_single_use_pool_root()
+
+
 def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bool]:
     """``_probe_codex_quota_restored`` for a persisted pool entry, refreshing an expired token first."""
     from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
@@ -864,12 +873,15 @@ def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bo
         # rotated token rather than the stale token that entered this function.
         entry["access_token"] = token
         try:
-            with _auth_store_lock():
-                auth_store = _load_auth_store()
+            # The row may live in root's store (a profile borrowing its pool): the rotated
+            # single-use pair must land there, or the row keeps a dead refresh token.
+            target = _codex_pool_owner_store()
+            with _auth_store_lock(target_path=target):
+                auth_store = _load_auth_store(target)
                 for disk_entry in _codex_pool_dicts(_pool_entries(auth_store, "openai-codex")):
                     if disk_entry.get("id") == entry.get("id"):
                         disk_entry.update(fresh)
-                        _save_auth_store(auth_store)
+                        _save_auth_store(auth_store, target_path=target)
                         break
         except Exception:
             logger.debug("Failed to persist refreshed Codex pool tokens", exc_info=True)
@@ -888,13 +900,10 @@ def clear_codex_pool_quota_cooldowns(access_token: Optional[str] = None) -> int:
     rate-limited entry does. Account-specific reset and probe callers must pass the token so an
     unrelated exhausted pool entry cannot be reactivated.
     """
-    from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
     from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
     cleared = 0
     try:
-        # Same owner rule as ``persist_pool_entries``: a profile with no Codex rows of its own
-        # borrows the global-root pool, so the cooldown must clear where the rows actually live.
-        target = None if _profile_owns_pool_provider("openai-codex") else _borrowed_single_use_pool_root()
+        target = _codex_pool_owner_store()
         with _auth_store_lock(target_path=target):
             auth_store = _load_auth_store(target)
             for entry in _codex_pool_dicts(_pool_entries(auth_store, "openai-codex")):

@@ -14,7 +14,7 @@ def _install_plugin(home, name, *, needs):
         f"import {needs.split('>')[0].replace('-', '_')}\n\ndef register(ctx):\n    pass\n", encoding="utf-8")
 
 
-def test_agent_init_names_a_plugins_missing_dependencies_once_per_home(monkeypatch):
+def _setup(monkeypatch):
     from hermes_cli.plugins import discover_plugins
     from hermes_constants import get_hermes_home
     from run_agent import AIAgent
@@ -25,15 +25,50 @@ def test_agent_init_names_a_plugins_missing_dependencies_once_per_home(monkeypat
     (home / "config.yaml").write_text("plugins:\n  enabled: [lostdeps]\n", encoding="utf-8")
     discover_plugins(force=True)
     agent_init_memory_provider._warned_unavailable_providers.clear()
-    said: list[str] = []
-    monkeypatch.setattr(AIAgent, "_emit_startup_warning", lambda self, message: said.append(message))
+    said: list[tuple[str, str]] = []
+    monkeypatch.setattr(AIAgent, "_emit_startup_warning",
+                        lambda self, message: said.append((self.platform or "cli", message)))
+
+    def build(**kwargs):
+        return AIAgent(model="test/model", api_key="test-key", base_url="http://127.0.0.1:9/v1", quiet_mode=True,
+                       skip_context_files=True, skip_memory=True, **kwargs)
+
+    return build, said
+
+
+def _turn_starts(agent):
+    from agent.turn_context import _reset_per_turn_agent_state
+    _reset_per_turn_agent_state(agent)  # what every run_conversation does before its first call
+
+
+def test_the_first_watched_turn_names_a_plugins_missing_dependencies_once_per_home(monkeypatch):
+    build, said = _setup(monkeypatch)
 
     # A cron run before the first chat only logs; then the gateway builds an agent per message.
     for platform in ("cron", "cli", "cli"):
-        AIAgent(model="test/model", api_key="test-key", base_url="http://127.0.0.1:9/v1", quiet_mode=True,
-                skip_context_files=True, skip_memory=True, platform=platform)
+        _turn_starts(build(platform=platform))
 
     assert len(said) == 1, said
-    assert "lostdeps" in said[0] and "hermes-missing-package-for-test>=1" in said[0], said
-    assert "`hermes pm repair`" in said[0], said
-    assert "leftoff" not in said[0], said
+    message = said[0][1]
+    assert "lostdeps" in message and "hermes-missing-package-for-test>=1" in message, said
+    assert "`hermes pm repair`" in message, said
+    assert "leftoff" not in message, said
+
+
+def test_helper_agents_built_first_leave_the_notice_for_the_users_chat(monkeypatch):
+    """Helper agents look like a chat agent at init: gateway hygiene gets its platform and a
+    background-review fork its ``_persist_disabled`` only after construction."""
+    build, said = _setup(monkeypatch)
+
+    _turn_starts(build(platform="curator"))
+    hygiene = build()
+    hygiene.platform = "gateway_hygiene"
+    review = build(platform="telegram")
+    review._persist_disabled = review.suppress_status_output = True
+    _turn_starts(review)
+    assert said == [], "a helper agent nobody watches used up the notice"
+
+    chat = build(platform="telegram")
+    chat.notice_callback = lambda notice: None  # the gateway wires it per turn, after __init__
+    _turn_starts(chat)
+    assert [platform for platform, _ in said] == ["telegram"], said

@@ -1,5 +1,6 @@
-"""The OpenAI-compatible URL a client built from a provider URL calls: dual-surface hosts that serve
-both an Anthropic ``/anthropic`` route and an OpenAI sibling map to the sibling."""
+"""Provider-URL classification for auxiliary clients: the OpenAI-compatible URL a client built from a
+provider URL calls (dual-surface hosts that serve both an Anthropic ``/anthropic`` route and an OpenAI
+sibling map to the sibling), and which URLs the aux Anthropic path may be pointed at."""
 from __future__ import annotations
 
 import logging
@@ -55,3 +56,24 @@ def _to_openai_base_url(base_url: str) -> str:
         logger.debug("Auxiliary client: rewrote Kimi base URL %s → %s", url, rewritten)
         return rewritten
     return url
+
+
+# Hosts the aux Anthropic path may be pointed at via model.base_url; anything else falls back
+# to the Anthropic default so a foreign host never leaks in.
+_ANTHROPIC_COMPATIBLE_HOSTS = frozenset({"api.anthropic.com"})
+
+
+def _is_anthropic_compatible_host(url: str) -> bool:
+    """True for native Anthropic hosts and gateways serving Messages under a ``/anthropic`` path
+    (same convention as runtime_provider / ``_wrap_if_needed``), so a configured ``model.base_url``
+    whose gateway holds auth is not discarded. A bare non-Anthropic base_url is False."""
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+        if (parsed.hostname or "").strip().lower().rstrip(".") in _ANTHROPIC_COMPATIBLE_HOSTS:
+            return True
+        path = (parsed.path or "").rstrip("/").lower()
+        return path.endswith("/anthropic") or path.endswith("/anthropic/v1")
+    except Exception:
+        return False

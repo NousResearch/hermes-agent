@@ -974,7 +974,7 @@ def _auth_json_path():
     from hermes_cli.auth import _auth_file_path
     return _AUTH_JSON_PATH if _AUTH_JSON_PATH != _AUTH_JSON_PATH_AT_IMPORT else _auth_file_path()
 
-from agent.auxiliary_openai_url import _is_dual_surface_anthropic_host, _to_openai_base_url
+from agent.auxiliary_openai_url import _is_anthropic_compatible_host, _is_dual_surface_anthropic_host, _to_openai_base_url
 
 
 def _load_pool_with_credentials(provider: str, note: str = "") -> Optional[Any]:
@@ -1043,27 +1043,6 @@ def _pool_runtime_base_url(entry: Any, fallback: str = "") -> str:
     url = (getattr(entry, "runtime_base_url", None) or getattr(entry, "inference_base_url", None)
            or getattr(entry, "base_url", None) or fallback)
     return str(url or "").strip().rstrip("/")
-
-
-# Hosts the aux Anthropic path may be pointed at via model.base_url; anything else falls back
-# to the Anthropic default so a foreign host never leaks in.
-_ANTHROPIC_COMPATIBLE_HOSTS = frozenset({"api.anthropic.com"})
-
-
-def _is_anthropic_compatible_host(url: str) -> bool:
-    """True for native Anthropic hosts and gateways serving Messages under a ``/anthropic`` path
-    (same convention as runtime_provider / ``_wrap_if_needed``), so a configured ``model.base_url``
-    whose gateway holds auth is not discarded. A bare non-Anthropic base_url is False."""
-    if not url:
-        return False
-    try:
-        parsed = urlparse(url)
-        if (parsed.hostname or "").strip().lower().rstrip(".") in _ANTHROPIC_COMPATIBLE_HOSTS:
-            return True
-        path = (parsed.path or "").rstrip("/").lower()
-        return path.endswith("/anthropic") or path.endswith("/anthropic/v1")
-    except Exception:
-        return False
 
 
 def _nous_min_key_ttl_seconds() -> int:
@@ -3024,10 +3003,14 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
     # both the pool row and config.yaml, under the same Anthropic-compatible host rule the
     # primary path applies. A foreign host is REFUSED outright rather than silently demoted to
     # the canonical host: continuing would send the explicit credential to a target the caller
-    # did not ask for (#121359). A loopback proxy is the user's own host, as on the primary (#148400).
+    # did not ask for (#121359). A bare loopback proxy root (the SDK appends /v1/messages) is the
+    # user's own Anthropic proxy, as on the primary (#148400); a loopback URL whose path names
+    # another protocol (``/openai/v1``) is still a foreign endpoint and stays refused.
     override_url = (explicit_base_url or "").strip().rstrip("/")
     if override_url:
-        if not (_is_anthropic_compatible_host(override_url) or is_loopback_host(urlparse(override_url).hostname)):
+        parsed_override = urlparse(override_url)
+        bare_loopback_proxy = is_loopback_host(parsed_override.hostname) and not parsed_override.path.strip("/")
+        if not (_is_anthropic_compatible_host(override_url) or bare_loopback_proxy):
             logger.warning(
                 "Auxiliary client: refusing anthropic explicit base_url %r — not an "
                 "Anthropic-compatible host; no client built and no request sent.", override_url,

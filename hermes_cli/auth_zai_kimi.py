@@ -52,12 +52,23 @@ ZAI_ENDPOINTS = [
 _ZAI_PROBE_ORDER = "coding-first"
 
 
+def _zai_error_code(resp) -> str:
+    """The ``error.code`` of a Z.AI error body, or "". Only that field: request ids and messages
+    can contain any digit run."""
+    try:
+        body = resp.json()
+    except ValueError:  # not JSON
+        return ""
+    error = body.get("error") if isinstance(body, dict) else None
+    return str(error.get("code") or "") if isinstance(error, dict) else ""
+
+
 def _zai_probe_is_transient(resp) -> bool:
     """A throttle or server error says nothing about the key's entitlement on that endpoint; Z.AI's
     1113 "insufficient balance" 429 does (that plan is not on the key)."""
     if resp.status_code >= 500 or resp.status_code == 408:
         return True
-    return resp.status_code == 429 and "1113" not in str(getattr(resp, "text", "") or "")
+    return resp.status_code == 429 and _zai_error_code(resp) != "1113"
 
 
 def _probe_single_zai_endpoint(api_key: str, endpoint: tuple, timeout: float) -> tuple[Optional[dict[str, str]], bool]:

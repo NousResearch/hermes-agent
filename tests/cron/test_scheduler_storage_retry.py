@@ -15,6 +15,7 @@ import cron.scheduler as sched
 from cron import unreachable_retry as ur
 from cron.jobs import create_job, get_job
 from cron.scheduler_bookkeeping import finish_completed_run
+from gateway import session_cron
 from tests.cron.test_scheduler import _run_owned_job
 
 _CALL = {"id": "call-1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
@@ -36,13 +37,14 @@ def test_run_job_flags_only_a_pre_tool_locked_turn(tmp_path, messages, flagged):
     fake_db = MagicMock()
     fake_db.get_compression_tip.side_effect = lambda session_id: session_id
     seen = {}
-    real_flag = ur.flag_transient_retry_failure
+    real_execute = session_cron.execute
 
-    def capture_flag(job_arg, exc, agent=None, result=None):
-        # The owner bridge runs a copy of ``job``: read the flag off the copy run_job holds.
-        cause = real_flag(job_arg, exc, agent, result)
-        seen["flag"] = job_arg.get("_session_storage_busy")
-        return cause
+    async def capture_bridge_result(authority, ref, row, policy):
+        # What crosses back to the firing scheduler, whose bookkeeping reads the flag off it.
+        try:
+            return await real_execute(authority, ref, row, policy)
+        finally:
+            seen["flags"] = authority.pending_results[row["admission_id"]]["result"]["cron_job_flags"]
 
     locked = {
         "failed": True, "completed": False,
@@ -58,7 +60,7 @@ def test_run_job_flags_only_a_pre_tool_locked_turn(tmp_path, messages, flagged):
          patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value={
              "api_key": "test-key", "base_url": "https://example.invalid/v1",
              "provider": "openrouter", "api_mode": "chat_completions"}), \
-         patch("cron.unreachable_retry.flag_transient_retry_failure", capture_flag), \
+         patch("gateway.session_cron.execute", capture_bridge_result), \
          patch("run_agent.AIAgent") as mock_agent_cls:
         mock_agent = MagicMock()
         mock_agent._incremental_persistence_failed = False
@@ -69,7 +71,7 @@ def test_run_job_flags_only_a_pre_tool_locked_turn(tmp_path, messages, flagged):
 
     assert success is False
     assert "session storage was busy" in error
-    assert seen["flag"] is flagged
+    assert seen["flags"].get("_session_storage_busy") is flagged
 
 
 def test_storage_busy_run_is_rerun_on_a_short_bounded_ladder(tmp_path, monkeypatch):

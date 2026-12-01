@@ -32,10 +32,21 @@ _OAUTH_CAPABLE_PROVIDERS = {"anthropic", "nous", "openai-codex", "xai-oauth", "q
 # ...and default to it when ``--type`` is omitted. OpenRouter stays API-key-first: the documented
 # ``hermes auth add openrouter --api-key sk-or-...`` must keep working with no ``--type``.
 _OAUTH_DEFAULT_PROVIDERS = _OAUTH_CAPABLE_PROVIDERS - {"openrouter"}
-# What option 1 ("API key") of the interactive type prompt accepts. Anthropic's API-key path also
-# takes a Claude setup-token, which users otherwise mistake for an OAuth login (#161544).
-_API_KEY_CHOICE_HINTS = {
-    "anthropic": "paste a Console API key, or the sk-ant-oat... token from claude setup-token",
+@dataclass(frozen=True)
+class _ApiKeyWording:
+    """How the interactive API-key path names what it accepts, from option 1 to the default label."""
+    choice_hint: str
+    paste_prompt: str
+    setup_token_prefix: str = ""  # a pasted token with this prefix defaults to a ``setup-token-N`` label
+
+
+_DEFAULT_API_KEY_WORDING = _ApiKeyWording("paste a key from the provider dashboard", "Paste your API key: ")
+# Anthropic's API-key path also takes a Claude setup-token, which users otherwise mistake for an
+# OAuth login (#161544).
+_API_KEY_WORDING = {
+    "anthropic": _ApiKeyWording(
+        "paste a Console API key, or the sk-ant-oat... token from claude setup-token",
+        "Paste your API key or setup-token: ", setup_token_prefix="sk-ant-oat"),
 }
 # Providers whose sibling CLI login Hermes may borrow (``auth.adopt_external_logins``).
 EXTERNAL_LOGIN_PROVIDERS = {"anthropic", "openai-codex"}
@@ -382,11 +393,16 @@ def _unsuppress_provider_sources(provider: str) -> None:
 
 
 def _add_api_key_credential(args, provider: str, pool) -> PooledCredential:
-    token = ((getattr(args, "api_key", None) or "").strip()
-             or masked_secret_prompt("Paste your API key: ").strip())
+    wording = _API_KEY_WORDING.get(provider, _DEFAULT_API_KEY_WORDING)
+    token = (getattr(args, "api_key", None) or "").strip()
+    pasted = not token
+    if pasted:
+        token = masked_secret_prompt(wording.paste_prompt).strip()
     if not token:
         raise SystemExit("No API key provided.")
-    default_label = f"api-key-{len(pool.entries()) + 1}"
+    # Only a pasted token gets the setup-token label; ``--api-key`` keeps ``api-key-N`` (#161544).
+    is_setup_token = pasted and bool(wording.setup_token_prefix) and token.startswith(wording.setup_token_prefix)
+    default_label = f"{'setup-token' if is_setup_token else 'api-key'}-{len(pool.entries()) + 1}"
     label = (getattr(args, "label", None) or "").strip()
     if not label and sys.stdin.isatty():
         label = line_input(f"Label (optional, default: {default_label}): ").strip()
@@ -849,8 +865,7 @@ def _interactive_add() -> None:
     auth_type = "api_key"
     if provider in _OAUTH_CAPABLE_PROVIDERS:
         print(f"\n{provider} supports both API keys and OAuth login.")
-        api_key_hint = _API_KEY_CHOICE_HINTS.get(provider, "paste a key from the provider dashboard")
-        print(f"  1. API key ({api_key_hint})")
+        print(f"  1. API key ({_API_KEY_WORDING.get(provider, _DEFAULT_API_KEY_WORDING).choice_hint})")
         print("  2. OAuth login (authenticate via browser)")
         type_choice = _ask("Type [1/2]: ")
         if type_choice is None:

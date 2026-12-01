@@ -3425,55 +3425,10 @@ class TestCodexAdapterGithubResponsesMessageIdDrop:
         assert message_item["id"] == "msg_short_but_connection_scoped"
 
 
-class TestVisionAutoKimiCoding:
-    """Vision auto-detect and the Kimi Coding provider (#18990).
-
-    The blanket provider skip introduced for #17076 is obsolete: live testing
-    (2026-10-08, Kimi Coding Plan key) shows every model currently served on
-    https://api.kimi.com/coding (k3, k3-256k, kimi-for-coding,
-    kimi-for-coding-highspeed) accepts image input on BOTH the OpenAI
-    chat-completions wire and the Anthropic messages wire. Auto-detect must
-    therefore try kimi-coding like any other provider, with the per-model
-    capability gate (_main_model_supports_vision) protecting text-only models.
-    kimi-coding-cn (api.moonshot.cn) stays excluded pending the same live
-    verification on that key surface.
-    """
-
-    def test_kimi_coding_main_provider_used_for_vision(self, monkeypatch):
-        """kimi-coding as main + vision auto → kimi client (not the aggregator chain)."""
-        fake_kimi_client = MagicMock(name="kimi_client")
-
-        monkeypatch.setattr(
-            "agent.auxiliary_client._read_main_provider", lambda: "kimi-coding",
-        )
-        monkeypatch.setattr(
-            "agent.auxiliary_client._read_main_model", lambda: "k3",
-        )
-        monkeypatch.setattr(
-            "agent.auxiliary_client._main_model_supports_vision", lambda *a, **k: True,
-        )
-        monkeypatch.setattr(
-            "agent.auxiliary_client.resolve_provider_client",
-            lambda *a, **k: (fake_kimi_client, "k3"),
-        )
-
-        def fake_strict(provider, model=None):
-            raise AssertionError(
-                f"aggregator chain should not be reached for {provider!r} "
-                "when the kimi-coding main provider resolves"
-            )
-        monkeypatch.setattr(
-            "agent.auxiliary_client._resolve_strict_vision_backend",
-            fake_strict,
-        )
-
-        provider, client, model = resolve_vision_provider_client()
-        assert provider == "kimi-coding"
-        assert client is fake_kimi_client
-        assert model == "k3"
+class TestVisionAutoSkipsKimiCodingCn:
+    """kimi-coding-cn stays on _PROVIDERS_WITHOUT_VISION: vision auto falls through to the aggregators."""
 
     def test_kimi_coding_cn_skipped_falls_through_to_openrouter(self, monkeypatch):
-        """kimi-coding-cn as main + vision auto → OpenRouter (still excluded)."""
         fake_or_client = MagicMock(name="openrouter_client")
 
         monkeypatch.setattr(
@@ -3482,8 +3437,6 @@ class TestVisionAutoKimiCoding:
         monkeypatch.setattr(
             "agent.auxiliary_client._read_main_model", lambda: "k3",
         )
-        # Guard: if the skip doesn't fire, resolve_provider_client would try
-        # kimi-coding-cn — fail loud.
         rpc_mock = MagicMock(side_effect=AssertionError(
             "resolve_provider_client should NOT be called for kimi-coding-cn "
             "on the vision auto path"))

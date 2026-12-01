@@ -1512,8 +1512,10 @@ gateway:
 #   teams:            hermes-teams            (same as telegram)
 #   google_chat:      hermes-google_chat      (same as telegram)
 #
+# Unitalk turns video generation (default-off upstream) on for the CLI/desktop list;
+# existing homes get it once on boot from scripts/unitalk_apply_defaults.py.
 platform_toolsets:
-  cli: [hermes-cli]
+  cli: [hermes-cli, video_gen]
   telegram: [hermes-telegram]
   discord: [hermes-discord]
   whatsapp: [hermes-whatsapp]
@@ -1872,15 +1874,34 @@ tts:
 #                      # client: always desktop-streamed PCM (detection stays
 #                      #         on the backend).
 
-# Image generation. Each provider plugin reads its own ``image_gen.<name>``
-# block; deepinfra discovers models live from
-# api.deepinfra.com/v1/openai/models filtered by the ``image-gen`` tag —
-# no model id is hardcoded, so retired models disappear automatically.
+# Image generation. The bundled "unitalk" backend (plugins/image_gen/unitalk)
+# routes images through the Unitalk LiteLLM gateway, which proxies FAL and other
+# image models and bills the customer's own UNITALK_API_KEY credits — no FAL_KEY.
+# `model` is what Capabilities → Tools → Image Generation selects.
+# Existing homes receive the same block on boot from scripts/unitalk_apply_defaults.py.
+image_gen:
+  provider: unitalk
+  model: fal_ai/fal-ai/nano-banana-pro
+  max_parallel_requests: 4
+#
+# Each provider plugin reads its own ``image_gen.<name>`` block; deepinfra
+# discovers models live from api.deepinfra.com/v1/openai/models filtered by
+# the ``image-gen`` tag — no model id is hardcoded, so retired models
+# disappear automatically.
 # image_gen:
 #   provider: "deepinfra"
 #   deepinfra:
 #     # Leave `model` blank for the first live `image-gen`-tagged result.
 #     model: ""
+
+# Video generation. The bundled "unitalk" backend (plugins/video_gen/unitalk)
+# routes videos through the same gateway and credits. `model` is a family
+# (veo-3.1, veo-3.1-fast, veo-3.1-lite, kling-v4, seedance-2.5, wan-3.0) that
+# Capabilities → Tools → Video Generation selects; passing an image routes to
+# the family's image-to-video endpoint. Existing homes get this block on boot.
+video_gen:
+  provider: unitalk
+  model: wan-3.0
 
 # =============================================================================
 # Response Pacing (Messaging Platforms)

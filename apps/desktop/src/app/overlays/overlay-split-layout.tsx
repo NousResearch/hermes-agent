@@ -179,6 +179,10 @@ export interface OverlayNavGroup extends OverlayNavLink {
   /** Visual break before this group — a spacer on the rail, a separator in
    *  the dropdown. */
   gapBefore?: boolean
+  /** A group with no page of its own (e.g. Settings ▸ Organization, whose
+   *  children open modals): clicking the label toggles its children instead of
+   *  navigating. `onSelect` is then unused on the wide rail. */
+  toggleOnSelect?: boolean
 }
 
 // Data-driven pane nav: one model renders a persistent left rail on wide
@@ -186,7 +190,15 @@ export interface OverlayNavGroup extends OverlayNavLink {
 // dropdown in PageSearchShell), so every OverlaySplitLayout pane degrades the
 // same way instead of stacking its whole sidebar. Drop it in as the first
 // child of an OverlaySplitLayout, before OverlayMain.
-export function OverlayNav({ footer, groups }: { footer?: ReactNode; groups: OverlayNavGroup[] }) {
+export function OverlayNav({
+  footer,
+  groups,
+  header
+}: {
+  footer?: ReactNode
+  groups: OverlayNavGroup[]
+  header?: ReactNode
+}) {
   const { t } = useI18n()
   const navId = useId()
   const [disclosures, setDisclosures] = useState<Record<string, boolean>>({})
@@ -216,6 +228,7 @@ export function OverlayNav({ footer, groups }: { footer?: ReactNode; groups: Ove
   return (
     <>
       <OverlaySidebar className={RAIL_HIDDEN}>
+        {header}
         {groups.map(group => {
           const hasChildren = Boolean(group.children?.length)
           const expanded = disclosures[group.id] ?? group.active
@@ -232,6 +245,15 @@ export function OverlayNav({ footer, groups }: { footer?: ReactNode; groups: Ove
                   id={group.id}
                   label={group.label}
                   onClick={() => {
+                    if (hasChildren && group.toggleOnSelect) {
+                      setDisclosures(previous => ({
+                        ...previous,
+                        [group.id]: !(previous[group.id] ?? group.active)
+                      }))
+
+                      return
+                    }
+
                     if (hasChildren) {
                       setDisclosures(previous => {
                         if (previous[group.id] !== false) {

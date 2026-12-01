@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // @vitest-environment-options {"url":"https://atouch-agent-web.unitalk.ai/"}
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { type ReactNode, StrictMode, useEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -14,8 +14,9 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(),
   closeSecondary: vi.fn(),
   setActive: vi.fn(async (_input: { organization: null | string }) => undefined),
-  signOut: vi.fn(async () => undefined),
+  signOut: vi.fn(async (_callback?: () => void | Promise<void>) => undefined),
   submitClerkToken: vi.fn(),
+  navigate: vi.fn(),
   mount: vi.fn(),
   unmount: vi.fn()
 }))
@@ -92,8 +93,20 @@ beforeEach(() => {
   mocks.auth.isSignedIn = true
   mocks.auth.orgId = 'org_1'
   mocks.setActive.mockImplementation(async ({ organization }) => { mocks.auth.orgId = organization ?? '' })
-  mocks.signOut.mockImplementation(async () => { mocks.auth.isSignedIn = false })
+  mocks.signOut.mockImplementation(async callback => {
+    mocks.auth.isSignedIn = false
+
+    // Clerk navigates before signOut resolves unless the caller supplies a callback.
+    if (callback) {
+      await callback()
+    } else {
+      mocks.navigate('/login')
+    }
+  })
   currentInstance = ownInstance()
+  vi.stubGlobal('window', Object.create(window, {
+    location: { value: Object.assign(new URL(window.location.href), { replace: mocks.navigate }) }
+  }))
   vi.stubGlobal('fetch', fetcher)
   vi.stubGlobal('__HERMES_AUTH_REQUIRED__', true)
 })
@@ -111,6 +124,7 @@ describe('AuthGate in the browser host', () => {
     expect(mocks.mount).not.toHaveBeenCalled()
     expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/auth/logout'])
     expect(window.location.hostname).toBe('atouch-agent-web.unitalk.ai')
+    expect(mocks.navigate).not.toHaveBeenCalled()
   })
 
   it('waits for instance resolution before mounting the viewer, including Strict Mode remounts', async () => {
@@ -127,12 +141,12 @@ describe('AuthGate in the browser host', () => {
     expect(mocks.submitClerkToken).not.toHaveBeenCalled()
   })
 
-  it('blocks the old instance on an account-panel org switch, and recovers after choosing an org with an instance', async () => {
+  it('blocks an inactive instance on an org switch, and recovers after choosing a ready instance', async () => {
     const view = render(app())
     await screen.findByText('app content')
-    currentInstance = null
+    currentInstance = { ...ownInstance('org_2'), status: 'stopped' }
     await act(async () => { await clerkSessionHost.setActiveOrganization('org_2') })
-    await screen.findByText('Create an instance for this organization to continue.')
+    await screen.findByText('Activate your instance in Unitalk to continue.')
     expect(screen.queryByText('app content')).toBeNull()
     expect(mocks.unmount).toHaveBeenCalled()
     expect(mocks.close).toHaveBeenCalled()
@@ -149,41 +163,53 @@ describe('AuthGate in the browser host', () => {
     expect(new Headers(initCall?.[1]?.headers).has('Authorization')).toBe(false)
   })
 
-  it('disconnects and signs out of Hermes when the user-panel signs out of Clerk', async () => {
+  it('redirects to Unitalk after Clerk sign-out and Hermes session cleanup finish', async () => {
     render(app())
     await screen.findByText('app content')
-    await act(async () => { await clerkSessionHost.signOut() })
-    await screen.findByText('Clerk sign-in')
+
+    let finishLogout!: (response: Response) => void
+    fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finishLogout = resolve }))
+    let signingOut!: Promise<void>
+    await act(async () => { signingOut = clerkSessionHost.signOut() })
     expect(mocks.signOut).toHaveBeenCalledOnce()
+    expect(mocks.navigate).not.toHaveBeenCalled()
+
+    await act(async () => {
+      finishLogout(json({ ok: true }))
+      await signingOut
+    })
+    await screen.findByText('Clerk sign-in')
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('https://unitalk.ai')
     expect(mocks.unmount).toHaveBeenCalled()
+    expect(mocks.close).toHaveBeenCalled()
+    expect(mocks.closeSecondary).toHaveBeenCalled()
     expect(fetcher.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/auth/logout')).toHaveLength(1)
     expect(mocks.submitClerkToken).not.toHaveBeenCalled()
   })
 
   it.each([
-    { status: 404, error: 'Instance not found', message: 'Create an instance for this organization to continue.' },
-    { status: 403, error: 'Active organization required', message: 'Select an organization to open your instance.' },
-    { status: 503, error: 'Instance could not be retrieved', message: 'Instance could not be retrieved' }
-  ])('shows the appropriate recovery screen for instance HTTP $status', async ({ status, error, message }) => {
+    { status: 401, error: 'Unauthorized' },
+    { status: 403, error: 'Active organization required' },
+    { status: 404, error: 'Instance not found' },
+    { status: 503, error: 'Instance could not be retrieved' }
+  ])('redirects to Unitalk instead of displaying recovery for instance HTTP $status', async ({ status, error }) => {
     fetcher.mockResolvedValueOnce(json({ error }, status))
     render(app())
-    await screen.findByText(message)
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('https://unitalk.ai'))
     expect(mocks.mount).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
-    expect(screen.getByText('Choose organization')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await screen.findByText('app content')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
-  it('offers sign-in recovery for instance HTTP 401 while keeping the old viewer closed', async () => {
-    fetcher.mockResolvedValueOnce(json({ error: 'Unauthorized' }, 401))
+  it('redirects when an org switch has no instance and unmounts the old viewer', async () => {
     render(app())
-    await screen.findByText('Your Unitalk session could not be authenticated. Sign in again to continue.')
-    expect(mocks.mount).not.toHaveBeenCalled()
-    expect(screen.queryByText('Create an instance for this organization to continue.')).toBeNull()
-    expect(screen.queryByText('Choose organization')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }))
-    await screen.findByText('Clerk sign-in')
-    expect(mocks.signOut).toHaveBeenCalledOnce()
+    await screen.findByText('app content')
+    currentInstance = null
+    await act(async () => { await clerkSessionHost.setActiveOrganization('org_2') })
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('https://unitalk.ai')
+    expect(screen.queryByText('app content')).toBeNull()
+    expect(mocks.unmount).toHaveBeenCalled()
+    expect(mocks.close).toHaveBeenCalled()
+    expect(mocks.closeSecondary).toHaveBeenCalled()
   })
 })

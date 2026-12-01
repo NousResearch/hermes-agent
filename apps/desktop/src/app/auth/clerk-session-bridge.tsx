@@ -28,6 +28,7 @@ import {
   type ClerkSessionActions,
   DISABLED_CLERK_SNAPSHOT,
   publishClerkSession,
+  registerClerkOrganizationProfileAction,
   registerClerkSessionActions,
   registerClerkSignInAction
 } from '@/store/clerk-session'
@@ -84,6 +85,17 @@ export function ClerkSessionBridge({ instanceSession }: ClerkSessionBridgeProps)
     }
 
     return registerClerkSignInAction(() => clerk.openSignIn({}))
+  }, [clerk])
+
+  // Settings ▸ Organization → General info / Members opens Clerk's own modal.
+  useEffect(() => {
+    if (typeof clerk.openOrganizationProfile !== 'function') {
+      return
+    }
+
+    return registerClerkOrganizationProfileAction(startPath =>
+      clerk.openOrganizationProfile(startPath ? { __experimental_startPath: startPath } : {})
+    )
   }, [clerk])
 
   // Unlike the Electron gate (which unmounts this bridge on sign-out), the
@@ -298,12 +310,17 @@ export function ClerkSessionBridge({ instanceSession }: ClerkSessionBridgeProps)
 
         try {
           if (instanceSession) {
-            await instanceSession.synchronize(null, () => clerk.signOut())
+            // Clerk's default navigation would leave before the gateway cookie is cleared.
+            await instanceSession.synchronize(null, () => clerk.signOut(() => undefined))
           } else {
             await clerk.signOut()
           }
 
           publishClerkSession({ ...DISABLED_CLERK_SNAPSHOT, enabled: true, status: 'signed-out' })
+
+          if (instanceSession?.state.get().status === 'signed-out') {
+            window.location.replace('https://unitalk.ai')
+          }
         } catch (error) {
           setSignedOutLocally(false)
           throw error

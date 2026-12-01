@@ -123,6 +123,28 @@ export function createWebappInstanceSession(options: WebappInstanceOptions) {
       }
     }
 
+    const redirectFailedLookup = async (endSession: boolean) => {
+      if (signal.aborted) {
+        return
+      }
+
+      if (endSession) {
+        try {
+          await logout()
+        } catch (error) {
+          console.warn('Could not end the browser session before redirecting to Unitalk', error)
+        }
+      }
+
+      if (!signal.aborted) {
+        publish('redirecting')
+
+        if (!signal.aborted) {
+          options.navigate('https://unitalk.ai')
+        }
+      }
+    }
+
     if (!identity) {
       await logout()
       publish('signed-out')
@@ -136,15 +158,22 @@ export function createWebappInstanceSession(options: WebappInstanceOptions) {
       return
     }
 
-    const instance = await getUnitalkInstance(options.fetch, signal)
+    let instance: Awaited<ReturnType<typeof getUnitalkInstance>>
+
+    try {
+      instance = await getUnitalkInstance(options.fetch, signal)
+    } catch (error) {
+      await redirectFailedLookup(instanceFailureStatus(error) !== 'error')
+
+      return
+    }
 
     if (signal.aborted) {
       return
     }
 
     if (!instance) {
-      await logout()
-      publish('missing')
+      await redirectFailedLookup(true)
 
       return
     }

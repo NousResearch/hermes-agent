@@ -1557,12 +1557,33 @@ export type { ViewportRect } from './viewport'
  *  builds without it would route the pin to the ACTIVE gateway. Bot Mode's
  *  Advanced section is the reference consumer. */
 export { CapabilitiesView } from '@/app/capabilities'
+/** The exact "Add your own" custom MCP dialog the Connectors page opens —
+ *  form, "Edit mcp.json" mode and save behavior included. Mount it when the
+ *  user asks to add a server; `onOpenChange(false)` closes it. */
+export { AddCustomMcpDialog } from '@/app/capabilities/connectors/add-custom-mcp-dialog'
 /** THE Connectors tab core Capabilities renders — managed apps, the user's
  *  own MCP servers, plugin servers and the catalog, with per-server enable,
  *  sign-in and live probes. Renders anywhere under the app router (a plugin
  *  dialog); pass a live `gateway` (see `host.getGateway()`) and the `profile`
  *  to scope it to one bot. */
 export { ConnectorsTab } from '@/app/capabilities/connectors/connectors-tab'
+/** The old Connectors page's local-server cards without its search chrome:
+ *  installed MCP servers as a grid, each with on/off, authenticate,
+ *  tools/logs/mcp.json and remove. Embed it beside a plugin's own catalog;
+ *  `excludePrefixes` drops servers the plugin already represents, and
+ *  `onCountChange` reports the visible count. */
+export { LocalMcpServersPanel } from '@/app/capabilities/connectors/local-mcp-servers-panel'
+/** The Capabilities profile scope, for a plugin-contributed tab that owns its
+ *  own profile picker (core withholds the page's selector from plugin tabs).
+ *  `useCapabilityScope()` reads the roster and tracks the active profile;
+ *  `CapabilityScopeSelector` is the page's "Configuring:" control. Pair a
+ *  selected scope with `ctx.rest(path, { scope: scope.profile })` so the
+ *  plugin's own backend calls read/write that profile, not the active one. */
+export {
+  type CapabilityScope,
+  CapabilityScopeSelector,
+  useCapabilityScope
+} from '@/app/capabilities/scope-selector'
 // Every contribution surface, plugin-reachable: register keybinds, palette
 // commands, routes, themes, panes, composer extensions, and bar items with
 // the same area ids + payload types core uses.
@@ -1687,6 +1708,11 @@ export type { TitlebarTool } from '@/app/shell/titlebar-controls'
  * `MEDIA:` delivery directives) and the same rich Markdown/media components as
  * core chat. Prefer this over raw Streamdown for transcript-style messages. */
 export { MessageTextContent } from '@/components/assistant-ui/markdown-text'
+/** The Unitalk "Buy AI credits" checkout popup — the exact dialog the titlebar
+ *  user panel opens. Mount it with `open`/`onOpenChange` and pass the host's
+ *  external opener as `onOpenUrl` (Settings passes `openExternal`; a plugin
+ *  passes `ctx.os.openExternal`). */
+export { BuyCreditsDialog } from '@/components/billing/buy-credits-dialog'
 export { composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
 /** The oversized Collapse lettering an empty chat is titled with — core writes
  *  "Unitalk" with it, a `chat.empty` contribution writes its own name. */

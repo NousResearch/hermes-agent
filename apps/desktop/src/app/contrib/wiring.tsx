@@ -1265,7 +1265,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         {!isHudWindow() && !isBrowserWindow() && (
           <TitlebarControls
             leftTools={leftTitlebarTools}
-            onOpenSettings={() => navigate(SETTINGS_ROUTE)}
+            onOpenSettings={() => navigate(`${SETTINGS_ROUTE}?tab=profile`)}
             tools={rightTitlebarTools}
           />
         )}
@@ -1302,7 +1302,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         />
       )}
       {/* One host for every free-tier sign-in entry point (Settings › Billing,
-          the statusbar chip, the first-launch intro). It owns the flow; the
+          the first-launch intro). It owns the flow; the
           entry points only record the intent. */}
       {!isAuxiliaryWindow() && <FreeTierSignInDialog onSelectModel={selectModel} />}
       <ModelPickerOverlay

@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentType, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ComponentType, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
+import { BuyCreditsDialog } from '@/components/billing/buy-credits-dialog'
 import { codiconIcon } from '@/components/ui/codicon'
 import { KbdCombo } from '@/components/ui/kbd'
 import { Tip } from '@/components/ui/tooltip'
@@ -24,12 +25,14 @@ import {
   Settings2,
   ShieldLock,
   Upload,
+  User,
   Wrench,
   Zap
 } from '@/lib/icons'
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { typeToFocusChar } from '@/lib/keybinds/composer-focus-keys'
 import { cn } from '@/lib/utils'
+import { $clerkSession, clerkSessionHost } from '@/store/clerk-session'
 import { $commandPaletteOpen, openCommandPalettePage } from '@/store/command-palette'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
@@ -47,7 +50,9 @@ import { OverlayView } from '../overlays/overlay-view'
 import { AboutSettings } from './about-settings'
 import { AppearanceSettings } from './appearance-settings'
 import { BILLING_VIEWS, BillingSettings, type BillingSubView } from './billing'
-import { deriveBillingView, useBillingState, useSubscriptionState } from './billing/use-billing-state'
+import { billingNavChildren, UNITALK_PRICING_URL } from './billing-nav'
+import { openExternal } from './billing/open-external'
+import { useBillingPortal } from './billing/use-billing-portal'
 import { ConfigSettings } from './config-settings'
 import { SECTIONS } from './constants'
 import { GatewaySettings } from './gateway-settings'
@@ -55,6 +60,7 @@ import { KeybindSettings } from './keybind-settings'
 import { KEYS_VIEWS, KeysSettings, type KeysView } from './keys-settings'
 import { movedSettingsTabRedirect } from './moved-tabs'
 import { NotificationsSettings } from './notifications-settings'
+import { organizationNavGroup } from './organization-nav'
 import {
   PAGE_SCOPED_PARAMS,
   PLUGINS_NAV_ICON,
@@ -63,6 +69,8 @@ import {
   usePluginSettingsRoute
 } from './plugin-settings'
 import { SettingsBreadcrumbContext } from './primitives'
+import { SettingsIdentityHeader } from './profile-identity'
+import { ProfileSettings } from './profile-settings'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { SessionsSettings } from './sessions-settings'
 import { SettingsSubpageHeader } from './subpage-navigation'
@@ -72,6 +80,7 @@ import { vaultOwnerKey, VaultSettings } from './vault-settings'
 import { useWebAccessAvailable, WebAccessSettings } from './web-access-settings'
 
 const SETTINGS_VIEWS: readonly SettingsViewId[] = [
+  'profile',
   ...SECTIONS.map(s => `config:${s.id}` as SettingsViewId),
   'providers',
   'gateway',
@@ -104,6 +113,8 @@ const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: st
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: SettingsPageProps) {
   const scopeProfile = useStore($settingsScopeProfile)
   const activeConnectionId = useStore($activeConnectionId)
+  const clerk = useStore($clerkSession)
+  const hasActiveOrganization = Boolean(clerk.activeOrganization)
   const { t } = useI18n()
   const navigate = useNavigate()
   const { hash, pathname, search } = useLocation()
@@ -167,10 +178,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   const [providerView, setProviderView] = useRouteEnumParam<ProviderView>('pview', PROVIDER_VIEWS, 'accounts')
   const [keysView] = useRouteEnumParam<KeysView>('kview', KEYS_VIEWS, 'tools')
   const [billingView] = useRouteEnumParam<BillingSubView>('bview', BILLING_VIEWS, 'overview')
-  const billingState = useBillingState()
-  const subscriptionState = useSubscriptionState()
-  const billingPresentation = deriveBillingView(billingState.data, subscriptionState.data)
-  const canViewPlans = billingPresentation.status === 'normal' && Boolean(billingPresentation.plan?.action)
+  const { openPortal: openBillingPortal } = useBillingPortal(activeView === 'billing')
+  const [buyCreditsOpen, setBuyCreditsOpen] = useState(false)
 
   // Jump to a section + its sub-view in one navigate. Two sequential setters
   // would each read the same stale `search` and the second would clobber the
@@ -257,6 +266,13 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     () =>
       (
         [
+          {
+            active: activeView === 'profile',
+            icon: User,
+            id: 'profile',
+            label: t.settings.nav.profile,
+            onSelect: () => setActiveView('profile')
+          },
           ...SECTIONS.flatMap(s => {
             const view = `config:${s.id}` as SettingsViewId
 
@@ -294,30 +310,24 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           },
           {
             active: activeView === 'billing',
-            children: [
-              {
-                active: activeView === 'billing' && (billingView === 'overview' || !canViewPlans),
-                icon: BarChart3,
-                id: 'bview:overview',
-                label: t.settings.subpages.billingOverview,
-                onSelect: () => openSubView('billing', 'bview', 'overview', 'overview')
+            children: billingNavChildren({
+              billingView,
+              copy: {
+                aiUsage: t.settings.subpages.billingAiUsage,
+                buyCredits: t.settings.subpages.billingBuyCredits,
+                mySubscription: t.settings.subpages.billingMySubscription,
+                plans: t.settings.subpages.billingPlans
               },
-              ...(canViewPlans
-                ? [
-                    {
-                      active: activeView === 'billing' && billingView === 'plans',
-                      icon: BarChart3,
-                      id: 'bview:plans',
-                      label: t.settings.subpages.billingPlans,
-                      onSelect: () => openSubView('billing', 'bview', 'plans', 'overview')
-                    }
-                  ]
-                : [])
-            ],
+              isBillingActive: activeView === 'billing',
+              onOpenAiUsage: () => openSubView('billing', 'bview', 'spending', 'overview'),
+              onOpenBuyCredits: () => setBuyCreditsOpen(true),
+              onOpenPlans: () => openExternal(UNITALK_PRICING_URL),
+              onOpenSubscription: openBillingPortal
+            }),
             icon: BarChart3,
             id: 'billing',
             label: t.settings.nav.billing,
-            onSelect: () => setActiveView('billing')
+            onSelect: () => openSubView('billing', 'bview', 'spending', 'overview')
           },
           {
             active: activeView === 'providers',
@@ -437,7 +447,19 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             id: 'about',
             label: t.settings.nav.about,
             onSelect: () => setActiveView('about')
-          }
+          },
+          ...(hasActiveOrganization
+            ? [
+                organizationNavGroup({
+                  copy: {
+                    general: t.settings.nav.organizationGeneral,
+                    members: t.settings.nav.organizationMembers,
+                    organization: t.settings.nav.organization
+                  },
+                  openOrganizationProfile: clerkSessionHost.openOrganizationProfile
+                })
+              ]
+            : [])
         ] as OverlayNavGroup[]
       ).map(group => {
         const view = group.id as SettingsViewId
@@ -459,7 +481,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     [
       activeView,
       billingView,
-      canViewPlans,
+      hasActiveOrganization,
       keysView,
       plugins,
       providerView,
@@ -470,7 +492,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       openProviderView,
       openKeysView,
       openSettingsPage,
-      openSubView
+      openSubView,
+      openBillingPortal
     ]
   )
 
@@ -564,6 +587,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
 
   const activeSettingsContent = SubpageView ? (
     <SubpageView subpage={subpage} />
+  ) : activeView === 'profile' ? (
+    <ProfileSettings />
   ) : activeView.startsWith('config:') ? (
     <ConfigSettings
       activeSectionId={activeView.slice('config:'.length)}
@@ -604,7 +629,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   return (
     <OverlayView closeLabel={t.settings.closeSettings} edgeBadge={searchPill} onClose={onClose}>
       <OverlaySplitLayout>
-        <OverlayNav footer={navFooter} groups={navGroups} />
+        <OverlayNav footer={navFooter} groups={navGroups} header={<SettingsIdentityHeader />} />
 
         <OverlayMain className="px-0 pb-0">
           <SettingsBreadcrumbContext.Provider value>
@@ -617,6 +642,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           </SettingsBreadcrumbContext.Provider>
         </OverlayMain>
       </OverlaySplitLayout>
+      <BuyCreditsDialog onOpenChange={setBuyCreditsOpen} onOpenUrl={openExternal} open={buyCreditsOpen} />
     </OverlayView>
   )
 }

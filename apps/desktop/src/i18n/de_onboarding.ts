@@ -22,6 +22,21 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   localModelsTitle: 'Modelle lokal ausführen',
   localModelsPitch: 'Kein Konto nötig – laden Sie ein Modell herunter und führen Sie es auf diesem Rechner aus',
   openRouterPitch: 'Ein Key, hunderte Modelle – ein solider Standard',
+  googleUltra: {
+    headline: 'Google AI Ultra plan nutzen',
+    combinedSummary: 'Google (Google AI Ultra plan oder Gemini API key)',
+    signInRow: 'Sign in with Google (AI Ultra)',
+    usingPlan: 'Verwendet Ihren Google AI Ultra plan',
+    unpaidTermsNotice: 'Anfragen unterliegen den Gemini-API-',
+    unpaidTermsLink: 'Unpaid Services Terms',
+    accountConnections: 'Google Account Connections',
+    aiPlans: 'Google AI plans',
+    userGuide: 'Weitere Infos',
+    signOutLocal: 'Auf diesem Gerät abmelden',
+    disconnectAccount: 'Google Account trennen',
+    signOutConfirm: 'Ihre Google-Konto-Verbindung auf anderen Geräten bleibt aktiv.',
+    disconnectConfirm: 'Dadurch wird der Hermes-Zugriff bei Google widerrufen und die Anmeldedaten auf diesem Gerät entfernt.'
+  },
   apiKeyOptions: {
     fireworks: {
       short: 'direkte Model-API',

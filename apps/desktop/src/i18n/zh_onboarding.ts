@@ -20,6 +20,21 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   localModelsTitle: '本地运行模型',
   localModelsPitch: '无需账号——下载模型，在本机运行',
   openRouterPitch: '一个密钥，数百个模型 — 稳妥的默认选择',
+  googleUltra: {
+    headline: '使用你的 Google AI Ultra plan',
+    combinedSummary: 'Google (Google AI Ultra plan 或 Gemini API key)',
+    signInRow: 'Sign in with Google (AI Ultra)',
+    usingPlan: '正在使用你的 Google AI Ultra plan',
+    unpaidTermsNotice: '请求遵循 Gemini API',
+    unpaidTermsLink: 'Unpaid Services Terms',
+    accountConnections: 'Google Account Connections',
+    aiPlans: 'Google AI plans',
+    userGuide: '了解更多',
+    signOutLocal: '在此设备上退出登录',
+    disconnectAccount: '断开 Google Account',
+    signOutConfirm: '其他设备上的 Google 账号连接仍会保持有效。',
+    disconnectConfirm: '这将撤销 Google 对 Hermes 的授权并移除此设备上的凭据。'
+  },
   apiKeyOptions: {
     fireworks: { short: '直接模型 API', description: '直接访问 Fireworks AI 托管的模型。' },
     openrouter: { short: '一个密钥，多个模型', description: '用一个密钥访问数百个模型。适合新安装的默认选择。' },

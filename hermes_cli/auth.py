@@ -1520,7 +1520,7 @@ def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False) -> Optiona
             from hermes_cli.anon_auth import free_inference_active, has_guest
             if has_guest() and (skip_free_tier or not free_inference_active()):
                 return None  # this guest carries no inference here (or is being discounted): not a login
-        if _maybe and _maybe in PROVIDER_REGISTRY and get_auth_status(_maybe).get("logged_in"):
+        if _maybe and _maybe in PROVIDER_REGISTRY and ((st := get_auth_status(_maybe)).get("logged_in") or st.get("needs_refresh")):
             return _maybe
     except Exception as e:
         logger.debug("Could not pre-read active auth provider: %s", e)

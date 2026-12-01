@@ -463,4 +463,65 @@ describe('ProvidersSettings', () => {
 
     await waitFor(() => expect(startManualLocalEndpoint).toHaveBeenCalledWith(null))
   })
+
+  it('displays connected Google email and separate sign-out vs disconnect controls for google-ai-ultra', async () => {
+    getEnvVars.mockResolvedValue({})
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        {
+          id: 'google-ai-ultra',
+          name: 'Google AI Ultra plan',
+          flow: 'pkce',
+          disconnectable: true,
+          status: {
+            logged_in: true,
+            email: 'ultra.user@example.com',
+            account_email: 'ultra.user@example.com',
+            source_label: 'ultra.user@example.com',
+            has_refresh_token: true
+          }
+        }
+      ]
+    })
+
+    render(
+      <>
+        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+        <ConfirmHost />
+      </>
+    )
+
+    // Connected email, Google Account Connections, Google AI plans, and Learn more guide links are visible.
+    expect(await screen.findByText('ultra.user@example.com')).toBeTruthy()
+    const connLink = screen.getByRole('link', { name: 'Google Account Connections' }) as HTMLAnchorElement
+    expect(connLink.href).toBe('https://myaccount.google.com/connections')
+    const plansLink = screen.getByRole('link', { name: 'Google AI plans' }) as HTMLAnchorElement
+    expect(plansLink.href).toContain('https://one.google.com/ai?')
+    const guideLink = screen.getByRole('link', { name: 'Learn more' }) as HTMLAnchorElement
+    expect(guideLink.href).toBe('https://aistudio.google.com/docs/google-ai-plan-in-other-apps')
+
+    // Local sign-out button dispatches mode='sign_out'.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out on this device' }))
+    })
+    const signOutDialog = await screen.findByRole('dialog')
+    await act(async () => {
+      fireEvent.click(within(signOutDialog).getByRole('button', { name: 'Sign out on this device' }))
+    })
+    await waitFor(() =>
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('google-ai-ultra', 'default', { mode: 'sign_out' })
+    )
+
+    // Remote disconnect button dispatches mode='disconnect'.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Disconnect Google Account' }))
+    })
+    const disconnectDialog = await screen.findByRole('dialog')
+    await act(async () => {
+      fireEvent.click(within(disconnectDialog).getByRole('button', { name: 'Disconnect Google Account' }))
+    })
+    await waitFor(() =>
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('google-ai-ultra', 'default', { mode: 'disconnect' })
+    )
+  })
 })

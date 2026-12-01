@@ -38,12 +38,23 @@ export function currentPickerSelection(
 export const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   anthropic: 'Anthropic Account',
   'claude-code': 'Anthropic OAuth: Required Extra Usage Credits to Use Subscription',
+  gemini: 'Gemini API key',
+  'google-account': 'Google AI Ultra plan',
+  'google-ai-ultra': 'Google AI Ultra plan',
   'minimax-oauth': 'MiniMax',
   nous: 'Nous Portal',
   'openai-codex': 'ChatGPT or Codex Subscription',
   'qwen-oauth': 'Qwen Code',
   xai: 'xAI',
   'xai-oauth': 'xAI Grok'
+}
+
+const GOOGLE_RELEASE_MODEL_NAMES: Readonly<Record<string, string>> = {
+  'gemini-3.5-flash-lite': 'Gemini 3.5 Flash-Lite',
+  'gemini-4-carbon': 'Gemini 4 Carbon',
+  'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+  'gemini-4-neon': 'Gemini 4 Neon',
+  'gemini-flash-lite-latest': 'Gemini Flash-Lite (Latest)'
 }
 
 export function providerDisplayName(provider: string): string {
@@ -179,7 +190,14 @@ function splitTrailingTags(base: string): { base: string; variant: string; quant
 /** Split a model id into a clean display name plus an optional grayed variant
  *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse. */
 export function modelDisplayParts(model: string): { name: string; tag: string } {
-  let { base, variant, quant } = splitTrailingTags(modelBaseId(model))
+  const baseId = modelBaseId(model)
+  const officialGoogleName = GOOGLE_RELEASE_MODEL_NAMES[baseId.toLowerCase()]
+
+  if (officialGoogleName) {
+    return { name: officialGoogleName, tag: '' }
+  }
+
+  let { base, variant, quant } = splitTrailingTags(baseId)
 
   const tags = [variant, quant].filter(Boolean)
 
@@ -216,7 +234,13 @@ export function displayModelName(model: string): string {
  *  (`…-flash-Q4_K_XL`, `…-Q4_K_XL-flash`) reports the same variant on the
  *  pill as the catalog row shows. */
 export function modelVariantTag(model: string): string {
-  return splitTrailingTags(modelBaseId(model)).variant
+  const baseId = modelBaseId(model)
+
+  if (GOOGLE_RELEASE_MODEL_NAMES[baseId.toLowerCase()]) {
+    return ''
+  }
+
+  return splitTrailingTags(baseId).variant
 }
 
 function pillSpeedTag(options?: {

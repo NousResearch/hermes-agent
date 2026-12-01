@@ -85,8 +85,8 @@ export const PROVIDER_GROUPS: ProviderPrefix[] = [
   {
     prefix: 'GOOGLE_',
     name: 'Gemini',
-    description: 'Google AI Studio (Gemini 1.5 / 2.0 / 2.5)',
-    docsUrl: 'https://aistudio.google.com/app/apikey',
+    description: 'Gemini API key (Google AI Studio — Gemini models from Google)',
+    docsUrl: 'https://aistudio.google.com/apikey',
     priority: 4
   },
   { prefix: 'GEMINI_', name: 'Gemini', priority: 4 },

@@ -5,7 +5,8 @@ import {
   displayModelName,
   formatModelPillLabel,
   modelDisplayParts,
-  modelVariantTag
+  modelVariantTag,
+  providerDisplayName
 } from './model-status-label'
 
 describe('model-status-label', () => {
@@ -57,6 +58,19 @@ describe('model-status-label', () => {
     expect(displayModelName('gemini-2.5-pro')).toBe('Gemini 2.5 Pro')
     expect(displayModelName('gemini-2.0-flash')).toBe('Gemini 2.0 Flash')
     expect(displayModelName('google/gemini-2.5-flash-lite')).toBe('Gemini 2.5 Flash Lite')
+  })
+
+  it('uses Google official display names for the five release models and Google provider labels', () => {
+    expect(displayModelName('gemini-4-neon')).toBe('Gemini 4 Neon')
+    expect(displayModelName('gemini-4-carbon')).toBe('Gemini 4 Carbon')
+    expect(displayModelName('gemini-4-hydrogen')).toBe('Gemini 4 Hydrogen')
+    expect(displayModelName('gemini-3.5-flash-lite')).toBe('Gemini 3.5 Flash-Lite')
+    expect(displayModelName('gemini-flash-lite-latest')).toBe('Gemini Flash-Lite (Latest)')
+    expect(formatModelPillLabel('gemini-3.5-flash-lite')).toBe('Gemini 3.5 Flash-Lite')
+    expect(formatModelPillLabel('gemini-flash-lite-latest')).toBe('Gemini Flash-Lite (Latest)')
+    expect(providerDisplayName('google-ai-ultra')).toBe('Google AI Ultra plan')
+    expect(providerDisplayName('google-account')).toBe('Google AI Ultra plan')
+    expect(providerDisplayName('gemini')).toBe('Gemini API key')
   })
 
   it('distinguishes the deepseek-flash alias from its deepseek-v4.1-flash sibling (#118083)', () => {

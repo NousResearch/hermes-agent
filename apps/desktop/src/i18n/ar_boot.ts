@@ -287,6 +287,21 @@ export const arBoot = {
     featuredPitch: 'اشتراك واحد، أكثر من 300 نموذج متقدم — الطريقة الموصى بها لتشغيل Hermes',
     fireworksPitch: 'نماذج مفتوحة سريعة مع استضافة Fireworks.',
     openRouterPitch: 'مفتاح واحد لمئات النماذج — خيار افتراضي جيد',
+    googleUltra: {
+      headline: 'استخدم Google AI Ultra plan الخاص بك',
+      combinedSummary: 'Google (Google AI Ultra plan أو Gemini API key)',
+      signInRow: 'Sign in with Google (AI Ultra)',
+      usingPlan: 'يتم استخدام Google AI Ultra plan الخاص بك',
+      unpaidTermsNotice: 'تخضع الطلبات لشروط Gemini API:',
+      unpaidTermsLink: 'Unpaid Services Terms',
+      accountConnections: 'Google Account Connections',
+      aiPlans: 'Google AI plans',
+      userGuide: 'معرفة المزيد',
+      signOutLocal: 'تسجيل الخروج على هذا الجهاز',
+      disconnectAccount: 'فصل Google Account',
+      signOutConfirm: 'سيبقى اتصال حساب Google على الأجهزة الأخرى نشطًا.',
+      disconnectConfirm: 'سيؤدي هذا إلى إلغاء وصول Hermes لدى Google وإزالة بيانات الاعتماد على هذا الجهاز.'
+    },
     apiKeyOptions: {
       openrouter: {
         short: 'مفتاح واحد، نماذج كثيرة',

@@ -813,7 +813,11 @@ export function ModelCatalogMenu({
                   textValue=""
                 >
                   <span className="truncate">
-                    <HighlightMatches foldSeparators query={search} text={group.provider.name} />
+                    <HighlightMatches
+                      foldSeparators
+                      query={search}
+                      text={compactCatalogGroupName(group.provider.slug, group.provider.name)}
+                    />
                   </span>
                   <DisclosureCaret
                     className="shrink-0 text-(--ui-text-tertiary) opacity-0 transition group-hover/label:opacity-100"
@@ -1259,6 +1263,14 @@ const LOCAL_PROVIDER_SLUG = 'llamacpp'
 // Heading for every row group in the list (Favorites, providers, downloads).
 const catalogGroupLabel =
   'px-2 pb-0.5 pt-0.5 text-[0.625rem] font-semibold uppercase tracking-wider text-(--ui-text-secondary)'
+
+const GOOGLE_ULTRA_GROUP_SLUGS = new Set(['google-account', 'google-ai-ultra'])
+
+/** Google Branding guidelines require lowercase `plan` in `Google AI Ultra plan` or the
+ *  compact all-caps `GOOGLE AI ULTRA` (without `PLAN`) in uppercase section headings. */
+function compactCatalogGroupName(slug: string, name: string): string {
+  return GOOGLE_ULTRA_GROUP_SLUGS.has(slug.trim().toLowerCase()) ? 'Google AI Ultra' : name
+}
 
 // A provider inside a mixed Favorites section: the group heading's ink, set
 // in normal case and indented to the model names it labels, so it reads as

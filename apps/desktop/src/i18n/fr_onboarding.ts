@@ -21,6 +21,21 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   localModelsTitle: 'Exécuter des modèles en local',
   localModelsPitch: 'Aucun compte requis — téléchargez un modèle et exécutez-le sur cette machine',
   openRouterPitch: 'Une clé, des centaines de modèles — une valeur par défaut solide',
+  googleUltra: {
+    headline: 'Utilisez votre Google AI Ultra plan',
+    combinedSummary: 'Google (Google AI Ultra plan ou Gemini API key)',
+    signInRow: 'Sign in with Google (AI Ultra)',
+    usingPlan: 'Utilisation de votre Google AI Ultra plan',
+    unpaidTermsNotice: 'Les requêtes suivent les conditions de l’API Gemini :',
+    unpaidTermsLink: 'Unpaid Services Terms',
+    accountConnections: 'Google Account Connections',
+    aiPlans: 'Google AI plans',
+    userGuide: 'En savoir plus',
+    signOutLocal: 'Se déconnecter sur cet appareil',
+    disconnectAccount: 'Déconnecter Google Account',
+    signOutConfirm: 'Votre connexion Google sur d’autres appareils reste active.',
+    disconnectConfirm: 'Cela révoque l’accès de Hermes auprès de Google et supprime les identifiants sur cet appareil.'
+  },
   apiKeyOptions: {
     fireworks: {
       short: 'API de modèles directe',

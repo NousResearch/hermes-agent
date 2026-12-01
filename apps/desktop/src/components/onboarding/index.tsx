@@ -54,6 +54,12 @@ import {
 export {
   FeaturedProviderRow,
   FireworksProviderRow,
+  GOOGLE_ACCOUNT_CONNECTIONS_URL,
+  GOOGLE_AI_PLANS_URL,
+  GOOGLE_UNPAID_TERMS_URL,
+  GOOGLE_USER_GUIDE_URL,
+  GoogleUltraProviderRow,
+  isGoogleAccountProvider,
   KeyProviderRow,
   LocalModelsProviderRow,
   OpenRouterProviderRow,
@@ -105,9 +111,9 @@ const API_KEY_OPTIONS: ApiKeyOption[] = [
   },
   {
     id: 'gemini',
-    name: 'Google Gemini',
+    name: 'Gemini API key',
     envKey: 'GEMINI_API_KEY',
-    docsUrl: 'https://aistudio.google.com/app/apikey'
+    docsUrl: 'https://aistudio.google.com/apikey'
   },
   {
     id: 'xai',

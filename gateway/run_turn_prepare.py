@@ -68,7 +68,12 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
         if record_notice:
             runner._pre_agent_fallback_notice = notice
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
-    return model, _runtime_agent_kwargs(runtime)
+    kwargs = _runtime_agent_kwargs(runtime)
+    if not model and kwargs.get("provider"):
+        with suppress(Exception):
+            from hermes_cli.models import get_default_model_for_provider
+            model = get_default_model_for_provider(kwargs["provider"])
+    return model, kwargs
 
 
 def _recover_or_remember_model(runner, skey, model):

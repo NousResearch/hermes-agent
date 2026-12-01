@@ -160,15 +160,52 @@ def script_failed_notice(job_name: str, job_id: str, detail: str = "") -> str:
     head = (
         f"⚠️ Cron '{job_name}' failed: {detail} The job never ran — no model was invoked."
         if detail
-        else f"⚠️ Cron '{job_name}' failed: its script exited with an error, so the job never ran. "
-             f"No model was invoked."
+        else f"⚠️ Cron '{job_name}' failed: its script or monitor source failed, so the job never "
+             f"ran. No model was invoked."
     )
     return (
-        f"{head} The script's captured output is in {cron_output_dir_display(job_id)} "
+        f"{head} The captured output is in {cron_output_dir_display(job_id)} "
         f"(`hermes cron runs {job_id}`) and may contain credentials the script printed — read it "
-        f"there, then fix the script and retry with `hermes cron run {job_id}` "
+        f"there, then fix the script or source and retry with `hermes cron run {job_id}` "
         f"(or pause it: `hermes cron pause {job_id}`)."
     )
+
+
+# Failure strings cron.scheduler_script and cron.monitor return before any model call. Matched on
+# the leading shape only: their tail is captured output (a traceback "timed out", a third-party
+# "HTTP 403", a script body stored as the path) that the provider classifier misreads.
+_SOURCE_FAILURE_PREFIXES = (
+    "script exited with code",
+    "script execution failed",
+    "script not found",
+    "script path is not a file",
+    "script cancelled",
+    "blocked: script path",
+    "interpreter ",
+    "unable to resolve interpreter path",
+    "cannot run .sh/.bash script",
+    "monitor_url fetch failed",
+    "monitor_url must be http(s):",
+    "monitor_url blocked:",
+    "monitor_url redirect without a location header",
+    "monitor_url exceeded ",
+    "monitor job has neither",
+)
+# Path diagnostics carry no captured output; echo their first sentence only when the path is a
+# plain filename (a script body stored as the path holds whitespace and stays local, #99988).
+_PATH_DIAGNOSTIC = re.compile(r"^(Script not found|Script path is not a file): (\S+?)(?:\. Cron scripts |$)")
+
+
+def source_failure_notice(job_name: str, job_id: str, text: str) -> Optional[str]:
+    """Notice for a script/monitor runner failure, or None when ``text`` is not one."""
+    lower = text.lower()
+    if lower.startswith("script timed out"):
+        return script_timeout_notice(job_name, job_id)
+    if not lower.startswith(_SOURCE_FAILURE_PREFIXES):
+        return None
+    path = _PATH_DIAGNOSTIC.match(text)
+    detail = f"{path.group(1)}: {path.group(2)}" if path and len(path.group(2)) <= 200 else ""
+    return script_failed_notice(job_name, job_id, detail)
 
 
 def blocked_config_notice(job_name: str, reason: str) -> str:

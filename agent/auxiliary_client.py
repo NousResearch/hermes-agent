@@ -134,6 +134,7 @@ from agent.custom_entry_pool import entry_scoped_pool, pool_for_aux_provider
 from agent.message_metadata import data_use_requirement
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
 from hermes_cli.config import get_hermes_home
+from hermes_cli.auth import has_usable_secret
 from hermes_cli.config_providers import _canonical_api_mode
 from agent.auxiliary_health import (
     _custom_health_base_url, _unhealthy_cache_key, fallback_candidate_quarantine_ttl,
@@ -4581,8 +4582,8 @@ def _named_custom_api_key(custom_entry: dict[str, Any], provider: str, custom_ba
                 return str(pool_api_key).strip()
     custom_key: Any = (custom_entry.get("api_key") or "").strip()
     custom_key_env = (custom_entry.get("key_env") or custom_entry.get("api_key_env") or "").strip()
-    if not custom_key and custom_key_env:
-        custom_key = _scoped_key_env(custom_key_env)
+    if custom_key_env and not has_usable_secret(custom_key):  # a placeholder api_key never hides key_env
+        custom_key = _scoped_key_env(custom_key_env) or custom_key
     custom_key_cmd = str(custom_entry.get("key_cmd", "") or "").strip()
     if custom_key_cmd:
         from agent.command_token_source import build_command_token_provider

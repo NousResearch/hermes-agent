@@ -253,3 +253,24 @@ def test_named_entry_sends_the_main_turn_key_when_a_pool_row_and_key_env_both_ex
 
     assert resolve_runtime_provider(requested="litellm")["api_key"] == "sk-route-pooled"
     assert client.api_key == "sk-route-pooled"
+
+
+def test_url_matched_entry_follows_key_env_past_a_placeholder_and_a_cached_pool_change(tmp_path, monkeypatch):
+    """The URL-matched route hands the owning entry to the same ladder: a placeholder api_key never
+    hides key_env, and since the build takes a pool row first, adding one must not keep serving the
+    client cached with the key_env value."""
+    import agent.auxiliary_client as ac
+    from agent.credential_pool import PooledCredential, custom_provider_pool_key_candidates, load_pool
+
+    url = "https://proxy.example.test/v1"
+    _declared_entry_home(tmp_path, monkeypatch, {"key_env": "ROUTE_KEY", "api_key": "placeholder"})
+    monkeypatch.setenv("ROUTE_KEY", "sk-route-key-env")
+    first, _ = ac._get_cached_client("custom", model="m", base_url=url)
+    pool_key = next(iter(custom_provider_pool_key_candidates(url, "litellm")))
+    load_pool(pool_key).add_entry(PooledCredential(
+        provider=pool_key, id="manual1", label="manual", auth_type="api_key", priority=0,
+        source="manual", access_token="sk-route-pooled", base_url=url))
+    second, _ = ac._get_cached_client("custom", model="m", base_url=url)
+
+    assert first.api_key == "sk-route-key-env"
+    assert second is not first and second.api_key == "sk-route-pooled"

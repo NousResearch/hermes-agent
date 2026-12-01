@@ -386,7 +386,8 @@ next beat without waiting out the minute.
   with a three-second limit, never retried, and skipped while a wait or a
   back-off is running or within the silence after a goodbye. The stop does not
   wait for it; the process's exit does, so a stopped gateway can exit up to
-  three seconds later when the receiver is slow to answer. A gateway that ends
+  three seconds later when the sender lock, the status read or the receiver is
+  slow to answer. A gateway that ends
   without stopping (`SIGKILL`, a crash) sends none.
 
 What a report carries, and nothing else:

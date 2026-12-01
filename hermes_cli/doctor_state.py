@@ -98,7 +98,27 @@ def _render_state_db_stats(stats: dict, holders=None, host_note: str = "") -> li
     # pending, an earlier run stopped before tearing down the old index, or the stored FTS layout is an
     # older release's (not just a lagging marker).
     if logical is not None and logical > STATE_DB_SIZE_WARN_BYTES:
-        detail = "consider enabling sessions.auto_prune in config.yaml to bound growth"
+        # auto_prune only deletes ENDED sessions past retention, and its VACUUM gate also needs
+        # freelist/page_count > 25%. A store whose bulk is bookkeeping (state_meta receipts, an FTS
+        # layout already compact) gains nothing from it, so never present it as the remedy there.
+        try:
+            from hermes_cli.doctor import HERMES_HOME as _DH
+            from hermes_cli.config_backend import config_exists as _cfg_exists
+            from hermes_cli.config_effective import load_user_config_effective as _load_cfg
+            _cfg_path = _DH / "config.yaml"
+            _cfg = _load_cfg(_cfg_path) if _cfg_exists(_cfg_path) else {}
+        except Exception:
+            _cfg = {}
+        _prune_on = bool((_cfg.get("sessions") or {}).get("auto_prune"))
+        _pages, _free = stats.get("page_count"), stats.get("freelist_count")
+        _reclaimable = bool(_pages and _free is not None and (_free / _pages) > 0.25)
+        if _prune_on and not _reclaimable:
+            detail = ("auto_prune is already on and auto-VACUUM only fires above 25% reclaimable pages, "
+                      "so neither bounds this store")
+        elif _prune_on:
+            detail = "auto_prune is already on; the next prune's VACUUM reclaims the free pages"
+        else:
+            detail = "consider enabling sessions.auto_prune in config.yaml to bound growth"
         structural_fts_upgrade = bool(stats.get("fts_storage_upgrade_needed"))
         if stats.get("fts_rebuild_pending") or stats.get("fts_teardown_pending") or structural_fts_upgrade:
             detail += "; run 'hermes sessions optimize-storage' offline (with the host gateway stopped) to compact FTS storage"
@@ -401,8 +421,17 @@ def _state_db_stats(issues: list, state_db_path: Path) -> None:
                 continue
             check_warn(_text, _detail)
             if "auto_prune" in _detail:
-                issues.append("state.db is large — enable sessions.auto_prune in config.yaml"
-                              + (" and run 'hermes sessions optimize-storage' offline (gateway stopped)" if "optimize-storage" in _detail else ""))
+                from hermes_cli.doctor import HERMES_HOME as _DH
+                try:
+                    from hermes_cli.config_backend import config_exists as _cfg_exists
+                    from hermes_cli.config_effective import load_user_config_effective as _load_cfg
+                    _cfg_path = _DH / "config.yaml"
+                    _cfg = _load_cfg(_cfg_path) if _cfg_exists(_cfg_path) else {}
+                except Exception:
+                    _cfg = {}
+                if not bool((_cfg.get("sessions") or {}).get("auto_prune")):
+                    issues.append("state.db is large — enable sessions.auto_prune in config.yaml"
+                                  + (" and run 'hermes sessions optimize-storage' offline (gateway stopped)" if "optimize-storage" in _detail else ""))
 
 
 def _state_db_wal(f: Finding, should_fix: bool, state_db_path: Path) -> None:

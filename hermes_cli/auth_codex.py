@@ -865,13 +865,10 @@ def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bo
     """``_probe_codex_quota_restored`` for a persisted pool entry, refreshing an expired token first."""
     from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
     token = _stripped(entry.get("access_token"))
+    grant = (token, _stripped(entry.get("refresh_token")))
     fresh = _refresh_expired_codex_probe_token(token, entry.get("refresh_token"))
     if fresh:
         token = fresh["access_token"]
-        # Keep the caller's metadata in sync with the persisted row. The live probe may refresh
-        # an expired token before checking quota; the scoped cooldown clear below must match the
-        # rotated token rather than the stale token that entered this function.
-        entry["access_token"] = token
         try:
             # The row may live in root's store (a profile borrowing its pool): the rotated
             # single-use pair must land there, or the row keeps a dead refresh token.
@@ -879,12 +876,23 @@ def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bo
             with _auth_store_lock(target_path=target):
                 auth_store = _load_auth_store(target)
                 for disk_entry in _codex_pool_dicts(_pool_entries(auth_store, "openai-codex")):
-                    if disk_entry.get("id") == entry.get("id"):
+                    if disk_entry.get("id") != entry.get("id"):
+                        continue
+                    disk_grant = (_stripped(disk_entry.get("access_token")),
+                                  _stripped(disk_entry.get("refresh_token")))
+                    if disk_grant == grant:
                         disk_entry.update(fresh)
                         _save_auth_store(auth_store, target_path=target)
-                        break
+                    else:
+                        # Another process rotated this row during the refresh call: its grant
+                        # is newer than the one this probe started from, so it wins.
+                        token = disk_grant[0]
+                    break
         except Exception:
             logger.debug("Failed to persist refreshed Codex pool tokens", exc_info=True)
+        # Keep the caller's metadata in sync with the persisted row: the scoped cooldown clear
+        # below must match the row's current token, not the stale one that entered here.
+        entry["access_token"] = token
     if not token:
         return None
     # The row keeps the canonical URL; a gateway key belongs to its route host (#121486).

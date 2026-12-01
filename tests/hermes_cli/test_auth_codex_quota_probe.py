@@ -409,6 +409,35 @@ def test_resolver_refreshes_expired_token_before_probe(tmp_path, monkeypatch):
     assert entry["last_status"] is None
 
 
+def test_pool_probe_refresh_keeps_a_grant_rotated_during_the_refresh(tmp_path, monkeypatch):
+    """Refresh runs outside the store lock: if another process rotates the same row while it
+    is in flight, the stale probe's pair must not overwrite that newer single-use grant."""
+    now = time.time()
+    hermes_home = tmp_path / "hermes"
+    _write_auth_store(hermes_home, _expired_jwt_pool_store(now))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    newer = _jwt({"exp": now + 7200, "n": "other-process"})
+
+    def _refresh_while_another_process_rotates(access_token, refresh_token, **kw):
+        store = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
+        store["credential_pool"]["openai-codex"][0].update(
+            {"access_token": newer, "refresh_token": "rf-other"})
+        _write_auth_store(hermes_home, store)
+        return {"access_token": _jwt({"exp": now + 3600}), "refresh_token": "rf-probe"}
+
+    monkeypatch.setattr(auth_codex, "refresh_codex_oauth_pure", _refresh_while_another_process_rotates)
+    probed: list = []
+    monkeypatch.setattr(auth_codex, "_probe_codex_quota_restored",
+                        lambda token, **kw: probed.append(token) and None)
+    entry = dict(_expired_jwt_pool_store(now)["credential_pool"]["openai-codex"][0])
+
+    auth_codex._probe_codex_pool_entry_quota_restored(entry)
+
+    row = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))["credential_pool"]["openai-codex"][0]
+    assert (row["access_token"], row["refresh_token"]) == (newer, "rf-other")
+    assert probed == [newer] and entry["access_token"] == newer
+
+
 def test_borrowed_pool_probe_refresh_lands_in_root_and_releases_the_row(tmp_path, monkeypatch):
     """A profile with no Codex rows borrows root's pool: the pre-probe refresh must rotate
     ROOT's row (single-use refresh token) so the scoped cooldown clear finds it by token."""

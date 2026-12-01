@@ -117,4 +117,19 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
         help="Update code and dependencies but defer the fleet restart. Use for updates "
              "running inside a gateway cgroup, then restart gateways separately.",
     )
+    update_parser.add_argument(
+        "--expect-sha", type=_full_commit_sha, default=None, metavar="SHA",
+        help="Install exactly this commit (the full 40-hex SHA you reviewed) or refuse before "
+             "touching the install. Git checkouts only; not a fork's main that syncs with upstream.",
+    )
     update_parser.set_defaults(func=cmd_update)
+
+
+def _full_commit_sha(value: str) -> str:
+    """argparse type for ``--expect-sha``: a full commit SHA, never an abbreviation or a ref name."""
+    import argparse
+    import re
+    sha = value.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise argparse.ArgumentTypeError("expected a full 40-character hexadecimal commit SHA")
+    return sha

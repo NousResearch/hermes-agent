@@ -168,3 +168,14 @@ def test_picker_catalog_http_error_degrades_to_cached_ids(sub_env, tmp_path):
          patch("httpx.post", return_value=_Response(payload=_TOKEN)):
         ids = _picker_hook()(False)
     assert ids == ["qwen4-max"]  # CLI-cached fallback; the 401 decoy catalog is never served
+
+
+def test_picker_catalog_live_ids_use_js_trim(sub_env, tmp_path):
+    # Live catalog ids are normalized with the module's JS-trim set (like the cached ids),
+    # not Python str.strip(): a leading U+FEFF BOM is removed (Python strip would keep it).
+    _write_creds(tmp_path)
+    bom_catalog = {"data": [{"id": "\ufeffqwen4-max"}]}
+    with patch("httpx.get", return_value=_Response(payload=bom_catalog)), \
+         patch("httpx.post", return_value=_Response(payload=_TOKEN)):
+        ids = _picker_hook()(False)
+    assert ids == ["qwen4-max"]  # BOM removed by the JS set; Python str.strip() would keep it

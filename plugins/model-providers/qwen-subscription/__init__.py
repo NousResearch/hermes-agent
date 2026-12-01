@@ -94,8 +94,9 @@ def _picker_catalog(force_refresh: bool):
             # A 200 body of unexpected shape (error envelope, top-level list, null) is not a
             # catalog: honor the fallback contract instead of raising on iteration/.get.
             return qwen_subscription_cached_models() or None
-        ids = [m["id"].strip() for m in entries
-               if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip()]
+        from hermes_cli.auth_qwen_subscription import _JS_TRIM_CHARS
+        ids = [m["id"].strip(_JS_TRIM_CHARS) for m in entries
+               if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip(_JS_TRIM_CHARS)]
     except (httpx.HTTPError, ValueError):
         return qwen_subscription_cached_models() or None
     return ids or qwen_subscription_cached_models() or None

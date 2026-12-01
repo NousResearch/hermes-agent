@@ -510,6 +510,29 @@ def _empty_requested_mcp_toolsets(job: dict, cfg: dict) -> Optional[str]:
         "the job's toolsets.")
 
 
+def prepare_no_agent_delivery(job: dict, job_id: str) -> None:
+    """Get a no_agent job's delivery ready before its script runs.
+
+    Loads the profile ``.env`` so auto-delivery can resolve ``*_HOME_CHANNEL`` (the agent path's
+    per-run dotenv reload never runs for no_agent jobs; existing values win), then dry-runs the
+    destination resolver the way agent preflight does. That dry run discovers plugins and loads the
+    target-resolution code now, on the tree this process booted on: left for after the script, a
+    run spanning an in-place ``hermes update`` imported it from the new tree and the finished run
+    was recorded as ``delivery_failed`` with an ImportError. Its verdict is ignored: no_agent jobs
+    are not gated by preflight.
+    """
+    try:
+        from hermes_cli.env_loader import load_hermes_dotenv
+
+        load_hermes_dotenv(hermes_home=_sched._get_hermes_home())
+    except Exception:
+        logger.debug("Job '%s': no_agent .env reload failed", job_id, exc_info=True)
+    try:
+        _preflight_check_delivery(job)
+    except Exception:
+        logger.debug("Job '%s': no_agent delivery dry run failed", job_id, exc_info=True)
+
+
 def _preflight_job_config(job: dict, cfg: dict) -> Optional[str]:
     """Pre-dispatch validation: return a reason (missing key, unconfigured delivery, unready skill)
     so the caller refuses BEFORE building agent machinery or burning an LLM call. Every check fails

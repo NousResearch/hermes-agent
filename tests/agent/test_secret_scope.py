@@ -255,7 +255,7 @@ class TestScopeSetupRecovery:
         def boom(home, env_overlay=None):
             raise RuntimeError("terminal policy unreadable")
 
-        monkeypatch.setattr("tools.terminal_scope.prepare_profile_terminal_scope", boom)
+        monkeypatch.setattr("terminal_backends.terminal_scope.prepare_profile_terminal_scope", boom)
         with pytest.raises(RuntimeError):
             server._profile_runtime_scope_tokens(home, hydrate_secrets=False)
         assert get_hermes_home_override() is None
@@ -506,7 +506,7 @@ class TestRelayRoutingStampGlobals:
     versa). Auth material (GATEWAY_RELAY_SECRET / _ID / _DELIVERY_KEY and the
     IDP_* credentials) stays profile-scoped with the fail-closed guard —
     mirroring the API_SERVER_KEY line above and the terminal env blocklist
-    (tools/environments/local.py)."""
+    (terminal_backends/local.py)."""
 
     ROUTING_VARS = (
         "GATEWAY_RELAY_URL",

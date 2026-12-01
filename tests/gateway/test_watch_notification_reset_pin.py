@@ -225,7 +225,7 @@ async def test_permanently_refused_completion_converges_to_dropped_across_restar
     it (#141153)."""
     from gateway import run_notifications
     from agent.subagents import background as delegation
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     runner, authority, entry = await _gateway(monkeypatch)
     try:
         _persist_delegation(entry, _route_gone(runner, entry), 'refused-1')
@@ -252,7 +252,7 @@ async def test_live_pinned_completion_survives_a_long_restart_wait(monkeypatch):
     delivery attempt however long the wait lasts, and is delivered once admission reopens."""
     from gateway import run_notifications
     from agent.subagents import background as delegation
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     runner, authority, entry = await _gateway(monkeypatch)
     try:
         evt = _persist_delegation(entry, entry.session_id, 'live-1')
@@ -280,7 +280,7 @@ async def test_foreign_pinned_completion_spends_nothing_across_restarts(monkeypa
     spends no delivery attempt, unlike a proven-permanent refusal (#141153)."""
     from gateway import run_notifications
     from agent.subagents import background as delegation
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     runner, authority, entry = await _gateway(monkeypatch)
     try:
         _persist_delegation(entry, await _foreign_pin(runner), 'foreign-1')

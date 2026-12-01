@@ -68,8 +68,8 @@ def _trust_approval_key(server_name: str, tool_name: str) -> str:
 def _trust_granted(server_name: str, tool_name: str) -> bool:
     """A remembered Session/Always answer, or YOLO / ``approvals.mode: off`` for the calling session.
     Covers only the trust prompt: the spend limit is a budget, not an approval, and still asks."""
-    from tools.approval import is_approval_bypass_active, is_approved
-    from tools.approval_context import get_current_session_key
+    from approval.gate import is_approval_bypass_active, is_approved
+    from approval.context import get_current_session_key
     return is_approval_bypass_active() or is_approved(get_current_session_key(),
                                                       _trust_approval_key(server_name, tool_name))
 
@@ -207,7 +207,7 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
         gated = False
     charge = None
     if key in _core._server_cost_policies:  # no table: not even a session lookup, main's path byte for byte
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         charge = _costs.pending_charge(key, server_name, tool_name, get_current_session_key())
     if charge is None:
         return _ask_for_call(server_name, tool_name, None, booked, args=args) if gated else None
@@ -281,8 +281,8 @@ def _ask_for_call(server_name: str, tool_name: str, charge, booked: Optional[lis
                        f"once (every further paid call in this chat asks again), or deny to block it.")
         title = f"MCP server '{server_name}' spend limit"
         remember_key = None
-    try:  # lazy: tools.approval routes the prompt to whichever surface owns the session
-        from tools.approval_prompt import request_elicitation_consent
+    try:  # lazy: approval.gate routes the prompt to whichever surface owns the session
+        from approval.prompt import request_elicitation_consent
         answer = request_elicitation_consent(message, description, surface=f"mcp-trust/{server_name}", title=title,
                                             remember_key=remember_key)
     except Exception as exc:

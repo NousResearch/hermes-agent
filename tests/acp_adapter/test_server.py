@@ -374,7 +374,7 @@ class TestPrompt:
         is authoritative — so ``_make_run_env`` handed child subprocesses an
         empty ``HERMES_SESSION_ID`` instead of the session's own id.
         """
-        from tools.environments.local import _make_run_env
+        from terminal_backends.local import _make_run_env
 
         resp = await agent.new_session(cwd=".")
         state = mock_manager.get_session(resp.session_id)

@@ -419,7 +419,7 @@ class TestContextVarInterpolation:
     def test_workspace_folder_falls_back_to_cwd(self, monkeypatch):
         import os
 
-        from tools import file_tools_paths
+        from terminal_backends import workspace_paths as file_tools_paths
         from tools.mcp.config import _workspace_folder
 
         monkeypatch.setattr(

@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.session_context import set_session_vars
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 LIVE_CONTROL = {"action", "subagent_id", "message"}
 

@@ -320,7 +320,7 @@ def extract_cache_put(
         file_path = _entry_file_path(url, format, provider)
         if len(content) > MAX_STORED_TEXT_CHARS or file_path is None:
             return False
-        from tools.spill_safety import write_text_exclusive
+        from utils.spill_safety import write_text_exclusive
         write_text_exclusive(file_path, content, private=False, overwrite=True)
         with _index_lock:
             index = _load_index()

@@ -1052,6 +1052,7 @@ CANDIDATE_INCLUDES = ("metadata-*.json",)
 
 def candidate_manifest(env: dict) -> None:
     """Merge the staged handoffs into the accepted candidate manifest."""
+    from scripts.bundles.msix_autoupdate import VERDICT_NAME
     from scripts.bundles.release_artifacts import assemble
     from scripts.releases.handoff import fetch
 
@@ -1083,7 +1084,8 @@ def candidate_manifest(env: dict) -> None:
         root = Path(directory)
         # A Store-only claim stages no metadata: its receipts alone bind the bytes.
         fetch(tag=archive, commit=commit, names=list(handoffs), root=root,
-              includes=list(CANDIDATE_INCLUDES), require_files=False)
+              # The bundle job's uap13:AutoUpdate verdict stands in for the per-arch bundles it inspected.
+              includes=[*CANDIDATE_INCLUDES, VERDICT_NAME], require_files=False)
         out = root / "release-candidates.json"
         assemble(root, tag, commit, base, out, smoke_results=smoke,
                  release_epoch=claim["claim_epoch"], archive=archive, lanes=lanes)

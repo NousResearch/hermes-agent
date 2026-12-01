@@ -22,6 +22,10 @@ from typing import Optional
 
 from agent.i18n import t
 
+from hermes_cli.cli_abandoned_turn import (
+    AbandonedTurn, adopt_turn_state, defer_message, deliver_leftover_steer, stamp_settled_session,
+    wait_for_abandoned_turn,
+)
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
 
 
@@ -49,6 +53,8 @@ class CLIChatTurnMixin:
     # response string, so one-shot callers that must map an outcome onto a
     # process exit code (see cli._run_single_query_mode) read this instead.
     _last_turn_result = None
+    # Interrupted turn whose worker outlived the post-interrupt wait (hermes_cli/cli_abandoned_turn.py).
+    _abandoned_turn = None
 
     def _report_program_status(self, state: str, *, kind: str = "", message: str = "") -> None:
         """OSC 7501 Program Status report (idle/working/blocked/done/error) on an interactive terminal only."""
@@ -220,6 +226,17 @@ class CLIChatTurnMixin:
         # Reset per turn; only a real interrupt flips it, so early returns leave it False.
         self._last_turn_interrupted = False
         self._last_turn_failed = False
+        if getattr(self, "_abandoned_turn", None) is not None:
+            waited = wait_for_abandoned_turn(self)
+            # The TUI still shows a turn running while the wait is up, so anything typed then sits in
+            # the interrupt queue: this turn's monitor would take it as an interrupt and stop the
+            # message being waited for. It was typed after this message, so it goes next in line.
+            self._drain_interrupt_queue_to_pending_input()
+            if not waited:
+                # The interrupted turn still runs on this same agent: a second run_conversation on it
+                # would race the first. Keep the message first in line.
+                defer_message(self, message, images, voice_input)
+                return None
 
         if not self._ensure_runtime_credentials():
             return None
@@ -280,6 +297,7 @@ class CLIChatTurnMixin:
                 agent_thread.start()
                 interrupt_msg = self._chat_monitor_agent_thread(turn, agent_thread)
                 self._chat_settle_turn(turn)
+                stamp_settled_session(self, turn)
                 return self._chat_render_turn(turn, agent_thread, interrupt_msg)
             except Exception as e:
                 self._program_turn_outcome = ("error", str(e))
@@ -464,7 +482,7 @@ class CLIChatTurnMixin:
         # Bind the approval session key so ``is_current_session_yolo_enabled()`` resolves
         # against the same key ``/yolo`` toggles under (``enable_session_yolo(self.session_id)``).
         try:
-            from tools.approval_context import reset_current_session_key, set_current_session_key
+            from approval.context import reset_current_session_key, set_current_session_key
             _approval_session_token = set_current_session_key(self.session_id or "default")
         except Exception:
             reset_current_session_key = None  # type: ignore[assignment]
@@ -588,6 +606,7 @@ class CLIChatTurnMixin:
                 turn.thinking_started = False
 
         interrupt_msg = None
+        interrupted_agent = self.agent
         while agent_thread.is_alive():
             try:
                 interrupt_msg = self._interrupt_queue.get(timeout=0.1)
@@ -611,7 +630,8 @@ class CLIChatTurnMixin:
             _cprint(f"\n{t('cli.chat.new_message_interrupting')}")
             if turn.stop_event is not None:
                 turn.stop_event.set()
-            self.agent.interrupt(interrupt_msg)
+            interrupted_agent = self.agent
+            interrupted_agent.interrupt(interrupt_msg)
             # Modal prompts gate input until reset — otherwise the CLI freezes after an
             # interrupt until the prompt's own timeout.
             self._clear_active_overlays_for_interrupt()
@@ -633,6 +653,7 @@ class CLIChatTurnMixin:
                     "on exit.",
                     agent_thread.ident,
                 )
+                self._abandoned_turn = AbandonedTurn(turn, agent_thread, interrupted_agent)
         else:
             agent_thread.join(timeout=30)  # should be done already; guard edge cases
         return interrupt_msg
@@ -663,17 +684,7 @@ class CLIChatTurnMixin:
         # box; the sleep lets the renderer paint before we draw.
         sys.stdout.flush()
         time.sleep(0.15)
-        if turn.result:
-            self.conversation_history = turn.result.get("messages", self.conversation_history)
-        # Mid-turn auto-compression continues in a child session: sync so /status, /resume,
-        # titling and the exit summary target the live child, not the ended parent.
-        if (self.agent and getattr(self.agent, "session_id", None)
-                and self.agent.session_id != self.session_id):
-            from tools.approval_yolo import transfer_session_yolo
-            transfer_session_yolo(self.session_id, self.agent.session_id)
-            self.session_id = self.agent.session_id
-            self._write_terminal_breadcrumb()
-            self._pending_title = None
+        adopt_turn_state(self, turn, self.agent)
 
     def _handle_discard_command(self, cmd_original: str):
         """/discard <admission_id>: acknowledge a turn the gateway lost in a restart without replaying
@@ -798,12 +809,7 @@ class CLIChatTurnMixin:
                 _cprint(f"\n{t('cli.chat.sending_after_interrupt', preview=preview)}")
             self._pending_input.put(payload)
 
-        # A /steer the agent finished before absorbing becomes the next user turn.
-        _leftover_steer = turn.result.get("pending_steer") if turn.result else None
-        if _leftover_steer:
-            preview = _leftover_steer[:60] + ("..." if len(_leftover_steer) > 60 else "")
-            _cprint(f"\n{t('cli.chat.delivering_leftover_steer', preview=preview)}")
-            self._pending_input.put(_leftover_steer)
+        deliver_leftover_steer(self, turn)  # a /steer the agent finished before absorbing
 
         return response
 

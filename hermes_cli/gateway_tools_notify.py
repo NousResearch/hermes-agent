@@ -1,6 +1,6 @@
 """Background-process notification turns the gateway admits for this CLI's session (W11).
 
-On main the classic CLI drained ``tools.process_registry`` itself, queued a
+On main the classic CLI drained ``terminal_backends.process_registry`` itself, queued a
 ``ProcessNotificationBatch`` into ``_pending_input`` and ran the ``[IMPORTANT: Background process
 ...]`` turn. Over the session authority the process runs in the gateway: the gateway drains the
 completion, admits the notification turn (``authority.admit_automation``) and runs it. The CLI

@@ -1,4 +1,5 @@
 import {
+  BROWSER_NATIVE_DIAL,
   type CanonicalClientIdentity,
   type ConnectionState,
   type GatewayEvent,
@@ -96,6 +97,7 @@ export type GatewaySessionWire = 'canonical' | 'legacy'
 
 export class HermesGateway extends JsonRpcGatewayClient {
   private canonical = false
+  private desktopLocal = false
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
@@ -328,7 +330,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   protected override isDesktopLocal(): boolean {
-    return this.nativeDial
+    return this.desktopLocal
   }
 
   protected override clientIdentity(): Promise<CanonicalClientIdentity> {
@@ -360,7 +362,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   override async connect(wsUrl: string): Promise<void> {
     if (this.connectionState === 'open' || this.connectionState === 'connecting') { return this.readiness.promise }
     const generation = ++this.connectionGeneration
-    this.nativeDial = new URL(wsUrl).searchParams.has('native_dial')
+    const dial = new URL(wsUrl).searchParams.get('native_dial')
+    this.nativeDial = dial !== null
+    // Browser-hosted dials use native_dial=browser for canonical readiness, not local-Desktop authority.
+    this.desktopLocal = Boolean(dial) && dial !== BROWSER_NATIVE_DIAL
     this.canonical = this.nativeDial
     this.attached.clear()
     this.deliveredPrompts.clear()

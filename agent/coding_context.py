@@ -58,7 +58,7 @@ _VERIFY_TARGETS = ("test", "tests", "lint", "typecheck", "check", "build", "fmt"
 _MAX_VERIFY_COMMANDS = 8
 _MAX_FACT_FILE_BYTES = 256 * 1024
 _GIT_TIMEOUT = 2.5
-# Per-model edit-format steering toward the `patch` mode each family was trained on (unknown
+# Per-model steering toward the `patch` edit format each family was trained on (unknown
 # families get nothing). GPT/Codex get V4A for ALL edits incl. single-file: codex-rs ships
 # apply_patch as its ONLY editor. Anthropic and most open-weight coders were RL'd on str_replace
 # editors. Substrings match the model id; aligned with TOOL_USE_ENFORCEMENT_MODELS.
@@ -66,7 +66,7 @@ _EDIT_FORMAT_GUIDANCE: dict[str, tuple[tuple[str, ...], str]] = {
     "patch": (
         ("gpt", "codex"),
         "- Edit format: author new files with `write_file`; for edits to "
-        "existing code use `patch` with `mode='patch'` (V4A diff) — including "
+        "existing code send `patch` a V4A diff in its `patch` argument — including "
         "single-file edits. It's the edit format you handle most reliably.",
     ),
     "replace": (
@@ -74,9 +74,9 @@ _EDIT_FORMAT_GUIDANCE: dict[str, tuple[tuple[str, ...], str]] = {
          "gemini", "gemma", "deepseek", "qwen", "kimi", "glm", "grok",
          "hermes", "llama", "mistral", "devstral", "minimax"),
         "- Edit format: author new files with `write_file`; for edits to "
-        "existing code prefer `patch` in `mode='replace'` — match a unique "
-        "snippet and swap it. Reach for `mode='patch'` (V4A) only when an edit "
-        "genuinely spans several files at once.",
+        "existing code prefer `patch` with `old_string`/`new_string` — match a "
+        "unique snippet and swap it. Reach for a V4A diff in its `patch` argument "
+        "only when an edit genuinely spans several files at once.",
     ),
 }
 

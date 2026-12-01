@@ -24,7 +24,7 @@ def test_completion_display_keeps_payload_separate_across_surfaces(monkeypatch, 
         cli.session_id = event["session_key"]
         cli._pending_input = queue.Queue()
         registry = SimpleNamespace(drain_notifications=lambda **kw: [(event, payload)], completion_queue=queue.Queue())
-        monkeypatch.setattr("tools.process_registry.process_registry", registry)
+        monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
         monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "claimed")
         monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: None)
         cli._drain_process_notifications("cli-idle")

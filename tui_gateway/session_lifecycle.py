@@ -573,7 +573,7 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # gateway-owned session must not kill the gateway's kernels.
     if _tui_owns_lifecycle and session_key:
         with contextlib.suppress(Exception):
-            from tools.approval import clear_session
+            from approval.gate import clear_session
             clear_session(str(session_key))
     # A session's in-flight background memory/skill review ends WITH the session too (#102895): the
     # review fork is a SEPARATE AIAgent instance tracked only on the parent's
@@ -626,7 +626,7 @@ def _announce_cancelled_gateway_approvals(session: dict, reason: str, *, session
     if not session_key:
         return
     try:
-        from tools.approval import list_gateway_approvals
+        from approval.gate import list_gateway_approvals
         pending = list_gateway_approvals(session_key)
     except Exception:
         logger.debug("list_gateway_approvals failed", exc_info=True)
@@ -658,7 +658,7 @@ def _teardown_session(session: dict | None, *, end_reason: str = "tui_close") ->
         # popped by unregister must not just vanish from every surface without a notice.
         _announce_cancelled_gateway_approvals(session, end_reason)
     with contextlib.suppress(Exception):
-        from tools.approval import unregister_gateway_notify
+        from approval.gate import unregister_gateway_notify
         # One approval callback per key: after a takeover it is the new runtime's registration.
         if (key := session.get("session_key")) and not session.get("_lease_taken_over"):
             unregister_gateway_notify(key)
@@ -894,7 +894,7 @@ def _interrupt_session_turn(
         # Announce BEFORE the queue is drained, or there is nothing left to name.
         reason = "ws_orphan_reap" if orphan else "interrupt"
         _announce_cancelled_gateway_approvals(session, reason, session_id=sid)
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         resolve_gateway_approval(session["session_key"], "deny", resolve_all=True)
     return use_compute_host
 

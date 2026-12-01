@@ -180,7 +180,7 @@ class TestCliApprovalUi:
     def test_view_prints_full_command_and_description_above_panel(self):
         """"Show full command" must reveal text the panel's row budget cuts (#77764)."""
         cli = _make_cli_stub()
-        command = "gh pr create --body '" + " ".join(f"para{i}" for i in range(600)) + "' \x1b[8mHIDDEN"
+        command = "gh pr create --body '" + " ".join(f"para{i}" for i in range(600)) + "' \x1b[8mHIDDEN \u202edeliver"
         description = "\n".join(f"desc line {i}" for i in range(40))
         cli._approval_state = {
             "command": command,
@@ -198,9 +198,9 @@ class TestCliApprovalUi:
             rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
 
         scrollback = "\n".join(printed)
-        assert command.replace("\x1b", "\\x1b") in scrollback
+        assert command.replace("\x1b", "\\x1b").replace("\u202e", "\\u202e") in scrollback
         assert description in scrollback
-        assert "\x1b[8m" not in scrollback
+        assert "\x1b[8m" not in scrollback and "\u202e" not in scrollback
         assert t("cli.tui.approval_command_truncated") in rendered
         assert t("cli.tui.approval_deny") in rendered
 

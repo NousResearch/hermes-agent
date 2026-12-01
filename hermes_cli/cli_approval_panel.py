@@ -8,17 +8,25 @@ markers point there.
 
 from __future__ import annotations
 
-import re
+import unicodedata
 
 from agent.i18n import t
 
-# C0/C1 controls (newline and tab kept) are shown as \\xNN: the scrollback parses ANSI, so a raw
-# escape in the command could recolour, hide or overwrite the very text the user is reviewing.
-_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Invisible and combining characters (Unicode Cc/Cf/Mn/Me and U+FFFC; newline and tab kept) are
+# shown as escapes: the scrollback parses ANSI, and an escape sequence, bidi override or stacked
+# mark in the command could recolour, reorder or hide the very text the user is reviewing.
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Mn", "Me"})
+
+
+def _escape_char(char: str) -> str:
+    if char in "\n\t" or (char != "\ufffc" and unicodedata.category(char) not in _INVISIBLE_CATEGORIES):
+        return char
+    code = ord(char)
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
 
 
 def _visible(text: str) -> str:
-    return _CONTROL_CHARS.sub(lambda match: f"\\x{ord(match.group()):02x}", text)
+    return "".join(_escape_char(char) for char in text)
 
 
 def print_full_approval_text(command: str, description: str) -> None:

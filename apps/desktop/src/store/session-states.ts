@@ -50,6 +50,7 @@ import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './c
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
 import { dialedGatewayModeFor } from './gateway'
+import { dropPortalAgentAvatar, rekeyPortalAgentAvatar } from './portal-agent-avatar'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
@@ -2651,6 +2652,7 @@ export function dropTilesForProfile(
   }
   dropAgentSidebarPreferences(droppedOwner)
   dropPortalAgentProjects(droppedOwner)
+  dropPortalAgentAvatar(droppedOwner.profile)
   dropDesktopMetricsForProfile(name, (route ? routeConnection : ambientConnection) || LOCAL_CONNECTION_ID)
 
   const ownerMatches = (owner: SessionProfileRoute | undefined): boolean => {
@@ -2797,6 +2799,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
     agentSidebarKey({ connectionId: null, profile: from }),
     agentSidebarKey({ connectionId: null, profile: to })
   )
+  rekeyPortalAgentAvatar(from, to)
   migrateQueuedLaunchPicksForProfile(from, to)
 }
 

@@ -40,9 +40,9 @@ import {
  */
 import { useEffect, useRef, useState } from 'react'
 
-import { avatarColor, blobatarSvg, botAppearance, BotBadge, BotFace } from './avatar'
+import { avatarColor, blobatarSvg, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
-import { AvatarPicker } from './avatar-picker'
+import { AvatarEditorPreview, AvatarPicker } from './avatar-picker'
 import { $selectedBot } from './bot-state'
 import { $botsPaneHosted } from './bots-pane-host'
 import { createCanonicalChat } from './canonical-chat'
@@ -62,7 +62,16 @@ import { refreshGatewayGroupRooms, registerCanonicalGroup } from './canonical-gr
 import type { CanonicalGroupOrigin } from './canonical-group-registry'
 import { canonicalGroupCreateError, canonicalGroupCreateNotice, createCanonicalGroup } from './canonical-groups'
 import type { GroupCreationIntent } from './canonical-groups'
-import { $botMeta, $lastRoster, botHandle, botRosterKey, filterBots, ROSTER_KEY, saveBotMeta } from './data'
+import {
+  $botMeta,
+  $lastRoster,
+  botHandle,
+  botRosterKey,
+  filterBots,
+  mirrorOrbAppearanceToPortal,
+  ROSTER_KEY,
+  saveBotMeta
+} from './data'
 import { labeled, ResizableFrame } from './dialog-parts'
 import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
@@ -87,6 +96,7 @@ import { deleteBot } from './profile-ops'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
 import type { BotMeta, ConnectionRow, RosterRow } from './types'
+
 
 /** Share one in-flight async operation across concurrent callers. Failures
  * clear the slot so a later attempt can retry. */
@@ -633,6 +643,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
           title: botTitle,
           created: Date.now()
         }
+        mirrorOrbAppearanceToPortal(slug, { color: color ?? undefined, image, shape })
 
         try {
           void requestForTarget('profiles.configure', {
@@ -817,13 +828,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         </DialogHeader>
         <div className="grid gap-3.5">
           <div className="flex justify-center py-1">
-            <BotFace
-              color={avatarColor(color, slug || 'agent')}
-              image={image}
-              name={slug || 'agent'}
-              shape={shape}
-              size={56}
-            />
+            <AvatarEditorPreview color={color} image={image} name={slug || 'agent'} shape={shape} size={56} />
           </div>
           <AvatarPicker
             color={color}

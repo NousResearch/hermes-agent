@@ -14,7 +14,7 @@ import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
 import { useAgentRoutines } from '@/app/routines/routines-by-agent'
 import { refOf, selectRoutine } from '@/app/routines/routines-store'
-import { FigmaAgentIcon } from '@/components/ui/figma-agent-icon'
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { Switch } from '@/components/ui/switch'
 import type { DesktopAgentRoster } from '@/global'
@@ -22,14 +22,13 @@ import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
-import { resolveProfileColor } from '@/lib/profile-color'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
-import { $activeGatewayProfile, $profileColors } from '@/store/profile'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $approvalRequests, $secretRequests, $sudoRequests } from '@/store/prompts'
 import { $activeSessionId, $gatewayState } from '@/store/session'
 import { $delegatingSessionIds, $sessionDotStateById } from '@/store/session-dot-state'
@@ -289,7 +288,6 @@ export function OverviewPane() {
   const focusedId = useStore($focusedStoredSessionId)
   const runtimeId = useStore($activeSessionId)
   const ambientProfile = useStore($activeGatewayProfile)
-  const colors = useStore($profileColors)
   const owner = useChatOwner(focusedId)
   const routines = useAgentRoutines(owner)
   const items = useChatItems(focusedId, owner)
@@ -298,7 +296,6 @@ export function OverviewPane() {
   const { pending, toggle } = useRoutineToggle(owner.connectionId, owner.profile)
   const profile = owner.profile ?? ambientProfile
   const name = !profile || profile === 'default' ? 'Hermes' : agentLabel(profile)
-  const color = resolveProfileColor(profile, colors) ?? 'var(--portal-surface-brand)'
 
   const openRoutine = (job: (typeof routines)[number]) => {
     selectRoutine(refOf({ ...job, profile: job.profile ?? profile ?? 'default' }))
@@ -342,7 +339,7 @@ export function OverviewPane() {
       <div className="portal-overview-inner">
         <header className="portal-overview-agent" data-section="agent">
           <span className="portal-overview-orb">
-            <FigmaAgentIcon className="portal-overview-orb-tile" color={color} size={72} />
+            <AgentOrb className="portal-overview-orb-tile" profile={profile} size={72} />
           </span>
           <h2 className="portal-overview-name">{name}</h2>
           <p aria-live="polite" className="portal-overview-status">

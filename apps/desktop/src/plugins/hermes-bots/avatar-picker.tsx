@@ -3,6 +3,7 @@
  * clean Style (icon + color swatches), Upload, and Generate tabs with >=14px typography.
  */
 
+import * as sdk from '@hermes/plugin-sdk'
 import {
   Button,
   cn,
@@ -29,6 +30,104 @@ import {
   probeImagen
 } from './avatar-image'
 import { useBots } from './i18n'
+
+const AgentOrb = typeof sdk !== 'undefined' && 'AgentOrb' in sdk ? sdk.AgentOrb : undefined
+const AgentOrbPicker = typeof sdk !== 'undefined' && 'AgentOrbPicker' in sdk ? sdk.AgentOrbPicker : undefined
+const defaultAvatarIndexFor =
+  typeof sdk !== 'undefined' && 'defaultAvatarIndexFor' in sdk ? sdk.defaultAvatarIndexFor : undefined
+const formatOrbShape = typeof sdk !== 'undefined' && 'formatOrbShape' in sdk ? sdk.formatOrbShape : undefined
+const parseOrbShape = typeof sdk !== 'undefined' && 'parseOrbShape' in sdk ? sdk.parseOrbShape : undefined
+const usePortalShell = typeof sdk !== 'undefined' && 'usePortalShell' in sdk ? sdk.usePortalShell : undefined
+
+export interface AvatarEditorPreviewProps {
+  color: null | string
+  image: null | string
+  name: string
+  shape: string
+  size: number
+}
+
+/** Live preview above AvatarPicker: circular artwork orb in Redesign, BotFace in Classic. */
+export function AvatarEditorPreview({ color, image, name, shape, size }: AvatarEditorPreviewProps) {
+  const portal = usePortalShell?.() ?? false
+
+  if (portal && AgentOrb) {
+    return <AgentOrb color={color ?? avatarColor(null, name)} image={image} profile={name} shape={shape} size={size} />
+  }
+
+  return <BotFace color={avatarColor(color, name)} image={image} name={name} shape={shape} size={size} />
+}
+
+function AvatarStyleTab({
+  clearLabel,
+  color,
+  image,
+  onColor,
+  onImage,
+  onShape,
+  pickerName,
+  shape
+}: {
+  clearLabel: string
+  color: null | string
+  image: null | string
+  onColor: (color: null | string) => void
+  onImage: (image: null | string) => void
+  onShape: (shape: string) => void
+  pickerName: string
+  shape: string
+}) {
+  const portal = usePortalShell?.() ?? false
+
+  if (portal && AgentOrbPicker && formatOrbShape) {
+    const parsedOrb = parseOrbShape?.(shape) ?? null
+    const orbIndex = parsedOrb?.index ?? defaultAvatarIndexFor?.(pickerName) ?? 30
+    const orbInverted = parsedOrb?.inverted ?? false
+
+    return (
+      <AgentOrbPicker
+        color={color ?? avatarColor(null, pickerName)}
+        index={orbIndex}
+        inverted={orbInverted}
+        onColor={nextColor => onColor(nextColor)}
+        onIndex={nextIndex => {
+          onImage(null)
+          onShape(formatOrbShape(nextIndex, orbInverted))
+        }}
+        onInverted={nextInverted => {
+          onImage(null)
+          onShape(formatOrbShape(orbIndex, nextInverted))
+        }}
+        profile={pickerName}
+      />
+    )
+  }
+
+  return (
+    <div className="grid w-full justify-items-center gap-3">
+      <div className="grid grid-cols-4 justify-items-center gap-2">
+        {AVATAR_PICKER_SHAPES.map(s => (
+          <Tip key={s} label={s}>
+            <RowButton
+              aria-label={s}
+              className={cn(
+                'flex size-10 items-center justify-center rounded-md border border-transparent transition-colors hover:bg-(--chrome-action-hover)',
+                s === shape && !image && 'border-(--ui-accent) bg-(--chrome-action-hover)'
+              )}
+              onClick={() => {
+                onImage(null)
+                onShape(s)
+              }}
+            >
+              <BotFace color={avatarColor(color, pickerName)} name={pickerName} shape={s} size={28} />
+            </RowButton>
+          </Tip>
+        ))}
+      </div>
+      <ColorSwatches clearLabel={clearLabel} onChange={onColor} swatches={PROFILE_SWATCHES} value={color} />
+    </div>
+  )
+}
 
 interface AvatarPickerProps {
   /** `null` = no explicit pick, i.e. the name's deterministic hue. */
@@ -125,33 +224,16 @@ export function AvatarPicker({ shape, color, image, onShape, onColor, onImage, g
         </Button>
       ) : null}
       {tab === 'bot' ? (
-        <div className="grid w-full justify-items-center gap-3">
-          <div className="grid grid-cols-4 justify-items-center gap-2">
-            {AVATAR_PICKER_SHAPES.map(s => (
-              <Tip key={s} label={s}>
-                <RowButton
-                  aria-label={s}
-                  className={cn(
-                    'flex size-10 items-center justify-center rounded-md border border-transparent transition-colors hover:bg-(--chrome-action-hover)',
-                    s === shape && !image && 'border-(--ui-accent) bg-(--chrome-action-hover)'
-                  )}
-                  onClick={() => {
-                    onImage(null)
-                    onShape(s)
-                  }}
-                >
-                  <BotFace color={avatarColor(color, pickerName)} name={pickerName} shape={s} size={28} />
-                </RowButton>
-              </Tip>
-            ))}
-          </div>
-          <ColorSwatches
-            clearLabel={b.avatar.matchTheName}
-            onChange={onColor}
-            swatches={PROFILE_SWATCHES}
-            value={color}
-          />
-        </div>
+        <AvatarStyleTab
+          clearLabel={b.avatar.matchTheName}
+          color={color}
+          image={image}
+          onColor={onColor}
+          onImage={onImage}
+          onShape={onShape}
+          pickerName={pickerName}
+          shape={shape}
+        />
       ) : null}
       {tab === 'generate' ? (
         imagen ? (

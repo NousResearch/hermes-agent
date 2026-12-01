@@ -1056,27 +1056,17 @@ button.portal-section-title:hover {
 }
 
 .portal-agent-avatar {
-  display: grid;
   width: 1.25rem;
   height: 1.25rem;
   flex-shrink: 0;
-  place-items: center;
-  border-radius: var(--portal-radius-card);
+  border-radius: var(--portal-radius-round);
 }
 
-/* On a card the tile fills Figma's 32px avatar slot. */
+/* On a card the circular artwork orb fills Figma's 32px avatar slot (2326:21212). */
 [data-slot='agent-heading'] .portal-agent-avatar {
   width: var(--portal-sidebar-agent-avatar);
   height: var(--portal-sidebar-agent-avatar);
   border-radius: var(--portal-sidebar-agent-avatar-radius);
-}
-
-.portal-agent-avatar img {
-  padding: 0.0625rem;
-}
-
-[data-slot='agent-heading'] .portal-agent-avatar img {
-  padding: 0.25rem;
 }
 
 .portal-agent-text {

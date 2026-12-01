@@ -774,6 +774,10 @@ def _profile_disconnect_account(provider: str, sub: str | None) -> bool:
         raise
     except Exception as exc:
         raise SystemExit(f"{provider} disconnect failed: {type(exc).__name__}: {exc}") from exc
+    from hermes_cli.auth_plugin_providers import disconnect_refusal
+
+    if refused := disconnect_refusal(outcome, provider):
+        raise SystemExit(f"{refused[1]} Nothing was disconnected.")
     revoked = outcome.get("revoked")
     suffix = "" if revoked is None else (" (remote access revoked)" if revoked else " (remote revocation not confirmed)")
     print(f"Disconnected {provider}{suffix}.")

@@ -439,7 +439,7 @@ def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path
         "id": "owned", "source": "manual:hermes_pkce", "auth_type": "oauth",
         "access_token": "sk-ant-oat01-stale", "refresh_token": "refresh-1",
         "expires_at": int(time.time() * 1000) + 3600000, "priority": 0,
-    }]}}))
+    }]}}), encoding="utf-8")
     posts = []
 
     def fake_post(data, **kwargs):
@@ -455,7 +455,7 @@ def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path
     assert snapshot is not None and [w.label for w in snapshot.windows][:2] == ["Current session", "Current week"]
     assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-fresh"]
     assert posts == ["refresh"]
-    stored = json.loads((home / "auth.json").read_text())["credential_pool"]["anthropic"][0]
+    stored = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))["credential_pool"]["anthropic"][0]
     assert stored["access_token"] == "sk-ant-oat01-fresh"
 
 

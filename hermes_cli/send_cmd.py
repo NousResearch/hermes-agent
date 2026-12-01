@@ -165,8 +165,14 @@ def _load_hermes_env() -> None:
         home = get_hermes_home()
     except Exception:
         return
-    from agent.secret_scope import current_secret_scope, is_multiplex_active
+    from agent.secret_scope import LiveSecretScope, current_secret_scope, is_multiplex_active
     scope = current_secret_scope() if is_multiplex_active() else None
+    if scope is not None and not isinstance(scope, (dict, LiveSecretScope)):
+        # A read-only mapping: this command reads a writable copy of it instead, so the bridge below
+        # never reaches the process env that every other profile shares.
+        from hermes_scope import BoundSecrets, current_state, push_state
+        scope = dict(scope)
+        push_state(secrets=BoundSecrets(scope, current_state().secrets.profile_home))  # for this command
     if scope is not None:
         target = scope
     else:

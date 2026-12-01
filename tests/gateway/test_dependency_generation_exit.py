@@ -126,8 +126,8 @@ def test_a_browser_or_webapp_session_socket_holds_the_gateway():
     scope = {"type": "websocket", "path": "/api/ws", "headers": [(b"origin", b"http://localhost")],
              "query_string": b"", "client": ("127.0.0.1", 12345), "scheme": "ws"}
     asyncio.run(GatewayRuntimeAPI(dashboard_app, runner, SimpleNamespace(state=SimpleNamespace()))(scope, receive, send))
-    assert seen == ["1 session socket(s) open"]
-    assert runner._live_session_sockets == 0
+    assert seen == ["1 WebSocket(s) open"]
+    assert runner._live_websockets == 0
 
 
 @pytest.mark.platforms("posix")
@@ -153,3 +153,38 @@ def test_a_terminal_in_the_mounted_dashboard_holds_the_gateway():
         assert dge._dashboard_mount_busy() is None
     finally:
         del web_server.app.state._host_terminal_registries
+
+
+@pytest.mark.parametrize("path", ["/api/pty", "/api/host-terminal", "/api/console"])
+def test_a_terminal_or_console_request_holds_the_gateway_from_the_moment_it_arrives(path):
+    """A terminal request resolving its command (before any spawn or registry entry), a legacy PTY
+    that never enters a registry, a console: each counts for as long as its socket is in flight."""
+    from gateway.run_api import GatewayRuntimeAPI
+
+    runner = SimpleNamespace(_draining=False, session_runtime_descriptor={"state": "ready"})
+
+    async def scenario():
+        resolving, resume = asyncio.Event(), asyncio.Event()
+
+        async def handler(scope, receive, send):  # paused where pty_ws resolves its argv
+            resolving.set()
+            await resume.wait()
+
+        async def receive():
+            return {"type": "websocket.connect"}
+
+        async def send(message):
+            pass
+
+        scope = {"type": "websocket", "path": path, "headers": [], "query_string": b"",
+                 "client": ("127.0.0.1", 12345), "scheme": "ws"}
+        request = asyncio.create_task(GatewayRuntimeAPI(handler, runner, SimpleNamespace(state=SimpleNamespace()))(
+            scope, receive, send))
+        await resolving.wait()
+        held = dge.restart_blocker(runner)
+        resume.set()
+        await request
+        return held
+
+    assert asyncio.run(scenario()) == "1 WebSocket(s) open"
+    assert runner._live_websockets == 0

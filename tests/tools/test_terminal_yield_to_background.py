@@ -17,6 +17,7 @@ from agent.interrupt_control import InterruptControlMixin
 from tools import context as interrupt_mod
 from tools.process_registry import process_registry
 from tools.terminal_tool import terminal_tool
+from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -89,15 +90,17 @@ def test_yielded_output_gets_the_completed_result_processing(tmp_path, monkeypat
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
     secret = "sk-proj-" + "Zq8xR2vT9mW4nB7kL1pS6dF3hJ0cY5gA"
+    printed = tmp_path / "printed"
     res = {}
 
     def worker():
         res["result"] = json.loads(terminal_tool(
-            f"printf '\\033[31mkey {secret}\\033[0m\\n'; sleep 60", task_id="yield-redact", timeout=90))
+            f"printf '\\033[31mkey {secret}\\033[0m\\n'; touch {printed}; sleep 60",
+            task_id="yield-redact", timeout=90))
 
     t = threading.Thread(target=worker, daemon=True)
     t.start()
-    time.sleep(1.5)
+    wait_until(printed.exists, timeout=15, what="the command printed its secret")
     interrupt_mod.request_yield(t.ident)
     t.join(timeout=15)
     assert not t.is_alive(), "terminal tool still blocked on the command after the yield request"

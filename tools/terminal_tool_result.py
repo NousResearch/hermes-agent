@@ -228,8 +228,8 @@ def model_facing_output(command: str, output: str, returncode: Optional[int], ef
     # Strip ANSI so the model never copies escapes into file writes, then
     # redact secrets; redact_terminal_output is command-aware (env-dump
     # commands get the KEY=value pass, source/config dumps skip it).
-    from agent.redact import redact_terminal_output
-    from tools.ansi_strip import strip_ansi
+    from agent.redact import redact_terminal_output  # health: allow PLC0415 -- moved as-is from finalize_foreground_result; looked up per call
+    from tools.ansi_strip import strip_ansi  # health: allow PLC0415 -- moved as-is from finalize_foreground_result
     output = strip_ansi(output)
     # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
     # ENV/JSON/template passes are skipped to avoid false positives (code_file=True). But for env-dump

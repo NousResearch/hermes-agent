@@ -1,4 +1,4 @@
-"""Kimi Code and Z.AI endpoint auto-detection, LM Studio base-URL normalization.
+"""Z.AI endpoint auto-detection.
 
 Re-exported from ``hermes_cli/auth.py`` (patch targets unchanged); origin helpers are imported
 lazily per function so ``hermes_cli.auth.<helper>`` patches still intercept and no cycle forms.
@@ -18,20 +18,6 @@ logger = logging.getLogger("hermes_cli.auth")
 # retried for this long (a success persists to auth.json instead).
 _ZAI_PROBE_FAILURE_TTL_SECONDS = 300
 _zai_probe_failed_until: dict[str, float] = {}
-
-# "sk-kimi-" keys only work on api.kimi.com/coding; legacy moonshot keys use the old default.
-# NO /v1 suffix: the anthropic SDK appends "/v1/messages" itself ("/coding/v1" would 404).
-KIMI_CODE_BASE_URL = "https://api.kimi.com/coding"
-
-
-def _resolve_kimi_base_url(api_key: str, default_url: str, env_override: str) -> str:
-    """Kimi base URL from the key prefix; an explicit KIMI_BASE_URL always wins."""
-    if env_override:
-        return env_override
-    if api_key and api_key.startswith("sk-kimi-"):
-        return KIMI_CODE_BASE_URL
-    return default_url
-
 
 # Z.AI bills general/coding plans and global/China endpoints separately ("Insufficient balance" on
 # the wrong one), so probe once and cache. Candidate models are tried in order: newer coding-plan
@@ -129,18 +115,12 @@ def detect_zai_endpoint(api_key: str, timeout: float = 8.0) -> Optional[dict[str
         pool.shutdown(wait=False)
 
 
-def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> str:
-    """Z.AI base URL by probing endpoints; an explicit GLM_BASE_URL always wins.
+def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
+    """Return the cached or detected endpoint, or default on a failed or negatively cached probe.
 
-    The detected endpoint is cached in provider state (auth.json) keyed on a hash of the API key so
-    subsequent starts skip the probe.
+    Successful detections are persisted by key hash when possible; persistence failure still returns the endpoint.
     """
     from hermes_cli.auth import _auth_store_lock, _load_auth_store, _load_provider_state, _save_auth_store, _store_provider_state, detect_zai_endpoint
-    if env_override:
-        return env_override
-    # No key -> don't probe (N×M 401s); auxiliary-client auto-detection hits this for everyone.
-    if not api_key:
-        return default_url
 
     key_hash = hashlib.sha256(api_key.encode()).hexdigest()[:16]
     state = _load_provider_state(_load_auth_store(), "zai") or {}
@@ -184,21 +164,6 @@ def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> 
             _store_provider_state(auth_store, "zai", state_under_lock, set_active=False)
             _save_auth_store(auth_store)
     except Exception as exc:
-        logger.warning("Z.AI: could not persist detected endpoint (%s); will re-probe next start", exc)
+        logger.warning("Z.AI: could not persist detected endpoint (%s); will re-probe next start", exc, exc_info=True)
     logger.info("Z.AI: auto-detected endpoint %s (%s)", detected["label"], detected["base_url"])
     return detected["base_url"]
-
-
-def _normalize_lmstudio_runtime_base_url(base_url: str) -> str:
-    """Return the OpenAI-compatible LM Studio runtime base URL.
-
-    LM Studio's native management API lives under ``/api/v1`` while its OpenAI-compatible chat
-    endpoint lives under ``/v1``; users paste either form, so normalize before the SDK appends
-    ``/chat/completions``.
-    """
-    root = str(base_url or "").strip().rstrip("/")
-    for suffix in ("/api/v1", "/api", "/v1"):
-        if root.endswith(suffix):
-            root = root[: -len(suffix)].rstrip("/")
-            break
-    return (root or "http://127.0.0.1:1234") + "/v1"

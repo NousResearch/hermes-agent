@@ -369,11 +369,15 @@ def _push_plugin(home: Path, exclusive) -> None:
 
 
 @pytest.mark.parametrize(("exclusive", "warns"), [(False, False), (None, True)])
-def test_profile_list_warns_only_for_a_credential_the_platform_declares_single_owner(home, exclusive, warns):
-    """``hermes profile list`` reports a shared credential only for a platform whose credential has one
-    owner; a platform declaring ``credential_exclusive=False`` (one adapter per profile, nothing parked)
-    is not reported, and an undeclared platform still is."""
+def test_profile_list_and_clone_refuse_only_a_credential_the_platform_declares_single_owner(
+        home, monkeypatch, exclusive, warns):
+    """``hermes profile list`` and the live-multiplexer ``--clone-channels`` refusal name a shared
+    credential only for a platform whose credential has one owner; a platform declaring
+    ``credential_exclusive=False`` (one adapter per profile, nothing parked) is not named, and an
+    undeclared platform still is."""
     from gateway.platform_registry import platform_registry
+    from hermes_cli import gateway_multiplex_served as served_mod
+    from hermes_cli.profile_channels import clone_channels_refusal
     from hermes_cli.profiles import get_profile_dir
     _push_plugin(home, exclusive)
     env_text = "PUSHLANE_INSTALL_KEY=same-install-key\n"
@@ -385,27 +389,33 @@ def test_profile_list_warns_only_for_a_credential_the_platform_declares_single_o
     profile_dir.mkdir(parents=True)
     (profile_dir / ".env").write_text(env_text, encoding="utf-8")
 
+    monkeypatch.setattr(served_mod, "recorded_served_profiles", lambda root=None: ["default", "prenco"])
+
     shared = shared_channel_credentials(profile_dir, home)
+    refusal = clone_channels_refusal(home, "default")
 
     assert platform_registry.is_registered("pushlane")  # the plugin loaded: the verdict is not a refusal
     assert shared == (["pushlane"] if warns else [])
+    assert (refusal is not None) is warns
 
 
 @pytest.mark.parametrize("exclusive", [False, True])
 def test_multiplexer_and_migrate_preflight_follow_the_same_exclusivity_declaration(home, exclusive):
-    """The gateway's credential claim (what parks a second profile's adapter) and the migrate / doctor /
-    gateway-status duplicate finding both follow ``credential_exclusive``, so the profile-list warning
-    ("the gateway parks the duplicate and migrate refuses") stays true for every platform it names."""
+    """The gateway's credential claim on an adapter the registry built (what parks a second profile's
+    adapter) and the migrate / doctor / gateway-status duplicate finding both follow
+    ``credential_exclusive``, so the profile-list warning ("the gateway parks the duplicate and migrate
+    refuses") stays true for every platform it names."""
     from gateway.config import GatewayConfig, Platform, PlatformConfig
     from gateway.platform_registry import PlatformEntry, platform_registry
     from gateway.run import GatewayRunner
     platform_registry.register(PlatformEntry(
-        name="pushlane", label="Push", adapter_factory=lambda cfg: None, check_fn=lambda: True,
-        credential_exclusive=exclusive))
+        name="pushlane", label="Push", adapter_factory=lambda cfg: SimpleNamespace(token=cfg.token),
+        check_fn=lambda: True, credential_exclusive=exclusive))
     try:
         platform = Platform("pushlane")
-        cfg = GatewayConfig(platforms={platform: PlatformConfig(enabled=True, token="same-install-key")})
-        claim = GatewayRunner._adapter_credential_claim(platform, SimpleNamespace(token="same-install-key"))
+        pconfig = PlatformConfig(enabled=True, token="same-install-key")
+        cfg = GatewayConfig(platforms={platform: pconfig})
+        claim = GatewayRunner._adapter_credential_claim(platform, platform_registry.create_adapter("pushlane", pconfig))
         findings = gm.duplicate_credential_lines([("default", cfg), ("prenco", cfg)])
     finally:
         platform_registry.unregister("pushlane")

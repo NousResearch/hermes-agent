@@ -66,6 +66,7 @@ attachments:
 # =============================================================================
 # Plugin Installation
 # =============================================================================
+# Existing homes get knowledge-base enabled once on boot from scripts/unitalk_apply_defaults.py.
 plugins:
   enabled:
     - browser-browser-use

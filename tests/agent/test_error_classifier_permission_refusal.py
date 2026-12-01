@@ -13,6 +13,8 @@ error is read as one.
 
 import json
 
+import httpx
+import openai
 import pytest
 
 from agent.error_classifier import FailoverReason, classify_api_error
@@ -31,14 +33,21 @@ def _combo_denial(type_name, code, message='Combo "deepseek-flash-alpha" is not 
     return {"error": {"message": message, "type": type_name, "code": code}}
 
 
+def _sdk_error(status_code, body):
+    """The exception the OpenAI SDK raises for this response (it unwraps ``body["error"]``)."""
+    response = httpx.Response(status_code, json=body, request=httpx.Request("POST", "http://localhost:20128/v1"))
+    return openai.OpenAI(api_key="test", base_url="http://localhost:20128/v1")._make_status_error_from_response(response)
+
+
+@pytest.mark.parametrize("make_error", [_APIError, _sdk_error], ids=["wrapped-body", "sdk"])
 @pytest.mark.parametrize("type_name, code", [
     ("permission_error", "insufficient_quota"),
     # OmniRoute >=3.8.52 moved the code but kept a permission type; same verdict.
     ("permission_denied", "permission_denied"),
 ])
-def test_permission_refusal_wearing_a_billing_code_is_policy_blocked(type_name, code):
+def test_permission_refusal_wearing_a_billing_code_is_policy_blocked(type_name, code, make_error):
     result = classify_api_error(
-        _APIError(403, _combo_denial(type_name, code)),
+        make_error(403, _combo_denial(type_name, code)),
         provider="custom",
         model="deepseek-flash-alpha",
         base_url="http://localhost:20128/v1",

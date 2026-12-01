@@ -1314,12 +1314,7 @@ def _explicit_error_code_field(body: Any) -> str:
     ``_code_from_payload`` applies: a relay stamping a transient upstream
     failure writes the code explicitly (#117869), while a plain permission
     refusal often carries only ``type``."""
-    if not isinstance(body, dict):
-        return ""
-    err = body.get("error")
-    if not isinstance(err, dict):
-        return ""
-    code = err.get("code")
+    code = _error_payload(body).get("code")
     return code.strip().lower() if isinstance(code, str) else ""
 
 
@@ -1339,7 +1334,7 @@ def _permission_refusal_403(c: _Ctx) -> bool:
     which is exactly the signal this rule exists to distrust. A relay that writes a real quota wall
     into a permission-typed body still means money, so the prose keeps winning.
     """
-    err = _error_obj(c.body)
+    err = _error_payload(c.body)
     if str(err.get("type") or "").strip().lower() not in _PERMISSION_REFUSAL_TYPES:
         return False
     return not any(p in str(err.get("message") or "").lower() for p in _BILLING_PATTERNS)
@@ -1728,6 +1723,12 @@ def _error_obj(body: Any) -> dict:
     """``body["error"]`` when it is a dict, else ``{}``."""
     err = body.get("error") if isinstance(body, dict) else None
     return err if isinstance(err, dict) else {}
+
+
+def _error_payload(body: Any) -> dict:
+    """The error object a body carries: ``body["error"]``, or the body itself when the SDK already
+    unwrapped it (the OpenAI SDK hands ``APIStatusError.body`` over as the inner object)."""
+    return _error_obj(body) or (body if isinstance(body, dict) else {})
 
 
 def _json_dict(text: Any) -> Optional[dict]:

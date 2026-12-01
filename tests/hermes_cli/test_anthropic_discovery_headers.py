@@ -76,13 +76,22 @@ def test_workspace_header_reaches_every_catalog_page(workspace_server, entry_poi
     assert all(row.get("x-api-key") == "sk-ant-api-fixture" for row in seen)
 
 
-def test_workspace_switch_invalidates_cached_catalog():
-    """Same key and endpoint, another workspace: the cached catalog must not be served."""
-    route = dict(provider="anthropic", base_url="https://api.anthropic.com", api_key="sk-ant-api-fixture")
-    _write_config("https://api.anthropic.com", WORKSPACE, **route)
-    first = models._credential_fingerprint("anthropic")
-    _write_config("https://api.anthropic.com", {"anthropic-workspace-id": "workspace-other"}, **route)
-    assert models._credential_fingerprint("anthropic") != first
+@pytest.mark.parametrize("via_pool", [False, True])
+def test_workspace_switch_invalidates_cached_catalog(workspace_server, monkeypatch, via_pool):
+    """Same key and endpoint, another workspace: the cached catalog must not be served, including
+    when discovery falls back to the pool key's own endpoint (not the configured one)."""
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    base, _seen = workspace_server
+    route = dict(provider="anthropic", base_url=base, api_key="sk-ant-api-fixture")
+    if via_pool:
+        route = dict(provider="anthropic")
+        pool = [{"id": "p1", "auth_type": "api_key", "source": "manual", "access_token": "sk-ant-api-fixture", "base_url": base}]
+        (get_hermes_home() / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"anthropic": pool}}))
+    _write_config(base, WORKSPACE, **route)
+    assert models.cached_provider_model_ids("anthropic", force_refresh=True)[-2:] == ["claude-fixture-a", "claude-fixture-b"]
+    _write_config(base, {"anthropic-workspace-id": "workspace-other"}, **route)
+    assert "claude-fixture-a" not in models.cached_provider_model_ids("anthropic")
 
 
 def test_oauth_long_context_retry_keeps_configured_headers(monkeypatch):

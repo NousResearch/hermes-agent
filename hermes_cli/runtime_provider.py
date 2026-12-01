@@ -1078,10 +1078,14 @@ def anthropic_catalog_route(model_cfg: dict[str, Any]) -> dict[str, Optional[str
 
 
 def anthropic_catalog_headers_identity(model_cfg: dict[str, Any]) -> str:
-    """Catalog-cache identity part: the route ``extra_headers`` discovery sends to that endpoint
-    (``anthropic-workspace-id`` picks the workspace). The caller hashes it; never log it."""
-    base_url = anthropic_catalog_route(model_cfg)["base_url"] or _ANTHROPIC_DEFAULT_BASE_URL
-    return "anthropic_extra_headers=" + json.dumps(_config_mod.get_custom_provider_extra_headers(base_url), sort_keys=True)
+    """Catalog-cache identity part: every endpoint discovery may probe (the configured one, and the
+    read-only pool key's own endpoint it falls back to) with the route ``extra_headers`` sent there
+    (``anthropic-workspace-id`` picks the workspace). Read-only: deciding which endpoint wins would
+    resolve OAuth tokens, which may refresh. The caller hashes it; never log it."""
+    pool_key, pool_base = _models._resolve_anthropic_pool_catalog_credentials()
+    endpoints = [anthropic_catalog_route(model_cfg)["base_url"]] + ([pool_base] if pool_key else [])
+    routes = [(url, _config_mod.get_custom_provider_extra_headers(url or _ANTHROPIC_DEFAULT_BASE_URL)) for url in endpoints]
+    return "anthropic_catalog_routes=" + json.dumps([pool_key, routes], sort_keys=True)
 
 
 def _anthropic_env_runtime(requested_provider: str, model_cfg: dict[str, Any], target_model: str | None = None) -> dict[str, Any]:

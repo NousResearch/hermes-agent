@@ -26,6 +26,9 @@ CASES = [
     ('two-replies', [('42', 'about x', False, 'x'), ('42', 'about y', False, 'y')],
      [('about x', 0, 'x'), ('about y', 0, 'y')]),
     ('plain-then-reply', [('42', 'one', False), ('42', 'two', False, 'x')], [('one\ntwo', 0, 'x')]),
+    # Z lands while Y waits for X's commit: Y keeps its place in front of Z.
+    ('three-replies', [('42', 'about x', False, 'x'), ('42', 'about y', False, 'y'), ('42', 'about z', False, 'z')],
+     [('about x', 0, 'x'), ('about y', 0, 'y'), ('about z', 0, 'z')]),
 ]
 
 
@@ -96,4 +99,5 @@ async def test_busy_burst_is_admitted_once(monkeypatch, tmp_path, case, follow_u
              r.payload['native_text_v1']['event']['reply_to_message_id']) for r in rows[1:]] == expected
     finish.set()
     await async_wait_until(lambda: len(executed) >= 1 + len(expected), timeout=10, what='every merged turn executed')
+    assert executed[1:] == [text for text, _, _ in expected]  # run in arrival order, not only queued in it
     await asyncio.to_thread(runner.session_store.close_all_db_handles)

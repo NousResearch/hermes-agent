@@ -1158,8 +1158,13 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
       return
     }
 
-    if (resp.ok && resp.status === 'approved') {
-      clearPoll()
+    // The session is settled either way: stop the expiry timer so it cannot
+    // later overwrite the real outcome with "expired".
+    clearPoll()
+
+    // `approved` wins even on a race response (`ok: false`): the loopback
+    // callback may have completed the same session first.
+    if (resp.status === 'approved') {
       setFlow({ status: 'success', provider })
       await completeWithModelConfirm(
         ctx,
@@ -1182,6 +1187,7 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
       return
     }
 
+    clearPoll()
     setFlow({ status: 'error', provider, start, ...signInDidNotFinish(provider, error) })
   }
 }

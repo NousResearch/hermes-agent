@@ -76,7 +76,6 @@ export interface ElevenLabsVoicesResponse {
 }
 
 export interface OAuthProviderStatus {
-  /** Signed-in account email when provided by the provider (e.g. Google AI Ultra plan). */
   account_email?: null | string
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
@@ -96,8 +95,18 @@ export interface OAuthProviderStatus {
   token_preview?: null | string
 }
 
+/** External link a provider plugin declares for its account card. */
+export interface OAuthProviderLink {
+  label: string
+  url: string
+}
+
 export interface OAuthProvider {
   cli_command: string
+  connections_label?: string
+  connections_url?: string
+  disconnect_confirm?: string
+  disconnect_label?: string
   /** Shell command that clears an external provider's credentials, run in the
    *  embedded terminal. Null when Hermes doesn't know how to remove it. */
   disconnect_command?: null | string
@@ -106,8 +115,16 @@ export interface OAuthProvider {
   docs_url: string
   flow: 'device_code' | 'external' | 'pkce'
   id: string
+  links?: OAuthProviderLink[]
   name: string
+  plan_notice?: string
+  sign_in_label?: string
+  sign_out_confirm?: string
+  sign_out_label?: string
+  /** True when the provider separates a local sign-out from a remote disconnect. */
+  split_sign_out?: boolean
   status: OAuthProviderStatus
+  subtitle?: string
 }
 
 export interface OAuthProvidersResponse {
@@ -135,7 +152,7 @@ export interface OAuthSubmitResponse {
   account_email?: null | string
   message?: string
   ok: boolean
-  status: 'approved' | 'error'
+  status: 'approved' | 'cancelled' | 'error'
 }
 
 export interface OAuthPollResponse {

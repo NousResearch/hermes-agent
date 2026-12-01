@@ -1721,6 +1721,10 @@ export interface Translations extends NoticeTranslations {
       revokeFailedMessage: (provider: string) => string
       revokeFailedMessageWithUrl: (provider: string, url: string) => string
       manageConnections: string
+      signOutLocal: string
+      disconnectAccount: string
+      signOutConfirm: string
+      disconnectConfirm: string
       failedRemove: (provider: string) => string
       noProviderKeys: string
       searchKeys: string

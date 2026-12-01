@@ -7,17 +7,13 @@ import {
   FEATURED_ID,
   FeaturedProviderRow,
   FireworksProviderRow,
-  GOOGLE_ACCOUNT_CONNECTIONS_URL,
-  GOOGLE_AI_PLANS_URL,
-  GOOGLE_UNPAID_TERMS_URL,
-  GOOGLE_USER_GUIDE_URL,
-  isGoogleAccountProvider,
   LocalModelsProviderRow,
   OpenRouterProviderRow,
   ProviderRow,
   providerTitle,
   sortProviders
 } from '@/components/onboarding'
+import { connectedAccountEmail } from '@/components/onboarding/providers'
 import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
 import { SearchField } from '@/components/ui/search-field'
@@ -42,6 +38,8 @@ import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
+
+type RemoveMode = 'disconnect' | 'sign_out'
 
 // The embedded terminal (and thus the "run disconnect command" path) only
 // exists in the Electron desktop shell, not the web dashboard.
@@ -159,8 +157,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
 // sign-in flow; the key affordances open the API-key catalog below.
 function OAuthPicker({
   disconnecting,
-  onDisconnect,
-  onSignOutLocal,
+  onRemove,
   onTerminalDisconnect,
   onWantApiKey,
   onWantLocalModels,
@@ -168,8 +165,7 @@ function OAuthPicker({
   profile
 }: {
   disconnecting: null | string
-  onDisconnect: (provider: OAuthProvider) => void
-  onSignOutLocal: (provider: OAuthProvider) => void
+  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
   onWantApiKey: () => void
   onWantLocalModels: () => void
@@ -228,9 +224,8 @@ function OAuthPicker({
             <ConnectedProviderRow
               disconnecting={disconnecting === p.id}
               key={p.id}
-              onDisconnect={onDisconnect}
+              onRemove={onRemove}
               onSelect={select}
-              onSignOutLocal={onSignOutLocal}
               onTerminalDisconnect={onTerminalDisconnect}
               provider={p}
             />
@@ -263,121 +258,84 @@ function OAuthPicker({
   )
 }
 
-function resolveConnectedGoogleEmail(provider: OAuthProvider, isGoogle: boolean): string | null {
-  if (!isGoogle) {
-    return null
-  }
-
-  const direct = provider.status?.email?.trim() || provider.status?.account_email?.trim()
-
-  if (direct) {
-    return direct
-  }
-
-  const label = provider.status?.source_label?.trim()
-
-  return label && label.includes('@') ? label : null
-}
-
-function GoogleConnectedFooter({
+function ProviderAccountFooter({
   canDisconnect,
   disconnecting,
-  onDisconnect,
-  onSignOutLocal,
+  onRemove,
   provider
 }: {
   canDisconnect: boolean
   disconnecting: boolean
-  onDisconnect: (provider: OAuthProvider) => void
-  onSignOutLocal: (provider: OAuthProvider) => void
+  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   provider: OAuthProvider
 }) {
   const { t } = useI18n()
-  const googleCopy = t.onboarding.googleUltra
+  const copy = t.settings.providers
+  const split = canDisconnect && Boolean(provider.split_sign_out)
+  const links = provider.links?.filter(link => link.url && link.label) ?? []
+
+  if (!split && links.length === 0) {
+    return null
+  }
 
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 pb-2.5 text-[0.68rem] leading-4 text-muted-foreground/80">
-      {canDisconnect ? (
+      {split ? (
         <>
           <Button
             className="text-[0.68rem] leading-4"
             disabled={disconnecting}
-            onClick={() => onSignOutLocal(provider)}
+            onClick={() => onRemove(provider, 'sign_out')}
             size="inline"
             type="button"
             variant="text"
           >
-            {googleCopy.signOutLocal}
+            {provider.sign_out_label || copy.signOutLocal}
           </Button>
           <Button
             className="text-[0.68rem] leading-4 text-destructive hover:text-destructive/80"
             disabled={disconnecting}
-            onClick={() => onDisconnect(provider)}
+            onClick={() => onRemove(provider, 'disconnect')}
             size="inline"
             type="button"
             variant="text"
           >
-            {googleCopy.disconnectAccount}
+            {provider.disconnect_label || copy.disconnectAccount}
           </Button>
         </>
       ) : null}
-      <a
-        className="underline underline-offset-2 hover:text-foreground"
-        href={GOOGLE_ACCOUNT_CONNECTIONS_URL}
-        rel="noopener noreferrer"
-        target="_blank"
-      >
-        {googleCopy.accountConnections}
-      </a>
-      <a
-        className="underline underline-offset-2 hover:text-foreground"
-        href={GOOGLE_AI_PLANS_URL}
-        rel="noopener noreferrer"
-        target="_blank"
-      >
-        {googleCopy.aiPlans}
-      </a>
-      <a
-        className="underline underline-offset-2 hover:text-foreground"
-        href={GOOGLE_USER_GUIDE_URL}
-        rel="noopener noreferrer"
-        target="_blank"
-      >
-        {googleCopy.userGuide}
-      </a>
-      <a
-        className="underline underline-offset-2 hover:text-foreground"
-        href={GOOGLE_UNPAID_TERMS_URL}
-        rel="noopener noreferrer"
-        target="_blank"
-      >
-        {googleCopy.unpaidTermsLink}
-      </a>
+      {links.map(link => (
+        <a
+          className="underline underline-offset-2 hover:text-foreground"
+          href={link.url}
+          key={link.url}
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {link.label}
+        </a>
+      ))}
     </div>
   )
 }
 
 function ConnectedProviderRow({
   disconnecting,
-  onDisconnect,
+  onRemove,
   onSelect,
-  onSignOutLocal,
   onTerminalDisconnect,
   provider
 }: {
   disconnecting: boolean
-  onDisconnect: (provider: OAuthProvider) => void
+  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onSelect: (provider: OAuthProvider) => void
-  onSignOutLocal: (provider: OAuthProvider) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
   provider: OAuthProvider
 }) {
   const { t } = useI18n()
   const copy = t.settings.providers
-  const googleCopy = t.onboarding.googleUltra
-  const isGoogle = isGoogleAccountProvider(provider)
   const title = providerTitle(provider)
-  const connectedEmail = resolveConnectedGoogleEmail(provider, isGoogle)
+  const connectedEmail = connectedAccountEmail(provider)
   const Trail = provider.flow === 'external' ? Terminal : ChevronRight
   // Hermes can clear this provider's creds via the API.
   const canDisconnect = provider.disconnectable ?? provider.flow !== 'external'
@@ -405,7 +363,7 @@ function ConnectedProviderRow({
             <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{connectedEmail}</p>
           ) : null}
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            {isGoogle ? googleCopy.usingPlan : t.onboarding.flowSubtitles[provider.flow]}
+            {provider.subtitle || t.onboarding.flowSubtitles[provider.flow]}
           </p>
           {showHint && (
             <p className="mt-0.5 truncate text-[0.68rem] leading-5 text-muted-foreground/70">
@@ -427,11 +385,11 @@ function ConnectedProviderRow({
           ) : (
             <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
           )}
-          {canDisconnect && !isGoogle && (
+          {canDisconnect && !provider.split_sign_out && (
             <Button
               aria-label={`${t.common.remove} ${title}`}
               disabled={disconnecting}
-              onClick={() => onDisconnect(provider)}
+              onClick={() => onRemove(provider)}
               size="icon-xs"
               type="button"
               variant="ghost"
@@ -454,15 +412,12 @@ function ConnectedProviderRow({
           )}
         </div>
       </div>
-      {isGoogle ? (
-        <GoogleConnectedFooter
-          canDisconnect={canDisconnect}
-          disconnecting={disconnecting}
-          onDisconnect={onDisconnect}
-          onSignOutLocal={onSignOutLocal}
-          provider={provider}
-        />
-      ) : null}
+      <ProviderAccountFooter
+        canDisconnect={canDisconnect}
+        disconnecting={disconnecting}
+        onRemove={onRemove}
+        provider={provider}
+      />
     </div>
   )
 }
@@ -614,57 +569,66 @@ export function ProvidersSettings({
     })
   }
 
-  async function handleSignOutLocal(provider: OAuthProvider) {
-    const name = providerTitle(provider)
-    const googleCopy = t.onboarding.googleUltra
+  function notifyAccountRemoved(
+    provider: OAuthProvider,
+    name: string,
+    result: Awaited<ReturnType<typeof disconnectOAuthProvider>>
+  ) {
+    const copy = t.settings.providers
 
-    const ok = await confirm({
-      confirmLabel: googleCopy.signOutLocal,
-      description: googleCopy.signOutConfirm,
-      destructive: true,
-      title: `${googleCopy.signOutLocal}?`
-    })
+    // A remote revocation failure only applies to a real disconnect; a
+    // local sign-out never attempts revocation, so it stays a success.
+    const revokeFailed =
+      result.revoked === false &&
+      result.mode !== 'sign_out' &&
+      (result.mode === 'disconnect' || Boolean(provider.split_sign_out))
 
-    if (!ok) {
-      return
-    }
-
-    setDisconnecting(provider.id)
-
-    try {
-      const result = await disconnectOAuthProvider(provider.id, scopeProfile, { mode: 'sign_out' })
-
-      if (!result?.ok) {
-        notifyError(new Error('No stored credentials were removed'), t.settings.providers.failedRemove(name))
-
-        return
-      }
-
+    if (!revokeFailed) {
       notify({
         durationMs: 3_000,
         kind: 'success',
-        title: t.settings.providers.removedTitle,
-        message: t.settings.providers.removedMessage(name)
+        message: copy.removedMessage(name),
+        title: copy.removedTitle
       })
-      await refreshOAuthProviders().catch(() => undefined)
-    } catch (err) {
-      notifyError(err, t.settings.providers.failedRemove(name))
-    } finally {
-      setDisconnecting(null)
+
+      return
     }
+
+    const connectionsUrl = result.connections_url || provider.connections_url || ''
+
+    notify({
+      action: connectionsUrl
+        ? {
+            label: provider.connections_label || copy.manageConnections,
+            onClick: () => window.open(connectionsUrl, '_blank', 'noopener,noreferrer')
+          }
+        : undefined,
+      detail: result.revoke_error || undefined,
+      durationMs: 10_000,
+      kind: 'warning',
+      message: connectionsUrl ? copy.revokeFailedMessageWithUrl(name, connectionsUrl) : copy.revokeFailedMessage(name),
+      title: copy.revokeFailedTitle
+    })
   }
 
-  async function handleDisconnect(provider: OAuthProvider) {
+  async function handleRemoveAccount(provider: OAuthProvider, mode?: RemoveMode) {
     const name = providerTitle(provider)
-    const isGoogle = isGoogleAccountProvider(provider)
-    const googleCopy = t.onboarding.googleUltra
+    const copy = t.settings.providers
+    const signOut = mode === 'sign_out'
+    const label = signOut ? provider.sign_out_label || copy.signOutLocal : provider.disconnect_label || copy.disconnectAccount
 
-    const ok = await confirm({
-      confirmLabel: isGoogle ? googleCopy.disconnectAccount : t.settings.providers.disconnect,
-      description: isGoogle ? googleCopy.disconnectConfirm : undefined,
-      destructive: true,
-      title: isGoogle ? `${googleCopy.disconnectAccount}?` : t.settings.providers.removeConfirm(name)
-    })
+    const ok = await confirm(
+      mode
+        ? {
+            confirmLabel: label,
+            description: signOut
+              ? provider.sign_out_confirm || copy.signOutConfirm
+              : provider.disconnect_confirm || copy.disconnectConfirm,
+            destructive: true,
+            title: `${label}?`
+          }
+        : { confirmLabel: copy.disconnect, destructive: true, title: copy.removeConfirm(name) }
+    )
 
     if (!ok) {
       return
@@ -673,51 +637,20 @@ export function ProvidersSettings({
     setDisconnecting(provider.id)
 
     try {
-      const result = isGoogle
-        ? await disconnectOAuthProvider(provider.id, scopeProfile, { mode: 'disconnect' })
+      const result = mode
+        ? await disconnectOAuthProvider(provider.id, scopeProfile, { mode })
         : await disconnectOAuthProvider(provider.id, scopeProfile)
 
       if (!result?.ok) {
-        notifyError(new Error('No stored credentials were removed'), t.settings.providers.failedRemove(name))
+        notifyError(new Error('No stored credentials were removed'), copy.failedRemove(name))
 
         return
       }
 
-      // A remote revocation failure only applies to a real disconnect; a
-      // local sign-out never attempts revocation, so it stays a success.
-      const revokeFailed =
-        result.revoked === false && result.mode !== 'sign_out' && (result.mode === 'disconnect' || isGoogle)
-
-      if (revokeFailed) {
-        const connectionsUrl = result.connections_url || (isGoogle ? GOOGLE_ACCOUNT_CONNECTIONS_URL : '')
-
-        notify({
-          action: connectionsUrl
-            ? {
-                label: isGoogle ? googleCopy.accountConnections : t.settings.providers.manageConnections,
-                onClick: () => window.open(connectionsUrl, '_blank', 'noopener,noreferrer')
-              }
-            : undefined,
-          detail: result.revoke_error || undefined,
-          durationMs: 10_000,
-          kind: 'warning',
-          message: connectionsUrl
-            ? t.settings.providers.revokeFailedMessageWithUrl(name, connectionsUrl)
-            : t.settings.providers.revokeFailedMessage(name),
-          title: t.settings.providers.revokeFailedTitle
-        })
-      } else {
-        notify({
-          durationMs: 3_000,
-          kind: 'success',
-          title: t.settings.providers.removedTitle,
-          message: t.settings.providers.removedMessage(name)
-        })
-      }
-
+      notifyAccountRemoved(provider, name, result)
       await refreshOAuthProviders().catch(() => undefined)
     } catch (err) {
-      notifyError(err, t.settings.providers.failedRemove(name))
+      notifyError(err, copy.failedRemove(name))
     } finally {
       setDisconnecting(null)
     }
@@ -801,8 +734,7 @@ export function ProvidersSettings({
       <SettingsProfileScope className="mb-5" />
       <OAuthPicker
         disconnecting={disconnecting}
-        onDisconnect={provider => void handleDisconnect(provider)}
-        onSignOutLocal={provider => void handleSignOutLocal(provider)}
+        onRemove={(provider, mode) => void handleRemoveAccount(provider, mode)}
         onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}
         onWantApiKey={() => onViewChange('keys')}
         onWantLocalModels={() => onViewChange('local')}

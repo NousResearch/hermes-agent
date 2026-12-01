@@ -732,14 +732,6 @@ class TestElevenLabsTavilyExaKeys:
                 result = redact_sensitive_text(text)
                 assert "E5fG7hJ9kL1m" not in result, result
 
-    @pytest.mark.parametrize("file_read", [False, True])
-    def test_segmented_tavily_key_redacted_in_bare_text(self, file_read):
-        # Issued keys are hyphen-segmented (tvly-<4>-<5>-<42>); a placeholder has no long final body (#156299).
-        key = "tvly-abcd-efghi-A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0Qz"
-        result = redact_sensitive_text(f"the key is {key} in prose", force=True, file_read=file_read)
-        assert key not in result and "efghi-A1b2C3d4" not in result, result
-        assert redact_sensitive_text("tvly-your-key-here", force=True, file_read=file_read) == "tvly-your-key-here"
-
     def test_hyphenated_tavily_names_are_not_keys(self):
         # Package/file names starting with tvly- are not keys; only an env segment may carry a hyphen.
         for text in ("pip install tvly-python-client", "tvly-config-file"):

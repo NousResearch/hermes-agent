@@ -713,9 +713,12 @@ def fetch_account_usage(
     except Exception as exc:  # health: allow BLE001 -- fail-open /usage boundary; no exc_info: a plugin traceback can carry an opaque credential
         # No handler means logging setup failed: lastResort would add a second stderr line to the
         # CLI's one-line contract, while the caller still gets the cause through ``on_error``.
+        # A pool in cooldown is an expected state, not a failure: every background refresh would
+        # otherwise write a WARNING to agent.log/errors.log for the whole cooldown.
         if logger.hasHandlers():
-            logger.warning("Account usage fetch failed for provider %r: %s",
-                           slug or "<configured>", describe_fetch_error(exc))
+            logger.log(logging.DEBUG if isinstance(exc, UsageCredentialUnavailable) else logging.WARNING,
+                       "Account usage fetch failed for provider %r: %s",
+                       slug or "<configured>", describe_fetch_error(exc))
         if on_error is not None:
             on_error(exc)
         return None

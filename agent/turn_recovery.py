@@ -36,7 +36,9 @@ from agent.turn_failure_copy import (
 )
 from agent.route_verdicts import route_visit
 from agent.turn_retry_state import TurnRetryState
-from agent.turn_recovery_codex import _codex_soft_failure_error, _is_codex_token_expired, _recover_stale_codex_reasoning
+from agent.turn_recovery_codex import (
+    _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403, _recover_stale_codex_reasoning,
+)
 from hermes_constants import display_hermes_home
 from utils import base_url_host_matches
 
@@ -402,35 +404,15 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
     )
 
 
-def _is_xai_bad_credentials_403(provider: str, status_code: Any, api_error: Any) -> bool:
-    """xAI reports an expired or invalid OAuth access token as HTTP 403 with
-    body code ``unauthenticated:bad-credentials`` rather than 401, so the
-    401-only refresh trigger never fires and a long-lived worker keeps its
-    dead in-memory token (#82052). Scoped to xai-oauth: other providers'
-    403s remain non-retryable authorization failures.
-    """
-    if provider != "xai-oauth" or status_code != 403:
-        return False
-    text = str(api_error).lower()
-    return (
-        "bad-credentials" in text
-        or "oauth2 access token could not be validated" in text
-    )
-
-
 def _refresh_credentials_after_401(
     agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
 ) -> bool:
     """Per-provider one-shot credential refresh on 401 (codex/xai, vertex, nous, a profile's
-    ``refresh_runtime_credentials``, anthropic) and on the xai-oauth 403
-    ``unauthenticated:bad-credentials`` spelling of an expired token, printing user-facing
-    diagnostics when the nous/anthropic refresh fails. Returns True when a refresh succeeded
-    and the call should be retried."""
+    ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403, printing diagnostics when the
+    nous/anthropic refresh fails. Returns True when a refresh succeeded and the call should be retried."""
     from agent.conversation_loop import _credential_refresh_profile
 
-    if status_code != 401 and not _is_xai_bad_credentials_403(
-        agent.provider, status_code, api_error
-    ):
+    if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
         return False
     if (
         agent.api_mode == "codex_responses"
@@ -918,8 +900,7 @@ def _print_nonretryable_auth_guidance(
     if provider == "nous" and _print_nous_entitlement_guidance(agent, "Nous model access"):
         return
     if provider in {"openai-codex", "xai-oauth", "nous"} and (
-        status_code == 401
-        or _is_xai_bad_credentials_403(provider, status_code, api_error)
+        status_code == 401 or _is_xai_bad_credentials_403(provider, status_code, api_error)
     ):
         if provider == "openai-codex":
             from agent.turn_failure_copy import oauth_relogin_command

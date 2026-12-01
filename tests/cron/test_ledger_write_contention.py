@@ -5,6 +5,7 @@ the run. Another process (a restart-safe worker, a second profile's ticker) hold
 write lock past SQLite's 5 s default used to fail those writes: the due occurrence was not run
 that tick, and a run that had succeeded was booked ``failed: database is locked``.
 """
+import shlex
 import sqlite3
 import threading
 from datetime import timedelta
@@ -38,9 +39,10 @@ def test_scheduled_run_waits_out_a_held_ledger_lock(phase, tmp_path, monkeypatch
 
     started, go = home / "started", home / "go"
     script = home / "scripts" / "job.sh"
-    # "finish": the lock is taken while the job runs, so the run's closing receipt meets it.
-    body = f"while [ ! -f {go} ]; do sleep 0.05; done\n" if phase == "finish" else ""
-    script.write_text(f"#!/bin/sh\ntouch {started}\n{body}echo ran\n", encoding="utf-8")
+    # "finish": the script cannot exit until the lock is held, so the closing receipt meets it.
+    body = f"while [ ! -f {shlex.quote(str(go))} ]; do sleep 0.05; done\n" if phase == "finish" else ""
+    script.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(started))}\n{body}echo ran\n",
+                      encoding="utf-8")
     script.chmod(0o755)
     job = J.create_job(prompt=None, schedule="every 1h", name="probe", script="job.sh",
                        no_agent=True, deliver="local")
@@ -53,8 +55,9 @@ def test_scheduled_run_waits_out_a_held_ledger_lock(phase, tmp_path, monkeypatch
 
     def hold():
         if phase == "finish":
-            while not started.exists() and not release.wait(0.05):
-                pass
+            while not started.exists():
+                if release.wait(0.05):
+                    return  # the run ended without starting the script: ``held`` stays unset
         holder.execute("BEGIN IMMEDIATE")
         go.touch()
         held.set()

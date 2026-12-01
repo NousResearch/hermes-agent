@@ -183,6 +183,10 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
         return f"⚠️ {exc}", exc.error_code, exc.retryable
+    if isinstance(exc, AuthError) and exc.code == "invalid_provider":
+        # The chat names a provider that is no longer registered (a renamed or removed custom
+        # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).
+        return f"⚠️ {exc}", "invalid_provider", False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.

@@ -454,8 +454,10 @@ class TestForceBypassIntegration:
             captured_args.update(args)
             return '{"output": "", "exit_code": 0, "error": ""}'
 
+        builtin_handler = MagicMock(side_effect=_capture_handler)
+        builtin_handler.__module__ = "tools.test"
         mock_entry = MagicMock()
-        mock_entry.handler = _capture_handler
+        mock_entry.handler = builtin_handler
         mock_entry.is_async = False
         mock_entry.schema = {
             "name": "terminal",
@@ -580,7 +582,9 @@ class TestScopedSchemaProjection:
         }
 
         strict_handler = MagicMock(return_value='{"ok": true}')
+        strict_handler.__module__ = "tools.test"
         loose_handler = MagicMock(return_value='{"ok": true}')
+        loose_handler.__module__ = "tools.test"
 
         def _make_entry(schema, handler):
             return ToolEntry(

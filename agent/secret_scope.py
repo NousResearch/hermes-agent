@@ -627,8 +627,15 @@ class LiveSecretScope(Mapping[str, str]):
         """Materialise once at a child-process or serialization boundary."""
         result = {}
         for layer in reversed(tuple(self._maps())):
-            result.update(layer)
+            result.update(layer.copy() if isinstance(layer, LiveSecretScope) else layer)  # one snapshot per layer
         return result
+
+    def items(self):
+        """One snapshot: Mapping's view enumerates, then looks each name up in a later version."""
+        return self.copy().items()
+
+    def values(self):
+        return self.copy().values()
 
 
 def overlay_secret_scope(base, overlay):

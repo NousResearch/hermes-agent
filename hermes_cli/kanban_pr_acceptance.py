@@ -98,7 +98,8 @@ def _gh_env(profile_home: str | None) -> dict[str, str] | None:
     if not profile_home:
         return None
     from agent.secret_scope import build_profile_secret_scope
-    from terminal_backends.local import _is_routed_home, hermes_subprocess_env, served_profile_child_env
+    from terminal_backends.local import (
+        _is_routed_home, _materialize_secret_scope, hermes_subprocess_env, served_profile_child_env)
     base = hermes_subprocess_env(inherit_credentials=False)
     routed = _is_routed_home(profile_home)
     if routed:
@@ -110,7 +111,7 @@ def _gh_env(profile_home: str | None) -> dict[str, str] | None:
         for key in _GH_LOGIN_KEYS:
             base.pop(key, None)
     env = served_profile_child_env(base=base, target_home=profile_home, inherit_credentials=False)
-    scope = build_profile_secret_scope(Path(profile_home))
+    scope = _materialize_secret_scope(build_profile_secret_scope(Path(profile_home)))  # one store snapshot
     env.update((key, scope[key]) for key in _GH_GITHUB_LOGIN_KEYS if scope.get(key))
     env.update((key, scope[key]) for key in _GH_TRANSPORT_KEYS if key in scope)  # NO_PROXY= clears
     if routed and not (env.keys() & set(_GH_GITHUB_LOGIN_KEYS)):

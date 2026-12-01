@@ -435,13 +435,14 @@ def _worker_env(authority):
     if not routed and not is_multiplex_active():
         return None
     from agent.secret_scope import build_profile_secret_scope
-    from terminal_backends.local import _scrub_credentials, build_subprocess_env, strip_launch_profile_env
+    from terminal_backends.local import (
+        _materialize_secret_scope, _scrub_credentials, build_subprocess_env, strip_launch_profile_env)
     # The scrub removes credentials, not settings: the launch profile's TERMINAL_* policy and
     # its ``.env`` settings would otherwise reach the secondary's worker (cron/kanban rule).
     # Strip the RAW environ before the constructor injects this turn's own session/bridge context:
     # a launch ``.env`` name (HERMES_SESSION_ID...) must not erase a value derived for this turn.
     env = build_subprocess_env(base=strip_launch_profile_env(os.environ.copy(), home), scrub_secrets=True)
-    secrets = build_profile_secret_scope(home)
+    secrets = _materialize_secret_scope(build_profile_secret_scope(home))  # one store snapshot
     if routed:
         # Same rule as served_profile_child_env: env_passthrough / first-party carve-outs must not
         # forward launch-process provider credentials that no .env or source snapshot recorded.

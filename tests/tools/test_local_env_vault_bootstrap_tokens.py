@@ -5,6 +5,7 @@ and already stripped; the vault token outranks them and was not on any list, so 
 token to its own CLI explicitly (``_run_bws_list``, ``_op_child_env``), so no child of
 the generic spawn paths needs it."""
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -139,6 +140,7 @@ def test_plugin_source_token_cannot_be_passthrough_registered():
     assert refused == ["PLUGIN_VAULT_TOKEN"]
 
 
+@dataclass  # unhashable (eq without hash), as a plugin's dataclass source is
 class _RenamableVaultSource(_PluginVaultSource):
     name, scheme = "renamevault", "renamevault://"
     token_env_key, default_token_env = "access_token_env", "RENAMEVAULT_TOKEN"

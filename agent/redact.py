@@ -242,8 +242,9 @@ _ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0
 _QUOTED_FLAG_VALUE = (r"\"(?:\\[\s\S]|[^\"\\]){1,512}+\"|'(?:'\\''|[^']){1,512}+'"
                       r"|[\"'][^\n]*+|\S+")
 _CLI_SECRET_FLAG_RE = re.compile(
-    # After a closer or ``,;/`` the dash is code, not a flag: ``(\d+)-token`` in a regex, ``${n}-token`` (#153484).
-    r"(?P<flag>(?<![\w\-)}\],;/])--?(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
+    # After a closer or ``,;/`` a single dash is code, not a flag: ``(\d+)-token``, ``${n}-token`` (#153484);
+    # ``--`` stays a flag there (``--args=a,--password x``).
+    r"(?P<flag>(?:(?<![\w-])--|(?<![\w\-)}\],;/])-)(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
     r"|client[-_]?secret|access[-_]?key|account[-_]?key|auth[-_]?token|session[-_]?token|secret|bearer"
     r"|credential)s?)"
     r"(?P<sep>\s*=|\s+)"

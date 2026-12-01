@@ -48,6 +48,8 @@ def test_a_dash_prefixed_credential_word_in_source_or_prose_is_not_a_flag(text):
         ("run.sh:3:--password hunter2Secret9", "hunter2Secret9"),
         ("tool \\--password hunter2Secret9", "hunter2Secret9"),
         ("tool\n--api-key abc123def456", "abc123def456"),
+        ("gcloud x --args=a,--password hunter2Secret9", "hunter2Secret9"),
+        ("run(a)--token=hunter2Secret9", "hunter2Secret9"),
     ],
 )
 def test_a_command_line_secret_flag_is_still_masked(text, secret):

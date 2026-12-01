@@ -1377,7 +1377,8 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
             # a credential; masking it hides what the config expects, as _redact_db already rules.
             # A bare ``<token>`` / ``{{ secrets.KEY }}`` is read to the line end (the scalar stops at a
             # space); unquoted, a hyphen or literal-looking run (``<ab-cd-ef>``) reads as a value.
-            rest = inner if quote else m.string[m.start(3):].partition("\n")[0].rstrip()
+            eol = m.string.find("\n", m.start(3))
+            rest = inner if quote else m.string[m.start(3):eol if eol >= 0 else None].rstrip()
             named = quote or ("-" not in rest and is_reference_value(rest))
             if (quote and not inner) or named and (_DSN_PW_PLACEHOLDER_RE.fullmatch(rest)
                                                    or rest[:2] == "{{" and rest[-2:] == "}}"):  # Helm/Jinja

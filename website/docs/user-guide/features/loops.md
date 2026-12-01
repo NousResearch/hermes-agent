@@ -8,7 +8,7 @@ description: "Re-run a prompt on a recurring interval inside your session — He
 
 `/loop` re-runs a prompt (or a slash command) on a recurring cadence **inside your current session**. Each wakeup is a real agent turn: Hermes reads the current state fresh — the latest CI result, the newest queue depth, the file as it is now — does the work, reports back, and goes quiet until the next tick.
 
-It's Hermes' take on **Claude Code's `/loop`** (and its `/proactive` alias, which works here too). Where [`/goal`](./goals.md) is judge-driven — "keep working until this objective is achieved" — `/loop` is timer-driven: "do this again every N minutes (or whenever it makes sense) until something says stop."
+It's Hermes' take on **Claude Code's `/loop`**. Where [`/goal`](./goals.md) is judge-driven — "keep working until this objective is achieved" — `/loop` is timer-driven: "do this again every N minutes (or whenever it makes sense) until something says stop."
 
 ## When to use it
 
@@ -28,8 +28,10 @@ When the work should run **unattended** — overnight, on a real schedule, survi
 What you'll see:
 
 1. **Loop accepted** — `↻ Loop set (every 5m): check the deploy status…`
-2. **First wakeup fires right away** — on the next idle poll (gateway: the next 15s watcher scan), Hermes injects the wakeup and runs a normal turn against current state.
+2. **First wakeup fires right away** — on the next idle poll (gateway: the next 5s watcher scan, the cadence heartbeats polled at), Hermes injects the wakeup and runs a normal turn against current state.
 3. **Repeat** — every 5 minutes after that, until a stop condition fires or you stop it.
+
+Add `--later` to skip the immediate first run: `/loop 5m check the deploy --later` first fires five minutes from now (a self-paced loop waits its starting delay).
 
 While a loop stands, every surface keeps it in view with a live countdown to the next wakeup:
 
@@ -47,7 +49,7 @@ Loop a slash command just as easily:
 
 ## The two cadence modes
 
-**Fixed interval — you set the clock.** Give an interval (`30s`, `5m`, `2h`, `1h30m`) and the loop fires on that schedule. Use it when the thing you're watching changes on its own timeline:
+**Fixed interval — you set the clock.** Give an interval (`30s`, `5m`, `2h`, `1h30m`, or the single-unit spellings `90sec`, `10min`, `1.5h`, `2hours`, `1d`; an optional `every` in front reads the same) and the loop fires on that schedule. Use it when the thing you're watching changes on its own timeline:
 
 ```
 /loop 2m poll the build at ci.example.com/job/42 and ping me the moment it finishes
@@ -71,35 +73,39 @@ A loop ends when any of these fires:
 | A run cap | `--times N` — stop after N wakeups. |
 | An evidence-based condition | `--until <condition>` — after each wakeup, the same auxiliary judge that powers `/goal` checks the reply against your condition. If the judge rules the condition unachievable, the loop **pauses** with the reason instead of re-firing until the tick budget (fail-open: a broken judge never wedges the loop). |
 | You | `/loop stop` (or `/loop pause` to keep it around). |
-| The backstop budget | `loops.max_ticks` (default 100) pauses the loop so an unattended session can't burn tokens forever. `0` = unlimited. |
+| The backstop budget | `loops.max_ticks` (default 100) pauses the loop so an unattended session can't burn tokens forever. `0` = unlimited; `--forever` lifts it for one loop. |
 
 Examples:
 
 ```
 /loop 2m poll CI --times 30
 /loop 5m watch the queue --until queue depth reaches zero
+/loop 30m check the inbox and flag anything urgent --forever
 ```
+
+`--forever` drops the backstop budget for that loop: it runs until the agent says `LOOP_COMPLETE`, an `--until` condition is met, or you stop it. `--times N` still caps a `--forever` loop if you give both.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/loop [interval] <prompt> [--times N] [--until <cond>]` | Start (or replace) the loop for this session. The first wakeup fires immediately; later ones follow the cadence. |
+| `/loop [interval] <prompt> [--times N] [--forever] [--later] [--until <cond>]` | Start (or replace) the loop for this session. The first wakeup fires immediately (with `--later`, after one interval); later ones follow the cadence. |
 | `/loop` or `/loop status` | Show cadence, ticks fired, and time to the next wakeup. |
 | `/loop pause` | Stop firing without losing the loop. |
 | `/loop resume` | Pick it back up. |
-| `/loop stop` | End the loop. |
-| `/proactive …` | Alias for `/loop` (Claude Code parity). |
+| `/loop stop` (or `/loop off`) | End the loop. |
 
 Works on the CLI, the TUI (`hermes --tui`), the web dashboard chat, the desktop app, and every gateway platform (Telegram, Discord, Slack, WhatsApp, …). On messaging platforms the gateway fires wakeups even between your messages — the loop belongs to the chat's session, and its results arrive as ordinary replies — also when that session is open in the TUI / Desktop app, which leaves the routed wakeup to the gateway.
 
-In the desktop app and dashboard chat, the backend keeps firing an active loop after you close the window or the app disconnects: a session with an active `/loop` (or `/heartbeat`) is exempt from the disconnected-session reaper, so the wakeups and their results are waiting when you reopen it. The exemption ends when the loop stops, pauses, or reaches its tick budget, and the session is then collected normally. The backend process itself must keep running: if it exits with the app, nothing fires until it is back. For unattended loops, run the session on a long-lived backend (a remote `hermes serve`, or the dashboard).
+In the desktop app and dashboard chat, the backend keeps firing an active loop after you close the window or the app disconnects: a session with an active `/loop` (or a saved heartbeat) is exempt from the disconnected-session reaper, so the wakeups and their results are waiting when you reopen it. The exemption ends when the loop stops, pauses, or reaches its tick budget, and the session is then collected normally. The backend process itself must keep running: if it exits with the app, nothing fires until it is back. For unattended loops, run the session on a long-lived backend (a remote `hermes serve`, or the dashboard).
 
 ## Mixing with `/goal`
 
 Both features inject synthetic turns at idle boundaries, so they follow one rule: **an active goal owns the session.** While a `/goal` is actively driving (judge saying "continue"), loop wakeups defer. The loop resumes using idle time as soon as the goal finishes, pauses, or parks itself on a wait barrier (`/goal wait`, or the judge's automatic WAIT verdict). A parked goal plus a `/loop` is a natural combo: the goal waits on the big async thing while the loop keeps a heartbeat on something else.
 
-A real user message always wins over both — wakeups only fire while the session is idle and nothing of yours is queued.
+A real user message always wins over both — a wakeup never interrupts a running reply.
+
+**When a wakeup comes due mid-reply.** A fixed-interval loop whose tick comes due while a reply is running waits its turn behind that reply: in the messaging gateway it is queued in the chat's durable admission queue, in order with anything else waiting there, and runs as soon as the running reply finishes, instead of waiting for the chat to go fully idle. A self-paced loop keeps the idle-only behaviour: it fires at the next idle poll.
 
 ## Behavior details
 
@@ -108,6 +114,21 @@ A real user message always wins over both — wakeups only fire while the sessio
 - **One loop per session.** Setting a new `/loop` replaces the old one. Run several loops by running several sessions (or use cron for a fleet of schedules).
 - **Interrupting a wakeup turn (Ctrl+C) pauses the loop** — recoverable with `/loop resume`, so cancel actually means cancel.
 - **Token cost scales with cadence.** Every tick is a full agent turn. Match the interval to how often the state actually changes; prefer self-pacing for idle waits.
+
+## Heartbeats are loops now
+
+`/heartbeat` (alias `/hb`) and `/proactive` retired into `/loop`. Typing one runs nothing and answers with the new form.
+
+| Old | New |
+|---|---|
+| `/heartbeat every 10m <prompt>` | `/loop 10m <prompt> --later --forever` |
+| `/heartbeat status` / `pause` / `resume` | `/loop status` / `pause` / `resume` |
+| `/heartbeat clear` | `/loop stop` (or `/loop off`) |
+| `/proactive …` | `/loop …` |
+
+`--later --forever` reproduces a heartbeat exactly: the first run waits one interval, there is no run limit, and each run is delivered as quietly as a heartbeat was (no typing indicator, tool progress or status notices, only the reply). Other loops keep showing progress.
+
+Heartbeats saved before the change keep firing, uncapped, on their old schedule. `/loop status` lists one as `↻ Loop (active, every 10m, no limit, next in …): <prompt>`, and `/loop pause`, `/loop resume` and `/loop stop` act on it while the session has no `/loop` of its own. A new `/loop` does not replace a saved heartbeat — both run, and `/loop status` lists both. While both exist, the controls act on the `/loop`; once it is stopped, `/loop stop` ends the heartbeat.
 
 ## Configuration
 

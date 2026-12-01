@@ -2,7 +2,7 @@
 (handlers in ``tui_gateway/methods_tools.py``, browser helpers in ``methods_browser.py``).
 
 Several results here are pass-throughs of dicts another module owns (``tools/process_registry.py``,
-``tools/checkpoint_manager.py``, ``tools/cronjob_tools.py``): those declare every key the producer is
+``agent/checkpoints/manager.py``, ``tools/cronjob_tools.py``): those declare every key the producer is
 known to emit plus ``extra="allow"`` so a new upstream key never trips the strict gate.
 """
 
@@ -217,6 +217,9 @@ class CommandCatalogMeta(Result):
     argument_mode: ArgumentMode | None = None
     desktop: str | None = None
     desktop_subcommands: list[str] | None = None
+    # Registry commands only: the shared gateway's slash.exec runs the bare command for a local session
+    # (gateway/session_commands.py ``command_verdict``). False = only a client-local handler can run it.
+    slash_exec: bool | None = None
 
 
 class CommandCategory(Result):
@@ -243,6 +246,10 @@ class CommandsCatalogResult(Result):
     # Every plugin command (name without ``/`` -> description), also one a display row such as Ink's
     # ``/logs`` hides from ``categories``: route on this, not on the display list.
     plugin_commands: dict[str, str] = Field(default_factory=dict)
+    # The plugin commands registered with ``busy_policy="dispatch"``: a client runs them while a turn runs.
+    plugin_busy_commands: list[str] = Field(default_factory=list)
+    # Retired ``/old`` -> its rendered rename notice; clients answer these before alias/fuzzy matching.
+    retired: dict[str, str] = Field(default_factory=dict)
 
 
 method("commands.catalog", params=CommandsCatalogParams, result=CommandsCatalogResult,
@@ -304,6 +311,8 @@ class SlashExecParams(Params):
     session_id: str
     command: str
     profile: str | None = None
+    # Opaque viewer token echoed as ``owner`` on the clarify requests the command's ``ctx.ask_choice`` sends.
+    ask_owner: str | None = None
 
 
 class SlashExecResult(Result):
@@ -368,7 +377,7 @@ method("config.show", params=ConfigShowParams, result=ConfigShowResult,
 class RollbackListParams(Params):
     session_id: str
     profile: str | None = None
-    # Epoch seconds an /undo's span began (``tools/checkpoint_undo_hint.py::undo_span_start``): the result
+    # Epoch seconds an /undo's span began (``agent/checkpoints/undo_hint.py::undo_span_start``): the result
     # then carries ``undo_hint`` naming the files that span changed.
     undo_since: float | None = None
     # The rewound user row's id (``session.mutate`` rewind's ``target_message.id``): the kept rows before it
@@ -403,7 +412,7 @@ class RollbackRestoreParams(Params):
 
 
 class RollbackRestoreResult(_Open):
-    """``tools/checkpoint_manager.py::restore`` outcome; ``history_removed`` is added for a full
+    """``agent/checkpoints/manager.py::restore`` outcome; ``history_removed`` is added for a full
     (non-file) restore that also rewound the live transcript."""
 
     success: bool
@@ -464,7 +473,7 @@ class CronManageParams(Params):
 
 
 class CronJobRow(_Open):
-    """``tools/cronjob_job_args.py::_format_job``."""
+    """``cron/job_args.py::_format_job``."""
 
     job_id: str
     name: str = ""

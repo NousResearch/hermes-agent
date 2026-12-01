@@ -8,6 +8,7 @@ so ``tools.terminal_tool.<name>`` keeps resolving (and monkeypatching) as before
 """
 
 import logging
+import sys
 import inspect
 import threading
 import time
@@ -19,6 +20,7 @@ from tools.terminal_tool_backends import (
     _ssh_config_from_config,
 )
 from tools.terminal_tool_config import _quiet
+from tools.environments.teardown_scope import owner_scope, wait_for_finalizers
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("tools.terminal_tool")
@@ -49,17 +51,34 @@ def _cleanup_env(env: Any, *, force_remove: Optional[bool] = None) -> None:
     ``force_remove`` is forwarded to ``cleanup()`` only when given and the backend's
     signature accepts it (``DockerEnvironment``, issue #20561; other backends don't).
     Shared by ``cleanup_vm``, the idle reaper and the prompt-time backend probe so
-    the signature check lives in one place.
+    the signature check lives in one place. Runs in the env's owning profile scope:
+    the reaper thread and atexit carry none, so sync-back and snapshot stores would
+    otherwise write into the launch profile's home.
     """
-    if hasattr(env, 'cleanup'):
-        if force_remove is not None and "force_remove" in inspect.signature(env.cleanup).parameters:
-            env.cleanup(force_remove=force_remove)
-        else:
-            env.cleanup()
-    elif hasattr(env, 'stop'):
-        env.stop()
-    elif hasattr(env, 'terminate'):
-        env.terminate()
+    with owner_scope(env):
+        if hasattr(env, 'cleanup'):
+            if force_remove is not None and "force_remove" in inspect.signature(env.cleanup).parameters:
+                env.cleanup(force_remove=force_remove)
+            else:
+                env.cleanup()
+        elif hasattr(env, 'stop'):
+            env.stop()
+        elif hasattr(env, 'terminate'):
+            env.terminate()
+
+
+def _settle_env_processes(env: Any) -> None:
+    """Settle background processes polled through *env* as lost once it is closed: their
+    pollers can no longer reach them and would otherwise poll a closed environment forever.
+    Called only after a teardown that succeeded or found the sandbox already gone: a failed
+    one (Modal's sync-back raising before terminate) may leave the sandbox and its processes
+    running and reachable."""
+    from tools.process_registry import process_registry
+    # WARNING, not _quiet's DEBUG: a failed settle leaves pollers spinning on a closed env.
+    with _quiet("settling processes of a closed environment failed", level=logging.WARNING):
+        settled = process_registry.settle_env_closed(env)
+        if settled:
+            logger.info("Marked %d background process(es) lost: their environment was closed", settled)
 
 
 def _teardown_env(env: Any, task_id: str, *, force_remove: Optional[bool] = None, done_msg: str = "Cleaned up inactive environment for task: %s", stop_idle: bool = False) -> None:
@@ -67,7 +86,9 @@ def _teardown_env(env: Any, task_id: str, *, force_remove: Optional[bool] = None
     A 404/"not found" error means the sandbox is already gone — logged at info."""
     try:
         if stop_idle:
-            env.stop_idle()
+            # Suspending can sync back or snapshot too: same owning-profile scope as _cleanup_env.
+            with owner_scope(env):
+                env.stop_idle()
         else:
             _cleanup_env(env, force_remove=force_remove)
         logger.info(done_msg, task_id)
@@ -77,6 +98,8 @@ def _teardown_env(env: Any, task_id: str, *, force_remove: Optional[bool] = None
             logger.info("Environment for task %s already cleaned up", task_id)
         else:
             logger.warning("Error cleaning up environment for task %s: %s", task_id, e)
+            return
+    _settle_env_processes(env)
 
 
 def _clear_file_ops_cache(task_id: str) -> None:
@@ -140,15 +163,16 @@ def _cleanup_inactive_envs(lifetime_seconds: int = 300):
     )
     current_time = time.time()
 
-    # Sandboxes with active background processes stay alive (refresh activity).
+    # Sandboxes with active background processes stay alive (refresh activity). Match the
+    # environment key or object, never the spawning owner id: the key is ``session:<id>``,
+    # a workspace digest or ``default``, while ``owner_task_id`` is the raw task id.
     try:
         from tools.process_registry import process_registry
         for task_id in list(_last_activity.keys()):
-            # A workspace container is keyed by its digest, not the spawning task id: also keep it
-            # while any process it hosts is still running (stopping it would kill that process).
-            if process_registry.has_active_processes(task_id) or (
-                    _is_workspace_key(task_id)
-                    and process_registry._any_running(lambda s, key=task_id: s.task_id == key)):
+            # A hosted sandbox is keyed by its identity, not the environment its processes were
+            # spawned through: also keep it while any process it hosts is still running.
+            if (process_registry.has_running_in_env(task_id, _active_environments.get(task_id))
+                    or _hosts_running_process(process_registry, task_id)):
                 _last_activity[task_id] = current_time
     except ImportError:
         pass
@@ -168,12 +192,31 @@ def _cleanup_inactive_envs(lifetime_seconds: int = 300):
     for task_id, env in envs_to_stop:
         if env is not None:
             _clear_file_ops_cache(task_id)
-            if _is_workspace_key(task_id) and callable(getattr(env, "stop_idle", None)):
-                # Persistent per-workspace container: stop it (state kept, restarted on next use)
-                # instead of leaving it running forever like the one profile container.
+            if _suspends_when_idle(env, task_id):
+                # Persistent per-workspace container or a hosted agent's sandbox: suspend it (state
+                # kept, resumed on next use) rather than destroy it, which only an explicit cleanup does.
                 _teardown_env(env, task_id, stop_idle=True)
             else:
                 _teardown_env(env, task_id)
+
+
+def _hosts_running_process(registry: Any, key: str) -> bool:
+    """Whether a still-running background process lives in the hosted sandbox cached under *key*.
+    A hosted sandbox is keyed by its identity, which its processes carry as ``sandbox_key``, so
+    they are matched by that key as well as by environment object (``has_running_in_env``):
+    stopping the sandbox would kill them."""
+    return _is_sandbox_key(key) and registry._any_running(lambda s: s.sandbox_key == key)
+
+
+def _suspends_when_idle(env: Any, key: str) -> bool:
+    """A hosted sandbox is always suspended, never destroyed for idleness (``stop_idle`` is part of
+    the required hosted interface); a workspace container is when its backend can."""
+    return _is_sandbox_key(key) or (_is_workspace_key(key) and callable(getattr(env, "stop_idle", None)))
+
+
+def _is_sandbox_key(key: str) -> bool:
+    """A hosted agent's sandbox key (``tools.environments.sandbox_scope.SandboxIdentity.key``)."""
+    return str(key or "").startswith("sandbox:")
 
 
 def _is_workspace_key(key: str) -> bool:
@@ -183,9 +226,12 @@ def _is_workspace_key(key: str) -> bool:
 
 def get_active_env(task_id: str):
     """Return the active BaseEnvironment for *task_id*, or None."""
+    from tools.environments.sandbox_scope import admit_env, hosted_scope
     from tools.terminal_tool import _active_environments, _env_lock, _resolve_container_task_id
     lookup = _resolve_container_task_id(task_id)
     with _env_lock:
+        if hosted_scope() is not None:
+            return admit_env(_active_environments.get(lookup))
         return _active_environments.get(lookup) or _active_environments.get(task_id)
 
 
@@ -270,12 +316,31 @@ def is_persistent_env(task_id: str) -> bool:
     return bool(getattr(env, "_session_scoped", False) or getattr(env, "_persistent", False))
 
 
+def drain_teardown_workers(timeout: float = 15.0) -> None:
+    """At exit, wait for teardowns still running on worker threads, each drain bounded by *timeout*.
+
+    Cleanups a garbage-collected env handed to a worker go first: a docker env's cleanup starts its
+    own teardown worker, which the docker drain must still see. Workers of envs the idle reaper
+    already detached are in no registry, only in docker's drain (#86317).
+    """
+    with _quiet("finalizer drain raised on exit"):
+        if not wait_for_finalizers(timeout=timeout):
+            logger.warning("Exit drain: a collected environment's cleanup was still running after %.0fs; "
+                           "its sync-back or snapshot may be lost", timeout)
+    if "tools.environments.docker" in sys.modules:
+        with _quiet("teardown drain raised on exit"):
+            sys.modules["tools.environments.docker"].DockerEnvironment.wait_for_all_teardowns(timeout=timeout)
+
+
 def cleanup_all_environments():
     """Clean up ALL active environments (process exit). Use with caution."""
     from tools.environments.base import kill_live_foreground_processes
     from tools.terminal_tool import _active_environments
     # A command still running when the host exits would outlive it in its own process group.
     kill_live_foreground_processes()
+    # ...and one that already exited may have left a daemonized descendant in its scope.
+    from tools.environments.local import stop_foreground_scopes  # health: allow PLC0415 -- host-exit only; the lifecycle module must import without the local backend (a remote-only terminal loads just its own backend)
+    stop_foreground_scopes()
     cleaned = 0
     for task_id in list(_active_environments.keys()):
         try:
@@ -302,6 +367,14 @@ def cleanup_vm(task_id: str, *, force_remove: bool = False):
     directly, so persist-mode idle envs are likewise no-op'd; only the orphan
     reaper at next startup reclaims them.
     """
+    from tools.environments.sandbox_scope import current_sandbox_key
+    if sandbox := current_sandbox_key():
+        # A hosted agent's sandbox is shared by all its sessions and outlives each of them (the idle
+        # reaper and the backend's own suspend end it): a session's teardown releases nothing, and an
+        # explicit teardown reaches only this agent's sandbox, never an environment its task id names.
+        if not force_remove:
+            return
+        task_id = sandbox
     env = _unregister_env(task_id)
     _clear_file_ops_cache(task_id)
     if env is None:
@@ -318,8 +391,9 @@ def _evict_environment_for_task(task_id: Optional[str]) -> None:
     from tools.terminal_tool import (
         _active_environments, _env_lock, _last_activity, _resolve_container_task_id,
     )
+    from tools.environments.sandbox_scope import hosted_scope
     keys = {_resolve_container_task_id(task_id)}
-    if task_id:
+    if task_id and hosted_scope() is None:  # a hosted scope evicts only its own sandbox
         keys.add(task_id)
     evicted = []
     with _env_lock:
@@ -327,7 +401,6 @@ def _evict_environment_for_task(task_id: Optional[str]) -> None:
             env = _active_environments.pop(key, None)
             _last_activity.pop(key, None)
             if env is not None:
-                evicted.append(env)
-    for env in evicted:
-        with _quiet("cleanup of degraded environment failed"):
-            env.cleanup()
+                evicted.append((key, env))
+    for key, env in evicted:
+        _teardown_env(env, key, done_msg="Evicted degraded environment for task: %s")

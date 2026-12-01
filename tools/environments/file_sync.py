@@ -28,6 +28,7 @@ import psutil
 
 from hermes_constants import get_hermes_home
 from tools.environments.base import _file_mtime_key
+from tools.environments.teardown_scope import profile_home_scope, teardown_in_progress
 from utils import mtime_is_racy
 
 logger = logging.getLogger(__name__)
@@ -206,7 +207,12 @@ class FileSyncManager:
         self._bulk_upload_fn = bulk_upload_fn
         self._bulk_download_fn = bulk_download_fn
         self._delete_fn = delete_fn
+        # The owning profile's home, recorded now because sync_back usually runs from the
+        # inactive-env reaper thread, which has no profile scope: unbound, get_hermes_home()
+        # there is the launch (default) profile and its skills tree receives the sync-back.
+        self._hermes_home = get_hermes_home()
         self._transaction_lock = threading.Lock()
+        self._skip_warned = False  # one WARNING per outage, not one per rate-limited call
         self._synced_files: dict[str, tuple[int, int, int, int]] = {}  # remote_path -> file_signature
         self._pushed_hashes: dict[str, str] = {}  # remote_path -> sha256 hex digest
         self._upload_only_host_paths: set[str] = set()
@@ -217,9 +223,20 @@ class FileSyncManager:
         """Run a sync cycle: upload changed files, delete removed files. Rate-limited to once
         per ``sync_interval`` unless *force* or ``HERMES_FORCE_FILE_SYNC=1``. Transactional:
         state is committed only if ALL operations succeed; on failure it rolls back so the
-        next cycle retries everything."""
-        with self._transaction_lock:
-            self._sync_transaction(force=force)
+        next cycle retries everything. Skipped (returning normally) while the owning profile's
+        config is unavailable: another profile's files are never uploaded in its place."""
+        with self._transaction_lock, self._owner_scope() as in_owner:
+            if in_owner:
+                self._skip_warned = False
+                self._sync_transaction(force=force)
+            elif not self._skip_warned:
+                self._skip_warned = True
+                logger.warning("file_sync: skipping sync for profile %s while its config is unavailable; "
+                               "it retries before the next command", self._hermes_home)
+
+    def _owner_scope(self, *, teardown: bool = False):
+        """Resolve get_files_fn, config and lock paths against the owning profile."""
+        return profile_home_scope(self._hermes_home, teardown=teardown)
 
     def _sync_transaction(self, *, force: bool = False) -> None:
         """Execute one sync cycle while holding the per-manager lock."""
@@ -314,8 +331,11 @@ class FileSyncManager:
         """Pull remote changes back to the host: download the remote ``.hermes/`` as a tar and
         apply only files whose SHA-256 differs from what was pushed. SIGINT is deferred until
         complete; concurrent gateway sandboxes are serialized via a file lock."""
-        with self._transaction_lock:
-            self._sync_back_transaction(hermes_home=hermes_home)
+        # teardown_in_progress: a GC pass inside this sync-back hands another env's cleanup off
+        # instead of re-taking the .sync.lock flock this thread holds (#158591).
+        with self._transaction_lock, self._owner_scope(teardown=True), teardown_in_progress():
+            # The home in effect (the owner's once bound): the same home get_files_fn maps into.
+            self._sync_back_transaction(hermes_home=hermes_home or get_hermes_home())
 
     def _sync_back_transaction(self, hermes_home: Path | None = None) -> None:
         """Execute sync-back (with retries) against a stable snapshot of manager state."""

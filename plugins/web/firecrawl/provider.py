@@ -15,7 +15,7 @@ import httpx
 from plugins.web._common import BaseWebSearchProvider, keyless_extract, keyless_search, search_fail, search_ok, setup_schema, with_origin_status
 from tools import managed_tool_gateway as _gateway
 from tools import tool_backend_helpers as _backend_helpers
-from tools.url_safety import is_safe_url
+from utils.url_safety import is_safe_url
 # Module-level (cheap import) so tests can monkeypatch the policy gate on this module.
 from tools.website_policy import check_website_access
 
@@ -350,7 +350,7 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
         """Pre-flight errors (ValueError / ImportError) propagate so the dispatcher emits
         the legacy ``tool_error`` envelope; in-flight errors become failure dicts."""
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return search_fail("Interrupted")
         if _use_keyless_ring("search"):
@@ -368,7 +368,7 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
     async def extract(self, urls: list[str], **kwargs: Any) -> list[dict[str, Any]]:
         """Per-URL scrape; failures become items with an ``error`` field.
         ``format``: "markdown" | "html" | both (markdown preferred)."""
-        from tools.interrupt import is_interrupted as _is_interrupted
+        from tools.context import is_interrupted as _is_interrupted
         if _is_interrupted():
             return [{"url": u, "error": "Interrupted", "title": ""} for u in urls]
         if _use_keyless_ring("extract"):

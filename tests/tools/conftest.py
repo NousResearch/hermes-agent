@@ -39,7 +39,7 @@ def _no_chromium_download():
     """A test that reaches the launcher without a fake binary must never start PM's ~170 MB Chromium
     download; the one-shot auto-install is pinned to "declined"."""
     try:
-        import tools.browser_launcher as launcher
+        from browser import launcher
     except Exception:
         yield
         return
@@ -83,7 +83,7 @@ def _no_host_bot_desktop_autostart():
 def _materialize_mcp_sdk_symbols():
     """Materialize the lazily-imported MCP SDK before each tools test.
 
-    ``tools/mcp_tool.py`` defers the ~260ms ``mcp`` SDK import until first
+    ``tools/mcp/client.py`` defers the ~260ms ``mcp`` SDK import until first
     real use (CLI startup perf). Tests in this directory patch SDK symbols
     (``ClientSession``, ``stdio_client``, ``_MCP_HTTP_AVAILABLE``, ...) on
     the module and expect the pre-lazy eager-import world: symbols bound,
@@ -92,7 +92,7 @@ def _materialize_mcp_sdk_symbols():
     can never clobber a patched flag mid-test (it no-ops once attempted).
     """
     try:
-        from tools import mcp_tool
+        from tools.mcp import client as mcp_tool
         mcp_tool._ensure_mcp_sdk()
     except Exception:
         pass
@@ -172,20 +172,3 @@ def web_registry_populated():
     yield
     from agent.web_search_registry import _reset_for_tests
     _reset_for_tests()
-
-
-@pytest.fixture
-def disable_lazy_stt_install():
-    """Disarm the runtime lazy-install probe so static ``_HAS_FASTER_WHISPER``
-    patches accurately simulate 'faster-whisper not installed'.
-
-    Without this, ``_try_lazy_install_stt()`` calls
-    ``importlib.util.find_spec("faster_whisper")``, which returns truthy
-    whenever the package is installed in the dev / CI environment —
-    defeating the test's ``_HAS_FASTER_WHISPER=False`` patch.
-
-    Opt in at module scope with
-    ``pytestmark = pytest.mark.usefixtures("disable_lazy_stt_install")``.
-    """
-    with patch("tools.transcription_tools._try_lazy_install_stt", return_value=False):
-        yield

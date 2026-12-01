@@ -43,10 +43,12 @@ import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
 import { formatElapsed } from '@/components/chat/activity-timer'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
+import { FreePlanLimitCard } from '@/components/free-tier/plan-limit'
 import { ActionsMenu, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
+import { SquareAlertIcon } from '@/components/ui/square-alert'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import {
@@ -908,23 +910,6 @@ const ScheduledRetryAction: FC<{ className: string; resetsAt: number }> = ({ cla
   )
 }
 
-// One error card (Error System Overhaul): title, body, a collapsed dark details
-// block that owns the diagnostics (copy / logs / send), then exactly ONE primary
-// button plus at most one text link. Which actions appear comes from one table
-// (lib/error-surface.ts errorCardActions).
-// "square-alert" from the Figma error-card frame (node 426:944), drawn from its six
-// rects so it inherits the severity colour.
-const SquareAlertIcon: FC<{ className?: string }> = ({ className }) => (
-  <svg aria-hidden className={className} fill="currentColor" height="20" viewBox="0 0 20 20" width="20">
-    <rect height="1.667" width="13.333" x="3.333" y="1.667" />
-    <rect height="1.667" width="13.333" x="3.333" y="16.667" />
-    <rect height="13.333" width="1.667" x="16.667" y="3.333" />
-    <rect height="13.333" width="1.667" x="1.667" y="3.333" />
-    <rect height="6.667" width="1.667" x="9.167" y="5" />
-    <rect height="1.667" width="1.667" x="9.167" y="13.333" />
-  </svg>
-)
-
 // One error card (Error System Overhaul, Figma "Error handling" frame): icon + title +
 // body, then one row with the single action on the left and the details toggle on the
 // right. The details open into a dark block with the raw error and the diagnostics as
@@ -967,9 +952,18 @@ async function openProfileDir(
 }
 
 const ErrorCard: FC<{ onDismiss?: () => void }> = ({ onDismiss }) => {
+  const surface = useErrorSurface()
+
+  return surface?.code === 'free_plan_limit' ? (
+    <FreePlanLimitCard surface={surface} />
+  ) : (
+    <TurnErrorCard onDismiss={onDismiss} surface={surface} />
+  )
+}
+
+const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({ onDismiss, surface }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
-  const surface = useErrorSurface()
   const errorText = useErrorText()
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsId = useId()

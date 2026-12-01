@@ -436,6 +436,50 @@ describe('failed-turn-aware ordinal space', () => {
     expect(reload?.truncateMessageId).toBeUndefined()
   })
 
+  it('rewinds only the admitted free-limit prompt, never its earlier identical neighbor', async () => {
+    const messages = [
+      row('u0', 'user', 'same question', { rowId: 11 }),
+      assistant('a0', 12),
+      row('u1', 'user', 'same question', { rowId: 13 }),
+      row('a1', 'assistant', '', {
+        error: '429',
+        errorSurface: { code: 'free_plan_limit', layer: 'provider', retryable: true }
+      })
+    ]
+    const confirm = vi.fn(async () => false)
+    const plan = await planConfirmedReload(messages, 'a1', confirm)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(plan).toMatchObject({ truncateOrdinal: 1, truncateRowId: 13, confirmDeepTruncate: false })
+    const optimistic = applyReloadOptimistic(createClientSessionState(null, messages), plan!)
+    expect(optimistic.messages.map(m => m.id)).toEqual(['u0', 'a0', `user-${plan!.submissionId}`])
+    expect(optimistic.messages.at(-1)?.rowId).toBeUndefined()
+    expect(optimistic.pendingBranchGroup).toBeNull()
+
+    const request = vi.fn().mockResolvedValue({ status: 'streaming' })
+    await runRewindSubmit(
+      request,
+      'session',
+      plan!.text,
+      plan!.truncateOrdinal,
+      plan!.truncateMessageId,
+      false,
+      undefined,
+      plan!.truncateRowId,
+      plan!.sourceText,
+      undefined,
+      plan!.confirmDeepTruncate,
+      plan!.submissionId
+    )
+
+    const [method, params] = request.mock.calls[0]
+    expect(params.submission_id).toBe(optimistic.messages.at(-1)?.submissionId)
+    expect(method).toBe('prompt.submit')
+    expect(params.truncate_before_row_id).toBe(13)
+    expect(params.confirm_deep_truncate).toBeUndefined()
+    expect(params.truncate_before_user_ordinal).toBeUndefined()
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
   it('planRestore degrades a failed turn to a plain resubmit', () => {
     const messages: ChatMessage[] = [user('u0', 11), assistant('a0', 12), user('u1', undefined), failedAssistant('a1')]
 

@@ -95,7 +95,7 @@ interface ModeOptionCopy {
   description: string
 }
 
-export interface Translations extends NoticeTranslations {
+export interface Translations extends NoticeTranslations, BillingTranslations {
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations
   /** A profile a plugin runs in a sandbox: its planned start, restart and stop. */
@@ -539,8 +539,6 @@ export interface Translations extends NoticeTranslations {
       creditsTitle: string
     }
   }
-
-  billingBlock: BillingTranslations['billingBlock']
 
   sendDiagnostics: {
     title: string

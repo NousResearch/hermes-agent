@@ -714,6 +714,7 @@ DESKTOP_SLOW_FRAME_BUCKETS = frozenset({"100ms_to_250ms", "250ms_to_1s", "1s_to_
 DESKTOP_FRICTION_DETAILS: dict[str, frozenset[str]] = {
     "backend_disconnect": frozenset({"backend_exit", "network", "timeout", "other"}),
     "error_toast": DESKTOP_ERROR_TOAST_CATEGORIES,
+    "limit_card_shown": frozenset({"free_plan_limit", "other"}),
     "notice_dismissed": DESKTOP_NOTICE_IDS,
     # Electron render-process-gone reasons: crashed -> crash; oom; killed; anything else -> other.
     "renderer_crash": frozenset({"crash", "killed", "oom", "other"}),
@@ -763,7 +764,7 @@ DESKTOP_KEYBIND_ACTION_IDS = frozenset({
     "view.toggleSidebar", "view.toggleSimpleMode", "view.toggleStatusbar", "view.toggleTabStrip",
     "workspace.newWorktree", "workspace.openFolder",
 })
-DESKTOP_BUTTON_ACTION_IDS = frozenset({"composer.attach", "message.copy", "message.retry"})
+DESKTOP_BUTTON_ACTION_IDS = frozenset({"composer.attach", "message.copy", "message.retry", "view_plans"})
 DESKTOP_ACTION_IDS = DESKTOP_KEYBIND_ACTION_IDS | DESKTOP_BUTTON_ACTION_IDS | {"other"}
 DESKTOP_ACTION_VIAS = frozenset({"click", "menu", "palette", "shortcut"})
 # Dislike signals, each naming its target from a closed set (setting keys are DEFAULT_CONFIG leaf

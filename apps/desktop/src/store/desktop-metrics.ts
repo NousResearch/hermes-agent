@@ -154,7 +154,7 @@ export function routeArea(pathname: string, contributedPaths: readonly string[] 
 }
 
 export type DesktopFrictionKind =
-  'backend_disconnect' | 'error_toast' | 'notice_dismissed' | 'renderer_crash' | 'slow_frame'
+  'backend_disconnect' | 'error_toast' | 'limit_card_shown' | 'notice_dismissed' | 'renderer_crash' | 'slow_frame'
 
 /** notifyError's summary rules (store/notifications.ts) → category. */
 export type ErrorToastCategory =
@@ -256,7 +256,7 @@ export function longFrameBucket(durationMs: number): LongFrameBucket | null {
 }
 
 export type DesktopFrictionDetail =
-  BackendDisconnectDetail | DesktopNoticeId | ErrorToastCategory | RendererCrashDetail | SlowFrameBucket
+  BackendDisconnectDetail | DesktopNoticeId | ErrorToastCategory | 'free_plan_limit' | RendererCrashDetail | SlowFrameBucket
 
 export type DesktopOnboardingStep =
   | 'choose_later'
@@ -280,7 +280,8 @@ export type DesktopOnboardingEvent = 'abandoned' | 'completed' | 'reached'
 export const DESKTOP_BUTTON_ACTIONS = {
   composerAttach: 'composer.attach',
   messageCopy: 'message.copy',
-  messageRetry: 'message.retry'
+  messageRetry: 'message.retry',
+  viewPlans: 'view_plans'
 } as const
 
 export type DesktopActionVia = 'click' | 'menu' | 'palette' | 'shortcut'

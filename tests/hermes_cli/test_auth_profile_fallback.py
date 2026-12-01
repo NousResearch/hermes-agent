@@ -12,6 +12,7 @@ authenticated only at the global root.
 from __future__ import annotations
 
 import json
+import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -361,6 +362,31 @@ def test_auth_lock_is_shared_by_homes_whose_auth_json_symlinks_one_store(tmp_pat
         peer.join(timeout=10)
 
     assert outcome == ["waited"]
+
+
+@pytest.mark.platforms("posix")  # directory write bits; root bypasses them
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes any directory")
+def test_auth_lock_stays_beside_the_link_when_the_shared_directory_is_read_only(tmp_path, monkeypatch):
+    """A shared store whose directory we cannot write keeps working (atomic_replace's copy fallback
+    writes through the file): the lock must then stay beside the link, not fail to create."""
+    from hermes_cli import auth
+
+    shared = tmp_path / "shared" / "auth.json"
+    shared.parent.mkdir()
+    _write(shared, _make_auth_store(providers={}))
+    home = tmp_path / "agent-a"
+    home.mkdir()
+    (home / "auth.json").symlink_to(shared)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    shared.parent.chmod(0o555)
+    try:
+        with auth._auth_store_lock(timeout_seconds=1.0):
+            pass
+    finally:
+        shared.parent.chmod(0o755)
+
+    assert (home / "auth.lock").exists()
+    assert not (shared.parent / "auth.lock").exists()
 
 
 # ---------------------------------------------------------------------------

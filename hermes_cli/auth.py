@@ -33,7 +33,7 @@ from urllib.parse import urlparse
 from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
 from hermes_cli.auth_store_read import read_store_text
-from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
+from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value, lock_path_beside
 from hermes_cli.auth_zai_kimi import (
     ZAI_ENDPOINTS, detect_zai_endpoint)
 from hermes_cli.auth_declared_providers import (
@@ -712,7 +712,7 @@ def _auth_store_lock(
     reentrancy tracker and kernel lock. Lock ordering invariant: ``_auth_store_lock`` FIRST (outer),
     ``_nous_shared_store_lock`` SECOND (inner), else deadlock against a concurrent shared import."""
     auth_path = target_path if target_path is not None else _auth_file_path()
-    lock_path = Path(_resolved_key(auth_path)).with_suffix(".lock")  # beside the file writes land in, not a symlink
+    lock_path = lock_path_beside(auth_path)  # beside the file writes land in, so homes sharing one store share its lock
     with _file_lock(
         lock_path, _auth_lock_holder_for(auth_path), timeout_seconds,
         f"Timed out waiting for auth store lock ({lock_path})"):

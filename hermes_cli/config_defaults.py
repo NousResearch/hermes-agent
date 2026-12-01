@@ -1924,6 +1924,14 @@ DEFAULT_CONFIG = {
         # rebound per cell — that runtime boundary is the cross-cell enforcement.
         "kernel_idle_timeout": 1800,
         "max_session_kernels": 4,
+        # Opt-in names to ADD to the sandbox's hard-coded tool whitelist (union, then still
+        # intersected with the session's enabled/available tools -- fail-closed property
+        # unchanged). Default empty = identical behaviour to before this key existed.
+        # Eligible names today: "tool_search", "tool_describe", "tool_call" -- the Tool Search
+        # bridge, so a script can look up and call any tool in the session's deferred catalog
+        # without round-tripping through the model between steps. An unknown/ineligible name
+        # is dropped with a logged warning, matching `mode`'s invalid-value handling.
+        "extra_allowed_tools": [],
     },
     # Tool Search replaces deferred tools in the model-facing array with the
     # tool_search / tool_describe / tool_call bridges and surfaces them on demand.

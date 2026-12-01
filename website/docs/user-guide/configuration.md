@@ -3049,6 +3049,7 @@ code_execution:
   mode: project                # project (default) | strict
   timeout: 300                 # Max execution time in seconds
   max_tool_calls: 50           # Max tool calls within code execution
+  extra_allowed_tools: []      # Opt-in additions to the sandbox tool whitelist
 ```
 
 **`mode`** controls the working directory and Python interpreter for scripts:
@@ -3057,6 +3058,23 @@ code_execution:
 - **`strict`** — scripts run in a temp staging directory with `sys.executable` (Hermes's own python). Maximum reproducibility, but project deps and relative paths won't resolve.
 
 Environment scrubbing (strips `*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_CREDENTIAL`, `*_PASSWD`, `*_AUTH`) and the tool whitelist apply identically in both modes — switching mode does not change the security posture.
+
+By default, scripts in `execute_code` can only call a fixed whitelist of seven tools
+(`web_search`, `web_extract`, `read_file`, `write_file`, `search_files`, `patch`, `terminal`).
+**`extra_allowed_tools`** opt-in-extends that whitelist with the Tool Search bridge
+(`tool_search`, `tool_describe`, `tool_call`), letting a script look up and invoke any tool in
+the session's deferred catalog without a model round-trip between steps:
+
+```yaml
+code_execution:
+  extra_allowed_tools: ["tool_search", "tool_describe", "tool_call"]
+```
+
+This is the only eligible set today — any other name in the list is dropped with a logged
+warning. The added names are still intersected with the session's own enabled/available tools,
+so this key only ever *widens* what the sandbox is allowed to reach, never what the session
+itself has access to. This key does not grant trust based on a tool's own metadata (e.g. an
+MCP tool's `readOnlyHint`) — it is a static, operator-controlled allowlist.
 
 ## Web Search Backends
 

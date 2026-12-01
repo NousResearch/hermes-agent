@@ -639,8 +639,8 @@ class TestWireInvariant:
     def test_memory_providers_sync_a_multimodal_turn_without_its_injected_context(self, wire_env):
         """#151826: the model gets recalled memory and plugin context as a part on an image turn, but
         providers sync the ask; storing their own recall back re-extracts it as new facts."""
-        from agent.message_content import flatten_message_text
         from run_agent import AIAgent
+        from session_rules.turns import flatten_message_text
         make_agent, handler, *_ = wire_env
         image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
         agent = make_agent()

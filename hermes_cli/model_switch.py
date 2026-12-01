@@ -24,7 +24,7 @@ from utils import base_url_host_matches, base_url_hostname, base_url_origin
 from hermes_cli.model_switch_providers import (
     _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
     list_authenticated_providers, user_alias_table)
-from hermes_cli.model_switch_alias_route import alias_endpoint_owner
+from hermes_cli.route_identity import normalize_route_base_url
 
 
 logger = logging.getLogger(__name__)
@@ -1285,7 +1285,9 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         if (_provider_identity(alias_provider, st.user_providers, st.custom_providers)
                 == _provider_identity(st.target_provider, st.user_providers, st.custom_providers)):
             st.resolved_alias = alias_name
-            st.target_provider = alias_endpoint_owner(st, pdef, DIRECT_ALIASES.get(alias_name))
+            if (da := DIRECT_ALIASES.get(alias_name)) and normalize_provider(da.provider) == "custom" and (
+                    normalize_route_base_url(da.base_url) not in ("", normalize_route_base_url(pdef.base_url))):
+                st.target_provider = "custom"  # bare `custom` -> model.base_url's entry; elsewhere is its own route
     return None
 
 
@@ -1859,7 +1861,6 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
 def selection_route_changed(model_cfg: dict, result: ModelSwitchResult) -> bool:
     """Provider or endpoint differs between a ``model:`` block and the switch target. The one
     route-identity test for endpoint-bound credentials (inline keys, ``key_env``, launch keys)."""
-    from hermes_cli.route_identity import normalize_route_base_url
     if str(model_cfg.get("provider") or "").strip().lower() != str(result.target_provider or "").strip().lower():
         return True
     return normalize_route_base_url(model_cfg.get("base_url")) != normalize_route_base_url(result.base_url)

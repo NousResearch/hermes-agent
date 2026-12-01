@@ -974,9 +974,9 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
     catalog for the days a weekly limit can last. On the quota-exhausted error this returns the
     cooling-down pool row's token, routed to that row's host (#121486). Never refreshes or writes.
     """
-    from hermes_cli.auth import AuthError
+    from hermes_cli import auth  # call-time lookup: the facade name callers and tests patch
     try:
-        creds = resolve_codex_runtime_credentials(read_only=True)
+        creds = auth.resolve_codex_runtime_credentials(read_only=True)
         return str(creds.get("api_key") or ""), str(creds.get("base_url") or "")
     except AuthError as exc:
         if exc.code != CODEX_RATE_LIMITED_CODE:

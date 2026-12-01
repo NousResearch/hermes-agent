@@ -734,11 +734,11 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
     except OSError as exc:
         # Exists but unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this
         # module read-modify-writes everywhere, so an empty store here is one _save_auth_store()
-        # away from erasing every credential. Fail loudly (text only: a live error chains the caller's).
+        # away from erasing every credential. Fail loudly, with a fixed diagnostic: no error object or text.
         logger.warning(
             "auth: could not read %s (%s), leaving the store on disk untouched "
             "rather than degrading to an empty one",
-            auth_file, str(exc))
+            auth_file, errno.errorcode.get(exc.errno, "unknown error"))
         raise
     except Exception as exc:
         # Genuine corruption: unparseable JSON or non-UTF-8 bytes. Preserve a copy, but never
@@ -747,13 +747,13 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
         try:
             shutil.copy2(auth_file, corrupt_path)
             preserved = True
-        except Exception as copy_failure:  # logged as text: its context is the parse error
+        except Exception as copy_failure:  # logged by kind only: its context is the parse error
             preserved = False
             logger.debug("auth: could not preserve a copy of the corrupt store at %s: %s", corrupt_path,
-                         str(copy_failure))
+                         type(copy_failure).__name__)
         logger.warning(
             "auth: failed to parse %s (%s), starting with empty store. %s %s",
-            auth_file, str(exc),  # never the error itself: a JSON error's doc is the whole file
+            auth_file, type(exc).__name__,  # its kind only: a JSON error's doc is the whole file
             "Corrupt file preserved at" if preserved else "A copy could NOT be preserved at",
             corrupt_path)
         return _empty_auth_store()

@@ -529,6 +529,43 @@ def test_a_retried_write_over_an_unreadable_auth_store_keeps_no_live_error_in_a_
             error = error.__cause__ or error.__context__
 
 
+@pytest.mark.parametrize("failure", ["unreadable", "unparseable", "uncopyable"])
+def test_the_auth_loaders_diagnostics_never_carry_the_failing_errors_text(tmp_path, monkeypatch, caplog,
+                                                                         failure):
+    """Today's loader logs an ``auth.json`` it cannot read, one it cannot parse, and a corrupt one
+    it cannot copy aside, with a fixed diagnostic each (an errno name, an error's kind): an error's
+    own text is whatever raised it, so the stored credential in it reaches no log record."""
+    import pathlib
+    import shutil
+    backend, homes, _provider = local_backend(tmp_path, monkeypatch)
+    store = backend.open("a")
+    auth_file = homes["a"] / "auth.json"
+    auth_file.write_text("{}", encoding="utf-8")
+    stored = "zDiagnostic Carried Credential 92af"
+    original_read = pathlib.Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == auth_file and failure != "uncopyable":
+            raise PermissionError(13, stored) if failure == "unreadable" else ValueError(stored)
+        return original_read(path, *args, **kwargs)
+
+    def uncopyable(*args, **kwargs):
+        raise OSError(13, stored)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read)
+    if failure == "uncopyable":
+        auth_file.write_text("{", encoding="utf-8")  # unparseable on disk, and the copy aside fails
+        monkeypatch.setattr(shutil, "copy2", uncopyable)
+    with caplog.at_level(logging.DEBUG), backend.bind("a"):
+        if failure == "unreadable":
+            with pytest.raises(SecretWriteFailed):
+                store.set_auth(SEED_PROVIDER, {"token": "written"})
+        else:
+            store.set_auth(SEED_PROVIDER, {"token": "written"})
+    assert caplog.records, "today's loader no longer logs the failure"
+    assert not [kept.getMessage() for kept in caplog.records if stored in kept.getMessage()]
+
+
 def test_a_record_the_write_cannot_copy_fails_as_the_ports_own_error(tmp_path, monkeypatch):
     """The auth write copies the caller's record inside the same boundary as its writers, so a
     record that cannot be copied — a mapping whose keys raise with the text they saw — fails as

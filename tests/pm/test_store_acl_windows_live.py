@@ -123,7 +123,8 @@ def _protected_root(runtime, entries) -> None:
 
 
 @pytest.mark.platforms("windows")
-@pytest.mark.parametrize("user_grant", ["group-read-execute-inherits", "folders-only-inherit"])
+@pytest.mark.parametrize("user_grant", ["group-read-execute-inherits", "folders-only-inherit",
+                                        "first-level-only-write"])
 def test_staged_entries_get_the_root_users_access_level_and_reach_every_file(pm_env, user_grant):
     """The kernel, not the root's entry flags, decides whether the user needs an explicit grant:
     a user who inherits read+execute through BUILTIN\\Users keeps exactly that (no full control
@@ -145,8 +146,11 @@ def test_staged_entries_get_the_root_users_access_level_and_reach_every_file(pm_
     entries = [(system, inherit, 0x001F01FF), (admins, inherit, 0x001F01FF)]
     if user_grant == "group-read-execute-inherits":
         entries += [(user, 0, 0x001F01FF), (users, inherit, 0x001200A9)]
-    else:
+    elif user_grant == "folders-only-inherit":
         entries += [(user, win32security.CONTAINER_INHERIT_ACE, 0x001F01FF)]
+    else:  # write reaches the staging folder, not the entry folders staged inside it
+        entries = [(system, 0, 0x001F01FF), (admins, 0, 0x001F01FF), (users, inherit, 0x001200A9),
+                   (user, win32security.CONTAINER_INHERIT_ACE | win32security.NO_PROPAGATE_INHERIT_ACE, 0x001F01FF)]
     _protected_root(runtime, entries)
     assert standard_user_access([runtime]) == {runtime: ""}
 

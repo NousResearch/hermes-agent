@@ -261,7 +261,7 @@ def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
     executable sits; ``CreatePrivateObjectSecurityEx`` with this process as creator) is
     access-checked for read+execute with this user's token stripped of Administrators, as the
     user's non-elevated processes run. A ``staging`` folder must also let this process create
-    entries in it. Only when either is denied does the root get one explicit inheritable entry for
+    entries in it and in a folder inside it. Only when either is denied does the root get one explicit inheritable entry for
     the user, with the access that token has on the parent folder itself: never more than the
     parent gave the user, and no other account's access changes.
 
@@ -402,9 +402,11 @@ class _AclApi:
             return None
         return mask.value if status.value else 0
 
-    def _grandchild_file_check(self, root_descriptor, creator, token) -> int | None:
-        """What *token* gets on a file two levels below a folder with *root_descriptor*, computed as the
-        kernel would for one *creator* makes there (inheritance, else the creator's default DACL)."""
+    def _tree_usable(self, root_descriptor, creator, standard, *, staging: bool) -> bool | None:
+        """Whether *standard* may read and run a file two levels below a folder with *root_descriptor*, and
+        (``staging``) *creator* may add entries to it and to a folder inside it. The descriptors below are
+        computed as the kernel would for objects *creator* makes there (inheritance, else its default
+        DACL), so nothing is written. None when the kernel cannot be asked."""
         from ctypes import wintypes
 
         ctypes = self.ctypes
@@ -418,7 +420,18 @@ class _AclApi:
             if not self.advapi.CreatePrivateObjectSecurityEx(folder, None, ctypes.byref(file), None, False,
                                                              flags, creator, mapping):
                 return None
-            return self._check(file, token, _FILE_READ_EXECUTE)
+            # An entry staged here writes its own files one folder down (``tree/``, ``fetch-*``),
+            # where a grant that stops at the first level no longer reaches.
+            checks = [(file, standard, _FILE_READ_EXECUTE)]
+            if staging:
+                checks += [(root_descriptor, creator, _FILE_ADD_ENTRIES), (folder, creator, _FILE_ADD_ENTRIES)]
+            for descriptor, token, desired in checks:
+                granted = self._check(descriptor, token, desired)
+                if granted is None:
+                    return None
+                if (granted & desired) != desired:
+                    return False
+            return True
         finally:
             for descriptor in (file, folder):
                 if descriptor:
@@ -446,16 +459,7 @@ class _AclApi:
             descriptor = self._descriptor(root)
             if standard is None or own is None or descriptor is None:
                 return None
-            runs = self._grandchild_file_check(descriptor, own, standard)
-            if runs is None:
-                return None
-            usable = (runs & _FILE_READ_EXECUTE) == _FILE_READ_EXECUTE
-            if usable and staging:
-                writes = self._check(descriptor, own, _FILE_ADD_ENTRIES)
-                if writes is None:
-                    return None
-                usable = (writes & _FILE_ADD_ENTRIES) == _FILE_ADD_ENTRIES
-            if usable:
+            if self._tree_usable(descriptor, own, standard, staging=staging) is not False:
                 return None
             parent = self._descriptor(root.parent)
             on_parent = None if parent is None else self._check(parent, standard, _MAXIMUM_ALLOWED)

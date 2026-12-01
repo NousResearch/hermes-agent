@@ -5,6 +5,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Optional
 
 from autoschedule.config.schema import ExecutionConfig, load_autoschedule_config
@@ -17,6 +18,7 @@ from autoschedule.models import (
     ModelProfile,
     ModelTier,
 )
+from autoschedule.paths import active_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -357,13 +359,32 @@ class WorkloadManager:
             )
 
 
-# Global workload manager instance
+# Workload manager instances — one per resolved Hermes home (see get_workload_manager).
+_workload_managers_by_home: dict[Path, WorkloadManager] = {}
+_workload_managers_lock = threading.RLock()
+# Legacy single-slot fallback for an unresolvable home.
 _workload_manager: Optional[WorkloadManager] = None
 
 
 def get_workload_manager() -> WorkloadManager:
-    """Get or create the global workload manager."""
+    """Get or create the workload manager for the ACTIVE Hermes home.
+
+    Agent capacity and running jobs are per-profile state: one plain global let
+    a multiplexed process charge profile A's jobs against profile B's capacity
+    (and left another profile's agents visible to a scheduling decision).
+    Keyed like the plugin managers and the AutoSchedule job queue.
+    """
     global _workload_manager
-    if _workload_manager is None:
-        _workload_manager = WorkloadManager()
-    return _workload_manager
+    key = active_home_key()
+    if key is not None:
+        with _workload_managers_lock:
+            manager = _workload_managers_by_home.get(key)
+            if manager is None:
+                manager = WorkloadManager()
+                _workload_managers_by_home[key] = manager
+            return manager
+    # Unresolvable home (pathological): keep the legacy single-slot fallback.
+    with _workload_managers_lock:
+        if _workload_manager is None:
+            _workload_manager = WorkloadManager()
+        return _workload_manager

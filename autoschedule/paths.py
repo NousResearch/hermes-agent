@@ -12,6 +12,22 @@ from pathlib import Path
 from typing import Optional
 
 
+def active_home_key() -> Optional[Path]:
+    """Resolved ACTIVE Hermes home — the key for per-home singletons, or None.
+
+    Process-global state that tracks per-profile work (job queues, workload
+    managers) must be keyed like the plugin managers: one plain global lets a
+    multiplexed process mix profiles' state into a single instance and goes
+    stale after a profile switch.
+    """
+    try:
+        from hermes_constants import get_hermes_home
+
+        return Path(get_hermes_home()).expanduser().resolve()
+    except Exception:
+        return None
+
+
 def hermes_subpath(configured: Optional[str], relative: str) -> Path:
     """*configured* when set, else ``<active Hermes home>/relative``.
 

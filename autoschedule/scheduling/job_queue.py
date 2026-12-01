@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from autoschedule.models import ScheduledJob, JobStatus
-from autoschedule.paths import hermes_subpath
+from autoschedule.paths import active_home_key, hermes_subpath
 
 logger = logging.getLogger(__name__)
 
@@ -394,7 +394,7 @@ def get_job_queue() -> JobQueue:
     stale path behind after a profile switch.
     """
     global _job_queue
-    key = _active_home_key()
+    key = active_home_key()
     if key is not None:
         with _job_queues_lock:
             queue = _job_queues_by_home.get(key)
@@ -407,13 +407,3 @@ def get_job_queue() -> JobQueue:
         if _job_queue is None:
             _job_queue = JobQueue()
         return _job_queue
-
-
-def _active_home_key() -> Optional[Path]:
-    """Resolved active Hermes home as the per-home queue key, or None."""
-    try:
-        from hermes_constants import get_hermes_home
-
-        return Path(get_hermes_home()).expanduser().resolve()
-    except Exception:
-        return None

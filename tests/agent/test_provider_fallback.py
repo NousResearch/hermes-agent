@@ -321,19 +321,21 @@ class TestFallbackChainAdvancement:
             assert agent.api_mode == "codex_responses"
 
     @pytest.mark.parametrize(("provider", "shadow", "expected"), [
-        ("grok", False, "codex_responses"), ("x-ai", False, "codex_responses"),
-        ("grok-oauth", False, "codex_responses"), ("grok", True, "chat_completions"),
+        ("grok", None, "codex_responses"), ("x-ai", None, "codex_responses"),
+        ("grok-oauth", None, "codex_responses"), ("grok", "grok", "chat_completions"),
+        # The client resolver falls back to the canonical name, so providers.xai owns grok too.
+        ("grok", "xai", "chat_completions"),
     ])
     def test_xai_alias_fallback_selects_the_wire_of_the_provider_it_resolves_to(
             self, provider, shadow, expected, tmp_path, monkeypatch):
         """``grok`` / ``x-ai`` are xai to the router, so the fallback wire matches; a ``providers:``
-        entry under the alias owns the route instead and keeps host detection."""
+        entry under the alias or its canonical name owns the route instead and keeps host detection."""
         import json
         home = tmp_path / "home"
         home.mkdir()
         monkeypatch.setenv("HERMES_HOME", str(home))
         if shadow:
-            cfg = {"providers": {provider: {"base_url": "https://relay.example/v1", "api_key": "k"}}}
+            cfg = {"providers": {shadow: {"base_url": "https://relay.example/v1", "api_key": "k"}}}
             (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
         agent = _make_agent(fallback_model=[{"provider": provider, "model": "grok-4.5"}])
         with (

@@ -194,7 +194,10 @@ function onEventsFrame(scope: string, slug: string, data: unknown, selectedSlug 
     eventCursorByBoard.set(cursorKey(scope, slug), frame.cursor)
   }
 
-  const events = frame?.events
+  // Heartbeats only renew worker liveness. The existing polls refresh that
+  // metadata; refetching every board and drawer per worker defeats their cadence.
+  // Advance the socket cursor above even when there is nothing to invalidate.
+  const events = frame?.events?.filter(event => event.kind !== 'heartbeat')
 
   if (!events?.length) {
     return

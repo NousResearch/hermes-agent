@@ -36,7 +36,10 @@ with the live exception only when the serialization itself fails, so a suite who
 hook can break the write at one point alone never reaches it. And
 ``local_delete_calls_the_writer_directly`` runs the delete's writer around the boundary every
 other credential write crosses, so a writer that fails part-way through its
-read-modify-write propagates the stored secrets in its own frames. Against the
+read-modify-write propagates the stored secrets in its own frames; and
+``local_loads_the_auth_store_outside_the_boundary``, ``local_copies_the_record_outside_the_boundary``
+and ``local_merges_the_auth_record_outside_the_boundary`` each run one step of the auth write as a
+direct call, so that step's failure surfaces in place of the port's fixed error. Against the
 leveled reference backend: ``reference_reads_ignore_tenant`` drops the tenant half of the pin,
 ``reference_writes_skip_the_administration_check`` drops the administration check,
 ``reference_owner_wide_resolves_everywhere`` resolves another owner's entries,
@@ -492,6 +495,59 @@ def local_delete_calls_the_writer_directly(monkeypatch):
     monkeypatch.setattr(LocalSecretStore, "delete", delete)
 
 
+def _local_set_auth_with(*, load_outside=False, copy_outside=False, merge_outside=False):
+    """The local auth write exactly as it is, but with the step(s) named run as direct calls
+    inside the store lock instead of through the writer boundary."""
+    def set_auth(self, provider, record):
+        refusal = None
+        try:
+            self._pin(administering=True)
+        except BaseException as exc:  # health: allow BLE001 -- re-raised below
+            refusal = exc
+        if refusal is not None:
+            del record
+            raise refusal
+        from hermes_cli import auth
+        try:
+            with auth._auth_store_lock():
+                store = (auth._load_auth_store() if load_outside
+                         else self._run_writer("set_auth", provider, auth._load_auth_store))
+                record_copy = (dict(record) if copy_outside
+                               else self._run_writer("set_auth", provider, dict, record))
+                if merge_outside:
+                    auth._store_provider_state(store, provider, record_copy, set_active=False)
+                else:
+                    self._run_writer("set_auth", provider, auth._store_provider_state,
+                                     store, provider, record_copy, set_active=False)
+                self._run_writer("set_auth", provider, auth._save_auth_store, store)
+        finally:
+            del record
+            record_copy = None
+            store = None
+    return set_auth
+
+
+def local_loads_the_auth_store_outside_the_boundary(monkeypatch):
+    """The auth write loads today's store with a direct call inside the lock: a load that fails
+    surfaces its own error, whatever text it carries, in place of the port's fixed one."""
+    from hermes_secret_port_local import LocalSecretStore
+    monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with(load_outside=True))
+
+
+def local_copies_the_record_outside_the_boundary(monkeypatch):
+    """The auth write copies the caller's record with a direct call: a record that cannot be
+    copied surfaces the copy's own error in place of the port's fixed one."""
+    from hermes_secret_port_local import LocalSecretStore
+    monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with(copy_outside=True))
+
+
+def local_merges_the_auth_record_outside_the_boundary(monkeypatch):
+    """The auth write merges the record into the loaded store with a direct call: a merge that
+    fails surfaces its own error in place of the port's fixed one."""
+    from hermes_secret_port_local import LocalSecretStore
+    monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with(merge_outside=True))
+
+
 def reference_reads_ignore_tenant(monkeypatch):
     """The reference pin keeps the agent half but drops the tenant: another tenant naming the
     agent reads its secrets."""
@@ -680,6 +736,18 @@ MUTANTS = {
         local_delete_calls_the_writer_directly,
         "tests/conformance/secrets/test_local.py::"
         "test_a_failed_delete_is_the_ports_own_error_and_holds_no_stored_value"),
+    "local_loads_the_auth_store_outside_the_boundary": (
+        local_loads_the_auth_store_outside_the_boundary,
+        "tests/conformance/secrets/test_local.py::"
+        "test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own[set_auth load-message]"),
+    "local_copies_the_record_outside_the_boundary": (
+        local_copies_the_record_outside_the_boundary,
+        "tests/conformance/secrets/test_local.py::"
+        "test_a_record_the_write_cannot_copy_fails_as_the_ports_own_error"),
+    "local_merges_the_auth_record_outside_the_boundary": (
+        local_merges_the_auth_record_outside_the_boundary,
+        "tests/conformance/secrets/test_local.py::"
+        "test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own[set_auth merge-message]"),
     "reference_reads_ignore_tenant": (
         reference_reads_ignore_tenant,
         _reference("TestReferencePinning::test_every_read_is_refused_for_any_pin_but_its_agents[get]")),

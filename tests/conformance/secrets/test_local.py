@@ -12,6 +12,7 @@ import logging
 import os
 import traceback
 from contextlib import contextmanager
+from typing import cast
 
 import pytest
 
@@ -319,32 +320,38 @@ def _planted_here(exc: BaseException) -> BaseException:
     return exc
 
 
-#: Each credential write's writer seam: the attribute today's writer sits on, monkeypatched by
-#: the hostile-writer tests (the delete's writer included: a delete is a write the same way
-#: a set is).
-_WRITE_SEAMS = {"set": "hermes_cli.config.save_env_value",
-                "delete": "hermes_cli.config.remove_env_value",
-                "set_auth": "hermes_cli.auth._save_auth_store"}
+#: Every writer seam a credential write runs, and the write it belongs to: the attribute today's
+#: writer sits on, monkeypatched by the hostile-writer tests (the delete's writer included: a
+#: delete is a write the same way a set is; the auth write's load and merge as well as its save).
+#: A writer called anywhere but through the write's boundary surfaces its own failure here, in
+#: place of the port's fixed one.
+_WRITE_SEAMS = {"set": ("set", "hermes_cli.config.save_env_value"),
+                "delete": ("delete", "hermes_cli.config.remove_env_value"),
+                "set_auth": ("set_auth", "hermes_cli.auth._save_auth_store"),
+                "set_auth load": ("set_auth", "hermes_cli.auth._load_auth_store"),
+                "set_auth merge": ("set_auth", "hermes_cli.auth._store_provider_state")}
 
 
 @pytest.mark.parametrize("kind", _HOSTILE_CHANNELS)
-@pytest.mark.parametrize("operation", ["set", "set_auth", "delete"])
-def test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own(tmp_path, monkeypatch, operation, kind):
+@pytest.mark.parametrize("seam", sorted(_WRITE_SEAMS))
+def test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own(tmp_path, monkeypatch, seam, kind):
     """A writer (or a backend plugin) that fails can carry the value it saw anywhere an
     exception can carry text — its message, an OSError's strerror or filename, a refusal
     typed as the store's own, the errno slot (Python allows a string there), its args tuple,
     its notes, its very class name, an exception group's members — or in a channel whose
     reading itself is hostile: an errno too large an int for Python to format, an errno
     property that raises with the value. The write path reads none of it: whatever the
-    writer raises — the env writer behind a set or a delete alike — the error the caller
-    reads is exactly the port's own fixed failure — a message naming only the operation and
-    the key it targeted, no cause, no context, no notes, none of the failing code's text —
-    and no frame the error's traceback passes through holds the value (or record)."""
+    writer raises, at whichever seam of the write — the env writer behind a set or a delete,
+    the auth write's load, merge or save alike — the error the caller reads is exactly the
+    port's own fixed failure — a message naming only the operation and the key it targeted,
+    no cause, no context, no notes, none of the failing code's text — and no frame the
+    error's traceback passes through holds the value (or record)."""
     from tests.conformance.secrets.mutants import apply_mutant
     apply_mutant(monkeypatch)  # only under test_mutants.py, which names a broken backend
     backend, _homes, _provider = local_backend(tmp_path, monkeypatch)
     store = backend.open("a")
     record = {"token": _HOSTILE_MARKER, "refresh": _HOSTILE_MARKER}
+    operation, target = _WRITE_SEAMS[seam]
 
     def writer(*args, **kwargs):
         raise _hostile_failure(kind, _HOSTILE_MARKER)
@@ -352,7 +359,7 @@ def test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own(tmp
     with backend.bind("a"):
         if operation == "delete":  # the delete's writer is handed a stored secret to remove
             store.set(NEW_NAME, _HOSTILE_MARKER, level="agent")
-        monkeypatch.setattr(_WRITE_SEAMS[operation], writer)
+        monkeypatch.setattr(target, writer)
         with pytest.raises(SecretWriteFailed) as failed:
             if operation == "set":
                 store.set(NEW_NAME, _HOSTILE_MARKER, level="agent")
@@ -375,8 +382,8 @@ def test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own(tmp
     assert_no_frame_holds(_planted_here(raised), _HOSTILE_MARKER)
 
 
-@pytest.mark.parametrize("operation", ["set", "set_auth", "delete"])
-def test_a_writers_exception_never_reaches_a_context_managers_exit(tmp_path, monkeypatch, operation):
+@pytest.mark.parametrize("seam", sorted(_WRITE_SEAMS))
+def test_a_writers_exception_never_reaches_a_context_managers_exit(tmp_path, monkeypatch, seam):
     """A context manager the store holds across a write — today's auth store lock — unwinds a
     failed write by handing the writer's exception to the generator it wraps: ``__exit__``
     throws it in and then assigns its ``__traceback__``, and a hostile exception's attribute
@@ -411,11 +418,12 @@ def test_a_writers_exception_never_reaches_a_context_managers_exit(tmp_path, mon
     def writer(*args, **kwargs):
         raise Hooked(5, "the writer failed")
 
+    operation, target = _WRITE_SEAMS[seam]
     try:
         with backend.bind("a"):
             if operation == "delete":  # the delete's writer is handed a stored secret to remove
                 store.set(NEW_NAME, marker, level="agent")
-            monkeypatch.setattr(_WRITE_SEAMS[operation], writer)
+            monkeypatch.setattr(target, writer)
             with pytest.raises(SecretWriteFailed) as failed:
                 if operation == "set":
                     store.set(NEW_NAME, marker, level="agent")
@@ -430,6 +438,28 @@ def test_a_writers_exception_never_reaches_a_context_managers_exit(tmp_path, mon
         assert_no_frame_holds(_planted_here(raised), marker)
     finally:
         logger.removeHandler(kept)
+
+
+def test_a_record_the_write_cannot_copy_fails_as_the_ports_own_error(tmp_path, monkeypatch):
+    """The auth write copies the caller's record inside the same boundary as its writers, so a
+    record that cannot be copied — a mapping whose keys raise with the text they saw — fails as
+    the port's fixed error, holding none of that text."""
+    from tests.conformance.secrets.mutants import apply_mutant
+    apply_mutant(monkeypatch)  # only under test_mutants.py, which names a broken backend
+    backend, _homes, _provider = local_backend(tmp_path, monkeypatch)
+    store = backend.open("a")
+
+    class Uncopyable:
+        def keys(self):
+            raise _hostile_failure("message", _HOSTILE_MARKER)
+
+    with backend.bind("a"):
+        with pytest.raises(SecretWriteFailed) as failed:
+            store.set_auth(SEED_PROVIDER, cast(dict, Uncopyable()))
+    raised = failed.value
+    assert str(raised) == f"the credential write failed: set_auth {SEED_PROVIDER!r}"
+    assert raised.__context__ is None and raised.__cause__ is None
+    assert_no_frame_holds(_planted_here(raised), _HOSTILE_MARKER)
 
 
 def test_a_failed_delete_is_the_ports_own_error_and_holds_no_stored_value(tmp_path, monkeypatch):

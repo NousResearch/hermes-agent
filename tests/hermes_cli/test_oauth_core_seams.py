@@ -148,6 +148,44 @@ def test_targeted_logout_matches_declared_subject_extra_keys(monkeypatch, tmp_pa
     assert [e.id for e in load_pool(provider).entries()] == ["b2"]
 
 
+def test_plugin_single_use_first_add_in_named_profile_lands_in_the_profile(monkeypatch, tmp_path, request):
+    """A plugin declaring ``single_use_refresh_token`` gets the same profile-scoped first login as the
+    built-in single-use providers: with no rows in the profile or root, ``add_entry`` keeps the row in
+    the profile store instead of sending it to the update-only root merge, which drops it."""
+    import json
+
+    import hermes_constants
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+    from hermes_cli.profiles import create_profile
+
+    def use(home):
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        hermes_constants._default_hermes_root_memo = None  # type: ignore[attr-defined]
+        hermes_cli.auth._global_auth_store_cache = None
+        hermes_cli.auth._oauth_heal_clean_marks.clear()
+
+    root = tmp_path / "hermes-root"
+    root.mkdir()
+    (tmp_path / "fakehome").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "fakehome"))
+    slug = "test-single-use-plugin"
+    _register(request, ProviderProfile(name=slug, auth_type="oauth_external", single_use_refresh_token=True))
+    root_file = root / "auth.json"
+    root_file.write_text(json.dumps({"version": 1, "providers": {}, "credential_pool": {}}))
+    use(root)
+    kid = create_profile("kid")
+    root_before = root_file.read_bytes()
+
+    use(kid)
+    load_pool(slug).add_entry(PooledCredential(
+        provider=slug, id="fresh1", label="mine", auth_type=AUTH_TYPE_OAUTH, priority=0,
+        source=pkce.POOL_SOURCE, access_token="at-fresh", refresh_token="rt-fresh"))
+
+    assert [e.id for e in load_pool(slug).entries()] == ["fresh1"]
+    assert [r["id"] for r in json.loads((kid / "auth.json").read_text())["credential_pool"][slug]] == ["fresh1"]
+    assert root_file.read_bytes() == root_before
+
+
 # --- 4. DEAD rows never count as refreshable -----------------------------------------------------
 
 @pytest.mark.parametrize("dead", [False, True])

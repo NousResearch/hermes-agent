@@ -13,7 +13,7 @@ COPY entrypoint.sh /usr/local/bin/tars-tor-entrypoint
 # Protege contra checkout com CRLF no Windows.
 RUN sed -i 's/\r$//' /etc/tor/torrc /etc/privoxy/config /usr/local/bin/tars-tor-entrypoint \
     && chmod 0755 /usr/local/bin/tars-tor-entrypoint \
-    && tor --verify-config -f /etc/tor/torrc \
+    && su-exec tor tor --verify-config -f /etc/tor/torrc \
     && privoxy --config-test /etc/privoxy/config
 
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/tars-tor-entrypoint"]

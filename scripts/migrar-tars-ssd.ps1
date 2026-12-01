@@ -203,6 +203,10 @@ if (-not $distroExists) {
     if (-not $DryRun) { Remove-Item -LiteralPath $rootfs -Force }   # arquivo temporário criado acima
     Write-Ok "distro criada; disco: $WslDir\ext4.vhdx"
 }
+# A imagem slim não traz certificados de CA; sem eles o docker CLI da distro não obtém tokens dos
+# registries durante o build (x509: certificate signed by unknown authority).
+Invoke-Tars @('sh', '-c', 'test -s /etc/ssl/certs/ca-certificates.crt || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates)') | Out-Null
+Write-Ok "certificados de CA presentes na distro '$Distro'"
 Write-Warn2 "Ligue a integração do Docker na distro: Docker Desktop > Settings > Resources > WSL integration > '$Distro' > Apply & restart."
 if (-not $DryRun) {
     do {

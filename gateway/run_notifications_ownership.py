@@ -24,6 +24,14 @@ def _delegate_parent(config) -> str:
     return parent if isinstance(parent, str) and parent.strip() else ""
 
 
+def _ended_by_takeover(row, saved_route) -> bool:
+    """*row* is the chat a stale worker route took over: it ended ``session_switch`` once that worker had
+    started, the stamp the takeover itself writes (``_poisoned_route_owner``'s rule), so the turn hands the
+    route back to it rather than treating the switch as the user leaving."""
+    return (saved_route is not None and row.end_reason == "session_switch"
+            and row.ended_at >= saved_route[1].started_at)
+
+
 def _is_execution_transcript(source, created_source, config) -> bool:
     """A markerless row is a subagent's execution transcript when it runs as one, or was created as one
     and no chat has since owned it: the peer stamp rewrites ``source`` to the chat platform, while
@@ -127,8 +135,9 @@ class GatewayNotificationOwnershipMixin:
     async def _lookup_completion_owner(self, session_id: str, current_session_id: str = ""):
         """Nonmutating delegation proof shared by preflight and route resolution.
 
-        A current route is an ownership boundary unless it names a subagent row no chat owns: the
-        turn's route heal moves off such a row, so the walk climbs past it the same way.
+        A current route is an ownership boundary unless it names a marked subagent row no chat owns:
+        the turn's route heal moves off such a row to its proven owner, so the walk climbs its marker
+        the same way, and a markerless one is dropped.
         Generic parent pointers also describe compression and branches; only
         ``_delegate_from`` authorizes walking out of an execution transcript.
         """
@@ -157,7 +166,8 @@ class GatewayNotificationOwnershipMixin:
                 return "terminal", session_id, None
             # User closure is a boundary at EVERY hop, including execution rows.
             # Ordinary delegate completion may still follow provenance to its owner.
-            if row.ended_at and row.end_reason in _USER_BOUNDARY_END_REASONS:
+            if (row.ended_at and row.end_reason in _USER_BOUNDARY_END_REASONS
+                    and not _ended_by_takeover(row, saved_route)):
                 return "terminal", session_id, row
             config = row.model_config
             if session_id == current_session_id:

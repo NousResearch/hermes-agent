@@ -57,7 +57,7 @@ def test_oneshot_resume_keeps_the_pinned_interactive_tool_bytes(monkeypatch, con
     # neither the one-shot delegate_task variant nor the one-shot clarify gate may rewrite or drop a pinned tool;
     # a clarify the user's config disables since the pin still drops, as it would for an interactive resume. That
     # drop already moved tools[], so delegate_task, whose text names clarify, takes this build's definition there.
-    from tools.mcp_tool_agent import restore_agent_tool_prefix, tool_pin_version
+    from agent.tool_snapshot import restore_agent_tool_prefix, tool_pin_version
 
     interactive = _built_agent(monkeypatch, oneshot=False)
     oneshot = _built_agent(monkeypatch, oneshot=True, disabled=["clarify"] if config_disables_clarify else None)

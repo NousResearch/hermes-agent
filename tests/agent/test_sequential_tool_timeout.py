@@ -38,7 +38,7 @@ def _deterministic_worker_start(monkeypatch):
     generous headroom to reach the dispatch — which is the behavior these
     tests mean to pin.
     """
-    from tools import daemon_pool
+    from agent import daemon_pool
 
     real_executor = daemon_pool.DaemonThreadPoolExecutor
 

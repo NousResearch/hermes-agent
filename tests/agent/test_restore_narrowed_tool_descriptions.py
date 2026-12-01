@@ -11,7 +11,7 @@ import json
 import types
 
 import model_tools
-from tools import mcp_tool_agent
+from agent import tool_snapshot as mcp_tool_agent
 
 PINNED = ["terminal", "file", "code_execution"]
 

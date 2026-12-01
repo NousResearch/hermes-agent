@@ -89,8 +89,9 @@ def test_hermes_usage_names_and_logs_the_http_status_of_a_rejected_fetch(capsys,
     assert any("HTTP 401" in record.getMessage() for record in caplog.records)
 
 
-def test_hermes_usage_names_an_exhausted_codex_pool_not_a_missing_credential(tmp_path, capsys, monkeypatch):
-    # A configured row in a usage-limit cooldown is "unavailable", never "no credential".
+def test_hermes_usage_names_an_exhausted_codex_pool_not_a_missing_credential(tmp_path, capsys, caplog, monkeypatch):
+    # A configured row in a usage-limit cooldown is "unavailable", never "no credential", and an
+    # expected cooldown is not logged as a WARNING on every background refresh.
     import base64
     import time
 
@@ -117,3 +118,4 @@ def test_hermes_usage_names_an_exhausted_codex_pool_not_a_missing_credential(tmp
     assert code == 1 and out == ""
     assert "no credential is configured" not in err
     assert "every configured credential is cooling down or disabled" in err
+    assert not [r for r in caplog.records if r.levelno >= 30 and "Account usage fetch failed" in r.getMessage()]

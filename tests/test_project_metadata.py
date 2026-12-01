@@ -49,21 +49,24 @@ def test_wake_dependencies_and_runtime_gate_agree_on_supported_targets():
 
 def test_direct_overrides_preserve_the_declared_exact_version():
     from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
 
     root = Path(__file__).resolve().parents[1]
     metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8-sig"))
     locked = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8-sig"))
-    direct = {req.name: req for spec in metadata["project"]["dependencies"]
+    # uv.lock records normalized names; pyproject keeps the declared spelling (Pillow).
+    direct = {canonicalize_name(req.name): req for spec in metadata["project"]["dependencies"]
               if (req := Requirement(spec)).specifier}
     for spec in metadata["tool"]["uv"].get("override-dependencies", []):
         override = Requirement(spec)
-        requirement = direct.get(override.name)
+        name = canonicalize_name(override.name)
+        requirement = direct.get(name)
         if requirement is None or not any(s.operator == "==" for s in requirement.specifier):
             continue
         assert override.specifier == requirement.specifier, (
             f"{override.name}: override {override.specifier} contradicts exact requirement {requirement.specifier}"
         )
-        versions = {row["version"] for row in locked["package"] if row["name"] == override.name}
+        versions = {row["version"] for row in locked["package"] if canonicalize_name(row["name"]) == name}
         assert versions and all(version in requirement.specifier for version in versions)
 
 
@@ -115,10 +118,11 @@ def test_lazy_installable_extras_excluded_from_all():
         "voice",  # faster-whisper / sounddevice / numpy (composes stt-whisper + audio-io)
         "stt-whisper",
         "modal", "daytona", "vercel",
-        "messaging", "slack", "matrix", "dingtalk", "feishu",
+        "messaging", "slack", "matrix", "feishu",
         "telegram", "discord",
         "wake", "wake-openwakeword", "wake-sherpa", "wake-porcupine",
         "google-chat",
+        "keychain",  # keyring — vault key in the OS keychain, installed by `hermes vault key migrate`
         "mistral",  # mistralai — Voxtral STT/TTS, lazy-installed (stt.mistral / tts.mistral)
     }
     all_extra_specs = optional_dependencies["all"]
@@ -174,16 +178,3 @@ def test_extras_pin_each_package_at_one_version():
         "extras pin the same package at different versions — uv sync would "
         f"resolve whichever wins and silently downgrade the other: {drift}"
     )
-
-
-
-
-
-
-def test_dingtalk_extra_includes_qrcode_for_qr_auth():
-    """DingTalk's QR-code device-flow auth (hermes_cli/dingtalk_auth.py)
-    needs the qrcode package."""
-    optional_dependencies = _load_optional_dependencies()
-
-    dingtalk_extra = optional_dependencies["dingtalk"]
-    assert any(dep.startswith("qrcode") for dep in dingtalk_extra)

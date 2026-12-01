@@ -46,26 +46,24 @@ Each call creates a `ToolEntry` stored in the singleton `ToolRegistry._tools` di
 
 ### Discovery: `discover_builtin_tools()`
 
-When `model_tools.py` is imported, it calls `discover_builtin_tools()` from `tools/registry.py`. This function scans every `tools/*.py` file using AST parsing to find modules that contain top-level `registry.register()` calls, then imports them:
+When `model_tools.py` is imported, it calls `discover_builtin_tools()` from `tools/registry.py`. This function imports every module named in `_TOOL_MODULES`, the list of built-in tool modules, in order:
 
 ```python
 # tools/registry.py (simplified)
-def discover_builtin_tools(tools_dir=None):
-    tools_path = Path(tools_dir) if tools_dir else Path(__file__).parent
-    for path in sorted(tools_path.glob("*.py")):
-        if path.name in {"__init__.py", "registry.py", "mcp_tool.py"}:
-            continue
-        if _module_registers_tools(path):  # AST check for top-level registry.register()
-            importlib.import_module(f"tools.{path.stem}")
+_TOOL_MODULES = ("tools.browser_cdp_tool", "tools.clarify_tool", ...)
+
+def discover_builtin_tools():
+    for name in _TOOL_MODULES:
+        importlib.import_module(name)
 ```
 
-This auto-discovery means new tool files are picked up automatically — no manual list to maintain. The AST check only matches top-level `registry.register()` calls (not calls inside functions), so helper modules in `tools/` are not imported.
+Nothing is scanned at startup. `scripts/check_tool_discovery.py`, part of `just check`, parses every tracked file under `tools/` and fails when a module with a top-level `registry.register()` call is missing from the list, or a listed module registers nothing. Helper modules in `tools/` are not listed and not imported.
 
 Each import triggers the module's `registry.register()` calls. Errors in optional tools (e.g., missing `fal_client` for image generation) are caught and logged — they don't prevent other tools from loading.
 
 After core tool discovery, MCP tools and plugin tools are also discovered:
 
-1. **MCP tools** — `tools.mcp_tool_discovery.discover_mcp_tools()` (re-exported by the `tools.mcp_tool` facade) reads MCP server config and registers tools from external servers.
+1. **MCP tools** — `tools.mcp.discovery.discover_mcp_tools()` (re-exported by the `tools.mcp.client` facade) reads MCP server config and registers tools from external servers.
 2. **Plugin tools** — `hermes_cli.plugins.discover_plugins()` loads user/project/pip plugins that may register additional tools.
 
 ## Tool availability checking (`check_fn`)
@@ -74,7 +72,7 @@ Each tool can optionally provide a `check_fn` — a callable that returns `True`
 
 - **API key present** — e.g., `lambda: bool(os.environ.get("SERP_API_KEY"))` for web search
 - **Service running** — e.g., checking if the Honcho server is configured
-- **Binary installed** — e.g., verifying `playwright` is available for browser tools
+- **Dependency installed** — e.g., verifying `browser-harness` is importable for `browser_exec`
 
 When `registry.get_definitions()` builds the schema list for the model, it runs each tool's `check_fn()`:
 
@@ -115,7 +113,7 @@ The main entry point is `model_tools.get_tool_definitions(enabled_toolsets, disa
 
 4. **Registry filtering** — the resolved tool name set is passed to `registry.get_definitions()`, which applies `check_fn` filtering and returns OpenAI-format schemas.
 
-5. **Dynamic schema patching** — after filtering, `execute_code` and `browser_navigate` schemas are dynamically adjusted to only reference tools that actually passed filtering (prevents model hallucination of unavailable tools).
+5. **Dynamic schema patching** — after filtering, schemas such as `execute_code`, `browser_cdp` and `delegate_task` are dynamically adjusted to only reference tools that actually passed filtering (prevents model hallucination of unavailable tools).
 
 ### Legacy toolset names
 
@@ -144,7 +142,7 @@ registry.dispatch(name, args, **kwargs)
     ↓
 Look up ToolEntry by name
     ↓
-[Async handler?] → bridge via _run_async()
+[Async handler?] → bridge via run_async()
 [Sync handler?]  → call directly
     ↓
 Return result string (or JSON error)
@@ -175,7 +173,7 @@ These tools' schemas are still registered in the registry (for `get_tool_definit
 
 ### Async bridging
 
-When a tool handler is async, `_run_async()` bridges it to the sync dispatch path:
+When a tool handler is async, `run_async()` bridges it to the sync dispatch path:
 
 - **CLI path (no running loop)** — uses a persistent event loop to keep cached async clients alive
 - **Gateway path (running loop)** — spins up a disposable thread with `asyncio.run()`
@@ -212,10 +210,10 @@ The terminal system supports multiple backends:
 - local
 - docker
 - ssh
-- singularity
 - modal
 - daytona
 - vercel_sandbox
+- plugin backends registered through `ctx.register_terminal_environment_provider` (e.g. `singularity`)
 
 It also supports:
 

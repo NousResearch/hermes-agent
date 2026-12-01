@@ -9,6 +9,7 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $sidebarShowAllSessions } from '@/store/layout'
+import type { AgentProfileRoute } from '@/store/profile'
 import { fetchProjectSessions } from '@/store/projects'
 
 import {
@@ -25,6 +26,7 @@ import {
 } from '../chrome'
 import { shellOwnsPress } from '../reorderable-list'
 
+import { ownedNewSessionHandlers } from './gateway-project-rows'
 import {
   expandedProjectSessions,
   latestProjectSessions,
@@ -102,7 +104,8 @@ function ProjectShowLessRow({
 interface ProjectOverviewRowProps {
   project: SidebarProjectTree
   onEnter?: (id: string) => void
-  onNewSession?: (path: null | string) => void
+  /** `owner` is set for a project another gateway owns: the session starts there. */
+  onNewSession?: (path: null | string, owner?: AgentProfileRoute) => void
   /** Drag the project's "+" onto a chat zone: create a new session pinned to
    *  this project's cwd, placed exactly where it's dropped. */
   onNewSessionSplit?: NewSessionSplitHandler
@@ -126,8 +129,8 @@ interface ProjectOverviewRowProps {
 export function ProjectOverviewRow({
   project,
   onEnter,
-  onNewSession,
-  onNewSessionSplit,
+  onNewSession: onNewSessionIn,
+  onNewSessionSplit: onNewSessionSplitIn,
   renderRows,
   activeProjectId,
   previewSessions,
@@ -142,6 +145,7 @@ export function ProjectOverviewRow({
   const { t } = useI18n()
   const s = t.sidebar
   const isActive = project.id === activeProjectId
+  const { onNewSession, onNewSessionSplit } = ownedNewSessionHandlers(project, onNewSessionIn, onNewSessionSplitIn)
   const [open, toggleOpen] = useWorkspaceNodeOpen(project.id)
   // The appearance popover anchors here (the full row) so it opens flush with
   // the sidebar's content edge regardless of which side the sidebar is on.

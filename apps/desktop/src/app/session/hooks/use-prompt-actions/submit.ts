@@ -1,4 +1,4 @@
-import type { PromptSubmitResult } from '@hermes/shared'
+import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
@@ -63,10 +63,13 @@ import {
   acquireSubmitInFlight,
   type GatewayRequest,
   inlineErrorMessage,
+  isAdmittedSubmissionConflict,
   isForwardedReceipt,
   isProviderSetupError,
   isSessionBusyError,
+  isSessionNotFoundError,
   isTargetSessionBusy,
+  isVoiceStoppedReceipt,
   ownershipErrorSurface,
   refusalDroppedImages,
   releaseSubmitInFlight,
@@ -196,6 +199,8 @@ type SubmitReceipt = Pick<PromptSubmitResult, 'forwarded' | 'user_row_id'> & {
   submission_id?: string
   session_id?: string
   status?: string
+  /** TUI-26: the owner ended the session's voice chat on a typed stop phrase and admitted nothing. */
+  voice_stopped?: boolean
 }
 
 /** A refusal the backend issued before admitting anything, so an identityless retry cannot duplicate a turn. */
@@ -510,7 +515,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         : captured
 
       let requestGateway = destination.requestGateway
-      const submissionId = retained?.id ?? options?.submission_id ?? crypto.randomUUID()
+      const submissionId = retained?.id ?? options?.submission_id ?? randomUuid()
 
       let startingStoredSessionId = routedSessionNeedsResume
         ? routedStoredSessionId
@@ -1155,6 +1160,12 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 try {
                   return await requestGateway<SubmitReceipt>('prompt.submit', params, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
                 } catch (error) {
+                  // A retry whose payload no longer matches its admitted original (an attachment send
+                  // offered back as text) is that original: settled as the dedupe it is, no new turn.
+                  if (isAdmittedSubmissionConflict(error)) {
+                    return { status: 'terminal', submission_id: submissionId }
+                  }
+
                   // 4094 is an explicit PRE-admission capability refusal; 4000 is the
                   // legacy `hermes serve` contract refusing `submission_id` as an unknown
                   // key (version skew) before any handler ran. Both are pre-admission and
@@ -1168,11 +1179,25 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   await writePreparedSubmission(retryKey, prepared)
                   const { submission_id: _id, ...legacyParams } = params
 
-                  const result = await requestGateway<SubmitReceipt>(
-                    'prompt.submit',
-                    legacyParams,
-                    PROMPT_SUBMIT_REQUEST_TIMEOUT_MS
-                  )
+                  let result: SubmitReceipt
+
+                  try {
+                    result = await requestGateway<SubmitReceipt>(
+                      'prompt.submit',
+                      legacyParams,
+                      PROMPT_SUBMIT_REQUEST_TIMEOUT_MS
+                    )
+                  } catch (legacyError) {
+                    // "session not found" is refused before admission: nothing ran under this identityless
+                    // send, so the stale-runtime recovery below may offer it again on the recovered runtime
+                    // (a queued message drained right after its backend restarted).
+                    if (isSessionNotFoundError(legacyError)) {
+                      prepared.legacyAttempted = false
+                      await writePreparedSubmission(retryKey, prepared)
+                    }
+
+                    throw legacyError
+                  }
 
                   legacyAccepted = true
 
@@ -1210,6 +1235,15 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // Validate the admission receipt and bind it to the optimistic bubble.
           // Returns false when the receipt is not this send's admission.
           const applySubmitReceipt = (result: SubmitReceipt, receiptSessionId: string): boolean => {
+            if (isVoiceStoppedReceipt(result)) {
+              // Settled with no turn: the stop phrase ended the voice chat another viewer runs. No
+              // turn holds the bubble, so it goes, and nothing is tracked as pending.
+              dropOptimistic(receiptSessionId)
+              releaseBusy()
+
+              return true
+            }
+
             if (
               !legacyAccepted &&
               ((result?.submission_id ?? result?.admission_id) !== submissionId ||

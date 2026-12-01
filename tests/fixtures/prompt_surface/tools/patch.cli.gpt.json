@@ -5,7 +5,7 @@
     "properties": {
       "mode": {
         "default": "replace",
-        "description": "Edit mode. 'replace' (default): requires path + old_string + new_string. 'patch': requires patch content only.",
+        "description": "Edit mode. 'replace': requires path + old_string + new_string. 'patch': requires patch content only.",
         "enum": [
           "replace",
           "patch"
@@ -30,7 +30,7 @@
       },
       "replace_all": {
         "default": false,
-        "description": "Replace all occurrences instead of requiring a unique match (default: false)",
+        "description": "Replace all occurrences instead of requiring a unique match",
         "type": "boolean"
       }
     },

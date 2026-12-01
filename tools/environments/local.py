@@ -6,6 +6,7 @@ import ntpath
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -13,21 +14,32 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
 from hermes_constants import get_process_hermes_home
-from tools.environments.base import BaseEnvironment
+from tools.environments.base import BaseEnvironment, _SHELL_ENV_NAME_RE
 from tools.environments.base_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.process_identity import own_process_groups, release_process_groups
+from gateway import systemd_scope
+from gateway.status import _pid_exists
+from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from tools.environments.local_env_policy import (
-    _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST, _HERMES_PROVIDER_ENV_FORCE_PREFIX,
+    _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
+    _HERMES_PROVIDER_ENV_FORCE_PREFIX,
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
-    _home_adapter_secret_env, _matches_terminal_first_party_prefix, _plugin_terminal_env_strip_keys,
-    _registered_adapter_secret_env, _registry_adapter_secret_env,
-    strip_profile_gate_env)
+    _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
+    _plugin_terminal_env_strip_keys,
+    _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
+    DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from tools.environments.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
+from tools.environments.base_session_env import (
+    _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
+from tools.environments.local_secret_handoff import SecretHandoff, profile_secret_names
+from hermes_cli._startup_fast import project_root_str
 
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -190,6 +202,31 @@ def _quote_bash_path(path: str) -> str:
     return shlex.quote(_bash_safe_path(path))
 
 
+_STAGED_COMMAND_VAR = "__hermes_staged_command"
+
+
+def _stage_bash_command(cmd_string: str, temp_dir: str) -> tuple[str, str]:
+    """Write *cmd_string* to a file in *temp_dir*; return ``(path, wrapper)`` where the short
+    ``bash -c`` *wrapper* runs it with stdin, positional parameters and status intact.
+    The file unlinks itself before user code runs. A file bash cannot read fails the command
+    with 126 and says so: a bare ``eval "$(< file)"`` evaluated nothing and returned 0."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", delete=False,
+        dir=temp_dir, prefix="hermes-command-", suffix=".sh",
+    ) as script:
+        try:
+            quoted = _quote_bash_path(script.name)
+            script.write(f"unset {_STAGED_COMMAND_VAR}; command rm -f -- {quoted}\n{cmd_string}")
+        except BaseException:
+            script.close()
+            os.unlink(script.name)
+            raise
+    unreadable = shlex.quote(f"hermes: staged command {script.name} is missing or unreadable")
+    wrapper = (f'if {_STAGED_COMMAND_VAR}="$(< {quoted})"; then eval "${_STAGED_COMMAND_VAR}"; '
+               f"else printf '%s\\n' {unreadable} >&2; (exit 126); fi")
+    return script.name, wrapper
+
+
 def _cwd_usable(path: str) -> bool:
     """True when *path* is a directory this process can actually chdir into
     (``isdir`` alone passes ``/root`` for a non-root user; ``Popen(cwd=)`` then dies)."""
@@ -245,18 +282,29 @@ def _inject_session_context_env(env: dict) -> None:
     Cross-session leak guard: the vars' last-writer-wins ``os.environ`` mirror may
     belong to another turn on a concurrent multi-session host, so once the session
     context is engaged ContextVars are authoritative — a bound value (incl. "") wins
-    and an _UNSET var is STRIPPED, not inherited. An unengaged CLI keeps the mirror."""
+    and an _UNSET var is STRIPPED, not inherited. An unengaged CLI keeps the mirror.
+    Then the plugins' values for the child's own session (``ctx.register_session_env``), minus
+    every name :func:`_scrub_credentials` strips (Tier 1, incl. backend ``strip_env_keys``, and
+    Tier 2), so a value never puts back a credential the scrub removed; ``None`` unsets a name."""
     try:
-        from gateway.session_context import _UNSET, _VAR_MAP, session_context_engaged
+        from gateway.session_context import (
+            _UNSET, _VAR_MAP, _bound_session_value, session_context_engaged)
     except Exception:
         return
     _engaged = session_context_engaged()
-    for var_name, var in _VAR_MAP.items():
-        value = var.get()
+    for var_name in _VAR_MAP:
+        value = _bound_session_value(var_name)
         if value is not _UNSET:
             env[var_name] = "" if value is None else str(value)
         elif _engaged:
             env.pop(var_name, None)
+    from hermes_cli.plugins_session_env import resolve_session_env
+    if plugin_env := resolve_session_env(env.get("HERMES_SESSION_ID", "")):
+        for name, value in _scrub_credentials(plugin_env, inherit_credentials=False).items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
 
 
 def _filter_secret_env(
@@ -272,7 +320,7 @@ def _filter_secret_env(
     except Exception:
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
-    registered = _registered_adapter_secret_env()
+    registered = _registered_adapter_secret_env() | _home_declared_key_env()
     for key, value in items.items():
         if key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX):
             if not unwrap_force:
@@ -300,6 +348,7 @@ def _finalize_child_env(env: dict) -> dict:
     _apply_profile_home(env)
     _inject_session_context_env(env)
     _strip_hermes_owned_pythonpath_and_runtime_markers(env)
+    strip_supervised_process_identity(env)
     _apply_windows_msys_bash_env_defaults(env)
     from agent.delegation_context import delegated_child_subprocess_env
     return delegated_child_subprocess_env(env)
@@ -311,7 +360,8 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
     for children of a systemd/cron-launched gateway), then apply the shared guards."""
     out: dict[str, str] = {}
     for items, unwrap_force in parts:
-        _filter_secret_env(items, out, unwrap_force=unwrap_force, plugin_strip=plugin_strip)
+        _filter_secret_env(drop_bridge_markers(dict(items)), out, unwrap_force=unwrap_force,
+                           plugin_strip=plugin_strip)
     # Declared names the bound profile scope holds but the process env never did (a routed
     # profile's own .env / sources) — the filter above can only see names already present.
     # Unguarded on purpose: a scope/config failure here must be loud, not silently drop the
@@ -365,7 +415,8 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     # itself is case-insensitive, so a lowercase-stored ``gh_token`` IS GH_TOKEN.
     home_secrets = _home_adapter_secret_env()  # one manifest stamp per scrub
     strip_folded = _ALWAYS_STRIP_FOLDED | {k.upper() for k in _plugin_terminal_env_strip_keys()} | home_secrets
-    registered = _registry_adapter_secret_env()  # home_secrets already strip above
+    registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
+    drop_bridge_markers(env)
     for key in list(env):
         if (key.upper() in strip_folded
                 or (not inherit_credentials and _is_provider_env_blocklisted(key, registered))
@@ -381,9 +432,10 @@ def build_subprocess_env(
     strip_launch_profile: bool = False) -> dict[str, str]:
     """Single factory for child-process envs. ``base=None`` snapshots ``os.environ``.
     ``scrub_secrets=True`` -> :func:`_sanitize_subprocess_env` (profile home inherent,
-    ``inherit_profile_home`` ignored). ``scrub_secrets=False`` keeps the base
-    byte-for-byte (git credential flows, ``bws``/``op``); ``inherit_profile_home``
-    bridges HERMES_HOME + HOME and ``extra`` is applied last so caller overrides win.
+    ``inherit_profile_home`` ignored). ``scrub_secrets=False`` keeps the base's secrets
+    (git credential flows, ``bws``/``op``); ``inherit_profile_home``
+    bridges HERMES_HOME + HOME and ``extra`` is applied last so caller overrides win. Both modes
+    drop the supervised process's own identity (:func:`strip_supervised_process_identity`).
     ``strip_launch_profile`` drops the LAUNCH profile's ``.env`` residue from the base first
     (:func:`strip_launch_profile_env`; a no-op unless a routed home is active) so a child that
     acts for a routed profile sees only that profile's declared names, never the launch profile's.
@@ -407,13 +459,15 @@ def build_subprocess_env(
         _apply_profile_home(env)
     if extra:
         env.update(extra)
+    strip_supervised_process_identity(env)
     from agent.delegation_context import delegated_child_subprocess_env
     return delegated_child_subprocess_env(env)
 
 
 def served_profile_child_env(
     base: Mapping[str, str] | None = None, *, target_home: str | Path | None = None,
-    inherit_credentials: bool = False,
+    inherit_credentials: bool = False, own_profile: bool | None = None,
+    template_env: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Child env for a process that acts FOR the active (possibly served) profile: ``hermes -p X``
     workers, ``key_cmd`` helpers, browser drivers. The process env is the LAUNCH profile's. When the
@@ -429,21 +483,44 @@ def served_profile_child_env(
     (``get_secret``'s fail-closed contract): minting with the launch environ would sign in as the wrong
     profile. ``False`` keeps the provider scrub; the caller re-adds the few keys the child needs via
     ``get_secret``. ``target_home`` defaults to the active override; ``base`` replaces the
-    ``hermes_subprocess_env`` snapshot."""
+    ``hermes_subprocess_env`` snapshot. The deployment's launch stamps (``DEPLOYMENT_STAMP_ENV``) are
+    removed last, whatever *base* or the profile overlay carried. ``own_profile`` is whether the target is the
+    launch profile, for a caller that decided it by another rule (the plugin host, by the key the process
+    remembered for its own path); by default ``_is_routed_home`` answers by where the process's own path
+    leads now. It decides the launch-residue strip, the credential scrub, the overlay's templates, the
+    bootstrap tokens and the bridge markers. ``template_env`` is what the launch profile's ``.env`` templates
+    resolve against in place of the live env (the plugin host passes the frozen env its launcher used)."""
+    return drop_deployment_stamps(_profile_child_env(base, target_home, inherit_credentials, own_profile,
+                                                     template_env))
+
+
+def drop_deployment_stamps(env: dict[str, str]) -> dict[str, str]:
+    """Remove ``DEPLOYMENT_STAMP_ENV`` from *env* in place, any casing (a Windows env block is not
+    case-sensitive), for a child built from an unscrubbed base that is not a gateway."""
+    for name in [key for key in env if key.upper() in DEPLOYMENT_STAMP_ENV]:
+        del env[name]
+    return env
+
+
+def _profile_child_env(
+    base: Mapping[str, str] | None, target_home: str | Path | None, inherit_credentials: bool,
+    own_profile: bool | None = None, template_env: dict[str, str] | None = None,
+) -> dict[str, str]:
     from agent.secret_scope import (
         UnscopedSecretError, build_profile_secret_scope, current_secret_scope, is_multiplex_active)
     from hermes_constants import apply_scratch_tmp_env, get_hermes_home_override
     env = dict(base) if base is not None else hermes_subprocess_env(inherit_credentials=inherit_credentials)
     target = str(target_home or get_hermes_home_override() or "")
+    routed = bool(target) and (_is_routed_home(target) if own_profile is None else not own_profile)
     if target:
         env["HERMES_HOME"] = target
         apply_scratch_tmp_env(env)  # TMPDIR follows the served home, like HOME does
-        if _is_routed_home(target):
-            strip_launch_profile_env(env, target)
+        if routed:
+            strip_launch_profile_env(env, target, routed=True)
             _scrub_credentials(env, inherit_credentials=False)
     if inherit_credentials:
         if target:
-            secrets = build_profile_secret_scope(Path(target))
+            secrets = build_profile_secret_scope(Path(target), process_home=own_profile, template_env=template_env)
         else:
             secrets = current_secret_scope()
             if secrets is None and is_multiplex_active():
@@ -452,7 +529,51 @@ def served_profile_child_env(
                     "no profile secret scope bound while multiplexing is on; the child would inherit the "
                     "launch profile's credentials. Bind the profile scope (or pass target_home) at the spawn site.")
         env.update((k, v) for k, v in (secrets or {}).items() if v is not None)
+        if not (routed if target else secrets is not None):
+            _restore_bootstrap_tokens(env, os.environ if base is None else base)
+    _carry_bridge_markers(env, base if base is not None else os.environ, own_profile=not routed)
     return env
+
+
+def keep_deployment_stamps(env: dict, source: Mapping[str, str] | None = None) -> dict:
+    """Put the deployment's launch stamps (``DEPLOYMENT_STAMP_ENV``) from *source* (the process env)
+    into the env of a gateway this process starts, where the scrub removed them. A value already in
+    *env* (the target profile's own ``GATEWAY_RELAY_SLEEP_URL``) is kept."""
+    source = os.environ if source is None else source
+    for name in DEPLOYMENT_STAMP_ENV:
+        if source.get(name) and not env.get(name):
+            env[name] = source[name]
+    return env
+
+
+def _carry_bridge_markers(env: dict, source: Mapping[str, str], *, own_profile: bool) -> None:
+    """Keep a YAML-bridge ownership marker only on a child that serves the launch profile itself and
+    still holds the exact value the marker's digest names: that child (a daemon restart) re-bridges
+    the same ``config.yaml`` and must know which inherited values are the bridge's to refresh. A child
+    for any other profile, or one whose scrub dropped or replaced the value, never sees a marker."""
+    for key in [k for k in env if k.upper().startswith(BRIDGED_ENV_MARKER_PREFIX)]:
+        del env[key]
+    if not own_profile:
+        return
+    for key, digest in source.items():
+        name = key[len(BRIDGED_ENV_MARKER_PREFIX):]
+        if key.startswith(BRIDGED_ENV_MARKER_PREFIX) and name and bridged_env_digest(env.get(name)) == digest:
+            env[key] = digest
+
+
+def _restore_bootstrap_tokens(env: dict[str, str], source: Mapping[str, str]) -> None:
+    """A credentialed child of the launch home (a gateway it starts, a ``key_cmd`` helper such as
+    ``op read``) authenticates to the home's vault itself, so it keeps the bootstrap token the Tier-1
+    scrub removed, from the process env (systemd, Docker ``-e``) or ``.env`` (an overlay wins)."""
+    for name in _secret_source_bootstrap_env():
+        if name not in env and source.get(name):
+            env[name] = source[name]
+
+
+def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Child env for a gateway this process starts on *target_home*: that profile's environment,
+    with each launch stamp it lacks filled from *base* (``keep_deployment_stamps``)."""
+    return keep_deployment_stamps(_profile_child_env(base, target_home, True), os.environ if base is None else base)
 
 
 def host_gateway_child_env(
@@ -465,9 +586,7 @@ def host_gateway_child_env(
     multiplexer that owns the primary adapter map.
     """
     from hermes_constants import get_default_hermes_root
-    return served_profile_child_env(
-        base=base, target_home=get_default_hermes_root(), inherit_credentials=True,
-    )
+    return gateway_child_env(get_default_hermes_root(), base)
 
 
 def _is_routed_home(target_home: str | Path) -> bool:
@@ -475,15 +594,17 @@ def _is_routed_home(target_home: str | Path) -> bool:
 
     Same launch-home identity as ``agent.secret_scope.serves_routed_profile()``: under a host that
     mirrors the served profile into ``HERMES_HOME``, the live env var names the served home and the
-    launch residue would never be stripped from that profile's child env."""
-    from hermes_constants import get_routing_process_hermes_home
+    launch residue would never be stripped from that profile's child env. Compares through
+    ``hermes_home_key`` like ``secret_scope._is_process_home`` (one identity seam, one cache, no
+    per-call ``Path.resolve()``; #145022)."""
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
     try:
-        return Path(target_home).resolve() != get_routing_process_hermes_home().resolve()
+        return hermes_home_key(target_home) != hermes_home_key(get_routing_process_hermes_home())
     except OSError:
         return True
 
 
-def strip_launch_profile_env(env: dict, target_home: str | Path | None = None) -> dict:
+def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *, routed: bool | None = None) -> dict:
     """Drop the LAUNCH profile's residue from a child env built for another served profile.
     ``os.environ`` holds the default profile's ``.env`` and its bridged ``TERMINAL_*`` settings;
     the secret scrub removes credentials but not settings (``HERMES_MODEL``, ``TERMINAL_ENV``,
@@ -492,11 +613,12 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None) -
     defaults to the active home override; no-op when there is no target or the target IS the
     launch profile. The authority test is "does this task serve a routed home", not "is the
     gateway-wide multiplex flag on": the Desktop/dashboard backend serves ``?profile=B`` by
-    installing a HERMES_HOME override without that flag."""
+    installing a HERMES_HOME override without that flag. *routed* is that answer from a caller that
+    decided it by another rule (``served_profile_child_env``'s *own_profile*)."""
     from agent.secret_scope import _is_global_env, load_env_file
     from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home
     target = target_home or get_hermes_home_override()
-    if not target or not _is_routed_home(target):
+    if not target or not (_is_routed_home(target) if routed is None else routed):
         return env
     launch_home = get_routing_process_hermes_home()
     from hermes_cli.config import TERMINAL_CONFIG_ENV_MAP
@@ -511,14 +633,18 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None) -
     # LAUNCH profile's source supplied is not the target profile's to see; the caller's scope
     # overlay puts back exactly the ones the target's own sources supply. The administrator-managed
     # .env is NOT residue: its values are policy for every profile (``_apply_managed_env`` applies
-    # it last, with override, so it beats the user's own .env) — leave them in place.
+    # it last, with override, so it beats the user's own .env) — leave them in place. Neither is
+    # the config backend's deployment (which backend, which plane, which instance): it is the
+    # instance's, and a child without it reads the target profile's config from another backend.
+    from hermes_cli.config_backend import deployment_env_names
     from hermes_cli.env_loader import launch_dotenv_keys, managed_dotenv_keys, source_supplied_names
-    managed_names = {key.upper() for key in managed_dotenv_keys()}
+    managed_names = {key.upper() for key in managed_dotenv_keys()} | set(deployment_env_names())
     residue_names = {
         key.upper() for key in
         set(load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
         | set(TERMINAL_CONFIG_ENV_MAP.values()) | set(source_supplied_names())
         if not _is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
+    drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:
         del env[key]
     # Authorization gates are the one residue a name list cannot see: a unit-file ``Environment=``
@@ -576,7 +702,7 @@ def _compute_git_bash_bin_dirs() -> list[str]:
         return []
     parent = os.path.dirname(os.path.dirname(bash))  # bash in <root>\bin or <root>\usr\bin (MinGit)
     root = os.path.dirname(parent) if os.path.basename(parent).lower() == "usr" else parent
-    subs = ("mingw64/bin", "mingw32/bin", "usr/local/bin", "usr/bin", "bin")
+    subs = ("ucrt64/bin", "clangarm64/bin", "mingw64/bin", "mingw32/bin", "usr/local/bin", "usr/bin", "bin")
     dirs = (os.path.join(root, *sub.split("/")) for sub in subs)
     return list(dict.fromkeys(d for d in dirs if os.path.isdir(d)))
 
@@ -649,7 +775,7 @@ def _resolve_hermes_bin_dir() -> str | None:
 
     # A payload's venv also holds a `hermes`, but on Windows its redirector names the
     # build machine's interpreter, so PATH order must not decide which copy children get.
-    payload_dir = payload_command_dir(Path(__file__).resolve().parents[2])
+    payload_dir = payload_command_dir(Path(project_root_str()))
     if payload_dir is not None and payload_dir.is_dir():
         _HERMES_BIN_DIR, _HERMES_BIN_DIR_IS_PAYLOAD = str(payload_dir), True
         return _HERMES_BIN_DIR
@@ -689,9 +815,8 @@ def _managed_runtime_path_entries() -> list[str]:
     itself, so on a machine where Hermes provisioned its own toolchain a
     command the agent runs resolves a system copy instead — or nothing at all:
 
-    - the pm store's node/npm entries — installed to satisfy the desktop and
-      browser toolchain. ``tools/browser_tool.py`` already does this for its own
-      subprocesses; the agent's shell deserves the same.
+    - the pm store's node/npm entries — installed to satisfy the desktop
+      toolchain; the agent's shell deserves the same.
     - ``$HERMES_HOME/bin`` — the managed ``uv``. ``install.sh`` writes it there
       and nothing has ever put that directory on PATH, so an install whose only
       uv is the managed one looks uv-less to both the agent and the model.
@@ -766,29 +891,49 @@ def _path_env_key(run_env: dict) -> str | None:
     return next((k for k in run_env if k.upper() == "PATH"), None) if _IS_WINDOWS else "PATH"
 
 
+def routed_terminal_base() -> dict:
+    """The process env a served profile's terminal children start from. The process env is the
+    LAUNCH profile's; under a routed home override its ``.env`` residue is dropped first
+    (``strip_launch_profile_env``, a no-op for the launch profile). Under multiplex the bound scope
+    overlays it next — the same semantics as ``build_subprocess_env(strip_launch_profile=True)`` —
+    so a served profile's commands run with its own ``.env``/source names (launch-residue values
+    lose, managed policy keys keep precedence) instead of only the names the launch process also
+    happened to define (#142798). The caller's scrub still filters every value."""
+    base = strip_launch_profile_env(os.environ.copy())
+    from agent.secret_scope import current_secret_scope, is_multiplex_active
+    if is_multiplex_active():
+        # First-party context credentials (``BUZZ_*``) keep the process value when the
+        # context entitles them — the scope is the routed profile's ``.env``, never the
+        # platform context ("never scope-resolved", as in ``_filter_secret_env``).
+        base.update(
+            {k: v for k, v in (current_secret_scope() or {}).items()
+             if not _is_terminal_first_party_env(k)})
+        restore_managed_env(base)
+    return base
+
+
 def _make_run_env(env: dict) -> dict:
-    """Build a run environment with a sane PATH and provider-var stripping. The process env is
-    the LAUNCH profile's; under a routed home override its ``.env`` residue is dropped first
-    (``strip_launch_profile_env``, a no-op for the launch profile) so the backend's own ``env``
-    and the served profile's declared passthrough names are what the child sees. A local session's
-    client toolchain (PATH, venv, nvm/pyenv/conda: ``agent.session_client_env``) replaces the daemon's
-    beneath the backend's own ``env``."""
+    """Build a run environment with a sane PATH and provider-var stripping, from
+    :func:`routed_terminal_base` so the backend's own ``env`` and the served profile's own names
+    are what the child sees. A local session's client toolchain (PATH, venv, nvm/pyenv/conda:
+    ``agent.session_client_env``) replaces the daemon's beneath the backend's own ``env``."""
     from agent.session_client_env import toolchain_environ
+    base = routed_terminal_base()
     run_env = _scrubbed_env(
-        [(dict(toolchain_environ(strip_launch_profile_env(os.environ.copy())) | env), True)],
+        [(dict(toolchain_environ(base) | env), True)],
         frozenset(),
         lambda p: _user_tools_first(_append_missing_sane_path_entries(p)),
     )
     # While this profile's Bot Desktop is running, its DISPLAY/XAUTHORITY/DBUS ride along so GUI
     # apps the agent launches from the terminal open on the Bot Screen the user is watching, not
-    # on the user's own seat (#125830). published_env() is the pure read (no activity stamp — a
-    # plain ``ls`` must not keep the screen alive past idle_stop_minutes), and it wins over the
-    # login snapshot's seat DISPLAY; a user who wants their own seat uses an inline
-    # ``DISPLAY=:0 cmd`` prefix, which bash applies after this env. Empty (or module missing) →
-    # the seat env passes through untouched.
+    # on the user's own seat (#125830). host_published_env() is the pure read (no activity stamp — a
+    # plain ``ls`` must not keep the screen alive past idle_stop_minutes; empty for a screen inside the
+    # terminal backend), and it wins over the login snapshot's seat DISPLAY; a user who wants their own
+    # seat uses an inline ``DISPLAY=:0 cmd`` prefix, which bash applies after this env. Empty (or module
+    # missing) → the seat env passes through untouched.
     try:
-        from tools.bot_desktop.runtime import published_env
-        published = published_env()
+        from tools.bot_desktop.runtime import host_published_env
+        published = host_published_env()
     except Exception:
         published = {}
     if published:
@@ -803,9 +948,10 @@ def _make_run_env(env: dict) -> dict:
 # tools``; other subprocesses must not inherit it. Aliases: launchers may emit other
 # spellings — the Windows gateway launcher renders Hermes-owned paths under the
 # configured HERMES_HOME spelling (possibly a junction to another drive).
-_hermes_repo_root: Path = Path(__file__).resolve().parents[2]
+_hermes_repo_root: Path = Path(project_root_str())
 _hermes_repo_root_aliases: tuple[Path, ...] = _build_hermes_repo_root_aliases(
-    _hermes_repo_root, Path(__file__).absolute().parents[2], get_process_hermes_home())
+    # The repo root as this file's own path spells it: one parent per dot in the module name.
+    _hermes_repo_root, Path(__file__).absolute().parents[__name__.count(".")], get_process_hermes_home())
 _in_venv: bool = (getattr(sys, "base_prefix", sys.prefix) != sys.prefix
                   or hasattr(sys, "real_prefix"))  # real_prefix: virtualenv<20
 _hermes_site_packages: list[Path] | None = None  # lazily cached by local_pythonpath
@@ -854,6 +1000,31 @@ def _prepend_shell_init(cmd_string: str, files: list[str]) -> str:
     safe = [p.replace("'", "'\\''") for p in files]
     prelude = ["set +e", *(f"[ -r '{p}' ] && . '{p}' 2>/dev/null || true" for p in safe)]
     return "\n".join(prelude) + "\n" + cmd_string
+
+
+def _append_dropped_path_entries(cmd_string: str, parent_path: str) -> str:
+    """Prepend a line that re-appends *parent_path* dirs the login profile dropped.
+
+    A login profile can reset PATH outright (Debian's ``/etc/profile``, so every
+    Debian/Ubuntu image and host), and the snapshot's ``export -p`` then pins the reset
+    PATH over the spawn env for every later command: in the Docker image that loses
+    ``/opt/hermes/bin`` and bare ``hermes`` exits 127 (#56634). Dropped dirs go AFTER
+    the login PATH in parent order, so a command that resolved before still resolves
+    to the same binary (the user's nvm/pyenv keep precedence); only commands that had
+    no match gain one. Present entries are never duplicated; missing absolute dirs are skipped.
+    Background commands (``ProcessRegistry.spawn_local``, ``bash -lic``, no snapshot) use
+    this same prelude so the two paths cannot diverge."""
+    if _IS_WINDOWS:
+        return cmd_string  # native PATH stays ``;``-joined; bash sees a converted copy
+    # Relative entries resolve against the shell's cwd, not ours, so only absolute ones are checked.
+    entries = [d for d in dict.fromkeys(parent_path.split(":"))
+               if d and (not os.path.isabs(d) or os.path.isdir(d))]
+    if not entries:
+        return cmd_string
+    restore = (f"for __hermes_p in {' '.join(shlex.quote(d) for d in entries)}; do "
+               'case ":$PATH:" in *":$__hermes_p:"*) ;; *) PATH="${PATH:+$PATH:}$__hermes_p" ;; esac; '
+               "done; unset __hermes_p; export PATH")
+    return restore + "\n" + cmd_string
 
 
 # --- Process-group teardown (POSIX) ---
@@ -1004,16 +1175,148 @@ def _kill_process_windows(proc) -> None:
         proc.wait(timeout=2.0)
 
 
+# --- Foreground cgroup isolation for gateway-spawned local commands -----------------
+# #70716 isolates *background* executors in a transient systemd scope. A foreground
+# command still runs inside the gateway's own cgroup, so a memory-heavy foreground
+# build/test can push that cgroup past MemoryHigh/MemoryMax and let systemd-oomd kill the
+# whole messaging control plane — the same failure domain the background fix closed.
+_FOREGROUND_SCOPE_PREFIX = "hermes-fg"
+
+
+_FOREGROUND_DEGRADED_CONSEQUENCE = (
+    "foreground commands share the gateway cgroup, so a memory-heavy one can take the "
+    "messaging control plane down with it. Give this user a session bus "
+    "(`loginctl enable-linger <user>`) or install systemd-run.")
+_foreground_degraded_warned = False
+# Set once this process wraps a foreground command; gates the exit-time sweep below.
+_foreground_scope_issued = False
+
+
+def _warn_foreground_scope_degraded(detail: str) -> None:
+    """Report degraded foreground isolation once per process.
+
+    Separate flag from ``systemd_scope._warn_scope_degraded_once`` on purpose: that one
+    is a topic-level latch shared by cron/worker dispatch, and a condition there would
+    otherwise silence this one entirely.
+    """
+    global _foreground_degraded_warned
+    if _foreground_degraded_warned:
+        return
+    _foreground_degraded_warned = True
+    logger.warning("%s; %s", detail, _FOREGROUND_DEGRADED_CONSEQUENCE)
+
+
+def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], str | None, dict]":
+    """Wrap *args* in a transient ``systemd-run --user --scope`` when this process is the
+    supervised gateway on Linux.
+
+    Returns ``(argv, unit_name, run_env)``. The environment is completed with the user-bus
+    variables on the scoped path only — the availability probe derives them
+    (``systemd_user_bus_env``) so a system-level unit without login variables can still
+    reach the manager, and a later spawn that skipped them would fail where the probe
+    succeeded. Every helper used here fails closed, so a fallback leaves the command
+    unwrapped (``unit_name is None``).
+    """
+    if _IS_WINDOWS:
+        return args, None, run_env
+    # Same gate and order as ``restart_safe_gateway_child_argv``: only a systemd-managed
+    # gateway has a user manager to scope into (an s6/Docker supervised gateway has none and
+    # must not warn), and the free env check runs before the gateway-identity probe.
+    if not (systemd_scope._IS_LINUX and os.environ.get("INVOCATION_ID")):
+        return args, None, run_env
+    if not systemd_scope._is_supervised_gateway_process():
+        return args, None, run_env
+    # Past this point the command is *meant* to be isolated, so every fallback is a
+    # degraded failure domain and must be reported (once), not silently degraded.
+    if not systemd_scope._systemd_run_user_scope_available():
+        _warn_foreground_scope_degraded("systemd-run --user --scope is unavailable")
+        return args, None, run_env
+    # The probe verdict is cached; a user bus lost since then would make systemd-run fail
+    # before the command runs (cron's ``scoped_spawn_lost_user_bus`` race). Run it unwrapped.
+    # Re-derive without an inherited address, or that stale value would pass for a live bus.
+    probe_env = dict(run_env)
+    probe_env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    bus_env = systemd_scope.systemd_user_bus_env(probe_env)
+    if "DBUS_SESSION_BUS_ADDRESS" not in bus_env:
+        _warn_foreground_scope_degraded("user D-Bus session is gone")
+        return args, None, run_env
+    # systemd-run needs the user bus, but the command must keep the bus _make_run_env chose
+    # (the Bot Desktop's private Xfce bus, #125830), so re-apply it inside the scope.
+    own_bus = run_env.get("DBUS_SESSION_BUS_ADDRESS")
+    inner = args
+    if own_bus and own_bus != bus_env["DBUS_SESSION_BUS_ADDRESS"]:
+        inner = ["env", f"DBUS_SESSION_BUS_ADDRESS={own_bus}", *args]
+    # Random, not a counter: a scope leaked past a restart must not collide with a later
+    # gateway that reuses the same PID ("Unit ... already exists").
+    suffix = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    # Own cgroup only, no worker MemoryMax: a foreground build may legitimately need
+    # more than the background cap; the isolation alone protects the gateway.
+    scoped = systemd_scope._build_systemd_scope_argv(inner, unit_suffix=suffix, prefix=_FOREGROUND_SCOPE_PREFIX,
+                                                     memory_max=False)
+    if scoped == inner:
+        _warn_foreground_scope_degraded("no systemd-run wrapper could be built")
+        return args, None, run_env
+    global _foreground_scope_issued
+    _foreground_scope_issued = True
+    return scoped, f"{_FOREGROUND_SCOPE_PREFIX}-{suffix}.scope", bus_env
+
+
+def foreground_scope_pid(unit_name: str) -> int | None:
+    """The gateway PID encoded in a foreground scope's name, or ``None`` if it is not one."""
+    prefix = f"{_FOREGROUND_SCOPE_PREFIX}-"
+    if not unit_name.startswith(prefix) or not unit_name.endswith(".scope"):
+        return None
+    head = unit_name[len(prefix) : -len(".scope")].split("-", 1)[0]
+    return int(head) if head.isdigit() else None
+
+
+def sweep_dead_foreground_scopes() -> int:
+    """Stop every loaded foreground scope whose gateway PID is gone; returns how many.
+
+    The ExecStopPost half of #70716. It enumerates the units instead of deriving the PID
+    from the gateway's record: a record is not proof of a crash (a concurrent status read
+    can clean a stale one, and a ``--replace`` unlink no-ops when it already names the new
+    process), while the PID embedded in each unit name says exactly which gateway issued
+    it — so a live gateway keeps its scopes by construction rather than by timing. Best
+    effort: an unreachable manager or an unnameable unit means no stop, and enqueuing a
+    stop is not proof the scope is gone.
+    """
+    swept = 0
+    for unit in systemd_scope.list_systemd_user_scope_units(f"{_FOREGROUND_SCOPE_PREFIX}-*.scope"):
+        pid = foreground_scope_pid(unit)
+        if pid is None or _pid_exists(pid):
+            continue
+        if systemd_scope._stop_systemd_unit(unit, no_block=True):
+            swept += 1
+    return swept
+
+
+def stop_foreground_scopes() -> None:
+    """Stop this process's foreground scopes at host exit, once any was issued.
+
+    The PID stays in the glob, so profiles sharing one user manager never stop each
+    other's commands, and a glob that matches nothing is a no-op (``systemctl stop``
+    exits 0). A dead gateway's scopes are swept by ``sweep_dead_foreground_scopes``.
+    The stop is enqueued, not awaited: a SIGTERM-ignoring escapee must not hold gateway
+    shutdown for the stop job's timeout.
+    """
+    if not _foreground_scope_issued:
+        return
+    systemd_scope._stop_systemd_unit(f"{_FOREGROUND_SCOPE_PREFIX}-{os.getpid()}-*.scope", no_block=True)
+
+
 class LocalEnvironment(BaseEnvironment):
     """Run commands directly on the host: every execute() spawns a fresh bash;
     the session snapshot preserves exported env vars across calls (unless
     ``persistent=False``); CWD persists via the stdout marker."""
 
-    _sudo_nopasswd_probe_supported = True
+    _passwordless_sudo_probe_supported = True
     _profile_scoped_passthrough = True
     # Commands run on the Hermes host itself — controller-side platform behavior
     # (macOS TCC pruning, etc.) legitimately applies here.
     is_local = True
+    # A subclass that confines its commands (a sandbox) sets this False: see BaseEnvironment.
+    uses_host_filesystem = True
 
     def _additional_profile_scoped_passthrough_names(self) -> tuple[str, ...]:
         """First-party ``BUZZ_*`` names present in the env, excluded from the shared
@@ -1026,9 +1329,29 @@ class LocalEnvironment(BaseEnvironment):
             name for name in merged
             if isinstance(name, str) and _matches_terminal_first_party_prefix(name)))
 
+    def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
+        """Plus the plugins' session env names: each command gets its own session's values. Plus the
+        config-declared key holders: a key the snapshot captured before its declaration stays out."""
+        from hermes_cli.plugins_session_env import session_env_names
+        declared = (n for n in _home_declared_key_env() if _SHELL_ENV_NAME_RE.fullmatch(n))
+        return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
+
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict | None = None, persistent: bool = True):
         super().__init__(cwd=_resolve_local_initial_cwd(cwd), timeout=timeout, env=env, persist_env=persistent)
+        self._secret_handoff = SecretHandoff()
         self.init_session()
+
+    def _secret_dump_args(self) -> dict:
+        """Secret exports leave the snapshot file through a pipe ``_run_bash`` hands the shell and
+        reach the next command as process env (``local_secret_handoff``, #62336). The script names
+        the pipe by a per-session token; ``_run_bash`` swaps in the fd number it opened. Windows has
+        no ``pass_fds``, so Git Bash keeps the on-disk snapshot as it was."""
+        if _IS_WINDOWS or getattr(self, "_secret_handoff", None) is None:
+            return {}
+        names = (*profile_secret_names(), *self._secret_handoff.names())
+        return {"secret_fd": _secret_fd_token(self._session_id), "secret_names": names,
+                "secret_gen": _secret_gen_token(self._session_id), "secret_src": _secret_src_token(self._session_id),
+                "secret_restore": _secret_restore_token(self._session_id)}
 
     def get_temp_dir(self) -> str:
         """Shell-safe writable temp dir. Precedence: ``TERMINAL_TEMP_DIR``, TMPDIR/TMP/TEMP
@@ -1076,61 +1399,169 @@ class LocalEnvironment(BaseEnvironment):
         """Rewrite native/mixed Windows paths before quoting for Git Bash."""
         return _quote_bash_path(path)
 
-    def _recover_cwd(self) -> None:
-        """Swap ``self.cwd`` for a usable directory if it vanished or is inaccessible
-        (e.g. a command ``rm -rf``'d its own cwd) — otherwise Popen raises before bash
-        starts and every subsequent call fails. A benign MSYS→Windows normalization
-        is not warned about."""
-        # Recover when the cwd has been deleted out from under us — usually by a previous tool call that ran
-        # ``rm -rf`` on its own working dir (issue #17558). On Windows, ``_resolve_safe_cwd`` also
-        # normalises Git Bash-style POSIX paths (``/c/Users/...``) to native form so a perfectly valid ``pwd
-        # -P`` result from bash isn't mistakenly treated as "missing" and spammed as a warning on every
-        # command.
-        safe_cwd = _resolve_safe_cwd(self.cwd)
-        if safe_cwd == self.cwd:
-            return
-        if safe_cwd != _msys_to_windows_path(self.cwd):
-            logger.warning(
-                "LocalEnvironment cwd %r is missing on disk; "
-                "falling back to %r so terminal commands keep working.",
-                self.cwd, safe_cwd)
-        self.cwd = safe_cwd
+    def _usable_cwd(self, cwd: str) -> tuple[str, dict | None]:
+        """The directory ``execute`` embeds in the wrapper's ``cd``: ``cwd`` if enterable, else
+        what ``_resolve_safe_cwd`` picks. Recovering only ``self.cwd`` (inside ``_run_bash``)
+        came too late — the script was already built and exited 126 at ``cd`` on every call —
+        and missed the explicit cwd the terminal tool passes from the session record. A real
+        fallback (not a benign MSYS→Windows normalization) is returned for ``execute`` to report,
+        because relative paths now resolve somewhere the model did not ask for.
+
+        A relative or ``~`` cwd is checked where bash's ``cd`` resolves it (``self.cwd``, the
+        Popen cwd; ``$HOME``), not against this process's cwd, and kept as written when usable."""
+        resolved = os.path.expanduser(cwd)
+        if resolved and not os.path.isabs(_msys_to_windows_path(resolved)):
+            resolved = os.path.join(self.cwd, resolved)
+        safe_cwd = _resolve_safe_cwd(resolved)
+        if safe_cwd == resolved or safe_cwd == _msys_to_windows_path(resolved):
+            return (cwd if resolved != cwd else safe_cwd), None
+        return safe_cwd, {"requested": cwd, "used": safe_cwd}
+
+    def _spawn_cwd(self) -> str:
+        """A directory bash can be spawned in: ``self.cwd``, or a usable ancestor if it vanished
+        (e.g. a command ``rm -rf``'d its own cwd) — otherwise Popen raises before bash starts
+        (#17558). Never stored: the wrapper's ``cd`` decides where the command runs, and only
+        ``execute(allow_cwd_fallback=True)`` may move it (the cwd marker then heals ``self.cwd``).
+        Persisting the swap here made file operations resolve relative paths against the ancestor
+        and read a different file. On Windows ``_resolve_safe_cwd`` also normalises ``/c/...``."""
+        return _resolve_safe_cwd(self.cwd)
 
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                   stdin_data: str | None = None) -> subprocess.Popen:
         bash = _find_bash()
+        run_env = _make_run_env(self.env)
+        handoff = getattr(self, "_secret_handoff", None)  # absent on bare test doubles (__new__)
+        session_id = getattr(self, "_session_id", "")
+        token = _secret_fd_token(session_id)
+        secret_fd, source_fd, restore_fd, secret_reader = -1, -1, -1, None
+        if handoff is not None and token in cmd_string:
+            # This session's secret exports ride the command's own env, never the snapshot file;
+            # the dump writes the new set to the pipe (``local_secret_handoff``, #62336). Names the
+            # wrapper save/restores (declared key holders, profile passthrough) take the run env's
+            # value, exactly as when the snapshot carried them, so a scrubbed key stays scrubbed.
+            if not login:
+                source_fd, restore_fd = handoff.open_source(
+                    self._shell_state_paths(), skip=self._snapshot_excluded_passthrough_names())
+                cmd_string = (cmd_string.replace(_secret_src_token(session_id), str(source_fd))
+                              .replace(_secret_restore_token(session_id), str(restore_fd)))
+            generation = handoff.new_generation()
+            secret_fd, secret_reader = handoff.start_reader(self._snapshot_write_path(login), generation)
+            cmd_string = cmd_string.replace(token, str(secret_fd)).replace(_secret_gen_token(session_id), generation)
         # Login invocations (init_session's env snapshot) source the user's rc /
-        # custom init files so nvm/asdf/pyenv land on PATH in the snapshot.
+        # custom init files so nvm/asdf/pyenv land on PATH in the snapshot; then the
+        # spawn env's dirs a resetting profile dropped are re-appended (#56634).
         if login:
+            cmd_string = _append_dropped_path_entries(cmd_string, run_env.get("PATH", ""))
             cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files())
-        args = [bash, *(["-l"] if login else []), "-c", cmd_string]
-        self._recover_cwd()
-        proc = subprocess.Popen(
-            args, text=True, env=_make_run_env(self.env), encoding="utf-8", errors="replace",
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
-            start_new_session=True, cwd=self.cwd,
-            **({"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}))
+        command_file = None
+        try:
+            # Git Bash can silently truncate -c at 8,186 Unicode code points.
+            # Leave some headroom and count the complete script, including login init.
+            if _IS_WINDOWS and len(cmd_string) > 8_000:
+                command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
+            args = [bash, *(["-l"] if login else []), "-c", cmd_string]
+            # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
+            # its group to the owner-death supervisor and _wait_for_process releases it.
+            # Foreground parity with the background scope: an OOM/limit breach inside the
+            # command must not take the gateway cgroup (and the messaging control plane)
+            # down with it. See #70716.
+            scoped_args, scope_unit, run_env = _foreground_scope_argv(args, run_env)
+            proc = subprocess.Popen(
+                scoped_args, text=True, env=run_env, encoding="utf-8", errors="replace",
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+                # detached-spawn: ok — owned via own_process_groups right below
+                start_new_session=True, cwd=self._spawn_cwd(),
+                pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
+                creationflags=windows_hide_flags() if _IS_WINDOWS else 0)
+        except BaseException:  # a ValueError/KeyboardInterrupt from Popen strands the file too
+            if command_file is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(command_file)
+            raise
+        finally:
+            for fd in (secret_fd, source_fd, restore_fd):
+                if fd >= 0:
+                    os.close(fd)  # the child holds its copy; the reader sees EOF once it is gone
+        proc._hermes_command_file = command_file
+        proc._hermes_secret_reader = secret_reader
         if not _IS_WINDOWS:
-            with contextlib.suppress(ProcessLookupError):
-                proc._hermes_pgid = os.getpgid(proc.pid)
-                # Record the group leader's start-time fingerprint so _kill_process can
-                # detect PID/PGID recycling before signalling the group (#43044). The
-                # psutil fallback in get_process_start_time captures a baseline on every
-                # platform, macOS included.
-                from gateway.status import get_process_start_time
-                proc._hermes_pgid_start = get_process_start_time(proc.pid)
+            # The command dies with this process however it dies: a SIGKILLed / OOM-killed host left a
+            # running `npm run dev` or `sleep` on init. Released once the wait returns (see below).
+            own_process_groups([proc.pid])
+            # start_new_session: the group is the leader's pid by construction (a getpgid read-back
+            # fails on macOS once a fast `cmd &` wrapper has exited, losing the group).
+            proc._hermes_owned_pgid = proc._hermes_pgid = proc.pid
+            # Record the group leader's start-time fingerprint so _kill_process can
+            # detect PID/PGID recycling before signalling the group (#43044). The
+            # psutil fallback in get_process_start_time captures a baseline on every
+            # platform, macOS included.
+            from gateway.status import get_process_start_time
+            proc._hermes_pgid_start = get_process_start_time(proc.pid)
+        if scope_unit:
+            proc._hermes_scope_unit = scope_unit
         if stdin_data is not None:
             _pipe_stdin(proc, stdin_data)
         return proc
 
+    def _wait_for_process(self, proc, *args, **kwargs) -> dict:
+        """Base wait, then hand the command's group back from the owner-death supervisor: once the
+        command returned, what it left running in the background (`server &`) is not ours to kill,
+        exactly as on a graceful exit. A command that yielded to background took the group with it
+        (``ProcessRegistry.adopt_local`` clears ``_hermes_owned_pgid``). The secret hand-off reader
+        is joined first, so the next command sees what this one exported."""
+        try:
+            return super()._wait_for_process(proc, *args, **kwargs)
+        finally:
+            # A failed shell startup may never have evaluated its unlink prefix.
+            command_file = getattr(proc, "_hermes_command_file", None)
+            if command_file is not None and proc.poll() is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(command_file)
+            if (reader := getattr(proc, "_hermes_secret_reader", None)) is not None:
+                reader.join(timeout=2)
+            if (owned_pgid := getattr(proc, "_hermes_owned_pgid", None)) is not None:
+                proc._hermes_owned_pgid = None
+                release_process_groups([owned_pgid])
+
+    def _spawn_long_lived(self, argv: list[str], child_env: dict | None) -> subprocess.Popen:
+        """A long-lived process on this host: the same run environment as a command, owned so it and
+        its group die with Hermes however Hermes dies (``spawn_owned``), stdin/stdout as byte pipes.
+        ``_stop_long_lived`` kills the group and releases it."""
+        from hermes_cli.process_identity import spawn_owned
+        proc = spawn_owned(  # windows-footgun: ok — argv list, no shell; group kill gated on _IS_WINDOWS
+            list(argv), purpose="long-lived environment process",
+            env=_make_run_env({**self.env, **(child_env or {})}), cwd=self.cwd,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            **({"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}))
+        if not _IS_WINDOWS:
+            # spawn_owned starts a new session, so the group is the leader's pid by construction.
+            # Never read back with getpgid: a leader that already exited (a fast `cmd &; exit`) has
+            # no pgid on macOS, and the stop could then never reach the descendants it left behind.
+            proc._hermes_pgid = proc._hermes_owned_pgid = proc.pid
+        return proc
+
     def _kill_process(self, proc):
-        """Kill the entire process group (all children)."""
+        """Kill the entire process group (all children), then the transient scope that
+        held them: a double-forked descendant reparented to init still dies with its
+        cgroup when the wrapper's group no longer covers it. The scope is stopped only
+        after the parent was signalled (tools/AGENTS.md teardown order), and still when the
+        group kill raised something that is not an ``OSError`` — a leaked transient unit
+        outlives the command. See #70716."""
         try:
             (_kill_process_windows if _IS_WINDOWS else _kill_process_group_posix)(proc)
-        except OSError:  # ProcessLookupError / PermissionError included
+        except Exception as exc:
             with contextlib.suppress(Exception):
                 proc.kill()
+            if not isinstance(exc, OSError):  # ProcessLookupError / PermissionError are expected
+                raise
+        finally:
+            unit = getattr(proc, "_hermes_scope_unit", None)
+            if unit:
+                if not systemd_scope._stop_systemd_unit(unit):
+                    logger.debug(
+                        "foreground scope %s could not be reaped; the unit may "
+                        "outlive the command (its cgroup still holds survivors)", unit)
 
     def _force_kill_process(self, proc):
         """SIGKILL the whole group with no TERM grace or wait: the caller os._exit()s next."""
@@ -1146,33 +1577,45 @@ class LocalEnvironment(BaseEnvironment):
                 os.killpg(pgid, signal.SIGKILL)  # windows-footgun: ok — POSIX only (_IS_WINDOWS returned above)
         with contextlib.suppress(OSError):
             proc.kill()
+        unit = getattr(proc, "_hermes_scope_unit", None)
+        systemctl = shutil.which("systemctl") if unit else None
+        if systemctl:
+            # A setsid escapee lives in the scope, not the gateway cgroup, so the gateway
+            # unit's KillMode no longer reaps it. Fire-and-forget: no wait before os._exit().
+            with contextlib.suppress(OSError):
+                subprocess.Popen(
+                    [systemctl, "--user", "--no-block", "kill", "--signal=SIGKILL", unit],
+                    env=systemd_scope.systemd_user_bus_env(), stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def _extract_cwd_from_output(self, result: dict):
+    def _parse_cwd_marker(self, result: dict):
         """Base semantics plus: Git Bash ``pwd -P`` emits MSYS form on Windows —
         normalize to native and require the dir to exist, else ``_run_bash`` would
-        warn every command. A stale path rolls back to the previous cwd, which this
-        command did not observe, so ``cwd_observed`` is dropped."""
-        prev_cwd = self.cwd
-        super()._extract_cwd_from_output(result)
-        if self.cwd != prev_cwd:
-            normalized = _msys_to_windows_path(self.cwd)
+        warn every command. A stale path is not an observation, so ``cwd_observed``
+        is dropped and ``self.cwd`` keeps its value."""
+        super()._parse_cwd_marker(result)
+        if result.get("cwd_observed"):
+            normalized = _msys_to_windows_path(result["cwd"])
             if normalized and os.path.isdir(normalized):
-                self.cwd = normalized
                 result["cwd"] = normalized
             else:
-                self.cwd = prev_cwd
                 result.pop("cwd_observed", None)
                 result.pop("cwd", None)
 
     def cleanup(self):
         """Clean up temp files, including orphaned atomic-write snapshots
-        (``snap.tmp.<bashpid>``) a failed/interrupted mv could leave behind."""
+        (``snap.tmp.<bashpid>``) a failed/interrupted mv could leave behind, after stopping every
+        long-lived process this environment started."""
+        self.stop_all_processes()
         # See #38249.
         import glob
         try:
-            stale = glob.glob(f"{self._snapshot_path}.tmp.*")
+            # Delegated children's per-task snapshots (``_task_snapshot_path``) and their temps.
+            stale = glob.glob(f"{self._snapshot_path}.tmp.*") + glob.glob(f"{self._snapshot_path[:-3]}-*.sh*")
         except Exception:
             stale = []
         for f in (self._snapshot_path, self._cwd_file, *stale):
             with contextlib.suppress(OSError):
                 os.unlink(f)
+        if (handoff := getattr(self, "_secret_handoff", None)) is not None:
+            handoff.forget()

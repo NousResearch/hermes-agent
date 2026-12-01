@@ -610,6 +610,41 @@ class TestCatalogListing:
         assert description_tokens < 4500
         assert result.listing_form in {"names", "groups", "mixed"}
 
+    def test_builtin_catalog_lines_are_whole_first_sentences(self):
+        """A catalog line is the first sentence; a clipped one hides what the tool does."""
+        from tools.registry import discover_builtin_tools, registry
+        from tools.tool_search_catalog import _short_desc
+
+        discover_builtin_tools()
+        clipped = {}
+        for entry in registry.get_all_entries():
+            if not getattr(entry.handler, "__module__", "").startswith("tools."):
+                continue
+            schema = dict(entry.schema)
+            if entry.dynamic_schema_overrides:
+                schema.update(entry.dynamic_schema_overrides() or {})
+            line = _short_desc(schema.get("description", ""))
+            if line.endswith("…"):
+                clipped[entry.name] = line
+        assert clipped == {}
+
+    def test_image_generate_catalog_line_names_edit_refs_and_configured_model(self):
+        """The deferred image_generate line must say it edits with references on the
+        configured model, or agents bypass it with direct provider scripts."""
+        from unittest.mock import patch
+
+        import tools.image_generation_tool as ig
+        from tools.tool_search_catalog import _short_desc
+
+        model = next(m for m, meta in ig.FAL_MODELS.items()
+                     if meta.get("edit_endpoint") and int(meta.get("max_reference_images") or 0) > 1)
+        with patch.object(ig, "_resolve_fal_model", return_value=(model, ig.FAL_MODELS[model])), \
+                patch.object(ig, "_read_configured_image_provider", return_value=None):
+            line = _short_desc(ig._build_dynamic_image_schema()["description"])
+        assert not line.endswith("…")
+        for phrase in ("edit", "reference image", "configured model"):
+            assert phrase in line
+
 
 
     @staticmethod
@@ -838,6 +873,62 @@ class TestDeferredCallSchemaProbe:
 
         assert result["ok"] is True
         assert calls == [{"value": None}]
+
+    @pytest.mark.parametrize(("name", "arguments"), [
+        ("clarify", {"questions": [{"question": f"q{n}"} for n in range(6)]}),
+        ("read_file", {"path": "notes.txt", "limit": 5000}),
+        ("web_extract", {"urls": [f"https://example.com/{n}" for n in range(6)]}),
+        ("web_search", {"query": "hermes", "limit": 500}),
+    ])
+    def test_built_in_tool_applies_its_own_maximums_and_list_size_limits(self, name, arguments):
+        """A built-in handler cuts or refuses a number or a list above its limit on a direct call,
+        so the same value sent through tool_call reaches that handler instead of being refused."""
+        import model_tools  # registers the built-in tools
+        from tools.tool_search import validate_deferred_call_args
+
+        assert validate_deferred_call_args(name, arguments) is None
+
+    @pytest.mark.parametrize(("name", "arguments", "constraint"), [
+        ("vision_analyze", {"image_url": "chart.png", "question": "What is shown?", "region": [0, 0, 10, 10, 10]},
+         "maxItems"),
+        ("clarify", {"questions": []}, "minItems"),
+        ("process_manage", {"action": "log", "session_id": "proc_x", "limit": -1}, "minimum"),
+        ("web_search", {"query": "hermes", "limit": 0}, "minimum"),
+    ])
+    def test_built_in_shape_and_minimum_are_still_refused(self, name, arguments, constraint):
+        """A fixed-length list is a shape. 0 or -1 often means "all" to a model, and
+        process_manage's log handler would slice it (-1 drops the last line)."""
+        import model_tools  # registers the built-in tools
+        from tools.tool_search import validate_deferred_call_args
+
+        assert json.loads(validate_deferred_call_args(name, arguments))["constraint"] == constraint
+
+    def test_limit_the_tool_does_not_own_is_still_refused(self, monkeypatch):
+        import model_tools  # registers the built-in tools
+        from tools.registry import registry
+        from tools.tool_search import validate_deferred_call_args
+
+        self._register_schema("mcp_probe_bound_validation", "mcp-probe-bound", {
+            "type": "object",
+            "properties": {"count": {"type": "integer", "maximum": 5}},
+        }, [])
+        refusal = json.loads(validate_deferred_call_args("mcp_probe_bound_validation", {"count": 9}))
+        assert refusal["constraint"] == "maximum"
+
+        # video_generate's duration range comes from the active backend, and the
+        # OpenAI-compatible provider forwards the raw value (seconds=30 to a 1-10 model).
+        video = registry.get_entry("video_generate")
+        served = {"parameters": {"type": "object", "required": ["prompt"], "properties": {
+            "prompt": {"type": "string"}, "duration": {"type": "integer", "minimum": 1, "maximum": 10}}}}
+        monkeypatch.setattr(video, "check_fn", lambda: True)
+        monkeypatch.setattr(video, "dynamic_schema_overrides", lambda: served)
+        refusal = json.loads(validate_deferred_call_args("video_generate", {"prompt": "a lighthouse", "duration": 30}))
+        assert refusal["constraint"] == "maximum"
+
+        # A description built per session leaves the tool's own limit with its handler.
+        monkeypatch.setattr(registry.get_entry("read_file"), "dynamic_schema_overrides",
+                            lambda: {"description": "Read a file."})
+        assert validate_deferred_call_args("read_file", {"path": "notes.txt", "limit": 5000}) is None
 
     def test_schema_normalization_preserves_literal_enum_objects(self):
         from tools.tool_search import validate_deferred_call_args

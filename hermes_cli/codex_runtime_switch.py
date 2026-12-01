@@ -1,4 +1,4 @@
-"""Shared logic for the /codex-runtime slash command (CLI and gateway call into this module)."""
+"""Shared logic for the /model --runtime slash command (CLI and gateway call into this module)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _ARG_SYNONYMS = {
 
 _HERMES_TOOLS_CALLBACK_NOTE = (
     "Hermes tool callback registered: codex can now use "
-    "web_search, web_extract, browser_*, vision_analyze, "
+    "web_search, web_extract, vision_analyze, "
     "image_generate, skill_view, skills_list, text_to_speech, "
     "kanban_* (worker + orchestrator) via MCP.",
     "  (delegate_task, memory, session_search, todo run "
@@ -29,13 +29,25 @@ _HERMES_TOOLS_CALLBACK_NOTE = (
 
 @dataclass
 class CodexRuntimeStatus:
-    """Result of a /codex-runtime invocation; callers render it per surface (Rich panel / text)."""
+    """Result of a /model --runtime invocation; callers render it per surface (Rich panel / text)."""
 
     success: bool
     new_value: Optional[str] = None
     old_value: Optional[str] = None
     message: str = ""
     requires_new_session: bool = False
+
+
+RUNTIME_FLAG = "--runtime"
+
+
+def runtime_flag_args(model_args: str) -> Optional[str]:
+    """``/model --runtime [value]`` -> the runtime argument string (``""`` = show state); ``None`` when
+    the /model arguments are not the runtime form. Every /model surface routes on this."""
+    tokens = (model_args or "").strip().split(None, 1)
+    if not tokens or tokens[0].lower() != RUNTIME_FLAG:
+        return None
+    return tokens[1].strip() if len(tokens) > 1 else ""
 
 
 def parse_args(arg_string: str) -> tuple[Optional[str], list[str]]:

@@ -61,7 +61,7 @@ def reissue(operation: ConnectionOperation, names: Sequence[str], *, initiator: 
     if targets[0].kind == "connector":
         from tools.connectors.managed import CARD_RETRY, managed_client, mint
 
-        client = managed_client(initiator=initiator or CARD_RETRY, call=operation.call)
+        client = managed_client(creates_guest=True, initiator=initiator or CARD_RETRY, call=operation.call)
         mint(client, operation, stale, reinitiate=True, actor=Actor.user)
         return None
     from tools.connectors import catalog
@@ -165,7 +165,7 @@ def drive_operation(
 
 
 def _watch(operation: ConnectionOperation, kind: Kind, tick_seconds: Optional[float]) -> None:
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
 
     tick = WATCH_INTERVAL_SECONDS if tick_seconds is None else tick_seconds
     while not operation.settled:
@@ -184,7 +184,7 @@ def _watch(operation: ConnectionOperation, kind: Kind, tick_seconds: Optional[fl
 
 def _sleep_until_wake(operation: ConnectionOperation, tick: float) -> None:
     """Sleep up to one tick, leaving early on ``wake``, the deadline, or the interrupt flag."""
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
 
     until = min(time.time() + tick, operation.deadline_at)
     while not operation.settled and not is_interrupted():

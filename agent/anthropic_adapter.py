@@ -27,6 +27,7 @@ from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, normalize_model_name,
 )
 from agent.errors import EmptyStreamError
+from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
 
@@ -100,7 +101,7 @@ _NO_XHIGH_CLAUDE_SUBSTRINGS = ("claude-opus-4-6", "claude-opus-4.6", "claude-son
 # Adaptive families where thinking is mandatory: ``thinking: {"type": "disabled"}`` answers HTTP
 # 400 (Portal flags them ``reasoning.mandatory``). The failure is asymmetric — a missing entry
 # 400s the turn, a spurious one only leaves thinking on — so when in doubt, add the family.
-_MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-opus-5-5", "claude-opus-5.5")
+_MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claude-opus-5-5", "claude-opus-5.5")
 # Families whose documented "off" is ``thinking: {"type": "between_tools"}`` (no up-front thinking,
 # short notes between tool calls): ``disabled`` 400s there with a message pointing at it.
 _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5")
@@ -238,9 +239,26 @@ _FAST_MODE_BETA = "fast-mode-2026-02-01"
 _OAUTH_ONLY_BETAS = ["claude-code-20250219", "oauth-2025-04-20"]
 
 # Claude Code identity — OAuth requests without it intermittently 500. Anthropic rejects OAuth
-# requests whose user-agent version is too far behind the actual release, so the installed
-# version is detected and this fallback kept current.
-_CLAUDE_CODE_VERSION_FALLBACK = "2.1.74"
+# requests whose user-agent version is too far behind the actual release: each new model family
+# raises the minimum (Fable 5.x needed >= 2.1.251; Claude Opus 5.5 400s with
+# ``claude_code_version_too_old`` below 2.1.280), so the installed version is detected and clamped
+# to the floor below. Source of truth for bumping the fallback: the ``latest`` dist-tag of
+# ``@anthropic-ai/claude-code`` on npm (``npm view @anthropic-ai/claude-code version``).
+_CLAUDE_CODE_VERSION_FALLBACK = "2.1.332"
+# Oldest identity Anthropic accepts for the newest model families; a stale installed CLI would
+# otherwise undercut the fallback and re-break OAuth on exactly the machines that have Claude
+# Code installed.
+_CLAUDE_CODE_VERSION_FLOOR = (2, 1, 280)
+# Strict SemVer 2.0 (MAJOR.MINOR.PATCH, optional ``-prerelease``, optional ``+build``), ASCII-only
+# and matched with ``fullmatch``: the value lands in an HTTP header, so a trailing newline (``$``
+# would allow one), non-ASCII digits (``\d`` would) or malformed suffixes must never pass.
+_SEMVER_NUM = r"(?:0|[1-9][0-9]*)"
+_SEMVER_PRE_ID = rf"(?:{_SEMVER_NUM}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_CLAUDE_CODE_VERSION_RE = re.compile(
+    rf"({_SEMVER_NUM})\.({_SEMVER_NUM})\.({_SEMVER_NUM})"
+    rf"(?:-({_SEMVER_PRE_ID}(?:\.{_SEMVER_PRE_ID})*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
 _claude_code_version_cache: Optional[str] = None
 
 # Install prefixes probed in addition to PATH. GUI launches (the Electron desktop app, macOS
@@ -291,8 +309,25 @@ def find_claude_code_cli(command: str) -> Optional[str]:
     return found[0] if found else None
 
 
+def _claude_code_identity_version(stdout: str) -> Optional[str]:
+    """The version ``claude --version`` printed (``"2.1.74 (Claude Code)"`` or ``"2.1.74"``) when it is
+    a header-safe SemVer at or above the identity floor; None otherwise. SemVer precedence applies: a
+    prerelease ranks below its own release, so ``2.1.280-beta.1`` misses the 2.1.280 floor while
+    ``2.1.281-beta.1`` clears it; build metadata (``+...``) does not affect the comparison."""
+    token = stdout.strip().split()[0] if stdout.strip() else ""
+    match = _CLAUDE_CODE_VERSION_RE.fullmatch(token)
+    if match is None:
+        return None
+    core = tuple(int(part) for part in match.group(1, 2, 3))
+    if core < _CLAUDE_CODE_VERSION_FLOOR or (core == _CLAUDE_CODE_VERSION_FLOOR and match.group(4)):
+        return None
+    return token
+
+
 def _detect_claude_code_version() -> str:
-    """Installed Claude Code version (``claude --version``), else the static fallback."""
+    """Installed Claude Code version (``claude --version``) at or above the identity floor, else the
+    static fallback. A stale or unparsable candidate does not end the search: a newer CLI later in
+    the candidate list (a prefix ``claude-code``) still wins over the fallback."""
     for cmd in _claude_code_candidates():
         with suppress(Exception):
             result = subprocess.run(
@@ -300,10 +335,11 @@ def _detect_claude_code_version() -> str:
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5,
                 check=False,
             )
-            if result.returncode == 0 and result.stdout.strip():
-                version = result.stdout.strip().split()[0]  # "2.1.74 (Claude Code)" or "2.1.74"
-                if version and version[0].isdigit():
-                    return version
+            version = _claude_code_identity_version(result.stdout) if result.returncode == 0 else None
+            if version:
+                return version
+    logger.info("Claude Code identity: no installed CLI at or above %s; sending fallback %s",
+                ".".join(map(str, _CLAUDE_CODE_VERSION_FLOOR)), _CLAUDE_CODE_VERSION_FALLBACK)
     return _CLAUDE_CODE_VERSION_FALLBACK
 
 
@@ -520,13 +556,14 @@ def build_anthropic_client(api_key, base_url: str | None = None, timeout: float 
     return _new_sdk_client(sdk, kwargs, headers, route=base_url)
 
 
-def build_anthropic_bedrock_client(region: str):
+def build_anthropic_bedrock_client(region: str, timeout: float | None = None):
     """AnthropicBedrock client for Bedrock Claude models (boto3 default credential chain). The
     SDK's native Bedrock adapter gives full Claude feature parity (prompt caching, thinking
     budgets, adaptive thinking, fast mode) that Converse lacks. The common betas plus
     ``context-1m-2025-08-07`` are attached: without the latter Bedrock caps Opus 4.6/4.7 at 200K.
     A configured ``bedrock.guardrail`` rides as InvokeModel headers so every client built here
-    (primary, auxiliary, per-request rebuild) enforces it."""
+    (primary, auxiliary, per-request rebuild) enforces it. ``timeout`` is the resolved
+    ``providers.bedrock`` request timeout; None keeps the 900s read / 10s connect default."""
     from agent.bedrock_adapter import bedrock_guardrail_headers, scoped_aws_session_kwargs
     sdk = _require_sdk("the Bedrock provider")
     if not hasattr(sdk, "AnthropicBedrock"):
@@ -537,7 +574,7 @@ def build_anthropic_bedrock_client(region: str):
     aws_kwargs = {"aws_access_key": scoped.get("aws_access_key_id"), "aws_secret_key": scoped.get("aws_secret_access_key"),
                   "aws_session_token": scoped.get("aws_session_token"), "aws_profile": scoped.get("profile_name")}
     return sdk.AnthropicBedrock(
-        aws_region=region, timeout=_client_timeout(None), **{k: v for k, v in aws_kwargs.items() if v},
+        aws_region=region, timeout=_client_timeout(timeout), **{k: v for k, v in aws_kwargs.items() if v},
         max_retries=0,  # retry belongs to hermes's outer loop (honors Retry-After)
         default_headers={**_beta_header([*_COMMON_BETAS, _CONTEXT_1M_BETA]), **bedrock_guardrail_headers()},
     )
@@ -660,6 +697,8 @@ def build_anthropic_kwargs(
     ``is_oauth`` applies Claude Code compatibility transforms; ``preserve_dots`` keeps model-name
     dots (DashScope: qwen3.5-plus); a third-party ``base_url`` strips thinking signatures;
     ``fast_mode`` adds ``extra_body.speed="fast"`` plus the fast-mode beta on native Anthropic only."""
+    # tool_use/tool_result blocks without ``tools`` are a hard 400: a tools-free request sends that history as text.
+    messages = tool_history_for_request(messages, tools, tool_choice)
     system, anthropic_messages = convert_messages_to_anthropic(messages, base_url=base_url, model=model)
     anthropic_tools = convert_tools_to_anthropic(tools) if tools else []
     # Nous Portal routes on its own catalog ids (``anthropic/claude-opus-4.8``); normalizing would

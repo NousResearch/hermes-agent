@@ -11,12 +11,14 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import homes as lcm_homes
+from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration import notices as lcm_notices
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
-    monkeypatch.setattr(lcm, "_undelivered", {})
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     monkeypatch.delenv("HASS_TOKEN", raising=False)
     # A catalog that lists every left-core plugin; never the network.
     import hermes_cli.memory_provider_migration as mpm
@@ -84,6 +86,15 @@ def test_homeassistant_not_in_use(tmp_path, env, config):
 _JSON_ON = '{"platforms": {"homeassistant": {"enabled": true, "token": "t"}}}'
 
 
+def test_a_malformed_platform_extra_falls_back_to_gateway_json_like_the_loader(tmp_path):
+    """Another platform's non-mapping ``extra`` makes the gateway drop config.yaml for gateway.json;
+    the migration reads the same layers instead of raising out of the home's whole migration."""
+    home = _home(tmp_path, config="platforms:\n  homeassistant:\n    enabled: false\n"
+                                    "  discord:\n    extra: null\n")
+    (home / "gateway.json").write_text(_JSON_ON, encoding="utf-8")
+    assert lcm.homeassistant_in_use(home) is True
+
+
 @pytest.mark.parametrize(("gateway_json", "config", "in_use"), [
     (_JSON_ON, "", True),
     ("", "gateway:\n  homeassistant:\n    enabled: true\n    token: t\n", True),
@@ -133,7 +144,7 @@ def test_migration_keeps_a_toolset_off_where_core_had_it_off(tmp_path):
         "platform_toolsets:\n  telegram: [web, terminal, file]\n  discord: [hermes-discord]\n"
         "  slack: [web, homeassistant]\n"))
     lcm.migrate_home(home, install=lambda n: {"ok": True}, say=lambda m: None)
-    config = lcm._read_config(home)
+    config = lcm_homes._read_config(home)
     enabled = {p: bool(_enabled_plugin_toolsets(config, p, sel, {"homeassistant"})) for p, sel in {
         "telegram": ["web", "terminal", "file"], "discord": ["hermes-discord"], "slack": ["web", "homeassistant"],
         "cli": ["hermes-cli"], "webhook": ["hermes-webhook"], "acp": ["hermes-acp"]}.items()}
@@ -172,7 +183,7 @@ def test_a_preinstalled_plugin_gets_the_scope_conversion_once(tmp_path):
     selections = {"telegram": ["web"], "acp": ["hermes-acp"], "webhook": ["hermes-webhook"]}
 
     def ha_on() -> dict:
-        config = lcm._read_config(home)
+        config = lcm_homes._read_config(home)
         selections["telegram"] = config["platform_toolsets"]["telegram"]
         return {p: bool(_enabled_plugin_toolsets(config, p, sel, {"homeassistant"})) for p, sel in selections.items()}
 
@@ -213,7 +224,7 @@ def test_migrate_all_homes_migrates_only_the_profile_that_used_it(tmp_path, monk
             return {"ok": True}
         return _install
 
-    monkeypatch.setattr(lcm, "_install_into", install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     said = []
     assert lcm.migrate_all_homes(say=said.append) == ["homeassistant"]
     assert installed_into == [(a, "homeassistant")]
@@ -225,7 +236,7 @@ def test_startup_honours_lazy_install_opt_out(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     import pm.install
     monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: False)
-    monkeypatch.setattr(lcm, "_install_into", lambda h, **_kw: pytest.fail("installed"))
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda h, **_kw: pytest.fail("installed"))
     said = []
     assert lcm.recover_at_startup(say=said.append) == []
     assert "allow_lazy_installs is off" in said[0] and "plugins install homeassistant" in said[0]
@@ -239,7 +250,7 @@ def test_gateway_start_outcome_waits_for_the_first_agent(tmp_path, monkeypatch):
     import pm.install
     monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
     consents = []
-    monkeypatch.setattr(lcm, "_install_into",
+    monkeypatch.setattr(lcm_migrate, "_install_into",
                         lambda h, consent=None: consents.append(consent) or (lambda name: {"ok": True}))
     assert lcm.recover_at_startup() == ["homeassistant"]  # gateway start: nobody to tell yet
     # Agent init cannot answer a dependency prompt (the chat input owns the terminal): the feature
@@ -250,6 +261,33 @@ def test_gateway_start_outcome_waits_for_the_first_agent(tmp_path, monkeypatch):
     assert len(said) == 1 and said[0].startswith("✓ Home Assistant moved out of core")
     assert lcm.recover_at_startup(say=said.append) == [] and len(said) == 1
 
+
+@pytest.mark.parametrize("gateway_start", [False, True])
+def test_an_agent_start_install_of_a_platform_keeps_the_restart_hint(tmp_path, monkeypatch, gateway_start):
+    """An agent start keeps its outcome for the next turn someone sees, with the hint to restart the gateway
+    serving the home; the gateway's own start loads the platform right after, so it needs none."""
+    home = _home(tmp_path, env="HASS_TOKEN=abc\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    import pm.install
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda h, consent=None: lambda name: {"ok": True})
+    monkeypatch.setattr(lcm_migrate, "_gateway_serves", lambda h: True)
+    assert lcm.recover_at_startup(gateway_start=gateway_start) == ["homeassistant"]
+    kept = lcm_notices._claim_notices(home)
+    assert kept[0].startswith("✓ Home Assistant moved out of core")
+    assert any("hermes gateway restart" in message for message in kept) is not gateway_start
+
+
+
+def test_a_malformed_route_url_does_not_abort_the_home_migration(tmp_path, monkeypatch):
+    """`urlparse` raises on an unclosed IPv6 bracket: that one slot is at no host, and the home's other
+    features (Home Assistant here) still migrate."""
+    home = _home(tmp_path, env="HASS_TOKEN=abc\n", config="model:\n  provider: custom\n  base_url: http://[fe80::1/v1\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    import pm.install
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda h, consent=None: lambda name: {"ok": True})
+    assert lcm.recover_at_startup() == ["homeassistant"]
 
 
 def test_the_migration_installs_once_so_a_removal_sticks(tmp_path, monkeypatch):
@@ -278,7 +316,7 @@ def test_the_migration_installs_once_so_a_removal_sticks(tmp_path, monkeypatch):
     assert lcm.migrate_home(home, install=install, say=quiet) == []
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
-    monkeypatch.setattr(lcm, "_install_into", lambda h, **_kw: install)
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda h, **_kw: install)
     assert lcm.recover_at_startup(say=quiet) == []
     assert calls == ["homeassistant"] and not plugin.exists()
 
@@ -297,13 +335,13 @@ def test_a_failed_startup_install_backs_off_and_reports_one_line(tmp_path, monke
                  "Details: Cloning into '/h/plugins/.install-1'...\n"
                  "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com\n")
     failing = lambda name: {"ok": False, "error": git_error}
-    monkeypatch.setattr(lcm, "_install_into", lambda h, **_kw: failing)
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda h, **_kw: failing)
     said = []
     assert lcm.recover_at_startup(say=said.append) == []
     assert len(said) == 1 and "\n" not in said[0] and "Could not resolve host: github.com" in said[0]
     assert "plugins install homeassistant" in said[0]
 
-    lcm._attempted.clear()  # the next `hermes chat` process
+    lcm_migrate._attempted.clear()  # the next `hermes chat` process
     assert lcm.recover_at_startup(say=said.append) == []
     assert lookups == ["homeassistant"] and len(said) == 1
     assert lcm.migrate_home(home, install=failing, say=said.append) == []
@@ -322,13 +360,13 @@ def test_repeated_startup_failures_back_off_exponentially(tmp_path, monkeypatch)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
     attempts = []
-    monkeypatch.setattr(lcm, "_install_into", lambda h, **_kw: lambda n: attempts.append(n) or {"ok": False, "error": "x"})
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda h, **_kw: lambda n: attempts.append(n) or {"ok": False, "error": "x"})
     stamp = mpm._failure_stamp(home, "homeassistant")
 
     def start_after(hours: float) -> None:
         then = time.time() - hours * 3600
         os.utime(stamp, (then, then))
-        lcm._attempted.clear()  # a fresh agent/gateway process
+        lcm_migrate._attempted.clear()  # a fresh agent/gateway process
         lcm.recover_at_startup(say=lambda _m: None)
 
     lcm.recover_at_startup(say=lambda _m: None)          # failure 1 → next try after 1h
@@ -378,6 +416,36 @@ def test_old_spotify_commands_point_at_the_plugin(tmp_path, monkeypatch):
     assert lcm.moved_command_hint("hermes", "honcho") == ""
 
 
+def test_old_mcp_serve_spelling_names_the_plugin_command(tmp_path, monkeypatch, capsys):
+    """`hermes mcp serve` (what MCP client configs launch) exits 2 with the new spelling and the install
+    line on stderr, never on stdout (the MCP wire); once the plugin is installed only the spelling."""
+    import sys
+
+    from hermes_cli import main as main_mod
+    home = _home(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(sys, "argv", ["hermes", "mcp", "serve", "--tools"])
+    parser, _ = main_mod._build_cli_parser()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["mcp", "serve", "--tools"])
+    out, err = capsys.readouterr()
+    assert exc.value.code == 2 and out == ""
+    assert "`hermes mcp serve` is now `hermes mcp-serve`" in err
+    assert "plugins install mcp-serve" in err
+    (home / "plugins" / "mcp-serve").mkdir(parents=True)
+    hint = lcm.moved_command_hint("hermes mcp", "serve")
+    assert "is now `hermes mcp-serve`" in hint and "install" not in hint
+
+
+def test_mcp_serve_is_never_installed_automatically(tmp_path):
+    """MCP clients live outside Hermes, so no home shows the feature in use: hint only, no install."""
+    installs = []
+    home = _home(tmp_path, config="mcp_servers:\n  hermes:\n    command: hermes\n    args: [mcp, serve]\n")
+    assert lcm.migrate_home(home, install=lambda name: installs.append(name) or {"ok": True},
+                            say=lambda _m: None) == []
+    assert installs == []
+
+
 _LANGFUSE_KEYS_ENV = "HERMES_LANGFUSE_PUBLIC_KEY=pk-lf-x\nHERMES_LANGFUSE_SECRET_KEY=sk-lf-x\n"
 
 
@@ -403,7 +471,7 @@ def test_old_langfuse_plugin_key_keeps_naming_the_catalog_plugin(tmp_path, monke
     """`observability/langfuse` (every pre-move doc, an administrator's pinned list) names the install
     while the plugin is absent, and selects/resolves the installed plugin once it is there."""
     from hermes_cli.plugins_cmd import _find_plugin_entry, _unknown_plugin_message
-    from hermes_cli.plugins_discovery import gate_manifest
+    from hermes_cli.plugins_discovery import IN_BOTH_LISTS, gate_manifest
     from hermes_cli.plugins_manifest import PluginManifest
     home = _home(tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -420,4 +488,25 @@ def test_old_langfuse_plugin_key_keeps_naming_the_catalog_plugin(tmp_path, monke
     assert _find_plugin_entry("observability/langfuse")[5] == "langfuse"
     manifest = PluginManifest(name="langfuse", source="user", path=str(plugin_dir), key="langfuse")
     assert gate_manifest(manifest, set(), {"observability/langfuse"}).action == "load"
-    assert gate_manifest(manifest, {"observability/langfuse"}, {"langfuse"}).error == "disabled via config"
+    # The old key in plugins.disabled still names the plugin, so with the new key enabled both lists do.
+    assert gate_manifest(manifest, {"observability/langfuse"}, {"langfuse"}).error == IN_BOTH_LISTS
+    assert gate_manifest(manifest, {"observability/langfuse"}, None).error == "disabled via config"
+
+
+@pytest.mark.parametrize("watched", [False, True], ids=["gateway-start", "watched-start"])
+def test_a_start_reports_a_row_once_when_its_pass_repeats(tmp_path, monkeypatch, caplog, watched):
+    """A catalog miss stamps the row's failure marker, which changes the settings fingerprint, so the start
+    makes a second pass. That pass must not report the same row again: one line in the log and one for the user."""
+    import logging
+    import hermes_cli.memory_provider_migration as mpm
+    import pm.install
+    home = _home(tmp_path, env="HASS_TOKEN=abc\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(mpm, "catalog_source", lambda name: None)
+    said = []
+    with caplog.at_level(logging.WARNING, logger=lcm.__name__):
+        assert lcm.recover_at_startup(say=said.append if watched else None, gateway_start=True) == []
+    told = said if watched else lcm_notices._claim_notices(home)
+    assert len(told) == 1 and "cannot find in the plugin catalog" in told[0]
+    assert len([r for r in caplog.records if "cannot find in the plugin catalog" in r.getMessage()]) == 1

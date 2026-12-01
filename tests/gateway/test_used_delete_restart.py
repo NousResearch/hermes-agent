@@ -14,6 +14,7 @@ import pytest
 from tests.gateway.fixtures.local_recovery_probe import daemon, Model, websocket, rpc
 from tests.gateway.test_native_http_auth import ticket, headers as native_headers
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.mark.platforms("linux")
@@ -32,7 +33,7 @@ def test_used_api_and_native_delete_restart_exact_retry(tmp_path):
            'gateway': {'platforms': {'api_server': {'enabled': True, 'port': port, 'host': '127.0.0.1'}}, 'multiplex_profiles': False},
            'auxiliary': {'title_generation': {'enabled': False}}, 'terminal': {'cwd': str(home)}}
     (home / 'config.yaml').write_text(json.dumps(cfg), encoding='utf-8')
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=base, API_SERVER_KEY='ordinary-daemon-owned-secret',
                API_SERVER_ENABLED='true', API_SERVER_PORT=str(port), PYTHONUNBUFFERED='1',
@@ -119,10 +120,9 @@ def test_used_api_and_native_delete_restart_exact_retry(tmp_path):
                     assert retry.status_code == 200 and retry.json() == receipt, retry.text
                     changed = client.delete(path, params=params | {'expected_revision': 999}, headers=native_headers(ticket(home, desc)))
                     assert changed.status_code == 409 and 'admission_conflict' in changed.text
-                    foreign = client.delete(path, params=params, headers={'Authorization': 'Bearer foreign-dashboard-owner'})
-                    # Another principal never replays this receipt; for the gone id it gets main's
-                    # idempotent ``already_absent`` (Desktop ghost-row contract, #48641) at most.
-                    assert foreign.status_code != 200 or foreign.json() == {'ok': True, 'already_absent': True}, foreign.text
+                    login = client.delete(path, params=params, headers={'Authorization': 'Bearer foreign-dashboard-owner'})
+                    # The dashboard login is the machine owner: its exact retry replays the receipt.
+                    assert login.status_code == 200 and login.json() == receipt, login.text
             assert asyncio.run(api_request()) == first
             asyncio.run(stale_native(desc, native_sid))
             with sqlite3.connect(home / 'state.db') as db:

@@ -1,4 +1,4 @@
-"""The classic CLI's /goal, /subgoal, /loop and /heartbeat managers, backed by the gateway session.
+"""The classic CLI's /goal (incl. /goal add), /loop and /heartbeat managers, backed by the gateway session.
 
 Main's ``HermesCLI`` built ``GoalManager`` / ``LoopManager`` / ``HeartbeatManager`` in-process: each
 mutation wrote ``state_meta`` through a read-write SessionDB and ``evaluate_after_turn`` called the goal
@@ -189,8 +189,9 @@ class GatewayLoopManager(_Remote):
     is_due = _Local.is_due
     del _Local
 
-    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None):
-        return self._rpc("set", prompt, interval_seconds=interval_seconds, times=times, until=until)
+    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None, forever=False, later=False):
+        return self._rpc("set", prompt, interval_seconds=interval_seconds, times=times, until=until,
+                         forever=forever, later=later)
 
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)
@@ -247,7 +248,7 @@ class GatewayHeartbeatManager(_Remote):
     def due_prompt(self, now=None):
         s = self._state
         if s is None or not s.is_due(now):
-            return None  # main's cheap local check first: the idle poll costs no round trip
+            return None  # main's cheap local check first (the watchdog refreshes the state each poll)
         return self._rpc("due_prompt")
 
     def abandon_fire(self):

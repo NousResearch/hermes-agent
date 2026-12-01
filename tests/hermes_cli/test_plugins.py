@@ -21,7 +21,7 @@ from hermes_cli.plugins import (
     get_pre_verify_continue_message,
     has_middleware,
     resolve_plugin_command_result,
-    _portable_skill_namespace,
+    _portable_data_namespace,
 )
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV
 from hermes_cli.middleware import (
@@ -35,10 +35,10 @@ from hermes_cli.middleware import (
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 
-def test_portable_skill_namespace_is_ascii_safe():
+def test_portable_data_namespace_is_ascii_safe():
     from agent.skill_utils import is_valid_namespace
 
-    namespace = _portable_skill_namespace("café/portable")
+    namespace = _portable_data_namespace("café/portable")
 
     assert namespace.isascii()
     assert is_valid_namespace(namespace)
@@ -216,7 +216,7 @@ class TestPluginDiscovery:
         # fits the 64-char provider cap with the tool verb intact instead of being hash-clamped.
         [internal_name] = manager.get_portable_mcp_servers()
         assert internal_name == "worker"
-        from tools.mcp_tool_schema import mcp_prefixed_tool_name
+        from tools.mcp.schema import mcp_prefixed_tool_name
         wire = mcp_prefixed_tool_name(internal_name, "nvapp_client_get_driver_status")
         assert wire.endswith("__nvapp_client_get_driver_status") and len(wire) <= 64
         assert manager._plugins["portable.test"].enabled is True

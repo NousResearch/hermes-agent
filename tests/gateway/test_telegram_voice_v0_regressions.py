@@ -114,8 +114,6 @@ def _run_agent_runner(adapter):
     runner._fallback_model = None
     runner._session_db = None
     runner._running_agents = {}
-    runner._session_run_generation = {}
-    runner._queued_events = {}
     runner._draining = False
     runner.hooks = SimpleNamespace(loaded_hooks=False)
     runner._should_echo_stt_transcripts = lambda: True
@@ -136,7 +134,7 @@ async def test_pending_voice_interrupt_reuses_transcript_and_echo():
     )
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={"success": True, "transcript": "hello once", "provider": "mock"},
     ) as mock_transcribe:
         interrupt_text, interrupt_transcripts = await runner._transcribe_pending_audio_event_once(
@@ -161,7 +159,12 @@ async def test_pending_voice_interrupt_reuses_transcript_and_echo():
             drain_transcripts,
         )
 
-    assert interrupt_text == '"hello once"'
+    # The enriched text now carries the `[User sent audio: <path>]` marker on
+    # its own line after the quoted transcript, so assert on the transcript
+    # prefix rather than exact equality. What this test pins is that the
+    # transcript is reused rather than re-transcribed, and
+    # mock_transcribe.assert_called_once_with below still checks that exactly.
+    assert interrupt_text.startswith('"hello once"')
     assert drain_text == interrupt_text
     assert drain_transcripts == interrupt_transcripts == ["hello once"]
     mock_transcribe.assert_called_once_with("/tmp/telegram-voice.ogg", None, "gateway")
@@ -202,7 +205,7 @@ async def test_monitor_to_drain_transcribes_and_echoes_pending_voice_once(
         patch("gateway.run._hermes_home", tmp_path),
         patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "fake"}),
         patch(
-            "tools.transcription_tools.transcribe_audio",
+            "speech.transcription.transcriber.transcribe_audio",
             return_value={"success": True, "transcript": "hello once", "provider": "mock"},
         ) as mock_transcribe,
     ):
@@ -216,7 +219,12 @@ async def test_monitor_to_drain_transcribes_and_echoes_pending_voice_once(
         )
 
     assert result["final_response"] == "follow-up complete"
-    assert _PendingVoiceAgent.messages == ["initial turn", '"hello once"']
+    # Same reason as above: tolerate the appended `[User sent audio: <path>]`
+    # line while still pinning that exactly two messages reached the agent, in
+    # order, the second being the voice transcript.
+    assert len(_PendingVoiceAgent.messages) == 2
+    assert _PendingVoiceAgent.messages[0] == "initial turn"
+    assert _PendingVoiceAgent.messages[1].startswith('"hello once"')
     mock_transcribe.assert_called_once_with("/tmp/telegram-pending-voice.ogg", None, "gateway")
     assert adapter.sent == [("12345", '🎙️ "hello once"', None)]
 

@@ -34,4 +34,4 @@ post_install: |
   Use `hermes mcp configure n8n-official` to review the discovered tools.
 
   Existing n8n bridge connections are unchanged. This is a separate connection,
-  not an automatic migration. Start a new session or use /reload-mcp after setup.
+  not an automatic migration. Start a new session or use /reload mcp after setup.

@@ -114,3 +114,71 @@ def test_unscoped_multiplex_load_keeps_plugin_servers_after_a_templated_one(monk
     assert list(loaded) == ["srv", "plain"]
     with pytest.raises(ValueError, match="VENDOR_KEY"):
         mcp_tool_config._require_rendered_remote("srv", loaded["srv"])
+
+
+@pytest.mark.no_isolate
+def test_parked_stdio_server_adopts_a_corrected_command_on_revival(monkeypatch, tmp_path):
+    """A stdio server parked on a command that no longer exists must spawn the corrected one from
+    config.yaml on its next revival (#161114), not the start-time dict forever."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tools.mcp import config as mcp_tool_config
+    from tools.mcp.client import MCPServerTask
+
+    stale = {"command": "/gone/venv/bin/python3", "args": ["server.py"]}
+    fixed = {"command": "/stable/hermes-env-python", "args": ["server.py"]}
+    disk = {"srv": dict(stale)}
+    monkeypatch.setattr(mcp_tool_config, "_load_mcp_config", lambda: {k: dict(v) for k, v in disk.items()})
+    spawned: list = []
+
+    class _Task(MCPServerTask):
+        async def _prepare_run(self, config):
+            self._config = config
+            return True
+
+        async def _run_stdio(self, config):
+            spawned.append((config["command"], self._config["command"]))
+            if len(spawned) == 1:
+                disk["srv"] = dict(fixed)  # the user fixed config.yaml while the server was parked
+                return "reconnect"
+            self._ready.set()
+            self._shutdown_event.set()
+            return "shutdown"
+
+    async def _scenario():
+        await asyncio.wait_for(_Task("srv").run(dict(stale)), timeout=5)
+
+    asyncio.run(_scenario())
+    assert spawned == [(stale["command"],) * 2, (fixed["command"],) * 2]
+
+
+@pytest.mark.no_isolate
+@pytest.mark.parametrize("key,value", [("args", ["other.py"]), ("env", {"A": "1"}), ("cwd", "/work")])
+def test_stdio_launch_inputs_each_trigger_a_rebind(monkeypatch, tmp_path, key, value):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tools.mcp import config as mcp_tool_config
+    from tools.mcp.client import MCPServerTask
+
+    running = {"command": "node", "args": ["server.js"]}
+    task = MCPServerTask("srv")
+    task._config = running
+    monkeypatch.setattr(mcp_tool_config, "_load_mcp_config", lambda: {"srv": {**running, key: value}})
+    assert task._refresh_stdio_config(running) == {**running, key: value}
+    assert task._config == {**running, key: value}
+
+
+@pytest.mark.no_isolate
+def test_stdio_refresh_ignores_unchanged_removed_or_retyped_entries(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tools.mcp import config as mcp_tool_config
+    from tools.mcp.client import MCPServerTask
+
+    running = {"command": "node", "args": ["server.js"]}
+    task = MCPServerTask("srv")
+    task._config = running
+    for disk in (
+        {"srv": {**running, "connect_timeout": 9}},      # not launch inputs
+        {},                                              # entry removed: discovery reconciles it
+        {"srv": {"url": "https://mcp.example.test/mcp"}},  # became remote: a different server
+    ):
+        monkeypatch.setattr(mcp_tool_config, "_load_mcp_config", lambda disk=disk: disk)
+        assert task._refresh_stdio_config(running) is running

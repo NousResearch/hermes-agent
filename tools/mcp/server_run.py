@@ -344,7 +344,7 @@ class MCPServerRunMixin:
         catalog migration) left the loop probing the OLD URL — and that stale-URL provider evicted the
         fresh one the dashboard had just authorised for the new URL, dropping its tokens/DCR client."""
         if not self._is_http():
-            return config
+            return self._refresh_stdio_config(config)
         from tools.mcp import config as _config
         fresh = (_config._load_mcp_config() or {}).get(self.name)
         if not isinstance(fresh, dict) or "url" not in fresh or all(
@@ -355,6 +355,22 @@ class MCPServerRunMixin:
         self._config = fresh
         self._auth_type = (fresh.get("auth") or "").lower().strip()
         self._sse_fallback = False  # latched for the old endpoint
+        return fresh
+
+    _STDIO_REBIND_KEYS = ("command", "args", "env", "cwd")
+
+    def _refresh_stdio_config(self, config: dict) -> dict:
+        """The stdio counterpart (#161114): a parked server otherwise re-spawns the ``command`` it was
+        started with, so after an update deleted that binary a corrected entry never took effect until
+        the process restarted. An entry that was removed or switched to a remote transport is a
+        different server, left to discovery."""
+        fresh = (_mcp_config._load_mcp_config() or {}).get(self.name)
+        if not isinstance(fresh, dict) or "command" not in fresh or "url" in fresh or all(
+                fresh.get(k) == config.get(k) for k in self._STDIO_REBIND_KEYS):
+            return config
+        logger.info("MCP server '%s': definition changed in config.yaml (%s -> %s); rebuilding with the new one",
+                    self.name, config.get("command"), fresh.get("command"))
+        self._config = fresh
         return fresh
 
     async def run(self, config: dict):

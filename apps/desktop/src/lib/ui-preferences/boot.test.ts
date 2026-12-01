@@ -282,6 +282,101 @@ describe('Webapp boot snapshot handoff', () => {
     }
   })
 
+  it('rebases a change carried over a reload onto the store as it is at sync start, not the boot snapshot', async () => {
+    vi.resetModules()
+    seedWebappSession('webapp-token')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ui-boot-'))
+    dirs.push(dir)
+    const file = path.join(dir, 'ui-preferences.json')
+    await writeUiPreferences(file, { values: { [FAVORITES]: '["host::A"]' } })
+    // The previous load of this tab joined the store and added C, unsent.
+    window.localStorage.setItem('hermes:ui-preferences:generation', readUiPreferences(file).generation ?? '')
+    window.localStorage.setItem(FAVORITES, '["host::A","mine::C"]')
+    window.sessionStorage.setItem('hermes:ui-preferences:tab', 'previous-load')
+    window.localStorage.setItem(
+      'hermes:ui-preferences:outbox:previous-load',
+      JSON.stringify({
+        bases: { [FAVORITES]: '["host::A"]' },
+        beat: Date.now(),
+        values: { [FAVORITES]: '["host::A","mine::C"]' }
+      })
+    )
+
+    const json = (snapshot: UiPreferencesSnapshot) => new Response(JSON.stringify(snapshot), { status: 200 })
+
+    stubPreferencesApi(
+      () => json(readUiPreferences(file)),
+      async body => json(await writeUiPreferences(file, parseUiPreferencesWrite(body)))
+    )
+
+    const { bootRenderer: freshBoot } = await import('./boot')
+    let stop: () => void = () => undefined
+
+    try {
+      await freshBoot(async () => {
+        // Another device adds B while the main bundle downloads.
+        await writeUiPreferences(file, { values: { [FAVORITES]: '["host::A","peer::B"]' } })
+        const { installBrowserDesktopBridge } = await import('@/lib/browser-desktop-bridge')
+        const { startUiPreferencesSync: freshStart } = await import('./sync')
+
+        expect(installBrowserDesktopBridge()).toBe(true)
+        stop = freshStart(window.hermesDesktop?.uiPreferences)
+      })
+
+      await tick()
+
+      expect(JSON.parse(readUiPreferences(file).values[FAVORITES]).sort()).toEqual(['host::A', 'mine::C', 'peer::B'])
+    } finally {
+      stop()
+      window.sessionStorage.removeItem('hermes:ui-preferences:tab')
+    }
+  })
+
+  it('rebases the first change made after mount onto the store as it is then, not the boot snapshot', async () => {
+    vi.resetModules()
+    seedWebappSession('webapp-token')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ui-boot-'))
+    dirs.push(dir)
+    const file = path.join(dir, 'ui-preferences.json')
+    await writeUiPreferences(file, { values: { [FAVORITES]: '["host::A"]' } })
+    window.localStorage.setItem('hermes:ui-preferences:generation', readUiPreferences(file).generation ?? '')
+
+    const json = (snapshot: UiPreferencesSnapshot) => new Response(JSON.stringify(snapshot), { status: 200 })
+
+    const api = stubPreferencesApi(
+      () => json(readUiPreferences(file)),
+      async body => json(await writeUiPreferences(file, parseUiPreferencesWrite(body)))
+    )
+
+    const { bootRenderer: freshBoot } = await import('./boot')
+    let stop: () => void = () => undefined
+
+    try {
+      const favorites = await freshBoot(async () => {
+        // Another device adds B while the main bundle downloads.
+        await writeUiPreferences(file, { values: { [FAVORITES]: '["host::A","peer::B"]' } })
+        const { installBrowserDesktopBridge } = await import('@/lib/browser-desktop-bridge')
+        const { startUiPreferencesSync: freshStart } = await import('./sync')
+        const fav = await import('@/store/favorite-models')
+
+        expect(installBrowserDesktopBridge()).toBe(true)
+        stop = freshStart(window.hermesDesktop?.uiPreferences)
+
+        return fav
+      })
+
+      await tick()
+      // A read-only start keeps the single read.
+      expect(api.getCalls()).toBe(1)
+      favorites.toggleFavoriteModel('mine', 'C')
+      await tick()
+
+      expect(JSON.parse(readUiPreferences(file).values[FAVORITES]).sort()).toEqual(['host::A', 'mine::C', 'peer::B'])
+    } finally {
+      stop()
+    }
+  })
+
   it('clears an unconsumed boot snapshot after loadApp fails so a later bridge install does not inherit it', async () => {
     vi.resetModules()
     seedWebappSession('webapp-token')

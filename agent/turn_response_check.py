@@ -13,6 +13,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.turn_api_call import stop_thinking_spinner
@@ -149,6 +150,7 @@ def check_api_response(
             return _verdict(_iv.action, _iv.result)
 
     agent._turn_received_provider_response = True
+    end_auth_episodes(agent)
     # Every row this response becomes (truncation fragments and Codex incomplete interims are built
     # before record_response_usage runs) is stamped with THIS response's reasoning count, never a
     # previous response's.

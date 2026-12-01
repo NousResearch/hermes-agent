@@ -616,10 +616,10 @@ def _refresh_mcp_tools_between_turns(agent: Any) -> None:
             from tools.connectors.mcp import adopt_late_connections
             adopt_late_connections(agent)
         # Import-cost gate: MCP tools are only registered by code that already imported
-        # ``tools.mcp_tool`` (~0.4s); not in sys.modules => nothing to do.
-        if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp_tool" in sys.modules:
-            from tools.mcp_tool_discovery import has_registered_mcp_tools
-            from tools.mcp_tool_agent import refresh_agent_mcp_tools
+        # ``tools.mcp.client`` (~0.4s); not in sys.modules => nothing to do.
+        if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp.client" in sys.modules:
+            from tools.mcp.discovery import has_registered_mcp_tools
+            from agent.tool_snapshot import refresh_agent_mcp_tools
             if has_registered_mcp_tools():
                 refresh_agent_mcp_tools(agent, quiet_mode=True, preserve_prefix=True)
     except Exception:
@@ -662,7 +662,7 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     # Consecutive Codex reasoning-only (no answer, no tool call) responses, kept apart from
     # the aggregate incomplete count so a visible partial resets it (#67321).
     ("_codex_reasoning_only_streak", 0),
-    ("_thinking_prefill_retries", 0), ("_post_tool_empty_retried", False),
+    ("_thinking_prefill_retries", 0), ("_post_tool_empty_retried", False), ("_handoff_echo_retried", False),
     ("_empty_response_retry_hint", None),
     ("_last_content_with_tools", None), ("_last_content_tools_all_housekeeping", False),
     ("_reused_response_text", None),
@@ -720,7 +720,7 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
         time.time() if getattr(agent, "run_budget_seconds", None) else None
     )
     # Reset the streaming context / think scrubbers at the top of each turn.
-    for name in ("_stream_context_scrubber", "_stream_think_scrubber"):
+    for name in ("_stream_context_scrubber", "_stream_think_scrubber", "_stream_handoff_hold"):
         scrubber = getattr(agent, name, None)
         if scrubber is not None:
             scrubber.reset()
@@ -938,7 +938,7 @@ def _collect_pre_llm_call_context(
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent
             # turn's prompt. Ported from openai/codex PR #21069 ("Spill large hook outputs from context").
-            from tools.hook_output_spill import (
+            from agent.hook_output_spill import (
                 get_spill_config as _spill_cfg, spill_if_oversized as _spill_if_oversized
             )
             _spill_config_cached = _spill_cfg()
@@ -1307,7 +1307,7 @@ def build_turn_context(
     agent._persist_user_message_idx = current_turn_user_idx
 
     agent._user_turn_count += 1
-    # cache_ttl auto: a person's chat moves from 5m to 1h once this message ends its first pause past 5m.
+    # cache_ttl auto: a person's chat moves from 5m to 1h once this message finds its 5m entry expired.
     maybe_upgrade_cache_tier(agent)
     # Turn-initiator state for per-request provider headers: the first API call of this
     # user turn is user-initiated; tool-loop follow-ups are agent-initiated.
@@ -1337,7 +1337,7 @@ def build_turn_context(
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session (same
     # gate as the protocol section); gate is session-stable, so cache-safe.
     try:
-        from tools.bot_mode_dm import ensure_message_agent_tool
+        from tools.message_agent_tool import ensure_message_agent_tool
 
         ensure_message_agent_tool(agent)
     except Exception:

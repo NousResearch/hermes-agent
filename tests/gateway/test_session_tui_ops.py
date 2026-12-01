@@ -356,11 +356,29 @@ def test_cli_only_commands_refuse_with_what_to_use_instead(tmp_path):
         async def probe():
             async with websocket(home, desc) as ws:
                 sid = (await rpc(ws, 'session.create', request_id='refuse', source='tui', toolsets=[]))['result']['session_id']
-                for command, hint in [('export', 'hermes profile export'), ('import x.tar.gz', 'hermes profile import'),
-                                      ('snapshot', 'hermes backup'), ('snap list', 'hermes backup'),
-                                      ('handoff telegram', 'hermes --cli'), ('hatch a cat', 'hermes --cli'),
+                for command, hint in [('backup export', 'hermes profile export'),
+                                      ('backup import x.tar.gz', 'hermes profile import'),
+                                      ('backup snapshot', 'hermes backup'), ('backup snapshot list', 'hermes backup'),
+                                      ('handoff telegram', 'hermes --cli'), ('pet hatch a cat', 'hermes --cli'),
                                       ('worktree new', 'hermes -w'), ('palette', 'Type /')]:
                     refused = (await rpc(ws, 'slash.exec', command=command, session_id=sid))['error']
                     assert refused['message'] == 'unsupported_command', (command, refused)
                     assert hint in refused['data'].get('detail', ''), (command, refused)
+        asyncio.run(probe())
+
+
+@pytest.mark.platforms("linux")
+def test_retired_names_and_platform_verbs_answer_a_local_session(tmp_path):
+    """A retired name answers its rename and runs nothing; ``/platforms pause`` names where it works."""
+    from hermes_cli.commands import retired_command_notice
+    with owner(tmp_path) as (home, _peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                sid = (await rpc(ws, 'session.create', request_id='retired', source='tui', toolsets=[]))['result']['session_id']
+                for command in ('snapshot list', 'export', 'platform pause telegram', 'set_home'):
+                    answer = (await rpc(ws, 'slash.exec', command=command, session_id=sid))['result']
+                    assert answer['output'] == retired_command_notice(command.split()[0]), (command, answer)
+                paused = (await rpc(ws, 'slash.exec', command='platforms pause telegram', session_id=sid))['error']
+                assert paused['message'] == 'unsupported_command', paused
+                assert '/platforms pause' in paused['data'].get('detail', ''), paused
         asyncio.run(probe())

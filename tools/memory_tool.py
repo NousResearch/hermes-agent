@@ -85,7 +85,7 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     """JSON tool-result string when the write must NOT proceed (blocked or staged
     for approval), None to proceed. Fails open if the gate module can't load."""
     try:
-        from tools import write_approval as wa
+        from approval import write_approval as wa
     except Exception:
         return None
     decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail)
@@ -198,7 +198,7 @@ def _background_delete_gate(store, action, operations, target="memory", content=
     try:
         if (unmatched := _pin_matched_entries(store, payload)) is not None:
             return unmatched
-        from tools import write_approval as wa
+        from approval import write_approval as wa
         FAILURE_CLASS.set("staged")
         record = wa.stage_write(
             wa.MEMORY, payload,

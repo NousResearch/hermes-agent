@@ -10,6 +10,7 @@ from contextlib import suppress
 from typing import Any, Optional
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
+from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.timeouts import get_provider_request_timeout
 from utils import base_url_host_matches, env_float
 
@@ -36,6 +37,11 @@ def _qwen_portal_headers() -> dict:
     }
 
 
+def xai_default_headers() -> dict:
+    from hermes_cli.version_info import hermes_user_agent
+    return {"User-Agent": hermes_user_agent("Hermes-Agent")}
+
+
 # Route-specific default headers; first host match wins (order preserved from the original chain).
 # Builders resolve their module lazily so run_agent keeps its import-time cost and avoids cycles.
 _ROUTE_DEFAULT_HEADERS = (
@@ -48,7 +54,7 @@ _ROUTE_DEFAULT_HEADERS = (
     ("chatgpt.com", lambda self, url: _lazy_attr("agent.codex_headers", "codex_cloudflare_headers")(
         self._client_kwargs.get("api_key", ""), base_url=url)),
     # Covers provider=xai and provider=xai-oauth (api.x.ai).
-    ("x.ai", lambda self, url: _lazy_attr("tools.xai_http", "hermes_xai_default_headers")()),
+    ("x.ai", lambda self, url: xai_default_headers()),
 )
 
 
@@ -61,6 +67,18 @@ def _reset_slot(cache: dict, *, in_use: bool = False) -> None:
 
 def _valid_credential_pair(api_key: Any, base_url: Any) -> bool:
     return bool(isinstance(api_key, str) and api_key.strip() and isinstance(base_url, str) and base_url.strip())
+
+
+def _same_jwt_subject(token_a: str, token_b: str) -> bool:
+    """True when both JWTs carry the same non-empty ``sub`` (same issuing account); unparseable → False."""
+    sub_a, sub_b = _decode_jwt_claims(token_a).get("sub"), _decode_jwt_claims(token_b).get("sub")
+    return bool(sub_a) and sub_a == sub_b
+
+
+def _jwt_expired(token: str) -> bool:
+    """True when a JWT's ``exp`` is in the past; a token without a readable ``exp`` is not provably dead."""
+    exp = _decode_jwt_claims(token).get("exp")
+    return isinstance(exp, (int, float)) and exp <= time.time()
 
 
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
@@ -106,7 +124,7 @@ class ClientLifecycleMixin:
         from run_agent import _quietly, cleanup_browser, cleanup_vm
 
         def kill_processes() -> None:
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
             owners = getattr(self, "_process_owner_task_ids", ())
@@ -594,11 +612,21 @@ class ClientLifecycleMixin:
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            logger.debug(
-                "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
-            )
-            return False
+            if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
+                # Same account, newer token: a sibling process rotated the shared grant while this
+                # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
+                # An already-expired singleton falls through to the forced refresh below.
+                if not _jwt_expired(singleton_key):
+                    return self._adopt_openai_credentials(
+                        singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
+                        reason="xai-oauth_same_account_adoption",
+                    )
+            else:
+                logger.debug(
+                    "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
+                    "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
+                )
+                return False
         try:
             creds = resolve(force_refresh=force)
         except Exception as exc:
@@ -841,6 +869,21 @@ class ClientLifecycleMixin:
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
 
+    def _token_is_another_pool_seat(self, token: str) -> bool:
+        """``resolve_anthropic_token`` answers with the pool's FIRST available seat, not the one this
+        agent leases: once a rotated-away seat's 401 bench runs out, adopting it would swap the live key
+        for the revoked one and undo the rotation (#138469). Read the store the resolver just read."""
+        leased = getattr(self, "_credential_pool_entry_id", None)
+        if getattr(self, "_credential_pool", None) is None or not leased:
+            return False
+        try:
+            from agent.credential_pool import load_pool
+            seats = load_pool("anthropic").entries()
+        except Exception:
+            logger.debug("Anthropic pool read for credential refresh failed", exc_info=True)
+            return False
+        return any(seat.id != leased and seat.runtime_api_key == token for seat in seats)
+
     def _try_refresh_anthropic_client_credentials(self) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
@@ -866,7 +909,7 @@ class ClientLifecycleMixin:
             logger.debug("Anthropic credential refresh failed: %s", exc)
             return False
         new_token = new_token.strip() if isinstance(new_token, str) else ""
-        if not new_token or new_token == self._anthropic_api_key:
+        if not new_token or new_token == self._anthropic_api_key or self._token_is_another_pool_seat(new_token):
             return False
         with suppress(Exception):
             self._anthropic_client.close()

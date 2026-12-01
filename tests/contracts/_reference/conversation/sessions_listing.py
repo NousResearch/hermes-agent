@@ -207,7 +207,8 @@ class SessionListingMixin:
         workspace = getattr(query, "workspace_key", None)
         if workspace and not _in_workspace(row, workspace):
             return False
-        if query.min_message_count > 0 and self._counter(scope, row["session_id"]) < query.min_message_count:
+        if query.min_message_count > 0 and not any(  # the floor counts the compression lineage, not one segment
+                self._counter(scope, sid) >= query.min_message_count for sid in self._chain_members(table, row["session_id"])):
             return False
         return self._archive_admits(row, query)
 
@@ -759,7 +760,8 @@ class SessionListingMixin:
                    and not (row.message.display_metadata or {}).get("model_only")]
         for row in sorted(replies, key=lambda row: row.id, reverse=True)[:8]:
             shown = project_compaction_message_for_display(
-                {"role": "assistant", "content": row.message.content, "_compressed_summary": row.message.compressed_summary})
+                {"role": "assistant", "content": row.message.content, "_compressed_summary": row.message.compressed_summary,
+                 "tool_calls": row.message.tool_calls})
             text = _shape_preview(flatten_message_text(shown["content"])) if shown is not None else ""
             if text:
                 return text

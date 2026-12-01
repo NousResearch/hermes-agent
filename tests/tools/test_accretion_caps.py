@@ -59,7 +59,7 @@ class TestCompletionConsumedPrune:
     def test_prune_drops_completion_entry_with_expired_session(self):
         """When a finished session is pruned, _completion_consumed is
         cleared for the same session_id."""
-        from tools.process_registry import ProcessRegistry, FINISHED_TTL_SECONDS
+        from terminal_backends.process_registry import ProcessRegistry, FINISHED_TTL_SECONDS
         import time
 
         reg = ProcessRegistry()
@@ -85,7 +85,7 @@ class TestCompletionConsumedPrune:
     def test_prune_clears_dangling_completion_entries(self):
         """Stale entries in _completion_consumed without a backing session
         record are cleared out (belt-and-suspenders invariant)."""
-        from tools.process_registry import ProcessRegistry
+        from terminal_backends.process_registry import ProcessRegistry
 
         reg = ProcessRegistry()
         # Add a dangling entry that was never in _running or _finished.

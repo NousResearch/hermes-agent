@@ -10,7 +10,7 @@ import pytest
 @pytest.mark.parametrize("mixed", [False, True])
 def test_local_batches_rejected_before_any_entry_executes(monkeypatch, mixed):
     import model_tools
-    from tools.tool_search import resolve_underlying_call
+    from tools.deferral import resolve_underlying_call
     from tools.connectors.gateway import bridge, config
     from tools.registry import invalidate_check_fn_cache
 
@@ -102,13 +102,14 @@ def test_dispatch_connector_batch_guard_echoes_first_entry(monkeypatch):
     partitions first) must reject with the echoed retry shape before any entry runs."""
     import model_tools
     from tools.connectors.dispatch import dispatch_connector_batch
+    from tools.context import CallIds
 
     invoked = []
     monkeypatch.setattr(model_tools, "handle_function_call", lambda *a, **kw: invoked.append(a))
     calls = [{"name": "session_search", "arguments": {"query": "alpha"}},
              {"name": "connectors__gmail__SEND_EMAIL", "arguments": {}}]
     result = json.loads(dispatch_connector_batch(
-        calls, model_tools._CallIds(), user_task=None, enabled_tools=None,
+        calls, CallIds(), user_task=None, enabled_tools=None,
         middleware_trace=[], enabled_toolsets=None, disabled_toolsets=None))
     assert 'Retry with only: {"calls":[{"name":"session_search","arguments":{"query":"alpha"}}]}' in result["error"]
     assert invoked == []

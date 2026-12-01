@@ -52,7 +52,8 @@ def _model_history(store, tip) -> list:
 
 def _status(authority, ref, live, policy, agent, arg) -> str:
     """``tui_gateway/methods_session.py`` ``session.status`` on main, for the owner's session."""
-    from hermes_cli.status_report import build_status_fields, status_lines
+    from gateway.run import _profile_runtime_scope
+    from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
     from tui_gateway import server
     stored = _stored_id(authority, ref)
     row = {}
@@ -66,16 +67,17 @@ def _status(authority, ref, live, policy, agent, arg) -> str:
         tokens=getattr(agent, 'session_total_tokens', 0) if agent is not None else None,
         agent_running=running, home=authority.profile_id)
     if fields['provider'] == 'custom':  # the adapter's billing class: show the entry the session runs on
-        from gateway.run import _profile_runtime_scope
         from hermes_cli.runtime_provider_custom import session_provider_identity
         with _profile_runtime_scope(Path(authority.profile_id)):
             fields['provider'] = session_provider_identity('custom', getattr(agent, 'requested_provider', None),
                 getattr(agent, 'base_url', None) or policy.base_url, fields['model'])
     project = server._project_info_for_cwd(policy.cwd)
+    with _profile_runtime_scope(Path(authority.profile_id)):  # /egress's section reads the owner's profile
+        egress = egress_status_lines()
     return '\n'.join([
         'Hermes TUI Status', '', *status_lines(fields, 'session_id', 'path'),
         *([f"Project: {project['name']}"] if project else []),
-        *status_lines(fields, 'title', 'model', 'created', 'last_activity', 'tokens', 'agent_running')])
+        *status_lines(fields, 'title', 'model', 'created', 'last_activity', 'tokens', 'agent_running'), *egress])
 
 
 def _context(authority, ref, live, policy, agent, arg) -> str:
@@ -190,7 +192,7 @@ def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
     the next agent restores them (``pinned_tool_defs``); a pin hash whose row was swept reads as no pin."""
     from agent.context_breakdown import stored_context_breakdown
     from agent.prompt_cache_clock import current_generation, stored_cache_window
-    from tools.mcp_tool_agent import pinned_tool_defs
+    from agent.tool_snapshot import pinned_tool_defs
     breakdown = {'categories': [], 'estimated_total': 0}
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
     if prompt := (row.system_prompt if row is not None else None):

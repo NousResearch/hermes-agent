@@ -81,7 +81,10 @@ it('uses readable Word styles and foldable detail headings that end before the n
   const rows = [...body.getElementsByTagNameNS(ns, 'p')]
   const style = (p: Element) => p.getElementsByTagNameNS(ns, 'pStyle')[0]?.getAttributeNS(ns, 'val')
   const details = rows.filter(p => style(p) === 'Heading2')
-  expect(details.map(p => p.textContent)).toEqual(['Reasoning', 'Reply', 'Tool: lookup'])
+  expect(details.map(p => p.textContent)).toEqual(['Reasoning', 'Reply', 'Tool activity'])
+  const call = rows.find(p => p.textContent === 'Tool: lookup')!
+  expect(style(call)).toBe('Heading3')
+  expect(call.getElementsByTagNameNS('http://schemas.microsoft.com/office/word/2012/wordml', 'collapsed')).toHaveLength(0)
 
   for (const p of details.filter(p => p.textContent !== 'Reply')) {
     expect(p.getElementsByTagNameNS('http://schemas.microsoft.com/office/word/2012/wordml', 'collapsed')).toHaveLength(

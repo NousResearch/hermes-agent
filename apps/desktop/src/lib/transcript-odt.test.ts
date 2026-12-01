@@ -116,7 +116,7 @@ describe('ODT export', () => {
       Array.from(content.getElementsByTagNameNS('urn:oasis:names:tc:opendocument:xmlns:text:1.0', 'h')).map(
         e => e.textContent
       )
-    ).toEqual(['Example', 'Alice', 'Reasoning', 'Tool: run'])
+    ).toEqual(['Example', 'Alice', 'Reasoning', 'Reply', 'Tool activity', 'Tool: run'])
   })
   it('rejects malformed untrusted media and unsafe links while keeping XML valid', () => {
     const d = doc()

@@ -14,7 +14,13 @@ export function renderTranscript(
 
   if (format === 'docx') {return { content: renderDocx(doc), encoding: 'base64' }}
 
-  if (format === 'json') {return { content: JSON.stringify(doc, null, 2) }}
+  if (format === 'json') {
+    const messages = doc.messages.map(({ reasoning, text, tool_calls, attachments, ...metadata }) => ({
+      ...metadata, reasoning, text, tool_calls, attachments
+    }))
+
+    return { content: `${JSON.stringify({ ...doc, messages }, null, 2)}\n` }
+  }
 
   if (format === 'md') {return { content: renderMarkdown(doc) }}
 

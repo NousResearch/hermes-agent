@@ -27,7 +27,6 @@ const namespaces =
 function renderBody(doc: TranscriptDocument, media: Record<string, Uint8Array>, entries: string[]): string {
   const { associations, groups } = transcriptLayout(doc)
   const grouped = new Set(groups.flatMap(group => group.results))
-  const activity = new Set(groups.filter(group => group.results.length).map(group => group.index))
 
   const inline = (line: string, links: boolean, literal: boolean) =>
     transcriptTextParts(line, links && doc.options.include_links, literal)
@@ -63,10 +62,8 @@ function renderBody(doc: TranscriptDocument, media: Record<string, Uint8Array>, 
         grouped.has(index) ? 4 : 2
       ),
       ...(associations[index] ? [p(associations[index]!, false, 'Metadata')] : []),
-      ...(m.reasoning === undefined ? [] : [h('Reasoning', 3), p(m.reasoning, true, 'Reasoning')]),
+      ...(m.reasoning === undefined ? [] : [h('Reasoning', 3), p(m.reasoning, true, 'Reasoning'), h('Reply', 3)]),
       p(m.text, true, m.role.toLowerCase() === 'tool' ? 'Code' : 'Body', m.role.toLowerCase() === 'tool'),
-      ...(activity.has(index) ? [h('Tool activity', 3)] : []),
-      ...(m.tool_calls ?? []).flatMap((c, i) => [h(`Tool: ${c.name}${c.id || c.call_id || c.uid ? ` · Call ${i + 1}` : ''}`, activity.has(index) ? 4 : 3), p(c.arguments, true, 'Code', true)]),
       ...(m.attachments ?? []).map(a => {
         const img = a.kind === 'image' ? transcriptImage(a.data_url, 'odt') : undefined
         let drawing = ''
@@ -89,7 +86,9 @@ function renderBody(doc: TranscriptDocument, media: Record<string, Uint8Array>, 
             true
           ) + drawing
         )
-      })
+      }),
+      ...(m.tool_calls?.length ? [h('Tool activity', 3)] : []),
+      ...(m.tool_calls ?? []).flatMap((c, i) => [h(`Tool: ${c.name}${c.id || c.call_id || c.uid ? ` · Call ${i + 1}` : ''}`, 4), p(c.arguments, true, 'Code', true)])
     ])
   ].join('')
 }

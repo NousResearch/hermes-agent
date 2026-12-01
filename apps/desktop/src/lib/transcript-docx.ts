@@ -84,9 +84,9 @@ function attachment(a: TranscriptAttachment, state: PackageState): string {
   )
 }
 
-function turn(message: TranscriptTurn, state: PackageState, collapse: boolean, association?: string, grouped = false, activity = false): string {
+function turn(message: TranscriptTurn, state: PackageState, collapse: boolean, association?: string, grouped = false): string {
   const heading = `<w:pStyle w:val="Heading2"/>${collapse ? '<w15:collapsed/>' : ''}`
-  const activityHeading = `<w:pStyle w:val="Heading3"/>${collapse ? '<w15:collapsed/>' : ''}`
+  const activityHeading = '<w:pStyle w:val="Heading3"/>'
   const caption = `${message.speaker} · ${message.timestamp || 'Time not recorded'}${message.kind === 'aside' ? ' · Aside — /btw' : ''}${message.kind === 'notice' ? ' · Notice' : ''}`
   const toolResult = message.role.toLowerCase() === 'tool'
 
@@ -98,9 +98,9 @@ function turn(message: TranscriptTurn, state: PackageState, collapse: boolean, a
       : [paragraph('Reasoning', heading), paragraph(message.reasoning, '<w:pStyle w:val="TranscriptReasoning"/>', '', state), paragraph('Reply', '<w:pStyle w:val="Heading2"/>')]),
     paragraph(message.text, toolResult ? '<w:pStyle w:val="TranscriptCode"/>' : '', '', state, toolResult),
     ...(message.attachments ?? []).map(a => attachment(a, state)),
-    ...(activity ? [paragraph('Tool activity', heading)] : []),
+    ...(message.tool_calls?.length ? [paragraph('Tool activity', heading)] : []),
     ...(message.tool_calls ?? []).flatMap((call, i) => [
-      paragraph(`Tool: ${call.name}${call.id || call.call_id || call.uid ? ` · Call ${i + 1}` : ''}`, activity ? activityHeading : heading),
+      paragraph(`Tool: ${call.name}${call.id || call.call_id || call.uid ? ` · Call ${i + 1}` : ''}`, activityHeading),
       paragraph(call.arguments, '<w:pStyle w:val="TranscriptCode"/>', '', state, true)
     ])
   ].join('')
@@ -124,7 +124,7 @@ export function renderDocx(doc: TranscriptDocument): string {
     ...(doc.model ? [paragraph(`Model: ${doc.model}`, '<w:pStyle w:val="Metadata"/>')] : []),
     ...doc.warnings.map(warning => paragraph(`Note: ${warning}`, '<w:pStyle w:val="Warning"/>')),
     ...groups.flatMap(({ index, results }) => [
-      turn(doc.messages[index], state, doc.options.collapse_details, associations[index], false, results.length > 0),
+      turn(doc.messages[index], state, doc.options.collapse_details, associations[index]),
       ...results.map(i => turn(doc.messages[i], state, doc.options.collapse_details, associations[i], true))
     ])
   ].join('')

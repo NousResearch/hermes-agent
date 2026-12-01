@@ -8,7 +8,12 @@ const style = `
 .technical-disclosure{border:0;padding:0;margin:.35rem 0 0 .7rem;font-size:.85rem}.technical-disclosure>summary{line-height:1.5;min-height:30px;padding:.3rem .15rem;color:var(--muted);font-weight:600;overflow-wrap:anywhere}.technical-disclosure>.body,.print-detail{font-size:.85rem;line-height:1.55;color:var(--muted);margin:.15rem 0 .45rem .7rem;padding:.35rem .7rem;border-left:2px solid var(--line)}.turn.tool{background:transparent;border:0;border-left:1px solid var(--line);border-radius:0;padding:.15rem 0 .15rem .7rem;margin:.3rem 0 .5rem 1.25rem}.tool .byline h2,.tool .byline time{font-size:.8rem;color:var(--muted)}@media(max-width:480px){.technical-disclosure>summary{min-height:44px;padding:.65rem .15rem}.turn.tool{margin-left:.75rem}}@media print{.print-detail{color:#333}.turn.tool{border:0;border-left:1px solid #bbb;margin-left:10pt}}
 :root{color-scheme:light dark;--bg:#f3f5f9;--card:#fff;--ink:#172033;--muted:#526078;--line:#d7deea;--accent:#3157a4;--aside:#f4f1ff;--notice:#fff7e6}
 @media(prefers-color-scheme:dark){:root{--bg:#141923;--card:#202938;--ink:#edf1f8;--muted:#b4c1d3;--line:#455266;--accent:#a9c3ff;--aside:#302a48;--notice:#413725}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}main{max-width:58rem;margin:auto;padding:2.5rem 1rem 5rem}header{margin-bottom:2rem}h1{font-size:clamp(1.6rem,4vw,2.3rem);line-height:1.2;overflow-wrap:anywhere}h2{font-size:1rem;margin:0}p{margin:.5rem 0}a{color:var(--accent)}a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.meta,time{color:var(--muted);font-size:.86rem;overflow-wrap:anywhere}.turn{background:var(--card);border:1px solid var(--line);border-radius:.65rem;padding:1rem 1.25rem;margin:.8rem 0}.aside{background:var(--aside);border-left:4px solid var(--accent)}.notice{background:var(--notice)}.tool{border-left:4px solid var(--muted)}.byline{display:flex;gap:.5rem 1rem;align-items:baseline;flex-wrap:wrap}.body{white-space:pre-wrap;overflow-wrap:anywhere;margin:.65rem 0;font:inherit}.attachment{overflow-wrap:anywhere;font-size:.9rem;color:var(--muted)}img{display:block;max-width:100%;height:auto;max-height:38rem;object-fit:contain;margin:.7rem 0}details{border-top:1px solid var(--line);padding:.6rem 0}summary{cursor:pointer;font-weight:600}.print-detail{display:none}.warning{border-left:3px solid #b77b20;padding-left:.7rem}@media(max-width:480px){main{padding:1.2rem .65rem 3rem}.turn{padding:.8rem}}@media print{body{background:white;color:black}main{max-width:none;padding:0}.turn{border:1px solid #bbb;break-inside:avoid;background:white}.print-detail{display:block}details{display:none}a{color:black}.meta,time,.attachment{color:#333}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}main{max-width:76ch;margin:auto;padding:2.5rem 1rem 5rem}header{margin-bottom:2rem}h1{font-size:clamp(1.6rem,4vw,2.3rem);line-height:1.2;overflow-wrap:anywhere}h2{font-size:1rem;margin:0}p{margin:.5rem 0}a{color:var(--accent)}a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.meta,time{color:var(--muted);font-size:.86rem;overflow-wrap:anywhere}.turn{background:var(--card);border:1px solid var(--line);border-radius:.65rem;padding:1rem 1.25rem;margin:.8rem 0}.aside{background:var(--aside);border-left:4px solid var(--accent)}.notice{background:var(--notice)}.tool{border-left:4px solid var(--muted)}.byline{display:flex;gap:.5rem 1rem;align-items:baseline;flex-wrap:wrap;overflow-wrap:anywhere}.body{white-space:pre-wrap;overflow-wrap:anywhere;margin:.65rem 0;font:inherit}.attachment{overflow-wrap:anywhere;font-size:.9rem;color:var(--muted)}img{display:block;max-width:100%;height:auto;max-height:38rem;object-fit:contain;margin:.7rem 0}details{border-top:1px solid var(--line);padding:.6rem 0}summary{cursor:pointer;font-weight:600}.print-detail{display:none}.warning{border-left:3px solid #b77b20;padding-left:.7rem}@media(max-width:480px){main{padding:1.2rem .65rem 3rem}.turn{padding:.8rem}}@media print{body{background:white;color:black}main{max-width:none;padding:0}.turn{border:1px solid #bbb;background:white}.byline,h3{break-after:avoid}.print-detail{display:block}details{display:none}a{color:black}.meta,time,.attachment{color:#333}}
+.activity{margin-top:.85rem;padding:.45rem 0 0 .65rem;border-left:2px solid var(--line)}
+.activity h3{margin:0;color:var(--muted);font-size:.82rem}
+.activity .technical-disclosure,.activity .print-detail,.activity .turn.tool{margin-left:0}
+.literal-detail>.body{font-family:ui-monospace,Consolas,monospace;color:var(--ink)}
+@media print{.activity{border-color:#bbb}.activity h3,.turn.tool .byline h2,.turn.tool .byline time{color:#333}.literal-detail>.body{color:#172033}}
 `
 
 function text(value: string, links: boolean, literal = false): string {
@@ -19,8 +24,9 @@ function text(value: string, links: boolean, literal = false): string {
 
 function disclosure(label: string, value: string, collapse: boolean, links: boolean, literal = false): string {
   const body = `<div class="body">${text(value, links, literal)}</div>`
+  const detailClass = literal ? 'literal-detail' : 'reasoning-row'
 
-  return `<details class="technical-disclosure${label === 'Reasoning' ? ' reasoning-row' : ''}"${collapse ? '' : ' open'}><summary>${esc(label)}</summary>${body}</details><div class="print-detail"><strong>${esc(label)}</strong>${body}</div>`
+  return `<details class="technical-disclosure ${detailClass}"${collapse ? '' : ' open'}><summary>${esc(label)}</summary>${body}</details><div class="print-detail ${detailClass}"><strong>${esc(label)}</strong>${body}</div>`
 }
 
 function attachment(a: TranscriptAttachment, links: boolean): string {
@@ -51,7 +57,13 @@ function turn(m: TranscriptTurn, doc: TranscriptDocument, association?: string, 
     ? disclosure('Tool result', m.text, collapse, links, true)
     : `<div class="body">${text(m.text, links)}</div>`
 
-  return `<article class="turn ${m.kind === 'aside' ? 'aside' : m.kind === 'notice' ? 'notice' : tool ? 'tool' : 'message'}"><div class="byline"><h2>${esc(m.speaker)}${label}</h2>${m.timestamp ? `<time>${esc(m.timestamp)}</time>` : ''}</div>${association ? `<div class="meta">${esc(association)}</div>` : ''}${m.reasoning === undefined ? '' : disclosure('Reasoning', m.reasoning, collapse, links)}${body}${(m.tool_calls ?? []).map((c, i) => disclosure(`Tool: ${c.name}${c.id || c.call_id || c.uid ? ` · Call ${i + 1}` : ''}`, c.arguments, collapse, links, true)).join('')}${(m.attachments ?? []).map(a => attachment(a, links)).join('')}${nested}</article>`
+  const calls = (m.tool_calls ?? []).map((c, i) => disclosure(`Tool: ${c.name}${c.id || c.call_id || c.uid ? ` · Call ${i + 1}` : ''}`, c.arguments, collapse, links, true)).join('')
+
+  const activity = calls || nested
+    ? `<section class="activity" aria-label="Tool activity"><h3>Tool activity</h3>${calls}${nested}</section>`
+    : ''
+
+  return `<article class="turn ${m.kind === 'aside' ? 'aside' : m.kind === 'notice' ? 'notice' : tool ? 'tool' : 'message'}"><div class="byline"><h2>${esc(m.speaker)}${label}</h2>${m.timestamp ? `<time>${esc(m.timestamp)}</time>` : ''}</div>${association ? `<div class="meta">${esc(association)}</div>` : ''}${m.reasoning === undefined ? '' : disclosure('Reasoning', m.reasoning, collapse, links)}${body}${(m.attachments ?? []).map(a => attachment(a, links)).join('')}${activity}</article>`
 }
 
 export function renderHtml(doc: TranscriptDocument): string {

@@ -63,7 +63,9 @@ function attachment(a: TranscriptAttachment, links: boolean): string {
   return `${literal(a.kind)}: ${plain(a.name)}${ref}${notes ? ` ${plain(notes)}` : ''}${image ? `\n\n![${literal(a.name)}](data:${image.mime};base64,${transcriptBase64(image.bytes)})` : ''}`
 }
 
-function turn(m: TranscriptTurn, doc: TranscriptDocument, association?: string): string {
+const quote = (value: string) => value.split('\n').map(line => line ? `> ${line}` : '>').join('\n')
+
+function turn(m: TranscriptTurn, doc: TranscriptDocument, association?: string, grouped = false, outputs: string[] = []): string {
   const links = doc.options.include_links
 
   const tool = m.role.toLowerCase() === 'tool'
@@ -73,14 +75,21 @@ function turn(m: TranscriptTurn, doc: TranscriptDocument, association?: string):
 
   const body = tool ? disclosure('Tool result', m.text, links, true) : text(m.text, links)
 
+  const speaker = `${plain(m.speaker)}${label}`
+
+  const calls = (m.tool_calls ?? []).map((c, i) =>
+    disclosure(`Tool: ${c.name}${c.id || c.call_id || c.uid ? ` · Call ${i + 1}` : ''}`, c.arguments, links, true))
+
+  const activity = calls.length || outputs.length ? quote(['**Tool activity**', ...calls, ...outputs].join('\n\n')) : ''
+
   return [
-    `## ${plain(m.speaker)}${label}`,
+    grouped ? `**${speaker}**` : `## ${speaker}`,
     association || '',
     m.timestamp ? plain(m.timestamp) : '',
-    m.reasoning === undefined ? '' : disclosure('Reasoning', m.reasoning, links).split('\n').map(line => `> ${line}`).join('\n'),
+    m.reasoning === undefined ? '' : quote(disclosure('Reasoning', m.reasoning, links)),
     body,
-    ...(m.tool_calls ?? []).map((c, i) => disclosure(`Tool: ${c.name}${c.id || c.call_id || c.uid ? ` · Call ${i + 1}` : ''}`, c.arguments, links, true)),
-    ...(m.attachments ?? []).map(a => attachment(a, links))
+    ...(m.attachments ?? []).map(a => attachment(a, links)),
+    activity
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -95,10 +104,8 @@ export function renderMarkdown(doc: TranscriptDocument): string {
       `Session: ${plain(doc.session_id)} · Exported: ${plain(doc.exported_at)}${doc.model ? ` · Model: ${plain(doc.model)}` : ''}`,
       'Technical details are shown inline; inline image support varies by Markdown viewer.',
       ...doc.warnings.map(w => `Warning: ${plain(w)}`),
-      ...groups.map(({ index, results }) => [
-        turn(doc.messages[index], doc, associations[index]),
-        ...results.map(i => turn(doc.messages[i], doc, associations[i]).replace(/^## /, '**').replace(/\n/, '**\n').split('\n').map(line => `> ${line}`).join('\n'))
-      ].join('\n\n'))
+      ...groups.map(({ index, results }) => turn(doc.messages[index], doc, associations[index], false,
+        results.map(i => turn(doc.messages[i], doc, associations[i], true))))
     ].join('\n\n') + '\n'
   )
 }

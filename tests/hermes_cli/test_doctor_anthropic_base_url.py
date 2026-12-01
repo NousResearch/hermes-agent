@@ -60,14 +60,20 @@ def test_doctor_probes_anthropic_base_url_gateway_not_api_anthropic(monkeypatch,
 
 
 def test_trusted_config_base_url_wins_and_default_host_keeps_native_probe(monkeypatch, capsys):
-    """Runtime order: a trusted ``model.base_url`` beats ANTHROPIC_BASE_URL; no override keeps GET /v1/models."""
+    """Runtime order: a trusted ``model.base_url`` beats ANTHROPIC_BASE_URL and is probed with what chat sends
+    there (the owning entry's own key + extra_headers, never ANTHROPIC_TOKEN); no override keeps GET /v1/models."""
     monkeypatch.setenv("ANTHROPIC_TOKEN", "gw-token")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://other.example")
     cfg = get_hermes_home() / "config.yaml"
-    cfg.write_text(json.dumps({"model": {"provider": "anthropic", "base_url": _GW + "/anthropic"}}), encoding="utf-8")
+    route = _GW + "/anthropic"
+    cfg.write_text(json.dumps({"model": {"provider": "anthropic", "base_url": route},
+                               "custom_providers": [{"name": "corp", "base_url": route, "api_key": "owned-key",
+                                                     "extra_headers": {"CF-Access-Client-Id": "cf-id"}}]}),
+                   encoding="utf-8")
     calls = _record_http(monkeypatch, 400)  # an Anthropic-shaped 400 proves route + auth (#66756)
     row, _ = _doctor_anthropic_row(monkeypatch, capsys)
-    assert [c[1] for c in calls] == [_GW + "/anthropic/v1/messages"], calls
+    assert [c[1] for c in calls] == [route + "/v1/messages"], calls
+    assert calls[0][2]["x-api-key"] == "owned-key" and calls[0][2]["CF-Access-Client-Id"] == "cf-id"
     assert "\u2713" in row, row
 
     cfg.unlink()

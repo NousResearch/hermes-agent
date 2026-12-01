@@ -64,10 +64,9 @@ def refresh_platform_plugins() -> None:
     and every other read is a stat-cheap signature compare. A registry loaded against the tree as it
     is stays as loaded: a second load would replace the modules of a plugin that runs in this process."""
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
-    from hermes_cli.plugins_discovery import plugin_tree_signature
     with _refresh_lock:
         manager = get_plugin_manager()
-        discover_plugins(force=manager._discovered and manager.tree_signature != plugin_tree_signature())
+        discover_plugins(force=manager._discovered and manager.tree_changed())
 
 
 def _mtime_ns(path: Path) -> Optional[int]:

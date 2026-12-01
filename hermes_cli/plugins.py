@@ -288,7 +288,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._saw_home = os.path.isdir(self.home_path)
         self._discovery_lock = threading.RLock()
         self._discovered: bool = False
-        # The plugin tree the last sweep ran against (``plugin_tree_signature``); None before the first.
+        # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
+        # before the first.
         self.tree_signature: Optional[tuple] = None
         # True once a discovery re-applied plugin secret sources for this home: the per-home snapshot and
         # the installed scope may then hold plugin-supplied names, and a later discovery that finds NO
@@ -457,6 +458,13 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         """Submit a plugin-triggered turn to the live TUI/desktop host."""
         registered = self._tui_message_injector
         return registered is not None and bool(registered[1](**kwargs))
+
+    def tree_changed(self) -> bool:
+        """Whether the plugin tree differs from the one the last sweep ran against. Read under this
+        manager's own home, as the sweep reads it: the signature carries manifest paths, so a read under
+        another spelling of the directory (a relative ``HERMES_HOME``, a link) would never compare equal."""
+        with _plugin_home_scope(self.owner_home):
+            return self.tree_signature != plugin_tree_signature()
 
     def discover_and_load(self, force: bool = False) -> None:
         """Scan all plugin sources and load each plugin found; ``force`` unloads first so config

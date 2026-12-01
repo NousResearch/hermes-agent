@@ -156,6 +156,8 @@ def test_plugin_load_failure_is_visible_after_successful_gateway_reload(backend,
     assert "nothing of this plugin needs" not in hint
     assert token not in str(response) + str(result) + hint
     assert str(root) not in str(response) + str(result) + hint
+    # A bundled platform stays deferred (no activation summary) on purpose: not a failed load.
+    assert plugins_activation.notify_serve_backend("telegram", root) == {"ok": True, "activation": None}
 
 
 @pytest.mark.parametrize("gateway_reloaded", [False, True])

@@ -126,6 +126,18 @@ def find_activation(summaries: Optional[list[dict[str, Any]]], name: str) -> Opt
     return None
 
 
+def plugin_load_failed(name: str) -> bool:
+    """``name`` (matched as :func:`find_activation` does) was discovered in this process and its load
+    raised. A deferred bundled platform or a plugin that is not enabled also has no activation
+    summary, but nothing failed there, so it reads False."""
+    from hermes_cli.plugins import get_plugin_manager
+    for key, loaded in list(get_plugin_manager()._plugins.items()):
+        manifest_name = getattr(getattr(loaded, "manifest", None), "name", None)
+        if name in (manifest_name, key, key.rsplit("/", 1)[-1]) and getattr(loaded, "error", None):
+            return True
+    return False
+
+
 def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]:
     """After an install/enable/update: load the plugin in THIS process (so ``on_plugin_loaded``
     subscribers here — the TUI/Desktop server — see it), connect its MCP servers and hand them plus

@@ -2737,7 +2737,8 @@ use dashboard login, and activation still validates the plugin name and profile 
 
 If the backend activation request fails, the activation result includes `backend_error` and the CLI
 reports the failure separately. A successful gateway reload does not mean that the dashboard / Desktop
-backend loaded the plugin, and `restart_required` never reflects the backend activation result.
+backend loaded the plugin. `backend_error` alone does not change `restart_required`; missing backend
+dependencies still do.
 
 :::tip
 This guide covers **general plugins** (tools, hooks, slash commands, CLI commands). The sections below sketch the authoring pattern for each specialized plugin type; each links to its full guide for field reference and examples.

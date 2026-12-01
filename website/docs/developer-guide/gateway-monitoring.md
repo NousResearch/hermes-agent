@@ -345,6 +345,10 @@ stamps `GATEWAY_STATUS_REPORT_URL` into the gateway's launch environment. The
 gateway then POSTs a small report to that URL about every two minutes (`beat`).
 When it suspends its own machine under scale-to-zero, it starts one more
 (`goodbye`) just before it asks for the suspend, and does not wait for it.
+No beat follows a goodbye for up to a minute, so a late beat cannot contradict
+it while the machine goes down. A gateway that knows it is awake before then,
+because its suspend was not accepted or it saw its machine resume, sends its
+next beat without waiting out the minute.
 
 - **Only the deployment can turn it on.** There is no default URL and no
   `config.yaml` key. The variable is launch-only: a value in a profile `.env` or

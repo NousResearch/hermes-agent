@@ -37,6 +37,8 @@ _BEAT_TIMEOUT_S = 10.0
 _GOODBYE_TIMEOUT_S = 3.0
 _GOODBYE_QUIET_S = 60.0
 _TICK_S = 1.0
+# A wall-clock jump this long across one sleep of the loop is the machine resuming from a suspend.
+_RESUMED_GAP_S = 5.0
 _LOCK_SCOPE = "status-report"
 # Two: a goodbye must not queue behind a beat still waiting for its reply (up to its timeout).
 _THREADS = 2
@@ -58,7 +60,8 @@ class StatusReporter:
     while the wall clock keeps host time, so a slept interval would resume with its remainder after
     the wake. Compared on ``time.time()`` the deadline is already past by then, and the first report
     after a wake goes out on the next poll, unless the receiver is holding the sender off or a
-    goodbye's quiet minute is still running.
+    goodbye's quiet minute is still running. The quiet minute ends early once the gateway knows it
+    is awake (``awake``).
 
     State is in memory only and changes only on the event loop. File and network work runs on the
     reporter's own threads, never the loop's default ones: the suspend lever runs there, and a
@@ -74,9 +77,12 @@ class StatusReporter:
         self._seqs = itertools.count(1)
         self._interval_s = INTERVAL_S
         self._goodbyes_said = 0
+        self._awakes = 0
         self._due_at = 0.0
         self._last_poll_at = 0.0
+        self._clock_seen_at = 0.0
         self._no_beat_before = 0.0
+        self._held_off_until = 0.0
         self._retry_body: Optional[bytes] = None
         self._rejections = 0
         self._receiver_holds_off = False
@@ -100,7 +106,11 @@ class StatusReporter:
                     await self.poll()
                 except Exception as exc:  # health: allow BLE001 -- must outlive any failed poll; the type is logged
                     self._poll_failed(exc, goodbye_since=self._goodbyes_said != goodbyes_said)
+                # Across the sleep alone: a poll can wait for a reply for seconds without a suspend.
+                self._clock_seen_at = time.time()
                 await asyncio.sleep(tick)
+                if time.time() - self._clock_seen_at >= _RESUMED_GAP_S:
+                    self.awake()
         finally:
             self._stopped = True
             for task in list(self._goodbyes):  # a goodbye outliving the watcher would report for it
@@ -136,7 +146,8 @@ class StatusReporter:
         error, by the type alone: an error's text can quote a path or the report URL.
         *goodbye_since*: a goodbye went out during the poll and has set the next beat; it is kept."""
         if not goodbye_since:
-            self._due_at = time.time() + _jittered(self._interval_s)
+            # Never before a wait that a goodbye's late reply asked for while the poll was running.
+            self._due_at = max(time.time() + _jittered(self._interval_s), self._no_beat_before)
         kind = type(exc).__name__
         if kind not in self._poll_failures:
             self._poll_failures.add(kind)
@@ -148,13 +159,22 @@ class StatusReporter:
         if now < self._last_poll_at:
             self._due_at -= self._last_poll_at - now
             self._no_beat_before -= self._last_poll_at - now
+            self._held_off_until -= self._last_poll_at - now
         self._last_poll_at = now
         if now < self._due_at:
             return
         goodbyes_said = self._goodbyes_said
+        if self._goodbyes:
+            # A beat follows a goodbye still on the wire, never overtakes it: a receiver that got
+            # them in that order would store the goodbye last. Bounded, so that a goodbye that
+            # hangs cannot silence the beats.
+            await asyncio.wait(self._goodbyes, timeout=_GOODBYE_TIMEOUT_S)
+            now = time.time()
+            if now < self._due_at or self._goodbyes_said != goodbyes_said:
+                return  # its reply asked for a wait, or another goodbye went out meanwhile
         if not await self._become_sender():
             if self._goodbyes_said == goodbyes_said:  # else the goodbye set the next beat
-                self._due_at = now + _jittered(self._interval_s)
+                self._due_at = max(now + _jittered(self._interval_s), self._no_beat_before)
             return
         retry, self._retry_body = self._retry_body, None
         body = retry or await self._next_report("beat")
@@ -174,6 +194,9 @@ class StatusReporter:
         self._retry_body = None
         self._goodbyes_said += 1
         self._no_beat_before = time.time() + _GOODBYE_QUIET_S
+        # A jump the loop sees after its sleep counts from here: one that ended before this
+        # goodbye was a stalled loop, not this machine resuming from the suspend that follows.
+        self._clock_seen_at = time.time()
         # The next beat is due as soon as the quiet minute ends, not at the interval: a machine that
         # froze beats on waking, and one that woke soon after (or never froze) says so within a
         # minute, however long an interval the receiver set. A wait asked for in the goodbye's reply
@@ -181,9 +204,19 @@ class StatusReporter:
         self._due_at = self._no_beat_before
         # Its seq is taken now, below any beat after it: a goodbye held up past a wake must not
         # outrank the wake beat at the receiver.
-        task = asyncio.get_running_loop().create_task(self._say_goodbye(next(self._seqs), self._no_beat_before))
+        task = asyncio.get_running_loop().create_task(
+            self._say_goodbye(next(self._seqs), self._no_beat_before, self._awakes))
         self._goodbyes.add(task)  # the loop keeps only a weak reference to a running task
         task.add_done_callback(self._goodbye_done)
+
+    def awake(self) -> None:
+        """End the quiet minute of the last goodbye: this gateway knows it is awake, because its
+        suspend was not accepted or its machine has resumed. The next beat is due now, or once a
+        wait the receiver asked for is over. Without a quiet minute running it changes nothing."""
+        if time.time() >= self._no_beat_before:
+            return
+        self._awakes += 1
+        self._no_beat_before = self._due_at = self._held_off_until
 
     def _goodbye_done(self, task: asyncio.Task) -> None:
         self._goodbyes.discard(task)
@@ -192,15 +225,17 @@ class StatusReporter:
         if not task.cancelled() and task.exception() is not None:
             logger.debug("status report: goodbye not sent (%s)", type(task.exception()).__name__)
 
-    async def _say_goodbye(self, seq: int, quiet_until: float) -> None:
+    async def _say_goodbye(self, seq: int, quiet_until: float, awakes: int) -> None:
         # The lock as of now, not as of the last beat: a sender stopped long enough for another
         # gateway to take its lock would otherwise say goodbye for the machine that gateway reports.
         if not await self._become_sender():
             logger.debug("status report: goodbye not sent (not the sender)")
             return
         body = await self._next_report("goodbye", seq=seq)
-        if time.time() >= quiet_until:  # held up past its quiet minute: the wake beat is due before it
-            logger.debug("status report: goodbye not sent (held up past its quiet minute)")
+        # Held up until its quiet minute was ended early (awake) or was over: the next beat says
+        # the gateway is awake, and this goodbye would say it sleeps.
+        if self._awakes != awakes or time.time() >= quiet_until:
+            logger.debug("status report: goodbye not sent (held up until its quiet minute had ended)")
             return
         outcome = await self._off_loop(
             post_report, self._target, body, timeout=_GOODBYE_TIMEOUT_S, opener=self._opener)
@@ -287,13 +322,17 @@ class StatusReporter:
 
     def _wait_asked_for(self, outcome: Outcome) -> Optional[float]:
         """The wait a reply holds the sender off for, or None: a usable ``Retry-After`` on a throttle,
-        the next step of the backoff on a rejection (counted here)."""
+        the next step of the backoff on a rejection (counted here). Its end is kept: ``awake`` ends
+        a quiet minute, never a wait the receiver asked for."""
+        wait = None
         if outcome.kind == "throttled" and outcome.retry_after_s is not None:
-            return min(outcome.retry_after_s, _RETRY_AFTER_MAX_S)
-        if outcome.kind == "rejected":
+            wait = min(outcome.retry_after_s, _RETRY_AFTER_MAX_S)
+        elif outcome.kind == "rejected":
             self._rejections += 1
-            return _REJECTED_BACKOFF_S[min(self._rejections - 1, len(_REJECTED_BACKOFF_S) - 1)]
-        return None
+            wait = _REJECTED_BACKOFF_S[min(self._rejections - 1, len(_REJECTED_BACKOFF_S) - 1)]
+        if wait is not None:
+            self._held_off_until = max(self._held_off_until, time.time() + wait)
+        return wait
 
     def _hold_after_goodbye(self, outcome: Outcome) -> None:
         """A goodbye is never retried, but a wait its reply asks for holds the next beat as it does

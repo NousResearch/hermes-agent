@@ -14,6 +14,7 @@ platforms: [windows, linux]
 known_issues:
   - "Beta: the full test of this plugin by a new user has not passed yet."
   - "Install and set up the Shinjuku wallet in a terminal first: npm install -g shinjuku, then shinjuku setup --add-to hermes."
+  - "Stop AI steps needs Shinjuku wallet 0.3.297 or newer; the version npm installs by default today (0.3.281) does not have it."
   - "After you press Stop AI steps, the next answer can begin with a sentence about your last message: Hermes keeps the plugin's Stop line as an earlier answer of the model. A fix is in progress."
 capabilities:
   provides_tools: []

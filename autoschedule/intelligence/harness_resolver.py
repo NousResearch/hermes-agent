@@ -11,11 +11,14 @@ from typing import Any, Optional
 
 from autoschedule.config.schema import ExecutionConfig, load_autoschedule_config
 from autoschedule.models import (
-    HarnessProfile,
     Task,
     TaskType,
     verification_key,
 )
+# NOTE: this module defines its OWN HarnessProfile below. The models' HarnessProfile
+# was imported unused and shadowed it, so the base-class annotations resolved to a
+# different type than the subclasses' (5 invalid-override diagnostics). It is not
+# imported any more — every HarnessProfile here is the resolver's own.
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +66,9 @@ class ExecutionHarness(ABC):
         pass
 
     @abstractmethod
-    async def get_capabilities(self) -> HarnessProfile:
+    async def get_capabilities(self) -> "HarnessProfile":
+        # Forward reference: the resolver's own HarnessProfile (defined below)
+        # is the type this returns — the shadows-vs-import confusion is gone.
         pass
 
     @abstractmethod

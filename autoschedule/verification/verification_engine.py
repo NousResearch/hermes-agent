@@ -23,9 +23,14 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class VerificationResult:
-    """Result of a verification check."""
+    """Result of a verification check.
 
-    verification_type: VerificationType
+    ``verification_type`` carries the same ``VerificationType | str`` union as
+    the plan field it is copied from: JSON persistence makes the raw value a
+    string, and the coercion restores the enum member where the spelling maps.
+    """
+
+    verification_type: "VerificationType | str"
     success: bool
     output: str = ""
     error: str = ""
@@ -109,8 +114,14 @@ class VerificationEngine:
 
         return report
 
-    def _should_run_verification(self, vr_type: VerificationType) -> bool:
-        """Check if a verification type should run."""
+    def _should_run_verification(self, vr_type: "VerificationType | str") -> bool:
+        """Check if a verification type should run.
+
+        The union is deliberate: plans serialize through JSON (strings) and
+        the str-mixin enum still compares equal to its canonical value, so the
+        gates work for both spellings. The coercion in ExecutionPlan.__post_init__
+        makes the incoming values enums anyway; the signature just says so.
+        """
         if vr_type == VerificationType.UNIT_TESTS:
             return self.config.require_tests
         elif vr_type == VerificationType.BUILD:
@@ -123,7 +134,7 @@ class VerificationEngine:
             return self.config.require_security_check
         return True
 
-    def _is_blocking_verification(self, vr_type: VerificationType) -> bool:
+    def _is_blocking_verification(self, vr_type: "VerificationType | str") -> bool:
         """Check if a verification failure should block the job.
 
         A check the operator requires (``require_*`` config) MUST be able to fail
@@ -138,9 +149,18 @@ class VerificationEngine:
         )
 
     def _run_verification(
-        self, vr_type: VerificationType, job: ScheduledJob, project: Project
+        self,
+        vr_type: "VerificationType | str",
+        job: ScheduledJob,
+        project: Project,
     ) -> VerificationResult:
-        """Run a specific verification check."""
+        """Run a specific verification check.
+
+        The ``VerificationType | str`` union is the JSON-persistence truth:
+        strings whose canonical spelling matches a member still take the same
+        branch via the str-mixin enum equality; unknown spellings fall through
+        to the SKIPPED path below.
+        """
         start = time.time()
 
         try:
@@ -172,7 +192,7 @@ class VerificationEngine:
                 result = VerificationResult(
                     verification_type=vr_type,
                     success=True,
-                    output=f"Verification type {vr_type.value} not implemented",
+                    output=f"Verification type {verification_key(vr_type)} not implemented",
                 )
 
         except Exception as e:

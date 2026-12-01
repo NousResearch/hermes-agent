@@ -96,6 +96,8 @@ type FakeJar = ReturnType<typeof fakeJar>
  * before its answer arrives.
  */
 function desktop(opts: {
+  /** Another saved connection on this host keeps cookies in the same jar. */
+  hostShared?: boolean
   jar: FakeCookie[]
   mount?: string
   origin?: string
@@ -164,6 +166,7 @@ function desktop(opts: {
 
           return { ticket: 't-1' }
         },
+        hostShared: () => opts.hostShared ?? false,
         log: () => {},
         login: () => openLoginWindow(true),
         loginRunning: () => flights.isRunning(loginFlightKey(PARTITION, origin)),
@@ -323,4 +326,22 @@ test('refused cookies are deleted from the jar that sent them, not from the one 
   expect(app.sentCookieHeaders).toEqual(['hermes_session_rt=old-rt'])
   expect(later.cookies.map(c => c.name)).toEqual(['hermes_session_rt'])
   expect(jarNames(app)).toEqual([])
+})
+
+test('cookies of another gateway on a host the jar shares are kept when this gateway refuses them', async () => {
+  // Gateway A (another port of this host, same legacy jar) is signed in under its own suffix. The
+  // jar ignores the port, so gateway B is sent A's cookies too, reads only its own and answers no_cookie.
+  const names = [`hermes_session_at_${GATEWAY}`, `hermes_session_rt_${GATEWAY}`]
+
+  const app = desktop({
+    hostShared: true,
+    jar: [cookie(names[0], 'a-at'), cookie(names[1], 'a-rt')],
+    readsCookie: name => name.endsWith('_fedcba9876543210')
+  })
+
+  await expect(app.mintTicket()).rejects.toMatchObject({ statusCode: 401 })
+
+  expect(app.sentCookieHeaders).toEqual([null, `${names[0]}=a-at; ${names[1]}=a-rt`])
+  expect(jarNames(app)).toEqual(names)
+  expect(app.mirror.cookieHeaderFor(PARTITION, TICKET_URL)).toBe(`${names[0]}=a-at; ${names[1]}=a-rt`)
 })

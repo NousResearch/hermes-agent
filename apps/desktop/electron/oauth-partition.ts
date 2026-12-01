@@ -171,6 +171,45 @@ function ridesLegacyJar(entry: unknown, registry: PartitionRegistrySnapshot, v1R
 }
 
 /**
+ * True when something other than the gateway at `url` could own this host's
+ * cookies in the legacy shared jar. Chromium scopes cookies by host, not port,
+ * so a cookie there does not say which of them set it. The other owners:
+ *   - a saved connection on that host that rides the legacy jar (the primary
+ *     or v1 remote, with cookie auth) or a Cloud entry;
+ *   - a `sharedUrls` address on that host: the Portal, connection.json's routes.
+ * Removal names its own connection by `exceptId` and its exact URL. A request
+ * has no id: every saved address `url` is at or under is that gateway itself.
+ */
+export function legacyJarHostShared(
+  url: unknown,
+  registry: PartitionRegistrySnapshot | null | undefined,
+  opts: { exceptId?: string; v1RemoteUrl?: unknown; sharedUrls?: unknown[] } = {}
+): boolean {
+  const host = hostOf(url)
+  const own = normalizeForMatch(url)
+  const byId = opts.exceptId !== undefined
+  const saved = registry && Array.isArray(registry.connections) ? registry : { connections: [] }
+
+  const under = (other: unknown) => {
+    const base = normalizeForMatch(other)
+
+    return !!own && !!base && matchesBase(own, base)
+  }
+
+  return (
+    (saved.connections as unknown[]).some(
+      c =>
+        !(byId ? entryField(c, 'id') === opts.exceptId : under(entryField(c, 'url'))) &&
+        hostOf(entryField(c, 'url')) === host &&
+        ridesLegacyJar(c, saved, opts.v1RemoteUrl)
+    ) ||
+    (opts.sharedUrls ?? []).some(
+      other => hostOf(other) === host && !(byId ? normalizeForMatch(other) === own : under(other))
+    )
+  )
+}
+
+/**
  * The cookie jars to clear when cookie-auth remote `id` is removed: `before` is
  * the list holding it, `after` the list without it. A connection changes jars
  * over its life (its own jar while secondary, the legacy shared jar while primary),
@@ -204,18 +243,8 @@ export function oauthJarsToClearOnRemoval(
   }
 
   const jars: OauthJarToClear[] = [{ partition: connectionOauthPartition(id), url, scope: 'all' }]
-  const remaining = after && Array.isArray(after.connections) ? after : { connections: [] }
-  const own = normalizeForMatch(url)
 
-  const sharedHost =
-    (remaining.connections as unknown[]).some(
-      c =>
-        entryField(c, 'id') !== id &&
-        hostOf(entryField(c, 'url')) === host &&
-        ridesLegacyJar(c, remaining, opts.v1RemoteUrl)
-    ) || (opts.sharedUrls ?? []).some(other => hostOf(other) === host && normalizeForMatch(other) !== own)
-
-  if (!sharedHost) {
+  if (!legacyJarHostShared(url, after, { ...opts, exceptId: id })) {
     jars.push({ partition: LEGACY_OAUTH_PARTITION, url, scope: 'host' })
   }
 

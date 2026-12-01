@@ -26,7 +26,14 @@
  *     that finished while the request was pending has replaced it;
  *   - the jar is the one the refused request itself used, never one looked up
  *     again when the refusal arrives;
- *   - no sign-in for this jar is running.
+ *   - no sign-in for this jar is running;
+ *   - nothing else that keeps cookies in that jar could own this host's
+ *     cookies (legacyJarHostShared in oauth-partition.ts). A cookie carries no
+ *     port: in the legacy shared jar a second gateway on the same host keeps
+ *     its sign-in under its own cookie suffix, an older backend there keeps
+ *     the bare names, and both are sent to every port of that host. Desktop
+ *     cannot tell whose a refused cookie is, so on a shared host it deletes
+ *     nothing. A connection's own jar holds only its own cookies.
  * The mirror entry goes only with its jar cookie (or when the jar holds no
  * such cookie) and only while it still holds the refused value.
  *
@@ -62,6 +69,8 @@ export interface SessionCookieRecoveryDeps<T> {
   log: (message: string) => void
   /** The silent re-login for a refused request; rejects when it did not sign in. */
   login: (origin: string) => Promise<unknown>
+  /** True when another owner of cookies in `partition`'s jar could have set this host's cookies. */
+  hostShared: (partition: string, url: string) => boolean
   /** True while a sign-in for this jar and origin is in flight. */
   loginRunning: (origin: string) => boolean
   mirror: Pick<RemoteSessionCookieStore, 'clear' | 'forget' | 'recordFromJar'>
@@ -167,9 +176,12 @@ export function requestWithSessionCookieRecovery<T>(
       // A request that joins a running sign-in must not delete cookies under it.
       if (gatePath && sentFrom && !deps.loginRunning(origin)) {
         try {
-          const removed = await removeUnread(sentFrom, url, sessionCookiesIn(sentCookieHeader), gatePath, (name, value) =>
-            mirror.forget(partition, url, name, value)
-          )
+          // On a shared host the refused cookie may be another gateway's working session.
+          const removed = deps.hostShared(partition, url)
+            ? 0
+            : await removeUnread(sentFrom, url, sessionCookiesIn(sentCookieHeader), gatePath, (name, value) =>
+                mirror.forget(partition, url, name, value)
+              )
 
           if (removed) {
             deps.log(`Removed ${removed} session cookie(s) the gateway at ${new URL(url).host} does not read.`)

@@ -783,6 +783,9 @@ class _RouteChecks:
     canonical_id: Optional[str]  # compression tip (may equal session_id)
     is_stale: bool  # row already ended in state.db
     reset_reason: Optional[str]
+    # The row of the chat session a stale delegate-child route was taken from, proven by
+    # ``_poisoned_route_owner``; recovery reopens it instead of minting a fresh session.
+    delegate_owner: Optional[dict[str, Any]] = None
 
 
 @dataclass
@@ -799,6 +802,8 @@ class _RouteDecision:
     reset_reason: Optional[str] = None
     reset_had_activity: bool = False
     prev_session_id: Optional[str] = None
+    # A proven chat owner's row to hand a delegate-captured route back to (see _RouteChecks).
+    restore_row: Optional[dict[str, Any]] = None
 
     def schedule_reset(self, reason: str, ended: SessionEntry, had_activity: bool) -> None:
         """Record that *ended* is auto-reset for *reason* (ends its row, seeds the successor)."""
@@ -1003,11 +1008,14 @@ class SessionStore(
             sid = observed.session_id
             # A local or API route the authority holds by receipt is never stale: a stamped row is
             # reopened by its next admitted turn, never replaced (#140642).
+            tip = self._compression_tip_for_session_id(sid)
+            stale = (self._is_session_ended_in_db(sid) and self._local_receipt_target(observed) is None
+                     and not self._api_bound(observed))
             checks = _RouteChecks(
-                sid, self._compression_tip_for_session_id(sid),
-                self._is_session_ended_in_db(sid) and self._local_receipt_target(observed) is None
-                and not self._api_bound(observed),
-                self._route_reset_reason(observed),
+                sid, tip, stale, self._route_reset_reason(observed),
+                # Read before any mutation: a failed read raises with the route untouched, so the
+                # next message retries the proof instead of forking the chat into a fresh session.
+                delegate_owner=self._poisoned_route_owner(session_key, sid) if stale else None,
             )
         # Phase 2 (lock): apply the decisions to _entries.
         decision = self._apply_route_checks(session_key, checks, force_new, touch_activity, now, source)
@@ -1075,6 +1083,8 @@ class SessionStore(
                 # Honour an explicit suspension/reset decision instead of silently reopening via recovery.
                 if reset_reason:
                     decision.schedule_reset(reset_reason, entry, entry.last_prompt_tokens > 0)
+                elif stale_hit and checks is not None:
+                    decision.restore_row = checks.delegate_owner
                 self._drop_routes_locked([session_key])
                 decision.needs_recover = True
             else:
@@ -1100,7 +1110,11 @@ class SessionStore(
         self, decision: _RouteDecision, session_key: str, source: SessionSource, now: datetime
     ) -> None:
         """Adopt a recoverable state.db row, or schedule its reset (no lock held on entry)."""
-        recovered = self._query_recoverable_session(session_key=session_key, source=source, now=now)
+        if decision.restore_row is not None:
+            recovered = self._create_entry_from_recovered_row(
+                row=decision.restore_row, session_key=session_key, source=source, now=now)
+        else:
+            recovered = self._query_recoverable_session(session_key=session_key, source=source, now=now)
         if recovered is None:
             return
         self._reopen_session_row(session_key, recovered.session_id)

@@ -620,6 +620,14 @@ class SessionPersistenceMixin:
                 row.end_reason, local_target)
             return repointed
         recovered_entry = None
+        from gateway.session_lifecycle import is_delegate_child_row
+        if entry.origin is not None and is_delegate_child_row(row.as_session_row()):
+            # A route a finished delegate child took over goes back to the chat it was taken from;
+            # a failed proof read raises into the caller, which keeps every route this boot.
+            owner = self._poisoned_route_owner(key, entry.session_id)
+            if owner is not None:
+                return self._create_entry_from_recovered_row(
+                    row=owner, session_key=key, source=entry.origin, now=_now())
         if entry.origin is not None:
             try:
                 recovered_entry = self._recover_session_from_db(

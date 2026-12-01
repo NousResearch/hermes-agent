@@ -26,7 +26,7 @@ def _clean_i18n_cache():
 @pytest.fixture(autouse=True)
 def _pinned_stop_phrases(monkeypatch):
     # is_voice_stop_phrase reads voice.stop_phrases from config; pin it deterministically.
-    import tools.voice_mode_transcript as vmt
+    import speech.voice_mode_transcript as vmt
     monkeypatch.setattr(vmt, "_load_voice_stop_phrases", lambda: ("we are done", "finish it"))
 
 

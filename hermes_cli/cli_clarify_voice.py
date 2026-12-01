@@ -138,7 +138,7 @@ _ORDINAL_WORDS = {
 
 def _match_choice_label(text: str, labels: list[str]) -> str | None:
     """Exact label match, case- and "(Recommended)"-insensitive; None when no label matches."""
-    from tools.clarify_gateway import _match_label
+    from approval.clarify_gateway import _match_label
 
     return _match_label(text, labels)
 
@@ -230,7 +230,7 @@ def score_answer(text: str, choices, multi_select: bool, *, awaiting_text: bool,
     (selection-shaped but unrecognised: say it again) or ``"prose"`` (a real sentence that matched
     nothing).
     """
-    from tools.clarify_gateway import _ClarifyEntry, _coerce_text_response_detailed
+    from approval.clarify_gateway import _ClarifyEntry, _coerce_text_response_detailed
 
     labels: list[str] | None = [str(c) for c in choices] if choices else None
     if labels is not None and not awaiting_text:
@@ -353,8 +353,8 @@ class SpokenClarifyPanel:
                 self._release_claim()
 
     def _loop(self) -> None:
-        from tools.voice_mode import create_audio_recorder, transcribe_recording
-        from tools.voice_mode_transcript import is_voice_stop_phrase
+        from speech.voice.mode import create_audio_recorder, transcribe_recording
+        from speech.voice_mode_transcript import is_voice_stop_phrase
 
         while is_live(self._cli):
             entry = active_question(self._cli._clarify_state)
@@ -416,7 +416,7 @@ class SpokenClarifyPanel:
         spoken — the same cancel the first utterance gets.
         """
         from agent.i18n import t
-        from tools.voice_mode import create_audio_recorder
+        from speech.voice.mode import create_audio_recorder
 
         self._speak(t("cli.clarify.speech_own_answer"))
         if not self._wait_for_silence() or not self._ensure_recorder(create_audio_recorder):

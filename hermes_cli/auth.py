@@ -513,8 +513,8 @@ def _load_global_auth_store() -> dict[str, Any]:
         _global_auth_store_cache = None
         return {}
     try:
-        cache_key: Optional[tuple[str, tuple[Any, ...]]] = (str(global_path.resolve(strict=False)),
-            file_cache_version(global_path) if view_version is None else ("view", view_version))
+        file_version = file_cache_version(global_path) if global_path.exists() else None  # a store keeps bootstrap records here
+        cache_key = (str(global_path.resolve(strict=False)), file_version if view_version is None else ("view", view_version, file_version))
     except Exception:
         cache_key = None
     cached = _global_auth_store_cache

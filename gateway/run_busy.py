@@ -1178,10 +1178,11 @@ class GatewayBusySessionMixin:
         return pause_command(event.get_command_args() or "")
 
     async def _busy_start_command(self, event: MessageEvent, quick_key: str, source):
-        # Telegram's /start is a platform ping (bot launch/deep-link), not a user command.
+        # /start is a platform launch/deep-link command; acknowledge it without interrupting
+        # the active turn or queuing it as user text.
         await _busy_accepted()
-        logger.info("Ignoring /start platform ping for active session %s", quick_key)
-        return ""
+        logger.info("Responding to /start during active session %s", quick_key)
+        return t("gateway.start.welcome")
 
     async def _busy_stop_command(self, event: MessageEvent, quick_key: str, source):
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn

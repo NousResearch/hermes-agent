@@ -872,6 +872,19 @@ class GatewayTurnPersistenceMixin:
         # Never expose raw exception types/messages to end users (info-leakage risk).
         _hint_key = self._STATUS_HINTS.get(status_code)
         status_hint = t(_hint_key) if _hint_key and status_code != 401 else ""
+        if not status_hint:
+            # SDK timeouts and connection failures often have no HTTP status. Report only a
+            # fixed, localized category; never expose the exception text or ask the model.
+            error_text = str(e).lower()
+            if isinstance(e, TimeoutError) or "timeout" in error_text or "timed out" in error_text:
+                status_hint = t("gateway.errors.timeout")
+            elif any(marker in error_text for marker in (
+                "connection refused", "actively refused", "winerror 10061", "errno 111",
+                "no route to host", "network is unreachable", "cannot connect",
+                "failed to establish", "could not connect", "all connection attempts failed",
+                "connection error",
+            )):
+                status_hint = t("gateway.errors.unreachable")
         if status_code == 401:
             from agent.turn_failure_copy import relogin_command_hint
 

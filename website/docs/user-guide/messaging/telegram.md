@@ -206,6 +206,10 @@ For a suspected late replay, compare both occurrences' bot/profile, chat/topic,
 
 Hermes registers its command menu automatically when the Telegram gateway starts. The menu is built from the central slash-command registry plus eligible plugin/skill commands, then capped so Telegram accepts the payload reliably. The default cap is 60 commands — enough to keep all built-in commands plus common skill commands visible.
 
+In a private chat, `/start` confirms that Hermes is ready and points to `/help`. It does not interrupt an active turn; use `/stop` for that.
+
+The Telegram menu shows at most 60 commands by default. Hermes keeps the names in `command_menu.priority` at the front; aliases appear in the menu only when explicitly prioritized. For example, adding `tasks` and `reset` exposes `/tasks` and `/reset` alongside their canonical `/agents` and `/new` commands. Other commands remain callable by typing them, and `/help` lists the full command set.
+
 If you have skill, plugin, or built-in commands that should stay visible in Telegram's `/` picker, prioritize them in `~/.hermes/config.yaml`:
 
 ```yaml
@@ -516,6 +520,8 @@ A static sticker reaches the agent as a short text note: its emoji, its pack nam
 ### Incoming Voice (Speech-to-Text)
 
 Voice messages you send on Telegram are automatically transcribed by Hermes's configured STT provider and injected as text into the conversation.
+
+For Portuguese voice notes, set `stt.language: pt` (or `pt-BR` if the selected provider expects a region) in `~/.hermes/config.yaml`; otherwise providers may auto-detect or use their configured default. The optional transcript echo lets you check recognition before the agent answers (`stt.echo_transcripts`). The `/voice` menu command controls outgoing voice replies; incoming transcription is controlled separately by `stt.enabled`.
 
 - `local` uses `faster-whisper` on the machine running Hermes — no API key required
 - `groq` uses Groq Whisper and requires `GROQ_API_KEY`
@@ -1252,6 +1258,10 @@ gateway:
 
 This setting is for client-rendering/copy compatibility; Hermes already falls back automatically when Telegram rejects the rich API call. `rich_drafts` controls whether the DM streaming preview *renders* rich (`sendRichMessageDraft`) and stays off by default because Telegram Desktop/macOS can visually overlay rich draft frames until the chat redraws; with it off, the preview streams plain and the final still arrives as a native Rich Message.
 
+#### Mobile-friendly charts, tables, and artifacts
+
+For Telegram's narrow chat view, keep comparison tables to three columns or fewer with short cell text. Use labeled bullets for wider data; attach CSV or another document when readers need the complete dataset. When a chart would clarify actual data, Hermes can generate a PNG from that data and deliver it as an inline photo with `MEDIA:/absolute/path/to/chart.png`. Image generation is for illustrations and creative images, not for plotting exact values. Markdown images and generated image files are delivered as photos; documents such as CSV, PDF, and HTML are attachments. Hermes can offer tappable choices through its `clarify` tool, but this integration does not provide an interactive Canvas surface inside Telegram.
+
 The same setting applies to sends made outside the gateway process: `hermes send`, the `send_message` tool, and cron deliveries that fall back to the standalone sender take the rich path under the same rules. They also escape the `(1/2)` chunk marker on long messages, and treat only Telegram's own HTML tags (`<b>`, `<a>`, `<code>`, ...) as HTML. A `<details>` block or an angle-bracket placeholder therefore keeps its Markdown formatting. A message the Bot API still rejects as HTML is retried as MarkdownV2 before falling back to plain text. Two or more photos sent together arrive as a native album (`sendMediaGroup`, 10 per album).
 
 CJK text (Chinese, Japanese, Korean, and rare Han extensions) stays on the legacy MarkdownV2 path by default because affected Telegram Desktop/macOS clients have rendered Bot API rich messages with overlapping CJK glyph artifacts. If you use an unaffected client and prefer native rich tables/task lists/details/math for CJK payloads, set `allow_cjk_rich_messages: true` alongside `rich_messages: true` to opt in to that client-side risk.
@@ -1267,6 +1277,10 @@ gateway:
 ```
 
 When enabled, Hermes attaches Telegram's `LinkPreviewOptions(is_disabled=True)` to every outgoing message, including the streaming preview edits and the final edit of a streamed reply (edits that resolve a button prompt, such as an approval card, don't carry it yet), and falls back to the legacy `disable_web_page_preview` parameter on older `python-telegram-bot` versions.
+
+Hermes pins the preview to the first labeled Markdown link, or the first visible URL when there is no labeled link. YouTube, Vimeo, Twitch, TikTok, and Dailymotion links receive a large preview above the message text when Telegram can generate one; other pages keep Telegram's normal preview size and position. Hermes does not fetch page metadata itself, so previews depend on Telegram and the site's metadata. If a site has no preview, the original link remains clickable.
+
+Uploaded `.mp4` files are sent as native video messages with detected dimensions and a JPEG thumbnail when available. Other video containers are sent as documents so users can download them even when Telegram cannot play the format inline. The Telegram client controls where a tapped page or video link opens.
 
 **Reply anchor on split replies.** With the default `reply_to_mode: first`, the first part of a reply quotes the message it answers. Some Telegram Desktop/TDLib clients render that first part as an unsupported message when the reply is split into several parts. To send split replies without the quote (single-message replies keep it, and DM topics always keep it because the topic is routed by it):
 

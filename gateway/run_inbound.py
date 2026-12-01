@@ -986,8 +986,8 @@ class GatewayInboundMixin(
         )
 
     async def _hm_cmd_start(self, event, source, _quick_key):
-        logger.info("Ignoring /start platform ping for session %s", _quick_key)
-        return True, ""
+        logger.info("Responding to /start for session %s", _quick_key)
+        return True, t("gateway.start.welcome")
 
     async def _hm_rewrite_turn_to_prompt(self, event, source, name: str, ack: str, build) -> tuple[bool, Optional[str]]:
         """Ack, then rewrite the turn to ``build()`` and fall through to the agent (keeps role

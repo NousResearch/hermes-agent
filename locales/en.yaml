@@ -712,7 +712,8 @@ gateway:
     auth_failed: "⚠️ Sign-in to the AI model service failed. Use /login to sign in again, or ask whoever runs this bot to run `hermes doctor` on the host."
     bad_request: "⚠️ The AI model service rejected this request. Try rephrasing your message, or use /model to switch models."
     connection_interrupted: "⚠️ The connection to the AI model service was interrupted mid-request — usually transient. Use /retry to try again; if it keeps happening, run `hermes doctor` on the host."
-    unreachable: "⚠️ The AI model service isn't reachable right now — the configured model endpoint is not running or is unreachable. Wait a moment and use /retry; if it persists, run `hermes doctor` on the host."
+    unreachable: "⚠️ I couldn't connect to the model endpoint. Check that local Ollama is running and reachable, then use /retry. If it persists, run `hermes doctor` on the host."
+    timeout: "⏱️ The model endpoint did not respond before the timeout. Check local Ollama and connectivity, then use /retry. If it persists, run `hermes doctor` on the host."
     connection_unknown: "⚠️ Hermes could not reach the AI model service (no further detail from the SDK). Use /retry to try again; if it persists, run `hermes doctor` on the host."
     context_overflow: "⚠️ This conversation has grown too long for me to read all at once. Use /compress to shorten the history, or /new to start a fresh conversation."
     usage_limit_resets: "⏱️ The AI model service's usage limit is reached; it resets in {window}. Use /retry after that, or /model to switch models."
@@ -728,7 +729,7 @@ gateway:
     unexpected_silence: "⚠️ The model returned only a silence marker for a message that needed a reply. Try again or rephrase."
     empty_response_model_label: "The model"
     hint_auth: " Your sign-in to the AI model service has expired or the API key is wrong. Use /login here, or run `{relogin}` on the host."
-    hint_quota: " Your AI model service balance or quota is used up. Top it up on the service's website, or use /model to switch models."
+    hint_quota: " The model provider reported insufficient balance or quota. If this request used the OpenRouter fallback, add credits to your OpenRouter account; otherwise check the active provider's quota. Use /model to switch models."
     hint_overloaded: " The AI model service is temporarily overloaded. Wait a moment, then use /retry."
     hint_rate_limited: " You are being rate-limited. Please wait a moment and try again."
     hint_usage_limit_resets: " Your plan's usage limit has been reached. It resets in ~{hours}h."
@@ -834,6 +835,9 @@ gateway:
 
   hooks:
     command_blocked: "Command `/{command}` was blocked by a hook."
+
+  start:
+    welcome: "👋 Ready. Send me a message or use /help to see the command list."
 
   prompt_command:
     start_failed: "Could not start /{command} — please try again."

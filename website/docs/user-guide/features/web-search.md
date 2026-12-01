@@ -280,6 +280,8 @@ web:
 
 With this config, Hermes uses SearXNG for all search queries and Firecrawl for URL extraction — combining free search with high-quality extraction.
 
+When using Firecrawl's keyless hosted route, the requested URL and extracted page content are sent to that service. Use a self-hosted extractor or another approved provider for private or sensitive pages.
+
 ---
 
 ### Tavily

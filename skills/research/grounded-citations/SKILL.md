@@ -126,6 +126,35 @@ sources, cite inline, end with the rendered `Sources:` list. For a short answer
 you may render the block from `sources.py render --only <ids>` instead of
 writing to a file.
 
+## Official-data research with MCP Brasil
+
+For Brazilian public-sector data, use MCP Brasil as the structured-data route
+and the configured web tools for discovery and source-page context:
+
+1. Find a relevant MCP Brasil tool with `tool_search`, inspect its live schema
+   with `tool_describe`, then call that exact tool with documented arguments.
+   Ask for a missing required filter rather than guessing it.
+2. Use MCP Brasil for its published datasets and calculations; use SearXNG
+   `web_search` to find official pages and independent context. Search snippets
+   are leads, not evidence of page contents.
+3. Extract a relevant page with `web_extract` before attributing claims to its
+   body. SearXNG is search-only; configure a separate `web.extract_backend`.
+4. Cite only returned/verifiable URLs. If an MCP result has no source URL, name
+   its agency/tool and disclose that no direct URL was returned; never create a
+   plausible-looking URL. Preserve API errors and unavailable data as such.
+5. Compare the structured result with primary-source pages when the question
+   calls for explanation, disputed facts, or cross-checking. Keep each source's
+   date, coverage, and limitations attached to its claims.
+6. If a SearXNG query returns no results, retry once with a broader wording;
+   continue structured government-data work through MCP Brasil instead of
+   treating an empty search page as proof that the data does not exist.
+
+In this Hermes Docker setup, `search_backend: searxng` keeps metasearch local
+while `extract_backend: firecrawl` uses the anonymous keyless extraction
+service. Page URLs and requested page content therefore leave the host for
+extraction; use a self-hosted or otherwise approved extractor for sensitive
+URLs/content.
+
 ## Multi-Platform Sweeps
 
 "What are people saying about X" / "research X across the web" is not one

@@ -63,6 +63,18 @@ _AMOUNT_AFTER_RE = re.compile(r"[ \t]?\d")
 _URL_RE = re.compile(
     r"\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)|\]\([^)\n]*\)|(?:https?|ftp)://[^\s<>]+|www\.[^\s<>]+",
     re.IGNORECASE)
+_DISPLAY_DELIMITERS_RE = re.compile(r"(?<!\\)\\\[([\s\S]+?)(?<!\\)\\\]")
+_INLINE_DELIMITERS_RE = re.compile(r"(?<!\\)\\\(([^\n]+?)(?<!\\)\\\)")
+_MATH_ENVIRONMENTS = (
+    "math", "displaymath", "equation", "equation*", "align", "align*", "aligned", "alignedat",
+    "gather", "gather*", "gathered", "multline", "multline*", "split", "cases", "array",
+    "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix",
+    "subarray",
+)
+_ENVIRONMENT_NAMES = "|".join(re.escape(name) for name in _MATH_ENVIRONMENTS)
+_MATH_ENVIRONMENT_RE = re.compile(
+    r"(?<!\\)\\begin\{(" + _ENVIRONMENT_NAMES + r")\}([\s\S]+?)(?<!\\)\\end\{\1\}"
+)
 
 
 def _outside_urls(text: str, transform) -> str:
@@ -81,6 +93,24 @@ def _map_prose_macros(text: str) -> str:
 
 def _replace_macros(text: str) -> str:
     return _outside_urls(text, _map_prose_macros) if "\\" in text else text
+
+
+def normalize_math_delimiters(text: str) -> str:
+    r"""Convert common LaTeX delimiters and equation environments to Telegram Rich Markdown.
+
+    Rich Messages accept ``$...$`` inline and ``$$...$$`` display math. Models also commonly emit
+    ``\(...\)``, ``\[...\]`` or unwrapped equation environments; convert those before rendering.
+    Callers must keep code regions outside this transform.
+    """
+    if "\\" not in text:
+        return text
+
+    def convert(part: str) -> str:
+        part = _MATH_ENVIRONMENT_RE.sub(lambda m: f"$${m.group(0)}$$", part)
+        part = _DISPLAY_DELIMITERS_RE.sub(lambda m: f"$${m.group(1)}$$", part)
+        return _INLINE_DELIMITERS_RE.sub(lambda m: f"${m.group(1)}$", part)
+
+    return _outside_urls(text, convert)
 
 
 def _inline_math(m: re.Match) -> str:

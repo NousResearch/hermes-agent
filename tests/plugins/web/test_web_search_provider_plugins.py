@@ -85,6 +85,7 @@ class TestIsAvailable:
         monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "real")
         assert p.is_available() is True
 
+
     def test_searxng_requires_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _ensure_plugins_loaded()
         from agent.web_search_registry import get_provider
@@ -185,6 +186,43 @@ class TestIsAvailable:
 # ---------------------------------------------------------------------------
 # Registry resolution semantics (Option B — conservative smart fallback)
 # ---------------------------------------------------------------------------
+
+
+class TestSearxngSearch:
+    def _search(self, monkeypatch: pytest.MonkeyPatch, query: str, payload: object) -> tuple[dict, dict]:
+        from plugins.web.searxng.provider import SearXNGWebSearchProvider
+
+        captured: dict = {}
+
+        def fake_get_json(_label: str, _url: str, *, params: dict, **_kwargs: object) -> tuple[object, None]:
+            captured.update(params)
+            return payload, None
+
+        monkeypatch.setattr("plugins.web.searxng.provider.provider_env", lambda _name: "http://searxng")
+        monkeypatch.setattr("plugins.web.searxng.provider.http_get_json", fake_get_json)
+        return SearXNGWebSearchProvider().search(query, limit=5), captured
+
+    def test_stable_research_does_not_get_news_or_date_filter(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, params = self._search(monkeypatch, "science policy in Brazil", {"results": []})
+        assert result["success"] is True
+        assert "categories" not in params
+        assert "time_range" not in params
+
+    def test_explicit_recent_news_uses_normalized_filters(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, params = self._search(monkeypatch, "Últimas notícias de ciência hoje", {"results": []})
+        assert result["success"] is True
+        assert params["categories"] == "general,news"
+        assert params["time_range"] == "day"
+
+    def test_invalid_rows_and_scores_do_not_break_search(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, _params = self._search(
+            monkeypatch,
+            "gastos parlamentares",
+            {"results": [None, {"title": "first", "url": "https://example.org/1", "score": "bad"}, {"title": "second", "url": "https://example.org/2", "score": 2}]},
+        )
+        assert result["success"] is True
+        rows = result["data"]["web"]
+        assert [row["title"] for row in rows] == ["second", "first"]
 
 
 class TestRegistryResolution:

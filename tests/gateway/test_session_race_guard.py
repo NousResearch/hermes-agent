@@ -181,8 +181,20 @@ async def test_recent_telegram_followups_append_in_pending_queue():
 
 
 @pytest.mark.asyncio
-async def test_start_command_is_noop_during_active_session():
-    """A mid-run /start must not interrupt the active agent or show commands."""
+async def test_start_command_returns_welcome_on_idle_session():
+    """An idle /start gets welcome guidance without starting an agent turn."""
+    runner = _make_runner()
+    event = _make_event(text="/start")
+
+    handled, reply = await runner._hm_cmd_start(event, event.source, build_session_key(event.source))
+
+    assert handled is True
+    assert reply and "/help" in reply
+
+
+@pytest.mark.asyncio
+async def test_start_command_welcomes_without_interrupting_active_session():
+    """A mid-run /start replies with welcome guidance without interrupting the active agent."""
     runner = _make_runner()
     event = _make_event(text="/start")
     session_key = build_session_key(event.source)
@@ -194,7 +206,7 @@ async def test_start_command_is_noop_during_active_session():
 
     result = await runner._handle_message(event)
 
-    assert result == ""
+    assert result and "/help" in result
     runner._handle_help_command.assert_not_awaited()
     fake_agent.interrupt.assert_not_called()
     assert session_key not in runner.adapters[Platform.TELEGRAM]._pending_messages

@@ -4,39 +4,193 @@
 # Differences from docker-compose.yml:
 #   - Removes `network_mode: host` (not supported on Docker Desktop for Windows)
 #   - Uses explicit port mappings instead
-#   - Uses Windows-style volume path for ~/.hermes
+#   - Stores all Hermes runtime state in the project-root .hermes-docker directory
 #
 # Usage:
 #   docker compose -f docker-compose.windows.yml up -d
 #
+name: hermes-agent
+
 services:
   gateway:
     build: .
     image: hermes-agent:fork
-    container_name: hermes
     restart: unless-stopped
+    depends_on:
+      searxng:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+      mcp-brasil:
+        condition: service_healthy
     volumes:
-      - hermes-data:/opt/data
+      - ./.hermes-docker:/opt/data
+      - ./TOOLS.md:/opt/data/TOOLS.md:ro
     environment:
       - HERMES_UID=10000
       - HERMES_GID=10000
+      - SEARXNG_URL=http://searxng:8080
+    networks:
+      - runtime
+      - websearch
+      - model-runtime
+      - mcp-runtime
     command: ["gateway", "run"]
+
+  ollama:
+    image: ollama/ollama:0.40.18
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      OLLAMA_CONTEXT_LENGTH: "65536"
+    volumes:
+      - ./.hermes-docker/ollama:/root/.ollama
+    networks:
+      - model-runtime
+      - model-egress
+    expose:
+      - "11434"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
 
   dashboard:
     image: hermes-agent:fork
-    container_name: hermes-dashboard
     restart: unless-stopped
     depends_on:
       - gateway
     volumes:
-      - hermes-data:/opt/data
+      - ./.hermes-docker:/opt/data
     environment:
       - HERMES_UID=10000
       - HERMES_GID=10000
       - HERMES_DASHBOARD_HOST=0.0.0.0
+    networks:
+      - runtime
     ports:
       - "127.0.0.1:9119:9119"
-    command: ["dashboard", "--host", "0.0.0.0", "--port", "9119", "--no-open", "--insecure"]
+    command: ["dashboard", "--host", "0.0.0.0", "--port", "9119", "--no-open"]
+
+  mcp-brasil:
+    image: mcp-brasil:2efb2583
+    build:
+      context: https://github.com/Mcp-Brasil/mcp-brasil.git#2efb258370b125bbf190884283ae10f209b9d335
+    restart: unless-stopped
+    env_file:
+      - ./.hermes-docker/mcp-brasil.env
+    init: true
+    entrypoint: ["/app/.venv/bin/python", "/app/mcp_brasil_hermes_bootstrap.py"]
+    volumes:
+      - ./docker/mcp-brasil/bootstrap.py:/app/mcp_brasil_hermes_bootstrap.py:ro
+      - ./docker/mcp-brasil/anvisa.py:/app/anvisa_hermes_adapter.py:ro
+      - ./docker/mcp-brasil/inpe.py:/app/inpe_hermes_adapter.py:ro
+      - ./docker/mcp-brasil/pf_prf.py:/app/pf_prf_hermes_adapter.py:ro
+      - ./docker/mcp-brasil/defesa_civil.py:/app/defesa_civil_hermes_adapter.py:ro
+      - ./.hermes-docker/mcp-brasil-datasets:/var/lib/mcp-brasil/datasets
+    read_only: true
+    user: "10001:10001"
+    environment:
+      HOME: /tmp
+      UV_CACHE_DIR: /tmp/uv-cache
+      MCP_BRASIL_TOOL_SEARCH: none
+      MCP_BRASIL_HTTP_TIMEOUT: "25"
+      MCP_BRASIL_HTTP_MAX_RETRIES: "1"
+      MCP_BRASIL_DATASETS: "anac_pontualidade,anac_rab,anac_tarifas,anac_vra,anp_precos,cvm_fundos,inep_censo_escolar,inep_enem,isp_rj,spu_siapa,tse_bens,tse_candidatos,tse_fefc,tse_redes_sociais,tse_votacao"
+      MCP_BRASIL_DATASET_CACHE_DIR: /var/lib/mcp-brasil/datasets
+      MCP_BRASIL_DATASET_MAX_CACHE_GB: "10"
+    tmpfs:
+      - /tmp:size=6g,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - mcp-runtime
+      - mcp-egress
+    expose:
+      - "8061"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8061/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  searxng:
+    image: searxng/searxng:2026.11.30-ac80ddb03
+    restart: unless-stopped
+    depends_on:
+      tor:
+        condition: service_healthy
+    environment:
+      - SEARXNG_CONTACT_URL=https://github.com/thierrybraga/hermes-agent/issues
+    networks:
+      - websearch
+      - onion
+      - websearch-egress
+    volumes:
+      - ./.hermes-docker/searxng/settings.yml:/etc/searxng/settings.yml:rw
+      - ./.hermes-docker/searxng/cache:/var/cache/searxng
+      - ./docker/searxng/torch.py:/usr/local/searxng/searx/engines/torch_searx.py:ro
+      - ./docker/searxng/gdelt.py:/usr/local/searxng/searx/engines/gdelt_searx.py:ro
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  tor:
+    image: ghcr.io/dockur/tor:0.4.9.15@sha256:9dd2ba3f7f945e12da9c1ebe2954196de991cfb097319b94d7b09cb81a6f4bf6
+    restart: unless-stopped
+    environment:
+      CHECK: "false"
+    networks:
+      - onion
+      - tor-egress
+    expose:
+      - "9050"
+    volumes:
+      - tor-data:/var/lib/tor
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl --fail --silent --show-error --max-time 30
+          --socks5-hostname 127.0.0.1:9050
+          https://check.torproject.org/api/ip
+          | grep -Eq '"IsTor"[[:space:]]*:[[:space:]]*true'
+      interval: 10m
+      timeout: 35s
+      retries: 3
+      start_period: 90s
+      start_interval: 30s
+
+networks:
+  runtime:
+  model-runtime:
+    internal: true
+  model-egress:
+  websearch:
+    internal: true
+  websearch-egress:
+  mcp-runtime:
+    internal: true
+  mcp-egress:
+  onion:
+    internal: true
+  tor-egress:
 
 volumes:
-  hermes-data:
+  tor-data:

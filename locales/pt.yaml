@@ -704,7 +704,8 @@ gateway:
     auth_failed: "⚠️ Falha ao entrar no serviço do modelo de IA. Use /login para entrar novamente ou peça a quem administra este bot para executar `hermes doctor` no host."
     bad_request: "⚠️ O serviço do modelo de IA rejeitou esta requisição. Tente reformular sua mensagem ou use /model para trocar de modelo."
     connection_interrupted: "⚠️ A conexão com o serviço do modelo de IA foi interrompida no meio da requisição — geralmente é transitório. Use /retry para tentar novamente; se continuar acontecendo, execute `hermes doctor` no host."
-    unreachable: "⚠️ O serviço do modelo de IA não está acessível agora — o endpoint do modelo configurado não está em execução ou está inacessível. Aguarde um momento e use /retry; se persistir, execute `hermes doctor` no host."
+    unreachable: "⚠️ Não consegui conectar ao endpoint do modelo. Verifique se o Ollama local está ativo e acessível; depois use /retry. Se persistir, execute `hermes doctor` no host."
+    timeout: "⏱️ O endpoint do modelo não respondeu dentro do tempo limite. Verifique o Ollama local e a conectividade; depois use /retry. Se persistir, execute `hermes doctor` no host."
     connection_unknown: "⚠️ O Hermes não conseguiu alcançar o serviço do modelo de IA (sem mais detalhes do SDK). Use /retry para tentar novamente; se persistir, execute `hermes doctor` no host."
     context_overflow: "⚠️ Esta conversa ficou longa demais para eu ler de uma só vez. Use /compress para encurtar o histórico ou /new para iniciar uma nova conversa."
     usage_limit_resets: "⏱️ O limite de uso do serviço do modelo de IA foi atingido; ele é redefinido em {window}. Use /retry depois disso, ou /model para trocar de modelo."
@@ -720,7 +721,7 @@ gateway:
     unexpected_silence: "⚠️ O modelo retornou apenas um marcador de silêncio para uma mensagem que precisava de resposta. Tente novamente ou reformule."
     empty_response_model_label: "O modelo"
     hint_auth: " Seu login no serviço do modelo de IA expirou ou a chave de API está incorreta. Use /login aqui ou execute `{relogin}` no host."
-    hint_quota: " O saldo ou a cota do seu serviço do modelo de IA acabou. Recarregue no site do serviço ou use /model para trocar de modelo."
+    hint_quota: " O provedor do modelo informou saldo ou cota insuficiente. Se a chamada usava o fallback OpenRouter, adicione créditos à conta OpenRouter; caso contrário, verifique a cota do provedor ativo. Use /model para trocar de modelo."
     hint_overloaded: " O serviço do modelo de IA está temporariamente sobrecarregado. Aguarde um momento e use /retry."
     hint_rate_limited: " Você está sendo limitado por taxa. Aguarde um momento e tente novamente."
     hint_usage_limit_resets: " O limite de uso do seu plano foi atingido. Ele é redefinido em ~{hours}h."
@@ -819,6 +820,9 @@ gateway:
     detail_undo_many: "Isso remove do histórico os últimos {count} turnos do usuário."
   hooks:
     command_blocked: "O comando `/{command}` foi bloqueado por um hook."
+  start:
+    welcome: "👋 TARS está pronto. Envie uma mensagem ou use /help para ver os comandos."
+
   prompt_command:
     start_failed: "Não foi possível iniciar /{command} — tente novamente."
   learn:

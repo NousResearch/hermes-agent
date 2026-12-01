@@ -251,7 +251,7 @@
   "telegram.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1330,
+      "stable": 1426,
       "volatile": 1269
     },
     "tool_tokens": 9476,

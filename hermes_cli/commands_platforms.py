@@ -89,10 +89,23 @@ def _clamp_command_names(
 # --- Telegram ---------------------------------------------------------------
 
 def telegram_bot_commands(*, include_plugins: bool = True) -> list[tuple[str, str]]:
-    """(command_name, description) pairs for Telegram setMyCommands: sanitized canonical names
-    only (no aliases). Built-ins needing arguments are included (their handlers show usage when
-    selected bare); plugin commands needing arguments are excluded (may lack a no-arg fallback)."""
-    pairs = [(cmd.name, cmd.describe()) for cmd in _gateway_available_commands()]
+    """(command_name, description) pairs for Telegram setMyCommands.
+
+    Canonical names are included as usual. An alias is added only when named in the user's
+    ``command_menu.priority`` list, so explicitly prioritized shortcuts can appear without
+    expanding the menu with every alias. Built-ins needing arguments are included (their
+    handlers show usage when selected bare); plugin commands needing arguments are excluded.
+    """
+    commands = _gateway_available_commands()
+    pairs = [(cmd.name, cmd.describe()) for cmd in commands]
+    selected_aliases = set(_telegram_command_menu_config()["priority"])
+    present_names = {name for name, _description in pairs}
+    for cmd in commands:
+        for raw_alias in cmd.aliases:
+            alias = _sanitize_telegram_name(raw_alias)
+            if alias and alias in selected_aliases and alias not in present_names:
+                pairs.append((alias, cmd.describe()))
+                present_names.add(alias)
     if include_plugins:
         pairs += [(n, d) for n, d, hint in _iter_plugin_command_entries()
                   if not _requires_argument(hint)]
@@ -112,7 +125,7 @@ _TELEGRAM_PRIORITY_TIERS: dict[str, tuple[str, ...]] = {
 # Built-ins that must survive Telegram's small visible menu cap (everything else stays
 # dispatchable when typed). Order = rank: everyday, maintenance, mid-turn control, operational.
 _TELEGRAM_MENU_PRIORITY = (
-    "help", "new", "stop", "status", "resume", "model",
+    "help", "new", "stop", "status", "resume", "model", "voice",
     "debug", "restart", "update", "verbose",
     "approve", "deny", "queue", "steer", "bg", "btw",
     "reasoning", "usage", "platforms", "profile", "whoami")

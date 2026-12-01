@@ -7,11 +7,50 @@ Env: ``SEARXNG_URL=http://localhost:8080``.
 from __future__ import annotations
 
 import logging
+import re
+import unicodedata
 from typing import Any, Dict
 
 from plugins.web._common import BaseWebSearchProvider, http_get_json, provider_env, search_fail, search_ok, setup_schema, titled_rows
 
 logger = logging.getLogger(__name__)
+
+_NEWS_QUERY_TERMS = (
+    "noticia", "noticias", "news", "manchete", "manchetes", "breaking",
+    "latest", "latest developments", "recent news", "recent developments",
+    "current events", "current news", "ultima hora", "hoje", "agora",
+    "atualidade", "atualidades", "ultimas noticias", "noticias recentes",
+    "politica hoje", "mercado hoje", "science news", "technology news",
+    "ai news", "space news",
+)
+
+_TIME_RANGE_TERMS = {
+    "day": ("today", "hoje", "last 24 hours", "ultimas 24 horas", "ultima hora", "breaking", "latest"),
+    "week": ("this week", "esta semana", "last week", "semana passada"),
+    "month": ("this month", "este mes", "last month", "mes passado", "recent", "recentes"),
+    "year": ("this year", "este ano", "last year", "ano passado"),
+}
+
+
+def _normalize_query(query: str) -> str:
+    folded = unicodedata.normalize("NFKD", query.casefold())
+    without_marks = "".join(char for char in folded if not unicodedata.combining(char))
+    return re.sub(r"[^\w]+", " ", without_marks).strip()
+
+
+def _query_requests_news(query: str) -> bool:
+    """Use SearXNG's news category only when the request clearly asks for current reporting."""
+    normalized = _normalize_query(query)
+    return any(re.search(rf"\b{re.escape(term)}\b", normalized) for term in _NEWS_QUERY_TERMS)
+
+
+def _query_time_range(query: str) -> str | None:
+    """Apply only explicit date-window language; stable factual research stays unfiltered."""
+    normalized = _normalize_query(query)
+    for period, terms in _TIME_RANGE_TERMS.items():
+        if any(re.search(rf"\b{re.escape(term)}\b", normalized) for term in terms):
+            return period
+    return None
 
 
 class SearXNGWebSearchProvider(BaseWebSearchProvider):
@@ -25,17 +64,35 @@ class SearXNGWebSearchProvider(BaseWebSearchProvider):
         base_url = provider_env("SEARXNG_URL").rstrip("/")
         if not base_url:
             return search_fail("SEARXNG_URL is not set")
+        params = {"q": query, "format": "json", "pageno": 1}
+        if _query_requests_news(query):
+            params["categories"] = "general,news"
+        if time_range := _query_time_range(query):
+            params["time_range"] = time_range
         data, failure = http_get_json(
-            "SearXNG", f"{base_url}/search", params={"q": query, "format": "json", "pageno": 1},
-            headers={"Accept": "application/json"}, timeout=15, logger=logger, reach_target=f"SearXNG at {base_url}",
+            "SearXNG", f"{base_url}/search", params=params,
+            # Tor-backed upstreams can take longer while SearXNG gathers results.
+            headers={"Accept": "application/json"}, timeout=45, logger=logger, reach_target=f"SearXNG at {base_url}",
         )
         if failure is not None:
             return failure
+        if not isinstance(data, dict):
+            return search_fail("SearXNG returned an invalid response")
         raw_results = data.get("results", [])
-        # SearXNG may return a score field; sort descending and cap to limit.
-        sorted_results = sorted(raw_results, key=lambda r: float(r.get("score", 0)), reverse=True)[:limit]
+        if not isinstance(raw_results, list):
+            return search_fail("SearXNG returned an invalid results field")
+        rows = [row for row in raw_results if isinstance(row, dict)]
+
+        def score(row: dict[str, Any]) -> float:
+            try:
+                return float(row.get("score") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        # Third-party engines may omit scores or return malformed result items.
+        sorted_results = sorted(rows, key=score, reverse=True)[:limit]
         web_results = titled_rows(sorted_results, "content")
-        logger.info("SearXNG search '%s': %d results (from %d raw, limit %d)", query, len(web_results), len(raw_results), limit)
+        logger.info("SearXNG search completed: %d results (from %d raw, limit %d)", len(web_results), len(rows), limit)
         return search_ok(web_results)
 
     def get_setup_schema(self) -> dict[str, Any]:

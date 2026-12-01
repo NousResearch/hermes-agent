@@ -14,11 +14,48 @@ import re
 import time
 from contextvars import ContextVar
 from datetime import datetime, timezone, UTC
+from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set
 from hermes_cli import setup_platforms
 
 logger = logging.getLogger(__name__)
+
+_HTTP_LINK_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\((https?://[^\s)]+)\)", re.IGNORECASE)
+_CODE_SPAN_RE = re.compile(r"```[\s\S]*?```|(?<!`)`+[^`\n]*?`+(?!`)")
+_LARGE_VIDEO_PREVIEW_HOSTS = frozenset({
+    "youtube.com", "youtu.be", "vimeo.com", "twitch.tv", "tiktok.com", "dailymotion.com",
+})
+
+
+def _clean_preview_url(value: str) -> Optional[str]:
+    url = value.rstrip(".,!?;:)]}")
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        _ = parsed.port  # Reject malformed ports before passing a URL to Telegram.
+    except ValueError:
+        return None
+    return url
+
+
+def _primary_preview_url(content: str) -> Optional[str]:
+    """Choose the first labeled Markdown link, otherwise first visible URL, outside code spans."""
+    visible = _CODE_SPAN_RE.sub("", content or "")
+    markdown_link = _MARKDOWN_LINK_RE.search(visible)
+    if markdown_link and (url := _clean_preview_url(markdown_link.group(1))):
+        return url
+    for match in _HTTP_LINK_RE.finditer(visible):
+        if url := _clean_preview_url(match.group(0)):
+            return url
+    return None
+
+
+def _is_large_video_preview(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    return any(host == domain or host.endswith(f".{domain}") for domain in _LARGE_VIDEO_PREVIEW_HOSTS)
 
 from agent.deadline import run_bounded_async
 from agent.ssl_verify import platform_ssl_context
@@ -297,7 +334,12 @@ def check_telegram_requirements() -> bool:
 
 
 from plugins.platforms.telegram.telegram_markdown import (
-    degrade_unrenderable_links, escape_rich_currency_dollars, normalize_rich_latex, to_markdown_v2)
+    degrade_unrenderable_links,
+    escape_rich_currency_dollars,
+    has_rich_math,
+    normalize_rich_latex,
+    to_markdown_v2,
+)
 from plugins.platforms.telegram.rich_markdown import (
     RICH_EMAIL_TOKEN_RE, escape_literal_hash_prefixes, rich_normalize_linebreaks)
 from plugins.platforms.telegram.rich_parts import edit_rich_parts, resume_rich_parts, send_rich_parts
@@ -1135,12 +1177,27 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return default
         return bool(value)
 
-    def _link_preview_kwargs(self) -> dict[str, Any]:
-        if not getattr(self, "_disable_link_previews", False):
+    def _rich_link_preview_options(self, content: str) -> Optional[dict[str, Any]]:
+        """Pin Telegram's preview to the primary link; enlarge supported video previews."""
+        if getattr(self, "_disable_link_previews", False):
+            return {"is_disabled": True}
+        url = _primary_preview_url(content)
+        if not url:
+            return None
+        options = {"url": url}
+        if _is_large_video_preview(url):
+            options.update(prefer_large_media=True, show_above_text=True)
+        return options
+
+    def _link_preview_kwargs(self, content: str = "") -> dict[str, Any]:
+        options = self._rich_link_preview_options(content)
+        if options is None:
             return {}
         if LinkPreviewOptions is not None:
-            return {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
-        return {"disable_web_page_preview": True}
+            return {"link_preview_options": LinkPreviewOptions(**options)}
+        if options.get("is_disabled"):
+            return {"disable_web_page_preview": True}
+        return {"link_preview_options": options}
 
     # --- Bot API 10.1 Rich Messages (sendRichMessage): final/new-message replies opportunistically send
     # RAW agent markdown so tables, task lists, <details>, math render natively; legacy MarkdownV2 send()
@@ -1159,7 +1216,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     _RICH_MATH_IN_DETAILS_RE = re.compile(
         r"(\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|"
         r"\\(?:sum|frac|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|"
-        r"int|prod|sqrt|lim|infty|begin\{(?:equation|align|matrix|cases)\}))",
+        r"int|prod|sqrt|lim|infty|begin\{(?:math|displaymath|equation\*?|align\*?|aligned|alignedat|"
+        r"gather\*?|gathered|multline\*?|split|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|"
+        r"smallmatrix|array|subarray|cases)\}))",
         re.IGNORECASE | re.DOTALL)
     # Hiragana/Katakana, CJK Ext A, CJK Unified, Hangul, CJK Compatibility, CJK ext/compat supplement.
     _RICH_CJK_RE = re.compile("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U000323af]")
@@ -1181,12 +1240,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return bool(content and self._RICH_CJK_RE.search(content))
 
     def _needs_rich_rendering(self, content: str) -> bool:
-        """True for constructs MarkdownV2 degrades: pipe tables, task lists, <details>, block math.
+        """True for constructs MarkdownV2 degrades: pipe tables, task lists, <details>, or math.
         Ordinary replies stay on MarkdownV2 so clients render consistent font weight/spacing.
 
         The rich endpoint is reserved for constructs where raw markdown materially improves output: pipe
         tables (MarkdownV2 has no table syntax and rewrites them into bullet lists), GFM task lists,
-        collapsible ``<details>`` blocks, and block math. Adapted from #45995 (@YonganZhang).
+        collapsible ``<details>`` blocks, and inline/display math. Adapted from #45995 (@YonganZhang).
         """
         if not content:
             return False
@@ -1196,7 +1255,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return True
         if re.search(r"(?m)^<details\b|^</details>|^<summary\b|^</summary>", content):
             return True
-        return "$$" in content
+        return has_rich_math(content)
 
     def _rich_delivery_enabled(self) -> bool:
         """Whether rich delivery is allowed (``rich_messages`` opt-in)."""
@@ -1389,8 +1448,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _rich_payload_base(self, chat_id: str, content: str) -> dict[str, Any]:
         payload: dict[str, Any] = {"chat_id": normalize_telegram_chat_id(chat_id), "rich_message": self._rich_message_payload(content)}
-        if getattr(self, "_disable_link_previews", False):
-            payload["link_preview_options"] = {"is_disabled": True}
+        if preview_options := self._rich_link_preview_options(content):
+            payload["link_preview_options"] = preview_options
         return payload
 
     def _rich_rejected(self, exc: Exception, what: str, fallback: str) -> bool:
@@ -3239,7 +3298,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             try:
                 send_kwargs = {
                     "chat_id": normalize_telegram_chat_id(chat_id), "reply_to_message_id": reply_to_id, **thread_kwargs,
-                    **self._link_preview_kwargs(), **self._notification_kwargs(metadata)}
+                    **self._link_preview_kwargs(chunk), **self._notification_kwargs(metadata)}
                 return await self._send_chunk_markdown_or_plain(chunk, send_kwargs), used_thread_fallback
             except _NetErr as send_err:
                 # BadRequest subclasses NetworkError in PTB but is permanent; handle specific cases.
@@ -3496,7 +3555,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     async def _edit_text(self, chat_id: str, message_id: str, text: str, parse_mode: Any = None) -> None:
         """``editMessageText`` (normalized ids, ``disable_link_previews`` honoured); ``parse_mode=None`` = plain."""
-        kwargs: dict[str, Any] = {"chat_id": normalize_telegram_chat_id(chat_id), "message_id": int(message_id), "text": text, **self._link_preview_kwargs()}
+        kwargs: dict[str, Any] = {"chat_id": normalize_telegram_chat_id(chat_id), "message_id": int(message_id), "text": text, **self._link_preview_kwargs(text)}
         if parse_mode is not None:
             kwargs["parse_mode"] = parse_mode
         await _await_with_thread_deadline(
@@ -3668,7 +3727,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Send one continuation chunk (MarkdownV2 then plain on finalize; raw when streaming); drops the
         reply anchor once on 'reply message not found'. Returns the sent message, the flood-cap result on
         a flood refusal, or None."""
-        base = {**self._link_preview_kwargs(), **self._notification_kwargs(metadata)}
+        base = {**self._link_preview_kwargs(chunk), **self._notification_kwargs(metadata)}
         for use_markdown in (True, False) if finalize else (False,):
             try:
                 if use_markdown:
@@ -3758,7 +3817,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Send a control-style message (prompt/picker) with topic routing + thread fallback."""
         reply_to_id = self._reply_to_message_id_for_send(None, metadata, reply_to_mode=reply_to_mode)
         kwargs: dict[str, Any] = {
-            "chat_id": normalize_telegram_chat_id(chat_id), "text": text, "parse_mode": parse_mode, **self._link_preview_kwargs()}
+            "chat_id": normalize_telegram_chat_id(chat_id), "text": text, "parse_mode": parse_mode, **self._link_preview_kwargs(text)}
         if reply_markup is not None:
             kwargs["reply_markup"] = reply_markup
         kwargs["reply_to_message_id"] = reply_to_id
@@ -4423,7 +4482,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 prompt_message_id = getattr(query.message, "message_id", None)
                 send_kwargs: dict[str, Any] = {
                     "chat_id": int(query.message.chat_id), "text": self.format_message(result_text),
-                    "parse_mode": ParseMode.MARKDOWN_V2, **self._link_preview_kwargs()}
+                    "parse_mode": ParseMode.MARKDOWN_V2, **self._link_preview_kwargs(result_text)}
                 is_private_chat = str(getattr(chat_type, "value", chat_type)).lower() in {
                     "private", str(ChatType.PRIVATE).lower(), str(getattr(ChatType.PRIVATE, "value", ChatType.PRIVATE)).lower()}
                 if thread_id is not None:
@@ -4942,6 +5001,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         ``320x320`` video with ``duration=0`` and no thumbnail, which clients then draw as a square
         tile whatever the true aspect ratio (portrait reels and 16:9 clips alike).
         """
+        if os.path.splitext(video_path)[1].lower() != ".mp4":
+            # Telegram's inline video path is intended for MPEG-4. Preserve other containers as
+            # downloadable files instead of sending them as video and risking a rejected upload.
+            return await self.send_document(
+                chat_id, video_path, caption, os.path.basename(video_path), reply_to, metadata=metadata)
         geometry = await asyncio.to_thread(_probe_video_geometry, video_path)
         thumb_path = (
             await asyncio.to_thread(_video_thumbnail_jpeg, video_path, geometry.get("duration"))

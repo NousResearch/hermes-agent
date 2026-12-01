@@ -182,6 +182,28 @@ class TestTelegramBotCommands:
         assert "queue" in names
         assert "steer" in names
 
+    def test_includes_only_explicitly_prioritized_aliases(self, monkeypatch):
+        commands = [
+            CommandDef(name="new", description="Start a fresh session", category="Session",
+                       aliases=("reset",)),
+            CommandDef(name="agents", description="Show active agents and running tasks",
+                       category="Session", aliases=("tasks",)),
+            CommandDef(name="help", description="Show help", category="Info",
+                       aliases=("h",)),
+        ]
+        monkeypatch.setattr("hermes_cli.commands_platforms._gateway_available_commands",
+                            lambda: commands)
+        monkeypatch.setattr("hermes_cli.commands_platforms._iter_plugin_command_entries",
+                            lambda: iter([]))
+        monkeypatch.setattr("hermes_cli.commands_platforms._telegram_command_menu_config",
+                            lambda: {"priority": ["reset", "tasks"],
+                                     "priority_mode": "prepend", "max_commands": 60})
+
+        names = {name for name, _description in telegram_bot_commands(include_plugins=False)}
+
+        assert {"new", "agents", "reset", "tasks"} <= names
+        assert "h" not in names
+
 
 
 class TestSkillBundleGatewayCatalogs:

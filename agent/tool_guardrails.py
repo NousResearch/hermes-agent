@@ -663,7 +663,7 @@ def toolguard_synthetic_result(decision: ToolGuardrailDecision) -> str:
     harness refusal (nothing failed), so failure classifiers never count it."""
     body: dict[str, Any] = {"error": decision.message, "guardrail": decision.to_metadata()}
     if decision.action == "steer":
-        body[GUARDRAIL_REFUSAL_KEY] = True
+        body.update({"error": toolguard_note(decision), GUARDRAIL_REFUSAL_KEY: True})
     return json.dumps(body, ensure_ascii=False)
 
 

@@ -1887,7 +1887,7 @@ def _credential_fingerprint(provider: str) -> str:
         except Exception:
             pass
 
-    if provider == "anthropic":  # route extra_headers (anthropic-workspace-id) pick the workspace's catalog
+    if provider == "anthropic":  # route extra_headers (anthropic-workspace-id) at every endpoint discovery may probe
         from hermes_cli.runtime_provider import anthropic_catalog_headers_identity
         parts.append(anthropic_catalog_headers_identity(_get_model_config_dict()))
     if provider == "ollama":

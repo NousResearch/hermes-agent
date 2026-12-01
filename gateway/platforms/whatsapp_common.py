@@ -336,13 +336,12 @@ def whatsapp_web_version(value: Any) -> str:
     return text
 
 
-def web_version_from_config(config: dict) -> Any:
-    """The raw pin in a profile's loaded config.yaml, as the gateway reads it: an explicit
-    ``platforms.whatsapp.extra.web_version`` wins over ``whatsapp.web_version``."""
-    nested = (((config.get("platforms") or {}).get("whatsapp") or {}).get("extra") or {})
-    if "web_version" in nested:
-        return nested["web_version"]
-    return (config.get("whatsapp") or {}).get("web_version")
+def web_version_from_config(home: Path) -> Any:
+    """The raw pin for the profile at *home*, read exactly as the gateway builds the WhatsApp adapter's
+    extra (every block layout and its precedence), so pairing and the gateway bridge agree."""
+    from gateway.config_loader import yaml_platform_extra
+
+    return yaml_platform_extra(home, "whatsapp").get("web_version")
 
 
 def apply_web_version_env(env: dict, value: Any) -> dict:

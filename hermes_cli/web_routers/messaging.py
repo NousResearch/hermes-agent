@@ -450,7 +450,7 @@ def _spawn_whatsapp_pairing_process(session_path: Path, mode: str) -> subprocess
 
     # This profile's whatsapp.web_version pin (the caller runs in its scope); a malformed one fails
     # here with its fix, before npm or a QR.
-    version_pin = web_version_from_config(load_config())
+    version_pin = web_version_from_config(get_hermes_home())
     apply_web_version_env({}, version_pin)
     bridge_dir = resolve_whatsapp_bridge_dir()
     bridge_script = bridge_dir / "bridge.js"
@@ -705,7 +705,7 @@ def _refuse_malformed_web_version() -> None:
     from gateway.platforms.whatsapp_common import apply_web_version_env, web_version_from_config
 
     try:
-        apply_web_version_env({}, web_version_from_config(load_config()))
+        apply_web_version_env({}, web_version_from_config(get_hermes_home()))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

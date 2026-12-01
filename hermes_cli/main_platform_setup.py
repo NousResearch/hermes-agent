@@ -222,9 +222,8 @@ def cmd_whatsapp(args):
     if not _whatsapp_install_bridge(bridge_dir):
         return
     from gateway.platforms.whatsapp_common import apply_web_version_env, web_version_from_config
-    from hermes_cli.config import load_config
     try:  # before the re-pair prompt can clear a session that a malformed pin would then fail to replace
-        version_pin = web_version_from_config(load_config())
+        version_pin = web_version_from_config(get_hermes_home())
         apply_web_version_env({}, version_pin)
     except ValueError as exc:
         print(f"\n✗ {exc}")

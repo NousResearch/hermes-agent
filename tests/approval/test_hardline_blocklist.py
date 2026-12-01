@@ -820,6 +820,8 @@ _SUDO_STDIN_BLOCK = [
     # Wrappers the command-word walk has no grammar for still run sudo
     "xargs sudo -S whoami",
     "nice -n 5 xargs -n1 sudo -S whoami",
+    # coproc runs the next word as a command
+    "coproc sudo -S whoami",
 ]
 
 _SUDO_STDIN_ALLOW = [
@@ -885,12 +887,35 @@ def test_sudo_stdin_guard_detects_without_password(monkeypatch):
 
 def test_sudo_stdin_guard_allows_non_stdin_sudo(monkeypatch):
     """sudo spellings without -S, and sudo-as-data, stay allowed."""
-    import tools.approval as approval_mod
+    import approval.gate as approval_mod
 
     monkeypatch.delenv("SUDO_PASSWORD", raising=False)
     for cmd in _SUDO_STDIN_ALLOW:
         is_blocked, _ = approval_mod._check_sudo_stdin_guard(cmd)
         assert not is_blocked, f"sudo stdin guard over-matched {cmd!r}"
+
+
+def test_sudo_stdin_guard_follows_bound_profile_password(tmp_path, monkeypatch):
+    """Under multiplexing the process env holds the launch profile's SUDO_PASSWORD: the guard
+    stays on for a profile whose own scope has none, and with no scope bound at all."""
+    from agent.runtime_scope import bind_profile_scope
+    from agent.secret_scope import set_multiplex_active
+    from approval.detection.patterns import _check_sudo_stdin_guard
+
+    with_password, without = tmp_path / "with-pw", tmp_path / "without-pw"
+    for home, env in ((with_password, "SUDO_PASSWORD=pw\n"), (without, "OTHER=1\n")):
+        home.mkdir()
+        (home / ".env").write_text(env, encoding="utf-8")
+    monkeypatch.setenv("SUDO_PASSWORD", "launch-profile-pw")
+    set_multiplex_active(True)
+    try:
+        assert _check_sudo_stdin_guard("time sudo -S whoami")[0]
+        with bind_profile_scope(without):
+            assert _check_sudo_stdin_guard("time sudo -S whoami")[0]
+        with bind_profile_scope(with_password):
+            assert not _check_sudo_stdin_guard("time sudo -S whoami")[0]
+    finally:
+        set_multiplex_active(False)
 
 
 def test_sudo_stdin_guard_blocks_under_yolo(clean_session, monkeypatch):

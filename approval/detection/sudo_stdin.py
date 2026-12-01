@@ -1,7 +1,7 @@
 """The sudo stdin guard: with no ``SUDO_PASSWORD`` configured, a command that makes sudo read its
 password from stdin (``-S`` / ``--stdin``) is the model piping a guessed password, so it is refused
-on every approval mode. With ``SUDO_PASSWORD`` set, ``_transform_sudo_command`` adds ``-S`` itself
-and the guard stays off.
+on every approval mode. With ``SUDO_PASSWORD`` set for the bound profile, ``_transform_sudo_command``
+adds ``-S`` itself and the guard stays off.
 
 Detection reuses the hardline floor's command-position machinery (wrapper peeling, carried
 ``sh -c`` / ``env -S`` / ``eval`` payloads, subshells and compound commands), then parses sudo's
@@ -13,18 +13,18 @@ This is heuristic hardening of the in-process approval floor, not a security bou
 """
 
 import itertools
-import os
 import re
 
-from tools import approval_parser_budget as _parser_budget
-from tools.approval_detection import (
+from agent.secret_scope import UnscopedSecretError, get_secret
+from approval.detection import parser_budget as _parser_budget
+from approval.detection.env_split import _env_split_payload, _split_env_string
+from approval.detection.parser_budget import _scan_shell
+from approval.detection.patterns import (
     _ENV_ASSIGNMENT_RE, _PARSER_LIMIT_DESCRIPTION, _command_parser_limit_exceeded, _deobfuscate_shell_word_for_detection,
     _iter_shell_command_starts, _iter_shell_command_word_spans, _normalize_command_for_detection,
     _read_shell_word, _shell_command_segment, _shell_segment_tokens,
 )
-from tools.approval_env_split import _env_split_payload, _split_env_string
-from tools.approval_parser_budget import _scan_shell
-from tools.approval_wrappers import (
+from approval.detection.wrappers import (
     _long_option, _option_kind, _short_bundle, _skip_redirects, _wrapper_prefix_end, hardline_detection_variants,
 )
 
@@ -162,9 +162,20 @@ def _may_request_sudo_stdin(command: str) -> bool:
     return "sudo" in text.lower() and _STDIN_FLAG_HINT_RE.search(text) is not None
 
 
+def _sudo_password_configured() -> bool:
+    """Whether the bound profile configures ``SUDO_PASSWORD``, read through the profile scope as
+    ``_transform_sudo_command`` reads it: ``os.environ`` holds the launch profile's value, which
+    must not switch the guard off for another profile. A multiplexed read with no scope bound
+    counts as unconfigured, so the guard stays on."""
+    try:
+        return get_secret("SUDO_PASSWORD") is not None
+    except UnscopedSecretError:
+        return False
+
+
 def check_sudo_stdin_guard(command: str) -> tuple:
     """``(is_blocked, description)`` for a command that makes sudo read a password from stdin."""
-    if "SUDO_PASSWORD" in os.environ or not _may_request_sudo_stdin(command):
+    if not _may_request_sudo_stdin(command) or _sudo_password_configured():
         return (False, None)
     try:
         with _parser_budget.parser_budget(command):

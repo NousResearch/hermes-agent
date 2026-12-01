@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 
+
 @pytest.mark.asyncio
 async def test_startup_and_watcher_hash_signatures_off_the_event_loop(tmp_path, monkeypatch):
     from gateway import run_profile_reconcile as reconcile_mod
@@ -31,6 +32,11 @@ async def test_startup_and_watcher_hash_signatures_off_the_event_loop(tmp_path, 
         await runner._start_secondary_profile_adapters()
         at_startup = len(seen)
         await runner.reconcile_served_profiles(reason='watcher')
+        at_watch = len(seen)
+        # A credential edit: the watcher sees the change and re-hashes before reconnecting.
+        (home / 'profiles' / 'alpha' / '.env').write_text('DISCORD_BOT_TOKEN=alpha-token-2\n', encoding='utf-8')
+        result = await runner.reconcile_served_profiles(reason='watcher')
 
-    assert at_startup and len(seen) > at_startup, 'startup and the watcher both take signatures'
+    assert result['rescanned'] == ['alpha'], result
+    assert 0 < at_startup < at_watch < len(seen) - 1, 'startup, the watcher and the reconnect all hash'
     assert loop_thread not in seen, 'a served-profile signature was hashed on the event loop thread'

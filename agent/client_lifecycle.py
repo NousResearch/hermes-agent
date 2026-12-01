@@ -10,6 +10,7 @@ from contextlib import suppress
 from typing import Any, Optional
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
+from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.timeouts import get_provider_request_timeout
 from utils import base_url_host_matches, env_float
 
@@ -66,6 +67,18 @@ def _reset_slot(cache: dict, *, in_use: bool = False) -> None:
 
 def _valid_credential_pair(api_key: Any, base_url: Any) -> bool:
     return bool(isinstance(api_key, str) and api_key.strip() and isinstance(base_url, str) and base_url.strip())
+
+
+def _same_jwt_subject(token_a: str, token_b: str) -> bool:
+    """True when both JWTs carry the same non-empty ``sub`` (same issuing account); unparseable → False."""
+    sub_a, sub_b = _decode_jwt_claims(token_a).get("sub"), _decode_jwt_claims(token_b).get("sub")
+    return bool(sub_a) and sub_a == sub_b
+
+
+def _jwt_expired(token: str) -> bool:
+    """True when a JWT's ``exp`` is in the past; a token without a readable ``exp`` is not provably dead."""
+    exp = _decode_jwt_claims(token).get("exp")
+    return isinstance(exp, (int, float)) and exp <= time.time()
 
 
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
@@ -599,11 +612,21 @@ class ClientLifecycleMixin:
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            logger.debug(
-                "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
-            )
-            return False
+            if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
+                # Same account, newer token: a sibling process rotated the shared grant while this
+                # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
+                # An already-expired singleton falls through to the forced refresh below.
+                if not _jwt_expired(singleton_key):
+                    return self._adopt_openai_credentials(
+                        singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
+                        reason="xai-oauth_same_account_adoption",
+                    )
+            else:
+                logger.debug(
+                    "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
+                    "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
+                )
+                return False
         try:
             creds = resolve(force_refresh=force)
         except Exception as exc:

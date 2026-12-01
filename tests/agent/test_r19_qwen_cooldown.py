@@ -245,3 +245,13 @@ def test_huge_refresh_cooldown_reads_none_not_overflow(sub_env):
     )
     from hermes_cli.auth_qwen_subscription import qwen_subscription_refresh_cooldown_seconds
     assert qwen_subscription_refresh_cooldown_seconds() is None
+
+
+def test_huge_recovery_cooldown_wait_is_capped():
+    # A finite-but-huge cooldown (corrupt shared file) must not record an unbounded recovery
+    # wait; it is capped like the normal retry path (RETRY_AFTER_CAP_S), bounded + interruptible.
+    from agent.retry_utils import apply_refresh_cooldown_retry, RETRY_AFTER_CAP_S
+    agent = MagicMock()
+    retry = _retry_state()
+    apply_refresh_cooldown_retry(agent, retry, 1e305, "Qwen Plus")
+    assert retry.refresh_cooldown_wait_s == RETRY_AFTER_CAP_S

@@ -1,8 +1,8 @@
 const MAIN_MODULE_RE = /(?:^|[\\/])src[\\/]main\.[cm]?[jt]sx?$/
 const ASSET_TAG_REF_RE = /<(?:link|script)\b[^>]*\b(?:href|src)=["']([^"']+)["'][^>]*>/gi
 
-// Bounded to 2 JS + 1 CSS (3 preloads) so HTTP/1.1's 6-connection pool always keeps
-// headroom for the entry graph and bootRenderer's GET /api/ui-preferences.
+// Bounded to 2 JS + 1 CSS (3 preloads): they share HTTP/1.1's 6 connections with the entry's own
+// preloads and bootRenderer's GET /api/ui-preferences, and 5+ JS preloads starved that GET past its timeout.
 export const DEFAULT_MAX_JS_PRELOADS = 2
 export const DEFAULT_MAX_CSS_PRELOADS = 1
 

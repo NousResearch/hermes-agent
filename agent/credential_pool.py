@@ -1184,13 +1184,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     # ``invalid_grant``. These helpers adopt the fresher pair from wherever the
     # provider's token authority lives, clearing stale exhaustion state.
 
-    def _sync_anthropic_entry_from_credentials_file(self, entry: PooledCredential) -> PooledCredential:
-        """Sync a claude_code entry from ~/.claude/.credentials.json if tokens differ."""
+    def _sync_anthropic_entry_from_credentials_file(self, entry: PooledCredential, creds=None) -> PooledCredential:
+        """Sync a claude_code entry from ~/.claude/.credentials.json (or ``creds`` read already) if tokens differ."""
         if self.provider != "anthropic" or entry.source != "claude_code":
             return entry
         try:
             from agent.anthropic_credentials import read_claude_code_credentials
-            creds = read_claude_code_credentials()
+            creds = read_claude_code_credentials() if creds is None else creds
             if not creds:
                 return entry
             file_refresh = creds.get("refreshToken", "")
@@ -2286,13 +2286,18 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         with self._lock:
             return self._try_refresh_current_unlocked()
 
-    def try_refresh_matching(self, api_key_hint: Optional[str] = None, credential_id: Optional[str] = None,
-                             allow_post: bool = True, *, force: bool = True) -> Optional[PooledCredential]:
-        """Refresh the entry that supplied the request (forced by default). Direct integrations may
-        reload the pool after a failure, so ``current_id`` cannot identify the issuing credential. With
-        no hint, select WITHOUT the proactive refresh: the forced refresh must spend a rotating refresh
-        token exactly once. ``force=False`` (pre-request) renews only a near-expiry entry and never moves
-        the cursor, so a caller keeps its binding without rotating accounts on every request."""
+    def try_refresh_matching(
+        self,
+        api_key_hint: Optional[str] = None,
+        credential_id: Optional[str] = None, allow_post: bool = True,
+    ) -> Optional[PooledCredential]:
+        """Force-refresh the entry that supplied the failed request.
+
+        Direct integrations may reload the pool after a request failed, so
+        ``current_id`` cannot identify the issuing credential. With no hint,
+        select WITHOUT the normal proactive refresh: the forced refresh below
+        must consume a rotating refresh token exactly once.
+        """
         with self._lock:
             entry = self._find(lambda e: e.id == credential_id) if credential_id else None
             if entry is None:
@@ -2302,11 +2307,6 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     entry = self._current_unlocked() or self._select_unlocked(refresh=False, count=False)[0]
             if entry is None:
                 return None
-            if not force:
-                if self.provider == "anthropic" and entry.source == "claude_code":  # CLI may have rotated it
-                    entry = self._sync_anthropic_entry_from_credentials_file(entry)
-                fresh = not entry.refresh_token or not self._entry_needs_refresh(entry)
-                return entry if fresh else self._refresh_entry(entry, force=False)
             self._current_id = entry.id
             return self._try_refresh_current_unlocked(failed_key=api_key_hint, allow_post=allow_post)
 

@@ -34,3 +34,16 @@ def test_named_profile_keyless_init_keeps_resolved_base_url(tmp_path, monkeypatc
 
     assert str(agent.client.base_url) == expected
     assert agent.provider == "openrouter"
+
+
+def test_keyless_local_actual_keeps_its_loopback_endpoint(tmp_path, monkeypatch):
+    """Actual's local server needs no key: its loopback URL is the provider's own route."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for var in ("ACTUAL_API_KEY", "ACTUAL_BASE_URL", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    from run_agent import AIAgent
+
+    agent = AIAgent(model="actual-default", provider="actual", base_url="http://127.0.0.1:8080", api_key=None,
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[])
+
+    assert str(agent.client.base_url) == "http://127.0.0.1:8080/v1/"

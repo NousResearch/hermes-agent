@@ -89,6 +89,24 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     return normalize_provider(inferred) == canonical
 
 
+def provider_bound_base_url(provider: Any, base_url: Any) -> Optional[str]:
+    """*base_url* when a credential the router picks for *provider* may be sent there, else None.
+
+    The provider's own (or regional) host, a bare ``custom``/``local`` route, or Actual's loopback
+    local server (keyless by design). An unknown or foreign host gets None, so the router keeps its
+    pool row's endpoint instead of pairing that row's key with an unrelated destination.
+    """
+    url = str(base_url or "").strip()
+    if not url:
+        return None
+    from hermes_cli.auth import is_actual_local_base_url
+    from hermes_cli.providers import is_actual_route
+
+    if is_actual_route(str(provider or "")) and is_actual_local_base_url(url):
+        return url
+    return url if provider_owns_route(provider, url) else None
+
+
 def drop_stale_model_route(model_cfg: Any, provider: Any, config: Any = None) -> tuple[dict[str, Any], bool]:
     """Pop the route keys (``base_url``, ``api_mode``) a previous provider left in ``model:``
     when the block is re-pointed at *provider* without a fresh route (``hermes config set

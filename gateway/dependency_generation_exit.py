@@ -11,7 +11,8 @@ This watcher runs only in an s6 gateway slot (``HERMES_S6_SUPERVISED_CHILD``, se
 ``S6ServiceManager._render_run_script``), whose finish script restarts any exit except 0 and 78. Once
 the pin is confirmed on two consecutive polls (never while an update or a publication owns the
 install), it waits for a moment when nothing is live: no open session socket (native, browser,
-Webapp, mobile or worker, counted in ``gateway.run_api``) or attaching client, no agent,
+Webapp, mobile or worker, counted in ``gateway.run_api``) or attaching client, no chat or host
+terminal in the dashboard it mounts (even one retained after its socket closed), no agent,
 API, cron or managed-worker turn, no background delegation, process or queued notice, no pending
 approval, admission or hosted-room task, no profile mid-start, no handoff, heartbeat or loop. Then it
 closes admission and stops with the service-restart code (75), so s6 boots the gateway again on the
@@ -26,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -48,6 +50,24 @@ def _cron_running() -> Optional[str]:
     return "cron job running" if get_running_job_ids() else None
 
 
+def _dashboard_mount_busy() -> Optional[str]:
+    """Work in the dashboard this gateway mounts (``gateway.run_api``): admitted console commands, RPCs
+    and terminal starts, and every chat or Webapp host terminal it keeps, including one retained for
+    a reattach after its socket closed. Read from ``sys.modules``: a gateway that never mounted the
+    dashboard has none, and importing it here would load the whole dashboard."""
+    retirement = sys.modules.get("hermes_cli.backend_retirement")
+    if retirement is not None and retirement.retirement.active_count():
+        return "dashboard work admitted"
+    chat = sys.modules.get("hermes_cli.web_server_chat")
+    if chat is not None and chat.PTY_REGISTRY.open_count():
+        return "chat terminal open"
+    web = sys.modules.get("hermes_cli.web_server")
+    registries = getattr(web.app.state, "_host_terminal_registries", ()) if web is not None else ()
+    if any(registry.open_count() for registry in list(registries)):
+        return "host terminal open"
+    return None
+
+
 def _approval_pending() -> Optional[str]:
     from tools.approval import pending_gateway_approval_count
     return "approval pending" if pending_gateway_approval_count() else None
@@ -68,8 +88,8 @@ def restart_blocker(runner) -> Optional[str]:
             return "agent work in flight"
         if background_units(runner) or runner._scale_to_zero_has_live_background_work():
             return "background work in flight"
-        return (_approval_pending() or _cron_running() or _ledger_busy(runner) or _profile_start_busy(runner)
-                or _store_gates_busy(_served_homes(runner)))
+        return (_dashboard_mount_busy() or _approval_pending() or _cron_running() or _ledger_busy(runner)
+                or _profile_start_busy(runner) or _store_gates_busy(_served_homes(runner)))
     except Exception as exc:  # health: allow BLE001 -- any unreadable probe keeps the gateway up
         logger.debug("dependency-generation restart probe failed; staying up", exc_info=True)
         return f"probe failed ({type(exc).__name__})"

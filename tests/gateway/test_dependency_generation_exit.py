@@ -8,6 +8,8 @@ relaunches on, once it pins a superseded generation and nothing is live; never m
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from gateway import dependency_generation_exit as dge
 from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
 from hermes_cli.runtime_state import collect_generations
@@ -126,3 +128,28 @@ def test_a_browser_or_webapp_session_socket_holds_the_gateway():
     asyncio.run(GatewayRuntimeAPI(dashboard_app, runner, SimpleNamespace(state=SimpleNamespace()))(scope, receive, send))
     assert seen == ["1 session socket(s) open"]
     assert runner._live_session_sockets == 0
+
+
+@pytest.mark.platforms("posix")
+def test_a_terminal_in_the_mounted_dashboard_holds_the_gateway():
+    """The gateway serves the dashboard and Webapp, whose terminals outlive their sockets for a
+    reattach: a retained one is still running the user's shell, so it holds the restart."""
+    from hermes_cli import web_server
+    from hermes_cli.pty_bridge import PtyBridge
+    from hermes_cli.pty_session import PtySessionRegistry
+
+    registry = PtySessionRegistry(ttl=60, max_sessions=2, buffer_cap=1024, read_timeout=0.2)
+    web_server.app.state._host_terminal_registries = [registry]
+
+    async def retained_shell():
+        await registry.attach_or_spawn("webapp-tab", spawn=lambda: PtyBridge.spawn(["sleep", "600"]))
+        try:
+            return dge._dashboard_mount_busy()
+        finally:
+            await registry.close_all()
+
+    try:
+        assert asyncio.run(retained_shell()) == "host terminal open"
+        assert dge._dashboard_mount_busy() is None
+    finally:
+        del web_server.app.state._host_terminal_registries

@@ -619,6 +619,49 @@ class TestPluginLoading:
         assert entry.manifest.kind == "exclusive"
         assert entry.module is None and not entry.enabled
 
+    def test_user_secret_store_plugin_auto_coerced_to_exclusive(self, tmp_path, monkeypatch):
+        """A user-installed secret store provider (no ``kind:``) belongs to ``plugins.secret_store``
+        discovery; the general manager's PluginContext has no ``register_secret_store``, so importing
+        it here records a load error and runs its top level a second time."""
+        hermes_home = tmp_path / "hermes_test"
+        plugin_dir = hermes_home / "plugins" / "vaultish"
+        plugin_dir.mkdir(parents=True)
+        (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "vaultish"}), encoding="utf-8")
+        (plugin_dir / "__init__.py").write_text(
+            "def register(ctx):\n    ctx.register_secret_store(object())\n", encoding="utf-8")
+        (hermes_home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["vaultish"]}}))
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        mgr = PluginManager()
+        mgr.discover_and_load()
+
+        entry = mgr._plugins["vaultish"]
+        assert entry.manifest.kind == "exclusive"
+        assert entry.module is None and not entry.enabled
+        assert "register_secret_store" not in (entry.error or "")
+
+    def test_bundled_secret_store_provider_is_not_loaded_by_general_manager(self, tmp_path, monkeypatch):
+        """``plugins/secret_store/<name>/`` is resolved by ``plugins.secret_store`` alone."""
+        bundled = tmp_path / "bundled"
+        provider = bundled / "secret_store" / "vaultish"
+        provider.mkdir(parents=True)
+        (provider / "plugin.yaml").write_text(yaml.safe_dump({"name": "vaultish"}), encoding="utf-8")
+        (provider / "__init__.py").write_text(
+            "from hermes_secret_port import SecretStoreProvider\n"
+            "def register(ctx):\n    ctx.register_secret_store(object())\n", encoding="utf-8")
+        hermes_home = tmp_path / "hermes_test"
+        hermes_home.mkdir(exist_ok=True)
+        (hermes_home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["vaultish"]}}))
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        from hermes_cli import plugins as plugins_mod
+        monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
+
+        mgr = PluginManager()
+        mgr.discover_and_load()
+
+        loaded = [entry for key, entry in mgr._plugins.items() if key.endswith("vaultish")]
+        assert all(entry.module is None and not entry.enabled for entry in loaded)
+
     def test_entrypoint_memory_provider_auto_coerced_to_exclusive(
         self, tmp_path, monkeypatch
     ):

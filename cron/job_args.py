@@ -313,7 +313,10 @@ def _same_origin(base_url: str, configured: str) -> bool:
     new URL: a host-only or subdomain match would let a job send the stored key over plain
     HTTP, to another port, or to a host the operator never configured. The loopback names
     (``localhost``, ``127.0.0.1``, ``::1``) are one host: the key never leaves the machine, and
-    scheme and port must still match (#73694). ``0.0.0.0`` is a bind address, not loopback."""
+    scheme and port must still match (#73694), as must the proxy decision: a ``NO_PROXY`` that
+    exempts only the configured name would send the alias, key included, through the proxy.
+    ``0.0.0.0`` is a bind address, not loopback."""
+    from agent.process_bootstrap import _get_proxy_for_base_url
     from agent.proxy_bypass import is_loopback_host
     from utils import base_url_origin
     try:
@@ -321,7 +324,8 @@ def _same_origin(base_url: str, configured: str) -> bool:
     except ValueError:  # malformed URL (e.g. unclosed IPv6 bracket) cannot match
         return False
     if want[1] and is_loopback_host(want[1]) and is_loopback_host(got[1]):
-        return got[0] == want[0] and got[2] == want[2]
+        return (got[0] == want[0] and got[2] == want[2]
+                and _get_proxy_for_base_url(base_url) == _get_proxy_for_base_url(configured))
     return bool(want[1]) and got == want
 
 

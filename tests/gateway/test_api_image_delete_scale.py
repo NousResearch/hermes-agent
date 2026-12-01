@@ -165,3 +165,33 @@ def test_startup_image_collection_never_blocks_recovery(api, owner, monkeypatch)
     release.set()
     _join_startup_sweeps()
     assert _remaining(planted) == []
+
+
+@pytest.mark.asyncio
+async def test_profile_retirement_waits_for_its_startup_image_sweep(api, owner, monkeypatch):
+    """The off-loop sweep is the profile's work: retirement answering True releases the profile's
+    store and reservation, so a sweep still running after that deletes files under a home the
+    gateway no longer owns. Retirement holds ownership until the sweep ended."""
+    import asyncio
+    import threading
+    from gateway.run_runtime import _retire_profile_authority
+    from gateway.session_api_turn import recover_authority_api_turns
+    planted = _plant(2)
+    release, entered = threading.Event(), threading.Event()
+    from persistence.sqlite.authority import _admission_media
+    real = _admission_media._history_mentions
+
+    def slow_scan(conn, references, after_id=0):
+        entered.set()
+        assert release.wait(10.0)
+        return real(conn, references, after_id)
+    monkeypatch.setattr(_admission_media, '_history_mentions', slow_scan)
+    recover_authority_api_turns(api, owner)
+    assert await asyncio.to_thread(entered.wait, 5.0), 'the startup sweep never ran'
+    try:
+        assert await _retire_profile_authority(owner, timeout=0.3) is False, 'retired with its sweep still running'
+        assert len(_remaining(planted)) == 2
+    finally:
+        release.set()
+    assert await _retire_profile_authority(owner, timeout=10.0) is True
+    assert _remaining(planted) == []

@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from urllib.parse import urlparse
 
+from agent.proxy_bypass import is_loopback_host
 from utils import base_url_host_matches, base_url_hostname
 
 logger = logging.getLogger("agent.auxiliary_client")
@@ -77,3 +78,14 @@ def _is_anthropic_compatible_host(url: str) -> bool:
         return path.endswith("/anthropic") or path.endswith("/anthropic/v1")
     except Exception:
         return False
+
+
+def _is_aux_anthropic_target(url: str) -> bool:
+    """Whether the aux Anthropic path may call *url*, from config.yaml or an explicit override alike:
+    an Anthropic-compatible host, or the user's own loopback proxy root, bare or ``/v1`` (the SDK
+    strips that and appends /v1/messages), as on the primary (#148400). A loopback URL whose path
+    names another protocol (``/openai/v1``) is a foreign endpoint."""
+    if _is_anthropic_compatible_host(url):
+        return True
+    parsed = urlparse(url)
+    return is_loopback_host(parsed.hostname) and parsed.path.strip("/") in ("", "v1")

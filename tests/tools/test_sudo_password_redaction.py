@@ -113,12 +113,12 @@ def test_a_password_inside_the_new_directory_name_does_not_lose_the_session_cwd(
 @pytest.mark.platforms("posix")
 def test_a_rejected_password_that_is_a_word_of_sudos_message_is_dropped_from_the_cache(tmp_path, monkeypatch):
     _cached_sudo_with_typed_password(tmp_path, monkeypatch)
-    (tmp_path / "bin" / "sudo").write_text(
-        '#!/bin/sh\nfor a in "$@"; do [ "$a" = -A ] && exit 1; done\nread -r pw\n'
-        'echo "sudo: 3 incorrect password attempts" >&2\nexit 1\n', encoding="utf-8")
     tts._set_cached_sudo_password("sudo")
+    # A sudo that rejects the password, as a shell function: a login profile that puts the host's
+    # sudo ahead of the test's PATH (macOS path_helper) cannot swap it out.
+    rejecting = 'function sudo { echo "sudo: 3 incorrect password attempts" >&2; return 1; }; '
 
-    result = json.loads(tt.terminal_tool("sudo true", timeout=30))
+    result = json.loads(tt.terminal_tool(rejecting + "sudo true", timeout=30))
 
     assert result.get("sudo_cache_cleared") is True, result
     assert tts._get_cached_sudo_password() == ""

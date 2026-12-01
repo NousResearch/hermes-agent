@@ -668,18 +668,16 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: Optional[
 def describe_fetch_error(exc: BaseException) -> str:
     """Short, non-secret cause of a failed usage fetch.
 
-    httpx errors keep their message (they carry the cause: ``HTTP 401``, ``ConnectError``, and
-    every built-in fetcher's network failure is one). Any other exception — a plugin hook's, say,
-    including an ``OSError`` — contributes only its class name, so arbitrary text (an opaque
-    credential the redactor cannot recognize) never reaches the log or the CLI."""
-    from agent.redact import redact_sensitive_text
+    Only structured fields Hermes controls are spelled out: an HTTP status (with the standard
+    reason phrase) and the fixed text of ``UsageCredentialUnavailable``. Every other exception —
+    a transport error (``ConnectError``, ``ReadTimeout``), a plugin hook's, an ``OSError`` —
+    contributes only its class name: its message is free text a transport or plugin chose, and an
+    opaque credential in it is something no redaction pattern can recognize."""
     name = type(exc).__name__
     if isinstance(exc, httpx.HTTPStatusError):
         # The standard phrase, not the server's status line: a remote party controls that text.
         code = exc.response.status_code
         return f"{name}: HTTP {code} {httpx.codes.get_reason_phrase(code)}".rstrip()
-    if isinstance(exc, httpx.HTTPError):
-        return f"{name}: {redact_sensitive_text(str(exc), force=True)}"
     if isinstance(exc, UsageCredentialUnavailable):
         return str(exc)
     return name

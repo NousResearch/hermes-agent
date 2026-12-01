@@ -624,8 +624,11 @@ def auth_remove_command(args) -> None:
     canonical = _normalize_provider(provider)
     if canonical != provider:
         # An alias-named pool is residue: its source (an env var, a login file) also backs the
-        # canonical pool, so clearing it would sign the working credential out. Only the row goes.
+        # canonical pool, so clearing it would sign the working credential out. Only the row goes,
+        # and the source is suppressed under the alias key alone so the alias pool's reload does
+        # not seed it back.
         if find_removal_step(canonical, removed.source) is not None:
+            auth_mod.suppress_credential_source(provider, removed.source)
             print(f"Left {removed.source} in place: {canonical} still reads it.")
         return
 

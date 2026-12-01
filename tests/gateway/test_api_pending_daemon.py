@@ -9,7 +9,8 @@ import threading
 
 import aiohttp
 
-from tests.gateway.fixtures.local_recovery_probe import daemon, websocket, rpc, listen_port
+from tests.gateway.fixtures.local_recovery_probe import daemon, websocket, rpc
+from tests.loopback_ports import listen_port
 
 
 class PromptPeer(BaseHTTPRequestHandler):

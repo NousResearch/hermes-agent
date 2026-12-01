@@ -16,12 +16,7 @@ import pytest
 pytest.importorskip("mcp.client.auth.oauth2", reason="MCP SDK 1.26.0+ required")
 
 from tools.mcp import oauth
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+from tests.loopback_ports import listen_port as _free_port
 
 
 def test_callback_shutdown_does_not_block_mcp_event_loop(monkeypatch):

@@ -28,6 +28,7 @@ from tools.mcp.oauth import (
     _paste_callback_reader,
 )
 from tools.mcp.oauth_manager import MCPOAuthManager
+from tests.loopback_ports import listen_port
 
 
 def _find_free_port() -> int:
@@ -1055,9 +1056,7 @@ def test_cancelled_waiter_releases_pinned_port_for_retry(monkeypatch):
 
     monkeypatch.setattr(mo, "_is_interactive", lambda: False)
     monkeypatch.setattr(mo, "_raise_if_non_interactive", lambda lead: None)
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = listen_port()
     waiter = mo._make_callback_waiter(port, timeout=30)
 
     async def drive():

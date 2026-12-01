@@ -5,6 +5,7 @@ import logging
 import threading
 
 import pytest
+from tests.loopback_ports import listen_port
 
 
 def _flow(flow_id: str = "flow-retry", server_name: str = "asana"):
@@ -184,7 +185,6 @@ def test_preregistered_pinned_redirect_port_keeps_loopback_listener_under_dashbo
     ``http://localhost:<port>/callback`` with the vendor, which matches redirect URLs exactly. The
     dashboard/Desktop Authorize button must therefore keep that loopback URI and listener — the
     dashboard flow only publishes the authorization URL — instead of forcing its own callback URL."""
-    import socket
     import urllib.request
 
     from tools.mcp.dashboard_oauth import DashboardOAuthFlow, dashboard_oauth_flow
@@ -198,9 +198,7 @@ def test_preregistered_pinned_redirect_port_keeps_loopback_listener_under_dashbo
     )
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = listen_port()
     flow = DashboardOAuthFlow(flow_id="flow-5", server_name="asana", hermes_home=str(tmp_path),
                               redirect_uri="https://agent.example/mcp/oauth/callback/flow-5")
     cfg = {"client_id": "pre-registered", "client_secret": "s", "redirect_host": "localhost", "redirect_port": port}

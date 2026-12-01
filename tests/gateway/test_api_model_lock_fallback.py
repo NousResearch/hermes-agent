@@ -12,7 +12,8 @@ from pathlib import Path
 import aiohttp
 import pytest
 
-from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, listen_port
+from tests.gateway.fixtures.local_recovery_probe import child_env, daemon
+from tests.loopback_ports import listen_port
 from tests.gateway.test_managed_worker_construct import Backup, Primary, _serve
 
 
@@ -112,9 +113,7 @@ def test_named_custom_provider_session_stream_confirmed_lock(tmp_path):
     user.mkdir()
     primary = _serve(Primary)
     purl = f'http://127.0.0.1:{primary.server_port}/v1'
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        api_port = sock.getsockname()[1]
+    api_port = listen_port()
     config = {
         'model': {'provider': 'my-gateway', 'default': 'model-a'},
         'providers': {'my-gateway': {'base_url': purl, 'key_env': 'MY_GATEWAY_KEY'}},

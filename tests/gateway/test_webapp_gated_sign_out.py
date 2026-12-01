@@ -15,7 +15,8 @@ import sys
 
 import pytest
 
-from tests.gateway.fixtures.local_recovery_probe import child_env, listen_port as _free_port
+from tests.gateway.fixtures.local_recovery_probe import child_env
+from tests.loopback_ports import listen_port as _free_port
 
 
 @pytest.fixture(scope="module")

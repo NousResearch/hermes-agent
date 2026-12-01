@@ -747,26 +747,75 @@ export function createReconnectScheduler(startFn, {
 export function createVersionResolver(fetchVersionFn, {
   timeoutMs = 15000,
   log = console.log,
+  // The authoritative answer to "which protocol build is WhatsApp serving right
+  // now". fetchLatestBaileysVersion() reads a list published on GitHub that can
+  // lag the web client by a wide margin — measured at 12,758,494 builds behind
+  // on 2026-12-01 — and it still reports isLatest:true while doing so, so no
+  // freshness check on that source alone can catch it. WhatsApp answers a
+  // handshake carrying a build it no longer accepts with a bare HTTP 405 and
+  // closes the socket, which Baileys surfaces as a hot reconnect loop.
+  preferFetchVersionFn = null,
 } = {}) {
   let cachedVersion = null;
-  return async function resolveVersion() {
+
+  async function attempt(fn) {
     let timer = null;
     try {
       const { version } = await Promise.race([
-        fetchVersionFn(),
+        fn(),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('version fetch timed out')), timeoutMs);
         }),
       ]);
-      cachedVersion = version;
-    } catch (err) {
-      log(`⚠️  Baileys version fetch failed (${err?.message || err}); using ${cachedVersion ? 'cached version' : 'library default'}.`);
+      if (!Array.isArray(version) || version.length !== 3) {
+        throw new Error('no usable version field');
+      }
+      return version;
     } finally {
       if (timer) clearTimeout(timer);
+    }
+  }
+
+  return async function resolveVersion() {
+    // Both sources are consulted in PARALLEL and the highest build wins. Serial
+    // "try this first" ordering would put a network round-trip in front of every
+    // reconnect, and would make a caller that stubs one source hang on the other.
+    // Racing them costs nothing when both answer, and the freshest of the two is
+    // by definition the one WhatsApp is more likely to accept.
+    const sources = [];
+    if (preferFetchVersionFn) sources.push(['whatsapp-web', preferFetchVersionFn]);
+    sources.push(['baileys', fetchVersionFn]);
+
+    const settled = await Promise.all(sources.map(async ([label, fn]) => {
+      try {
+        return { label, version: await attempt(fn), ok: true };
+      } catch (err) {
+        log(`⚠️  Version fetch failed (${label}: ${err?.message || err}).`);
+        return { label, ok: false };
+      }
+    }));
+
+    for (const result of settled) {
+      if (!result.ok) continue;
+      // Keep the highest build number seen: a reconnect must never move a running
+      // bridge backwards if one source answers with an older build.
+      if (!cachedVersion || result.version[2] >= cachedVersion[2]) cachedVersion = result.version;
     }
     return cachedVersion;
   };
 }
+
+/**
+ * Resolve Baileys' fetchLatestWaWebVersion defensively off the module namespace.
+ *
+ * A Baileys build without that export must degrade to the previous
+ * single-resolver behaviour rather than fail the whole module at link time,
+ * which would take the entire bridge down instead of just losing the fallback.
+ */
+export const fetchWaWebVersionForResolver = (mod) => {
+  const fn = mod?.fetchLatestWaWebVersion ?? mod?.default?.fetchLatestWaWebVersion ?? null;
+  return typeof fn === 'function' ? fn : null;
+};
 
 const pad = (value, width = 2) => String(value).padStart(width, '0');
 

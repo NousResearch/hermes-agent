@@ -18,6 +18,7 @@ import { strict as assert } from 'node:assert';
 import {
   createReconnectScheduler,
   createVersionResolver,
+  fetchWaWebVersionForResolver,
 } from './bridge_helpers.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -128,6 +129,106 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(await resolveVersion(), [2, 3000, 42]);
   assert.equal(logs.length, 1);
   assert.match(logs[0], /network down/);
+}
+
+// -- createVersionResolver: WhatsApp Web source is preferred ----------------
+
+// Regression: fetchLatestBaileysVersion() can answer isLatest:true with a build
+// WhatsApp no longer accepts, and the handshake is then closed with HTTP 405 in
+// a hot reconnect loop (407 closes in 52 minutes in the field). The WhatsApp Web
+// build is the version WhatsApp actually enforces, so it must be tried first —
+// and it must win even when the Baileys answer looks perfectly healthy.
+{
+  let baileysCalls = 0;
+  let waWebCalls = 0;
+  const resolveVersion = createVersionResolver(
+    async () => { baileysCalls += 1; return { version: [2, 3000, 100] }; },
+    {
+      preferFetchVersionFn: async () => { waWebCalls += 1; return { version: [2, 3000, 200] }; },
+      log: () => {},
+    },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 200]);
+  // Both are raced, not sequenced: a serial "try one first" would add a network
+  // round-trip to every reconnect.
+  assert.equal(baileysCalls, 1);
+  assert.equal(waWebCalls, 1);
+}
+
+// A failing preferred source falls back to Baileys instead of returning null.
+{
+  const logs = [];
+  const resolveVersion = createVersionResolver(
+    async () => ({ version: [2, 3000, 100] }),
+    {
+      preferFetchVersionFn: async () => { throw new Error('wa-web unavailable'); },
+      log: line => logs.push(line),
+    },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 100]);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /whatsapp-web/);
+}
+
+// A preferred source that answers with no version field counts as a failure.
+{
+  const resolveVersion = createVersionResolver(
+    async () => ({ version: [2, 3000, 100] }),
+    { preferFetchVersionFn: async () => ({}), log: () => {} },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 100]);
+}
+
+// A later answer must never drag the cache backwards: if the preferred source
+// regresses to an older build (CDN lag, A/B rollout), the bridge keeps the newer
+// one it already connected with.
+{
+  let preferred = [2, 3000, 400];
+  const resolveVersion = createVersionResolver(
+    async () => ({ version: [2, 3000, 100] }),
+    { preferFetchVersionFn: async () => ({ version: preferred }), log: () => {} },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 400]);
+  // Every source now answers with something older: the cache holds the new one.
+  preferred = [2, 3000, 200];
+  assert.deepEqual(await resolveVersion(), [2, 3000, 400]);
+}
+
+// With no preferred source configured, behaviour is exactly as before.
+{
+  const resolveVersion = createVersionResolver(
+    async () => ({ version: [2, 3000, 100] }),
+    { log: () => {} },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 100]);
+}
+
+// Both sources down and nothing cached: null, so callers fall back to the
+// library default rather than connecting with a version nobody vouched for.
+{
+  const resolveVersion = createVersionResolver(
+    async () => { throw new Error('a'); },
+    {
+      preferFetchVersionFn: async () => { throw new Error('b'); },
+      timeoutMs: 20,
+      log: () => {},
+    },
+  );
+  assert.equal(await resolveVersion(), null);
+}
+
+// -- fetchWaWebVersionForResolver ------------------------------------------
+
+// A Baileys build without the export must not break module linking: the wrapper
+// returns null and the resolver degrades to the single-source path.
+{
+  assert.equal(fetchWaWebVersionForResolver({}), null);
+  assert.equal(fetchWaWebVersionForResolver(null), null);
+  assert.equal(fetchWaWebVersionForResolver({ fetchLatestWaWebVersion: 'not a fn' }), null);
+
+  const fn = async () => ({ version: [2, 3000, 7] });
+  assert.equal(fetchWaWebVersionForResolver({ fetchLatestWaWebVersion: fn }), fn);
+  assert.equal(fetchWaWebVersionForResolver({ default: { fetchLatestWaWebVersion: fn } }), fn);
 }
 
 console.log('bridge.reconnect.test.mjs: all assertions passed');

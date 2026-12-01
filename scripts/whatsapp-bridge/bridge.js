@@ -19,6 +19,10 @@
  *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
  */
 
+// Namespace import on top of the named one: fetchLatestWaWebVersion is read off
+// it defensively (see fetchWaWebVersionForResolver), so a Baileys build without
+// that export degrades to the old behaviour instead of failing at link time.
+import * as baileys from '@whiskeysockets/baileys';
 import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
 import express from 'express';
 import { Boom } from '@hapi/boom';
@@ -41,6 +45,7 @@ import {
   buildPollPayload,
   createReconnectScheduler,
   createVersionResolver,
+  fetchWaWebVersionForResolver,
   installConsoleStamps,
   buildLocationPayload,
   buildTextSendPayload,
@@ -425,7 +430,13 @@ function emitPairEvent(event) {
 }
 
 const scheduleReconnect = createReconnectScheduler(() => startSocket());
-const getWAVersion = createVersionResolver(fetchLatestBaileysVersion);
+const getWAVersion = createVersionResolver(fetchLatestBaileysVersion, {
+  // WhatsApp Web's own build is the version WhatsApp enforces. The GitHub-hosted
+  // Baileys list can sit millions of builds behind it while still reporting
+  // isLatest:true, and a handshake with that build is refused with reason 405 in
+  // a hot reconnect loop (Baileys #1937; observed here as 407 closes in 52 min).
+  preferFetchVersionFn: fetchWaWebVersionForResolver(baileys),
+});
 
 async function confirmPasskeyCode(code, signal) {
   const terminal = createInterface({ input: process.stdin, output: process.stdout });

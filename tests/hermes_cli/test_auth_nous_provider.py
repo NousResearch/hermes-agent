@@ -1185,13 +1185,23 @@ class TestDeviceCodeGrantLifetime:
     ``obtained_at`` each time, so nothing on disk recorded the approval time and the
     first observable of expiry was the outage itself."""
 
-    def test_grant_time_survives_a_state_rebuild(self):
-        """refresh_nous_oauth_from_state rebuilds the dict field by field; a field it does not
-        copy is lost on the very next refresh, which is the bug this pins."""
-        from hermes_cli.auth_nous import _nous_shared_shape
+    def test_a_refresh_keeps_the_approval_time_and_never_infers_one(self, monkeypatch):
+        """The real refresh rebuilds the state field by field: the approval time must ride through it
+        while the token clock moves, and a state without one must not gain one from obtained_at."""
+        from hermes_cli import auth
+        from hermes_cli.auth_nous import refresh_nous_oauth_from_state
+        from tests.fakes.providers.catalog_oauth import make_jwt
 
-        src = {"grant_obtained_at": "2026-10-01T00:00:00+00:00"}
-        assert _nous_shared_shape(src)["grant_obtained_at"] == "2026-10-01T00:00:00+00:00"
+        monkeypatch.setattr(auth, "_refresh_access_token", lambda **_kw: {
+            "access_token": make_jwt("fresh"), "refresh_token": "r2", "expires_in": 3600})
+        legacy = {"access_token": "expired", "refresh_token": "r1", "scope": "inference:invoke",
+                  "obtained_at": "2026-10-09T12:00:00+00:00"}
+        granted = {**legacy, "grant_obtained_at": "2026-09-10T00:00:00+00:00"}
+
+        refreshed = refresh_nous_oauth_from_state(granted, force_refresh=True)
+        assert refreshed["grant_obtained_at"] == "2026-09-10T00:00:00+00:00"
+        assert refreshed["obtained_at"] != granted["obtained_at"]
+        assert not refresh_nous_oauth_from_state(legacy, force_refresh=True).get("grant_obtained_at")
 
     def test_cli_status_command_prints_the_deadline(self, capsys, monkeypatch):
         """End-to-end through the command the issue names.

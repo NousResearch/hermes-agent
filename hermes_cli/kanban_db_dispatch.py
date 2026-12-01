@@ -467,13 +467,15 @@ def _terminate_reclaimed_worker(
 
 
 def reap_terminal_workers(conn: sqlite3.Connection, *, signal_fn=None) -> list[str]:
-    """End host-local workers that outlived their run (issue #111791).
-
-    Keys on the closed run's retained pid and spawn fingerprint. A legacy row
-    (NULL fingerprint) or a recycled PID is never signalled. A run that ended
-    less than ``TERMINAL_WORKER_REAP_GRACE_SECONDS`` ago is left alone. Then
-    scratch dirs held for a worker that has since exited are removed.
-    """
+    """End host-local workers that outlived their run (issue #111791): one that called
+    ``kanban_complete`` and then hung keeps its ``state.db`` fds open, and no
+    ``running``-only sweep sees it once ``tasks.worker_pid`` is cleared. Keys on the
+    closed ``task_runs`` row's retained pid + spawn fingerprint: a legacy row (NULL
+    fingerprint) or a recycled PID is never signalled; a gone pid just has its evidence
+    cleared. A run that ended less than ``TERMINAL_WORKER_REAP_GRACE_SECONDS`` ago is
+    left alone. One row's failure is logged and skips only that row. Then scratch dirs
+    held for an exited worker are removed. Returns the task ids whose worker was
+    terminated."""
     rows = conn.execute(
         "SELECT id, task_id, worker_pid, worker_started_at, claim_lock FROM task_runs "
         "WHERE ended_at IS NOT NULL AND ended_at <= ? "

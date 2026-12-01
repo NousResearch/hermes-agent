@@ -363,7 +363,9 @@ def _record_workspace_event(
         with _kb.write_txn(conn, allow_nested=True):
             _kb._append_event(conn, task_id, kind, payload)
     except sqlite3.Error:
-        pass
+        _kb._log.debug(
+            "Could not record %s event for task %s", kind, task_id, exc_info=True,
+        )
 
 
 def _latest_run_worker_alive(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -380,6 +382,7 @@ def _latest_run_worker_alive(conn: sqlite3.Connection, task_id: str) -> bool:
     ).fetchone()
     if row is None or not row["worker_pid"]:
         return False
+    # kanban_db_dispatch imports this module at load time; import lazily to avoid a cycle.
     from hermes_cli.kanban_db_dispatch import _worker_alive
     return _worker_alive(int(row["worker_pid"]), row["worker_started_at"])
 

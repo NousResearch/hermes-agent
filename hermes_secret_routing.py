@@ -33,7 +33,7 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, NamedTuple, Optional
 
 from hermes_secret_port import SECRET_STORE_ENV, SecretStoreProvider
 
@@ -253,18 +253,37 @@ def live_bootstrap_env(home, provider):
     _BOOTSTRAP_GENERATIONS[Path(home)] = bootstrap_generation(home) + 1
 
 
-def read_profile_env(env_path: Path) -> dict[str, str]:
-    """A profile ``.env``'s assignments: ``load_env_file(env_path)`` with the local store; with any
-    other store, the local file's bootstrap names plus the store's view of the profile."""
+class ProfileRead(NamedTuple):
+    """A profile ``.env`` as a store that keeps it off disk serves it: the merged values (the file's
+    bootstrap names plus the store's view), and the store and snapshot version they came from."""
+    values: dict[str, str]
+    provider: SecretStoreProvider
+    home: Path
+    version: int
+
+
+def routed_profile_read(env_path: Path) -> Optional[ProfileRead]:
+    """None with the local store (or a file that is not a profile ``.env``, or a home the store does
+    not serve); with any other store, the profile's values and the store and snapshot behind them."""
     from agent import secret_scope
     provider, home = _routed_env_home(env_path)
     if provider is None or home is None:
-        return secret_scope.load_env_file(env_path)
+        return None
     merged = {k: v for k, v in secret_scope.load_env_file(env_path).items() if stays_local(provider, k)}
     pinned = _PROFILE_SNAPSHOT.get()
     snapshot = pinned[1] if pinned is not None and pinned[0] == Path(home) else provider.current_snapshot(home)
     merged.update((k, v) for k, v in snapshot.env.items() if not stays_local(provider, k))
-    return merged
+    return ProfileRead(merged, provider, Path(home), snapshot.version)
+
+
+def read_profile_env(env_path: Path) -> dict[str, str]:
+    """A profile ``.env``'s assignments: ``load_env_file(env_path)`` with the local store; with any
+    other store, the local file's bootstrap names plus the store's view of the profile."""
+    read = routed_profile_read(env_path)
+    if read is None:
+        from agent import secret_scope
+        return secret_scope.load_env_file(env_path)
+    return read.values
 
 
 def read_env_text(env_path: Path, *, errors: Optional[str] = None) -> str:
@@ -281,8 +300,8 @@ def read_env_text(env_path: Path, *, errors: Optional[str] = None) -> str:
 def routed_profile_env(env_path: Path) -> Optional[dict[str, str]]:
     """None with the local store (or a file that is not a profile ``.env``); with any other store,
     :func:`read_profile_env`: for readers that parse the file themselves only when it is the store's."""
-    provider, home = _routed_env_home(env_path)
-    return None if provider is None or home is None else read_profile_env(env_path)
+    read = routed_profile_read(env_path)
+    return None if read is None else read.values
 
 
 def env_file_exists(env_path: Path) -> bool:
@@ -294,8 +313,18 @@ def env_file_exists(env_path: Path) -> bool:
     return True  # an authoritative empty profile still occupies the dotenv layer
 
 
-#: Home key -> (snapshot version, the values the store's current publication put in os.environ).
-_PUBLICATIONS: dict[str, tuple[int, dict[str, str]]] = {}
+class _Publication(NamedTuple):
+    """A home's store mirror in os.environ: the snapshot version and the store (``id``) it came from,
+    the values it put there, and the order of the load that wrote them (an earlier write never
+    replaces a later one's record)."""
+    version: int
+    values: dict[str, str]
+    provider: int
+    order: int
+
+
+#: Home key -> the store's current publication there (:func:`record_profile_publication`).
+_PUBLICATIONS: dict[str, _Publication] = {}
 #: Home key -> every name the store ever published there, revoked ones too. Both maps are replaced,
 #: never mutated, so they are read without ``_PUBLISH_LOCK``: publication holds that lock across the
 #: loader, which takes the config lock a secret read can already hold.
@@ -313,7 +342,7 @@ def published_env_value(home, name: str) -> Optional[str]:
     a reload no longer publishes it (that reload dropped the mirror)."""
     from hermes_constants import hermes_home_key
     cell = _PUBLICATIONS.get(hermes_home_key(home))
-    return None if cell is None else cell[1].get(name)
+    return None if cell is None else cell.values.get(name)
 
 _PUBLISH_LOCK = threading.RLock()
 
@@ -366,18 +395,42 @@ def publish(snapshot, *, home, consumer=None, loader=None, **kwargs):
         key = hermes_home_key(home)
         with _PUBLISH_LOCK:
             cell = _PUBLICATIONS.get(key)
-            if cell is not None and snapshot.version < cell[0]:
-                return None
-            old = cell[1] if cell is not None else {}
+            if cell is not None and cell.provider == id(provider) and snapshot.version < cell.version:
+                return None  # this store already published a newer snapshot here (versions are per store)
             new = resolve_home_dotenv(Path(home))
-            for name, value in old.items():
+            for name, value in (cell.values if cell is not None else {}).items():
                 if name not in new and os.environ.get(name) == value:
-                    os.environ.pop(name, None)
-            result = loader(**kwargs)
-            values = {k: _as_published(k, v) for k, v in new.items() if not stays_local(provider, k)}
-            _PUBLICATIONS[key] = (snapshot.version, values)
-            _PUBLISHED_NAMES[key] = _PUBLISHED_NAMES.get(key, frozenset()) | frozenset(values)
-            return result
+                    os.environ.pop(name, None)  # a mirror no longer served: revoked, or the store switched
+            # The loader's routed profile load records what it published (record_profile_publication).
+            return loader(**kwargs)
+
+
+def record_profile_publication(read: ProfileRead, written: Mapping[str, str], order: int) -> None:
+    """Record what one routed profile ``.env`` load put in ``os.environ`` as the store's mirror for its
+    home, whoever loaded it (a :func:`publish` reload, or ``hermes send``'s direct one). The dotenv
+    loader calls this after releasing its own lock and running its credential sanitizer: *order* is
+    the load's place in the write order, taken under that lock. Recorded: the store's names it wrote
+    (never a bootstrap name), as the sanitizer left them, where ``os.environ`` still holds them. A load
+    that wrote before the one already recorded changes nothing, whichever store either read; otherwise
+    the previous record's names this read no longer serves are retired while ``os.environ`` still holds
+    their recorded value."""
+    from hermes_constants import hermes_home_key
+    values = {}
+    for name, value in written.items():
+        if not stays_local(read.provider, name):
+            published = _as_published(name, value)
+            if os.environ.get(name) == published:
+                values[name] = published
+    key = hermes_home_key(read.home)
+    with _PUBLISH_LOCK:
+        cell = _PUBLICATIONS.get(key)
+        if cell is not None and cell.order > order:
+            return
+        for name, value in (cell.values if cell is not None else {}).items():
+            if name not in read.values and os.environ.get(name) == value:
+                os.environ.pop(name, None)
+        _PUBLICATIONS[key] = _Publication(read.version, values, id(read.provider), order)
+        _PUBLISHED_NAMES[key] = _PUBLISHED_NAMES.get(key, frozenset()) | frozenset(values)
 
 
 def _as_published(name: str, value: str) -> str:

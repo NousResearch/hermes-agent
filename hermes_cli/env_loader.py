@@ -85,6 +85,8 @@ _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 _DOTENV_PUBLISHED: dict[str, tuple[str | None, str, int]] = {}
 _DOTENV_PASSES = itertools.count()
 _DOTENV_LOCK = threading.RLock()
+# The order loads wrote os.environ in (taken under _DOTENV_LOCK): a store publication record follows it.
+_STORE_WRITE_ORDER = itertools.count(1)
 
 # Per-process credentials a parent mints and injects into the child's environment (the Desktop shell /
 # a link-style launcher spawns `hermes dashboard` with a fresh HERMES_DASHBOARD_SESSION_TOKEN and keeps
@@ -406,10 +408,20 @@ def _sanitize_loaded_credentials() -> None:
 def _parse_dotenv_file(path: Path, *, profile: bool = True) -> list[tuple[str, str | None]]:
     """``(name, raw value)`` assignments of one dotenv file, uninterpolated, in file order. A project
     ``.env`` (*profile* False) is never a profile's file, so never read through the secret store."""
-    from hermes_secret_routing import routed_profile_env
-    routed = routed_profile_env(path) if profile else None
-    if routed is not None:
-        return list(routed.items())
+    return _parse_dotenv_read(path, profile=profile)[0]
+
+
+def _parse_dotenv_read(path: Path, *, profile: bool = True) -> tuple[list[tuple[str, str | None]], object]:
+    """:func:`_parse_dotenv_file`, plus the secret store's read the assignments came from (a
+    ``hermes_secret_routing.ProfileRead``), or None when they are the file's."""
+    from hermes_secret_routing import routed_profile_read
+    read = routed_profile_read(path) if profile else None
+    if read is not None:
+        return list(read.values.items()), read
+    return _parse_dotenv_bytes(path), None
+
+
+def _parse_dotenv_bytes(path: Path) -> list[tuple[str, str | None]]:
     raw = path.read_bytes()
     try:
         # utf-8-sig strips a leading BOM (PowerShell 5.1 / Notepad); plain utf-8 would keep U+FEFF on the
@@ -597,7 +609,8 @@ def _load_dotenv_with_fallback(
     ``load_pass`` groups the layered files of one ``load_hermes_dotenv`` call: within a pass a later layer
     (project, managed) still sees the earlier layer's output, as it always did; only OTHER passes' output
     is peeled. A bare call (``hermes send``'s direct reload) is its own pass."""
-    assignments = _parse_dotenv_file(path, profile=not project)
+    assignments, store_read = _parse_dotenv_read(path, profile=not project)
+    written: dict[str, str] = {}
     with _DOTENV_LOCK:
         if load_pass is None:
             load_pass = next(_DOTENV_PASSES)
@@ -619,8 +632,10 @@ def _load_dotenv_with_fallback(
                 remember_inherited_path()  # a new terminal never reads this file; doctor judges that PATH
             os.environ[name] = value
             _DOTENV_PUBLISHED[name] = (baseline, value, load_pass)
+            written[name] = value
             if value.strip():
                 _release_bridge_claim(name)
+        write_order = next(_STORE_WRITE_ORDER)
     # Every key this file defines, for the launch-residue strip: dotenv never unsets, so a key later
     # removed from the launch .env stays in os.environ and a re-parse of the file no longer names it.
     # Managed keys are recorded separately: they are administrator policy, not launch-profile residue.
@@ -629,6 +644,11 @@ def _load_dotenv_with_fallback(
     (_MANAGED_DOTENV_KEYS if managed else _LOADED_DOTENV_KEYS).update(
         name for name, _value in assignments if not is_launch_only_env_key(name))
     _sanitize_loaded_credentials()  # httpx encodes headers as ASCII
+    if store_read is not None:
+        # After the lock and the sanitizer: recording takes the publication lock, which publish() holds
+        # across this loader (publication lock, then this lock; never the reverse).
+        from hermes_secret_routing import record_profile_publication
+        record_profile_publication(store_read, written, write_order)
 
 
 _LAUNCH_ONLY_WARNED: set[tuple[str, str, str]] = set()

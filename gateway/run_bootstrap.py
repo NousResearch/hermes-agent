@@ -759,8 +759,7 @@ async def _start_gateway_listener_and_runner(
         # could register a provider failed to load, or plugin loading had not finished) keeps status 1. The gateway leaves through
         # os._exit, which never prints a SystemExit, so print the message where a service manager
         # records it (journal, launchd's log file) even under --quiet.
-        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
-        code = 1 if refusal.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
+        code = refusal.exit_status
         message = str(refusal.code)
         logger.error("Gateway exiting %d: %s", code, message.strip().splitlines()[0])
         print(message, file=sys.stderr, flush=True)

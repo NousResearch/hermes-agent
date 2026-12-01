@@ -363,3 +363,14 @@ def test_fetch_portal_account_returns_value_and_keeps_caller_context(monkeypatch
     finally:
         marker.reset(token)
     assert seen == {"force_fresh": True, "marker": "profile-scope"}
+
+
+@pytest.mark.parametrize("exc_type", ["ConnectError", "ReadTimeout", "TransportError", "HTTPError"])
+def test_fetch_error_cause_carries_no_free_text_from_a_non_status_httpx_error(exc_type):
+    """A transport/plugin can put anything in an httpx error's message; only the class is named."""
+    import httpx
+
+    from agent.account_usage import describe_fetch_error
+
+    opaque = "opaque-credential-7f3a9c"
+    assert describe_fetch_error(getattr(httpx, exc_type)(f"proxy said {opaque}")) == exc_type

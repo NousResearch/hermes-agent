@@ -19,6 +19,7 @@
     "skills.guard_agent_created":  true,
     "skills.write_approval":  false,
     "memory.write_approval":  false,
+    "memory.provider":  "holographic",
     "plugins.auto_apply":  false,
     "tool_loop_guardrails.warnings_enabled":  true,
     "tool_loop_guardrails.hard_stop_enabled":  true,

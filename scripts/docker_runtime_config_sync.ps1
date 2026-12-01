@@ -41,6 +41,7 @@ $safeConfigKeys = @(
     'skills.guard_agent_created',
     'skills.write_approval',
     'memory.write_approval',
+    'memory.provider',
     'plugins.auto_apply',
     'tool_loop_guardrails.warnings_enabled',
     'tool_loop_guardrails.hard_stop_enabled',
@@ -114,6 +115,10 @@ function Assert-SafeSnapshot {
         if ((Get-SnapshotValue $Snapshot $key) -ne $false) {
             throw "Refusing to enable '$key' in the safe runtime profile."
         }
+    }
+    # Only local-first memory providers; a cloud provider would send every turn off the machine.
+    if ((Get-SnapshotValue $Snapshot 'memory.provider') -notin @('', 'holographic')) {
+        throw "Refusing memory.provider '$((Get-SnapshotValue $Snapshot 'memory.provider'))'; this profile allows only '' (built-in only) or 'holographic'."
     }
     if ((Get-SnapshotValue $Snapshot 'approvals.smart_policy').Length -gt 4096) {
         throw 'The smart-approval policy is too long; refusing to import it.'

@@ -986,6 +986,7 @@ function FilterMenu({
   const k = useKanban()
   const active = Boolean(assignee || tenant || archived)
   const lanesByProfile = useValue($lanesByProfile)
+  const mixedRunningLane = board.layout?.some(({ statuses }) => statuses.length > 1 && statuses.includes('running'))
 
   const check = (on: boolean) => (on ? <Codicon className="ml-auto" name="check" size="0.8rem" /> : null)
 
@@ -1033,9 +1034,9 @@ function FilterMenu({
           {k.showArchived}
           {check(archived)}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => $lanesByProfile.set(!lanesByProfile)}>
+        <DropdownMenuItem disabled={mixedRunningLane} onSelect={() => $lanesByProfile.set(!lanesByProfile)}>
           {k.groupRunning}
-          {check(lanesByProfile)}
+          {check(lanesByProfile && !mixedRunningLane)}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

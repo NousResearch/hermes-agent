@@ -93,6 +93,36 @@ describe('kanban presentation lanes', () => {
     expect(patchTask).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the configured columns and task creation on an empty board', async () => {
+    renderBoard({
+      ...nativeBoard,
+      columns: nativeBoard.columns.filter(col => col.name !== 'archived').map(col => ({ ...col, tasks: [] })),
+      layout
+    })
+    await screen.findByText('DoNext')
+
+    for (const lane of layout) {
+      expect(screen.getByRole('button', { name: `Collapse ${lane.label}` })).toBeDefined()
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+    expect(await screen.findByRole('dialog')).toBeDefined()
+  })
+
+  it('disables profile grouping when Running shares a lane with another status', async () => {
+    const mixedLayout = [
+      ...layout.slice(0, 2),
+      { label: 'Active or waiting', statuses: ['running', 'blocked', 'review'] },
+      layout[4]!
+    ]
+
+    renderBoard({ ...nativeBoard, layout: mixedLayout })
+    await screen.findByText('Active or waiting')
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Filters' }), { key: 'Enter' })
+    const groupAction = await screen.findByRole('menuitem', { name: 'Group Running by profile' })
+    expect(groupAction.getAttribute('aria-disabled')).toBe('true')
+  })
+
   it('uses native columns and drag affordances when the backend omits layout', async () => {
     renderBoard(nativeBoard)
     const card = await screen.findByText('Card: ready')

@@ -936,7 +936,8 @@ backend. Archived cards still appear in their own column when the archived filte
 
 Desktop disables card drag-and-drop and per-lane creation on custom boards. Use the board's
 New Task button or the card, bulk, and task-detail actions, which still target native statuses.
-Only cards in the native `running` status can show worker activity.
+Only cards in the native `running` status can show worker activity. The **Group Running by
+profile** option requires `running` to have a lane of its own.
 
 `GET /api/plugins/kanban/board` still returns the native `columns` and task `status` values.
 For a configured board with a valid layout it also returns `layout`, an ordered array of

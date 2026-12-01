@@ -1951,9 +1951,9 @@ DEFAULT_CONFIG = {
             # then bare tier-2 bridge); "on" = same rendering, explicit intent; "off" = always the
             # bare bridge.
             "listing": "auto",
-            # Absolute cap on the embedded listing in tokens (chars/4), regardless of context size.
-            # Range 200..60000.
+            # Hard cap on the embedded listing in tokens (chars/4), any context. Range 200..60000.
             "listing_max_tokens": 4000,
+            "declare_names": False,  # name-only stubs for deferred tools (grammar-bound servers)
             # Tools replaced by the bridge by default. This list intentionally includes cold,
             # event-triggered built-ins; an explicit list replaces it wholesale and [] keeps every
             # tool eager. The runtime fallback in tools/tool_search.py derives from this value.

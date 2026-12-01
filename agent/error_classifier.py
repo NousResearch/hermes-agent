@@ -355,10 +355,14 @@ _400_AUTH_PATTERNS = (
 _400_AUTH_ERROR_INFO_REASONS = frozenset({"API_KEY_INVALID"})
 
 
-def _error_info_reasons(body: Any) -> set[str]:
-    """``reason`` of every ``google.rpc.ErrorInfo``-shaped entry in ``error.details``."""
-    details = _error_obj(body).get("details")
-    return {str(d.get("reason")) for d in details if isinstance(d, dict)} if isinstance(details, list) else set()
+def _error_info_reasons(c: _Ctx) -> set[str]:
+    """``reason`` of every ``google.rpc.ErrorInfo``-shaped entry in ``error.details``, plus the one a native
+    client already parsed onto the exception (``error.details["reason"]``): a body that arrived as a JSON
+    list never reaches ``c.body``, so that parsed reason is the only copy."""
+    details = _error_obj(c.body).get("details")
+    reasons = {str(d.get("reason")) for d in details if isinstance(d, dict)} if isinstance(details, list) else set()
+    parsed = getattr(c.error, "details", None)
+    return reasons | {str(parsed["reason"])} if isinstance(parsed, dict) and parsed.get("reason") else reasons
 
 # Last entry: OpenRouter 404 when no endpoint supports tool calling —
 # model_not_found triggers fallback instead of burning retries.
@@ -1470,7 +1474,10 @@ def _classify_400(c: _Ctx) -> Verdict:
     # Invalid API key reported as 400 (xAI ``invalid-argument``, Google ``INVALID_ARGUMENT`` +
     # ``API_KEY_INVALID``): the credential is bad, so rotate/fall back as a 401 would. Must precede
     # request-validation and the generic format_error tail, which neither rotate the pool nor name the key.
-    if any(p in msg for p in _400_AUTH_PATTERNS) or _error_info_reasons(c.body) & _400_AUTH_ERROR_INFO_REASONS:
+    # OpenRouter's "Provider returned error" wrapper carries the UPSTREAM's key rejection in metadata.raw:
+    # the OpenRouter key is healthy, so it must not be rotated out.
+    if (any(p in msg for p in _400_AUTH_PATTERNS) or _error_info_reasons(c) & _400_AUTH_ERROR_INFO_REASONS) \
+            and not _is_openrouter_upstream_error(c.body, c.provider_slug):
         return _V_AUTH_ROTATE
     # Before overflow: GPT-5's "Unsupported parameter: 'max_tokens'" contains it.
     if any(p in msg for p in _400_VALIDATION_PATTERNS) or code in _400_VALIDATION_CODES:

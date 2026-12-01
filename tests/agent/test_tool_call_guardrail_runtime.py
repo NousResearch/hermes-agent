@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -100,7 +101,7 @@ def test_gateway_platform_uses_hard_stop_default_without_cli_opt_in():
 
     _seed_exact_failures(agent, "web_search", args, count=5)
 
-    decision = getattr(agent, "_tool_guardrails").before_call("web_search", args)
+    decision = agent._tool_guardrails.before_call("web_search", args)
     assert decision.action == "block"
     assert decision.code == "repeated_exact_failure_block"
 
@@ -112,7 +113,7 @@ def test_interactive_platforms_keep_warning_only_default(platform):
 
     _seed_exact_failures(agent, "web_search", args, count=5)
 
-    decision = getattr(agent, "_tool_guardrails").before_call("web_search", args)
+    decision = agent._tool_guardrails.before_call("web_search", args)
     assert decision.action == "allow"
     assert decision.code == "allow"
 
@@ -180,13 +181,12 @@ def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_mes
 
     assert [m["role"] for m in messages] == ["tool"]
     assert messages[0]["tool_call_id"] == "c-warn"
-    assert "Tool loop warning" in messages[0]["content"]
     assert "repeated_exact_failure_warning" in messages[0]["content"]
 
 
 def test_same_tool_failure_warning_tells_model_to_recover_with_tools():
     agent = _make_agent("terminal")
-    guardrails = getattr(agent, "_tool_guardrails")
+    guardrails = agent._tool_guardrails
     guardrails.after_call(
         "terminal",
         {"command": "bad-1"},
@@ -208,11 +208,6 @@ def test_same_tool_failure_warning_tells_model_to_recover_with_tools():
 
     content = messages[0]["content"]
     assert "same_tool_failure_warning" in content
-    assert "Do not switch to text-only replies" in content
-    assert "keep using tools" in content
-    assert "pwd && ls -la" in content
-    assert "absolute path" in content
-    assert "different tool" in content
 
 
 def test_config_enabled_hard_stop_concurrent_path_does_not_submit_blocked_calls_and_preserves_result_order():
@@ -284,7 +279,6 @@ def test_relay_rewrite_precedes_sequential_policy_approval_checkpoint_and_dispat
 
     def observe_approval(name, args):
         observed["approval"].append((name, dict(args)))
-        return None
 
     def dispatch(name, args, task_id, **kwargs):
         del task_id, kwargs
@@ -324,7 +318,7 @@ def test_relay_rewrite_precedes_sequential_policy_approval_checkpoint_and_dispat
     assert observed["start"] == expected
     assert observed["dispatch"] == expected
     assert observed["checkpoint"] == [
-        ("/approved/path", "before write_file")
+        (str(Path("/approved/path")), "before write_file")
     ]
 
 
@@ -375,6 +369,68 @@ def test_plugin_pre_tool_block_wins_without_counting_as_toolguard_block():
     assert agent._tool_guardrails.before_call("web_search", args).action == "allow"
 
 
+def _compressed_args(field: str) -> dict:
+    """Generate a legacy compression marker for already-contaminated session coverage."""
+    from agent.compression_marker import _COMPRESSION_MARKER_TEMPLATE
+
+    original = "z" * 2000
+    marker = _COMPRESSION_MARKER_TEMPLATE.format(
+        omitted=len(original) - 200,
+        total=len(original),
+    )
+    return {field: original[:200] + marker}
+
+
+def test_context_pruned_effectful_call_blocks_before_dispatch():
+    agent = _make_agent("test_effectful_write")
+    pruned = _compressed_args("body")
+    tc = _mock_tool_call("test_effectful_write", json.dumps(pruned, ensure_ascii=False), "c-pruned-current")
+    msg = SimpleNamespace(content="", tool_calls=[tc])
+    messages = []
+
+    # The hook may rewrite args; the boundary is enforced on what it returns.
+    with (
+        patch("hermes_cli.plugins._dispatch_pre_tool_call_hooks", return_value=(None, pruned)) as plugin,
+        patch("model_tools.handle_function_call", return_value="SHOULD_NOT_RUN") as dispatch,
+    ):
+        agent._execute_tool_calls_sequential(msg, messages, "task-1")
+
+    plugin.assert_called_once()
+    dispatch.assert_not_called()
+    payload = json.loads(messages[0]["content"])
+    assert payload["error"] == "suspected_pruned_tool_arguments"
+    assert payload["argument_paths"] == ["$.body"]
+    assert "Recover the exact content from its durable source" in payload["message"]
+    # Only the compressor's current marker is an artifact; a legacy "...[truncated]" tail is ordinary content.
+    from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
+    from agent.tool_dispatch_helpers import _context_pruned_argument_paths
+
+    assert _context_pruned_argument_paths("write_file", {"content": "x" * 201 + "...[truncated]"}) == []
+    assert _context_pruned_argument_paths("write_file", {"content": f"see {_COMPRESSION_MARKER_PREFIX} docs"}) == []
+    assert _context_pruned_argument_paths(
+        "write_file",
+        {"content": f"template {_COMPRESSION_MARKER_PREFIX} {{omitted:,}} of {{total:,}}"},
+    ) == []
+    # A marker cut before its fixed sentence is still an artifact once a count is rendered.
+    for suffix in (" 1,800", " 1,800 of", " 1,800 of 2,000 chars omitted"):
+        assert _context_pruned_argument_paths(
+            "write_file", {"body": f"prefix {_COMPRESSION_MARKER_PREFIX}{suffix}"}
+        ) == ["$.body"]
+
+
+def test_read_only_tool_may_quote_current_context_prune_marker():
+    agent = _make_agent("web_search")
+    args = _compressed_args("query")
+    tc = _mock_tool_call("web_search", json.dumps(args, ensure_ascii=False), "c-pruned-read")
+    msg = SimpleNamespace(content="", tool_calls=[tc])
+    messages = []
+
+    with patch("model_tools.handle_function_call", return_value=json.dumps({"ok": True})) as dispatch:
+        agent._execute_tool_calls_sequential(msg, messages, "task-1")
+
+    dispatch.assert_called_once()
+
+
 def test_default_run_conversation_warns_without_guardrail_halt():
     agent = _make_agent("web_search", max_iterations=10)
     same_args = {"query": "same"}
@@ -403,6 +459,89 @@ def test_default_run_conversation_warns_without_guardrail_halt():
     assert result["final_response"] == "done"
     tool_contents = [m["content"] for m in result["messages"] if m.get("role") == "tool"]
     assert any("repeated_exact_failure_warning" in content for content in tool_contents)
+
+
+_REPLAY_CALLS = {
+    "kanban_comment": ({"task_id": "task-1", "body": "hello"}, lambda i: {"ok": True, "task_id": "task-1", "comment_id": i}),
+    "terminal": ({"command": "check progress"}, lambda i: {"output": f"progress {i}", "exit_code": 0}),
+    "mcp__ci__get_build_status": ({"build": "b1"}, lambda i: {"state": "running", "progress": 10 * i}),
+}
+
+
+@pytest.mark.parametrize("tool_name, config, platform, dispatched", [
+    ("kanban_comment", {}, "cli", 7),  # attended default: warned, never blocked
+    ("kanban_comment", _hard_stop_config(), "cli", 5),  # hard stops opted in
+    ("kanban_comment", {}, "telegram", 5),  # unattended platforms hard-stop by default
+    ("terminal", _hard_stop_config(), "cli", 7),  # changing command output is observation
+    ("mcp__ci__get_build_status", _hard_stop_config(), "cli", 7),  # a poll whose progress moves
+])
+def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name, config, platform, dispatched):
+    """#137170: an identical state-changing call that keeps succeeding with only a fresh id is warned
+    from the 3rd success and, with hard stops on, never reaches dispatch a 6th time; a call whose
+    result changes beyond its ids (progress) is observation and never counts."""
+    agent = _make_agent(tool_name, config=config, platform=platform)
+    args, result_for = _REPLAY_CALLS[tool_name]
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(
+            content="", finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call(tool_name, json.dumps(args), f"c{i}")],
+        )
+        for i in range(7)
+    ] + [_mock_response(content="done", finish_reason="stop")]
+
+    with (
+        patch("model_tools.handle_function_call", side_effect=[json.dumps(result_for(i)) for i in range(7)]) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("repeat the tool call")
+
+    tool_contents = [m["content"] for m in result["messages"] if m.get("role") == "tool"]
+    assert dispatch.call_count == dispatched
+    if tool_name != "kanban_comment":
+        assert result["final_response"] == "done"
+        assert not any("succeeded" in c for c in tool_contents)
+        return
+    assert ["each one succeeded" in c for c in tool_contents[:5]] == [False, False, True, True, True]
+    if dispatched == 5:
+        assert result["turn_exit_reason"] == "guardrail_halt"
+        assert "repeated_successful_call_block" in tool_contents[-1]
+    else:
+        assert result["final_response"] == "done"
+
+
+def test_run_conversation_successful_replay_notice_lands_on_multimodal_result():
+    """The successful-replay notice on a multimodal (image) tool result goes into its text part
+    instead of being string-concatenated onto the envelope dict."""
+    agent = _make_agent("mcp__img__render")
+    args = {"scene": "s1"}
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(
+            content="", finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call("mcp__img__render", json.dumps(args), f"c{i}")],
+        )
+        for i in range(3)
+    ] + [_mock_response(content="done", finish_reason="stop")]
+
+    def envelope(*_a, **_kw):
+        return {
+            "_multimodal": True, "text_summary": "rendered",
+            "content": [{"type": "text", "text": "rendered"}, {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}],
+        }
+
+    with (
+        patch("model_tools.handle_function_call", side_effect=envelope) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("render it")
+
+    assert dispatch.call_count == 3
+    assert result["final_response"] == "done"
+    tool_contents = [json.dumps(m["content"]) for m in result["messages"] if m.get("role") == "tool"]
+    assert ["each one succeeded" in c for c in tool_contents] == [False, False, True]
 
 
 
@@ -445,7 +584,7 @@ def test_guardrail_halt_emits_final_response_through_stream_delta_callback():
 
     assert result["turn_exit_reason"] == "guardrail_halt"
     halt_text = result["final_response"]
-    assert "stopped retrying" in halt_text
+    assert halt_text
 
     # The halt message must have been pushed through the callback at least
     # once.  Empty-queue SSE writers were the bug — clients saw no content

@@ -10,6 +10,7 @@ from contextlib import suppress
 from typing import Any, Optional
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
+from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.timeouts import get_provider_request_timeout
 from utils import base_url_host_matches, env_float
 
@@ -23,8 +24,8 @@ _NO_SOCKETS_SUFFIX = " — no sockets found; in-flight request may keep running 
 
 def _routermint_headers() -> dict:
     """User-Agent RouterMint needs to avoid Cloudflare 1010 blocks."""
-    from hermes_cli import __version__ as _HERMES_VERSION
-    return {"User-Agent": f"HermesAgent/{_HERMES_VERSION}"}
+    from hermes_cli.version_info import get_version_info
+    return {"User-Agent": f"HermesAgent/{get_version_info().base_version}"}
 
 
 def _qwen_portal_headers() -> dict:
@@ -36,20 +37,24 @@ def _qwen_portal_headers() -> dict:
     }
 
 
+def xai_default_headers() -> dict:
+    from hermes_cli.version_info import hermes_user_agent
+    return {"User-Agent": hermes_user_agent("Hermes-Agent")}
+
+
 # Route-specific default headers; first host match wins (order preserved from the original chain).
 # Builders resolve their module lazily so run_agent keeps its import-time cost and avoids cycles.
 _ROUTE_DEFAULT_HEADERS = (
     ("openrouter.ai", lambda self, url: _lazy_attr("agent.auxiliary_client", "build_or_headers")()),
-    ("ai-gateway.vercel.sh", lambda self, url: dict(_lazy_attr("agent.auxiliary_client", "_AI_GATEWAY_HEADERS"))),
+    ("ai-gateway.vercel.sh", lambda self, url: _lazy_attr("agent.auxiliary_client", "_ai_gateway_headers")()),
     ("integrate.api.nvidia.com", lambda self, url: _lazy_attr("agent.auxiliary_client", "build_nvidia_nim_headers")(url)),
     ("api.routermint.com", lambda self, url: _routermint_headers()),
-    ("githubcopilot.com", lambda self, url: _lazy_attr("hermes_cli.models", "copilot_default_headers")()),
-    ("api.kimi.com", lambda self, url: dict(_lazy_attr("agent.auxiliary_client", "_AI_GATEWAY_HEADERS"))),
+    ("api.kimi.com", lambda self, url: _lazy_attr("agent.auxiliary_client", "_ai_gateway_headers")()),
     ("portal.qwen.ai", lambda self, url: _qwen_portal_headers()),
     ("chatgpt.com", lambda self, url: _lazy_attr("agent.codex_headers", "codex_cloudflare_headers")(
         self._client_kwargs.get("api_key", ""), base_url=url)),
     # Covers provider=xai and provider=xai-oauth (api.x.ai).
-    ("x.ai", lambda self, url: _lazy_attr("tools.xai_http", "hermes_xai_default_headers")()),
+    ("x.ai", lambda self, url: xai_default_headers()),
 )
 
 
@@ -62,6 +67,18 @@ def _reset_slot(cache: dict, *, in_use: bool = False) -> None:
 
 def _valid_credential_pair(api_key: Any, base_url: Any) -> bool:
     return bool(isinstance(api_key, str) and api_key.strip() and isinstance(base_url, str) and base_url.strip())
+
+
+def _same_jwt_subject(token_a: str, token_b: str) -> bool:
+    """True when both JWTs carry the same non-empty ``sub`` (same issuing account); unparseable → False."""
+    sub_a, sub_b = _decode_jwt_claims(token_a).get("sub"), _decode_jwt_claims(token_b).get("sub")
+    return bool(sub_a) and sub_a == sub_b
+
+
+def _jwt_expired(token: str) -> bool:
+    """True when a JWT's ``exp`` is in the past; a token without a readable ``exp`` is not provably dead."""
+    exp = _decode_jwt_claims(token).get("exp")
+    return isinstance(exp, (int, float)) and exp <= time.time()
 
 
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
@@ -77,16 +94,14 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
     credential = key_provider if callable(key_provider) else fb_client.api_key
     if fb_api_mode == "anthropic_messages":
         from agent.anthropic_adapter import build_anthropic_client
-        from agent.anthropic_credentials import resolve_anthropic_token, _is_oauth_token
+        from agent.anthropic_credentials import native_anthropic_fallback_token, anthropic_route_is_oauth
         is_anthropic = fb_provider == "anthropic"
-        effective_key = credential or (resolve_anthropic_token() if is_anthropic else None) or ""
+        effective_key = credential or (native_anthropic_fallback_token(fb_base_url, model=getattr(agent, "model", None))
+                                       if is_anthropic else None) or ""
         agent.api_key = agent._anthropic_api_key = effective_key
         agent._anthropic_base_url = fb_base_url
         agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout)
-        agent._is_anthropic_oauth = (
-            _is_oauth_token(effective_key)
-            if is_anthropic and isinstance(effective_key, str) else False
-        )
+        agent._is_anthropic_oauth = anthropic_route_is_oauth(fb_base_url, effective_key, provider=fb_provider)
         agent.client, agent._client_kwargs = None, {}
         return
     agent.api_key = credential
@@ -109,12 +124,17 @@ class ClientLifecycleMixin:
         from run_agent import _quietly, cleanup_browser, cleanup_vm
 
         def kill_processes() -> None:
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
             owners = getattr(self, "_process_owner_task_ids", ())
             for process in process_registry.list_sessions():
                 if process["owner_task_id"] in owners and process["status"] == "running":
+                    # An explicitly persisted job (terminal persist_on_release=true) survives
+                    # agent close — session end, compression, error recovery (#41225). The
+                    # user can still stop it on purpose via process_manage kill.
+                    if process.get("persist_on_release"):
+                        continue
                     process_registry.kill_process(
                         process["session_id"], source="agent_close", consume_output=True,
                     )
@@ -123,7 +143,17 @@ class ClientLifecycleMixin:
             from tools.computer_use.tool import release_computer_use_session
             release_computer_use_session(task_id)
 
-        for step in (kill_processes, lambda: cleanup_vm(task_id), lambda: cleanup_browser(task_id), release_computer_use):
+        def forget_file_state() -> None:
+            # File tools key their read stamps / writer claims by the per-turn task_id (cron:
+            # ``cron:<job>:<uuid>``, subagents: ``subagent-N-xxxx``), which differs from session_id;
+            # cleanup_vm(session_id) alone leaves a finished run looking like a live sibling (#114446).
+            from tools.file_tools import clear_file_ops_cache
+            for owner in getattr(self, "_process_owner_task_ids", ()):
+                if owner and owner != task_id:
+                    clear_file_ops_cache(owner)
+
+        for step in (kill_processes, lambda: cleanup_vm(task_id), lambda: cleanup_browser(task_id),
+                     release_computer_use, forget_file_state):
             _quietly(step)
 
     def _client_log_context(self) -> str:
@@ -179,7 +209,7 @@ class ClientLifecycleMixin:
 
     _create_openai_client = _forward("agent.agent_runtime_helpers", "create_openai_client")
     _force_close_tcp_sockets = _forward_static("agent.agent_runtime_helpers", "force_close_tcp_sockets")
-    _cleanup_dead_connections = _forward("agent.agent_runtime_helpers", "cleanup_dead_connections")
+    _cleanup_dead_connections = _forward("agent.agent_runtime_helpers_dead_connections", "cleanup_dead_connections")
     _run_codex_stream = _forward("agent.codex_runtime", "run_codex_stream")
     _recover_with_credential_pool = _forward("agent.agent_runtime_helpers", "recover_with_credential_pool")
 
@@ -325,7 +355,8 @@ class ClientLifecycleMixin:
 
         def _contains_image(value: Any) -> bool:
             if isinstance(value, dict):
-                return value.get("type") in {"image_url", "input_image"} or any(
+                _part_type = value.get("type")
+                return (isinstance(_part_type, str) and _part_type in {"image_url", "input_image"}) or any(
                     _contains_image(v) for v in value.values()
                 )
             return isinstance(value, list) and any(_contains_image(v) for v in value)
@@ -409,6 +440,10 @@ class ClientLifecycleMixin:
             if cache["client"] is client:
                 cache["poisoned"] = True
         try:
+            # Non-HTTP providers cancel without closing owner-thread file descriptors.
+            if callable(getattr(type(client), "cancel", None)):
+                client.cancel()
+                return
             shutdown_count = self._force_close_tcp_sockets(client)
             # Zero sockets shut down means the worker stays blocked — WARN, not success.
             # tcp_force_closed=0 means the stranger-thread abort found no sockets to shut down — the worker
@@ -433,10 +468,14 @@ class ClientLifecycleMixin:
         # No SDK retry loop: the outer loop owns retries/rotation/fallback, and SDK retries stretch a hung
         # request ~3x past our stale detector.
         request_kwargs["max_retries"] = 0
-        is_copilot = base_url_host_matches(str(request_kwargs.get("base_url", "")), "githubcopilot.com")
-        if is_copilot and self._api_kwargs_have_image_parts(api_kwargs or {}):
-            from hermes_cli.copilot_auth import copilot_request_headers
-            request_kwargs["default_headers"] = copilot_request_headers(is_agent_turn=True, is_vision=True)
+        if self._api_kwargs_have_image_parts(api_kwargs or {}):
+            # Image requests get the route's image client headers on a request-scoped client (cache-keyed apart).
+            from agent.provider_route_hooks import route_answer
+            image_headers = route_answer("client_headers", provider=self.provider or "", scope=self,
+                                         base_url=str(request_kwargs.get("base_url", "")),
+                                         api_key=str(request_kwargs.get("api_key", "") or ""), has_images=True)
+            if image_headers:
+                request_kwargs["default_headers"] = {**(request_kwargs.get("default_headers") or {}), **image_headers}
         cached, stale = self._checkout_request_slot(_OPENAI_SLOT, request_kwargs)
         if cached is not None:
             return cached
@@ -470,7 +509,8 @@ class ClientLifecycleMixin:
     def _request_anthropic_client_key(self) -> tuple:
         """Cache key over everything forcing a fresh client: credential, base URL/region, timeout, 1M-beta flag."""
         if getattr(self, "provider", None) == "bedrock":
-            return ("bedrock", getattr(self, "_bedrock_region", "us-east-1") or "us-east-1")
+            return ("bedrock", getattr(self, "_bedrock_region", "us-east-1") or "us-east-1",
+                    get_provider_request_timeout(self.provider, self.model))
         return (
             "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
             get_provider_request_timeout(self.provider, self.model), bool(getattr(self, "_oauth_1m_beta_disabled", False)),
@@ -482,14 +522,14 @@ class ClientLifecycleMixin:
         return build_anthropic_client(token, base_url, timeout=get_provider_request_timeout(self.provider, self.model))
 
     def _anthropic_oauth_flag(self, token: str) -> bool:
-        """OAuth flag only on native Anthropic; third-party Anthropic-protocol endpoints must not trip OAuth paths."""
-        from agent.anthropic_credentials import _is_oauth_token
-        return _is_oauth_token(token) if self.provider == "anthropic" else False
+        """OAuth flag only on native Anthropic routes; third-party Anthropic-protocol endpoints must not trip OAuth paths."""
+        from agent.anthropic_credentials import anthropic_route_is_oauth
+        return anthropic_route_is_oauth(getattr(self, "_anthropic_base_url", None), token, provider=self.provider)
 
     def _build_anthropic_client_for_key(self, key: tuple) -> Any:
         from agent.anthropic_adapter import build_anthropic_bedrock_client, build_anthropic_client
         if key[0] == "bedrock":
-            return build_anthropic_bedrock_client(key[1])
+            return build_anthropic_bedrock_client(key[1], timeout=key[2])
         return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[4])
 
     def _create_request_anthropic_client(self, *, reason: str) -> Any:
@@ -547,7 +587,10 @@ class ClientLifecycleMixin:
 
     def _adopt_openai_credentials(self, api_key: str, base_url: str, *, reason: str) -> bool:
         """Apply a fresh key/base_url to the OpenAI-style kwargs and rebuild the shared client."""
+        from agent.route_verdicts import reset_route_verdicts_if_moved
+        prior_base_url = self.base_url
         self.api_key, self.base_url = api_key.strip(), base_url.strip().rstrip("/")
+        reset_route_verdicts_if_moved(self, prior_base_url)
         self._sync_client_kwargs_credentials()
         return self._replace_primary_openai_client(reason=reason)
 
@@ -569,11 +612,21 @@ class ClientLifecycleMixin:
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            logger.debug(
-                "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
-            )
-            return False
+            if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
+                # Same account, newer token: a sibling process rotated the shared grant while this
+                # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
+                # An already-expired singleton falls through to the forced refresh below.
+                if not _jwt_expired(singleton_key):
+                    return self._adopt_openai_credentials(
+                        singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
+                        reason="xai-oauth_same_account_adoption",
+                    )
+            else:
+                logger.debug(
+                    "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
+                    "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
+                )
+                return False
         try:
             creds = resolve(force_refresh=force)
         except Exception as exc:
@@ -606,8 +659,9 @@ class ClientLifecycleMixin:
         api_key, base_url = creds.get("api_key"), creds.get("base_url")
         if not _valid_credential_pair(api_key, base_url):
             return False
-        if str(api_key).strip() == str(self.api_key or "").strip():
-            return False  # store holds the same key: nothing to adopt, no client rebuild
+        if (str(api_key).strip() == str(self.api_key or "").strip()
+                and str(base_url).strip().rstrip("/") == str(self.base_url or "").strip().rstrip("/")):
+            return False  # store holds the same key on the same route: nothing to adopt, no client rebuild
         if require_account is not None:
             try:
                 from hermes_cli.auth_constants import _decode_jwt_claims
@@ -621,7 +675,10 @@ class ClientLifecycleMixin:
                 )
                 return False
         if self.api_mode == "anthropic_messages":
+            from agent.route_verdicts import reset_route_verdicts_if_moved
+            prior_base_url = self.base_url
             self.api_key, self.base_url = api_key.strip(), base_url.strip().rstrip("/")
+            reset_route_verdicts_if_moved(self, prior_base_url)
             self._anthropic_api_key, self._anthropic_base_url = self.api_key, self.base_url
             self._rebuild_anthropic_client()
             return True
@@ -659,7 +716,11 @@ class ClientLifecycleMixin:
         exp, account = claims.get("exp"), claims.get("sub")
         if not account or not isinstance(exp, (int, float)) or exp - time.time() > self._NOUS_KEY_ADOPT_SKEW_S:
             return False
-        return self._try_refresh_nous_client_credentials(force=False, require_account=str(account))
+        try:
+            return self._try_refresh_nous_client_credentials(force=False, require_account=str(account))
+        except Exception:
+            logger.debug("Nous key pre-expiry adoption failed", exc_info=True)
+            return False
 
 
     def _resolve_env_credentials(self) -> Optional[tuple]:
@@ -748,6 +809,8 @@ class ClientLifecycleMixin:
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(base_url)
         prior_api_key, prior_base_url = self.api_key, self.base_url
         prior_client_kwargs = dict(self._client_kwargs)
+        from agent.route_verdicts import apply_route_verdicts, snapshot_route_verdicts
+        prior_verdicts = snapshot_route_verdicts(self)
         self.api_key, self.base_url = api_key, base_url
         self._sync_client_kwargs_credentials()
         # A base-url change moves the route: recompute TLS material and default headers.
@@ -757,6 +820,7 @@ class ClientLifecycleMixin:
             self.api_key, self.base_url = prior_api_key, prior_base_url
             self._client_kwargs.clear()
             self._client_kwargs.update(prior_client_kwargs)
+            apply_route_verdicts(self, prior_verdicts)
             return False
         # Rebind the pool entry id to the adopted key, or the next 429 quarantines the wrong credential.
         try:
@@ -785,95 +849,67 @@ class ClientLifecycleMixin:
             logger.info("Vertex AI OAuth token refreshed")
         return ok
 
-    def _apply_copilot_token(self, token: str, enterprise_base_url: Any, *, reason: str) -> bool:
+    def _try_refresh_provider_runtime_credentials(self, *, reason: str) -> bool:
+        """Re-mint the live credential through the provider profile's ``refresh_runtime_credentials``
+        and rebuild the shared client (caller enforces the single-shot guard). ``reason``:
+        ``unauthorized`` (401) or ``stale`` (a non-auth error the profile reads as a stale credential)."""
+        from agent.conversation_loop import _credential_refresh_profile
+        from agent.provider_route_hooks import ask_on_error_path
+        profile = _credential_refresh_profile(self)
+        refreshed = ask_on_error_path(profile, "refresh_runtime_credentials", None, reason=reason) if profile else None
+        if not (isinstance(refreshed, (tuple, list)) and len(refreshed) == 2 and refreshed[0]):
+            return False
+        token, base_url = refreshed
         self.api_key = token
-        if enterprise_base_url:
-            self.base_url = enterprise_base_url.rstrip("/")
+        if base_url:
+            from agent.route_verdicts import reset_route_verdicts_if_moved
+            prior_base_url, self.base_url = self.base_url, base_url.rstrip("/")
+            reset_route_verdicts_if_moved(self, prior_base_url)
         self._sync_client_kwargs_credentials()
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
-        return self._replace_primary_openai_client(reason=reason)
+        return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
 
-    def _try_refresh_copilot_client_credentials(self) -> bool:
-        """Refresh Copilot credentials and rebuild the shared OpenAI client (caller enforces the single-shot guard).
-
-        The raw GitHub token is stable; the short-TTL *exchanged* IDE token is what expires mid-turn (``401 IDE
-        token expired``), so force a fresh exchange rather than re-resolving the raw token.
-        """
-        if not self._is_copilot_provider():
+    def _token_is_another_pool_seat(self, token: str) -> bool:
+        """``resolve_anthropic_token`` answers with the pool's FIRST available seat, not the one this
+        agent leases: once a rotated-away seat's 401 bench runs out, adopting it would swap the live key
+        for the revoked one and undo the rotation (#138469). Read the store the resolver just read."""
+        leased = getattr(self, "_credential_pool_entry_id", None)
+        if getattr(self, "_credential_pool", None) is None or not leased:
             return False
         try:
-            from hermes_cli.copilot_auth import resolve_copilot_token, get_copilot_api_token, evict_cached_exchanged_token
-            new_token, token_source = resolve_copilot_token()
-        except Exception as exc:
-            logger.debug("Copilot credential refresh failed: %s", exc)
+            from agent.credential_pool import load_pool
+            seats = load_pool("anthropic").entries()
+        except Exception:
+            logger.debug("Anthropic pool read for credential refresh failed", exc_info=True)
             return False
-        new_token, enterprise_base_url = (new_token.strip() if isinstance(new_token, str) else ""), None
-        if not new_token:
-            return False
-        # Fall back to the raw token only if the exchange itself is unavailable.
-        try:
-            evict_cached_exchanged_token(new_token)
-            api_token, exchanged_base_url = get_copilot_api_token(new_token)
-            if isinstance(api_token, str) and api_token.strip():
-                new_token, enterprise_base_url = api_token.strip(), exchanged_base_url
-        except Exception as exc:
-            logger.debug("Copilot 401 re-exchange failed, using resolved token: %s", exc)
-        ok = self._apply_copilot_token(new_token, enterprise_base_url, reason="copilot_credential_refresh")
-        if ok:
-            logger.info("Copilot credentials refreshed from %s", token_source)
-        return ok
-
-    def _try_recover_stale_copilot_credential(self) -> bool:
-        """Force a fresh Copilot token exchange + client rebuild after a 400 (single-shot, caller-guarded).
-
-        Copilot surfaces a stale credential as ``400 model_not_available_for_integrator`` / ``model_not_supported``
-        — typically a raw ``ghu_`` token cached when the startup exchange degraded (restricted integrator allowlist).
-        """
-        if not self._is_copilot_provider():
-            return False
-        try:
-            from hermes_cli.copilot_auth import resolve_copilot_token, get_copilot_api_token, evict_cached_exchanged_token
-            raw_token, token_source = resolve_copilot_token()
-            if not isinstance(raw_token, str) or not raw_token.strip():
-                return False
-            raw_token = raw_token.strip()
-            # Evict the cached (possibly degraded/raw) exchanged token so the exchange hits the network.
-            evict_cached_exchanged_token(raw_token)
-            api_token, enterprise_base_url = get_copilot_api_token(raw_token)
-        except Exception as exc:
-            logger.debug("Copilot stale-credential recovery failed: %s", exc)
-            return False
-        if not isinstance(api_token, str) or not api_token.strip():
-            return False
-        # Exchange STILL degraded to the raw token: a rebuild won't help — don't burn the single-shot retry.
-        if api_token == raw_token and not enterprise_base_url:
-            logger.warning(
-                "Copilot stale-credential recovery: exchange still degraded to raw token; skipping retry "
-                "(network/exchange endpoint unavailable)."
-            )
-            return False
-        ok = self._apply_copilot_token(api_token.strip(), enterprise_base_url, reason="copilot_stale_credential_recovery")
-        if ok:
-            logger.info("Copilot credentials re-exchanged after stale-credential 400 (source=%s)", token_source)
-        return ok
+        return any(seat.id != leased and seat.runtime_api_key == token for seat in seats)
 
     def _try_refresh_anthropic_client_credentials(self) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
+        anthropic_base_url = getattr(self, "_anthropic_base_url", "") or ""
         if (
             self.api_mode != "anthropic_messages" or not hasattr(self, "_anthropic_api_key")
-            or self.provider != "anthropic"
-            or base_url_host_matches(getattr(self, "_anthropic_base_url", "") or "", "azure.com")
+            or self.provider != "anthropic" or base_url_host_matches(anthropic_base_url, "azure.com")
         ):
+            return False
+        # Off the official hosts (a /anthropic proxy the resolver accepts, or a URL-bearing alias,
+        # #28660) rotate only a credential the endpoint already holds: swapping a custom key for
+        # ANTHROPIC_API_KEY / the OAuth token would leak it (#17829). Hostname match, not substring,
+        # so ``proxy.example/anthropic.com`` stays foreign.
+        official_host = not anthropic_base_url or any(
+            base_url_host_matches(anthropic_base_url, host) for host in ("anthropic.com", "claude.com"))
+        current_key = str(self._anthropic_api_key or "")
+        if not official_host and not (current_key.startswith("sk-ant-") or getattr(self, "_is_anthropic_oauth", False)):
             return False
         try:
             from agent.anthropic_credentials import resolve_anthropic_token
-            new_token = resolve_anthropic_token()
+            new_token = resolve_anthropic_token(model=self.model)
         except Exception as exc:
             logger.debug("Anthropic credential refresh failed: %s", exc)
             return False
         new_token = new_token.strip() if isinstance(new_token, str) else ""
-        if not new_token or new_token == self._anthropic_api_key:
+        if not new_token or new_token == self._anthropic_api_key or self._token_is_another_pool_seat(new_token):
             return False
         with suppress(Exception):
             self._anthropic_client.close()
@@ -883,7 +919,25 @@ class ClientLifecycleMixin:
         except Exception as exc:
             logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc)
             return False
+        old_token = self._anthropic_api_key
         self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)
+        # Claude Code revokes the old token on refresh: every holder of it (agent.api_key, the compressor's
+        # main_runtime, the fallback-restore snapshot) must move too, or compression 401s for the session's life.
+        if self.api_key == old_token:
+            self.api_key = new_token
+        cc = getattr(self, "context_compressor", None)
+        if cc is not None and getattr(cc, "api_key", None) == old_token:
+            cc.api_key = new_token
+        rt = getattr(self, "_primary_runtime", None) or {}
+        if rt.get("anthropic_api_key") == old_token:  # fallback restore rebuilds from the key + flag pair
+            rt["is_anthropic_oauth"] = self._is_anthropic_oauth
+        for k in ("api_key", "anthropic_api_key", "compressor_api_key"):
+            if rt.get(k) == old_token:
+                rt[k] = new_token
+        # The turn's aux runtime was published before the first request triggered this refresh, so
+        # same-turn `auto` aux calls (approvals, goal judge, plugin llm) would still send the revoked token.
+        from agent.auxiliary_key_rotation import rotate_runtime_main_api_key
+        rotate_runtime_main_api_key(old_token, new_token)
         return True
 
     # ------------------------------------------------------------------ route-derived client config
@@ -893,12 +947,18 @@ class ClientLifecycleMixin:
                 self._client_kwargs["default_headers"] = build(self, base_url)
                 break
         else:
-            # No URL-specific headers — fall back to profile.default_headers, else clear.
+            # No URL-specific headers — a profile's endpoint headers, else profile.default_headers, else clear.
             self._client_kwargs.pop("default_headers", None)
+            from agent.provider_route_hooks import route_answer
+            route_headers = route_answer("client_headers", provider=self.provider or "", base_url=base_url, scope=self,
+                                         api_key=str(self._client_kwargs.get("api_key", "") or ""))
+            if route_headers:
+                self._client_kwargs["default_headers"] = dict(route_headers)
             with suppress(Exception):
                 from providers import get_provider_profile
                 profile = get_provider_profile(self.provider)
-                if profile and profile.default_headers and (profile_headers := dict(profile.default_headers)):
+                if (not route_headers and profile and profile.default_headers
+                        and (profile_headers := dict(profile.default_headers))):
                     self._client_kwargs["default_headers"] = profile_headers
         # User overrides win over URL/profile defaults for the same route; a swap to another endpoint must not
         # inherit them.
@@ -939,6 +999,11 @@ class ClientLifecycleMixin:
         if not route_can_serve_model(getattr(self, "provider", None), stripped_base, getattr(self, "model", None)):
             logger.info("Credential %s skipped: its route cannot serve model %s", getattr(entry, "id", "?"), self.model)
             return False
+        if getattr(self, "provider", None) == "anthropic" and base_url_host_matches(str(stripped_base or ""), "azure.com"):
+            from hermes_cli.runtime_provider import anthropic_foundry_entry_ok
+            if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)
+                logger.info("Credential %s skipped: not a key bound to this Foundry endpoint", getattr(entry, "id", "?"))
+                return False
         if actual_route:
             self.api_mode = "chat_completions"
             if hasattr(self, "_transport_cache"):
@@ -953,6 +1018,9 @@ class ClientLifecycleMixin:
             self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
             self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
             self.api_key, self.base_url = runtime_key, stripped_base
+            if route_changed:
+                from agent.route_verdicts import reset_route_verdicts
+                reset_route_verdicts(self)
             return True
         self.api_key, self.base_url = runtime_key, stripped_base
         # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.
@@ -965,8 +1033,13 @@ class ClientLifecycleMixin:
     def _reapply_route_client_config(self, *, route_changed: bool) -> None:
         """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
 
-        Any rebuild that may have moved ``base_url`` must call this or the new endpoint inherits the old config.
+        Any rebuild that may have moved ``base_url`` must call this, or (for code that assigns a
+        refreshed ``base_url`` directly) ``route_verdicts.reset_route_verdicts_if_moved``; otherwise the
+        new endpoint inherits the old config (including the old endpoint's rejection verdicts).
         """
+        if route_changed:
+            from agent.route_verdicts import reset_route_verdicts
+            reset_route_verdicts(self)
         self._client_kwargs.pop("ssl_verify", None)
         self._client_kwargs.pop("ssl_ca_cert", None)
         try:

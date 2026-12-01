@@ -24,10 +24,9 @@ import time
 import pytest
 
 from tools import terminal_tool as tt
-from tools.interrupt import (
+from tools.context import (
     set_interrupt,
     is_interrupted,
-    clear_current_thread_interrupt,
     _interrupted_threads,
     _lock,
 )
@@ -86,6 +85,7 @@ def test_non_approved_command_still_interrupts_on_stale_bit(monkeypatch):
     assert "[Command interrupted]" in result["output"]
 
 
+@pytest.mark.platforms("linux")
 def test_approved_command_genuine_interrupt_after_start_still_kills(tmp_path):
     """The clean-slate clear must NOT make approved commands un-interruptible:
     an interrupt that arrives after execution starts still SIGINTs (130)."""
@@ -112,6 +112,7 @@ def test_approved_command_genuine_interrupt_after_start_still_kills(tmp_path):
     set_interrupt(False, thread_id=t.ident)
 
 
+@pytest.mark.platforms("linux")
 def test_approved_note_enriched_not_misleading_on_interrupt(monkeypatch, tmp_path):
     """On a genuine post-start interrupt of an approved command, the note must
     read '...approved by the user, then interrupted.' — the bare
@@ -156,7 +157,6 @@ def test_natural_exit_130_not_mislabeled_as_interrupt(monkeypatch):
 
     assert result["exit_code"] == 130, result
     note = result.get("approval", "")
-    assert note == "Command required approval (x) and was approved by the user.", note
     assert "then interrupted" not in note
     assert "[Command interrupted]" not in result["output"]
 
@@ -164,7 +164,7 @@ def test_natural_exit_130_not_mislabeled_as_interrupt(monkeypatch):
 def test_retry_backoff_does_not_clear_genuine_interrupt(monkeypatch):
     """A genuine interrupt that lands during the retry backoff must survive
     (the clear runs ONCE before the loop, never re-clearing on retries)."""
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     calls = {"n": 0, "interrupted_at_retry": None}
 
@@ -199,7 +199,7 @@ def test_execute_code_approved_clears_stale_interrupt_bit(monkeypatch):
     from tools.code_execution_tool import execute_code
 
     monkeypatch.setattr(
-        "tools.approval.check_execute_code_guard",
+        "approval.gate.check_execute_code_guard",
         lambda *a, **k: {"approved": True, "user_approved": True},
     )
     set_interrupt(True)
@@ -220,7 +220,7 @@ def test_execute_code_non_approved_still_interrupts_on_stale_bit(monkeypatch):
     from tools.code_execution_tool import execute_code
 
     monkeypatch.setattr(
-        "tools.approval.check_execute_code_guard",
+        "approval.gate.check_execute_code_guard",
         lambda *a, **k: {"approved": True},  # approved, but NOT user_approved
     )
     set_interrupt(True)

@@ -126,13 +126,13 @@ When you add a plugin and it calls `register_provider()`, the following wire up 
 
 User plugins at `$HERMES_HOME/plugins/model-providers/<name>/` override bundled plugins of the same name (last-writer-wins in `register_provider()`) — so third parties can monkey-patch or replace any built-in profile without editing the repo.
 
-See `plugins/model-providers/nvidia/` or `plugins/model-providers/gmi/` as a template, and the full [Model Provider Plugin guide](/developer-guide/model-provider-plugin) for field reference, hook idioms, and end-to-end examples.
+See `plugins/model-providers/nvidia/` or `plugins/model-providers/gmi/` as a template, and the full [Model Provider Plugin guide](./model-provider-plugin.md) for field reference, hook idioms, and end-to-end examples.
 
 ## Full path: OAuth and complex providers
 
 Use the full checklist below when your provider needs any of the following:
 
-- OAuth or token refresh (Nous Portal, Codex, Qwen Portal, Copilot)
+- OAuth or token refresh (Nous Portal, Codex, Qwen Portal)
 - A non-OpenAI API shape that requires a new adapter (Anthropic Messages, Codex Responses)
 - Custom endpoint detection or multi-region probing (z.ai, Kimi)
 - A curated static model catalog or live `/models` fetch
@@ -256,14 +256,12 @@ Two files matter here:
 
 ### `agent/auxiliary_client.py`
 
-Add a cheap / fast default aux model to `_API_KEY_PROVIDER_AUX_MODELS` if this is a direct API-key provider.
+Set `default_aux_model` on the provider's `ProviderProfile` to a cheap / fast model if this is a direct API-key provider (see the [Model Provider Plugin guide](./model-provider-plugin.md)). Don't add new providers to the legacy `_API_KEY_PROVIDER_AUX_MODELS_FALLBACK` table.
 
 Auxiliary tasks include things like:
 
 - vision summarization
-- web extraction summarization
 - context compression summaries
-- session-search summaries
 - memory flushes
 
 If the provider has no sensible aux default, side tasks may fall back badly or use an expensive main model unexpectedly.
@@ -343,35 +341,37 @@ For docs-only examples, the exact file set may differ. The point is to cover:
 - provider:model parsing
 - any adapter-specific message conversion
 
-Run the targeted tests (or use `scripts/run_tests.sh`, which runs each file in its own subprocess):
+Prepare the [independent test environment](./contributing.md#manual-development-and-test-environment),
+then use the canonical runner, which isolates each file and scrubs credentials:
 
 ```bash
-source venv/bin/activate
-python -m pytest tests/hermes_cli/test_runtime_provider_resolution.py tests/hermes_cli/test_cli_provider_resolution.py tests/hermes_cli/test_setup_model_provider.py tests/agent/test_provider_parity.py -q
+
+scripts/run_tests.sh tests/hermes_cli/test_runtime_provider_resolution.py tests/hermes_cli/test_cli_provider_resolution.py tests/hermes_cli/test_setup_model_provider.py tests/agent/test_provider_parity.py -q
 ```
 
 For deeper changes, run the full suite before pushing:
 
 ```bash
-source venv/bin/activate
-python -m pytest tests/ -n0 -q
+scripts/run_tests.sh tests/ -q
 ```
 
 ## Step 9: Live verification
 
-After tests, run a real smoke test.
+After tests, run a real smoke test from the checkout using the
+[PM developer workflow](../reference/package-management.md#developer-workflow) and
+its isolated development home. Leave any test venv before PM activation.
 
 ```bash
-source venv/bin/activate
-python -m hermes_cli.main chat -q "Say hello" --provider your-provider --model your-model
+source ./activate
+python hermes chat -q "Say hello" --provider your-provider --model your-model
 ```
 
 Also test the interactive flows if you changed menus:
 
 ```bash
-source venv/bin/activate
-python -m hermes_cli.main model
-python -m hermes_cli.main setup
+source ./activate
+python hermes model
+python hermes setup
 ```
 
 For native providers, verify at least one tool call too, not just a plain text response.
@@ -454,7 +454,7 @@ If you are hunting for all the places a provider touches, search these symbols:
 - `_model_flow_`
 - `select_provider_and_model`
 - `api_mode`
-- `_API_KEY_PROVIDER_AUX_MODELS`
+- `default_aux_model`
 - `self.client.`
 
 ## Related docs

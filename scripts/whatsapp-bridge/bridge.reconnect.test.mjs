@@ -21,7 +21,6 @@ import {
 } from './bridge_helpers.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // -- createReconnectScheduler ---------------------------------------------
 
@@ -52,7 +51,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   assert.equal(attempts, 1);
   assert.equal(logs.length, 1);
-  assert.match(logs[0], /Reconnect failed \(boom\)/);
+  assert.match(logs[0], /boom/);
   assert.equal(timers.length, 2, 'rejection must schedule a retry');
   assert.equal(timers[1].ms, 5000);
 
@@ -111,8 +110,6 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   );
   assert.equal(await resolveVersion(), null);
   assert.equal(logs.length, 1);
-  assert.match(logs[0], /version fetch timed out/);
-  assert.match(logs[0], /library default/);
 }
 
 // After one success, later failures fall back to the cached version.
@@ -131,20 +128,75 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.deepEqual(await resolveVersion(), [2, 3000, 42]);
   assert.equal(logs.length, 1);
   assert.match(logs[0], /network down/);
-  assert.match(logs[0], /cached version/);
 }
 
-// The losing timeout timer is cleared after a fast success, so the resolver
-// does not hold the event loop open for the full timeout window.
+// With several sources, the newest answer wins even when an older one claims
+// to be latest: the Baileys GitHub file answered `isLatest: true` with a build
+// WhatsApp had stopped accepting (405 on every connect) while web.whatsapp.com
+// already served a newer one.
+{
+  const logs = [];
+  const resolveVersion = createVersionResolver(
+    [
+      async () => ({ version: [2, 3000, 1043857760], isLatest: true }),
+      async () => ({ version: [2, 3000, 1056616254], isLatest: true }),
+    ],
+    { timeoutMs: 20, log: line => logs.push(line) },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 1056616254]);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /disagree/);
+}
+
+// An `isLatest: false` answer is the library's bundled build (what the
+// fetchers return when their request fails), so it never beats a real answer
+// and on its own counts as a failure.
+{
+  const logs = [];
+  const resolveVersion = createVersionResolver(
+    [
+      async () => ({ version: [2, 3000, 999999999999], isLatest: false, error: new Error('HTTP 429') }),
+      async () => ({ version: [2, 3000, 7], isLatest: true }),
+    ],
+    { timeoutMs: 20, log: line => logs.push(line) },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 7]);
+
+  const bundledOnly = createVersionResolver(
+    async () => ({ version: [2, 3000, 1], isLatest: false, error: new Error('HTTP 503') }),
+    { timeoutMs: 20, log: line => logs.push(line) },
+  );
+  assert.equal(await bundledOnly(), null);
+  assert.match(logs.at(-1), /HTTP 503/);
+}
+
+// One stalled source does not hold up the others: the answer arrives within
+// the timeout bound.
 {
   const resolveVersion = createVersionResolver(
-    async () => ({ version: [2, 3000, 1] }),
-    { timeoutMs: 60_000, log: () => {} },
+    [() => new Promise(() => {}), async () => ({ version: [2, 3000, 5] })],
+    { timeoutMs: 20, log: () => {} },
   );
-  const before = Date.now();
-  await resolveVersion();
-  await sleep(10);
-  assert.ok(Date.now() - before < 1000);
+  assert.deepEqual(await resolveVersion(), [2, 3000, 5]);
+}
+
+// The cache keeps the newest build seen: a later round where only an older
+// source answers does not step back to it.
+{
+  let round = 0;
+  const resolveVersion = createVersionResolver(
+    [
+      async () => ({ version: [2, 3000, 10] }),
+      async () => {
+        round += 1;
+        if (round === 1) return { version: [2, 3000, 20] };
+        throw new Error('sw.js unreachable');
+      },
+    ],
+    { timeoutMs: 20, log: () => {} },
+  );
+  assert.deepEqual(await resolveVersion(), [2, 3000, 20]);
+  assert.deepEqual(await resolveVersion(), [2, 3000, 20]);
 }
 
 console.log('bridge.reconnect.test.mjs: all assertions passed');

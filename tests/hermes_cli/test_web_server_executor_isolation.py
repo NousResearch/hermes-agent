@@ -73,7 +73,9 @@ async def _request_with_wedged_default_executor(path: str, *, warm: bool = False
 def test_profiles_route_survives_default_executor_starvation(monkeypatch):
     from hermes_cli import profiles
 
-    monkeypatch.setattr(profiles, "list_profiles", lambda: [])
+    # The route passes ``lazy_skill_count=True`` (#114041); a positional-only stub would TypeError
+    # into the directory-scan fallback and return the real profile list instead.
+    monkeypatch.setattr(profiles, "list_profiles", lambda **_: [])
 
     response = asyncio.run(_request_with_wedged_default_executor("/api/profiles"))
 
@@ -83,7 +85,7 @@ def test_profiles_route_survives_default_executor_starvation(monkeypatch):
 
 def test_toolsets_route_survives_default_executor_starvation(monkeypatch):
     from hermes_cli import platforms, tools_config
-    import toolsets
+    from tools import toolsets
 
     monkeypatch.setattr(
         tools_config,
@@ -91,7 +93,7 @@ def test_toolsets_route_survives_default_executor_starvation(monkeypatch):
         lambda: [("test", "Test", "Test toolset")],
     )
     monkeypatch.setattr(tools_config, "_toolset_configuration_platform", lambda _name: "cli")
-    monkeypatch.setattr(tools_config, "_get_platform_tools", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(toolsets, "_get_platform_tools", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(tools_config, "get_nous_subscription_features", lambda _cfg: {})
     monkeypatch.setattr(tools_config, "_toolset_has_keys", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(tools_config, "gui_toolset_label", lambda label: label)

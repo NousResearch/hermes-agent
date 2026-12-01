@@ -208,7 +208,7 @@ class TestVideoFalStrictSelection:
 
 class TestSttStrictSelection:
     def test_nous_selection_beats_direct_openai_key(self):
-        from tools import transcription_tools as tt
+        from speech.transcription import transcriber as tt
 
         with patch.object(tt, "_load_stt_config", return_value={"openai": {"api_key": "sk-direct"}}), \
              patch("tools.tool_backend_helpers.read_selection", return_value="nous"), \
@@ -218,7 +218,7 @@ class TestSttStrictSelection:
         assert base_url.startswith("https://gateway.nousresearch.com")
 
     def test_vendor_selection_missing_key_errors_without_managed_call(self):
-        from tools import transcription_tools as tt
+        from speech.transcription import transcriber as tt
 
         with patch.object(tt, "_load_stt_config", return_value={}), \
              patch("tools.tool_backend_helpers.read_selection", return_value="openai"), \
@@ -231,12 +231,12 @@ class TestSttStrictSelection:
         assert "hermes tools" in str(exc.value)
 
     def test_never_configured_keeps_legacy_ladder(self):
-        from tools import transcription_tools as tt
+        from speech.transcription import transcriber as tt
 
         with patch.object(tt, "_load_stt_config", return_value={}), \
              patch("tools.tool_backend_helpers.read_selection", return_value=None), \
              patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"):
-            api_key, base_url = tt._resolve_openai_audio_client_config()
+            api_key, _base_url = tt._resolve_openai_audio_client_config()
         assert api_key == "sk-env"
 
 
@@ -278,41 +278,6 @@ class TestBrowserUseStrictSelection:
             config = provider._get_config_or_none()
         assert config["managed_mode"] is False
         assert config["api_key"] == "bu-key"
-
-
-# ---------------------------------------------------------------------------
-# Camofox: selection over env var
-# ---------------------------------------------------------------------------
-
-
-class TestCamofoxSelection:
-    def test_camofox_selection_activates_mode(self, monkeypatch):
-        from tools import browser_camofox as bc
-
-        monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
-        with patch.object(bc, "_config_cdp_url", return_value=""), \
-             patch("tools.tool_backend_helpers.read_selection", return_value="camofox"):
-            assert bc.is_camofox_mode() is True
-
-    def test_other_selection_beats_camofox_url_env(self, monkeypatch):
-        """CAMOFOX_URL is the ADDRESS, not the choice: an explicit different
-        browser selection wins."""
-        from tools import browser_camofox as bc
-
-        monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
-        with patch.object(bc, "_config_cdp_url", return_value=""), \
-             patch.object(bc, "get_camofox_url", return_value="http://localhost:9377"), \
-             patch("tools.tool_backend_helpers.read_selection", return_value="local"):
-            assert bc.is_camofox_mode() is False
-
-    def test_never_configured_env_url_still_activates(self, monkeypatch):
-        from tools import browser_camofox as bc
-
-        monkeypatch.delenv("BROWSER_CDP_URL", raising=False)
-        with patch.object(bc, "_config_cdp_url", return_value=""), \
-             patch.object(bc, "get_camofox_url", return_value="http://localhost:9377"), \
-             patch("tools.tool_backend_helpers.read_selection", return_value=None):
-            assert bc.is_camofox_mode() is True
 
 
 # ---------------------------------------------------------------------------

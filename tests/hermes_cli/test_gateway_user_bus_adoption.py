@@ -28,7 +28,7 @@ def _service_manager_env(monkeypatch) -> None:
     monkeypatch.setenv("INVOCATION_ID", "system-unit-104893")
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_service_gateway_boot_adopts_its_user_bus(monkeypatch):
     runtime_dir = _fake_user_bus(monkeypatch, present=True)
     _service_manager_env(monkeypatch)
@@ -56,13 +56,13 @@ def test_service_gateway_boot_adopts_its_user_bus(monkeypatch):
     # Worker environments are snapshots of os.environ taken at various points in the
     # dispatch paths, so the bus address must also survive the secret scrubber they all
     # go through — otherwise systemd-run still cannot connect and the fix is a no-op.
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
 
     worker_env = build_subprocess_env(scrub_secrets=True)
     assert worker_env["DBUS_SESSION_BUS_ADDRESS"] == f"unix:path={runtime_dir}/bus"
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_absent_user_bus_is_never_fabricated(monkeypatch):
     """Fail closed, never invent. With no user manager the env must stay bare so the
     scope probe keeps reaching its honest "unavailable" verdict — a bus address pointing

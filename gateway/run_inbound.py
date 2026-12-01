@@ -224,7 +224,17 @@ class GatewayInboundMixin(
             return None
         source = event.source
 
-        if not self._is_user_authorized_for_source(source):
+        # A viewer submission was authorized by SessionAuthority and checked again
+        # before its durable admission was claimed. Its historical messaging source
+        # is the delivery route, not the authenticated Desktop/TUI submitter (a
+        # handoff may have stored the synthetic sender "system:handoff"). Only
+        # the private execution context for this exact source carries that proof;
+        # event metadata and ordinary platform ingress cannot assert it.
+        from gateway.session_ingress import viewer_turn
+        viewer = viewer_turn.get()
+        authorized_viewer = (executing_admission.get() is True
+                             and viewer is not None and viewer.source is source)
+        if not authorized_viewer and not self._is_user_authorized_for_source(source):
             if source.user_id is None:
                 # No user identity (Telegram service messages, channel forwards, anonymous admin
                 # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.

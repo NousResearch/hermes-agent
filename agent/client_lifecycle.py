@@ -879,12 +879,13 @@ class ClientLifecycleMixin:
         ):
             return False
         # A key the route was bound with explicitly (fallback entry api_key/key_env) is the operator's choice:
-        # re-resolving globally would swap in the ~/.claude OAuth token and silently undo the fallback.
-        # An explicit OAuth token is still the rotating kind, so it keeps refreshing below. The skip only
-        # applies while that explicit key is the one in use, so any restore path that moves off it re-enables refresh.
+        # re-resolving globally would swap in the ~/.claude OAuth token and silently undo the fallback, so it
+        # follows only its own source. An explicit OAuth token is still the rotating kind, so it keeps refreshing
+        # below. This applies only while that explicit key is the one in use, so any restore path that moves off
+        # it re-enables refresh.
         explicit_key = getattr(self, "_explicit_route_api_key", None)
         if explicit_key and explicit_key == self._anthropic_api_key and not self._anthropic_oauth_flag(explicit_key):
-            return False
+            return self._refresh_explicit_route_key(explicit_key)
         # Off the official hosts (a /anthropic proxy the resolver accepts, or a URL-bearing alias,
         # #28660) rotate only a credential the endpoint already holds: swapping a custom key for
         # ANTHROPIC_API_KEY / the OAuth token would leak it (#17829). Hostname match, not substring,
@@ -906,7 +907,20 @@ class ClientLifecycleMixin:
         except Exception as exc:
             logger.debug("Anthropic credential refresh failed: %s", exc)
             return False
-        new_token = new_token.strip() if isinstance(new_token, str) else ""
+        return self._adopt_anthropic_token(new_token.strip() if isinstance(new_token, str) else "")
+
+    def _refresh_explicit_route_key(self, explicit_key: str) -> bool:
+        """Re-read an explicit fallback key from its own source: a rotated ``key_env`` value goes out on the
+        next request, while an inline ``api_key`` (or an unset variable) keeps the key in hand."""
+        from hermes_cli.fallback_config import resolve_entry_api_key
+        new_token = resolve_entry_api_key(getattr(self, "_explicit_route_entry", None)) or ""
+        if not new_token or new_token == explicit_key or not self._adopt_anthropic_token(new_token):
+            return False
+        self._explicit_route_api_key = new_token
+        return True
+
+    def _adopt_anthropic_token(self, new_token: str) -> bool:
+        """Rebuild the Anthropic client on ``new_token`` and move every holder of the old one."""
         if not new_token or new_token == self._anthropic_api_key:
             return False
         with suppress(Exception):
@@ -915,7 +929,7 @@ class ClientLifecycleMixin:
             base_url = getattr(self, "_anthropic_base_url", None)
             self._anthropic_client = self._build_direct_anthropic_client(new_token, base_url)
         except Exception as exc:
-            logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc)
+            logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc, exc_info=True)
             return False
         old_token = self._anthropic_api_key
         self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)

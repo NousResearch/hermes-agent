@@ -154,3 +154,18 @@ def test_voice_turn_end_restore_reenables_oauth_refresh(monkeypatch):
     changed, _ = _refresh(agent, _OAUTH)
     assert changed is True
     assert agent._anthropic_api_key == _OAUTH
+
+
+def test_rotated_key_env_value_follows_its_source_not_the_global_resolver(monkeypatch):
+    """The operator rotated the fallback's ``key_env`` variable: the new value goes out, never the OAuth token."""
+    rotated = "sk-ant-api03-explicit-fallback-key-rotated"
+    agent = _agent()
+    agent._explicit_route_entry = {"provider": "anthropic", "key_env": "ANTHROPIC_FALLBACK_API_KEY"}
+    monkeypatch.setenv("ANTHROPIC_FALLBACK_API_KEY", rotated)
+    changed, build = _refresh(agent, _OAUTH)
+    assert changed is True
+    build.assert_called_once_with(rotated, "https://api.anthropic.com")
+    assert agent._anthropic_api_key == agent.api_key == agent._explicit_route_api_key == rotated
+    agent._explicit_route_entry = {"provider": "anthropic", "api_key": rotated}  # inline: nothing to re-read
+    assert _refresh(agent, _OAUTH)[0] is False
+    assert agent._anthropic_api_key == rotated

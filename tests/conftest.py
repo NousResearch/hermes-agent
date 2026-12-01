@@ -239,7 +239,7 @@ if not HOST_LOCK_DIR_AT_CONFTEST_IMPORT:
         except ValueError:
             continue
         try:
-            os.kill(_stale_pid, 0)
+            os.kill(_stale_pid, 0)  # windows-footgun: ok — POSIX signal-0 liveness probe for stale lock dirs; OSError caught below
         except OSError:
             shutil.rmtree(_stale, ignore_errors=True)
     _SESSION_LOCK_DIR = str(_LOCK_DIR_ROOT / f"{_LOCK_DIR_PREFIX}{os.getpid()}")
@@ -1242,7 +1242,7 @@ def _pinned_mcp_sdk_version() -> str:
     """The ``mcp==X`` pin carried by the ``[mcp]`` extra in pyproject.toml."""
     import tomllib
 
-    with open(Path(__file__).resolve().parent.parent / "pyproject.toml", "rb") as fh:
+    with open(Path(__file__).resolve().parent.parent / "pyproject.toml", "rb") as fh:  # windows-footgun: ok — binary read for tomllib; mode is "rb", not a text-encoding footgun
         extras = tomllib.load(fh)["project"]["optional-dependencies"]
     for req in extras["mcp"]:
         if req.startswith("mcp=="):
@@ -1788,6 +1788,12 @@ def _isolate_qwen_subscription_login(tmp_path, monkeypatch):
     """
     creds = tmp_path / ".qwen" / "subscription_credentials.json"
     monkeypatch.setattr("hermes_cli.auth._qwen_subscription_auth_path", lambda: creds)
+    # The legacy free-tier qwen-oauth login (~/.qwen/oauth_creds.json) is the same operator
+    # state class: get_qwen_auth_status reads it on `hermes status`, so isolate it too — else
+    # the ~/.qwen guard trips and the broad except in _render_auth_providers drops unrelated
+    # provider rows (the Nous free-tier copy).
+    legacy = tmp_path / ".qwen" / "oauth_creds.json"
+    monkeypatch.setattr("hermes_cli.auth._qwen_cli_auth_path", lambda: legacy)
 
 
 @pytest.fixture

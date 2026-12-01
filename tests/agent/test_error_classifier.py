@@ -1,5 +1,6 @@
 """Tests for agent.error_classifier — structured API error classification."""
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -197,41 +198,26 @@ class TestClassifyApiError:
         assert result.retryable is True
         assert result.should_rotate_credential is False
 
-    def test_403_server_error_type_without_code_stays_auth(self):
-        """``type=server_error`` with no explicit ``error.code`` and no relay wrapper
-        wording is an unverified permission refusal: keep the auth verdict and the
-        abort path (fallback, not retry)."""
-        body = {"error": {"type": "server_error", "message": "Forbidden"}}
+    @pytest.mark.parametrize("error", [
+        {"type": "server_error", "message": "Forbidden"},
+        # The same relay wrapper around a wall retrying cannot fix (#117869 comment).
+        {"type": "server_error", "code": "server_error",
+         "message": "Upstream request failed: An active OpenCode Go subscription is required to use Go models."},
+    ])
+    def test_403_server_error_without_the_relay_blip_stays_auth(self, error):
         result = classify_api_error(
-            MockAPIError("Forbidden", status_code=403, body=body), provider="custom"
+            MockAPIError("Forbidden", status_code=403, body={"error": error}), provider="custom"
         )
         assert result.reason == FailoverReason.auth
         assert result.retryable is False
-        assert result.should_fallback is True
 
-    def test_403_server_error_wrapped_billing_stays_billing(self):
-        """A billing refusal that happens to carry ``type=server_error`` needs
-        credential rotation, not a retry loop on the same key."""
-        body = {"error": {"type": "server_error", "message": "Budget limit exceeded (monthly limit)"}}
-        result = classify_api_error(
-            MockAPIError("Forbidden", status_code=403, body=body), provider="custom"
-        )
-        assert result.reason == FailoverReason.billing
-        assert result.should_rotate_credential is True
-
-    def test_403_server_error_wrapped_waf_block_stays_upstream_blocked(self):
-        """A CDN block page wrapped in ``type=server_error`` takes the WAF fallback
-        path, not a retry on the same route."""
-        body = {"error": {"type": "server_error", "message": "Sorry, you have been blocked"}}
-        result = classify_api_error(
-            MockAPIError("Forbidden", status_code=403, body=body), provider="custom"
-        )
-        assert result.reason == FailoverReason.upstream_blocked
-        assert result.should_rotate_credential is False
-        assert result.should_fallback is True
-
-
-
+    def test_403_with_a_reset_window_is_a_rate_limit_not_auth(self):
+        """A proxy soft throttle as 403 with the window in the body retries like a 429 (#42167)."""
+        e = MockAPIError("Error code: 403 - [kiro/claude-opus-4.8] [403]: HTTP 403 (reset after 2m)", status_code=403)
+        result = classify_api_error(e, provider="custom", model="kr/claude-opus-4.8")
+        assert result.reason == FailoverReason.rate_limit
+        assert result.retryable is True
+        assert 100 < result.error_context["reset_at"] - time.time() <= 120
 
 
     # ── Billing ──

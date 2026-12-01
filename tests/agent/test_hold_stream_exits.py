@@ -106,6 +106,22 @@ def test_a_provider_error_exit_also_runs_the_held_transform(held):
     assert shown == []
 
 
+@pytest.mark.parametrize(
+    ("response", "failed"),
+    [(Error(status=400, message="bad request"), True), (Text(RAW), False)],
+)
+def test_held_transform_receives_the_turn_failure_flag(held, response, failed):
+    status_plugin = (
+        "def transform(response_text, failed=False):\n"
+        "    return f'[failed={failed}] ' + response_text\n"
+        "def register(ctx):\n"
+        "    ctx.register_hook('transform_llm_output', transform, hold_stream=True)\n"
+    )
+    result, shown, _, _, _ = held([response], plugin_body=status_plugin)
+    assert result["final_response"].startswith(f"[failed={failed}] ")
+    assert shown == []
+
+
 def test_provider_error_after_a_capped_fragment_delivers_only_the_rewrite(held):
     # The error exit prepends the fragment the turn produced; held, the user never saw it raw.
     result, shown, displayed, _, _ = held([Text(RAW, finish_reason="length"), Error(status=400, message="bad request")])

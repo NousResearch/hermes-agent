@@ -476,7 +476,7 @@ def _last_turn_reasoning(messages) -> Optional[Any]:
 
 def _apply_output_hooks(
     agent, final_response, logger, *, platform, effective_task_id, turn_id, original_user_message,
-    messages, memory_review_due=False, skill_review_due=False,
+    messages, memory_review_due=False, skill_review_due=False, failed=False,
 ) -> tuple[Any, bool, Optional[Any]]:
     """Resolve the turn's ``transform_llm_output`` outcome, then fire ``post_llm_call`` once per
     turn after the tool loop. Returns ``(final_response, transformed, pre_transform_response)``.
@@ -488,7 +488,7 @@ def _apply_output_hooks(
     call returns that recorded outcome, and only fires the hook here when no earlier seam saw a
     response (e.g. text that only appeared through ``_explain_abnormal_exit``)."""
     final_response, transformed, pre_transform = apply_llm_output_transform(
-        agent, final_response, turn_id=turn_id, platform=platform, logger=logger,
+        agent, final_response, turn_id=turn_id, platform=platform, logger=logger, failed=failed,
     )
     # Detached forks are internal work and must not publish turns under the parent's session ID.
     if not getattr(agent, "_persist_disabled", False):
@@ -521,7 +521,7 @@ def _apply_output_hooks(
 
 
 def apply_llm_output_transform(
-    agent, final_response, *, turn_id, platform=None, logger=None,
+    agent, final_response, *, turn_id, platform=None, logger=None, failed=False, interrupted=False,
 ) -> tuple[Any, bool, Optional[Any]]:
     """Fire ``transform_llm_output`` once per turn and return
     ``(final_response, transformed, pre_transform_response)``.
@@ -547,7 +547,7 @@ def apply_llm_output_transform(
         platform = getattr(agent, "platform", None) or ""
     transformed, pre_transform = False, None
     payload = dict(response_text=final_response, session_id=agent.session_id or "", model=agent.model,
-                   platform=platform, turn_id=turn_id)  # turn_id: per-turn identity for the hook callback gate
+                   platform=platform, turn_id=turn_id, failed=failed, interrupted=interrupted)
     held = getattr(agent, "_held_transforms", None) if getattr(agent, "_hold_stream", False) else None
     if held:
         rewrite = _run_held_transforms(held, payload, logger)
@@ -590,7 +590,10 @@ def settle_held_final(agent, result: Any) -> None:
     recorded = getattr(agent, "_llm_output_transform", None)
     if not isinstance(text, str) or not text or (isinstance(recorded, tuple) and recorded[:1] == (turn_id,)):
         return
-    final, transformed, _ = apply_llm_output_transform(agent, text, turn_id=turn_id)
+    final, transformed, _ = apply_llm_output_transform(
+        agent, text, turn_id=turn_id, failed=bool(result.get("failed")),
+        interrupted=bool(result.get("interrupted")),
+    )
     if result.get("error") == text:  # keep the mirror an error card reads
         result["error"] = final
     result.update(final_response=final, response_transformed=transformed, pre_transform_response=None)
@@ -759,7 +762,9 @@ def finalize_turn(
         # user will see, never the raw model text (#44239).
         if final_response and not interrupted:
             _raw = final_response
-            final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
+            final_response, _, _ = apply_llm_output_transform(
+                agent, final_response, turn_id=turn_id, logger=logger, failed=failed,
+            )
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
         if not interrupted and not failed and not vetoed:
@@ -793,7 +798,7 @@ def finalize_turn(
         final_response, _response_transformed, _pre_transform_response = _apply_output_hooks(
             agent, final_response, logger, platform=_platform, effective_task_id=effective_task_id,
             turn_id=turn_id, original_user_message=original_user_message, messages=messages,
-            memory_review_due=_should_review_memory, skill_review_due=_should_review_skills,
+            memory_review_due=_should_review_memory, skill_review_due=_should_review_skills, failed=failed,
         )
 
     # Context engine observation hook: the turn finished with the finalized transcript.

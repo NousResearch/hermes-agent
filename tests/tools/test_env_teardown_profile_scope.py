@@ -310,15 +310,16 @@ def test_a_teardown_that_fell_back_keeps_its_nested_sync_back_in_the_same_profil
     assert not (owner / "skills" / "s" / "new.md").exists()
 
 
-def test_sync_under_an_unbindable_owner_uploads_nothing(tmp_path, monkeypatch):
+def test_sync_under_an_unbindable_owner_uploads_nothing_and_warns_once(tmp_path, monkeypatch, caplog):
     launch = get_hermes_home()
     owner = _profile_home(tmp_path)
     mgr, uploads = _skill_sync_manager(owner, launch)
     _config_unavailable(monkeypatch)
 
-    _in_fresh_thread(lambda: mgr.sync(force=True))
+    _in_fresh_thread(lambda: (mgr.sync(force=True), mgr.sync(force=True)))
 
     assert uploads == []
+    assert caplog.text.count("skipping sync for profile") == 1
 
 
 def test_a_launch_profile_env_collected_in_another_profile_binds_the_launch_scope(tmp_path, monkeypatch):

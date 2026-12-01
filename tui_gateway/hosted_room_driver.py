@@ -155,7 +155,9 @@ class HostedRoomRuntime:
         self.pending_action, self.task_progress, self.clock = pending_action, task_progress, clock
         self.retire_task_progress = retire_task_progress
         self.remote_member, self.confirm_deferred_stop = remote_member, confirm_deferred_stop
-        self.maintain = maintain  # once per worker cycle, outside any room (owed grant revokes)
+        # Once per worker cycle, outside any room (owed grant revokes); truthy = it still owes work, so
+        # an empty pass keeps the base interval instead of backing off.
+        self.maintain = maintain
         for name, value in positive.items():
             setattr(self, name, float(value))
         self.max_concurrent_rooms = max_concurrent_rooms
@@ -639,7 +641,8 @@ class HostedRoomRuntime:
                     self._record_error(f"worker cycle failed: {exc}")
                 if self.maintain is not None:
                     try:
-                        self.maintain()
+                        if self.maintain():  # work still owed on the base cadence: not an idle pass
+                            self._idle_tick = False
                     except Exception as exc:  # health: allow BLE001 -- recorded; the next cycle retries
                         self._record_error(f"worker maintenance failed: {exc}")
                 with self._status_lock:

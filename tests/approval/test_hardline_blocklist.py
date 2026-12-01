@@ -788,8 +788,9 @@ _SUDO_STDIN_BLOCK = [
     "sudo --st whoami",
     "sudo --stdi whoami",
     "sudo --u root -S whoami",
-    # Bare -l takes only an attached operand; a separate -S is still a flag
+    # -l is a plain flag in sudo's getopt string: list mode still authenticates from stdin
     "sudo -l -S whoami",
+    "sudo -lS whoami",
     # Carriers nested inside env/eval payloads re-enter the walk
     "eval 'bash -c \"sudo -S whoami\"'",
     "env -S 'bash -c \"sudo -S whoami\"'",
@@ -838,8 +839,7 @@ _SUDO_STDIN_ALLOW = [
     # eval payloads without a command-position sudo stay benign
     "eval 'echo sudo -S'",
     "env -S 'echo hi'",
-    # -lS is -l with attached list operand "S"; -u consumes -S as its operand here
-    "sudo -lS whoami",
+    # -u consumes -S as its operand here
     "sudo -u >/dev/null -S whoami",
     # env -S running a non-sudo argv, even with expansion text present
     "env -S 'echo sudo $V'",

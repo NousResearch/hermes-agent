@@ -561,9 +561,15 @@ def _start_shared(key: str, executable: str, udd: str, home_key: str, prepare, v
             if failure:
                 return None, failure
             launched, err = _launch_owned(key, executable, udd, ephemeral=False, home_key=home_key, **launch)
-            if launched is not None and verify is not None and (refused := verify(launched)):
-                _discard_fresh_launch(key, launched)
-                return None, refused
+            if launched is not None and verify is not None:
+                try:
+                    refused = verify(launched)
+                except BaseException:  # re-raised: an interrupted verify must not leave the unverified launch registered
+                    _discard_fresh_launch(key, launched)
+                    raise
+                if refused:
+                    _discard_fresh_launch(key, launched)
+                    return None, refused
             return launched, err
         with _lock:  # registered under the lock too: another key's stop must see this key as its heir
             _browsers[key] = attached

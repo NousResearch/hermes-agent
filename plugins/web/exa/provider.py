@@ -43,12 +43,18 @@ class ExaWebSearchProvider(BaseWebSearchProvider):
     EXTRACT = True
     KEYLESS = True
 
-    def search(self, query: str, limit: int = 5) -> dict[str, Any]:
+    def search(self, query: str, limit: int = 5, mode: str | None = None) -> dict[str, Any]:
+        """``mode``: ``academic`` -> category ``publication``; ``deep`` -> search type ``deep``."""
         def _body() -> dict[str, Any]:
             if use_keyless("exa", provider_env("EXA_API_KEY")):
                 return keyless_search("Exa", "exa", query, limit, logger)
-            logger.info("Exa search: '%s' (limit=%d)", query, limit)
-            response = _get_exa_client().search(query, num_results=limit, contents={"highlights": True})
+            options: dict[str, Any] = {}
+            if mode == "academic":
+                options["category"] = "publication"
+            elif mode == "deep":
+                options["type"] = "deep"
+            logger.info("Exa search: '%s' (limit=%d, mode=%s)", query, limit, mode or "default")
+            response = _get_exa_client().search(query, num_results=limit, contents={"highlights": True}, **options)
             return search_ok([
                 web_hit(r.url or "", r.title or "", " ".join(r.highlights or []), i + 1)
                 for i, r in enumerate(response.results or [])

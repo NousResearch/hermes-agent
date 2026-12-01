@@ -124,14 +124,7 @@ class GatewayNotificationOwnershipMixin:
             return ""
         return target
 
-    async def _taken_over_route_owner(self, worker_id: str, worker) -> Optional[str]:
-        """The chat the route heal hands *worker*'s route key back to (``_poisoned_route_owner``), or None."""
-        store = getattr(self, "session_store", None)
-        if store is None or not worker.session_key:
-            return None
-        return await asyncio.to_thread(store._poisoned_route_owner, worker.session_key, worker_id)
-
-    async def _lookup_completion_owner(self, session_id: str, current_session_id: str = ""):
+    async def _lookup_completion_owner(self, session_id: str, current_session_id: str = "", session_key: str = ""):
         """Nonmutating delegation proof shared by preflight and route resolution.
 
         A current route is an ownership boundary unless it names a subagent row no chat owns: the turn's
@@ -170,7 +163,8 @@ class GatewayNotificationOwnershipMixin:
                 if not (saved_route and row.end_reason == "session_switch"):
                     return "terminal", session_id, row
                 try:
-                    restored = await self._taken_over_route_owner(*saved_route)
+                    restored = await cast(Any, self).async_session_store._poisoned_route_owner(
+                        session_key, saved_route[0])
                 except Exception:
                     logger.debug("Completion takeover proof failed for %s", saved_route[0], exc_info=True)
                     return "retry", session_id, None
@@ -268,7 +262,7 @@ class GatewayNotificationOwnershipMixin:
         # Snapshot before ownership awaits: a concurrent /stop or /new wins.
         run_generation = self._current_session_run_generation(session_entry.session_key)
         verdict, pinned_session_id, pinned_row = await self._lookup_completion_owner(
-            pinned_session_id, session_entry.session_id,
+            pinned_session_id, session_entry.session_id, session_entry.session_key,
         )
         if verdict != "deliver" or pinned_row is None:
             return await self._requeue_uncertain_completion(verdict, completion_ids)

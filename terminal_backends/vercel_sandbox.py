@@ -21,12 +21,16 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from agent.secret_scope import get_secret_str, serves_routed_profile
+from agent.runtime_scope import bind_state, scope_for_profile
+from agent.secret_scope import (build_profile_secret_scope, get_secret_str, reset_multiplex_context, serves_routed_profile,
+                                set_multiplex_context)
 from hermes_cli.config_defaults import DEFAULT_VERCEL_IMAGE
-from hermes_constants import get_hermes_home
+from hermes_cli.env_loader import hydrate_profile_secret_sources
+from hermes_constants import get_default_hermes_root, get_hermes_home, hermes_home_key
 from terminal_backends.environment import BaseEnvironment, _update_json_store
 from terminal_backends.environment_output import _ThreadedProcessHandle
 from terminal_backends.file_sync import FileSyncManager, iter_sync_files, quoted_rm_command
+from tui_gateway.launch_profile_policy import launch_secret_scope
 from utils import read_json_or_empty
 
 logger = logging.getLogger(__name__)
@@ -173,6 +177,17 @@ def _sandbox_resources(cpu: float, memory: int) -> Any:
     return Resources(memory=memory) if memory > 0 else None
 
 
+class RoutedCredentialsMissing(ValueError):
+    """A routed profile's own secret scope lacks (or blanks) part of the token triple; ``missing`` names it."""
+
+    def __init__(self, missing: tuple[str, ...]):
+        self.missing = missing
+        super().__init__(
+            f"VERCEL_TOKEN, VERCEL_PROJECT_ID and VERCEL_TEAM_ID are not all set for this profile (missing "
+            f"{', '.join(missing)}): add them to this profile's .env (or its secret source). Another profile's "
+            "Vercel credentials are never used for it, and VERCEL_OIDC_TOKEN serves only a single-profile Hermes.")
+
+
 def _routed_credentials() -> dict[str, str]:
     """``Sandbox.create`` credentials for a routed profile: its own token, project and team.
 
@@ -186,12 +201,33 @@ def _routed_credentials() -> dict[str, str]:
     """
     if not serves_routed_profile():
         return {}
-    token, project_id, team_id = (get_secret_str(name).strip() for name in _TOKEN_VARS)
-    if not (token and project_id and team_id):
-        raise ValueError("VERCEL_TOKEN, VERCEL_PROJECT_ID and VERCEL_TEAM_ID are not all set for this profile: add "
-                         "them to this profile's .env (or its secret source). Another profile's Vercel credentials "
-                         "are never used for it, and VERCEL_OIDC_TOKEN serves only a single-profile Hermes.")
-    return {"token": token, "project_id": project_id, "team_id": team_id}
+    values = {name: get_secret_str(name).strip() for name in _TOKEN_VARS}
+    missing = tuple(name for name, value in values.items() if not value)
+    if missing:
+        raise RoutedCredentialsMissing(missing)
+    return {"token": values["VERCEL_TOKEN"], "project_id": values["VERCEL_PROJECT_ID"],
+            "team_id": values["VERCEL_TEAM_ID"]}
+
+
+def multiplexed_gateway_credentials(home: Path) -> dict[str, str]:
+    """``_routed_credentials()`` for profile *home* as the default profile's multi-profile gateway runs it, for a
+    process that is not that gateway (``hermes doctor``, ``hermes status``). Raises ``RoutedCredentialsMissing``.
+
+    That gateway binds ``owner_secret_scope`` as seen from ITS process: the default profile's ``.env`` and
+    secret sources over the gateway's launch env (this process's env stands in for it), and any other
+    profile's own ``.env`` and secret sources only, hydrated first; a shell export or the launch profile's
+    value never reaches a named profile. The scope is built before multiplex semantics are entered, so
+    reading the launch env here never freezes this process's launch snapshot."""
+    if hermes_home_key(home) == hermes_home_key(get_default_hermes_root()):
+        secrets = launch_secret_scope(home)
+    else:
+        hydrate_profile_secret_sources(home)
+        secrets = build_profile_secret_scope(home, process_home=False)
+    # Only the secret scope is read here, so the profile's terminal policy is not built.
+    with contextlib.ExitStack() as stack:
+        stack.callback(reset_multiplex_context, set_multiplex_context(True))
+        stack.enter_context(bind_state(scope_for_profile(home), secrets=secrets, terminal=False))
+        return _routed_credentials()
 
 
 def _is_terminal(status: Any) -> bool:

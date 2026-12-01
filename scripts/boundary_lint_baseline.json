@@ -32,7 +32,6 @@
     "plugins/cron_providers/chronos/__init__.py cron.jobs.load_jobs": 1,
     "plugins/cron_providers/chronos/__init__.py cron.scheduler_provider.CronScheduler": 1,
     "plugins/cron_providers/chronos/__init__.py cron.scheduler_provider.InProcessCronScheduler": 1,
-    "plugins/cron_providers/chronos/settings.py agent.runtime_scope.bind_profile_scope": 1,
     "plugins/dashboard_auth/basic/__init__.py plugins.dashboard_auth._shared.NonInteractiveMixin": 1,
     "plugins/dashboard_auth/basic/__init__.py plugins.dashboard_auth._shared.SkipRegistration": 1,
     "plugins/dashboard_auth/basic/__init__.py plugins.dashboard_auth._shared.load_config_section": 1,

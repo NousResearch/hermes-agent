@@ -92,8 +92,8 @@ def _prune_zero_event_retry_payload(api_kwargs: dict, attempt: int, attempts: in
     policy -- bounded preview + recoverable ``<persisted-output>`` reference -- and ONE log line
     records the size delta. When nothing is prunable the resend is logged as unchanged. The
     caller's kwargs are never mutated; only the retried wire payload changes."""
-    from tools.budget_config import DEFAULT_BUDGET
-    from tools.tool_result_storage import maybe_persist_tool_result
+    from tools.results import DEFAULT_BUDGET
+    from tools.results import maybe_persist_tool_result
 
     items = api_kwargs.get("input")
     if not isinstance(items, list):
@@ -815,7 +815,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         _close_codex_session(agent)
         return _turn_result(
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
-            final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/codex-runtime auto`.",
+            final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool

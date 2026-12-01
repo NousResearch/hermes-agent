@@ -451,7 +451,7 @@ class TestCodexSoftAcceptPlausibilityGate:
 
     def test_real_catalog_model_unaffected(self):
         from hermes_cli.models_validate import validate_requested_model
-        r = validate_requested_model("gpt-5.5", "openai-codex")
+        r = validate_requested_model("gpt-5.6-sol", "openai-codex")
         assert r["accepted"] is True
         assert r["recognized"] is True
 

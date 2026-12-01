@@ -10,12 +10,42 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
-from typing import Set
+from pathlib import Path
 
-from hermes_constants import get_hermes_dir
+from hermes_constants import get_hermes_dir, get_hermes_home, get_routing_process_hermes_home
 
 logger = logging.getLogger(__name__)
+
+
+# Profile home -> session dir its connected bridge writes ``lid-mapping-*`` to. Keyed by home, not
+# a single slot: a multiplexed gateway can run one bridge per profile.
+_BRIDGE_SESSION_DIRS: dict[str, Path] = {}
+
+
+def _home_key(home: Path) -> str:
+    return os.path.abspath(home)
+
+
+def register_bridge_session_dir(profile_home: Path, session_dir: Path) -> None:
+    """Record where *profile_home*'s WhatsApp bridge keeps its mapping files (custom ``session_path`` included)."""
+    _BRIDGE_SESSION_DIRS[_home_key(profile_home)] = Path(session_dir)
+
+
+def _lid_mapping_session_dir(bridge_home: Path | None) -> Path:
+    """The ONE session dir aliases resolve against. *bridge_home* names the profile whose bridge
+    received the message (``session_identity.receiving_bridge_home``) when the caller knows it; else the
+    active profile's bridge, else the launch home's, which serves a routed profile with no bridge of its
+    own (#135139). Never a union of stores: two stores that disagree about a LID would make both numbers
+    aliases of it, and a stale profile-local file could then authorize the wrong number."""
+    homes = (bridge_home,) if bridge_home is not None else (get_hermes_home(), get_routing_process_hermes_home())
+    for home in homes:
+        registered = _BRIDGE_SESSION_DIRS.get(_home_key(home))
+        if registered is not None:
+            return registered
+    return get_hermes_dir("platforms/whatsapp/session", "whatsapp/session", home=homes[-1])
+
 
 # WhatsApp JIDs are numeric (or plus-prefixed) with ``@``/``.``/``:`` separators.
 # Explicit ASCII class so full-width digits / Unicode word chars can't sneak through.
@@ -66,13 +96,13 @@ def normalize_whatsapp_mention_jid(value: str) -> str:
     )
 
 
-def expand_whatsapp_aliases(identifier: str) -> set[str]:
+def expand_whatsapp_aliases(identifier: str, bridge_home: Path | None = None) -> set[str]:
     """All identifiers transitively reachable via the bridge's ``lid-mapping-*.json`` files;
     always includes the normalized input itself (empty set if it normalizes to empty)."""
     normalized = normalize_whatsapp_identifier(identifier)
     if not normalized:
         return set()
-    session_dir = get_hermes_dir("platforms/whatsapp/session", "whatsapp/session")
+    session_dir = _lid_mapping_session_dir(bridge_home)
     resolved: set[str] = set()
     queue = [normalized]
     while queue:
@@ -99,7 +129,7 @@ def expand_whatsapp_aliases(identifier: str) -> set[str]:
     return resolved
 
 
-def canonical_whatsapp_identifier(identifier: str) -> str:
+def canonical_whatsapp_identifier(identifier: str, bridge_home: Path | None = None) -> str:
     """Stable sender identity across phone-JID/LID variants (DM ``chat_id`` and group
     ``participant_id`` alike): the shortest alias from :func:`expand_whatsapp_aliases`, which
     degrades to the normalized input when no mapping files exist.  ``""`` for empty input."""
@@ -108,5 +138,5 @@ def canonical_whatsapp_identifier(identifier: str) -> str:
         return ""
     # expand_whatsapp_aliases includes ``normalized`` itself, so min() degrades to it
     # when no lid-mapping files are present.
-    aliases = expand_whatsapp_aliases(normalized)
+    aliases = expand_whatsapp_aliases(normalized, bridge_home)
     return min(aliases, key=lambda c: (len(c), c))

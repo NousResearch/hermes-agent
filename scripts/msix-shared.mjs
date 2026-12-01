@@ -8,6 +8,12 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 
+// Exact request bytes (per interpreter) the authoritative validator accepted in
+// this process. A build and its smoke verifier admit one request many times;
+// each spawn starts a Python interpreter, so re-validating identical bytes
+// multiplies cost without adding a check. Rejections are never cached.
+const admittedChannelRequests = new Set()
+
 /** Build-only structured bridge; never read by the installed runtime.
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {import('../apps/desktop/electron/install-stamp.js').ChannelBuildRequest | null}
@@ -26,9 +32,14 @@ export function channelBuildRequest(env = process.env) {
     'from scripts.bundles.desktop_prepare import validate_channel_request',
     'validate_channel_request(decode_json(sys.stdin.buffer.read()))'
   ].join('; ')
-  execFileSync(env.HERMES_PYTHON || 'python', ['-I', '-S', '-c', validator, path.resolve(import.meta.dirname, '..')], {
-    env, input: env._HERMES_CHANNEL_REQUEST_JSON, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000
-  })
+  const python = env.HERMES_PYTHON || 'python'
+  const admitted = JSON.stringify([python, env._HERMES_CHANNEL_REQUEST_JSON])
+  if (!admittedChannelRequests.has(admitted)) {
+    execFileSync(python, ['-I', '-S', '-c', validator, path.resolve(import.meta.dirname, '..')], {
+      env, input: env._HERMES_CHANNEL_REQUEST_JSON, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000
+    })
+    admittedChannelRequests.add(admitted)
+  }
   if (env.HERMES_PAYLOAD_VERSION && env.HERMES_PAYLOAD_VERSION !== value.version) throw new Error('Channel package version conflicts with prepared request')
   Object.freeze(value.identity)
   Object.freeze(value.bundleEnv)
@@ -77,17 +88,22 @@ const VERSION_CORE = '(?:0|[1-9]\\d{0,2})\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)'
 // canary.<stamp>-v<stable> (hermes_cli/update_channel.py _CANARY_TAG_RE): group 1 is the stamp,
 // group 2 the stable core. A canary's version is <stable>+canary.<stamp> (releaseVersion).
 export const CANARY_TAG_RE = new RegExp(`^canary\\.(20\\d{6}T\\d{6}Z)-v(${VERSION_CORE})$`)
+// commit.<stamp>-v<core> (update_channel._COMMIT_TAG_RE): a commit build's claim tag, same groups.
+export const COMMIT_TAG_RE = new RegExp(`^commit\\.(20\\d{6}T\\d{6}Z)-v(${VERSION_CORE})$`)
 export const STABLE_TAG_RE = new RegExp(`^v${VERSION_CORE}$`)
 
-/** The version a stable or canary tag publishes (update_channel.release_version). Never strip a
- * leading `v`: a canary tag starts with its kind.
+/** The version a release identity tag carries (update_channel.release_version): X.Y.Z, or
+ * X.Y.Z+canary.<stamp> / X.Y.Z+commit.<stamp>. Never strip a leading `v`: canary and commit tags
+ * start with their kind.
  * @param {string} tag @returns {string | null}
  */
 export function releaseVersion(tag) {
   const value = String(tag || '')
   if (STABLE_TAG_RE.test(value)) return value.slice(1)
   const canary = CANARY_TAG_RE.exec(value)
-  return canary ? `${canary[2]}+canary.${canary[1]}` : null
+  if (canary) return `${canary[2]}+canary.${canary[1]}`
+  const commit = COMMIT_TAG_RE.exec(value)
+  return commit ? `${commit[2]}+commit.${commit[1]}` : null
 }
 
 /** releaseVersion for a tag already admitted as a release tag; throws on anything else.
@@ -154,7 +170,8 @@ while remaining monotonic across month boundaries.
 @returns {string}
 */
 export function nativeQuad(ref, epochSeconds) {
-  if (CANARY_TAG_RE.test(ref)) return canaryPackageVersionAt(epochSeconds)
+  // A commit build's claim carries its build time exactly as a canary's does.
+  if (CANARY_TAG_RE.test(ref) || COMMIT_TAG_RE.test(ref)) return canaryPackageVersionAt(epochSeconds)
   if (STABLE_TAG_RE.test(ref)) return storePackageVersionAt(epochSeconds)
   throw new Error('Native package version requires a current release tag')
 }
@@ -164,7 +181,7 @@ export function nativeQuad(ref, epochSeconds) {
  * @param {string} tag @param {string} gitRoot @returns {number} epoch seconds
  */
 function releaseEpoch(tag, gitRoot) {
-  const canary = CANARY_TAG_RE.exec(tag)
+  const canary = CANARY_TAG_RE.exec(tag) || COMMIT_TAG_RE.exec(tag)
   if (canary) {
     const stamp = canary[1]
     const epoch = stampToEpoch(stamp)
@@ -230,6 +247,92 @@ export function nativeManifestTemplate(template, version) {
   return template.replace('${version}', version)
 }
 
+const UAP13_XMLNS = 'http://schemas.microsoft.com/appx/manifest/uap/windows10/13'
+export const EMBEDDED_APPINSTALLER_PATH = 'app\\resources\\Update.appinstaller'
+
+/**
+ * Resolve the authoritative sideload Windows App Installer feed for uap13:AutoUpdate.
+ * Strictly returns null for Store, commit, light, dev/local (no release tag or no HTTPS
+ * R2 base), and unqualified channelRequest builds so only official stable/canary sideload
+ * release packages embed AutoUpdate.
+ *
+ * @param {{ tag?: string, store?: boolean, light?: boolean, channelRequest?: unknown, publicUrl?: string | null, variant?: string }} params
+ * @returns {{ channel: 'stable' | 'canary', publicBase: string } | null}
+ */
+export function sideloadAutoUpdateFeed({ tag, store, light, channelRequest, publicUrl, variant }) {
+  if (store || light || channelRequest || variant !== 'bundled') return null
+  const value = String(tag || '')
+  /** @type {'stable' | 'canary' | null} */
+  let channel = null
+  if (STABLE_TAG_RE.test(value)) channel = 'stable'
+  else if (CANARY_TAG_RE.test(value)) channel = 'canary'
+  else return null
+
+  const base = String(publicUrl || '').trim().replace(/\/+$/, '')
+  if (!/^https:\/\/[^/\s]+/i.test(base)) return null
+  return { channel, publicBase: base }
+}
+
+/** The universal bundle stage-msixbundle.mjs builds and the release archive keys.
+ * @param {string} name
+ * @param {string} version
+ */
+export function msixBundleName(name, version) {
+  return `${name}-${version}-win.msixbundle`
+}
+
+/**
+ * Inject uap13:AutoUpdate into a sideload MSIX manifest template (inside <Properties>)
+ * and declare uap13 in <Package> + IgnorableNamespaces. The closing </Properties> line
+ * that is checked is the one written to, so a template it cannot place the element in
+ * is refused, never shipped without it.
+ *
+ * @param {string} xml
+ */
+export function embedAutoUpdateManifest(xml) {
+  const closing = /^([ \t]*)<\/Properties>/m
+  if (!closing.test(xml)) throw new Error('MSIX manifest has no </Properties> line to insert uap13:AutoUpdate before')
+  if (!/IgnorableNamespaces="[^"]*"/.test(xml)) throw new Error('MSIX manifest missing IgnorableNamespaces')
+  let out = xml
+  if (!out.includes(`xmlns:uap13="${UAP13_XMLNS}"`)) {
+    out = out.replace(
+      /(IgnorableNamespaces="[^"]*")/,
+      `xmlns:uap13="${UAP13_XMLNS}"\n   $1`
+    )
+  }
+  out = out.replace(/IgnorableNamespaces="([^"]*)"/, (_, list) => {
+    const tokens = list.split(/\s+/).filter(Boolean)
+    if (!tokens.includes('uap13')) tokens.push('uap13')
+    return `IgnorableNamespaces="${tokens.join(' ')}"`
+  })
+  return out.replace(closing, (_, indent) =>
+    `${indent}  <uap13:AutoUpdate>\n${indent}    <uap13:AppInstaller File="${EMBEDDED_APPINSTALLER_PATH}" />\n${indent}  </uap13:AutoUpdate>\n${indent}</Properties>`)
+}
+
+/**
+ * Write the Update.appinstaller a sideload MSIX embeds through the one App Installer writer
+ * (scripts.bundles.release_artifacts.write_embedded_appinstaller), which also owns the feed
+ * and bundle URLs promotion publishes. The bundled toolchain supplies Python, as for
+ * channelBuildRequest.
+ *
+ * @param {string} out
+ * @param {{ tag: string, archive: string, bundle: string, identity: string, publisher: string, version: string, publicBase: string }} facts
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function writeEmbeddedAppInstaller(out, { tag, archive, bundle, identity, publisher, version, publicBase }, env = process.env) {
+  const writer = [
+    'import json, sys',
+    'from pathlib import Path',
+    'sys.path.insert(0, sys.argv[1])',
+    'from scripts.bundles.release_artifacts import write_embedded_appinstaller',
+    'write_embedded_appinstaller(Path(sys.argv[2]), **json.loads(sys.stdin.read()))'
+  ].join('; ')
+  const facts = { tag, archive, bundle, identity, publisher, version, public_base: publicBase }
+  execFileSync(env.HERMES_PYTHON || 'python', ['-I', '-S', '-c', writer, path.resolve(import.meta.dirname, '..'), out], {
+    env, input: JSON.stringify(facts), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000
+  })
+}
+
 /** MsixTarget derives its quad from app semver even when shortVersion is set.
  * Bake the admitted quad into the already staged nonstable template instead.
  * @param {string} desktopDir
@@ -270,8 +373,10 @@ export function appIdentity(desktopDir, tag = process.env.HERMES_PAYLOAD_TAG || 
     if (tag) throw new Error('Channel builds must not select a release tag')
     return { identity, version: request.windowsVersion, fileVersion: request.version, name: identity.artifactNamePascal }
   }
-  // Commit artifacts retain app semver but do not advance an update channel.
-  if (process.env.HERMES_BUILD_COMMIT) {
+  // Commit artifacts retain app semver but do not advance an update channel. A commit build that
+  // runs the release pipeline carries its claim tag (commit.<stamp>-vX.Y.Z) and is versioned from
+  // it below, exactly like a canary; a tagless commit build keeps X.Y.Z.
+  if (process.env.HERMES_BUILD_COMMIT && !(tag && COMMIT_TAG_RE.test(String(tag)))) {
     if (tag) throw new Error('Commit-only builds must not set HERMES_PAYLOAD_TAG')
     const commit = process.env.HERMES_BUILD_COMMIT
     if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Commit builds require an exact full SHA')
@@ -287,7 +392,10 @@ export function appIdentity(desktopDir, tag = process.env.HERMES_PAYLOAD_TAG || 
     return { identity, version: storePackageVersion(String(tag), repoRoot),
       fileVersion: requireReleaseVersion(String(tag)), name: identity.artifactNamePascal }
   }
-  if (CANARY_TAG_RE.test(String(tag)) || (tag && STABLE_TAG_RE.test(tag))) {
+  if (COMMIT_TAG_RE.test(String(tag)) && !process.env.HERMES_BUILD_COMMIT) {
+    throw new Error('A commit build tag requires HERMES_BUILD_COMMIT (the commit identity)')
+  }
+  if (CANARY_TAG_RE.test(String(tag)) || COMMIT_TAG_RE.test(String(tag)) || (tag && STABLE_TAG_RE.test(tag))) {
     return {
       identity,
       version: nativeQuad(String(tag), releaseEpoch(String(tag), repoRoot)),

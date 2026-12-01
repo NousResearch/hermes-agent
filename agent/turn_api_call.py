@@ -204,11 +204,12 @@ def handle_api_interrupt(
         # The interrupted row is replayed next turn; looped bytes there re-seed the loop
         # (#112764). Same hidden shape as the redirect placeholder: nothing visible in the
         # transcript, a neutral api_content so the pre-call sanitizer does not re-heal it.
-        append_message(messages, hidden_interrupt_placeholder_row())
+        append_message(messages, {**hidden_interrupt_placeholder_row(), "finish_reason": "interrupted"})
         final_response = REPETITION_LOOP_INTERRUPTED
     elif _partial:
         append_message(messages, {
-            "role": "assistant", "content": _partial, "display_metadata": {"interrupted": True},
+            "role": "assistant", "content": _partial, "finish_reason": "interrupted",
+            "display_metadata": {"interrupted": True},
         })
         final_response = _partial
     else:

@@ -15,7 +15,7 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
-from gateway.session_identity import transport_profile_of
+from gateway.session_identity import receiving_bridge_home, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
 from gateway.session_recovery import SessionRecoveryMixin
@@ -231,7 +231,7 @@ def _slack_tools_loaded() -> bool:
     intentionally not per-session). False on any error so a bad config never promises tools.
     """
     try:
-        from tools.mcp_tool_discovery import get_registered_mcp_server_names
+        from tools.mcp.discovery import get_registered_mcp_server_names
         if any("slack" in name.lower() for name in get_registered_mcp_server_names()):
             return True
     except Exception:
@@ -715,7 +715,8 @@ def _canonical_participant(source: SessionSource) -> Optional[str]:
     cannot split one member into two sessions."""
     participant_id = source.user_id_alt or source.user_id
     if participant_id and source.platform == Platform.WHATSAPP:
-        participant_id = canonical_whatsapp_identifier(str(participant_id)) or participant_id
+        participant_id = canonical_whatsapp_identifier(
+            str(participant_id), receiving_bridge_home(source)) or participant_id
     return participant_id
 
 
@@ -736,7 +737,7 @@ def build_session_key(
     is_dm = source.chat_type == "dm"
     chat_id = source.chat_id
     if is_dm and source.platform == Platform.WHATSAPP:
-        chat_id = canonical_whatsapp_identifier(chat_id)
+        chat_id = canonical_whatsapp_identifier(chat_id, receiving_bridge_home(source))
     # Discord auto-thread continuity: key a channel-initiating message on the thread it WILL be
     # delivered into (prospective_thread_id), and normalize the chat_type slot to "thread" so
     # in-thread follow-ups byte-match. A real thread_id always wins. DMs use thread_id only.
@@ -1074,7 +1075,7 @@ class SessionStore(
                 # Honour an explicit suspension/reset decision instead of silently reopening via recovery.
                 if reset_reason:
                     decision.schedule_reset(reset_reason, entry, entry.last_prompt_tokens > 0)
-                self._entries.pop(session_key, None)
+                self._drop_routes_locked([session_key])
                 decision.needs_recover = True
             else:
                 # Internal/system events preserve the user-activity clock.
@@ -1167,9 +1168,11 @@ class SessionStore(
         ``updated_at``: a background write must not make an idle session look fresh.
 
         Internal bookkeeping must not advance the user-activity clock used by housekeeping
-        and restart recovery.
+        and restart recovery. Turns (a room's silence decision) and every Slack thread reply (its
+        watermark) write these, so they save only the row (a full rewrite only as fallback; #133891,
+        #158204).
         """
-        return self._update_entry(session_key, lambda e: e.metadata.__setitem__(key, value))
+        return self._update_entry_metadata(session_key, lambda e: e.metadata.__setitem__(key, value))
 
     def set_model_override(self, session_key: str, override: Optional[dict[str, Any]]) -> None:
         """Persist (or clear, with ``None``) the /model override; non-secret keys only."""
@@ -1256,10 +1259,12 @@ class SessionStore(
             return 0
         old_ns, new_ns = f"agent:{old}:", f"agent:{new}:"
         with self._lock:
+            held = getattr(self, "_unparsed_routes", None) or {}
             moving = [key for key in self._entries if key.startswith(old_ns)]
+            moving_held = [key for key in held if key.startswith(old_ns)]
             collisions = [
-                new_ns + key[len(old_ns):] for key in moving
-                if new_ns + key[len(old_ns):] in self._entries]
+                new_ns + key[len(old_ns):] for key in (*moving, *moving_held)
+                if new_ns + key[len(old_ns):] in self._entries or new_ns + key[len(old_ns):] in held]
             if collisions:
                 raise ValueError(
                     f"profile routing collision while renaming {old!r} to {new!r}: "
@@ -1271,9 +1276,15 @@ class SessionStore(
                 if origin is not None and getattr(origin, "profile", None) == old:
                     origin = _dc_replace(origin, profile=new)
                 self._entries[new_key] = _dc_replace(entry, session_key=new_key, origin=origin)
-            if moving:
+            for key in moving_held:  # a held row (platform not registered yet) moves with its profile too
+                new_key = new_ns + key[len(old_ns):]
+                data = held.pop(key)
+                origin = data["origin"]
+                held[new_key] = {**data, "session_key": new_key,
+                                 "origin": {**origin, "profile": new} if origin.get("profile") == old else origin}
+            if moving or moving_held:
                 self._save()
-        return len(moving)
+        return len(moving) + len(moving_held)
 
     def purge_profile_routing(self, profile: str) -> int:
         """Drop a deleted profile's live routing entries and persist the drop (#111926, delete side).
@@ -1288,9 +1299,10 @@ class SessionStore(
             return 0
         ns = f"agent:{name}:"
         with self._lock:
+            held = getattr(self, "_unparsed_routes", None) or {}
             dropped = [key for key in self._entries if key.startswith(ns)]
-            for key in dropped:
-                self._entries.pop(key, None)
+            dropped += [key for key in held if key.startswith(ns) and key not in self._entries]
+            self._drop_routes_locked(dropped)
             if dropped:
                 self._save()
         return len(dropped)
@@ -1301,16 +1313,16 @@ class SessionStore(
         The routing index is written back by THIS process, so removing only the state.db rows
         elsewhere in a delete flow is undone by the next whole-index save: the surviving entry
         hands the same id to the next inbound message and run_agent's INSERT OR IGNORE
-        re-creates the row — the deleted conversation comes back (#42422). Idempotent; returns
-        the number of entries dropped.
+        re-creates the row — the deleted conversation comes back (#42422). A held route (its
+        platform's plugin not registered yet) goes too, or that save writes it back. Idempotent;
+        returns the number of routes dropped.
         """
         if not session_id:
             return 0
         with self._lock:
             self._ensure_loaded_locked()
-            dropped = [key for key, entry in self._entries.items() if entry.session_id == session_id]
-            for key in dropped:
-                self._entries.pop(key, None)
+            dropped = self._route_keys_for_sessions_locked({session_id})
+            self._drop_routes_locked(dropped)
             if dropped:
                 hints = getattr(self, "_session_owner_hints", None)
                 if hints is not None:
@@ -1329,7 +1341,7 @@ class SessionStore(
             entry = self._entry_locked(session_key)
             if entry is None or entry.session_id != session_id:
                 return False
-            self._entries.pop(session_key, None)
+            self._drop_routes_locked([session_key])
             self._save()
         return True
 

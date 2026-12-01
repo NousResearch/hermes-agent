@@ -150,7 +150,7 @@ An optional `profile` selector must match the owning daemon's profile. Caller so
 and routing overrides are rejected; another authenticated actor cannot operate the
 session.
 
-Supported read commands are `/help`, `/commands`, `/status`, `/context`, `/version`,
+Supported read commands are `/help` (including `/help <page>`), `/status`, `/context`, `/version`,
 and `/whoami` (`session:read`). `/title` requires `session:control`, even for a query,
 and retains the existing busy rejection. Registry aliases work. Handler results use
 `{type: "exec", output}`.
@@ -438,6 +438,10 @@ queries the actual task XML, principal, and installed launcher.
   arbitrary shell launchers and modified Windows launcher scripts are not
   interpreted by `ensure`. Restore an explicit supported definition through an
   intentional service-management operation before retrying.
+- `profile_runs_elsewhere` (state `inaccessible`): a plugin runs this profile's
+  backend somewhere other than this host and has marked it under
+  `<hermes root>/profiles_run_elsewhere/<profile>.json`. `detail` names the
+  profile and the plugin. Turn it off in that plugin to run the profile here.
 
 These refusals do not start a service, rewrite configuration, or launch an
 unmanaged replacement. Standard explicitly bound default and custom-root installs
@@ -539,8 +543,11 @@ canonicalized like Python's `Path.resolve`:
 
 - **POSIX (Linux, macOS):** the candidate must be a directory you own that others cannot write
   (a group-writable home needs the group-privacy check Python does: use the CLI). Use
-  `<candidate>/gateway.sock` when it exists; it must be a socket you own with no group or other
-  access. Otherwise read `<candidate>/gateway.sock.path` (opened without following links: a
+  `<candidate>/gateway.sock` when it exists and is a socket you own with no group or other access.
+  An owned socket that still has group or other access (a shared mount such as a Docker Desktop
+  bind mount that ignores chmod and cannot remove the node) is replaced by the pointer: when the
+  pointer below passes every check, use its target; otherwise refuse with the direct socket's
+  permission error. Without a direct socket, read `<candidate>/gateway.sock.path` (opened without following links: a
   regular file you own, mode 0600, at most 4096 bytes). Its target must be absolute and end in
   `hermes-gw-<sha256 of the canonical home, 16 hex>/control.sock`, inside a 0700 directory you own,
   and be a 0600 socket you own. Do not compare the target's temp root with your own `TMPDIR`: a
@@ -783,16 +790,12 @@ plugins/platforms/                  # plugin-packaged adapters (one dir each)
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # Email via IMAP/SMTP
 ├── sms/adapter.py          # SMS via Twilio
-├── dingtalk/adapter.py     # DingTalk WebSocket
 ├── feishu/adapter.py       # Feishu/Lark WebSocket or webhook
-├── wecom/adapter.py        # WeCom (WeChat Work) callback
 ├── line/adapter.py         # LINE Messaging API
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal via signal-cli HTTP daemon (SSE + JSON-RPC)
 ├── irc/adapter.py          # IRC (canonical scoped-lock example)
 ├── bluebubbles/adapter.py  # Apple iMessage via BlueBubbles macOS server
-├── weixin/adapter.py       # Weixin (personal WeChat) via iLink Bot API
-├── qqbot/                  # QQ Bot (Tencent QQ) via Official API v2
 └── …                       # google_chat, ntfy, photon, raft, simplex, …
 
 gateway/platforms/                  # core base + HTTP ingress adapters

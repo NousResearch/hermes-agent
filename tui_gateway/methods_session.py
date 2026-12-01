@@ -1858,12 +1858,10 @@ def _try_get_session(db, key: str) -> dict:
 
 @_session_method("session.status")
 def _(rid, params: dict, session: dict) -> dict:
-    from hermes_cli.status_report import build_status_fields, status_lines
+    from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
     key = session.get("session_key") or params.get("session_id") or ""
     mirror = _metadata_mirror(session)
-    # Under turn isolation the compute host owns the live route: a stale in-process agent object
-    # must not outrank the host's mirrored model/provider. Before the first host frame fills the
-    # mirror, the in-process agent is still the only route we know (same order as _session_info).
+    # A compute host owns the live route (its mirror outranks a stale in-process agent; same order as _session_info).
     live_agent = session.get("agent")
     agent = None if session.get("_compute_host_active") else live_agent
     fields = build_status_fields(
@@ -1874,10 +1872,12 @@ def _(rid, params: dict, session: dict) -> dict:
         home=session.get("profile_home"),
     )
     project = _project_info_for_cwd(_display_session_cwd(session))
+    with _session_profile_runtime_scope(session):  # /status's egress section reads the session's own profile
+        egress = egress_status_lines()
     lines = [
         "Hermes TUI Status", "", *status_lines(fields, "session_id", "path"),
         *([f"Project: {project['name']}"] if project else []),
-        *status_lines(fields, "title", "model", "created", "last_activity", "tokens", "agent_running")]
+        *status_lines(fields, "title", "model", "created", "last_activity", "tokens", "agent_running"), *egress]
     return _ok(rid, {"output": "\n".join(lines)})
 
 
@@ -2071,7 +2071,7 @@ def _(rid, params: dict, session: dict) -> dict:
 # ── delegation / spawn trees ─────────────────────────────────────────
 @method("delegation.status")
 def _(rid, params: dict) -> dict:
-    from tools import delegate_tool as dt
+    from agent.subagents import spawn as dt
     return _ok(rid, {"active": dt.list_active_subagents(), "paused": dt.is_spawn_paused(),
                      "max_spawn_depth": dt._get_max_spawn_depth(),
                      "max_concurrent_children": dt._get_max_concurrent_children()})
@@ -2079,7 +2079,7 @@ def _(rid, params: dict) -> dict:
 
 @method("delegation.pause")
 def _(rid, params: dict) -> dict:
-    from tools.delegate_tool import set_spawn_paused
+    from agent.subagents.spawn import set_spawn_paused
     return _ok(rid, {"paused": set_spawn_paused(bool(params.get("paused", True)))})
 
 
@@ -2087,7 +2087,7 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     """Queue steering text into a live delegated child (the in-flight tool call is never cut). "queued"
     is not "delivered": a child past its final tool batch surfaces ``missed_steer`` on the parent entry."""
-    from tools.delegate_tool import steer_subagent
+    from agent.subagents.spawn import steer_subagent
     if not (subagent_id := _str_param(params, "subagent_id")):
         return _err(rid, 4000, "subagent_id required")
     if not (text := (params.get("text") or "").strip()):

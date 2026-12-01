@@ -81,7 +81,8 @@ class HomeScopedRegistry(dict):
         if not self._sync_pending or getattr(_SYNCING, "active", False):
             return
         import providers
-        if getattr(providers, "_discovering", False):
+        discovery_active = getattr(providers, "_discovery_active", None)
+        if discovery_active is not None and discovery_active():
             return
         _SYNCING.active = True  # the sync reads the registry
         try:
@@ -277,6 +278,7 @@ def sync_plugin_provider_registry() -> int:
     except Exception:
         return 0
     added = 0
+    pending: list[Any] = []
     for pp in profiles:
         if pp.name in PROVIDER_REGISTRY:
             # Only rows core wrote (built-in or mirrored) — a row the plugin injected itself is its
@@ -288,8 +290,16 @@ def sync_plugin_provider_registry() -> int:
                     override_registry_row(row, pp)
                 mirror_aliases(row, pp)
             continue
-        register_plugin_provider(pp)
-        added += pp.name in PROVIDER_REGISTRY
+        pending.append(pp)
+    while pending:
+        # Rows whose ``registry_after`` anchor belongs to a still-pending profile wait for it so
+        # merged plugins keep the same registry order as separate directories.
+        pending_keys = {k for pp in pending for k in (pp.name, *pp.aliases)}
+        ready = [pp for pp in pending if not pp.registry_after or pp.registry_after not in pending_keys] or pending
+        for pp in ready:
+            register_plugin_provider(pp)
+            added += pp.name in PROVIDER_REGISTRY
+        pending = [pp for pp in pending if pp not in ready]
     return added
 
 
@@ -312,6 +322,12 @@ def registry_lookup(provider_id: str) -> Optional[Any]:
         sync_plugin_provider_registry()
         pconfig = PROVIDER_REGISTRY.get(provider_id)
     return pconfig
+
+
+def pool_is_per_profile(provider_id: str) -> bool:
+    """An agent CLI's logins (``external_process``) belong to one profile: a named profile never reads them through
+    the root ``auth.json`` fallback, or the root's login would beat the profile's own (and its isolation setting)."""
+    return getattr(registry_lookup(provider_id), "auth_type", "") == "external_process"
 
 
 def plugin_profile(provider: str) -> Optional[Any]:

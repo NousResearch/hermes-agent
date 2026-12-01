@@ -126,10 +126,10 @@ All slash commands work unchanged. A few are TUI-owned — they produce richer o
 |---------|--------------|
 | `/help` | Overlay with categorized commands, arrow-key navigable |
 | `/rewind` | Transcript browsing (no prime step): **←/→** pick an earlier prompt, **Enter** puts it in the composer to edit and resend (everything from it on is removed when you send), **f** forks a new session from just before it, **Esc** goes back. Also `Esc`, `Esc` on an empty composer |
-| `/sessions` (alias `/switch`) | Live session switcher — list open TUI sessions, switch between them, close them, or start another one |
+| `/resume` | Session switcher — list open TUI sessions, switch between them, close them, or start another one |
 | `/model` | Modal model picker grouped by provider, with cost hints |
 | `/skin` | Live preview — theme change applies as you browse |
-| `/details` | Toggle verbose tool-call details (global or per-section) |
+| `/verbose details` | Toggle verbose tool-call details (global or per-section) |
 | `/usage` | Rich token / cost / context panel |
 | `/agents` (alias `/tasks`) | Observability overlay — live subagent tree with kill/pause controls, per-branch cost / token / file rollups, turn-by-turn history |
 | `/connectors` | Connector accounts list: rename, add, reconnect or remove accounts, and show retired ones. See [Slash Commands](../reference/slash-commands.md#tools--skills) for the keys |
@@ -145,8 +145,8 @@ Use the live session switcher when you want one terminal to act as a dispatcher 
 Open it with any of these:
 
 - `Ctrl+X` from the TUI.
-- `/sessions` or `/switch`.
-- `/sessions new` to create a fresh live session immediately.
+- `/resume`.
+- `/resume new` to create a fresh live session immediately.
 - Click the `N live sessions` count in the status line.
 
 <img alt="Hermes TUI Session Orchestrator with one live session and a +new row" src="/docs/img/docs/tui-session-orchestrator/session-orchestrator.png" />
@@ -185,14 +185,14 @@ export HERMES_TUI_THEME=light
 
 ## Busy indicator styles
 
-The status-bar busy indicator is pluggable — the default rotates Hermes' kawaii face palette every 2.5 seconds during agent work. Pick a different style via config or the `/indicator` slash command:
+The status-bar busy indicator is pluggable — the default rotates Hermes' kawaii face palette every 2.5 seconds during agent work. Pick a different style via config or the `/statusbar indicator` slash command:
 
 ```yaml
 display:
   tui_status_indicator: kaomoji   # kaomoji | emoji | unicode | ascii
 ```
 
-Or in-session: `/indicator emoji` (etc.). Styles ship with matched glyph widths so the rest of the status bar doesn't jitter on rotation.
+Or in-session: `/statusbar indicator emoji` (etc.). Styles ship with matched glyph widths so the rest of the status bar doesn't jitter on rotation.
 
 ## Auto-resume
 
@@ -257,9 +257,11 @@ display:
 
 Runtime toggles:
 
-- `/details [hidden|collapsed|expanded|cycle]` — set the global mode
-- `/details <section> [hidden|collapsed|expanded|reset]` — override one section
+- `/verbose details [hidden|collapsed|expanded|cycle]` — set the global mode
+- `/verbose details <section> [hidden|collapsed|expanded|reset]` — override one section
   (sections: `thinking`, `tools`, `subagents`, `activity`)
+- `/verbose density [on|off|toggle]` and `/verbose focus [on|off|status]` set density and focus
+  view: `/verbose` is the one "how much detail do I see" command
 
 **Default visibility**
 
@@ -282,7 +284,7 @@ global `details_mode`. To reshape the layout:
 - `display.sections.thinking: collapsed` — put thinking back under a chevron
 - `display.sections.tools: collapsed` — put tool calls back under a chevron
 - `display.sections.activity: collapsed` — opt the activity panel back in
-- `/details <section> <mode>` at runtime
+- `/verbose details <section> <mode>` at runtime
 
 Anything set explicitly in `display.sections` wins over the defaults, so
 existing configs keep working unchanged.

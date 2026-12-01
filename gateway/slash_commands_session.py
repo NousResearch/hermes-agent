@@ -1,5 +1,5 @@
 """Gateway slash commands that rotate, switch, fork or rewrite the session transcript:
-/new, /resume, /sessions, /branch, /title, /save, /undo, /retry, /topic, /compress.
+/new, /resume, /branch, /title, /save, /undo, /retry, /topic, /compress.
 Split out of ``gateway/slash_commands.py``; bound onto ``GatewayRunner`` through
 ``GatewaySlashCommandsMixin``.  Origin internals are imported lazily inside the bodies to avoid
 the import cycle."""
@@ -138,13 +138,20 @@ def _branch_message(msg: dict):
                       api_content=extract_api_content_sidecar(msg), **row)
 
 
-def _strip_resume_name(parts: list[str]) -> str:
-    """Join the non-flag /resume tokens; strip literal ``<...>``/``[...]``/quotes typed from the
-    usage hint (mirrors the CLI)."""
-    name = " ".join(p for p in parts if p not in {"--all", "--cross-room"}).strip()
+def _parse_resume_args(raw: str) -> tuple[bool, bool, bool, str, str | None]:
+    """``(allow_all, include_unnamed, cross_room, target, search_query)`` for ``/resume`` args.
+
+    ``--all``/``--cross-room`` count anywhere; ``all``/``full``/``list``/``search <q>`` lead (the
+    listing words shared with the CLI); the rest is the target, with literal ``<...>``/``[...]``/
+    quotes typed from the usage hint stripped (mirrors the CLI). Raises ``ValueError`` on bad quoting.
+    """
+    from hermes_cli.session_listing import parse_session_listing_parts
+    parts = shlex.split(raw)
+    include_all, include_unnamed, name, search_query = parse_session_listing_parts(
+        [p for p in parts if p not in {"--all", "--cross-room"}])
     if len(name) >= 2 and (name[0], name[-1]) in {("<", ">"), ("[", "]"), ('"', '"'), ("'", "'")}:
         name = name[1:-1].strip()
-    return name
+    return include_all or "--all" in parts, include_unnamed, "--cross-room" in parts, name, search_query
 
 
 def _authority_store(authority):
@@ -204,7 +211,7 @@ def discard_command_for(source) -> str:
 
 
 class GatewaySessionCommandsMixin:
-    """Session-transcript slash commands (/new, /resume, /sessions, /branch, /title, /save, /undo, /retry, /topic, /compress)."""
+    """Session-transcript slash commands (/new, /resume, /branch, /title, /save, /undo, /retry, /topic, /compress)."""
 
     # ------------------------------------------------------------------ /new, /reset
 
@@ -311,7 +318,7 @@ class GatewaySessionCommandsMixin:
         # In-flight async delegations end WITH the conversation: once the id rotates their
         # completions have no live owner. Expire by durable id, routing key as legacy fallback.
         with contextlib.suppress(Exception):
-            from tools.async_delegation import interrupt_for_session
+            from agent.subagents.background import interrupt_for_session
             interrupt_for_session(session_key=session_key, reason="session_reset",
                                   parent_session_id=str(getattr(old_entry, "session_id", "") or ""))
         _reset_process_scoped_tool_state()
@@ -465,7 +472,7 @@ class GatewaySessionCommandsMixin:
         return not row.get("user_id") and bool(getattr(source, "shared_session", False))
 
     def _resume_caller_is_admin(self, source: SessionSource) -> bool:
-        """Whether *source* is an EXPLICITLY-configured admin (cross-origin /resume, /sessions).
+        """Whether *source* is an EXPLICITLY-configured admin (cross-origin /resume).
         Stricter than ``SlashAccessPolicy.is_admin()``, which is True for every caller when slash
         gating is DISABLED — the default config would make everyone cross-origin-capable (IDOR)."""
         try:
@@ -1137,36 +1144,54 @@ class GatewaySessionCommandsMixin:
             logger.debug("Failed to rename Telegram topic from /title", exc_info=True)
         return t("gateway.title.set_to", title=sanitized)
 
-    # -------------------------------------------------------------- /resume, /sessions
+    # -------------------------------------------------------------- /resume
 
-    async def _list_titled_sessions(self, source, session_key: str, allow_all: bool) -> list[dict]:
-        """Titled sessions visible to the caller (origin-scoped unless admin ``--all``)."""
-        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-        widen = allow_all and self._resume_caller_is_admin(source)
-        platform = source.platform.value if source.platform else None
-        # Rank by lineage activity, not root started_at: a lineage compressed for days is projected
-        # onto its live tip and must sit where the user last touched it (#114271).
-        entries = await self.persistence.aio.sessions.list_sessions(
-            SessionQuery(sources=(platform,) if platform else None, session_key=None if widen else session_key,
-                         order=SessionOrder.LAST_ACTIVE), SessionWindow(limit=10))
-        titled = [{"id": e.session.session_id, "title": e.session.title, "preview": e.preview}
-                  for e in entries if e.session.title][:10]
-        return [s for s in titled if await self._resume_row_visible(source, s, allow_all)]
+    async def _resume_listing_rows(self, source, session_key: str, allow_all: bool, include_unnamed: bool,
+                                   search_query: str | None) -> tuple[list[dict], bool, str | None]:
+        """``(rows, cross_origin, scope_notice)`` behind ``/resume``'s listing and its numbers.
 
-    async def _resolve_resume_target(self, source, session_key: str, name: str, allow_all: bool):
-        """``(target_id, name)`` for a numbered choice, session id or title; else the error reply."""
+        Named sessions of this chat (``full`` adds unnamed, ``search`` filters), the current one
+        marked, ranked by lineage activity (#114271); ``all`` widens to every origin for an admin
+        only (else any caller could enumerate other origins' ids/titles/previews), and a non-admin
+        gets an explicit note instead of a silent narrowing.
+        """
+        from hermes_cli.session_listing import query_session_listing
+        store = self.persistence
+        cross_origin = allow_all and self._resume_caller_is_admin(source)
+        scope_notice = t("gateway.sessions.all_requires_admin") if allow_all and not cross_origin else None
+        current_entry = await self.async_session_store.get_or_create_session(source)
+        rows = await asyncio.to_thread(
+            query_session_listing, store, persistence=store,
+            source=source.platform.value if source.platform else None,
+            session_key=None if cross_origin else session_key,
+            current_session_id=current_entry.session_id, include_current_session=True,
+            include_all_sources=cross_origin, include_unnamed=include_unnamed,
+            search_query=search_query, order_by_last_active=True,
+            # Search filters in SQL: over-fetch so origin-invisible matches don't consume the page.
+            # Cron runs mint a session per tick, so an active scheduler buries human rows in both the
+            # browse and search pages; they have their own surface (/cron, CLI ``--source cron``).
+            limit=50 if search_query else 10, exclude_sources=["tool", "cron"])
+        if not cross_origin:
+            rows = [row for row in rows if await self._resume_row_visible(source, row, allow_all=False)]
+        return rows[:10], cross_origin, scope_notice
+
+    async def _resolve_resume_target(self, source, session_key: str, name: str, allow_all: bool,
+                                     include_unnamed: bool = False):
+        """``(target_id, name)`` for a numbered row of the matching ``/resume`` listing, a session id
+        or a title; else the error reply."""
         store = self.persistence
         if name.isdigit():
             try:
-                titled = await self._list_titled_sessions(source, session_key, allow_all)
+                rows, _, _ = await self._resume_listing_rows(source, session_key, allow_all, include_unnamed, None)
             except Exception as e:
-                logger.debug("Failed to list titled sessions for numeric resume: %s", e)
+                logger.debug("Failed to list sessions for numeric resume: %s", e)
                 return t("gateway.resume.list_failed", error=e)
+            picks = [row for row in rows if not row.get("is_current_session")]
             index = int(name)
-            if index < 1 or index > len(titled):
+            if index < 1 or index > len(picks):
                 return t("gateway.resume.out_of_range", index=index)
-            target = titled[index - 1]
-            target_id, name = target.get("id"), target.get("title") or name
+            target = picks[index - 1]
+            target_id, name = target.get("id"), target.get("title") or target.get("id") or name
         else:  # session id first, then title
             session = await store.aio.sessions.get(name)
             target_id = session.session_id if session else await store.aio.sessions.resolve_by_title(name)
@@ -1197,27 +1222,26 @@ class GatewaySessionCommandsMixin:
         return t("gateway.resume.blocked_not_owner", name=name)
 
     async def _handle_resume_command(self, event: MessageEvent) -> str:
-        """Handle /resume command — list or switch to a previous session."""
+        """Handle /resume [all|full|search <q>|<number|id|title>] — list sessions or switch to one."""
         if (store := self.persistence) is None:
             return self._session_db_unavailable_reply()
-        source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
-        session_key = self._session_key_for_source(source)
         try:
-            parts = shlex.split(event.get_command_args().strip())
+            allow_all, include_unnamed, allow_cross_room, name, search_query = _parse_resume_args(
+                event.get_command_args().strip())
         except ValueError as exc:
             return t("gateway.resume.parse_error", error=exc)
-        allow_all = "--all" in parts
-        allow_cross_room = "--cross-room" in parts
-        name = _strip_resume_name(parts)
+        if search_query == "":
+            return t("gateway.sessions.usage_search")
+        source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
+        session_key = self._session_key_for_source(source)
         if not name:
             try:
-                titled = await self._list_titled_sessions(source, session_key, allow_all)
-                return self._resume_listing_reply(source, titled, allow_all)
+                return await self._resume_listing_reply(source, session_key, allow_all, include_unnamed, search_query)
             except Exception as e:
-                logger.debug("Failed to list titled sessions: %s", e)
+                logger.debug("Failed to list sessions: %s", e)
                 return t("gateway.resume.list_failed", error=e)
 
-        resolved = await self._resolve_resume_target(source, session_key, name, allow_all)
+        resolved = await self._resolve_resume_target(source, session_key, name, allow_all, include_unnamed)
         if isinstance(resolved, str):
             return resolved
         target_id, name = resolved
@@ -1287,75 +1311,27 @@ class GatewaySessionCommandsMixin:
             return t("gateway.resume.resumed_one", title=title, count=msg_count) + left_notice
         return t("gateway.resume.resumed_many", title=title, count=msg_count) + left_notice
 
-    def _resume_listing_reply(self, source, titled: list[dict], allow_all: bool) -> str:
-        """Numbered /resume list; a non-admin ``--all`` falls back to same-origin scoping and says so
-        (sibling of the /sessions notice)."""
-        scope_note = None
-        if allow_all and not self._resume_caller_is_admin(source):
-            scope_note = t("gateway.resume.all_requires_admin")
-        if not titled:
-            if source.platform == Platform.MATRIX and not allow_all:
+    async def _resume_listing_reply(self, source, session_key: str, allow_all: bool, include_unnamed: bool,
+                                    search_query: str | None) -> str:
+        """The numbered ``/resume`` listing (Matrix rooms name each row's room when widened)."""
+        from hermes_cli.session_listing import format_gateway_session_listing
+        rows, cross_origin, scope_notice = await self._resume_listing_rows(
+            source, session_key, allow_all, include_unnamed, search_query)
+        if source.platform == Platform.MATRIX:
+            if not rows and not (allow_all or include_unnamed or search_query):
                 return t("gateway.resume.matrix_no_named_sessions")
-            base = t("gateway.resume.no_named_sessions")
-            return f"{base}\n{scope_note}" if scope_note else base
-        lines = [t("gateway.resume.list_header")]
-        for idx, s in enumerate(titled[:10], start=1):
-            title = s["title"]
-            if source.platform == Platform.MATRIX and allow_all:
-                origin = self._gateway_session_origin_for_id(str(s.get("id") or ""))
-                if origin:
-                    title = f"{title} — {origin.chat_name or origin.chat_id}"
-            preview = s.get("preview", "")[:40]
-            preview_part = t("gateway.resume.list_preview_suffix", preview=preview) if preview else ""
-            lines.append(t("gateway.resume.list_item_numbered", index=idx, title=title, preview_part=preview_part))
-        if scope_note:
-            lines.append(scope_note)
-        lines.append(t("gateway.resume.list_footer_numbered"))
-        return "\n".join(lines)
-
-    async def _handle_sessions_command(self, event: MessageEvent) -> str:
-        """Handle /sessions — list previous sessions for gateway chats."""
-        store = getattr(self, "persistence", None)
-        if store is None:
-            return self._session_db_unavailable_reply()
-        from hermes_cli.session_listing import (
-            format_gateway_session_listing, parse_session_listing_args, query_session_listing)
-        try:
-            include_all, include_unnamed, target, search_query = parse_session_listing_args(
-                event.get_command_args().strip())
-        except ValueError as exc:
-            return t("gateway.resume.parse_error", error=exc)
-        if search_query == "":
-            return t("gateway.sessions.usage_search")
-        if target:
-            return await self._handle_resume_command(dataclasses.replace(event, text=f"/resume {target}"))
-        source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
-        session_key = self._session_key_for_source(source)
-        # `/sessions all` is admin-only like `/resume --all` (else any caller could enumerate other
-        # origins' ids/titles/previews); a non-admin gets explicit feedback, not a silent narrowing.
-        cross_origin = include_all and self._resume_caller_is_admin(source)
-        scope_notice = None
-        if include_all and not cross_origin:
-            scope_notice = t("gateway.sessions.all_requires_admin")
-        current_entry = await self.async_session_store.get_or_create_session(source)
-        rows = await asyncio.to_thread(
-            query_session_listing, store, persistence=store,
-            source=source.platform.value if source.platform else None,
-            session_key=None if cross_origin else session_key,
-            current_session_id=current_entry.session_id, include_current_session=True,
-            include_all_sources=cross_origin, include_unnamed=include_unnamed,
-            search_query=search_query,
-            # Search filters in SQL: over-fetch so origin-invisible matches don't consume the page.
-            limit=50 if search_query else 10, exclude_sources=["tool"])
-        if not cross_origin:
-            rows = [row for row in rows if await self._resume_row_visible(source, row, allow_all=False)]
-        rows = rows[:10]
+            if cross_origin:
+                for row in rows:
+                    if origin := self._gateway_session_origin_for_id(str(row.get("id") or "")):
+                        row["title"] = f"{row.get('title') or '—'} — {origin.chat_name or origin.chat_id}"
         if search_query:
             title = t("gateway.sessions.title_matching", query=search_query)
         else:
             title = t("gateway.sessions.title_all" if include_unnamed else "gateway.sessions.title_named")
-        return format_gateway_session_listing(rows, include_source=cross_origin, title=title,
-                                              notice=scope_notice)
+        words = " ".join(word for word, on in (("all", allow_all), ("full", include_unnamed)) if on)
+        return format_gateway_session_listing(
+            rows, include_source=cross_origin, title=title, notice=scope_notice,
+            resume_command=None if search_query else f"/resume {words}".rstrip())
 
     # ----------------------------------------------------------------------- /branch
 
@@ -1403,7 +1379,7 @@ class GatewaySessionCommandsMixin:
         with contextlib.suppress(Exception):
             _origin = (current_entry.origin or source) if in_place else dest_source
             _branch_origin = _json.loads(_json.dumps(_origin.to_dict()))
-        # ``_branched_from`` keeps the branch visible in /resume and /sessions after the parent is
+        # ``_branched_from`` keeps the branch visible in /resume after the parent is
         # reopened and re-ended. ALL routing columns go in at CREATE time: a crash before
         # switch_session() records the peer would otherwise leave the branch unroutable.
         # The child sends the parent's exact system prompt: a row without one makes the branch's

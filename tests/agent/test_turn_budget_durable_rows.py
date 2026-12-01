@@ -19,8 +19,8 @@ import pytest
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import store_location
 from tests.fixtures.storage_read import conversation
-from tools.budget_config import BudgetConfig
-from tools.tool_result_storage import PERSISTED_OUTPUT_TAG
+from tools.results import BudgetConfig
+from tools.results import PERSISTED_OUTPUT_TAG
 
 _LARGE = "L" * 4_000
 

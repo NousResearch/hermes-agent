@@ -9,7 +9,7 @@ from gateway.session_context import clear_session_vars
 from gateway.wake import persist_delegation_delivery
 from tests.fixtures.storage_read import transcript_rows
 from tests.fixtures.storage_seed import seed_session
-from tools.delegate_tool_dispatch import _resolve_async_wake_sid
+from agent.subagents.batch import _resolve_async_wake_sid
 
 
 @pytest.mark.asyncio

@@ -546,4 +546,8 @@ def prepare_api_runtime(model, runtime_kwargs):
         route=route, session_model=options.get('session_model'),
         confirmed_runtime_lock=bool(options.get('confirmed_runtime_lock')),
         gateway_session_key=None, session_id=None)
+    if options.get('confirmed_runtime_lock'):
+        # The lock's provider as the catalog resolved it (a named ``providers:`` entry -> ``custom``):
+        # the settled turn is checked against this, not the request's alias (#148601).
+        current['resolved_runtime'] = {'provider': runtime_kwargs.get('provider') or ''}
     return model, runtime_kwargs

@@ -16,7 +16,7 @@ import uuid
 from typing import Any, Dict, Optional
 
 from tools.environments.base import BaseEnvironment, touch_activity_if_due
-from tools.interrupt import is_interrupted
+from tools.context import is_interrupted
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from tools.terminal_tool_sudo_askpass import fill_timeout_token
 

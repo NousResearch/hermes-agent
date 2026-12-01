@@ -14,7 +14,8 @@ import pytest
 
 from hermes_cli import managed_scope
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from tools import credential_files, env_passthrough, url_safety
+from tools import credential_files, env_passthrough
+from utils import url_safety
 
 _MANAGED_CONFIG = """\
 security:

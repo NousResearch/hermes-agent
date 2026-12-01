@@ -274,7 +274,7 @@ class TestStartRun:
                 mock_agent = MagicMock()
 
                 def _capture_run(user_message=None, conversation_history=None, task_id=None):
-                    from tools.async_delegation import _current_origin_session_id
+                    from agent.subagents.background import _current_origin_session_id
 
                     captured["origin_session_id"] = _current_origin_session_id()
                     return {"final_response": "done"}

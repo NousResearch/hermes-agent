@@ -41,13 +41,15 @@ def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
 def is_demoted_stub(content: str) -> bool:
     """True for a tail tool result already replaced by ``_lean_recovery_stub`` (plus an optional reload marker),
     or for a prune stub naming its archived original (re-summarizing it would drop the only pointer back)."""
-    from tools.tool_result_storage import has_archive_pointer
+    from tools.results import has_archive_pointer
     return len(content) < 1_000 and _DEMOTED_STUB_RE.match(content) is not None or has_archive_pointer(content)
 
 
 def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> str:
     """One-line replacement for a demoted tail tool result."""
-    hint = f" Recover with session_search(query=..., session_id='{session_id}')" if session_id else ""
+    # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
+    hint = (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
+            if session_id else "")
     return (
         f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
         f"chars preserved in session history.{hint}]"
@@ -108,7 +110,7 @@ def demote_stale_tail_tools(
         result[i] = _rewritten(msg, stub)
         demoted += 1
     if demoted:  # the demoted originals are saved and named like the window's prune stubs
-        from tools.tool_result_storage import archive_compaction_drops
+        from tools.results import archive_compaction_drops
 
         result, _, kept = archive_compaction_drops(messages, result, session_id)
         demoted -= kept

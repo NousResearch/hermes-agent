@@ -4,8 +4,8 @@
 ladder can still fall back (stored token, fallback_chain). Swallowing it at DEBUG left the goal
 loop reporting ``judge error: RuntimeError`` while the real cause was an ``invalid_grant`` refresh
 (#42177). This module remembers the latest failure so the ladder's raise and the goal judge can
-name it, and logs each distinct message once: WARNING when a credential failed, DEBUG when Hermes
-was never logged into Nous.
+name it, and logs each distinct message once per level: WARNING when a credential failed, DEBUG
+when Hermes was never logged into Nous.
 """
 
 import contextlib

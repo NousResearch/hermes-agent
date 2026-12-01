@@ -232,7 +232,7 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> bool:
 
 def _wire_callbacks(sid: str):
     from tools.terminal_tool import set_sudo_password_callback
-    from tools.terminal_tool_sudo import get_sudo_prompt_command
+    from terminal_backends.sudo import get_sudo_prompt_command
     from gateway.run import _redact_approval_command
     from tools.skills_tool import set_secret_capture_callback
     from tools.project_tools import set_project_workspace_callback

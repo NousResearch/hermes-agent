@@ -28,7 +28,7 @@ from agent.skill_utils import (
     iter_skill_index_files, parse_frontmatter, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list,
 )
-from tools.threat_patterns import scan_for_threats as _scan_for_threats
+from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -819,7 +819,7 @@ def _tenv_read(name: str, default: str = "") -> str:
     the active profile's settings (raw os.getenv could read a previous profile's value).
     Only an import failure falls back — an active refusal scope must raise."""
     try:
-        from tools.terminal_scope import terminal_env
+        from terminal_backends.terminal_scope import terminal_env
     except ImportError:
         return os.getenv(name, default)
     return terminal_env(name, default)
@@ -838,8 +838,8 @@ _BACKEND_PROBE_CMD = (
 
 def _run_backend_probe(env_type: str, terminal_tool) -> str:
     """Execute the probe command inside a freshly built backend; "" when it yields nothing."""
-    from tools.terminal_tool_backends import _container_config_from_config, _create_environment, _ssh_config_from_config
-    from tools.terminal_tool_lifecycle import _cleanup_env
+    from terminal_backends.backends import _container_config_from_config, _create_environment, _ssh_config_from_config
+    from terminal_backends.lifecycle import _cleanup_env
 
     config = terminal_tool._get_env_config()
     # Same container_config shaper as the live terminal path: a private copy of the key table here
@@ -971,7 +971,7 @@ def _bot_screen_hint() -> str:
     bot_desktop module or an unreadable lease must not break prompt construction. ``""`` when
     no screen is running, so the block simply drops out of the environment hints."""
     try:
-        from tools.bot_desktop import lease as _bd_lease, runtime as _bd_runtime
+        from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
         return bot_screen_note(True, _bd_runtime.published_env().get("DISPLAY"), _bd_lease.get().holder)
     except Exception:
         return ""
@@ -1549,7 +1549,7 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         if content:
             # Plugin-era desktop builds appended a frozen Bot Mode roster to SOUL.md; the server
             # now injects the live section in Bot Chat only, so the copy is dead weight everywhere.
-            from tools.bot_mode_probe import strip_legacy_protocol
+            from bots.roster_probe import strip_legacy_protocol
             content = strip_legacy_protocol(content).strip()
         if not content:
             return None

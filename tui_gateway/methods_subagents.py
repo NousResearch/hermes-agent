@@ -77,7 +77,7 @@ def _live_work_owners():
     ``HERMES_SESSION_ID``) and its routing ``session_key``, which on the gateway path is a route
     (``agent:main:local:dm:...``), never a stored id."""
     from agent.subagents.registry import _active_subagents, _active_subagents_lock
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     with _active_subagents_lock:
         owners = [("subagents", (str(r.get("owner_agent_session_id") or ""), ""))

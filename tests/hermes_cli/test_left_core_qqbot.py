@@ -165,7 +165,7 @@ def test_core_s_old_disable_still_disables_the_installed_plugin(name):
 
 def test_child_processes_keep_the_qq_strip_set_core_had():
     """With the plugin absent, children lose the QQ names core's manifest made them lose."""
-    from tools.environments import local_env_policy as policy
+    from terminal_backends import local_env_policy as policy
     assert {"QQ_CLIENT_SECRET", "QQ_STT_API_KEY"} <= policy._ADAPTER_SECRET_ENV & policy._ALWAYS_STRIP_KEYS
     assert {"QQ_APP_ID", "QQ_CLIENT_SECRET", "QQ_ALLOWED_USERS", "QQBOT_HOME_CHANNEL"} <= \
         policy._HERMES_PROVIDER_ENV_BLOCKLIST
@@ -180,7 +180,7 @@ def test_yuanbao_tools_stay_off_in_qqbot_sessions():
 def test_qq_gates_stay_profile_gates_with_the_plugin_absent(name):
     """``QQ_*`` and ``QQBOT_*`` gates stayed out of another profile's children while core shipped QQ Bot
     (``Platform.QQBOT`` named the prefix); the row keeps that while the plugin is absent."""
-    from tools.environments.local_env_policy import is_profile_gate_env
+    from terminal_backends.local_env_policy import is_profile_gate_env
     assert is_profile_gate_env(name) is True
 
 

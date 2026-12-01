@@ -9,7 +9,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
 from tests.gateway.test_stop_ends_background_delegations import _Adapter
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 pytestmark = pytest.mark.platforms("posix")
 

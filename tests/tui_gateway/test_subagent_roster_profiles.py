@@ -15,7 +15,7 @@ def two_profiles(tmp_path, monkeypatch):
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
     from agent.subagents import registry as reg
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     from tui_gateway import launch_profile_policy, server
 
     launch = tmp_path / "launch-home"
@@ -43,7 +43,7 @@ def two_profiles(tmp_path, monkeypatch):
     monkeypatch.setattr(process_registry, "get", procs.get)
 
     def spawn(pid, *, parent="", key=ROUTE):
-        from tools.process_registry import ProcessSession
+        from terminal_backends.process_registry import ProcessSession
         procs[pid] = ProcessSession(id=pid, command="sleep 90", session_key=key, parent_session_id=parent)
 
     def roster(profile=None):

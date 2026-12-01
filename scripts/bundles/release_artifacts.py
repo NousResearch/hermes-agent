@@ -21,8 +21,9 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable
 from urllib.parse import unquote
 
+from scripts.bundles.msix_autoupdate import VERDICT_NAME as AUTOUPDATE_VERDICT, attested as autoupdate_attested
 from scripts.releases import lanes as lane_set
-from scripts.releases.stable import read_admitted_candidate, accepted_smoke_results, validate_candidates
+from scripts.releases.stable import read_admitted_candidate, accepted_smoke_results, is_commit_claim, validate_candidates
 from scripts.termux.deb_version import deb_version_for_tag
 
 if TYPE_CHECKING:
@@ -477,6 +478,11 @@ def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
 ALL_HANDOFFS = ("win32-x64", "win32-arm64", "darwin-arm64", "termux", "windows-universal")
 
 
+def _is_candidate_metadata(name: str) -> bool:
+    """Handoff rows the candidate job downloads and reads; every other row is a published file."""
+    return name.startswith("metadata-") or name == AUTOUPDATE_VERDICT
+
+
 def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
              *, smoke_results: dict, release_epoch: int, archive: str,
              lanes: Iterable[str]) -> dict:
@@ -512,22 +518,28 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
     # Package bytes stay bound by their receipt digests; publish() downloads and
     # checks them, and the universal bundle's identity, before anything goes live.
     rows = []
+    autoupdate_verdict = None
     for name, receipt in sorted(by_name.items()):
-        if name.startswith("metadata-"):
+        if _is_candidate_metadata(name):
             file = root / name
             if not file.is_file() or sha256_file(file) != receipt["sha256"]:
                 raise ValueError(f"Candidate local digest mismatch: {name}")
-            rows.append(json.loads(file.read_text(encoding="utf-8-sig")))
+            parsed = json.loads(file.read_text(encoding="utf-8-sig"))
+            if name == AUTOUPDATE_VERDICT:
+                autoupdate_verdict = parsed
+            else:
+                rows.append(parsed)
     universal_name = None
+    per_arch_bundles: dict[str, str] = {}
     if "windows" in lanes:
-        universal_name, _ = select_windows_bundles(by_name)
+        universal_name, per_arch_bundles = select_windows_bundles(by_name)
     elif any(name.endswith(".msixbundle") and not name.startswith("Store-") for name in by_name):
         raise ValueError("Candidate carries a signed Windows bundle the claim did not build")
     stores = [name for name in by_name if name.endswith(".msixbundle") and name.startswith("Store-")]
     if len(stores) != ("windows-store" in lanes):
         raise ValueError("Candidate Store bundle differs from the claim's windows-store lane")
     files = [{**row, "url": f"{public_base.rstrip('/')}/{staging_key_for(archive, name)}"}
-             for name, row in sorted(by_name.items()) if not name.startswith("metadata-")]
+             for name, row in sorted(by_name.items()) if not _is_candidate_metadata(name)]
     by_name = {item["path"]: item for item in files}
     packages = []
     for row in rows:
@@ -540,6 +552,39 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
     result = {"schema": 2, "tag": tag, "commit": commit, "releaseEpoch": release_epoch,
               "archive": archive,
               "packages": packages, "files": files, "smoke_results": smoke_results}
+    win_rows = [row for row in packages if row["platform"] == "windows"]
+    # A commit claim publishes to no channel, so there is no feed to inspect its bundles against.
+    if per_arch_bundles and universal_name and len(win_rows) == 2 and not is_commit_claim(tag):
+        win_channel = release_channel(tag)
+        base = public_base.rstrip("/")
+        feed_uri = f"{base}/releases/win32/{win_channel}/{win_channel}.appinstaller"
+        bundle_uri = (
+            f"{base}/releases/win32/canary/{universal_name}"
+            if win_channel == "canary"
+            else f"{base}/releases/tag/{archive}/{universal_name}"
+        )
+        # The bundle job inspected the signed bytes; their receipt digests bind its facts to them.
+        if all(
+            autoupdate_attested(
+                autoupdate_verdict,
+                arch=row["arch"],
+                sha256=by_name[per_arch_bundles[row["arch"]]]["sha256"],
+                expected_feed_uri=feed_uri,
+                expected_bundle_uri=bundle_uri,
+                expected_identity=row["identity"],
+                expected_publisher=row["publisher"],
+                expected_version=row["version"],
+            )
+            for row in win_rows
+        ):
+            result["windowsAutoUpdate"] = {
+                "channel": win_channel,
+                "version": win_rows[0]["version"],
+                "digests": {
+                    arch: by_name[per_arch_bundles[arch]]["sha256"]
+                    for arch in ("x64", "arm64")
+                },
+            }
     validate_candidates(result, tag, commit, public_base, release_epoch, archive=archive)
     present = {f"{row['platform']}/{row['arch']}" for row in packages}
     if present != set(lane_set.TARGET_LANE) - absent:

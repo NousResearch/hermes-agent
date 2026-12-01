@@ -817,9 +817,9 @@ def test_real_binding_correlates_plugin_approval_denial_to_tool_metric(
     monkeypatch,
 ):
     from hermes_cli.observability.shared_metrics import SharedMetricsStore
-    from tools import approval
-    from tools import approval_prompt
-    from tools import approval_context
+    from approval import gate as approval
+    from approval import prompt as approval_prompt
+    from approval import context as approval_context
 
     assert real_binding_runtime._native is not None
     base = {

@@ -452,7 +452,7 @@ def _isolate_hermes_home(_hermetic_environment):
 def _reset_foreground_exit_fence():
     """A test that drives a hard-exit path raises the one-way foreground-spawn fence; lower it after."""
     yield
-    if (base := sys.modules.get("tools.environments.base")) is not None:
+    if (base := sys.modules.get("terminal_backends.environment")) is not None:
         base._exit_fenced = False
 
 
@@ -782,7 +782,7 @@ def _state_db_write_guard(request, monkeypatch):
 #
 # The skill ``test-suite-cascade-diagnosis`` documents the cascade patterns
 # this replaces; the running example was ``test_command_guards`` failing
-# 12/15 CI runs because ``tools.approval._session_approved`` carried
+# 12/15 CI runs because ``approval.gate._session_approved`` carried
 # approvals from one test's session into another's.
 
 

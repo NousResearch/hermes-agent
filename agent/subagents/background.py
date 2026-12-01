@@ -485,7 +485,7 @@ def sweep_orphaned_completions(target_queue, *, now: Optional[float] = None) -> 
     recover_abandoned_delegations()
     now = time.time() if now is None else now
     home = hermes_home_key(get_hermes_home())
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     live = _queued_completion_ids(target_queue, process_registry.completion_queue)
     with _orphan_lock:
         offered = frozenset(delegation_id for key, delegation_id in _offered if key == home)
@@ -854,7 +854,7 @@ def _dispatch_admitted(
     # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
     executor = _get_executor(max(max_async_children, live_units))
 
-    from tools.approval_notify_lease import acquire, run as run_with_notify_lease
+    from approval.notify_lease import acquire, run as run_with_notify_lease
     lease = acquire(session_key)
     with _records_lock:
         record["_approval_lease"] = lease
@@ -1074,7 +1074,7 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
     ``_persist_completion`` re-scrubs with force for the durable row (and the worker IPC)."""
     label = " batch" if record.get("is_batch") else ""
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
     except Exception as exc:  # pragma: no cover  # health: allow BLE001 -- a worker thread logs the lost result
         logger.error(f"Async delegation{label} %s finished but process_registry import failed; "
                      "result lost: %s", record.get("delegation_id"), exc)
@@ -1112,7 +1112,7 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
             return
         snapshot = dict(record)
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
     except Exception as exc:  # pragma: no cover
         logger.error("Async delegation batch %s: task failure notice dropped (process_registry import): %s", delegation_id, exc)
         return

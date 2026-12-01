@@ -33,6 +33,65 @@ def _origin_json(source) -> Optional[str]:
 class SessionRecoveryMixin:
     """SessionStore durable-row recovery and the SQLite side of routing transitions."""
 
+    def _poisoned_route_owner(self, session_key: str, session_id: str) -> Optional[str]:
+        """The chat session a delegate child took *session_key*'s route from, or None. Read-only.
+
+        Before #136225 a child's completion re-pinned the chat route onto the child with
+        ``switch_session``, which ended the chat's own session ``session_switch``. The route self-heal
+        now moves the chat off the child (``_is_session_ended_in_db``), but peer recovery refuses that
+        ended row and the user got a fresh conversation. The owner is proven only when: the child's
+        ``_delegate_from`` chain reaches a non-delegate row on this same route key; that row is live or
+        ended ``session_switch`` after the child started (the takeover's own stamp, not an earlier
+        boundary); and the route sat on no other chat row of the key after it: none is live, started
+        after it, or ended after it (a /new, or a /resume to another conversation, makes that one the
+        chat's, so the chat gets a fresh session as before). Every read raises on a store failure, which
+        the callers take before touching the route, so the next message retries the proof rather than
+        forking the chat. The adopting caller reopens the owner; the child's row is never touched.
+        """
+        from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS
+        from gateway.session_lifecycle import is_delegate_child_row
+        from persistence.conversation.sessions import SessionQuery, SessionWindow
+        store = self._persistence_for_key(session_key)
+        if store is None:
+            return None
+        child = store.sessions.get(session_id)
+        if child is None or not is_delegate_child_row(child.as_session_row()):
+            return None
+        chain, row = {session_id}, child
+        while row is not None and is_delegate_child_row(row.as_session_row()):
+            parent = row.model_config.get("_delegate_from")
+            if not isinstance(parent, str) or parent in chain or len(chain) > _MAX_DELEGATE_PROVENANCE_HOPS:
+                return None
+            chain.add(parent)
+            row = store.sessions.get(parent)
+        if row is None or row.session_key != session_key or row.started_at > child.started_at:
+            return None
+        if row.ended_at is not None and (row.end_reason != "session_switch" or row.ended_at < child.started_at):
+            return None
+        on_key = store.sessions.list_sessions(
+            SessionQuery(session_key=session_key, include_children=True, project_compression_tips=False,
+                         include_archived=True, include_hidden=True),
+            SessionWindow(limit=None), compact_rows=True)
+        owner_end = row.ended_at
+        for other in (entry.session for entry in on_key):
+            if (other.session_id in chain or other.session_key != session_key
+                    or is_delegate_child_row(other.as_session_row())):
+                continue
+            if (other.ended_at is None or other.started_at > row.started_at
+                    or (owner_end is not None and other.ended_at > owner_end)):
+                return None
+        return row.session_id
+
+    @staticmethod
+    def _owner_route_entry(entry, owner: str):
+        """*entry*, a route a delegate child took over, handed back to its chat session *owner*: the
+        route's own settings (model override, /yolo, name, origin) and none of the child's turn state.
+        The child's crash-left active-turn marker would resume the chat at startup, and a /stop
+        suspension taken while the route named the child would end the chat's reopened row."""
+        from dataclasses import replace
+        return replace(entry, session_id=owner, active_turn_token=None, active_turn_started_at=None,
+                       resume_pending=False, resume_reason=None, last_resume_marked_at=None, suspended=False)
+
     def _resolve_profile_for_key(self, source: Optional[SessionSource] = None) -> Optional[str]:
         """Profile namespace for session keys: None when multiplexing is off (legacy
         ``agent:main``), else the pinned identity's runtime profile, ``source.profile`` or the

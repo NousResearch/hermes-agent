@@ -895,6 +895,8 @@ gateway:
     db_fts_corrupt: "⚠️ 세션 데이터베이스가 검색 인덱스(FTS5)에 한정된 손상 오류를 보고했어요. 메시지 테이블은 손상되지 않았어요. 수리될 때까지 메시지가 저장되지 않을 수 있어요: `hermes {profile_arg}doctor --fix`를 실행한 뒤 게이트웨이를 재시작하세요. `hermes {profile_arg}doctor`가 손상을 확인하지 않는 한 복구 도구를 실행하거나 백업을 복원하지 마세요."
     db_then_restart: "{action} 그런 다음 `hermes {profile_arg}gateway restart`를 실행하세요."
     db_unavailable: "⚠️ 세션 데이터베이스를 사용할 수 없어요 — 메시지가 저장되지 않을 수 있고 /resume이 비어 있을 거예요. 원인: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ 이 게이트웨이의 Nous Portal 로그인이 {when}에 만료됩니다(약 {days}일 남음). 그 후에는 여기서 Nous 모델과 Tool Gateway 도구가 작동하지 않습니다. 갱신하려면 다이렉트 메시지로 /login을 보내거나 호스트에서 `hermes auth add nous --type oauth`를 실행하세요."
   cron_store:
     unwritable: "⚠️ cron 저장소 {store}에 {since}부터 쓸 수 없습니다 ({error}). 다시 쓸 수 있을 때까지 예약된 작업을 건너뜁니다. 해결: {fix}."
     recovered: "✅ cron 저장소 {store}에 다시 쓸 수 있습니다. 건너뛴 실행 {skipped}건, 작업마다 한 번씩 따라잡습니다."

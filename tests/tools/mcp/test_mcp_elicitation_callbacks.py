@@ -71,7 +71,7 @@ class TestElicitationCallbackBridge:
                 return "accept"
 
             with patch(
-                "tools.approval_prompt.request_elicitation_consent",
+                "approval.prompt.request_elicitation_consent",
                 side_effect=fake_consent,
             ):
                 result = asyncio.run(handler(context=None, params=_form_params()))
@@ -111,7 +111,7 @@ class TestElicitationCallbackBridge:
                 return await asyncio.to_thread(terminal_tool._get_approval_callback)
 
             with patch(
-                "tools.approval_prompt.request_elicitation_consent",
+                "approval.prompt.request_elicitation_consent",
                 return_value="accept",
             ):
                 leftover = asyncio.run(_elicit_then_probe_the_same_worker())
@@ -130,7 +130,7 @@ class TestElicitationCallbackBridge:
         params = _form_params()
 
         with patch(
-            "tools.approval_prompt.request_elicitation_consent", return_value="accept"
+            "approval.prompt.request_elicitation_consent", return_value="accept"
         ) as m:
             result = asyncio.run(handler(context=None, params=params))
 
@@ -178,7 +178,7 @@ class TestElicitationCallbackBridge:
             call_callbacks=lambda: installs,
         )
         with patch(
-            "tools.approval_prompt.request_elicitation_consent",
+            "approval.prompt.request_elicitation_consent",
             side_effect=fake_consent,
         ):
             result = asyncio.run(handler(context=None, params=_form_params()))

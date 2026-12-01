@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from tools.bot_desktop import placement
+from bots.desktop import placement
 from browser import launcher
 from browser import lightpanda as browser_lightpanda
 from browser import session as bs
@@ -32,7 +32,7 @@ def _no_running_real_profile_browser(monkeypatch):
 def _fresh_local_launch(monkeypatch) -> list:
     """The session layer's fresh-browser path with the launcher stubbed; returns ``(key, kwargs)`` per launch."""
     launches: list = []
-    monkeypatch.setattr("tools.bot_desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
+    monkeypatch.setattr("bots.desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
     monkeypatch.setattr(bs, "ensure_screen_for_headed_chromium", lambda: None)
     monkeypatch.setattr(browser_lightpanda, "using_lightpanda_engine", lambda: False)
     monkeypatch.setattr(launcher, "launch_chromium", lambda key, **kw: launches.append((key, kw)) or (

@@ -1,6 +1,6 @@
 """Tests for pre_approval_request / post_approval_response plugin hooks.
 
-These hooks fire in tools/approval.py::check_all_command_guards whenever a
+These hooks fire in approval/gate.py::check_all_command_guards whenever a
 dangerous command needs user approval. They are observer-only (return values
 ignored) and must fire on BOTH the CLI-interactive path and the async gateway
 path, so external tools like macOS notifiers can be alerted regardless of
@@ -10,12 +10,12 @@ from unittest.mock import patch
 
 import pytest
 
-import tools.approval as approval_module
-from tools import approval_context
-from tools import approval_smart
-from tools.approval import check_all_command_guards, check_execute_code_guard, clear_session
-from tools.approval_context import set_current_session_key
-from tools.approval_prompt import request_elicitation_consent
+import approval.gate as approval_module
+from approval import context as approval_context
+from approval import smart as approval_smart
+from approval.gate import check_all_command_guards, check_execute_code_guard, clear_session
+from approval.context import set_current_session_key
+from approval.prompt import request_elicitation_consent
 from tools.file_tools_write_guards import _request_protected_instruction_approval
 
 
@@ -23,8 +23,8 @@ from tools.file_tools_write_guards import _request_protected_instruction_approva
 def isolated_session(monkeypatch, tmp_path):
     """Give each test a fresh session_key, clean approval-state, and isolated
     HERMES_HOME so the real user's command_allowlist doesn't leak in."""
-    import tools.approval as _am
-    from tools import approval_context
+    import approval.gate as _am
+    from approval import context as approval_context
 
     session_key = "test:session:approval_hooks"
     token = set_current_session_key(session_key)

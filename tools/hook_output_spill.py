@@ -90,7 +90,7 @@ def spill_if_oversized(
     saved_path: Optional[str] = None
     try:
         spill_dir = _resolve_spill_dir(cfg.get("directory"), session_id)
-        from tools.spill_safety import ensure_spill_dir, write_text_exclusive
+        from utils.spill_safety import ensure_spill_dir, write_text_exclusive
         # Hook context may embed raw secrets: private perms + exclusive,
         # symlink-refusing create (the per-session dir is predictable).
         ensure_spill_dir(spill_dir, private=True)

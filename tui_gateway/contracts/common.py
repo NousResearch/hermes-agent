@@ -208,7 +208,7 @@ TERMINAL_SUBAGENT_STATUSES = frozenset({
 
 
 class PendingApproval(OpenModel):
-    """One unresolved ``tools/approval.py`` gateway queue entry as ``server._approval_request_payload``
+    """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
 
     request_id: str | None = None

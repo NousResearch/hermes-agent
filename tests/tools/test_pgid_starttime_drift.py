@@ -2,7 +2,7 @@
 
 The #43044 PID-reuse guards introduced by #131910 compared the spawn-time start-time
 baseline with a later reading using exact ``==``/``!=``:
-``tools.environments.local._leader_is_ours`` (terminal group teardown) and
+``terminal_backends.local._leader_is_ours`` (terminal group teardown) and
 ``tools.mcp.lifecycle._signal_mcp_process`` (stdio MCP orphan reaper).  Same-host
 readings drift ~1 s on macOS (``kern.boottime`` adjustment, #117505) and
 ``gateway.status`` ships ``start_time_fingerprints_match`` (tolerance 200 ticks ≈ 2 s)
@@ -59,7 +59,7 @@ def test_local_group_kill_survives_start_time_drift(monkeypatch, killpg_calls):
     """~1 s drift between the recorded baseline and the later read must NOT make the
     guard refuse to kill a live, legitimately-owned process group."""
     monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: RECORDED + 100)
-    from tools.environments.local import _kill_process_group_posix
+    from terminal_backends.local import _kill_process_group_posix
 
     _kill_process_group_posix(_fake_proc())
 
@@ -70,7 +70,7 @@ def test_local_guard_still_refuses_recycled_pgid(monkeypatch, killpg_calls):
     """A start time far outside the drift tolerance means the PID/PGID was recycled:
     never signal the stale number (#43044)."""
     monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: RECORDED + 500000)
-    from tools.environments.local import _kill_process_group_posix
+    from terminal_backends.local import _kill_process_group_posix
 
     _kill_process_group_posix(_fake_proc())
 
@@ -81,7 +81,7 @@ def test_local_guard_unreadable_start_time_live_leader_is_best_effort(monkeypatc
     """An unreadable current start time for a still-live leader keeps the legacy
     best-effort kill, and so does a gone leader: POSIX never reuses a PGID while a
     group member lives, so its reparented grandchildren must still be reached."""
-    from tools.environments.local import _kill_process_group_posix, _leader_is_ours
+    from terminal_backends.local import _kill_process_group_posix, _leader_is_ours
 
     monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: None)
     monkeypatch.setattr("gateway.status._pid_exists", lambda pid: True)

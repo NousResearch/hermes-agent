@@ -75,6 +75,7 @@ vi.mock('@/store/artifacts', () => ({ clearArtifactRegistry: vi.fn() }))
 vi.mock('@/store/cron', () => ({ invalidateCronJobsRequests: vi.fn(), setCronJobs: vi.fn() }))
 vi.mock('@/store/layout', () => ({ resetSessionsLimit: vi.fn() }))
 vi.mock('@/store/live-sync', () => ({ resetLiveSync: vi.fn() }))
+vi.mock('@/store/onboarding-run', () => ({ resetPendingOnboardingDecision: vi.fn() }))
 vi.mock('@/store/session-control', () => ({ clearAllSessionControl: vi.fn() }))
 vi.mock('@/store/session-pin-sync', () => ({ resetSessionPinMirror: vi.fn() }))
 vi.mock('@/store/session-states', async () => {

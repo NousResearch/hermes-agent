@@ -404,10 +404,13 @@ def cmd_status(args) -> None:
             for key, val in display_config.items():
                 print(f"    {key}: {val}")
 
-        from plugins.memory import parked_provider_notice
+        from plugins.memory import missing_dependencies_notice, parked_provider_notice
         parked = parked_provider_notice(provider_name)
+        missing = missing_dependencies_notice(provider_name)
         if parked:
             print(f"\n  Plugin:    turned off ✗\n  {parked}")
+        elif missing and not (provider and provider.is_available()):
+            print(f"\n  Plugin:    installed, dependencies missing ✗\n  {missing}")
         elif provider:
             print("\n  Plugin:    installed ✓")
             if provider.is_available():

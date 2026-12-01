@@ -297,6 +297,15 @@ export function parseShareEmails(text: string): { emails: string[]; invalid: str
   return { emails: emails.slice(0, SHARE_PREFILL_MAX), invalid }
 }
 
+/** The Share panel's chips with the addresses in `text` added (new ones only, under the same cap), and
+ *  what in `text` is not an address, to stay typed. */
+export function addShareEmails(current: readonly string[], text: string): { emails: string[]; invalid: string[] } {
+  const parsed = parseShareEmails(text)
+  const emails = [...current, ...parsed.emails.filter(email => !current.includes(email))]
+
+  return { emails: emails.slice(0, SHARE_PREFILL_MAX), invalid: parsed.invalid }
+}
+
 export interface HostedArtifactShareHandoff {
   id: string
   title: string

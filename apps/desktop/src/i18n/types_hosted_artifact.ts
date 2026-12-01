@@ -59,7 +59,11 @@ export interface HostedArtifactCopy {
   shareDialogTitle: (title: string) => string
   sharePeopleLabel: string
   sharePeoplePlaceholder: string
+  /** The people field once it holds at least one address. */
+  sharePeopleMorePlaceholder: string
   sharePeopleHint: string
+  /** The remove button on one address in the people field. */
+  shareRemoveEmail: (email: string) => string
   shareOrgSwitch: string
   /** Shown when the panel opened with what the agent asked for. */
   shareSuggested: string

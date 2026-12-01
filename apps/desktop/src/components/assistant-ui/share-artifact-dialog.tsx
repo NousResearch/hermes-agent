@@ -1,8 +1,9 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useId, useState } from 'react'
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react'
 
 import { type HostedArtifactSharingCounts, shareHostedArtifactWithOrg } from '@/api/hosted-artifacts'
 import { Button } from '@/components/ui/button'
+import { controlVariants } from '@/components/ui/control'
 import {
   Dialog,
   DialogContent,
@@ -11,13 +12,14 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import type { HostedArtifactCopy } from '@/i18n/types_hosted_artifact'
 import { writeClipboardText } from '@/lib/clipboard'
 import { audienceList } from '@/lib/hosted-artifact-copy'
-import { hostedArtifactShareUrl, parseShareEmails } from '@/lib/hosted-artifacts'
+import { addShareEmails, hostedArtifactShareUrl, parseShareEmails } from '@/lib/hosted-artifacts'
+import { X } from '@/lib/icons'
+import { cn } from '@/lib/utils'
 import {
   $hostedArtifactSharing,
   refreshHostedArtifactSharing,
@@ -139,6 +141,103 @@ async function applyShare(copy: HostedArtifactCopy, choice: ShareChoice): Promis
 }
 
 /**
+ * The people field: each address becomes a chip on Enter, a comma, a space or leaving the field (a
+ * pasted list splits at once), so adding several is plain. What is not an address stays typed, with
+ * the panel's error saying so.
+ */
+function ShareEmailField({
+  copy,
+  draft,
+  emails,
+  id,
+  onChange
+}: {
+  copy: HostedArtifactCopy
+  draft: string
+  emails: readonly string[]
+  id: string
+  onChange: (emails: string[], draft: string, invalid: string[]) => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  // Add the addresses in `text`; `rest` (a half-typed one) stays in the field.
+  const add = (text: string, rest = '') => {
+    const next = addShareEmails(emails, text)
+
+    onChange(next.emails, [...next.invalid, rest].filter(Boolean).join(' '), next.invalid)
+  }
+
+  const onDraftChange = (value: string) => {
+    const tail = value.search(/[^\s,;]*$/)
+
+    if (tail === 0) {
+      onChange([...emails], value, [])
+    } else {
+      add(value.slice(0, tail), value.slice(tail))
+    }
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter' && draft.trim()) {
+      event.preventDefault()
+      add(draft)
+    } else if (event.key === 'Backspace' && !draft && emails.length > 0) {
+      onChange(emails.slice(0, -1), '', [])
+    }
+  }
+
+  return (
+    <div
+      className={cn(controlVariants(), 'flex cursor-text flex-wrap items-center gap-1')}
+      onClick={() => inputRef.current?.focus()}
+    >
+      {emails.map(email => (
+        <span
+          className="inline-flex max-w-full items-center gap-0.5 rounded-full bg-muted py-0.5 pl-2 pr-0.5"
+          data-slot="share-artifact-email"
+          key={email}
+        >
+          <span className="truncate">{email}</span>
+          <button
+            aria-label={copy.shareRemoveEmail(email)}
+            className="grid size-4 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={event => {
+              event.stopPropagation()
+              onChange(
+                emails.filter(other => other !== email),
+                draft,
+                []
+              )
+            }}
+            type="button"
+          >
+            <X className="size-3" />
+          </button>
+        </span>
+      ))}
+      <input
+        autoCapitalize="off"
+        autoComplete="off"
+        autoCorrect="off"
+        autoFocus
+        className="min-w-32 flex-1 border-0 bg-transparent p-0 py-0.5 outline-none placeholder:text-muted-foreground"
+        id={id}
+        // Text, not `email`: an email input trims the trailing space that ends an address here.
+        inputMode="email"
+        onBlur={() => draft.trim() && add(draft)}
+        onChange={event => onDraftChange(event.target.value)}
+        onKeyDown={onKeyDown}
+        placeholder={emails.length > 0 ? copy.sharePeopleMorePlaceholder : copy.sharePeoplePlaceholder}
+        ref={inputRef}
+        spellCheck={false}
+        type="text"
+        value={draft}
+      />
+    </div>
+  )
+}
+
+/**
  * The Share panel: who can see an artifact, in one place. "Everyone in your organisation can view" is
  * applied here, as the user's own click. People typed into the field are invited on the Portal: Save
  * opens its share page with them filled in, and the user clicks Invite there (inviting someone is the
@@ -166,7 +265,8 @@ export function ShareArtifactDialog({
   const copy = t.hostedArtifact
   const fieldId = useId()
   const sharing = useHostedArtifactSharing(open && target ? target.artifactId : null)
-  const [people, setPeople] = useState('')
+  const [emails, setEmails] = useState<string[]>([])
+  const [draft, setDraft] = useState('')
   const [org, setOrg] = useState<boolean | null>(null)
   const [saving, setSaving] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -175,7 +275,8 @@ export function ShareArtifactDialog({
   // Each opening starts from what the agent asked for (if anything) on top of the current sharing.
   useEffect(() => {
     if (open) {
-      setPeople((suggestion?.emails ?? []).join(', '))
+      setEmails(parseShareEmails((suggestion?.emails ?? []).join(' ')).emails)
+      setDraft('')
       setOrg(suggestion?.org === true ? true : null)
       setCopied(false)
       setError(null)
@@ -207,7 +308,8 @@ export function ShareArtifactDialog({
     }
   }
 
-  const typed = parseShareEmails(people)
+  // The chips plus an address still being typed (Save counts it without an Enter first).
+  const typed = addShareEmails(emails, draft)
   const status = target ? (sharing ? sharingLabel(copy, sharing) : copy.shareHint) : copy.shareSavesFirst
 
   const save = async () => {
@@ -216,6 +318,9 @@ export function ShareArtifactDialog({
 
       return
     }
+
+    setEmails(typed.emails)
+    setDraft('')
 
     const orgChanged = orgSwitchChanges(org, target, sharing)
 
@@ -256,15 +361,16 @@ export function ShareArtifactDialog({
           <label className="text-sm font-medium" htmlFor={fieldId}>
             {copy.sharePeopleLabel}
           </label>
-          <Input
-            autoFocus
+          <ShareEmailField
+            copy={copy}
+            draft={draft}
+            emails={emails}
             id={fieldId}
-            onChange={event => {
-              setPeople(event.target.value)
-              setError(null)
+            onChange={(nextEmails, nextDraft, invalid) => {
+              setEmails(nextEmails)
+              setDraft(nextDraft)
+              setError(invalid.length > 0 ? copy.shareInvalidEmails(invalid.join(', ')) : null)
             }}
-            placeholder={copy.sharePeoplePlaceholder}
-            value={people}
           />
           <span className="text-xs text-muted-foreground">{copy.sharePeopleHint}</span>
         </div>
@@ -274,6 +380,17 @@ export function ShareArtifactDialog({
           <Switch checked={orgOn} data-slot="share-artifact-org" onCheckedChange={value => setOrg(value)} />
         </label>
 
+        {target && (
+          <Button
+            className="h-auto justify-self-start p-0"
+            onClick={() => openInBrowser(hostedArtifactShareUrl(target.viewerUrl))}
+            size="sm"
+            variant="link"
+          >
+            {copy.shareMoreOptions}
+          </Button>
+        )}
+
         {suggestion && <span className="text-xs text-muted-foreground">{copy.shareSuggested}</span>}
         {error && (
           <span className="text-xs text-destructive" role="alert">
@@ -281,24 +398,18 @@ export function ShareArtifactDialog({
           </span>
         )}
 
-        <DialogFooter className="items-center sm:justify-between">
-          <span className="flex items-center gap-1">
-            <Button
-              data-slot="share-artifact-copy-link"
-              disabled={saving}
-              onClick={() => void copyLink()}
-              size="sm"
-              variant="ghost"
-            >
-              {copied ? t.common.copied : copy.copyLink}
-            </Button>
-            {target && (
-              <Button onClick={() => openInBrowser(hostedArtifactShareUrl(target.viewerUrl))} size="sm" variant="link">
-                {copy.shareMoreOptions}
-              </Button>
-            )}
-          </span>
-          <span className="flex gap-1.5">
+        {/* Wraps rather than widening the panel: its body scrolls, so a wide row would scroll sideways. */}
+        <DialogFooter className="flex-row flex-wrap items-center justify-between gap-y-2 sm:justify-between">
+          <Button
+            data-slot="share-artifact-copy-link"
+            disabled={saving}
+            onClick={() => void copyLink()}
+            size="sm"
+            variant="ghost"
+          >
+            {copied ? t.common.copied : copy.copyLink}
+          </Button>
+          <span className="ml-auto flex gap-1.5">
             <Button onClick={() => onOpenChange(false)} size="sm" variant="ghost">
               {t.common.cancel}
             </Button>

@@ -8,6 +8,7 @@ import { ShareArtifactDialog, type ShareSuggestion } from './share-artifact-dial
 
 const ID = '01jabcdefghjkmnpqrstvwxyz0'
 const VIEWER = `https://portal.example.test/a/${ID}`
+
 const PRIVATE = {
   groups: 0,
   invites: 0,
@@ -29,6 +30,7 @@ function desktop(shareAnswer: unknown = { ...PRIVATE, org: true }) {
   const api = vi.fn(async (request: ApiRequest) =>
     request.path.startsWith('/api/hosted-artifacts/sharing') ? PRIVATE : shareAnswer
   )
+
   const openExternal = vi.fn().mockResolvedValue(undefined)
   window.hermesDesktop = { api, openExternal } as never
 
@@ -87,10 +89,10 @@ describe('ShareArtifactDialog', () => {
     open()
     await screen.findByText('Only you can see it')
 
-    fireEvent.change(screen.getByPlaceholderText('Add emails, separated by commas'), {
+    fireEvent.change(screen.getByPlaceholderText('name@example.com'), {
       target: { value: 'Dana@Example.com, eli@example.org' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Save and invite on the Portal' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Invite on the Portal' }))
 
     await waitFor(() =>
       expect(openExternal).toHaveBeenCalledWith(`${VIEWER}?share=1&invite=dana%40example.com%2Celi%40example.org`)
@@ -103,7 +105,7 @@ describe('ShareArtifactDialog', () => {
     open()
     await screen.findByText('Only you can see it')
 
-    fireEvent.change(screen.getByPlaceholderText('Add emails, separated by commas'), { target: { value: 'dana' } })
+    fireEvent.change(screen.getByPlaceholderText('name@example.com'), { target: { value: 'dana' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Not an email address: dana')
@@ -117,11 +119,51 @@ describe('ShareArtifactDialog', () => {
     await screen.findByText('Only you can see it')
 
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true')
-    expect((screen.getByPlaceholderText('Add emails, separated by commas') as HTMLInputElement).value).toBe(
-      'dana@example.com'
-    )
+    expect(screen.getByRole('button', { name: 'Remove dana@example.com' })).toBeTruthy()
     expect(screen.getByText('Filled in from your request. Nothing changes until you save.')).toBeTruthy()
     expect(shareCalls(api)).toEqual([])
+  })
+
+  it('turns each address into a chip on a comma, Enter or a paste, and removes them again', async () => {
+    const { openExternal } = desktop()
+    open()
+    await screen.findByText('Only you can see it')
+    const field = screen.getByPlaceholderText('name@example.com') as HTMLInputElement
+
+    fireEvent.change(field, { target: { value: 'dana@example.com,' } })
+    expect(screen.getByRole('button', { name: 'Remove dana@example.com' })).toBeTruthy()
+    expect(field.value).toBe('')
+    expect(field.placeholder).toBe('Add another email')
+
+    fireEvent.change(field, { target: { value: 'eli@example.org' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.change(field, { target: { value: 'fay@example.net; gus@example.com hal@exa' } })
+    expect(field.value).toBe('hal@exa')
+
+    fireEvent.change(field, { target: { value: '' } })
+    fireEvent.keyDown(field, { key: 'Backspace' })
+    expect(screen.queryByRole('button', { name: 'Remove gus@example.com' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove eli@example.org' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Invite on the Portal' }))
+    await waitFor(() =>
+      expect(openExternal).toHaveBeenCalledWith(
+        `${VIEWER}?share=1&invite=dana%40example.com%2Cfay%40example.net`
+      )
+    )
+  })
+
+  it('keeps what is not an address typed, and says so', async () => {
+    desktop()
+    open()
+    await screen.findByText('Only you can see it')
+    const field = screen.getByPlaceholderText('name@example.com') as HTMLInputElement
+
+    fireEvent.change(field, { target: { value: 'dana ' } })
+
+    expect(field.value).toBe('dana')
+    expect(screen.getByRole('alert')).toHaveProperty('textContent', 'Not an email address: dana')
+    expect(screen.queryByRole('button', { name: /^Remove / })).toBeNull()
   })
 
   it('never sends a switch the user left alone, even when who can see it could not be read', async () => {
@@ -135,10 +177,10 @@ describe('ShareArtifactDialog', () => {
     const onOpenChange = open()
     await waitFor(() => expect(api).toHaveBeenCalled())
 
-    fireEvent.change(screen.getByPlaceholderText('Add emails, separated by commas'), {
+    fireEvent.change(screen.getByPlaceholderText('name@example.com'), {
       target: { value: 'dana@example.com' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Save and invite on the Portal' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Invite on the Portal' }))
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
     expect(openExternal).toHaveBeenCalledTimes(1)
@@ -190,10 +232,10 @@ describe('ShareArtifactDialog for a page not saved yet', () => {
     const saveFirst = vi.fn().mockResolvedValue({ artifactId: ID, title: 'Draft', viewerUrl: VIEWER })
     openUnsaved(saveFirst)
 
-    fireEvent.change(screen.getByPlaceholderText('Add emails, separated by commas'), {
+    fireEvent.change(screen.getByPlaceholderText('name@example.com'), {
       target: { value: 'a@example.com' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Save and invite on the Portal' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Invite on the Portal' }))
 
     await waitFor(() => expect(openExternal).toHaveBeenCalledWith(`${VIEWER}?share=1&invite=a%40example.com`))
     expect(saveFirst).toHaveBeenCalledTimes(1)
@@ -223,10 +265,10 @@ describe('ShareArtifactDialog for a page changed since it was saved', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
     expect(saveFirst).not.toHaveBeenCalled()
 
-    fireEvent.change(screen.getByPlaceholderText('Add emails, separated by commas'), {
+    fireEvent.change(screen.getByPlaceholderText('name@example.com'), {
       target: { value: 'a@example.com' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Save and invite on the Portal' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Invite on the Portal' }))
 
     await waitFor(() => expect(openExternal).toHaveBeenCalledWith(`${VIEWER}?share=1&invite=a%40example.com`))
     expect(saveFirst).toHaveBeenCalledTimes(1)

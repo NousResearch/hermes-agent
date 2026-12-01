@@ -460,18 +460,26 @@ class GatewayRuntimeAPI:
         self.app, self.runner, self.web_app = app, runner, web_app
 
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'websocket' or scope.get('path') != '/api/ws':
+        if scope['type'] != 'websocket':
             return await self._serve(scope, receive, send)
+        # Every WebSocket (a session, a terminal still resolving its argv, a console), counted from
+        # the moment it reaches the gateway until it ends: the s6 dependency-generation restart
+        # (gateway/dependency_generation_exit.py) never runs under one.
+        self.runner._live_websockets = getattr(self.runner, '_live_websockets', 0) + 1
+        try:
+            if scope.get('path') != '/api/ws':
+                return await self._serve(scope, receive, send)
+            return await self._serve_session_socket(scope, receive, send)
+        finally:
+            self.runner._live_websockets -= 1
+
+    async def _serve_session_socket(self, scope, receive, send):
         started = accepted = False
 
         async def send_watched(message):
             nonlocal started, accepted
             started = True
-            if not accepted and message.get('type') == 'websocket.accept':
-                # Every admitted session socket (native, browser, Webapp, mobile, worker), counted
-                # before the accept leaves: the s6 dependency-generation restart never runs under one.
-                self.runner._live_session_sockets = getattr(self.runner, '_live_session_sockets', 0) + 1
-                accepted = True
+            accepted = accepted or message.get('type') == 'websocket.accept'
             await send(message)
 
         try:
@@ -487,9 +495,6 @@ class GatewayRuntimeAPI:
                              'after its handler had refused it' if started else 'with HTTP 500',
                              type(exc).__name__, exc, exc_info=True)
             raise
-        finally:
-            if accepted:
-                self.runner._live_session_sockets -= 1
 
     async def _serve(self, scope, receive, send):
         descriptor = getattr(self.runner, 'session_runtime_descriptor', None)

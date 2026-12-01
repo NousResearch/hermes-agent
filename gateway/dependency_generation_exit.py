@@ -10,8 +10,10 @@ a supervised one never did.
 This watcher runs only in an s6 gateway slot (``HERMES_S6_SUPERVISED_CHILD``, set by
 ``S6ServiceManager._render_run_script``), whose finish script restarts any exit except 0 and 78. Once
 the pin is confirmed on two consecutive polls (never while an update or a publication owns the
-install), it waits for a moment when nothing is live: no open session socket (native, browser,
-Webapp, mobile or worker, counted in ``gateway.run_api``) or attaching client, no chat or host
+install), it waits for a moment when nothing is live: no open WebSocket of any kind (session,
+terminal, console; native, browser, Webapp, mobile or worker, counted from the moment it reaches
+``gateway.run_api``, so a terminal request still resolving its command counts) or attaching
+client, no chat or host
 terminal in the dashboard it mounts (even one retained after its socket closed), no agent,
 API, cron or managed-worker turn, no background delegation, process or queued notice, no pending
 approval, admission or hosted-room task, no profile mid-start, no handoff, heartbeat or loop. Then it
@@ -76,8 +78,8 @@ def _approval_pending() -> Optional[str]:
 def restart_blocker(runner) -> Optional[str]:
     """What still needs this process, or None when a restart interrupts nothing. Fails closed."""
     try:
-        if sockets := getattr(runner, "_live_session_sockets", 0):
-            return f"{sockets} session socket(s) open"
+        if sockets := getattr(runner, "_live_websockets", 0):
+            return f"{sockets} WebSocket(s) open"
         if clients := getattr(runner, "_idle_exit_clients", 0):
             return f"{clients} client(s) attached"
         if _attaching(runner):

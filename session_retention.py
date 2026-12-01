@@ -34,7 +34,7 @@ def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessi
     if not ids:
         return
     if reason != "archive":
-        from tools.delegate_tool_config import cleanup_session_budget
+        from agent.subagents.config import cleanup_session_budget
         for session_id in ids:
             cleanup_session_budget(session_id)
     try:

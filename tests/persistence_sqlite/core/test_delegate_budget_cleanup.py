@@ -15,7 +15,7 @@ def db(tmp_path):
 
 class TestBulkDeleteSessions:
     def test_empty_session_cleanup_preserves_budget_until_deletion(self, db, tmp_path):
-        from tools.delegate_tool_config import (
+        from agent.subagents.config import (
             _session_children_counts,
             _session_children_lock,
             cleanup_session_budget,
@@ -54,7 +54,7 @@ class TestBulkDeleteSessions:
             cleanup_session_budget(empty_id)
 
     def test_cleans_all_cascade_delegate_budgets(self, db, tmp_path):
-        from tools.delegate_tool import (
+        from agent.subagents.spawn import (
             _session_children_counts,
             _session_children_lock,
             cleanup_session_budget,
@@ -97,7 +97,7 @@ class TestBulkDeleteSessions:
 
 class TestListSessionsRich:
     def test_delete_parent_cleans_all_cascade_delegate_budgets(self, db, tmp_path):
-        from tools.delegate_tool import (
+        from agent.subagents.spawn import (
             _session_children_counts,
             _session_children_lock,
             cleanup_session_budget,

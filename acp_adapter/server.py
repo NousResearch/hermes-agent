@@ -39,6 +39,7 @@ from acp_adapter.provenance import session_provenance_meta
 from acp_adapter.session import SessionManager, SessionState, _expand_acp_enabled_toolsets
 from acp_adapter.tools import build_tool_complete, build_tool_start, coerce_tool_args
 from agent.context_compressor import (COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor)
+from session_rules.turns import _may_carry_paraphrased_handoff
 from agent.turn_failure_copy import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE)
 from agent.interrupt_compat import request_hard_interrupt
@@ -90,7 +91,7 @@ def _history_summary_meta(message: dict[str, Any], text: str) -> dict[str, Any] 
     preserved tail message. Two keys so clients can't hide real content: ``compactionSummary``
     (whole chunk; safe to collapse) vs ``containsCompactionSummary`` (real content + summary).
     Uses the in-process flag, falling back to content classification for DB-reloaded sessions."""
-    kind = ContextCompressor.classify_summary_content(text)
+    kind = ContextCompressor.classify_summary_content(text, paraphrased=_may_carry_paraphrased_handoff(message))
     if kind is None and message.get(COMPRESSED_SUMMARY_METADATA_KEY):
         # Flagged but unclassified (prefix drift): the flag only marks summaries -> standalone.
         kind = "standalone"
@@ -474,13 +475,13 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             return
         try:
             from agent.runtime_cwd import set_session_cwd
-            from tools.mcp_tool_discovery import register_mcp_servers
+            from tools.mcp.discovery import register_mcp_servers
 
             configs = {s.name: _mcp_server_config(s) for s in mcp_servers}
 
             def _register_pinned() -> None:
                 # new_session/load_session run outside the per-turn cwd pin; the session's logical cwd is
-                # the default stdio child cwd (tools/mcp_tool_transport.py::_run_stdio), so pin it here.
+                # the default stdio child cwd (tools/mcp/transport.py::_run_stdio), so pin it here.
                 set_session_cwd(state.cwd)
                 register_mcp_servers(configs)
 
@@ -519,7 +520,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
     def _schedule_mcp_late_refresh(self, state: SessionState) -> None:
         """Refresh the tool snapshot when background MCP discovery lands after agent build
         (``_make_agent`` only joins ~1.5s). Waits up to 30s off the critical path, then rebuilds
-        via ``refresh_agent_mcp_tools`` (same as ``/reload-mcp``).
+        via ``refresh_agent_mcp_tools`` (same as ``/reload mcp``).
 
         Cache safety: only pre-first-turn (nothing cached yet); afterwards the snapshot stays
         frozen and late servers land via the between-turns prologue refresh

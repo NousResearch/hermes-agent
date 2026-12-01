@@ -166,7 +166,8 @@ def _settle_api_runtime_lock(agent, result, captured):
     try:
         captured['usage']['runtime'] = api['adapter']._turn_runtime_metadata(
             agent, route=settings.get('route'), requested_runtime=settings.get('requested_runtime'),
-            route_source=settings.get('route_source') or '', confirmed_runtime_lock=True)
+            route_source=settings.get('route_source') or '', confirmed_runtime_lock=True,
+            resolved_runtime=api.get('resolved_runtime'))
     except RuntimeError as exc:
         result.update(final_response='', failed=True, completed=False, error=str(exc))
 
@@ -561,6 +562,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # A platform send can't be retracted; a local viewer withdraws the keyed notice.
         agent.notice_clear_callback = self._local_notice_clear_callback_sync if local_viewer_turn(self) else None
         agent.event_callback = ctx._event_callback_sync
+        from gateway.session_usage import idle_usage_publisher  # kept past the turn: keep-alives fire between turns
+        agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent) if local_viewer_turn(self) else None
         agent.reasoning_config, agent.service_tier = reasoning_config, turn_route.get("service_tier")
         _load_daybreak = getattr(runner, "_load_daybreak", None)  # absent on minimal test runners
         agent.daybreak = callable(_load_daybreak) and _load_daybreak(ctx.source) is True
@@ -917,15 +920,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     # ── run_sync phases ─────────────────────────────────────────────────────────────────────
 
     def _load_turn_history(self, agent, reused_cached_agent):
-        from gateway.run import (
-            _build_gateway_agent_history, _collect_history_media_paths, _message_timestamps_enabled,
-            _select_cached_agent_history,
-        )
+        from gateway.run import _build_gateway_agent_history, _message_timestamps_enabled, _select_cached_agent_history
+        from gateway.run_media_append import _collect_history_media_paths
         ctx = self._ctx
         from gateway.session_api_turn import api_execution
         api = api_execution.get()
         if api is not None and api['history'] is not None:
-            from gateway.run import _collect_history_media_paths
             history = api['history']
             tail = history[-1] if history else None
             if api.get('resume_unanswered') and isinstance(tail, dict) and tail.get('role') == 'user':
@@ -974,7 +974,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         return agent_history, observed_group_context, _collect_history_media_paths(agent_history)
 
     def _prepend_pending_note(self, attr: str) -> None:
-        """Consume a one-shot per-session note (model switch, /reload-skills) into the NEXT user
+        """Consume a one-shot per-session note (model switch, /reload skills) into the NEXT user
         message. Nothing hits the transcript out-of-band, so alternation stays intact."""
         ctx = self._ctx
         notes = getattr(self._runner, attr, None)
@@ -1290,7 +1290,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         extract_media() delivers each file once. Scoped to THIS turn (slice at len(agent_history)) so
         a stale MEDIA: path from an earlier turn never rides a later reply; the history-path dedup is
         the secondary guard — and the sole one when mid-run compression shrank the list."""
-        from gateway.run import _collect_auto_append_media_tags
+        from gateway.run_media_append import _collect_auto_append_media_tags
         if "MEDIA:" in final_response:
             return final_response
         # Scan tool results for MEDIA:<path> tags that need to be delivered as native audio/file

@@ -249,6 +249,20 @@ def _handoff_status(results: list[dict[str, Any]], replaced: Optional[dict[str, 
     return wire_status(status) if status else None
 
 
+def holds_signed_in_account(state: Any) -> bool:
+    """Whether *state* is a named Nous account that is still signed in.
+
+    A grant the Portal refused (``invalid_grant`` after its lifetime) is quarantined: its tokens
+    are removed and a ``relogin_required`` marker is kept beside the account metadata. That
+    account is not signed in, and the copy every surface shows for it says to use ``/login``, so
+    a sign-in must replace it rather than answer "Already signed in." (#135518).
+    """
+    from hermes_cli import anon_auth as _core
+    from hermes_cli.auth_nous import _terminal_quarantine_marker
+    return (isinstance(state, dict) and bool(state) and not _core.is_guest_state(state)
+            and _terminal_quarantine_marker(state) is None)
+
+
 def run_sign_in(
     *,
     timeout_seconds: float = 15.0,
@@ -299,7 +313,7 @@ def run_sign_in(
     except Exception as exc:  # health: allow BLE001 -- the generator's contract is one terminal state, never a raise
         yield Failed(reason="", detail=str(exc))
         return
-    if state and not _core.is_guest_state(state) and not replace_account:
+    if holds_signed_in_account(state) and not replace_account:
         yield AlreadySignedIn()
         return
 

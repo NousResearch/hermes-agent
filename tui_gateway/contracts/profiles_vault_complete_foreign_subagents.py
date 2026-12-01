@@ -688,7 +688,7 @@ class SubagentSnapshot(Result):
 
 
 class FailedDelegation(Result):
-    """``async_delegation.failed_delegations_for_session`` row: one failed task of an async delegation."""
+    """``agent.subagents.background.failed_delegations_for_session`` row: one failed task of an async delegation."""
 
     delegation_id: str
     task_index: int = 0

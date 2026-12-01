@@ -7,9 +7,9 @@ import json
 import threading
 from collections import OrderedDict
 from typing import Optional
-from tools.mcp_tool_common import _core
+from tools.mcp.common import _core
 
-logger = logging.getLogger("tools.mcp_tool")
+logger = logging.getLogger("tools.mcp.client")
 
 # Serializes in-place swaps of ``agent.tools`` / ``agent.valid_tool_names`` by
 # the reload RPC, gateway reload and late-binding refresh thread; the run loop
@@ -130,7 +130,7 @@ def refresh_agent_mcp_tools(
     content_aware: bool = False, preserve_prefix: bool = False) -> set:
     """Re-derive an already-built agent's tool snapshot from the live registry; returns the
     newly-added tool names (empty when unchanged). The agent snapshots ``agent.tools`` at build
-    time, so servers that connect later (slow OAuth, ``/reload-mcp``) are invisible until
+    time, so servers that connect later (slow OAuth, ``/reload mcp``) are invisible until
     rebuilt. Shared by the TUI RPC, gateway reload, late-binding thread and between-turns
     refresh: respects the toolset filter, diffs by tool NAME (a count compare misses an
     equal-size swap) and, for ``content_aware`` callers, by serialized schema bytes, re-injects the memory-provider / context-engine tools ``agent_init``
@@ -146,7 +146,7 @@ def refresh_agent_mcp_tools(
     the last snapshot: then only a ``check_fn`` flip can bring a name in, and tools[] stays frozen for
     it (bridge tools included). The caller owns the prompt-cache contract.
 
-    With ``preserve_prefix`` off (explicit ``/reload-mcp``, and a rebuild before the
+    With ``preserve_prefix`` off (explicit ``/reload mcp``, and a rebuild before the
     first turn) a same-name schema change is published. The caller has already
     accepted the cache break, or nothing has been cached yet."""
     from model_tools import get_tool_definitions
@@ -196,7 +196,7 @@ def refresh_agent_mcp_tools(
 
 
 def reprobe_tool_availability() -> None:
-    """Explicit ``/reload-mcp`` hatch out of the tools[] freeze: drop the ``check_fn`` verdict
+    """Explicit ``/reload mcp`` hatch out of the tools[] freeze: drop the ``check_fn`` verdict
     cache AND the ``get_tool_definitions`` memo (keyed on registry generation, so it would
     otherwise replay the stale verdicts)."""
     from model_tools import _clear_tool_defs_cache
@@ -395,7 +395,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     if isinstance(saved, dict) and saved.get("delegation_backend"):
         from agent.delegation_backends import adopt_built_backend
         adopt_built_backend(agent, pinned, saved["delegation_backend"])
-    from tools.delegate_tool import adopt_session_delegation_mode
+    from tools.delegate_task_tool import adopt_session_delegation_mode
     adopt_session_delegation_mode(agent)  # the restored delegate_task decides joined vs background from here on
     if not same_code or merged != list(pinned):
         persist_agent_tool_names(agent)
@@ -417,7 +417,7 @@ def _merge_preserving_prefix(current_defs: list, new_defs: list, registered_name
 
     The carried entry freezes the whole schema (description and parameters), not just prose: if a
     server changes a live tool's input schema under the same name, the model keeps calling with
-    the old shape and the server rejects those calls until ``/reload-mcp`` or compaction.
+    the old shape and the server rejects those calls until ``/reload mcp`` or compaction.
 
     The bridge tools are synthesized by ``assemble_tool_defs``, never registered, and a fresh
     snapshot omits them when the deferred set shrinks under the activation threshold: they
@@ -438,7 +438,7 @@ def _reinject_authorized_dynamic_tools(agent, tools_list: list, name_set: set) -
     """``message_agent`` is injected by an auth gate, never registered, so a registry-derived
     rebuild drops it. Scrub any stale copy from the STAGED pair and re-add it only when the live
     gate re-authorizes, so the publisher exposes a coherent ``(tools, valid_tool_names)``."""
-    from tools.bot_mode_dm import MESSAGE_AGENT_TOOL_NAME, message_agent_authorized, message_agent_tool_schema
+    from tools.message_agent_tool import MESSAGE_AGENT_TOOL_NAME, message_agent_authorized, message_agent_tool_schema
 
     tools_list[:] = [entry for entry in tools_list if _def_name(entry) != MESSAGE_AGENT_TOOL_NAME]
     name_set.discard(MESSAGE_AGENT_TOOL_NAME)

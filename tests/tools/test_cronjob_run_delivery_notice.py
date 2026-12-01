@@ -28,7 +28,7 @@ def _clean_state():
     """Reset the shared async-delegation world around each test.
 
     The dispatch tests below submit real workers onto the process-wide
-    daemon executor in ``tools.async_delegation``. A finished worker parks
+    daemon executor in ``agent.subagents.background``. A finished worker parks
     idle holding an ``_idle_semaphore`` token, so the NEXT dispatch in this
     process REUSES that thread instead of spawning a fresh one — and only
     the fresh-spawn path keeps upstream's dispatch-and-return test winning
@@ -44,7 +44,7 @@ def _clean_state():
     deterministically whenever this file runs before it. Mirrors
     ``tests/tools/test_async_delegation.py::_clean_state``.
     """
-    from tools import async_delegation as ad
+    from agent.subagents import background as ad
     from tools.process_registry import process_registry
 
     ad._reset_for_tests()

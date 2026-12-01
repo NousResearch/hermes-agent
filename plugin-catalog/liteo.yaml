@@ -1,0 +1,20 @@
+name: liteo
+title: Liteo
+repo: https://github.com/DjabBkk/liteo-plugin
+sha: 14e18a579b93316ac13d4320a881d9561915103c
+subdir: hermes
+version: "1.0.0"
+description: "Liteo, the CRM for businesses that sell, install and service equipment, through Liteo's hosted MCP server (Streamable HTTP at https://app.liteo.io/api/mcp): find and update contacts, businesses, deals, tasks and notes, draft quotes and invoices for review, and track installed equipment and service visits. Bundles one workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted connector with no local code; every tool call goes to app.liteo.io, and when you attach a local file the assistant uploads that file's bytes to a one-time upload link the Liteo server returns. Sign-in is OAuth through the pinned mcp-remote@0.1.49 bridge run with npx (Node.js 20.18.1+ and npm required), which stores the Liteo token locally in ~/.mcp-auth, shared by every Hermes profile on the machine. The package marks the server untrusted, so Hermes asks before each tool call and refuses them in unattended runs. Quotes and invoices stay drafts; sending happens in Liteo. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Liteo
+tier: community
+category: tools
+docs_url: https://github.com/DjabBkk/liteo-plugin/tree/14e18a579b93316ac13d4320a881d9561915103c/hermes
+image: https://raw.githubusercontent.com/DjabBkk/liteo-plugin/14e18a579b93316ac13d4320a881d9561915103c/assets/icon.png
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

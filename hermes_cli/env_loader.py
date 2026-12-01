@@ -89,6 +89,8 @@ _DOTENV_LOCK = threading.RLock()
 # point runs it before anything else writes ``os.environ``). ``docker -e`` / compose ``env_file`` credentials
 # live only here, never in ``.env``, so ``reload_env()`` must not drop them for their absence (#69738).
 # None until that first load: nothing is known to be launch-supplied, and reload keeps its old removal.
+# ``environ_before_dotenv`` cannot serve: it peels back only what dotenv passes published, so a value
+# code or a save wrote later would read as launch-supplied and a deleted .env line would never drop.
 _LAUNCH_ENVIRON: dict[str, str] | None = None
 
 # Per-process credentials a parent mints and injects into the child's environment (the Desktop shell /
@@ -513,8 +515,12 @@ def _capture_launch_environ() -> None:
 def launch_supplied(name: str) -> bool:
     """Whether ``os.environ[name]`` still holds the value this process was launched with (before its first
     dotenv load; credential cleanup by ``_sanitize_loaded_credentials`` included). A value set or replaced
-    since — by a dotenv file, a save, or code — is not."""
+    since — by a dotenv file, a save, or code — is not. Neither is a name a non-managed dotenv file
+    defined (``_LOADED_DOTENV_KEYS``): ``.env`` owns it, even when the launch environment already held the
+    same value, as in the ``hermes --tui`` gateway child, which inherits its parent's loaded ``.env``."""
     with _DOTENV_LOCK:
+        if name in _LOADED_DOTENV_KEYS:
+            return False
         launch = (_LAUNCH_ENVIRON or {}).get(name)
         return launch is not None and os.environ.get(name) in (launch, _cleaned_credential(name, launch))
 

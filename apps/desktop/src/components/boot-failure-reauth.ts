@@ -73,11 +73,6 @@ export function shouldApplyPostBootProgressError(error: string | null | undefine
   return isRemoteReauthError(error)
 }
 
-// A remote, gated (oauth-bucket) gateway is a remote-reauth boot failure when the
-// session isn't connected OR the boot error is auth-shaped (connected-but-expired
-// — see isRemoteReauthError). Only re-establishing the remote session fixes it;
-// the local Retry/Repair buttons can't. 'cloud' counts as remote (it resolves to
-// a remote oauth backend), so a lapsed cloud session is the same failure.
 export function sshFailureMessage(
   config: DesktopConnectionConfig | null | undefined,
   error: string | null | undefined,
@@ -131,6 +126,11 @@ export function sshFailureMessage(
   return copy.sshErrUnknown || raw
 }
 
+// A remote, gated (oauth-bucket) gateway is a remote-reauth boot failure when the
+// boot error is auth-shaped (see isRemoteReauthError), or when there is no
+// session and no error detail at all. Only re-establishing the remote session
+// fixes it; a timeout or transport fault keeps the remote Retry path. 'cloud'
+// counts as remote (it resolves to a remote oauth backend).
 export function isRemoteReauthFailure(
   config: DesktopConnectionConfig | null | undefined,
   error?: string | null

@@ -848,8 +848,9 @@ def _media_delivery_denied_paths() -> list[Path]:
     real_home = _or_default(get_real_home, "", exc=(OSError, RuntimeError, ValueError))
     homes = dict.fromkeys(Path(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), real_home) if h)
     # ...plus each ``{home}/home`` (``terminal.home_mode: profile``) and Docker sandbox home (MEDIA:/root/...).
-    from tools.environments.base import get_sandbox_dir
-    homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *(get_sandbox_dir() / "docker").glob("*/home")]))
+    from tools.environments.base import get_sandbox_dir  # creates the dir: a failure there means no sandbox homes
+    sandbox_homes = _or_default(lambda: list((get_sandbox_dir() / "docker").glob("*/home")), [], exc=(OSError,))
+    homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *sandbox_homes]))
     return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
             *(r / rel for r in _credential_home_roots() for rel in _ROOT_CREDENTIAL_PATHS),
@@ -1057,8 +1058,7 @@ def validate_media_delivery_path(path: str, session_key: str = "") -> Optional[s
 
 
 def _delivery_verdict(resolved: Path) -> Optional[bool]:
-    """False: never deliverable in any mode (a project env file, or under the credential / system
-    denylist). True: under a cache / operator allowlist root, trusted in every mode. None: neither."""
+    """False: never deliverable (env file / denylisted). True: under a cache / operator allowlist root. None: neither."""
     # Read-blocked anywhere by agent/file_safety, so denied even under an allowlist root (resolved, case-folded).
     if is_project_env_basename(resolved.name):
         return False

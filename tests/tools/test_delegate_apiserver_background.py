@@ -75,7 +75,7 @@ def _fake_parent():
 
 
 def _patch_delegate(monkeypatch):
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
 
     fake_child = MagicMock()
     fake_child._delegate_role = "leaf"
@@ -104,7 +104,7 @@ def _patch_delegate(monkeypatch):
 
     monkeypatch.setattr(dt, "_build_child_agent", clobbering_build_child)
     monkeypatch.setattr(dt, "_run_single_child", fast_child)
-    monkeypatch.setattr("tools.delegate_tool_routes._resolve_delegation_credentials", lambda *a, **k: creds)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: creds)
     return dt
 
 

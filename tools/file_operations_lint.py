@@ -200,7 +200,7 @@ class LintMixin:
 
         from hermes_cli._subprocess_compat import windows_hide_flags
         from hermes_constants import with_hermes_node_path
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path, hermes_subprocess_env
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path, hermes_subprocess_env
 
         tool, *args = _MANAGED_NODE_LINTERS[ext]
         executable = shutil.which(tool, path=with_hermes_node_path({"PATH": ""})["PATH"])
@@ -244,7 +244,7 @@ class LintMixin:
     def _lsp_local_only(self) -> bool:
         """True iff the backend's files are the host's (``uses_host_filesystem``). LSP servers run on
         the host and can't see files inside Docker/Modal/SSH/Daytona or a confining local sandbox."""
-        from tools.environments.base import env_uses_host_filesystem
+        from terminal_backends.environment import env_uses_host_filesystem
 
         return env_uses_host_filesystem(getattr(self, "env", None))  # tests may build via __new__
 

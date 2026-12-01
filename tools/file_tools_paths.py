@@ -38,7 +38,7 @@ def _expand_tilde(path: str, task_id: str = "default") -> str:
     """
     if not path or "~" not in path:
         return path
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return _expand_sandbox_tilde(path, task_id)
     try:
@@ -71,7 +71,7 @@ def _expand_sandbox_tilde(path: str, task_id: str = "default") -> str:
 def _hosted_tilde(path: str, task_id: str = "default") -> str:
     """*path* with a hosted ``~`` expanded against the sandbox's home, for a tool that sends the path as given;
     unchanged outside a hosted scope."""
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     return _expand_sandbox_tilde(path, task_id) if path and hosted_scope() is not None else path
 
 
@@ -81,7 +81,7 @@ def _terminal_env_type_for_task(task_id: str = "default") -> str:
         from tools.terminal_tool import (
             _active_environments, _env_lock, _get_env_config, _resolve_container_task_id)
 
-        from tools.environments.sandbox_scope import hosted_scope
+        from terminal_backends.hosted_scope import hosted_scope
         try:
             container_key = _resolve_container_task_id(task_id)
         except Exception:
@@ -102,7 +102,7 @@ def _terminal_env_type_for_task(task_id: str = "default") -> str:
 
 
 def _uses_container_paths(task_id: str = "default") -> bool:
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return True  # a hosted agent's paths name its sandbox: never anchored or dereferenced on this host
     return _is_container_backend(_terminal_env_type_for_task(task_id))
@@ -128,7 +128,7 @@ def _sentinel_free_abs_cwd(raw: str | None, task_id: str = "default") -> str | N
     try:
         expanded = _expand_tilde(raw, task_id)
     except ValueError:
-        from tools.environments.sandbox_scope import hosted_scope
+        from terminal_backends.hosted_scope import hosted_scope
         if hosted_scope() is None:
             raise
         return None  # a hosted ``~`` the sandbox gives no meaning to anchors nothing
@@ -142,7 +142,7 @@ def _configured_terminal_cwd(task_id: str = "default") -> str | None:
     commands start in, never the raw value the config may have discarded."""
     # See #68559.
     from agent.runtime_cwd import scope_terminal_cwd
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
 
     if hosted_scope() is not None:
         return _container_default_cwd(task_id)
@@ -179,7 +179,7 @@ def _authoritative_workspace_root(task_id: str = "default") -> str | None:
         recorded = get_session_cwd(task_id)
     except Exception:
         recorded = None
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     if recorded and str(recorded).strip().startswith("~") and hosted_scope() is not None:
         recorded = _sentinel_free_abs_cwd(recorded, task_id)  # the sandbox's home, or no anchor
     return recorded or _registered_task_cwd_override(task_id) or _configured_terminal_cwd(task_id)
@@ -189,7 +189,7 @@ def _host_text(text: str, container_paths: bool, task_id: str = "default") -> st
     """Expand ``~``; on host backends also translate Git Bash ``/c/Users/...`` drive
     paths before Path sees them. Container/WSL Linux paths are never rewritten."""
     if not container_paths:
-        from tools.environments.local import _msys_to_windows_path
+        from terminal_backends.local import _msys_to_windows_path
 
         text = _msys_to_windows_path(text)
     return _expand_tilde(text, task_id)
@@ -315,7 +315,7 @@ def _resolve_base_dir(
             return _resolve_ssh_path(".", task_id)
         container_paths = _uses_container_paths(task_id)
     root = _authoritative_workspace_root(task_id) or (_container_default_cwd(task_id) if container_paths else None)
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         # The process cwd is this host's directory, never the sandbox's: with no absolute in-sandbox anchor a
         # relative path has nothing to resolve against.

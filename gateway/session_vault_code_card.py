@@ -88,7 +88,7 @@ def code_card_scope(turn, agent):
     from gateway.run import _approval_send_outcome
     from gateway.run_turn_runner_clarify_delivery import SEND_ACK_WINDOW
     from gateway.session_vault_prompt import CODE_TIMEOUT_S
-    from tools.approval_human_wait import activity_heartbeat, human_wait_window
+    from approval.human_wait import activity_heartbeat, human_wait_window
     open_requests: list[_CodeRequest] = []
     scope_lock = threading.Lock()
     scope_open = [True]

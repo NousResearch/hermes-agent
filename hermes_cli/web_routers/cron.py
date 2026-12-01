@@ -858,9 +858,10 @@ async def cron_fire_webhook(request: Request):
     Gated by the NAS-minted JWT (path is in ``PUBLIC_API_PATHS``), not the
     dashboard cookie. Execution belongs to the GATEWAY process (it owns the live
     platform adapters relay-fronted and E2EE targets need), so the fire is
-    forwarded to the gateway api_server's own ``/api/cron/fire`` on loopback
-    and its response passed through (the gateway re-verifies the JWT). Gateway
-    unreachable -> 503 so NAS retries; deliberately NO local-execution fallback.
+    handed to the gateway's ``cron-fire`` control-socket verb (never the API
+    server channel) and its answer passed through (the gateway re-verifies the
+    JWT). Gateway unreachable -> 503 so NAS retries; deliberately NO
+    local-execution fallback.
     """
     from plugins.cron_providers.chronos.verify import get_fire_verifier
 
@@ -890,7 +891,9 @@ async def cron_fire_webhook(request: Request):
     if not profile:  # job is gone (cancelled / completed): 200 so NAS does not retry
         return JSONResponse({"status": "gone", "job_id": job_id}, status_code=200)
 
-    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth)
+    # The slot NAS armed this fire for: the gateway refuses a redelivery of a slot a run already took.
+    fire_at = body.get("fire_at") if isinstance(body.get("fire_at"), str) else None
+    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth, **({"fire_at": fire_at} if fire_at else {}))
     if forwarded is None:
         # Stamp the miss on the job record (last_fire_error) so the dead hop is
         # visible in `cronjob list` / the dashboard. Best-effort: visibility
@@ -901,10 +904,9 @@ async def cron_fire_webhook(request: Request):
                 profile,
                 "note_fire_forward_failure",
                 job_id,
-                "scheduled fire could not be forwarded to the gateway "
-                "api_server (127.0.0.1 loopback unreachable); the gateway "
-                "process may be down or its api_server adapter not bound "
-                "(missing API_SERVER_KEY)",
+                "scheduled fire could not be handed to the gateway (its "
+                "control socket did not answer); the gateway process may be "
+                "down, restarting or still starting",
             )
         except Exception:
             _log.debug("could not stamp last_fire_error for %s", job_id, exc_info=True)

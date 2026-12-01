@@ -954,7 +954,7 @@ def test_a_down_ssh_host_is_unavailable_on_workspace_file_routes(client, monkeyp
     image route and download already give, and the log names the refusal. Once the host answers,
     the next request dials again, and a folder that is not there or a file the SSH user cannot read
     keeps its own answer instead of that 503."""
-    from tools.environments.base import EnvironmentConnectionError
+    from terminal_backends.environment import EnvironmentConnectionError
 
     class SshHost:
         """The SSH machine: refuses the dial while ``down``; once up, it has no /srv/missing and
@@ -1299,7 +1299,7 @@ def test_fs_download_maps_root_home_to_persistent_sandbox(client, monkeypatch, t
 
 
 def _workspace_sandbox(sandbox: Path, cwd: Path) -> Path:
-    from tools.environments.path_utils import sanitize_task_id_for_path
+    from terminal_backends.path_utils import sanitize_task_id_for_path
     from tools.terminal_tool import workspace_key_for
 
     name = sanitize_task_id_for_path(f"default:ws:{workspace_key_for(str(cwd))}")
@@ -1533,7 +1533,7 @@ def test_fs_download_profile_uses_that_profiles_sandbox(client, monkeypatch, tmp
     monkeypatch.delenv("TERMINAL_SANDBOX_DIR", raising=False)
     monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
     monkeypatch.setenv("TERMINAL_ENV", "docker")
-    from tools.environments.path_utils import sanitize_task_id_for_path
+    from terminal_backends.path_utils import sanitize_task_id_for_path
 
     (default_home / "sandboxes/docker/default/home").mkdir(parents=True)
     (default_home / "sandboxes/docker/default/home/f.txt").write_bytes(b"DEFAULT")

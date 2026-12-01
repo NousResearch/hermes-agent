@@ -175,6 +175,44 @@ def test_context_overflow_exception_persists_nothing(tmp_path):
     asyncio.run(check())
 
 
+def test_moderation_exception_on_long_session_is_not_an_overflow(tmp_path):
+    """#134261: an escaped provider 400 the classifier names a safety-filter block is not a context
+    overflow on a >50-row session: the user's turn is kept (boundary closed), not discarded behind
+    the /compress guidance."""
+    import asyncio
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner, _context_overflow_reply
+    from gateway.session import SessionSource, SessionStore
+
+    async def check():
+        store = SessionStore(tmp_path / "sessions", GatewayConfig())
+        runner = object.__new__(GatewayRunner)
+        runner.session_store = store
+
+        async def stop_typing(event, source):
+            return None
+
+        runner._hmwa_stop_typing_for_turn = stop_typing
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="risk", user_id="u")
+        entry = store.get_or_create_session(source)
+        db = store._persistence_for_session_id(entry.session_id)
+        prepared = runner._PreparedTurn(
+            [{"role": "user", "content": "x"}] * 60, "", "x", "x", None, None, entry.session_id, "owner-risk",
+        )
+        err = RuntimeError('HTTP 400: {"error": {"message": "Content Exists Risk", "type": "invalid_request_error"}}')
+        err.status_code = 400
+        before = db.messages.count_all()
+        reply = await runner._hmwa_agent_error_reply(
+            err, MessageEvent(text="x", source=source, message_id="m-risk"), source, entry, entry.session_key, prepared,
+        )
+        assert reply != _context_overflow_reply()
+        assert db.messages.count_all() > before
+        close_stores_under(db.scope.profile_dir)
+
+    asyncio.run(check())
+
+
 def test_context_overflow_error_reply_carries_no_partial_effect_notice():
     """Overflow is a deterministic rejection (#107567); the reply must stay the /compress
     guidance alone rather than inherit the indeterminate "actions may have run" warning."""

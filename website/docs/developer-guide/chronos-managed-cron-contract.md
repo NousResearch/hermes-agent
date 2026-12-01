@@ -165,7 +165,8 @@ There is deliberately no in-dashboard execution fallback. The verifier is
   - `exp` / `nbf` (30s leeway),
   - `purpose == "cron_fire"` — a general agent JWT (no/other purpose) is
     rejected so it can't be replayed against this endpoint.
-- **Body:** `{"job_id": "ab12cd34", "fire_at": "..."}` (only `job_id` is used).
+- **Body:** `{"job_id": "ab12cd34", "fire_at": "..."}`. `fire_at` names the
+  slot the fire was armed for; the dashboard forwards it to the gateway.
 - **Behavior:**
   - invalid/missing/forged/expired/wrong-aud/wrong-purpose token → **401**, no
     execution.
@@ -180,7 +181,12 @@ There is deliberately no in-dashboard execution fallback. The verifier is
 - **At-most-once:** the agent claims the job with a store-level compare-and-set
   (`claim_job_for_fire`) before running. A relay/scheduler retry that arrives
   while the first fire is in flight (or after it completed) loses the claim and
-  does not double-run.
+  does not double-run: after completion the claim is gone, so the retry's
+  `fire_at` is what identifies it. A slot whose run is still in flight or
+  completed answers **200 `{"status": "duplicate"}`**. That covers a hand-off
+  the dashboard timed out on (503) while the gateway was still waiting on a
+  busy ledger and then ran the fire anyway. A fire without `fire_at` keeps the
+  claim-only check.
 
 ---
 

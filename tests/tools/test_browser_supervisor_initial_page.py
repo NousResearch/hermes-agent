@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from tools import browser_supervisor as bs
+from browser import supervisor as bs
 
 
 def test_initial_page_is_created_in_background(monkeypatch):

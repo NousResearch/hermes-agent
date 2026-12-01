@@ -42,10 +42,13 @@ async def evict_reaped_agent_off_loop(runner: Any, session_key: str) -> None:
     """``_hm_evict_reaped_agent`` for a coroutine on the event loop. The check ran inline there, so
     a structural session save holding ``SessionStore._lock`` stalled the loop past the liveness
     watchdog (#153063). A slot that changed hands during the await (released, or claimed by a new
-    turn) is left alone: the verdict was about the turn that held it before."""
+    turn) is left alone: the verdict was about the turn that held it before. Pending turns share one
+    sentinel, so the slot must also keep its run generation (bumped by claims and invalidations)."""
     state = runner._peek_session_state(session_key)
-    agent = state.turn.agent if state is not None else None
+    if state is None or state.turn.agent is None:
+        return
+    agent, generation = state.turn.agent, runner._current_session_run_generation(session_key)
     reaped = await asyncio.to_thread(reaped_session_id, runner, session_key)
-    if state is not None and agent is not None and runner._peek_session_state(session_key) is state \
-            and state.turn.agent is agent:
+    if (reaped and runner._peek_session_state(session_key) is state and state.turn.agent is agent
+            and runner._is_session_run_current(session_key, generation)):
         evict_if_reaped(runner, session_key, reaped)

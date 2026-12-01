@@ -416,3 +416,52 @@ async def test_estop_refuses_fire_before_admission_and_lifts_on_resume(adapter, 
                 break
             await asyncio.sleep(0.01)
     assert provider.claimed == ["abc123"] and provider.fired == ["abc123"]
+
+
+@pytest.mark.asyncio
+async def test_redelivered_fire_for_a_slot_already_run_does_not_run_it_again(adapter, monkeypatch, tmp_path):
+    """The hosted caller gives up after 10 s while the first delivery can still be waiting out a busy
+    ledger; it answers 503, NAS redelivers the same ``fire_at``, and the first delivery runs anyway.
+    By then the run cleared its claim and moved ``next_run_at``, so the redelivery used to claim as
+    an off-tick fire and run the job a second time. Real route, store, ledger and run."""
+    import json
+    from datetime import timedelta
+
+    from cron import jobs
+    from cron.scheduler_provider import InProcessCronScheduler
+    from hermes_time import now
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    effect = tmp_path / "effects.txt"
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts" / "effect.py"
+    script.write_text(f"from pathlib import Path\nwith Path({str(effect)!r}).open('a') as f: f.write('x\\n')\n")
+    slot = (now() - timedelta(seconds=5)).isoformat()
+    (tmp_path / "cron").mkdir()
+    (tmp_path / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{
+        "id": "nas-job", "name": "nas-job", "prompt": "", "schedule": {"kind": "interval", "minutes": 240},
+        "next_run_at": slot, "enabled": True, "state": "scheduled", "script": str(script),
+        "no_agent": True, "deliver": "local", "repeat": {"times": None, "completed": 0}}]}))
+    monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", InProcessCronScheduler)
+    monkeypatch.setattr(
+        "plugins.cron_providers.chronos.verify.get_fire_verifier",
+        lambda: (lambda **kw: {"purpose": "cron_fire"}),
+    )
+    fire = {"job_id": "nas-job", "fire_at": slot}
+    async with TestClient(TestServer(_create_app(adapter))) as cli:
+        first = await cli.post("/api/cron/fire", headers={"Authorization": "Bearer good"}, json=fire)
+        assert first.status == 202
+        for _ in range(300):
+            if effect.exists() and adapter.active_agent_work_count() == 0:
+                break
+            await asyncio.sleep(0.05)
+        assert effect.read_text().splitlines() == ["x"]
+        assert jobs.get_job("nas-job").get("fire_claim") is None  # the run settled
+
+        redelivery = await cli.post("/api/cron/fire", headers={"Authorization": "Bearer good"}, json=fire)
+        assert (redelivery.status, (await redelivery.json())["status"]) == (200, "duplicate")
+        for _ in range(40):
+            if adapter.active_agent_work_count() == 0:
+                break
+            await asyncio.sleep(0.05)
+    assert effect.read_text().splitlines() == ["x"], "the redelivered slot ran a second time"

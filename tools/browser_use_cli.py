@@ -784,7 +784,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
     from agent.redact import redact_sensitive_text
-    from tools.hosted_tool_policy import hosted_tool_refusal
+    from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
     if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code):
@@ -937,7 +937,7 @@ _TEXT_FIRST = (
 # tool's results: routing is not ``native`` — e.g. an explicit ``auxiliary.vision`` pin — or
 # the route rejects tool-result media), never a verdict on the model's own vision: models
 # quote "your model cannot view images" against themselves and skip user images (#131568).
-# model_tools.get_tool_definitions() appends the vision_analyze pointer after
+# tools.schemas.get_tool_definitions() appends the vision_analyze pointer after
 # SCREENSHOTS_DETACHED when the session actually has that tool.
 SCREENSHOTS_DETACHED = " Screenshots are not attached to this tool's results."
 
@@ -991,7 +991,7 @@ def _dynamic_schema_overrides() -> dict:
             "description": ("Drive the user's own local browser (a Hermes-managed copy of their real "
                             "default-Chromium profile, logins/cookies included) instead of the configured "
                             "cloud browser backend. Use when the user asks to act as themselves — their "
-                            "accounts, their sessions. No-op when the backend is already local. Default false."),
+                            "accounts, their sessions. No-op when the backend is already local."),
         }
         overrides["parameters"] = {**BROWSER_EXEC_SCHEMA["parameters"], "properties": props}
     return overrides
@@ -1008,7 +1008,7 @@ BROWSER_EXEC_SCHEMA = {
             "code": {"type": "string", "description": "Python using the pre-imported browser helpers."},
             "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser, so concurrent tasks don't share tabs. Reuse the same name on every related call; omit for the shared default session."},
             "timeout_s": {"type": "integer", "default": _DEFAULT_TIMEOUT_S,
-                          "description": f"Max seconds to wait for the code to finish (max {_MAX_TIMEOUT_S})."},
+                          "description": "Max seconds to wait for the code to finish.", "maximum": _MAX_TIMEOUT_S},
         },
         "required": ["code"],
     },
@@ -1016,7 +1016,7 @@ BROWSER_EXEC_SCHEMA = {
 
 
 # browser_exec is additionally gated at tool-definition time — sessions whose toolsets
-# lack ``terminal`` never see it (model_tools._compute_tool_definitions). check_fn only
+# lack ``terminal`` never see it (tools.schemas._compute_tool_definitions). check_fn only
 # answers "is browser-harness importable"; surface policy lives with the session.
 from tools.registry import registry
 

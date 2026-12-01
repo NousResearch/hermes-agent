@@ -21,7 +21,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 from speech.synthesis.delivery import _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as
-from tools.xai_http import hermes_xai_user_agent
+from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger("tools.tts_tool")
 
@@ -285,7 +285,7 @@ def _clamped_number(raw: Any, cast, lo, hi):
 
 
 def _generate_xai_tts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
-    from tools.xai_http import resolve_xai_http_credentials
+    from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- call-time import keeps the auth stack off this module's import path
 
     # TTS is API-billed: a subscription OAuth bearer can authorize chat while
     # returning 403 for /v1/tts, so prefer an explicit XAI_API_KEY over OAuth.
@@ -314,8 +314,8 @@ def _generate_xai_tts(text: str, output_path: str, tts_config: dict[str, Any]) -
     if creds.get("provider") == "xai-oauth":
         base_url = creds.get("base_url")
     else:
-        from hermes_cli.config import get_env_value
-        base_url = xai_config.get("base_url") or creds.get("base_url") or get_env_value("XAI_BASE_URL")
+        # creds["base_url"] is already origin-pinned by the resolver; never re-read XAI_BASE_URL raw.
+        base_url = xai_config.get("base_url") or creds.get("base_url")
     base_url = str(base_url or DEFAULT_XAI_BASE_URL).strip().rstrip("/")
 
     # Documented minimal POST /v1/tts shape; optional fields only when they differ from defaults.
@@ -336,7 +336,7 @@ def _generate_xai_tts(text: str, output_path: str, tts_config: dict[str, Any]) -
         payload["text_normalization"] = True
     response = _post_json(f"{base_url}/tts", payload, {
         "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-        "User-Agent": hermes_xai_user_agent()})
+        "User-Agent": hermes_user_agent("Hermes-Agent")})
     response.raise_for_status()
     return _write_bytes(output_path, _read_tts_response_bytes(response, label="xAI TTS"))
 

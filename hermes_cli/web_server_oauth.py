@@ -3,9 +3,11 @@ Anthropic/Claude-Code status probes, and the poller for provider-profile device 
 """
 
 import contextlib
+import contextvars
 import logging
 import functools
 import os
+import secrets
 import threading
 import time
 from datetime import datetime, timezone, UTC
@@ -126,6 +128,17 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
     return default
 
 
+def _scoped_card(entry: dict[str, Any]) -> dict[str, Any]:
+    """A curated card rendered in the caller's profile scope: a discontinued login's command is its remedy,
+    ``hermes [-p <profile> ]model``, which must change THIS profile's model, not the sticky one."""
+    from agent.turn_failure_copy import discontinued_login_remedy, oauth_relogin_command
+
+    card = dict(entry)
+    if discontinued_login_remedy(card["id"]):
+        card["cli_command"] = oauth_relogin_command(card["id"])
+    return card
+
+
 # Hand-tuned OAuth/account cards: the bits not derivable from the unified provider catalog
 # (``flow``, ``status_fn``, ``cli_command``, display order). OVERRIDE BASE for
 # ``_build_oauth_catalog()``, which unions them with every accounts-tab provider so new
@@ -141,8 +154,10 @@ _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
      "cli_command": "hermes auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
      "status_fn": None},
     {"id": "qwen-oauth", "name": "Qwen (legacy Qwen CLI login, discontinued)", "flow": "external",
-     "cli_command": "hermes auth add qwen-oauth", "docs_url": "https://github.com/QwenLM/qwen-code",
-     "status_fn": None},
+     # The login is discontinued: the fix is an API-key Qwen provider picked in `hermes model`, which
+     # saves that choice itself, so the re-check confirms the saved model (#161244).
+     "cli_command": "hermes model", "docs_url": "https://github.com/QwenLM/qwen-code",
+     "status_fn": None, "completion": "saved_model"},
     # Structurally device-code (verification URI + user code + token polling) with a PKCE
     # code-binding extension that doesn't change the operator UX.
     {"id": "minimax-oauth", "name": "MiniMax (OAuth)", "flow": "device_code",
@@ -172,6 +187,69 @@ def _oauth_profile_name(profile: Optional[str]) -> Optional[str]:
     return requested
 
 
+# In-memory (single-process) session registry for the dashboard sign-in flows; GC'd on /start.
+_OAUTH_SESSION_TTL_SECONDS = 15 * 60
+
+
+def _new_oauth_session(provider_id: str, flow: str, profile: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    """Create + register a new OAuth session, return (session_id, session_dict)."""
+    sid = secrets.token_urlsafe(16)
+    sess = {
+        "session_id": sid, "provider": provider_id, "flow": flow, "profile": _oauth_profile_name(profile),
+        "created_at": time.time(),
+        "status": "pending",  # pending | approved | denied | expired | error
+        "error_message": None,
+    }
+    with _oauth_sessions_lock:
+        _oauth_sessions[sid] = sess
+    return sid, sess
+
+
+def _drop_oauth_session(sid: str) -> None:
+    """Forget a session that never got started, so the dashboard does not poll a corpse forever."""
+    with _oauth_sessions_lock:
+        _oauth_sessions.pop(sid, None)
+
+
+def _gc_oauth_sessions() -> None:
+    cutoff = time.time() - _OAUTH_SESSION_TTL_SECONDS
+    with _oauth_sessions_lock:
+        for sid in [sid for sid, sess in _oauth_sessions.items() if sess["created_at"] < cutoff]:
+            _oauth_sessions.pop(sid, None)
+
+
+def _start_poller(target, sid: str, prefix: str = "oauth-poll") -> None:
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(sid)
+
+    def run() -> None:
+        try:
+            target(sid)
+        finally:  # the session's status is final once its poller returns
+            from hermes_cli.observability.shared_metrics_setup import settle_oauth_setup
+            settle_oauth_setup(sess)
+
+    # The poller saves credentials under ``_profile_scope(sess['profile'])``; an implicit
+    # selector (None) must resolve in the REQUEST's home (a secondary-profile native ticket's
+    # override), so the thread runs in a copy of the starting request's context.
+    context = contextvars.copy_context()
+    threading.Thread(target=context.run, args=(run,), daemon=True, name=f"{prefix}-{sid[:6]}").start()
+
+
+def _track_oauth_setup(flow, session_id: str) -> None:
+    """Hand the setup flow to its session; settle it now if the poller already ended."""
+    from hermes_cli.observability.shared_metrics_setup import (
+        attach_oauth_setup, finish_provider_setup, settle_oauth_setup,
+    )
+    with _oauth_sessions_lock:
+        sess = _oauth_sessions.get(session_id)
+    if sess is None:  # cancelled before the start response even returned
+        finish_provider_setup(flow, "abandoned")
+        return
+    attach_oauth_setup(sess, flow)
+    settle_oauth_setup(sess)
+
+
 def _oauth_poller(label: str):
     """Wrap a device-code poller body ``fn(session_id, sess)``: vanished session is a no-op,
     success marks ``approved``, any exception records ``error`` + ``error_message`` on the
@@ -184,7 +262,8 @@ def _oauth_poller(label: str):
             if not sess:
                 return
             try:
-                fn(session_id, sess)
+                if fn(session_id, sess) is False:
+                    return
                 with _oauth_sessions_lock:
                     # A body that already settled the session (a sign-in the user declined in the
                     # browser is ``denied`` with a ``reason``) keeps its verdict.
@@ -398,3 +477,12 @@ def _profile_device_poller(session_id: str, sess: dict[str, Any]) -> None:
             sess["error_message"] = result.get("message") or _DEVICE_LOGIN_ENDINGS.get(status) or "Sign-in failed"
             return
         profile.save_device_login(result.get("credential"))
+
+
+@_oauth_poller("provider-pkce")
+def _profile_pkce_poller(session_id: str, sess: dict[str, Any]) -> bool:
+    """Wait for a loopback PKCE callback owned by a provider profile's ``start_pkce_login``; the
+    body (``web_routers.oauth_pkce``) settles the session itself and so always returns False."""
+    from hermes_cli.web_routers.oauth_pkce import wait_for_callback
+
+    return wait_for_callback(session_id, sess)

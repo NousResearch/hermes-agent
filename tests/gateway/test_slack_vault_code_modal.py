@@ -122,7 +122,7 @@ def test_author_enters_the_code_through_the_modal_and_it_is_never_posted_or_logg
 
 def test_a_late_submit_after_the_turn_ends_enters_nothing(loop):
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     adapter, client = _adapter()
     out = {}
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
@@ -155,7 +155,7 @@ def test_a_tool_worker_that_outlives_its_turn_cannot_post_a_new_card(loop, monke
 def test_a_stop_that_races_the_submit_enters_nothing(loop, monkeypatch):
     monkeypatch.setattr("gateway.session_vault_prompt.CODE_TIMEOUT_S", 2)
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     adapter, client = _adapter()
     agent, out = SimpleNamespace(_interrupt_requested=False), {}
     with vault_prompt_scope(_turn(loop, adapter), agent):

@@ -133,7 +133,7 @@ class TestHeadedLaunch:
         """browser.headed + bot_desktop.auto_start on a headless host: the first local launch brings the screen
         up and then uses the Bot Desktop profile (the dock Browser's cookie jar), not a throwaway one."""
         from browser import desktop_profile as bd_browser
-        from tools.bot_desktop import placement, runtime
+        from bots.desktop import placement, runtime
         screen = {}
         monkeypatch.setattr(bs_cloud, "is_headed_mode", lambda: True)
         monkeypatch.setattr(runtime, "tool_placement", lambda: placement.GATEWAY)

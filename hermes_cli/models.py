@@ -577,16 +577,16 @@ def static_catalog(provider: str) -> list[str]:
 
 
 def get_default_model_for_provider(provider: str) -> str:
-    """Cost-safe default model for a provider, or "" — the NON-INTERACTIVE fallback when a provider
-    is configured but no model was ever selected."""
+    """Cost-safe default model for a provider, or "" when configured with no model selected."""
     models = static_catalog(provider)
     if provider in _SILENT_DEFAULT_PROVIDERS:
         preferred = get_preferred_silent_default_model(provider)
-        # Trust the preferred default even without a static catalog (OpenRouter's picker list is
-        # fetched live; its curated snapshot carries the default).
         if preferred and (preferred in models or not models):
             return preferred
-    return models[0] if models else ""
+    if models:
+        return models[0]
+    from providers import get_provider_profile
+    return next(iter(p.fallback_models), "") if (p := (get_provider_profile(provider) if provider else None)) and p.auth_type == "oauth_external" and not p.supports_model_listing else ""
 
 
 def _openrouter_model_is_free(pricing: Any) -> bool:
@@ -815,7 +815,7 @@ def _provider_has_credentials(pid: str) -> bool:
             return bool((_get_custom_base_url() or "").strip())
         if pid == "openrouter":
             from hermes_cli.model_switch import _scoped_key_env
-            return has_usable_secret(_scoped_key_env("OPENROUTER_API_KEY"))
+            return has_usable_secret(_scoped_key_env("OPENROUTER_API_KEY")) or bool(get_auth_status(pid).get("logged_in"))
         status = get_auth_status(pid)
         return bool(status.get("logged_in") or status.get("configured"))
     except Exception:
@@ -1342,16 +1342,15 @@ def _codex_catalog(normalized: str, force_refresh: bool) -> list[str]:
     # The token and the host it is routed to come from the same resolution (#121486): a pooled
     # gateway key is only ever sent to that gateway, never to the chatgpt.com default.
     base_url = None
-    try:
-        from hermes_cli.auth import _codex_access_token_is_expiring, resolve_codex_runtime_credentials
+    try:  # a usage-limit cooldown still lists models: resolve_codex_catalog_credentials
+        from hermes_cli.auth import _codex_access_token_is_expiring, resolve_codex_catalog_credentials
 
-        creds = resolve_codex_runtime_credentials(read_only=True)
-        access_token, base_url = creds.get("api_key"), creds.get("base_url")
-        if _codex_access_token_is_expiring(access_token, 0):
+        access_token, base_url = resolve_codex_catalog_credentials()
+        if not access_token or _codex_access_token_is_expiring(access_token, 0):
             access_token = None
     except Exception:
         access_token = None
-    return get_codex_model_ids(access_token=access_token, base_url=base_url)
+    return get_codex_model_ids(access_token=access_token, base_url=base_url or None)
 
 
 def _nous_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:

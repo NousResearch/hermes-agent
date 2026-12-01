@@ -1,6 +1,6 @@
 """``bot_delivery.list``: the teammate deliveries a bot is waiting on, for its Bot Chat strip.
 
-Read-only over the target profiles' delivery receipts (``tools/bot_delivery_status.py``), joined
+Read-only over the target profiles' delivery receipts (``bots/delivery_status.py``), joined
 with each target authority this process serves: the admission's durable state (queued vs. its turn
 running) and any prompt the target's turn has parked on the user. The connection's own profile is
 the sender, so a bot only ever lists its own requests. Nothing is written or resent.
@@ -21,7 +21,7 @@ def _target_live_state(runner, _name, home, record):
     profile scope; the durable store alone when this process does not serve that profile."""
     from gateway.session_authorities import authority_for_home, owner_scope
     from gateway.session_persistence import authority_persistence
-    from tools.bot_delivery_status import stored_live_state
+    from bots.delivery_status import stored_live_state
 
     target = authority_for_home(runner, home) if runner is not None else None
     if target is None or getattr(target, 'retired', False):
@@ -37,8 +37,8 @@ def _target_live_state(runner, _name, home, record):
 
 async def bot_delivery_list(connection, _ref, params):
     from gateway.session_authorities import require_serving, served_profile_name
-    from tools.bot_delivery_status import list_sender_deliveries
-    from tools.bot_mode_probe import _hermes_root
+    from bots.delivery_status import list_sender_deliveries
+    from bots.roster_probe import _hermes_root
 
     authority, actor = connection.authority, connection.actor
     require_serving(authority)

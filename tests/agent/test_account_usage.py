@@ -398,3 +398,88 @@ def test_codex_usage_401_retry_refreshes_the_explicit_credential_not_another_acc
     assert snapshot is not None
     assert refresh_hints == ["pool-B-revoked"]
     assert request_calls == ["Bearer pool-B-revoked", "Bearer pool-B-fresh"]
+
+
+# ── Anthropic: 401 on an expired pool token → refresh once via the pool, then retry (#152270) ──
+
+_ANTHROPIC_PAYLOAD = {"five_hour": {"utilization": 0.5, "resets_at": "2026-10-11T23:00:00+00:00"},
+                      "seven_day": {"utilization": 0.71, "resets_at": "2026-10-14T05:00:00+00:00"}}
+
+
+def _http_401():
+    request = httpx.Request("GET", "https://api.anthropic.com/api/oauth/usage")
+    return httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+
+
+def _usage_api_accepting(accept, seen):
+    def fake_get_json(url, headers, *, timeout):
+        token = headers["Authorization"].removeprefix("Bearer ")
+        seen.append(token)
+        if token != accept:
+            raise _http_401()
+        return _ANTHROPIC_PAYLOAD
+    return fake_get_json
+
+
+def _seed_anthropic_pool(tmp_path, monkeypatch, **entry):
+    import json
+    import time
+
+    from agent import anthropic_credentials
+
+    home = tmp_path / "hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for var in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    (home / "auth.json").write_text(json.dumps({"credential_pool": {"anthropic": [{
+        "id": "owned", "source": "manual:hermes_pkce", "auth_type": "oauth", "access_token": "sk-ant-oat01-stale",
+        "expires_at": int(time.time() * 1000) + 3600000, "priority": 0, **entry,
+    }]}}), encoding="utf-8")
+    posts = []
+
+    def fake_post(data, **kwargs):
+        posts.append(kwargs.get("what"))
+        return {"access_token": "sk-ant-oat01-fresh", "refresh_token": "refresh-2", "expires_in": 3600}
+
+    monkeypatch.setattr(anthropic_credentials, "_post_oauth_token", fake_post)
+    return home / "auth.json", posts
+
+
+def _stored_anthropic_entry(auth_path):
+    import json
+
+    return json.loads(auth_path.read_text(encoding="utf-8-sig"))["credential_pool"]["anthropic"][0]
+
+
+def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path, monkeypatch):
+    """An idle profile's stored pool login answers 401; the usage read renews THAT entry through the
+    pool's locked refresh, persists it, and the retried read succeeds."""
+    auth_path, posts = _seed_anthropic_pool(tmp_path, monkeypatch, refresh_token="refresh-1")
+    seen = []
+    monkeypatch.setattr(account_usage, "_get_json", _usage_api_accepting("sk-ant-oat01-fresh", seen))
+
+    snapshot = account_usage.fetch_account_usage("anthropic")
+
+    assert snapshot is not None and [w.label for w in snapshot.windows][:2] == ["Current session", "Current week"]
+    assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-fresh"]
+    assert posts == ["refresh"]
+    assert _stored_anthropic_entry(auth_path)["access_token"] == "sk-ant-oat01-fresh"
+
+
+def test_anthropic_usage_never_disables_a_credential_it_cannot_refresh(tmp_path, monkeypatch):
+    """A usage 401 must not mutate what it does not own: a pool login with no refresh token is not
+    force-refreshed (the pool would bench it), and an explicit key (a live agent's, or the picker's
+    read-only per-credential read) is reported, never rotated."""
+    auth_path, posts = _seed_anthropic_pool(tmp_path, monkeypatch)
+    before = _stored_anthropic_entry(auth_path)
+    seen = []
+    monkeypatch.setattr(account_usage, "_get_json", _usage_api_accepting("never", seen))
+
+    assert account_usage.fetch_account_usage("anthropic") is None
+    assert account_usage.fetch_account_usage(
+        "anthropic", api_key="sk-ant-oat01-explicit", read_only=True, identity_id="cred-1") is None
+    assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-explicit"]
+    assert posts == []
+    assert _stored_anthropic_entry(auth_path) == before

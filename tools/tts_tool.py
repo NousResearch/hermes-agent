@@ -336,7 +336,7 @@ def _resolve_output_base(
     on protected credential/system locations. Default ``<audio cache>/tts_<timestamp>.<ext>``: the
     command format, ``.ogg`` for native-Opus providers on Opus platforms, else ``.mp3``."""
     if output_path:
-        from tools.path_security import has_traversal_component, has_unsafe_path_chars
+        from utils.path_safety import has_traversal_component, has_unsafe_path_chars
         if has_unsafe_path_chars(output_path):
             return None, _error_json(
                 "output_path contains control characters or line separators; "
@@ -555,7 +555,7 @@ def _minimax_requirements() -> bool:
 
 def _xai_requirements() -> bool:
     try:
-        from tools.xai_http import resolve_xai_http_credentials
+        from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- inside the try: an auth failure reads as xAI unavailable
         # Same ordering as _generate_xai_tts / XAIStreamer: an explicit key wins over the
         # subscription OAuth bearer (which 403s on metered /v1/tts) — never touch the OAuth
         # pool for an availability probe when a key is configured. See #87045, #113727.
@@ -676,7 +676,9 @@ TTS_SCHEMA = {
             },
             "speed": {
                 "type": "number",
-                "description": "Playback speed multiplier. 1.0 = normal, 0.5 = very slow (language learning), 2.0 = fast. Range: 0.25-4.0. Overrides the speed configured in config.yaml."
+                "description": "Playback speed multiplier. 1.0 = normal, 0.5 = very slow (language learning), 2.0 = fast. Overrides the speed configured in config.yaml.",
+                "minimum": 0.25,
+                "maximum": 4.0,
             },
             "instructions": {
                 "type": "string",

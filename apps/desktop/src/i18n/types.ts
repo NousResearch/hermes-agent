@@ -1717,6 +1717,14 @@ export interface Translations extends NoticeTranslations {
       removeTerminalRunning: (provider: string) => string
       removedTitle: string
       removedMessage: (provider: string) => string
+      revokeFailedTitle: string
+      revokeFailedMessage: (provider: string) => string
+      revokeFailedMessageWithUrl: (provider: string, url: string) => string
+      manageConnections: string
+      signOutLocal: string
+      disconnectAccount: string
+      signOutConfirm: string
+      disconnectConfirm: string
       failedRemove: (provider: string) => string
       noProviderKeys: string
       searchKeys: string

@@ -189,7 +189,7 @@ class TranscriptMessage(OpenModel):
 
 
 class SubagentStatus(WireEnum):
-    """Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` /
+    """Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` /
     ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal."""
 
     queued = "queued"
@@ -208,7 +208,7 @@ TERMINAL_SUBAGENT_STATUSES = frozenset({
 
 
 class PendingApproval(OpenModel):
-    """One unresolved ``tools/approval.py`` gateway queue entry as ``server._approval_request_payload``
+    """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
 
     request_id: str | None = None

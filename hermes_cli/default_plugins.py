@@ -623,20 +623,10 @@ def _popen_detached(argv: list[str]) -> subprocess.Popen:
     """Start *argv* in its own session (Windows: own process group, out of the parent's job), with no
     stdio shared with this process, so neither killing this process nor its parent (Desktop kills only
     its direct child) stops it, and no pipe of the caller is held open past this process."""
-    from hermes_cli._subprocess_compat import (
-        IS_WINDOWS,
-        windows_detach_flags_without_breakaway,
-        windows_detach_popen_kwargs,
-    )
-    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
-    try:
-        # detached-spawn: ok — git and dependency installs must neither delay a boot or a create nor die with it; one installer at a time (OS lock)
-        return subprocess.Popen(argv, **kwargs, **windows_detach_popen_kwargs())
-    except OSError:
-        if not IS_WINDOWS:
-            raise
-        # A job object without BREAKAWAY_OK refuses CREATE_BREAKAWAY_FROM_JOB; retry without it.
-        return subprocess.Popen(argv, **kwargs, creationflags=windows_detach_flags_without_breakaway())
+    from hermes_cli._subprocess_compat import popen_detached
+    # detached-spawn: ok — git and dependency installs must neither delay a boot or a create nor die with it; one installer at a time (OS lock)
+    return popen_detached(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          close_fds=True)
 
 
 def spawn_install(home: Optional[Path] = None) -> bool:

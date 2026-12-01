@@ -711,8 +711,13 @@ def resolve_codex_runtime_credentials(
         access_token, source="hermes-auth-store", last_refresh=data.get("last_refresh"))
 
 
-def _is_codex_rate_limit_shaped(code: Any, reason: Any, message: Any) -> bool:
-    """True when persisted pool-entry error metadata describes a 429/quota stop."""
+def _is_codex_rate_limit_shaped(code: Any, reason: Any, message: Any, failure_reason: Any = None) -> bool:
+    """True when persisted pool-entry error metadata describes a 429/quota stop.
+
+    A row the classifier recorded as an auth failure never is, whatever the provider's text says:
+    the quota probe would pre-refresh it and POST the grant a capped 401 just refused to spend."""
+    if failure_reason in ("auth", "auth_permanent"):
+        return False
     reason_l, message_l = str(reason or "").lower(), str(message or "").lower()
     return (
         code == 429
@@ -724,7 +729,7 @@ def _entry_is_rate_limit_exhausted(entry: dict[str, Any]) -> bool:
     """Pool entry frozen by a 429/quota stop (as opposed to an auth failure)."""
     return entry.get("last_status") == "exhausted" and _is_codex_rate_limit_shaped(
         entry.get("last_error_code"), entry.get("last_error_reason"),
-        entry.get("last_error_message"))
+        entry.get("last_error_message"), entry.get("failure_reason"))
 
 
 # Throttle for the live Codex quota probe. It runs on the hot credential-selection path while the
@@ -910,8 +915,14 @@ def _codex_pool_rate_limit_status() -> Optional[dict[str, Any]]:
 
     Reads through ``read_credential_pool`` so a named profile with no Codex rows of its own sees
     the global-root pool (the per-provider fallback every other pool read uses)."""
+    return next(iter(_codex_pool_cooling_rows()), None)
+
+
+def _codex_pool_cooling_rows() -> list[dict[str, Any]]:
+    """Status metadata of every pool-only Codex credential in quota cooldown, in pool order."""
     from hermes_cli.auth import _nonempty_str, read_credential_pool
     from agent.credential_pool import _parse_absolute_timestamp
+    rows: list[dict[str, Any]] = []
     try:
         now = time.time()
         for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
@@ -920,15 +931,15 @@ def _codex_pool_rate_limit_status() -> Optional[dict[str, Any]]:
                 continue
             reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
             if reset_at is None or reset_at > now:
-                return {
+                rows.append({
                     "label": entry.get("label"), "last_refresh": entry.get("last_refresh"),
                     "reset_at": reset_at, "reason": entry.get("last_error_reason"),
                     "message": entry.get("last_error_message"), "access_token": token.strip(),
                     "refresh_token": entry.get("refresh_token"), "id": entry.get("id"),
-                    "base_url": entry.get("base_url")}
+                    "base_url": entry.get("base_url")})
     except Exception:
         logger.debug("Codex pool rate-limit lookup failed", exc_info=True)
-    return None
+    return rows
 
 
 def _pool_entries(auth_store: dict[str, Any], provider_id: str) -> Optional[list[Any]]:
@@ -958,6 +969,28 @@ def _pool_codex_credential() -> tuple[str, str]:
                 return token.strip(), _stripped(entry.get("base_url"))
     except Exception:
         logger.debug("Codex pool fallback lookup failed", exc_info=True)
+    return "", ""
+
+
+def resolve_codex_catalog_credentials() -> tuple[str, str]:
+    """``(access_token, base_url)`` for read-only model-catalog discovery; ``("", "")`` when none.
+
+    A usage-limit cooldown gates inference, not listing: the Codex ``/models`` endpoint still
+    answers for an exhausted account, so the picker must not fall back to a stale or hardcoded
+    catalog for the days a weekly limit can last. On the quota-exhausted error this returns the
+    cooling-down pool row's token, routed to that row's host (#121486). Never refreshes or writes.
+    """
+    from hermes_cli import auth  # call-time lookup: the facade name callers and tests patch
+    try:
+        creds = auth.resolve_codex_runtime_credentials(read_only=True)
+        return str(creds.get("api_key") or ""), str(creds.get("base_url") or "")
+    except AuthError as exc:
+        if exc.code != CODEX_RATE_LIMITED_CODE:
+            return "", ""
+    for row in _codex_pool_cooling_rows():  # an expired token cannot list; try the next row
+        token = str(row.get("access_token") or "")
+        if token and not _codex_access_token_is_expiring(token, 0):
+            return token, _codex_pool_route_base_url(_stripped(row.get("base_url")))
     return "", ""
 
 

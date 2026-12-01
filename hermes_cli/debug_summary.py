@@ -39,11 +39,11 @@ _MAX_SHAPE_DEPTH = 2
 # loggers rooted in a known package are named, the rest are counted as "(other)". Below the root,
 # only segments that exist as modules on disk are kept (see _module_path).
 _KNOWN_LOGGER_ROOTS = frozenset({
-    "acp_adapter", "agent", "browser", "cli", "cron", "gateway", "hermes", "hermes_cli",
+    "acp_adapter", "agent", "approval", "bots", "browser", "cli", "cron", "gateway", "hermes", "hermes_cli",
     "hermes_constants", "hermes_logging", "hermes_platform", "hermes_state", "model_tools", "pm",
-    "plugins", "providers", "run_agent", "speech", "toolsets", "tools", "tui_gateway", "asyncio",
-    "httpx", "httpcore", "openai", "anthropic", "urllib3", "websockets", "aiohttp", "uvicorn",
-    "fastapi", "mcp"})
+    "plugins", "providers", "run_agent", "speech", "terminal_backends", "toolsets", "tools", "tui_gateway", "utils",
+    "asyncio", "httpx", "httpcore", "openai", "anthropic", "urllib3", "websockets", "aiohttp",
+    "uvicorn", "fastapi", "mcp"})
 
 PUBLIC_SUMMARY_BANNER = (
     "[hermes debug share: PUBLIC SUMMARY. Allowlisted fields only (versions, config key "
@@ -85,7 +85,7 @@ def _platform_names() -> str:
 def _toolset_names(raw_config: dict[str, Any]) -> str:
     """Configured toolsets, by name only when the name is a built-in toolset (user-named custom
     toolsets are counted, not named)."""
-    from toolsets import TOOLSETS
+    from tools.toolsets import TOOLSETS
     configured = raw_config.get("toolsets")
     if not isinstance(configured, list):
         return "(default)"

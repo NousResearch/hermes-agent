@@ -1168,3 +1168,26 @@ def test_startup_resume_builds_the_agent_with_the_sessions_todos(make_agent):
     agent.connection.state("local-resumed").apply_event("todo.updated", {"todos": later, "revision": 3})
     resumed._todo_store = TodoStore()
     assert resumed._todo_store.snapshot() == {"todos": later, "revision": 3}
+
+
+def test_a_turn_another_surface_runs_ahead_of_this_one_is_painted_before_its_reply(make_agent):
+    """Typed while a Desktop turn runs, this terminal's prompt queues behind it: the pump reads the
+    Desktop turn's frames first and hands them to the CLI's painter, in order and before this turn's
+    reply, instead of dropping them."""
+    desk_row = {"admission_id": "adm-desk", "status": "started", "input_id": "desk-sub", "text": "DESK ASK",
+                "client": {"name": "hermes-desktop", "kind": "desktop"}}
+    agent, _client = make_agent([
+        {"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "session.info", "session_id": SID, "payload": {"pending": [desk_row]}}},
+        frame("message.start", {}, admission="adm-desk"),
+        # Codex's app-server: the final answer arrives as an interim seal, the completion repeats or omits it.
+        frame("message.interim", {"text": "DESK REPLY", "already_streamed": False}, admission="adm-desk"),
+        frame("message.complete", {"text": "", "status": "complete"}, admission="adm-desk"),
+        frame("message.complete", {"text": "MINE", "outcome": "completed", "status": "complete"})],
+        result={"final_response": "MINE", "completed": True})
+    painted = []
+    agent.viewer_turn_callback = painted.append
+    assert agent.run_conversation("hi")["final_response"] == "MINE"
+    assert [(e.kind, e.text, e.relabel) for e in painted] == [("start", "DESK ASK", False),
+                                                            ("reply", "DESK REPLY", False)]
+    assert painted[0].client["kind"] == "desktop"

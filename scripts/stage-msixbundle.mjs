@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { appIdentity, CANARY_TAG_RE, channelBuildRequest } from './msix-shared.mjs'
+import { appIdentity, CANARY_TAG_RE, channelBuildRequest, msixBundleName } from './msix-shared.mjs'
 import { ensureWindowsBundleTools } from '../apps/desktop/scripts/windows-bundle-tools.mjs'
 
 
@@ -32,7 +32,7 @@ export function buildBundlePlan({ releaseDir, name, version, fileVersion }) {
   const arm64 = path.join(releaseDir, `${name}-${fileVersion}-win-arm64.msix`)
   return [
     {
-      out: path.join(releaseDir, `${name}-${version}-win.msixbundle`),
+      out: path.join(releaseDir, msixBundleName(name, version)),
       inputs: [x64, arm64],
       stagingDir: path.join(releaseDir, '__bundle-staging-universal'),
     },

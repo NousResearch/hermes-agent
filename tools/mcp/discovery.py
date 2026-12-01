@@ -401,6 +401,10 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
         if auth_park is not None:
             # Parked on an OAuth failure: wake only once a re-authorization rewrote the credentials.
             wake = auth_park[0].credential_stamp() != auth_park[1]
+        elif getattr(srv, "_header_auth_park", None) is not None:
+            # Parked on rejected header credentials: a nudge with the same inputs only resends the refused token.
+            with _owner_secret_scope():
+                wake = not srv._header_auth_inputs_unchanged()
         else:
             # One free wake per park streak; once a revival has failed the parked backoff decides,
             # or every cron tick / new session respawned the broken child (official-plugins#401).
@@ -479,7 +483,7 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
     """Run ``_discover_all`` on the MCP loop with the interrupt flag parked; clean up
     ``_server_connecting`` when the pass dies early."""
     # Executor threads are reused: a prior session's stale interrupt must not cancel this pass.
-    from tools.interrupt import is_interrupted as _is_interrupted, set_interrupt as _set_interrupt
+    from tools.context import is_interrupted as _is_interrupted, set_interrupt as _set_interrupt
     _was_interrupted = _is_interrupted()
     if _was_interrupted:
         _set_interrupt(False)

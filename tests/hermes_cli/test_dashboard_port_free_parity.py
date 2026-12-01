@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli.gateway_runtime_discovery import _socket_path
+from hermes_cli.gateway_runtime_discovery import resolve_private_socket_path
 from tests.hermes_cli.live_gateway import (
     AUDITED, REPO_ROOT, audited_launcher, free_port, home_env, live_gateway, unix_connects, write_config,
 )
@@ -58,7 +58,7 @@ def _snapshot(home):
 
 
 def _control_socket(gateway) -> str:
-    return str(_socket_path(gateway.home))
+    return str(resolve_private_socket_path(gateway.home))
 
 
 def _accepts(port: int) -> bool:

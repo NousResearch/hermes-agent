@@ -991,3 +991,93 @@ def test_repacking_replaces_a_link_left_at_the_staging_name_without_writing_thro
 
     assert outside.read_bytes() == b"not the payload's\n"
     assert [entry.name for entry in out.iterdir()] == ["uv-cache.hpkg"]
+
+
+# Git for Windows builds x64 PortableGit under ucrt64/ and arm64 under clangarm64/.
+@pytest.mark.parametrize(("mingw", "target"), [("ucrt64", "win32-x64"), ("clangarm64", "win32-arm64")])
+def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_runtime_and_licenses(
+        tmp_path, mingw, target):
+    """PortableGit trimming removes only audited non-license files under usr/share/vim and
+    <mingw>/share/doc/git-doc, keeping bash.exe, git.exe, coreutils, zoneinfo, and all licenses."""
+    from pm.lock import Facts, Lockfile
+    from pm.store import current_target, tree_digest
+    from scripts.bundles.payload import record_tools
+
+    root = tmp_path / "payload"
+    store = root / "tools"
+    git_dir = store / f"git-2.56.1+1-{target}"
+    keep_files = [
+        "cmd/git.exe",
+        "usr/bin/bash.exe",
+        "usr/bin/sh.exe",
+        "usr/bin/ssh.exe",
+        f"{mingw}/libexec/git-core/git-remote-https.exe",
+        "usr/share/licenses/git/COPYING",
+        f"{mingw}/share/doc/xz/COPYING",
+        f"{mingw}/share/doc/xz/COPYING.GPLv2",
+        "usr/share/vim/vim92/LICENSE",
+        f"{mingw}/share/zoneinfo/UTC",
+        # Non-license siblings of the trimmed trees bound the allowlist.
+        "usr/share/perl5/core_perl/strict.pm",
+        f"{mingw}/share/doc/xz/README",
+    ]
+    drop_files = [
+        "usr/share/vim/vim92/doc/help.txt",
+        "usr/share/vim/vim92/syntax/python.vim",
+        f"{mingw}/share/doc/git-doc/git-commit.adoc",
+        f"{mingw}/share/doc/git-doc/RelNotes/2.56.0.adoc",
+    ]
+    for rel in keep_files + drop_files:
+        p = git_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(rel, encoding="utf-8")
+
+    facts_path = store / "facts.json"
+    untrimmed = tree_digest(git_dir)
+    facts_path.write_text(json.dumps({
+        "schema": 1,
+        "packages": {
+            "git": {
+                "entry": git_dir.name,
+                "version": "2.56.1+1",
+                "target": target,
+                "artifacts": ["a" * 64],
+                "digest": untrimmed,
+            }
+        },
+    }), encoding="utf-8")
+
+    removed = native.trim_portable_git(git_dir)
+    assert removed == len(drop_files)
+    for rel in drop_files:
+        assert not (git_dir / rel).exists(), f"should have been trimmed: {rel}"
+    for rel in keep_files:
+        assert (git_dir / rel).is_file(), f"must be preserved: {rel}"
+    # Empty trimmed subdirectory pruned cleanly.
+    assert not (git_dir / f"{mingw}/share/doc/git-doc").exists()
+
+    # Preparation trims before record_tools, which must publish the trimmed tree's
+    # digest rather than keep the staged (untrimmed) one.
+    lock = Lockfile(tmp_path / "lock.json")
+    lock.set_pin("git", "2.56.1+1", {current_target(): {
+        "url": "https://example.invalid/git.zip", "sha256": "a" * 64,
+    }})
+    lock.save()
+    record_tools(root, lock.path, current_target(), {"git": git_dir.name})
+    published = Facts(facts_path, strict=True).get("git")["digest"]
+    assert published == tree_digest(git_dir) != untrimmed
+
+
+@pytest.mark.platforms("posix")
+def test_trim_portable_git_leaves_a_symlinked_trim_root_and_its_target_alone(tmp_path):
+    """A trim root that is a link is skipped, so nothing outside the staged tree is deleted."""
+    outside = tmp_path / "outside"
+    (outside / "vim92").mkdir(parents=True)
+    (outside / "vim92" / "defaults.vim").write_text("outside", encoding="utf-8")
+    git_dir = tmp_path / "tools" / "git-2.56.1+1-win32-x64"
+    (git_dir / "usr/share").mkdir(parents=True)
+    (git_dir / "usr/share/vim").symlink_to(outside, target_is_directory=True)
+
+    assert native.trim_portable_git(git_dir) == 0
+    assert (outside / "vim92" / "defaults.vim").is_file()
+    assert (git_dir / "usr/share/vim").is_symlink()

@@ -266,16 +266,16 @@ _STEER_CHANGE_COURSE = (
 )
 _DECISION_MESSAGES: dict[str, str] = {
     "repeated_exact_failure_steer": (
-        "Not run again: you have now made this exact {tool_name} call {count} times with identical "
-        "arguments and it failed the same way each time. " + _STEER_CHANGE_COURSE
+        "Not run again: this is attempt {count} of the exact same {tool_name} call with identical "
+        "arguments, and every run failed the same way. " + _STEER_CHANGE_COURSE
     ),
     "idempotent_no_progress_steer": (
-        "Not run again: you have now made this exact {tool_name} call {count} times with identical "
-        "arguments and it returned the same result each time; that result is already above. " + _STEER_CHANGE_COURSE
+        "Not run again: this is attempt {count} of the exact same {tool_name} call with identical "
+        "arguments, and every run returned the same result (already above). " + _STEER_CHANGE_COURSE
     ),
     "repeated_successful_call_steer": (
-        "Not run again: you have now made this exact {tool_name} call {count} times with identical "
-        "arguments and each one succeeded, so the action is already done; running it again would only "
+        "Not run again: this is attempt {count} of the exact same {tool_name} call with identical "
+        "arguments; it already succeeded, so the action is done and running it again would only "
         "duplicate its effect. Take the next step or answer the user."
     ),
     "same_tool_failure_halt": (

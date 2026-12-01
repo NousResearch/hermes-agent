@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import threading
 from typing import Optional
+from urllib.parse import urlsplit
 
 from agent.proxy_bypass import loopback_request_kwargs
 from agent.redact import redact_cdp_url
@@ -26,6 +27,8 @@ def resolve_cdp_override(cdp_url: str) -> str:
 
     Full ``ws://.../devtools/browser/...`` endpoints pass through; HTTP discovery roots and bare
     ``ws://host:port`` resolve via ``/json/version`` → ``webSocketDebuggerUrl`` (falls back to the raw value).
+    A query string is the endpoint's credential (Browser Use's ``?token=``): discovery keeps it and the
+    returned ``webSocketDebuggerUrl`` is used exactly as the browser answers it.
     """
     raw = (cdp_url or "").strip()
     if not raw:
@@ -38,7 +41,7 @@ def resolve_cdp_override(cdp_url: str) -> str:
         if not (raw.count(":") == 2 and raw.rstrip("/").rsplit(":", 1)[-1].isdigit() and "/" not in raw.split(":", 2)[-1]):
             return raw
         discovery_url = ("http://" if lowered.startswith("ws://") else "https://") + raw.split("://", 1)[1]
-    version_url = discovery_url if discovery_url.lower().endswith("/json/version") else discovery_url.rstrip("/") + "/json/version"
+    version_url = _json_version_url(discovery_url)
     try:
         import requests  # lazy: shared module object, so test patches still apply
         response = requests.get(version_url, timeout=10, **loopback_request_kwargs(version_url))
@@ -55,6 +58,17 @@ def resolve_cdp_override(cdp_url: str) -> str:
     logger.warning("CDP discovery at %s did not return webSocketDebuggerUrl; using raw endpoint",
                    redact_cdp_url(version_url))
     return raw
+
+
+def _json_version_url(discovery_url: str) -> str:
+    """``/json/version`` appended to the URL's PATH, so a query string stays the query: plain string
+    concatenation turned ``https://host?token=t`` into ``https://host?token=t/json/version``."""
+    parts = urlsplit(discovery_url)
+    path = parts.path.rstrip("/")
+    if path.lower().endswith("/json/version"):
+        return discovery_url
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{parts.scheme}://{parts.netloc}{path}/json/version{query}"
 
 
 def live_cdp_override() -> str:

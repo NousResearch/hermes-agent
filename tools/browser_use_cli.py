@@ -29,6 +29,7 @@ from hermes_constants import get_hermes_home, hermes_home_key
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
+from browser.session_cdp import resolve_cdp_override
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -125,9 +126,28 @@ def _real_profile_consented() -> bool:
     return _lazy_call("browser.session_cloud", "use_real_profile", False, "real-profile consent lookup failed")
 
 
-def _set_cdp_env(env: dict, cdp: str) -> None:
-    """Export a CDP endpoint under the BU_CDP_* contract (http(s) → URL, else WS)."""
-    env["BU_CDP_URL" if cdp.startswith(("http://", "https://")) else "BU_CDP_WS"] = cdp
+_UNRESOLVED_CDP_QUERY_ERROR = (
+    "The browser's CDP discovery endpoint did not return a WebSocket URL, so browser_exec cannot "
+    "connect to it. Try again; if it keeps failing, start a new browser session.")
+
+
+def _set_cdp_env(env: dict, cdp: str) -> Optional[str]:
+    """Export a CDP endpoint under the BU_CDP_* contract (http(s) → URL, else WS); error string on refusal.
+
+    The harness resolves ``BU_CDP_URL`` by appending ``/json/version`` to the raw string, which lands a
+    query string's credential (Browser Use's ``?token=``) in the path. An http(s) endpoint with a query
+    is resolved here instead, and handed over only as the WebSocket URL the browser returned."""
+    if not cdp.startswith(("http://", "https://")):
+        env["BU_CDP_WS"] = cdp
+        return None
+    if "?" not in cdp:
+        env["BU_CDP_URL"] = cdp
+        return None
+    resolved = resolve_cdp_override(cdp)
+    if resolved.startswith(("ws://", "wss://")):
+        env["BU_CDP_WS"] = resolved
+        return None
+    return _UNRESOLVED_CDP_QUERY_ERROR
 
 
 def _has_cdp_env(env: dict) -> bool:
@@ -143,8 +163,7 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
         return fail_msg(e)
     if not cdp:
         return no_cdp_msg
-    _set_cdp_env(env, cdp)
-    return None
+    return _set_cdp_env(env, cdp)
 
 
 class _CodeUrlVerdict(NamedTuple):
@@ -411,8 +430,7 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
     from browser.session_cloud import get_cloud_provider
     override = _quiet(get_cdp_override, "")
     if override:
-        _set_cdp_env(env, override)
-        return None
+        return _set_cdp_env(env, override)
     if force_local_sidecar:
         return _resolve_local_cdp(env, task_id, session_name, sidecar=True)
     provider = _quiet(get_cloud_provider, None, "Cloud provider lookup failed")

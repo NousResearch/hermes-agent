@@ -11,9 +11,16 @@ from hermes_cli.doctor_report import (
 
 
 def _has_provider_env_config(content: str) -> bool:
-    """Return True when ~/.hermes/.env contains provider auth/base URL settings."""
+    """Return True when ~/.hermes/.env assigns a provider auth/base URL setting a value.
+
+    Parsed with the runtime's own ``.env`` tokenizer, so the shipped template's commented-out
+    ``# OPENROUTER_API_KEY=`` lines, empty assignments and names that merely contain a hint
+    (``STT_OPENAI_BASE_URL``) no longer count as a configured provider (#119105).
+    """
+    from agent.secret_scope import _parse_env_text
     from hermes_cli.doctor import _PROVIDER_ENV_HINTS
-    return any(key in content for key in _PROVIDER_ENV_HINTS)
+    assigned = _parse_env_text(content)
+    return any(str(assigned.get(key) or "").strip() for key in _PROVIDER_ENV_HINTS)
 
 
 # Legacy config keys still read for back-compat: warn-only with the modern replacement, never auto-migrated
@@ -170,6 +177,7 @@ def _check_mcp_security(should_fix: bool, f: Finding) -> None:
 @doctor_check()
 def _check_env_file(should_fix: bool, f: Finding) -> None:
     """Managed scope plus ~/.hermes/.env presence and provider credentials."""
+    from hermes_cli.config import read_user_config_raw
     from hermes_cli.doctor import HERMES_HOME, PROJECT_ROOT, _DHH
     managed_scope_check()
     env_path = HERMES_HOME / '.env'
@@ -180,7 +188,12 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
             content = env_path.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:
             content = env_path.read_text(encoding="latin-1")
-        if not check_bool(_has_provider_env_config(content), "API key or custom endpoint configured", f"No API key found in {_DHH}/.env"):
+        if _has_provider_env_config(content):
+            check_ok("API key or custom endpoint configured")
+        elif source := _config_credential_source(read_user_config_raw(HERMES_HOME / "config.yaml")):
+            check_ok("API key or custom endpoint configured", f"(from {source})")
+        else:
+            check_warn(f"No API key found in {_DHH}/.env or config.yaml")
             f.issues.append("Run 'hermes setup' to configure API keys")
     elif (PROJECT_ROOT / '.env').exists():  # project root as fallback
         check_ok(".env file exists (in project directory)")
@@ -261,25 +274,18 @@ def _custom_provider_entry_for(provider: str, custom_providers: list) -> dict | 
     return None
 
 
-def _check_custom_provider_key_env(cfg: dict, provider: str, provider_raw: str,
-                                   custom_providers: list, issues: list) -> None:
-    """A named custom provider whose ``key_env`` names an unset variable.
+def _custom_entry_field_reader(cfg: dict, provider: str, custom_providers: list):
+    """``field(name) -> str`` over the custom entry ``model.provider`` names, else None.
 
-    Named providers are not in PROVIDER_REGISTRY, so ``_provider_has_credentials`` skips them
-    entirely. The runtime resolves their key as key_env, then inline api_key, then key_cmd
-    (``hermes_cli/runtime_provider.py``), so an unset key_env passed doctor and only failed at
-    the first request with an auth error.
+    The compatibility view normalises the ``providers:`` mapping and does not carry every key
+    (key_cmd is read from the raw entry at runtime), so the raw mapping is consulted too before a
+    key is called absent.
     """
     if not provider or provider in {"auto", "custom"} or not custom_providers:
-        return
-    from hermes_cli.config import get_env_value
-    from hermes_cli.doctor import _DHH
+        return None
     entry = _custom_provider_entry_for(provider, custom_providers)
     if entry is None:
-        return
-    # The compatibility view normalises the ``providers:`` mapping and does not carry every
-    # key (key_cmd is read from the raw entry at runtime), so consult the raw mapping too
-    # before calling a key absent.
+        return None
     raw_entry: dict = {}
     raw_key = str(entry.get("provider_key") or entry.get("name") or "").strip()
     raw_providers = cfg.get("providers")
@@ -292,6 +298,59 @@ def _check_custom_provider_key_env(cfg: dict, provider: str, provider_raw: str,
     def _field(name: str) -> str:
         return str(entry.get(name) or raw_entry.get(name) or "").strip()
 
+    return _field
+
+
+# The refresh-free login snapshots the "Auth Providers" section prints (doctor never refreshes a token).
+_OAUTH_STATUS_GETTERS = (
+    ("Nous Portal", "get_nous_auth_status_local"), ("OpenAI Codex", "get_codex_auth_status"),
+    ("MiniMax", "get_minimax_oauth_auth_status"), ("xAI", "get_xai_oauth_auth_status"),
+)
+
+
+def _config_credential_source(cfg: dict) -> str:
+    """Where a turn finds a credential that the ``.env`` scan cannot see, else ``""``.
+
+    A credential can live in config.yaml (``model.api_key``/``model.key_env``, or the active custom
+    entry's ``api_key``/``key_cmd``/a set ``key_env``) or in an OAuth login (#132666, #151049).
+    A bare base URL is not a credential (#119105).
+    """
+    from hermes_cli.config import get_env_value
+    model_cfg = cfg.get("model")
+    if not isinstance(model_cfg, dict):
+        model_cfg = {}
+    model_key_env = str(model_cfg.get("key_env") or "").strip()
+    if str(model_cfg.get("api_key") or "").strip() or (model_key_env and str(get_env_value(model_key_env) or "").strip()):
+        return "model in config.yaml"
+    provider_raw = str(model_cfg.get("provider") or "").strip()
+    _, custom_providers, *_ = _known_provider_ids(cfg)
+    field = _custom_entry_field_reader(cfg, provider_raw.lower(), custom_providers)
+    if field is not None:
+        key_env = field("key_env") or field("api_key_env")
+        if field("api_key") or field("key_cmd") or (key_env and str(get_env_value(key_env) or "").strip()):
+            return f"provider '{provider_raw}' in config.yaml"
+    from hermes_cli import auth
+    for label, getter in _OAUTH_STATUS_GETTERS:
+        with warn_on_error(""):
+            if (getattr(auth, getter)() or {}).get("logged_in"):
+                return f"{label} login"
+    return ""
+
+
+def _check_custom_provider_key_env(cfg: dict, provider: str, provider_raw: str,
+                                   custom_providers: list, issues: list) -> None:
+    """A named custom provider whose ``key_env`` names an unset variable.
+
+    Named providers are not in PROVIDER_REGISTRY, so ``_provider_has_credentials`` skips them
+    entirely. The runtime resolves their key as key_env, then inline api_key, then key_cmd
+    (``hermes_cli/runtime_provider.py``), so an unset key_env passed doctor and only failed at
+    the first request with an auth error.
+    """
+    from hermes_cli.config import get_env_value
+    from hermes_cli.doctor import _DHH
+    _field = _custom_entry_field_reader(cfg, provider, custom_providers)
+    if _field is None:
+        return
     key_env = _field("key_env") or _field("api_key_env")
     if not key_env or _field("api_key") or _field("key_cmd"):
         return

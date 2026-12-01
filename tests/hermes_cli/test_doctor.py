@@ -1746,3 +1746,43 @@ def test_run_doctor_flags_an_unset_key_env_only_when_nothing_else_supplies_the_k
     assert ("MYLOCAL_API_KEY, which is not set" in out) is flagged
     if flagged:
         assert _KEY_ENV_MESSAGE in out and "declares key_env: MYLOCAL_API_KEY" in out
+
+
+_TEMPLATE_ENV = "# OPENROUTER_API_KEY=\nSTT_OPENAI_BASE_URL=https://stt.example/v1\nTERMINAL_TIMEOUT=60\n"
+_INLINE_KEY_CONFIG = (
+    '{"model": {"provider": "custom:mylocal", "default": "m1"},'
+    ' "providers": {"mylocal": {"base_url": "https://my.example/v1", "api_key": "inline-secret"}}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("config_text", "env_text", "nous_logged_in", "configured"),
+    [
+        ('{"model": {"provider": "auto", "base_url": "https://openrouter.ai/api/v1"}}', _TEMPLATE_ENV, False, False),
+        (_INLINE_KEY_CONFIG, "TERMINAL_TIMEOUT=60\n", False, True),
+        ('{"model": {"provider": "nous"}}', "TELEGRAM_BOT_TOKEN=1:a\n", True, True),
+        ('{"model": {"provider": "openrouter"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, True),
+    ],
+    ids=["commented-template-and-base-url-only", "inline-config-key", "oauth-login", "env-key"],
+)
+def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
+    monkeypatch, tmp_path, config_text, env_text, nous_logged_in, configured,
+):
+    """The credential row substring-scanned the .env text: commented template keys passed it, while
+    a key in config.yaml or an OAuth login was reported missing and sent to 'hermes setup'."""
+    from hermes_cli import auth as auth_mod
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+    for getter in ("get_codex_auth_status", "get_minimax_oauth_auth_status", "get_xai_oauth_auth_status"):
+        monkeypatch.setattr(auth_mod, getter, dict)
+    monkeypatch.setattr(auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": nous_logged_in})
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        finding = doctor_config._check_env_file(False)
+
+    assert ("API key or custom endpoint configured" in buf.getvalue()) is configured
+    assert ("Run 'hermes setup' to configure API keys" in finding.issues) is not configured

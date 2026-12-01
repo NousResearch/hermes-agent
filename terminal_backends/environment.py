@@ -34,6 +34,7 @@ from terminal_backends.environment_session_env import (
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
+from terminal_backends.sudo import SUDO_DIAGNOSTICS
 from terminal_backends.sudo_askpass import fill_timeout_token, sudo_askpass_supported_once
 from utils import atomic_json_write, env_var_enabled, file_signature, read_json_or_empty
 
@@ -819,7 +820,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 self._force_kill_process(spawned)
             # The fallback line leads the stream; pulled out before capture so truncation can't cut it.
             output = _new_output_collector(
-                spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "")
+                spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "",
+                trailing_markers=(self._pipe_marker, self._cwd_marker), watch=SUDO_DIAGNOSTICS)
             output_holder.append(output)
             try:
                 return self._wait_for_process(

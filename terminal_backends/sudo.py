@@ -108,12 +108,14 @@ def _in_delegated_child_context() -> bool:
 _SUDO_HEADLESS_FAILURES = ("sudo: a password is required", "sudo: no tty present", "sudo: a terminal is required")
 
 
-def _handle_sudo_failure(output: str, env_type: str) -> str:
+def _handle_sudo_failure(output: str, env_type: str, evidence: str | None = None) -> str:
     """Append a SUDO_PASSWORD tip when sudo failed in a headless context
-    (gateway session, delegate_task child or `hermes chat -q`); otherwise return *output* as is."""
+    (gateway session, delegate_task child or `hermes chat -q`); otherwise return *output* as is.
+    *evidence* (default *output*) is the text searched for sudo's failure message."""
     is_gateway = env_var_enabled("HERMES_GATEWAY_SESSION")
     no_user = _no_sudo_user()
-    if not (is_gateway or no_user) or not any(f in output for f in _SUDO_HEADLESS_FAILURES):
+    evidence = output if evidence is None else evidence
+    if not (is_gateway or no_user) or not any(f in evidence for f in _SUDO_HEADLESS_FAILURES):
         return output
     from hermes_constants import display_hermes_home as _dhh
     if no_user:
@@ -140,6 +142,11 @@ _SUDO_WRONG_PASSWORD_RE = re.compile(
     r"|(?:sudo(?:-rs)?:[ \t]*)?(?:sorry|authentication failed), try again)",
     re.IGNORECASE | re.MULTILINE,
 )
+
+
+# sudo's own messages, looked for in the raw output (lowercase): the capture masks a password that can
+# be one of their words (``sudo``), and the result's detectors would then miss the failure.
+SUDO_DIAGNOSTICS = tuple(phrase.lower() for phrase in (*_SUDO_HEADLESS_FAILURES, *_SUDO_WRONG_PASSWORD_MARKERS))
 
 
 def _sudo_wrong_password_failure(output: str) -> bool:

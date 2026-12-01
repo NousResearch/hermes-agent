@@ -3963,7 +3963,11 @@ export interface Translations extends NoticeTranslations {
       copyPageUrl: string
       inspectElement: string
     }
+    selection: {
+      addToChat: string
+    }
   }
+
 
   assistant: {
     thread: {

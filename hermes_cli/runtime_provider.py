@@ -378,6 +378,18 @@ def _config_base_url_for_provider(model_cfg: dict[str, Any], provider: str) -> s
     return str(model_cfg.get("base_url") or "").strip().rstrip("/") if _same_registered_provider(provider, configured_provider) else ""
 
 
+def pool_row_route_override(provider: str, row_url: Any) -> str:
+    """The endpoint a ``provider`` pool row is called at when the profile overrides its canonical URL, else "".
+    openai-codex: ``HERMES_CODEX_BASE_URL``. openrouter: while the row keeps the canonical URL, an https
+    ``model.base_url`` on OpenRouter's own domain (eu.openrouter.ai): the pool authenticates, config routes (#91591)."""
+    if provider == "openai-codex":
+        return get_secret_str("HERMES_CODEX_BASE_URL", "").strip().rstrip("/")
+    if str(row_url or "").rstrip("/") not in ("", OPENROUTER_BASE_URL.rstrip("/")):
+        return ""
+    cfg_url = _config_base_url_for_provider(_get_model_config(), "openrouter")
+    return cfg_url if base_url_host_matches(cfg_url, "openrouter.ai") and cfg_url.lower().startswith("https://") else ""
+
+
 def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str]) -> bool:
     """True when ``base_url`` is another built-in provider's canonical endpoint, not ``provider``'s.
 
@@ -630,12 +642,6 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
             canonical = (PROVIDER_REGISTRY["xai"].inference_base_url or "").rstrip("/")
             if base_url.rstrip("/") in ("", canonical):
                 base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
-        if provider == "openrouter" and base_url.rstrip("/") in ("", default_url.rstrip("/")):
-            # The pool authenticates; a regional model.base_url (eu.openrouter.ai) routes (#91591).
-            # Only an https URL on OpenRouter's own domain receives the pooled OpenRouter key.
-            cfg_url = _config_base_url_for_provider(model_cfg, provider)
-            if base_url_host_matches(cfg_url, "openrouter.ai") and cfg_url.lower().startswith("https://"):
-                base_url = cfg_url
         return api_mode, base_url or (default_url() if callable(default_url) else default_url)
     if provider == "anthropic":
         return "anthropic_messages", _anthropic_cfg_base_url(model_cfg) or base_url or _ANTHROPIC_DEFAULT_BASE_URL

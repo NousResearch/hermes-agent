@@ -281,8 +281,10 @@ def _wal_may_hold_pages(path: Path) -> bool:
     file is short or its header is damaged; a read-only open still serves those rows (#140053).
     A sidecar that cannot be stat'd is not proof it is empty, so SQLite's probe decides.
     """
+    # SQLite keeps a symlinked database's -wal beside the file the link resolves to.
+    target = Path(os.path.realpath(path))
     try:
-        return path.with_name(path.name + "-wal").stat().st_size > 0
+        return target.with_name(target.name + "-wal").stat().st_size > 0
     except FileNotFoundError:
         return False
     except OSError:
@@ -466,7 +468,7 @@ def _restore_epoch_source(src: Path, dst: Path):
         yield prepared
 
 
-def _restore_db_pages(src: Path, dst: Path) -> bool:
+def _restore_db_pages(src: Path, dst: Path, before_publish: Optional[Callable[[], None]] = None) -> bool:
     """Restore a SQLite database from snapshot *src* into live *dst*.
 
     Uses SQLite's backup() API to write snapshot pages into the live
@@ -485,22 +487,30 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
     closed (returns ``False``) and the caller reports the file as skipped.
     Callers go through ``restore_from``, which validates *src* and holds
     the maintenance reservation and epoch floor around this publication.
+
+    ``before_publish`` runs once before the first byte of *dst* changes, while no other
+    connection can commit to it: a copy of what is about to be replaced taken there holds every
+    acknowledged commit. If it raises, nothing is published and the restore returns ``False``.
     """
     from hermes_cli.sqlite_safe_read import connect_tracked
 
     dst_conn: Optional[sqlite3.Connection] = None
     try:
         dst_conn = connect_tracked(str(dst), tracking_path=dst)
-        try:
-            # Force a WAL checkpoint so the backup starts from a clean
-            # state rather than writing on top of a deep WAL.
-            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.Error as exc:
-            # Optional: backup() still publishes over a deep WAL, just less tidily.
-            logger.debug("Pre-restore WAL checkpoint of %s skipped: %s", dst, exc)
+        if before_publish is None:
+            try:
+                # Force a WAL checkpoint so the backup starts from a clean
+                # state rather than writing on top of a deep WAL.
+                dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error as exc:
+                # Optional: backup() still publishes over a deep WAL, just less tidily.
+                logger.debug("Pre-restore WAL checkpoint of %s skipped: %s", dst, exc)
         src_conn = sqlite3.connect(read_only_db_uri(src), uri=True)  # health: allow HX015 -- the backup being restored, not a live store
         try:
-            src_conn.backup(dst_conn)
+            if before_publish is None:
+                src_conn.backup(dst_conn)
+            else:
+                _backup_with_writers_held_off(src_conn, dst_conn, before_publish)
         finally:
             src_conn.close()
         dst_conn.close()
@@ -512,6 +522,10 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
             # The data is restored; only the snapshot's file mode could not be carried over.
             logger.warning("Restored %s but could not apply the snapshot's file mode: %s", dst, exc)
         return True
+    except _PrePublishFailed as exc:
+        _close_quietly(dst_conn)
+        logger.error("Restore of %s stopped before publication: %s", dst, exc)
+        return False
     except (sqlite3.Error, OSError, ValueError) as exc:  # ValueError: an unrepresentable path
         logger.warning("SQLite safe restore failed for %s -> %s: %s", src, dst, exc)
         # Release our own handle on *dst* before the fallback: on Windows an
@@ -522,68 +536,125 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
                 dst_conn.close()
             except sqlite3.Error as close_exc:
                 logger.debug("Closing %s before the fallback restore failed: %s", dst, close_exc)
-        # Fallback: unlink+move.  This still works for
-        # the common case where no other process holds the DB open.
-        from hermes_cli.sqlite_safe_read import (
-            LiveConnectionError,
-            offline_file_access,
-        )
+        return _replace_db_file(src, dst, before_publish)
 
+
+class _PrePublishFailed(Exception):
+    """Nothing was published and the fallback must not run: ``before_publish`` raised (the error is
+    ``__cause__``), or the snapshot cannot be published with writers held off."""
+
+
+def _backup_with_writers_held_off(src_conn: sqlite3.Connection, dst_conn: sqlite3.Connection,
+                                  before_publish: Callable[[], None]) -> None:
+    """``src_conn.backup(dst_conn)`` with ``before_publish`` run under the destination's write lock.
+
+    SQLite takes the destination's write transaction on the first backup step and holds it until
+    the last one commits, so a one-page first step leaves a window where *dst* is still untouched
+    on disk and no other connection can commit. A source of one page would finish (and commit) in
+    that first step, and a one-page database holds no table, so it is refused.
+    """
+    if src_conn.execute("PRAGMA page_count").fetchone()[0] < 2:
+        raise _PrePublishFailed("the snapshot holds no table; refusing to publish it")
+    ran = False
+
+    def _progress(status: int, _remaining: int, _total: int) -> None:
+        nonlocal ran
+        if ran or status != sqlite3.SQLITE_OK:
+            return
+        ran = True
         try:
-            holders = _foreign_db_holder_pids(dst)
-            if holders:
-                # Replacing the inode under a live holder is the split-brain
-                # corruption class: the holder keeps writing through a
-                # deleted-inode fd, and removing its sidecars
-                # detaches the WAL index it is checkpointing through. The
-                # backup-API path above is the live-safe route; if it failed,
-                # fail closed rather than corrupt.
-                logger.error(
-                    "Refusing unlink+move restore of %s: process(es) %s still "
-                    "hold the database or its WAL open. Stop them and retry.",
-                    dst, holders,
-                )
-                return False
-            # The foreign-pid scan above deliberately excludes THIS process,
-            # but an in-process store handle (the agent's own handle during
-            # /snapshot restore, a second store handle, a read pool)
-            # is exactly as much of a live holder: unlinking the DB and its
-            # sidecars under it leaves this process on deleted-inode fds,
-            # the same split brain, produced first-party
-            # (``/proc/self/fd`` shows ``state.db-wal (deleted)`` right
-            # after this fallback runs under a tracked connection).
-            # ``offline_file_access`` fails CLOSED when any tracked
-            # connection to *dst* is live and holds the connection-lifecycle
-            # lock across the whole swap so no new connection can appear
-            # mid-replace.
-            with offline_file_access(dst, what="unlink+move restore of"):
-                tmp = dst.parent / f".{dst.name}.snap_restore"
-                shutil.copy2(src, tmp)
-                dst.unlink(missing_ok=True)
-                # Drop the destination's sidecars before installing the
-                # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``
-                # image (see ``_safe_copy_db``) that owns no WAL, so any
-                # ``-wal``/``-shm`` still sitting here describes the database we
-                # just unlinked: an ungracefully killed gateway leaves them
-                # behind, which is exactly when a restore gets run. SQLite
-                # replays that foreign WAL over the restored file on the next
-                # open and the database comes up "malformed" (or silently
-                # resurrects post-snapshot rows). The backup excludes the same
-                # sidecars for the same reason.
-                for _sidecar_suffix in ("-wal", "-shm", "-journal"):
-                    dst.with_name(dst.name + _sidecar_suffix).unlink(missing_ok=True)
-                shutil.move(str(tmp), str(dst))
-            return True
-        except LiveConnectionError as exc2:
+            before_publish()
+        except Exception as exc:  # health: allow BLE001 -- any failure stops the publication
+            raise _PrePublishFailed(str(exc)) from exc
+
+    src_conn.backup(dst_conn, pages=1, progress=_progress)
+
+
+def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[], None]]) -> bool:
+    """The unlink+move fallback of ``_restore_db_pages``; ``False`` (logged) when refused or failed."""
+    from hermes_cli.sqlite_safe_read import (
+        LiveConnectionError,
+        offline_file_access,
+    )
+
+    # SQLite keeps a symlinked database's sidecars beside the file the link resolves to: replace
+    # that file and its sidecars, and leave the link in place.
+    target = Path(os.path.realpath(dst))
+    tmp = target.parent / f".{target.name}.snap_restore"
+    try:
+        holders = _foreign_db_holder_pids(target)
+        if holders:
+            # Replacing the inode under a live holder is the split-brain
+            # corruption class: the holder keeps writing through a
+            # deleted-inode fd, and removing its sidecars
+            # detaches the WAL index it is checkpointing through. The
+            # backup-API path above is the live-safe route; if it failed,
+            # fail closed rather than corrupt.
             logger.error(
-                "Refusing unlink+move restore of %s: %s Close the in-process "
-                "database handles (or restart Hermes) and retry.",
-                dst, exc2,
+                "Refusing unlink+move restore of %s: process(es) %s still "
+                "hold the database or its WAL open. Stop them and retry.",
+                dst, holders,
             )
             return False
-        except (OSError, ValueError) as exc2:  # ValueError: a path the OS cannot represent
-            logger.error("Fallback restore also failed for %s -> %s: %s", src, dst, exc2)
-            return False
+        # The foreign-pid scan above deliberately excludes THIS process,
+        # but an in-process store handle (the agent's own handle during
+        # /snapshot restore, a second store handle, a read pool)
+        # is exactly as much of a live holder: unlinking the DB and its
+        # sidecars under it leaves this process on deleted-inode fds,
+        # the same split brain, produced first-party
+        # (``/proc/self/fd`` shows ``state.db-wal (deleted)`` right
+        # after this fallback runs under a tracked connection).
+        # ``offline_file_access`` fails CLOSED when any tracked
+        # connection to *dst* is live and holds the connection-lifecycle
+        # lock across the whole swap so no new connection can appear
+        # mid-replace.
+        with offline_file_access(target, what="unlink+move restore of"):
+            # Copied through SQLite, never byte for byte: a snapshot whose pages sit in its -wal
+            # has a main file that alone opens as an empty or unreadable database.
+            tmp.unlink(missing_ok=True)
+            if not _safe_copy_db(src, tmp):
+                logger.error("Refusing unlink+move restore of %s: no consistent copy of %s", dst, src)
+                return False
+            staged = verify_sqlite_integrity(tmp)
+            if staged["valid"] is not True:
+                logger.error("Refusing unlink+move restore of %s: the staged copy did not verify (%s)",
+                             dst, staged["message"])
+                return False
+            tmp.chmod(src.stat().st_mode)
+            if before_publish is not None:
+                try:
+                    before_publish()
+                except Exception as exc:  # health: allow BLE001 -- any failure stops the publication
+                    logger.error("Restore of %s stopped before publication: %s", dst, exc)
+                    return False
+            target.unlink(missing_ok=True)
+            # Drop the destination's sidecars before installing the
+            # snapshot. The staged copy is a checkpointed ``sqlite3.backup()``
+            # image that owns no WAL, so any
+            # ``-wal``/``-shm`` still sitting here describes the database we
+            # just unlinked: an ungracefully killed gateway leaves them
+            # behind, which is exactly when a restore gets run. SQLite
+            # replays that foreign WAL over the restored file on the next
+            # open and the database comes up "malformed" (or silently
+            # resurrects post-snapshot rows). The backup excludes the same
+            # sidecars for the same reason.
+            for _sidecar_suffix in ("-wal", "-shm", "-journal"):
+                target.with_name(target.name + _sidecar_suffix).unlink(missing_ok=True)
+            shutil.move(str(tmp), str(target))
+        return True
+    except LiveConnectionError as exc2:
+        logger.error(
+            "Refusing unlink+move restore of %s: %s Close the in-process "
+            "database handles (or restart Hermes) and retry.",
+            dst, exc2,
+        )
+        return False
+    except (OSError, ValueError) as exc2:  # ValueError: a path the OS cannot represent
+        logger.error("Fallback restore also failed for %s -> %s: %s", src, dst, exc2)
+        return False
+    finally:
+        with suppress(OSError, ValueError):
+            tmp.unlink(missing_ok=True)
 
 
 class BackupAdmin(AdminFile):
@@ -633,12 +704,13 @@ class BackupAdmin(AdminFile):
         cheap structural probe for a file over ``max_bytes``."""
         return verify_sqlite_integrity(path, max_bytes=max_bytes)
 
-    def restore_from(self, snapshot: Path) -> bool:
+    def restore_from(self, snapshot: Path, *, before_publish: Optional[Callable[[], None]] = None) -> bool:
         """Restore only while holding the destination authority's maintenance reservation.
 
         Returns ``False``, without touching the file, when *snapshot* fails the SQLite
         integrity check, when the runtime owns the profile, or when a canonical
-        ``state.db`` epoch floor cannot be proven.
+        ``state.db`` epoch floor cannot be proven. ``before_publish`` runs once right before the
+        file first changes, while no other connection can commit to it (see ``_restore_db_pages``).
         """
         self._require_writable("restore_from")
         from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
@@ -654,7 +726,7 @@ class BackupAdmin(AdminFile):
         try:
             with exclusive_maintenance([dst.absolute().parent, dst.resolve().parent]):
                 with _restore_epoch_source(src, dst) as prepared:
-                    return _restore_db_pages(prepared, dst)
+                    return _restore_db_pages(prepared, dst, before_publish)
         except (OwnershipConflict, OSError, sqlite3.Error) as exc:
             logger.error("%s", exc)
             return False

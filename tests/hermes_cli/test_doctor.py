@@ -317,6 +317,34 @@ def test_doctor_reports_vercel_backend_diagnostics(monkeypatch, tmp_path):
     assert "super-secret-value" not in out  # never echoes the token value
 
 
+def test_doctor_flags_an_oidc_only_profile_the_multi_profile_gateway_refuses(monkeypatch):
+    """A multiplexing gateway routes every profile's Vercel sandboxes and never uses OIDC for them,
+    so doctor must not report an OIDC-only profile as configured there; single-profile it still is."""
+    monkeypatch.setenv("TERMINAL_ENV", "vercel_sandbox")
+    monkeypatch.setenv("VERCEL_OIDC_TOKEN", "oidc-secret-value")
+    for name in ("VERCEL_TOKEN", "VERCEL_PROJECT_ID", "VERCEL_TEAM_ID", "GATEWAY_MULTIPLEX_PROFILES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "vercel" else None)
+    monkeypatch.setitem(sys.modules, "model_tools", types.SimpleNamespace(check_tool_availability=lambda *a, **kw: ([], [])))
+
+    def doctor_output() -> str:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            doctor_mod.run_doctor(Namespace(fix=False))
+        return buf.getvalue()
+
+    single = doctor_output()
+    assert "Vercel auth refused" not in single
+    assert "OIDC token via VERCEL_OIDC_TOKEN" in single
+
+    root = hermes_constants.get_default_hermes_root()
+    (root / "config.yaml").write_text("gateway:\n  multiplex_profiles: true\n", encoding="utf-8")
+    multi = doctor_output()
+    assert "Vercel auth refused by the multi-profile gateway" in multi
+    assert "VERCEL_PROJECT_ID" in multi
+    assert "oidc-secret-value" not in multi
+
+
 # ── Memory provider section (doctor should only check the *active* provider) ──
 
 

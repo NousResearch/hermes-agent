@@ -152,6 +152,11 @@ while full parameter schemas remain deferred. If the model sees the exact
 tool name in the listing, it can skip `tool_search` and go straight to
 `tool_describe`, saving a round trip.
 
+When a server is too large to list by name, its summary line keeps the
+first word of its tool names with counts (`Domains: camara (25), saude (12),
+…`), so the model knows which word to search with. The domains are dropped
+only when even that line does not fit the listing budget.
+
 You can also flip the legacy boolean shape:
 
 ```yaml
@@ -287,9 +292,12 @@ to any progressive-disclosure design, not specific to this implementation:
 - **Retrieval:** BM25 over tokenized tool name, source name (the MCP
   server or plugin toolset the tool belongs to, so searching `"linear"`
   finds that server's tools even when a tool's own name doesn't carry
-  the service), description, and parameter names, with Snowball
-  stemming (English) applied to both the index and the query so
-  morphological variants match ("issues" finds `create_issue`). A tool is
+  the service), description, and parameter names. Text is lowercased and
+  accent-folded ("saúde" and "saude" are the same word), common English and
+  Portuguese function words are dropped, and Snowball stemming (Portuguese,
+  then English) is applied to both the index and the query so
+  morphological variants match ("issues" finds `create_issue`,
+  "licitação" finds `buscar_licitacoes`). A tool is
   a result only if it contains the query's rarest token (the one in the
   fewest tool documents, so the word that names the intent: `gmail`,
   `github`, `incident`, not `send` or `create`). A query whose rarest

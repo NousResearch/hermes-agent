@@ -65,6 +65,22 @@ def _validation_path(error: Any) -> str:
     return path
 
 
+def _relevant_parameters(params: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
+    """The slice of a parameters schema the model must fix: ``required`` plus the schemas of
+    the named top-level properties. Echoing the whole schema on every failed attempt re-sends
+    every other property too, and the failed call stays in the history until compaction. With
+    no named property that exists, the whole schema is returned (nothing to narrow to)."""
+    properties = params.get("properties")
+    wanted = [n for n in names if isinstance(properties, dict) and n in properties]
+    if not wanted:
+        return params
+    sliced: dict[str, Any] = {"type": params.get("type", "object"),
+                              "properties": {n: properties[n] for n in wanted}}
+    if isinstance(params.get("required"), list):
+        sliced["required"] = params["required"]
+    return sliced
+
+
 def _validation_error(message: str, *, path: str, constraint: str, parameters: Any) -> str:
     return tool_error(
         message, path=path, constraint=constraint, parameters=parameters,
@@ -100,7 +116,8 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
             return _validation_error(
                 f"tool_call to '{name}' is missing required argument(s): "
                 f"{', '.join(missing)}. The tool was NOT invoked.",
-                path="arguments", constraint="required", parameters=params)
+                path="arguments", constraint="required",
+                parameters=_relevant_parameters(params, missing))
         validation_schema = _schema_for_local_validation(params)
         if _schema_has_external_ref(validation_schema):
             logger.debug("Skipping local deferred-argument validation for %s: external $ref", name)
@@ -132,7 +149,8 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return _validation_error(
             f"tool_call to '{name}' failed argument validation at {path} "
             f"({constraint}): {detail}. The tool was NOT invoked.",
-            path=path, constraint=constraint, parameters=params)
+            path=path, constraint=constraint,
+            parameters=_relevant_parameters(params, list(getattr(validation_error, "absolute_path", ()))[:1]))
     except Exception:  # pragma: no cover — never block dispatch on validator bugs
         logger.debug("validate_deferred_call_args failed for %s", name, exc_info=True)
         return None

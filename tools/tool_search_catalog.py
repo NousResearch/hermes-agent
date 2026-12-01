@@ -7,6 +7,7 @@ import functools
 import math
 import re
 import threading
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,24 +36,61 @@ class CatalogEntry:
     _tokens: list[str] = field(default_factory=list)  # pre-tokenized for BM25
 
 
-_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
 _thread_local = threading.local()
+
+# Function words carry no intent and only dilute BM25 / the coverage floor. Portuguese ones
+# matter because MCP catalogs such as MCP Brasil describe their tools in Portuguese and users
+# query them in full sentences ("previsão do tempo para amanhã").
+_STOPWORDS = frozenset({
+    "a", "an", "and", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with",
+    "ao", "aos", "as", "com", "como", "da", "das", "de", "do", "dos", "e", "em", "na", "nas",
+    "no", "nos", "o", "os", "ou", "para", "pela", "pelas", "pelo", "pelos", "por", "qual",
+    "quais", "que", "sobre", "um", "uma",
+})
+# ASCII-folded Portuguese plurals the stemmer leaves apart from their singular once accents are
+# gone: "licitacoes" / "licitacao", "previsoes" / "previsao".
+_PT_PLURAL_FOLDS = (("coes", "cao"), ("soes", "sao"), ("oes", "ao"), ("aes", "ao"))
+
+
+def _fold_accents(text: str) -> str:
+    """Lowercase ``text`` and drop diacritics: "Saúde" -> "saude", "licitações" -> "licitacoes".
+    Without it an ASCII tokenizer splits accented words into fragments ("sa", "de") that match
+    nothing, and the rarest-token gate then rejects every tool."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text.lower())
+                   if not unicodedata.combining(ch))
+
+
+def _stemmers() -> tuple[Any, Any]:
+    """Per-thread (portuguese, english) Snowball stemmers: they carry mutable parsing state and
+    bridge dispatch runs on parallel tool-call threads."""
+    pair = getattr(_thread_local, "stemmers", None)
+    if pair is None:
+        pair = _thread_local.stemmers = (snowballstemmer.stemmer("portuguese"),
+                                         snowballstemmer.stemmer("english"))
+    return pair
 
 
 @functools.lru_cache(maxsize=16384)
 def _stem(token: str) -> str:
-    """Stem one token, memoized across stateless catalog rebuilds. Snowball stemmers carry
-    mutable parsing state and bridge dispatch runs on parallel tool-call threads, so the
-    stemmer is one-per-thread, created lazily."""
-    if getattr(_thread_local, "stemmer", None) is None:
-        _thread_local.stemmer = snowballstemmer.stemmer("english")
-    return _thread_local.stemmer.stemWord(token)
+    """Stem one accent-folded token, memoized across stateless catalog rebuilds. Portuguese
+    first, then English, so both "consulta"/"consultar" and "issues"/"issue" meet; index and
+    query share this path, so any extra conflation is symmetric."""
+    for plural, singular in _PT_PLURAL_FOLDS:
+        if token.endswith(plural) and len(token) > len(plural) + 2:
+            token = token[: -len(plural)] + singular
+            break
+    portuguese, english = _stemmers()
+    return english.stemWord(portuguese.stemWord(token))
 
 
 def _tokenize(text: str) -> list[str]:
-    """Lowercase alphanumeric tokens, Snowball-stemmed (English); shared by the index and
-    query paths so "issues" matches ``create_issue``."""
-    return [_stem(token.lower()) for token in _TOKEN_RE.findall(text)] if text else []
+    """Accent-folded alphanumeric tokens minus stopwords, Snowball-stemmed; shared by the index
+    and query paths so "issues" matches ``create_issue`` and "saúde" matches ``saude_*``."""
+    if not text:
+        return []
+    return [_stem(token) for token in _TOKEN_RE.findall(_fold_accents(text))
+            if token not in _STOPWORDS]
 
 
 def _fn(td: dict[str, Any]) -> dict[str, Any]:
@@ -283,11 +321,13 @@ def build_catalog_listing_with_form(
         return None, "none"
 
     def render_group(label: str, mode: str) -> str:
-        """Render one server's block. mode: 'full' | 'names' | 'summary'."""
+        """Render one server's block. mode: 'full' | 'names' | 'summary' | 'domains'."""
         tools = sorted(groups[label])
-        if mode == "summary":
-            return (f"{label} ({len(tools)} tools — names not listed; "
+        if mode in ("summary", "domains"):
+            line = (f"{label} ({len(tools)} tools — names not listed; "
                     f"discover via `{TOOL_SEARCH_NAME}`)")
+            domains = _tool_domains(name for name, _ in tools) if mode == "domains" else None
+            return f"{line}. Domains: {domains}" if domains else line
         if mode == "full":
             lines = [f"- {name}: {desc}" if desc else f"- {name}" for name, desc in tools]
         else:
@@ -301,10 +341,11 @@ def build_catalog_listing_with_form(
     def assemble_if_fits(modes: dict[str, str]) -> Optional[str]:
         # Headless one-tool lines go first, straight under the catalog header: placed between
         # groups they would read as members of the group above them.
+        summarized_modes = ("summary", "domains")
         singles = [render_group(label, modes[label]) for label in sorted(groups)
-                   if len(groups[label]) == 1 and modes[label] != "summary"]
+                   if len(groups[label]) == 1 and modes[label] not in summarized_modes]
         available_blocks = {label: render_group(label, modes[label]) for label in groups
-                            if len(groups[label]) > 1 or modes[label] == "summary"}
+                            if len(groups[label]) > 1 or modes[label] in summarized_modes}
         unavailable_blocks = {
             row["name"]: (
                 f"{row['name']} ({row['tool_count']} tools unavailable: {row['unavailable']})"
@@ -325,12 +366,31 @@ def build_catalog_listing_with_form(
         if text is not None:
             return text, mode
     # 3. Collapse the LARGEST rendered groups first (deterministic: size then label); the servers
-    # left uncollapsed get their full lines back when those fit, else names-only.
-    summarized: set[str] = set()
-    for lbl in sorted(groups, key=lambda lbl: (-len(render_group(lbl, "names")), lbl)):
-        summarized.add(lbl)
-        for rest in ("full", "names"):
-            text = assemble_if_fits({g: "summary" if g in summarized else rest for g in groups})
-            if text is not None:
-                return text, "groups" if len(summarized) == len(groups) else "mixed"
+    # left uncollapsed get their full lines back when those fit, else names-only. A collapsed
+    # server keeps its tool-name domains ("camara (25), saude (12)") when they fit: one line that
+    # tells the model which words to search with, instead of a bare tool count.
+    for collapsed in ("domains", "summary"):
+        summarized: set[str] = set()
+        for lbl in sorted(groups, key=lambda lbl: (-len(render_group(lbl, "names")), lbl)):
+            summarized.add(lbl)
+            for rest in ("full", "names"):
+                text = assemble_if_fits({g: collapsed if g in summarized else rest for g in groups})
+                if text is not None:
+                    return text, "groups" if len(summarized) == len(groups) else "mixed"
     return None, "none"
+
+
+_MIN_LISTED_DOMAINS = 2
+_MAX_LISTED_DOMAINS = 120
+
+
+def _tool_domains(names: Any) -> str:
+    """``"anvisa (5), camara (25), …"``: the first word of each tool's own name (after an
+    ``mcp__<server>__`` prefix), with counts, sorted. Empty when the names share one word or
+    spread over too many to help (each tool its own word)."""
+    counts = Counter(name.rsplit("__", 1)[-1].split("_", 1)[0].lower() for name in names)
+    counts.pop("", None)
+    total = sum(counts.values())
+    if not _MIN_LISTED_DOMAINS <= len(counts) <= min(_MAX_LISTED_DOMAINS, total // 2):
+        return ""
+    return ", ".join(f"{word} ({count})" for word, count in sorted(counts.items()))

@@ -96,7 +96,7 @@ def test_routed_turn_reads_every_terminal_consumer_from_profile(
     from agent import runtime_cwd
     from gateway.platforms import base as gbase
     from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
-    from tools import env_probe
+    from agent import environment_probe as env_probe
     from terminal_backends import workspace_paths as file_tools_paths
 
     b_cwd = tmp_path / "b-work"

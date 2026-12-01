@@ -111,6 +111,11 @@ def test_retired_chatgpt_codex_slugs_are_never_offered(monkeypatch, tmp_path):
     assert live[0] == "gpt-5.4"
     assert retired.isdisjoint(live[1:])  # ...never synthesizes further retired rows
 
+    # A saved retired model is not injected back into the shared /model picker row.
+    from hermes_cli.model_switch_providers import _finalize_picker_rows
+    rows = [{"slug": "openai-codex", "is_current": True, "total_models": 1, "models": ["gpt-6-sol"]}]
+    assert _finalize_picker_rows(rows, {}, "gpt-5.5")[0]["models"] == ["gpt-6-sol"]
+
 
 def test_picker_never_synthesizes_900k_for_pro_or_unknown_slugs():
     """Eligibility is an exact predicate, not a family-prefix match:

@@ -49,14 +49,16 @@ _RETIREMENTS: dict[tuple[str, str], ModelRetirement] = {
 }
 
 
-def _bare_model(model: str) -> str:
-    """Provider-local id: ``openai/`` prefix and the Hermes-only ``-900k`` suffix dropped."""
-    return str(model or "").strip().lower().removeprefix("openai/").removesuffix("-900k")
-
-
 def model_retirement(provider: str, model: str) -> ModelRetirement | None:
-    """The retirement for ``model`` on ``provider`` (aliases accepted), else None."""
-    return _RETIREMENTS.get((normalize_provider(str(provider or "")), _bare_model(model)))
+    """The retirement for ``model`` on ``provider`` (aliases accepted), else None.
+
+    The model goes through the same normalizer the request path uses (``openai/x``, ``openai:x``
+    reach the wire as ``x``), then loses the Hermes-only ``-900k`` picker suffix."""
+    from hermes_cli.model_normalize import normalize_model_for_provider
+
+    canonical = normalize_provider(str(provider or ""))
+    wire = normalize_model_for_provider(str(model or ""), canonical)
+    return _RETIREMENTS.get((canonical, wire.strip().lower().removesuffix("-900k")))
 
 
 def find_retired_primary_model(config: object) -> RetiredModelIssue | None:

@@ -310,8 +310,8 @@ def _is_compressed_summary_message(message: Any) -> bool:
 def _project_client_message(message: dict[str, Any]) -> dict[str, Any]:
     """Strip compaction scaffolding: standalone handoffs become hidden empty rows (stable
     ids), merged handoffs keep only the real prior-tail content; inherited tool calls dropped."""
-    from agent.compaction_display import (
-        _COMPACTION_INTERNAL_FIELDS, project_compaction_message_for_display)
+    from agent.compaction_display import _COMPACTION_INTERNAL_FIELDS, project_compaction_message_for_display
+    from session_rules.typed_ask import typed_ask_view
     if (message.get("display_kind") == "hidden"
             and (message.get("display_metadata") or {}).get("notification_category") == "diagnostic"):
         # Retain row identity and execution evidence in storage, not in the notification UI.
@@ -323,7 +323,7 @@ def _project_client_message(message: dict[str, Any]) -> dict[str, Any]:
         projected = {k: v for k, v in message.items() if k not in _COMPACTION_INTERNAL_FIELDS}
         projected["content"] = ""
         projected["display_kind"] = "hidden"
-    return projected
+    return typed_ask_view(projected) or projected  # an image turn's injected context rides in its content
 
 
 def _auto_truncate_response_history(

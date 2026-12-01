@@ -310,7 +310,7 @@ class MessageReadsMixin(MessageBase):
         for slot, (_sid, row) in display_slots(self._pairs(scope, [str(session_id)])):
             if row.message.role != "user":
                 continue
-            preview = policy.prompt_preview(row.message.content, row.message.display_kind, row.message.compressed_summary)
+            preview = policy.prompt_preview(row.message.content, row.message.display_kind, row.message.compressed_summary, row.message.display_metadata)
             if preview:
                 out.append((slot, row, preview))
         return out
@@ -339,7 +339,7 @@ class MessageReadsMixin(MessageBase):
         anchor = self._row_in_session(scope, session_id, row_id)
         if anchor is None or anchor.message.role != "user" or anchor.visibility is RowVisibility.REWOUND:
             return None
-        if not policy.prompt_preview(anchor.message.content, anchor.message.display_kind, anchor.message.compressed_summary):
+        if not policy.prompt_preview(anchor.message.content, anchor.message.display_kind, anchor.message.compressed_summary, anchor.message.display_metadata):
             return None
         slots = display_slots(self._pairs(scope, [str(session_id)]))
         start = next((slot for slot, (_sid, row) in slots if row.id == int(row_id)), None)

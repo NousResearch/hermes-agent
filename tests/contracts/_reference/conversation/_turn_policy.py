@@ -10,6 +10,7 @@ import re
 from typing import Any, Mapping, MutableMapping, Optional
 
 from session_rules import turns
+from session_rules.typed_ask import typed_ask_view
 
 #: ``display_metadata`` key of a row only the model sees.
 MODEL_ONLY_KEY = turns.MODEL_ONLY_DISPLAY_METADATA_KEY
@@ -224,12 +225,12 @@ _SYNTHETIC_PROMPT = re.compile(
 )
 
 
-def prompt_preview(content: Any, display_kind: Optional[str], summary: bool) -> str:
+def prompt_preview(content: Any, display_kind: Optional[str], summary: bool, display_metadata: Optional[Mapping[str, Any]]) -> str:
     """The timeline preview of a user row, ``""`` when it is no human prompt."""
-    message = project_compaction_message_for_display({"role": "user", "content": content, "display_kind": display_kind, "_compressed_summary": summary})
+    message = project_compaction_message_for_display({"role": "user", "content": content, "display_kind": display_kind, "_compressed_summary": summary, "display_metadata": display_metadata})
     if message is None or user_originated_turn_view(message) is None:
         return ""
-    text = message.get("content")
+    text = (typed_ask_view(message) or message).get("content")
     if isinstance(text, list):
         text = " ".join(part if isinstance(part, str) else part.get("text", "") for part in text if isinstance(part, (str, dict)))
     if not isinstance(text, str):

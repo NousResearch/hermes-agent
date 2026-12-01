@@ -250,6 +250,16 @@ def test_an_image_prompt_edits_as_typed_without_the_vision_note(cli):
     assert cli._backtrack_prompts()[-1] == "What two colors?"
 
 
+def test_a_native_image_prompt_edits_as_typed_without_its_injected_context(cli):
+    """#119190: the turn's recalled memory and plugin notes ride in its parts for the model; an
+    edit & resend must not send them back as the user's words."""
+    typed = "What two colors?\n\n[Image attached at: /cache/a.png]"
+    cli.conversation_history.append({"role": "user", "display_metadata": {"typed_ask": typed}, "content": [
+        {"type": "text", "text": typed}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        {"type": "text", "text": "<memory-context>\nlikes tea\n</memory-context>\n\nPLUGIN-CTX"}]})
+    assert cli._backtrack_prompts()[-1] == "What two colors?"
+
+
 def test_scrolling_the_pager_never_rewraps_unchanged_history(cli, monkeypatch):
     """Repaints after a scroll or a ←/→ step reuse the wrapped rows of every unchanged turn."""
     from hermes_cli import cli_backtrack_browse

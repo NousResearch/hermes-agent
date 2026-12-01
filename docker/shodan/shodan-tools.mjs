@@ -147,8 +147,8 @@ const TOOLS = [
     description: "Shodan: tags populares do diretório de buscas.", props: { size: int("Quantidade, padrão 10") }, query: ["size"] },
 
   // --- Conta ---
-  { name: "account_plan", base: API, method: "GET", path: "/api-info", description: "Shodan conta: plano, créditos de busca/scan restantes e limites.", props: {} },
-  { name: "account_profile", base: API, method: "GET", path: "/account/profile", description: "Shodan conta: perfil (membro, criação).", props: {} },
+  { name: "account_plan", base: API, method: "GET", path: "/api-info", description: "Shodan créditos: quantos query credits e scan credits restam, plano e limites da conta. Use para 'quantos créditos'.", props: {} },
+  { name: "account_profile", base: API, method: "GET", path: "/account/profile", description: "Shodan perfil da conta: nome e data de criação (NÃO mostra créditos de busca; para isso use account_plan).", props: {} },
   { name: "my_ip", base: API, method: "GET", path: "/tools/myip", description: "Shodan: IP público de saída do TARS.", props: {} },
   { name: "http_headers", base: API, method: "GET", path: "/tools/httpheaders", description: "Shodan: cabeçalhos HTTP que este cliente envia.", props: {} },
 
@@ -407,7 +407,7 @@ async function cveHandler(t, a) {
 async function sslHandler(t, a) {
   const domain = String(a.domain).trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
   const limit = Math.min(Math.max(Number(a.limit) || 10, 1), 100);
-  const r = await request(t, a, { params: { query: `ssl.cert.subject.cn:"${domain}"` } });
+  const r = await request(t, a, { params: { query: `ssl:"${domain}"` } });
   if (r.error) return result(r.error, true);
   const certs = (r.data.matches || []).slice(0, limit).map((m) => clean({
     ip: m.ip_str, port: m.port, cn: m.ssl?.cert?.subject?.CN, issuer: m.ssl?.cert?.issuer?.O || m.ssl?.cert?.issuer?.CN,

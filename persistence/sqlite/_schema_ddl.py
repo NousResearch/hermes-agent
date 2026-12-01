@@ -372,12 +372,6 @@ CREATE TABLE IF NOT EXISTS state_meta (
     value TEXT
 );
 
--- Scoped /resume handoffs look up the current session id inside a local receipt.
--- Keep the expression and partial-index predicate in sync with moved_receipts.
-CREATE INDEX IF NOT EXISTS idx_state_meta_local_target ON state_meta (
-    CAST(CASE WHEN json_valid(value) THEN json_extract(value, '$.entry.session_id') END AS TEXT)
-) WHERE key GLOB 'gateway.local_policy.v1:*';
-
 CREATE TABLE IF NOT EXISTS gateway_routing (
     scope TEXT NOT NULL DEFAULT '',
     session_key TEXT NOT NULL,
@@ -532,6 +526,14 @@ CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usag
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model);
 CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
+"""
+
+# Both writable schema paths create this after reconciling state_meta.value.
+# Keep the expression and partial-index predicate in sync with moved_receipts.
+LOCAL_RECEIPT_TARGET_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_target ON state_meta (
+    CAST(CASE WHEN json_valid(value) THEN json_extract(value, '$.entry.session_id') END AS TEXT)
+) WHERE key GLOB 'gateway.local_policy.v1:*'
 """
 
 SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"

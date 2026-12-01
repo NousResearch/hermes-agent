@@ -363,8 +363,8 @@ def _deps_hold_resume(root: Path) -> bool:
 
 
 def runs_on_previous_dependencies(root: Path | None = None) -> bool:
-    """A gateway started now runs on the previous dependency generation: a sync of the checkout's
-    current inputs failed and nothing has made them current since (#145470)."""
+    """A sync of the checkout's current inputs is on record as failed and they are still not
+    current, so a gateway started now may run on the previous dependency generation (#145470)."""
     root = root or install_root()
     try:
         from hermes_cli.venv_sync import dependency_sync_failed

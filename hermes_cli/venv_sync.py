@@ -297,7 +297,8 @@ def record_failed_sync(project_root: Path) -> None:
 
 
 def dependency_sync_failed(project_root: Path) -> bool:
-    """A sync of the tree's current dependency inputs failed and no completion succeeded since."""
+    """A sync of the tree's current dependency inputs is on record as failed (the attempts record
+    carries their digest until a completion clears or a tail charge replaces it)."""
     root = Path(project_root)
     try:
         attempts, inputs = _read_completion_attempts(_completion_attempts_path(root))
@@ -560,9 +561,9 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
                 if current:
                     return None
                 if dependency_sync_failed(root):
-                    # The update's own sync of these inputs failed: a gateway it resumes now would
-                    # repeat it before serving, inside the resume's readiness window (#145470).
-                    raise RuntimeError("the update's dependency sync for this code failed")
+                    # A sync of these inputs is on record as failed: a gateway the update resumes
+                    # now would repeat it before serving, inside the resume's readiness window (#145470).
+                    raise RuntimeError("a dependency sync for these inputs already failed")
                 # A process the update spawns before its dependencies are current (a restarted
                 # gateway) would boot on a tree built for another interpreter. Sync — never the
                 # tail, which is the updater's — then relaunch below into a current install.

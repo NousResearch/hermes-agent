@@ -111,8 +111,8 @@ def test_only_a_desktop_session_carries_the_tool():
     from tools.tool_search import is_deferrable_tool_name
 
     # A config may name the toolset; `all` never brings it in.
-    assert "manage_catalog" in model_tools._select_tool_names(["catalog", "web"], None, quiet_mode=True)
-    assert "manage_catalog" not in model_tools._select_tool_names(None, None, quiet_mode=True)
+    assert "manage_catalog" in toolsets._select_tool_names(["catalog", "web"], None, quiet_mode=True)
+    assert "manage_catalog" not in toolsets._select_tool_names(None, None, quiet_mode=True)
     assert "manage_catalog" not in toolsets.resolve_toolset("all")
     # The agent's own session platform decides whether it keeps the tool.
     for platform in ("cli", "tui", "telegram", "cron", None):

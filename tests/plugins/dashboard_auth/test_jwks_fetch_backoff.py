@@ -12,6 +12,7 @@ import threading
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
 import jwt
 import pytest
@@ -21,7 +22,6 @@ from jwt.algorithms import RSAAlgorithm
 import plugins.dashboard_auth._shared as shared
 import plugins.dashboard_auth.nous as nous_plugin
 from hermes_cli.dashboard_auth import ProviderError
-from tests.waiting import wait_until
 
 _INSTANCE = "backoff-instance"
 _KID = "portal-k1"
@@ -63,7 +63,10 @@ def _mint(url: str, private) -> str:
 
 
 def test_refused_jwks_is_fetched_once_per_backoff_window_then_recovers(monkeypatch):
-    monkeypatch.setattr(shared, "JWKS_FAILURE_BACKOFF_SECONDS", 0.5, raising=False)
+    # The back-off reads its own clock; the test moves it instead of waiting, so a slow runner
+    # cannot let the window lapse between checks.
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(shared, "time", SimpleNamespace(monotonic=lambda: clock.now), raising=False)
     with _portal() as (url, state):
         provider = nous_plugin.NousDashboardAuthProvider(client_id=f"agent:{_INSTANCE}", portal_url=url)
         token = _mint(url, state["private"])
@@ -73,13 +76,12 @@ def test_refused_jwks_is_fetched_once_per_backoff_window_then_recovers(monkeypat
         assert state["hits"] == 1
 
         state["blocked"] = False
+        clock.now += 29
+        with pytest.raises(ProviderError):
+            provider.verify_session(access_token=token)
+        assert state["hits"] == 1
 
-        def _verified():
-            try:
-                return provider.verify_session(access_token=token)
-            except ProviderError:  # still inside the back-off window: answered without a fetch
-                return None
-
-        session = wait_until(_verified, timeout=5, what="sign-in recovers after the back-off")
-        assert session.user_id == "usr_abc"
+        clock.now += 2
+        session = provider.verify_session(access_token=token)
+        assert session is not None and session.user_id == "usr_abc"
         assert state["hits"] == 2

@@ -27,8 +27,6 @@ _GROUP_CHAT_TYPES = frozenset({"group", "forum", "channel"})
 _GROUP_FORUM_TYPES = frozenset({"group", "forum"})
 _TRUTHY = frozenset({"true", "1", "yes"})
 _BOT_LOOP_GUARD_INIT_LOCK = threading.Lock()
-# Turn failures no retry fixes until someone fixes the account (agent.error_classifier.FailoverReason).
-_HOLDING_FAILURE_REASONS = frozenset({"billing", "billing_unverified", "auth", "auth_permanent"})
 logger = logging.getLogger(__name__)
 
 # ``<PLATFORM>_ALLOWED_USERS`` / ``<PLATFORM>_ALLOW_ALL_USERS``, the group-chat allowlist env and
@@ -857,18 +855,9 @@ class GatewayAuthorizationMixin:
                 self._bot_loop_guard_conversation(source), str(source.user_id or "")))
 
     def _hold_bot_chain_after_failure(self, source, agent_result) -> None:
-        """A turn that failed on billing or authentication holds its conversation: bot messages start
-        no turn there until a human message arrives, since each would fail the same way and its reply
-        would prompt the next (#143940). Whoever sent the message that ran this turn."""
-        if not (isinstance(agent_result, dict) and agent_result.get("failed")
-                and agent_result.get("failure_reason") in _HOLDING_FAILURE_REASONS
-                and agent_result.get("failure_retryable") is not True):
-            return
-        self._under_authorization_profile(source, lambda: self._bot_loop_guard_instance().hold(
-            self._bot_loop_guard_conversation(source)))
-        logger.info("Bot loop guard is holding %s chat %s after a %s failure: bot messages start no turn "
-                    "until a human message arrives.", source.platform.value if source.platform else "",
-                    source.chat_id, agent_result.get("failure_reason"))
+        """This turn's result holds or releases its conversation's bot chain (``BotLoopGuard.settle_turn``)."""
+        self._under_authorization_profile(source, lambda: self._bot_loop_guard_instance().settle_turn(
+            self._bot_loop_guard_conversation(source), agent_result))
 
     def _is_user_authorized(self, source: SessionSource, *, allow_adapter_delegation: bool = True) -> bool:
         """Whether a user may use the bot.

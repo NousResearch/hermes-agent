@@ -149,6 +149,15 @@ async def test_a_billing_or_auth_failure_holds_bot_turns_until_a_human_writes(mo
     assert await runner._hm_admit_event(_event(HUMAN, "topped up, go on", False)) is not None
     assert await runner._hm_admit_event(_event(PEER, "welcome back", True)) is not None
 
+    # A human message admitted while the failing turn still ran resets the chain before the failure
+    # holds it; that human's own turn succeeding (the account was fixed) ends the hold.
+    await runner._deliver_turn_response_then_limit_offer(
+        asked, asked.source, None, "k", 1, failed, [], "Billing or credits exhausted: HTTP 402", None, False)
+    assert await runner._hm_admit_event(_event(PEER, "still out of credits?", True)) is None
+    await runner._deliver_turn_response_then_limit_offer(
+        asked, asked.source, None, "k", 1, {"failed": False}, [], "Done.", None, False)
+    assert await runner._hm_admit_event(_event(PEER, "great, thanks", True)) is not None
+
     # A failure a retry can fix (rate limit) holds nothing.
     await runner._deliver_turn_response_then_limit_offer(
         asked, asked.source, None, "k", 1, {"failed": True, "failure_reason": "rate_limit", "failure_retryable": True},

@@ -229,35 +229,43 @@ def _stage_full_release_with_per_arch_bundles(
     return manifest, per_arch_bytes
 
 
-def test_committed_vm_proofs_registry_validates_exact_canaries_and_rejects_unverified(tmp_path: Path):
-    """The checked-in registry verifies exact published Canary N/N+1 digests and fails closed on
-    any new digest, cross-channel reuse, file-receipt mismatch, single-arch proof, or bad JSON."""
-    registry = msix_autoupdate.load_vm_proofs()
-    assert isinstance(registry, dict) and registry["schema"] == 1
-    by_ver = {(e["channel"], e["version"]): e for e in registry["proofs"]}
-    assert ("canary", "26.1130.23.2922") in by_ver
-    assert ("canary", "26.1201.2.4413") in by_ver
+_PROOF_TAGS = {"stable": "v0.23.5", "canary": "canary.20261201T024413Z-v0.23.5"}
 
-    n1 = by_ver[("canary", "26.1201.2.4413")]
-    tag = "canary.20261201T024413Z-v0.23.5"
-    manifest = {
+
+def _manifest_for_proof(proof: dict) -> dict:
+    """The receipt-bound candidate manifest a VM proof names: its channel, version and digests."""
+    tag = _PROOF_TAGS[proof["channel"]]
+    return {
         "tag": tag,
         "archive": tag,
-        "packages": [
-            {"platform": "windows", "arch": "x64", "version": n1["version"]},
-            {"platform": "windows", "arch": "arm64", "version": n1["version"]},
-        ],
+        "packages": [{"platform": "windows", "arch": arch, "version": proof["version"]} for arch in ("x64", "arm64")],
         "files": [
-            {"path": "HermesBundled-0.23.5+canary.20261201T024413Z-win-x64.msixbundle", "sha256": n1["digests"]["x64"]},
-            {"path": "HermesBundled-0.23.5+canary.20261201T024413Z-win-arm64.msixbundle", "sha256": n1["digests"]["arm64"]},
+            {"path": f"HermesBundled-0.23.5-win-{arch}.msixbundle", "sha256": proof["digests"][arch]}
+            for arch in ("x64", "arm64")
         ],
-        "windowsAutoUpdate": {
-            "channel": "canary",
-            "version": n1["version"],
-            "digests": dict(n1["digests"]),
-        },
+        "windowsAutoUpdate": {"channel": proof["channel"], "version": proof["version"], "digests": dict(proof["digests"])},
     }
-    assert msix_autoupdate.has_verified_windows_autoupdate(manifest) is True
+
+
+def test_committed_vm_proofs_registry_entries_open_the_gate_and_it_fails_closed(tmp_path: Path):
+    """Every checked-in VM proof opens the gate for the exact candidate it names; the gate fails
+    closed on a new digest, another version, packages or a channel that disagree with
+    windowsAutoUpdate, cross-channel reuse, a file-receipt mismatch, a single-arch proof, another
+    registry schema, or bad JSON."""
+    registry = msix_autoupdate.load_vm_proofs()
+    assert isinstance(registry, dict) and registry["schema"] == 1 and isinstance(registry["proofs"], list)
+    for proof in registry["proofs"]:
+        assert msix_autoupdate.has_verified_windows_autoupdate(_manifest_for_proof(proof)) is True, proof["version"]
+
+    proof = {
+        "channel": "canary",
+        "version": "26.1201.2.4413",
+        "digests": {"x64": "a" * 64, "arm64": "b" * 64},
+        "verifiedOn": ["win11-26300-x64", "win11-26300-arm64"],
+    }
+    proofs = {"schema": 1, "proofs": [proof]}
+    manifest = _manifest_for_proof(proof)
+    assert msix_autoupdate.has_verified_windows_autoupdate(manifest, proofs=proofs) is True
 
     # New digest with valid XML metadata but no matching VM proof -> False.
     new_digest = {
@@ -268,10 +276,28 @@ def test_committed_vm_proofs_registry_validates_exact_canaries_and_rejects_unver
         ],
         "windowsAutoUpdate": {
             **manifest["windowsAutoUpdate"],
-            "digests": {"x64": "1" * 64, "arm64": n1["digests"]["arm64"]},
+            "digests": {"x64": "1" * 64, "arm64": proof["digests"]["arm64"]},
         },
     }
-    assert msix_autoupdate.has_verified_windows_autoupdate(new_digest) is False
+    assert msix_autoupdate.has_verified_windows_autoupdate(new_digest, proofs=proofs) is False
+
+    # The same digests claimed for another version -> False.
+    other_version = _manifest_for_proof({**proof, "version": "26.1201.3.0"})
+    assert msix_autoupdate.has_verified_windows_autoupdate(other_version, proofs=proofs) is False
+
+    # Packages built at another version than windowsAutoUpdate records -> False.
+    package_version = {
+        **manifest,
+        "packages": [{**row, "version": "26.1201.3.0"} for row in manifest["packages"]],
+    }
+    assert msix_autoupdate.has_verified_windows_autoupdate(package_version, proofs=proofs) is False
+
+    # windowsAutoUpdate naming another channel than the tag -> False.
+    record_channel = {**manifest, "windowsAutoUpdate": {**manifest["windowsAutoUpdate"], "channel": "stable"}}
+    assert msix_autoupdate.has_verified_windows_autoupdate(record_channel, proofs=proofs) is False
+
+    # A registry in another schema -> False.
+    assert msix_autoupdate.has_verified_windows_autoupdate(manifest, proofs={**proofs, "schema": 2}) is False
 
     # Forged windowsAutoUpdate claiming old verified digest while receipt files carry new bytes -> False.
     mismatched_files = {
@@ -281,7 +307,7 @@ def test_committed_vm_proofs_registry_validates_exact_canaries_and_rejects_unver
             manifest["files"][1],
         ],
     }
-    assert msix_autoupdate.has_verified_windows_autoupdate(mismatched_files) is False
+    assert msix_autoupdate.has_verified_windows_autoupdate(mismatched_files, proofs=proofs) is False
 
     # Cross-channel reuse (stable tag trying to reuse canary proof) -> False.
     cross_channel = {
@@ -289,7 +315,7 @@ def test_committed_vm_proofs_registry_validates_exact_canaries_and_rejects_unver
         "tag": "v0.23.6",
         "windowsAutoUpdate": {**manifest["windowsAutoUpdate"], "channel": "stable"},
     }
-    assert msix_autoupdate.has_verified_windows_autoupdate(cross_channel) is False
+    assert msix_autoupdate.has_verified_windows_autoupdate(cross_channel, proofs=proofs) is False
 
     # Proof covering only x64 (missing arm64 in verifiedOn) -> False.
     x64_only = _proof_registry_for(manifest, verified_on=["win11-26300-x64"])

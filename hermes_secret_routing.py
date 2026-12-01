@@ -27,6 +27,7 @@ outside this module and the local backend, with an allowlist for what legitimate
 """
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
 from contextlib import contextmanager
@@ -77,13 +78,13 @@ def _provider_named(name: str) -> SecretStoreProvider:
             f"{SECRET_STORE_ENV}={name!r}: loading the secret store {_RESOLVING.name!r} needs a secret "
             "a store would serve (a remote config backend's credential?); install it as a bundled "
             "store or select a file config backend.")
-    from hermes_secret_port import resolve_secret_store
     with _PROVIDERS_LOCK:
         provider = _PROVIDERS.get(name)
         if provider is None:
             _RESOLVING.name = name
             try:
-                provider = resolve_secret_store(name)
+                # One store per process: its plugin is the process home's, never the first caller's profile.
+                provider = contextvars.Context().run(_resolve_under_process_home, name)
             except LookupError as exc:
                 raise SecretStoreUnavailable(
                     f"{SECRET_STORE_ENV}={name!r}: {exc}. Hermes does not start without its selected "
@@ -92,6 +93,18 @@ def _provider_named(name: str) -> SecretStoreProvider:
                 _RESOLVING.name = None
             _PROVIDERS[name] = provider
     return provider
+
+
+def _resolve_under_process_home(name: str) -> SecretStoreProvider:
+    """Resolve *name* in the caller's fresh, empty context under the process's own (pinned) home:
+    no profile override or bound scope applies, and a host that mirrors a served profile into
+    ``HERMES_HOME`` still finds the plugin and its ``plugins.isolation`` policy at its own home."""
+    from hermes_constants import get_routing_process_hermes_home, set_hermes_home_override
+    from hermes_secret_port import resolve_secret_store
+    # Home only, in this throwaway context: bind_state also binds a secret scope, and a secret read during
+    # the resolution would ask for the very store being resolved.
+    set_hermes_home_override(get_routing_process_hermes_home())  # health: allow HX016 -- home-only bind, see above
+    return resolve_secret_store(name)
 
 
 def get_secret_store_provider() -> SecretStoreProvider:

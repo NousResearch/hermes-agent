@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from agent.secret_scope import get_secret_str, serves_routed_profile
 from hermes_cli.config_defaults import DEFAULT_VERCEL_IMAGE
 from hermes_constants import get_hermes_home
 from terminal_backends.environment import BaseEnvironment, _update_json_store
@@ -158,7 +159,7 @@ def _sandbox_resources(cpu: float, memory: int) -> Any:
     the SDK rejects anything else, so with a CPU count only the vCPUs are sent, rounded down to an
     offered count (at least 1); ``container_memory`` is used only without one.
     """
-    from vercel.sandbox import Resources
+    from vercel.sandbox import Resources  # health: allow PLC0415 -- optional [vercel] extra, loaded only when a sandbox is created
 
     vcpus = max(1, math.floor(cpu) // 2 * 2) if cpu > 0 else None
     if vcpus is not None:
@@ -180,8 +181,6 @@ def _routed_credentials() -> dict[str, str]:
     them again, so a rotated token takes effect on the next sandbox. Every later call on a sandbox
     (commands, files, refresh, snapshot, stop) reuses the client ``Sandbox.create`` built from them.
     """
-    from agent.secret_scope import get_secret_str, serves_routed_profile
-
     if not serves_routed_profile():
         return {}
     token, project_id, team_id = (get_secret_str(name).strip() for name in _TOKEN_VARS)

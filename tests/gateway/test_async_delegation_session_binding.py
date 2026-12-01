@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import agent.subagents.background as ad
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -585,8 +587,10 @@ async def test_delegate_completion_preserves_real_route_ownership(
     ({}, None), ({"_delegate_from": ""}, None), ({"_delegate_from": "gone-parent"}, None),
     ({"_chat_adopted": True}, "worker"), ("marked", "parent"), ("over_hop_limit", None), ("taken_over", "parent"),
     ("taken_over_newer_chat", None), ("taken_over_other_key", None), ("taken_over_keyless_worker", "parent"),
+    ("taken_over_adopted_owner", "parent"), ("compressed_tip", None),
 ], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit", "taken_over",
-        "taken_over_newer_chat", "taken_over_other_key", "taken_over_keyless_worker"])
+        "taken_over_newer_chat", "taken_over_other_key", "taken_over_keyless_worker", "taken_over_adopted_owner",
+        "compressed_tip"])
 async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
     tmp_path, request, private_db_probe_cleanup, config, delivered_to,
 ):
@@ -613,6 +617,8 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         seed_messages(db, parent, {"role": "user", "content": "host apps on the cluster"})
         taken_over = isinstance(config, str) and config.startswith("taken_over")
         model_config = {"_delegate_from": parent} if config == "marked" or taken_over else config
+        if config == "compressed_tip":
+            model_config = {}
         if config == "over_hop_limit":  # worker -> link-1 .. link-16 -> parent: one climb past the walk's budget
             from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS as limit
             links = [f"link-{i}" for i in range(1, limit + 1)]
@@ -631,11 +637,23 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         if config == "taken_over_keyless_worker":  # the proof runs on the route's key, not the worker row's
             raw_holder(db)._execute_write(lambda conn: conn.execute(
                 "UPDATE sessions SET session_key = NULL WHERE id = 'worker'"))
+        if config == "taken_over_adopted_owner":  # the proven owner keeps a marker to an older, closed row
+            seed_session(db, "older", "telegram", end_reason="new_session")
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET model_config = ? WHERE id = ?",
+                ('{"_delegate_from": "older", "_chat_adopted": true}', parent)))
+        route_id = "worker"
+        if config == "compressed_tip":  # the route already names the markerless worker's compression tip
+            assert db.coordination.try_acquire_compression_lock(session_id="worker", holder="h", ttl_seconds=60)
+            route_id = "worker-c1"
+            db.lineage.publish_compression_child(
+                "worker", CompressionChild(session_id=route_id, source="subagent", system_prompt="p", model_config={}),
+                [NewMessage.from_live({"role": "user", "content": "summary"})], compression_lock_holder="h")
         if config == "taken_over_other_key":  # the chat row belongs to another route key
             raw_holder(db)._execute_write(lambda conn: conn.execute(
                 "UPDATE sessions SET session_key = 'agent:main:telegram:dm:elsewhere' WHERE id = ?", (parent,)))
         with store._lock:  # the capture: the route names the worker, written without switch_session
-            store._entries[entry.session_key] = replace(entry, session_id="worker")
+            store._entries[entry.session_key] = replace(entry, session_id=route_id)
             store._save()
         resolved, admitted = [], []
 

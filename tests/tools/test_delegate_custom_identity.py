@@ -68,6 +68,17 @@ def test_model_switch_on_shared_endpoint_does_not_inherit_live_overrides(shared_
     assert creds["request_overrides"] == {}
 
 
+def test_changed_credential_on_same_endpoint_does_not_inherit_live_overrides(shared_custom_route):
+    parent, provider_b = shared_custom_route
+    provider_b["api_key"] = "test-custom-provider-b-key"
+
+    creds = _resolve_delegation_credentials({}, parent)
+
+    assert creds["provider"] == "custom:provider-b"
+    assert creds["api_key"] == provider_b["api_key"]
+    assert creds["request_overrides"] == {}
+
+
 def test_moved_endpoint_does_not_inherit_live_overrides(shared_custom_route):
     parent, provider_b = shared_custom_route
     provider_b["api"] = "https://shared.invalid/other/v1"

@@ -223,6 +223,54 @@ def test_anthropic_card_disconnect_removes_only_its_own_sign_in(tmp_path, monkey
     assert _anthropic_card()["status"]["logged_in"] is False
 
 
+def test_profile_disconnect_never_rewrites_the_default_profiles_login(tmp_path, monkeypatch):
+    """A named profile reads the default profile's logins through the root fallback. Its Disconnect
+    must not delete them (root owns them) and must never write a profile copy of root's rows: that
+    copy left root's login in place and shadowed every later root change. The card says so instead;
+    the profile's own PKCE sign-in still disconnects, touching only the profile."""
+    profile_home = _make_profile_home(tmp_path, monkeypatch)
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    far = int(time.time() * 1000) + 3_600_000
+    (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {
+        "anthropic": [
+            {"id": "o1", "label": "anthropic-oauth-1", "auth_type": "oauth", "priority": 0,
+             "source": "manual:hermes_pkce", "access_token": "sk-ant-oat01-root", "refresh_token": "r",
+             "expires_at_ms": far},
+            {"id": "k1", "label": "root-key", "auth_type": "api_key", "priority": 1, "source": "manual",
+             "access_token": "sk-ant-api03-root"}],
+        "xai-oauth": [
+            {"id": "x1", "label": "xai-1", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+             "access_token": "xai-root", "refresh_token": "r", "expires_at_ms": far}]},
+        "providers": {"xai-oauth": {"tokens": {"access_token": "xai-root", "refresh_token": "r"}}}}), encoding="utf-8")
+
+    def root_pool(provider):
+        return [row["id"] for row in json.loads((tmp_path / "auth.json").read_text())["credential_pool"][provider]]
+
+    def profile_pool(provider):
+        path = profile_home / "auth.json"
+        return json.loads(path.read_text()).get("credential_pool", {}).get(provider) if path.exists() else None
+
+    cards = {p["id"]: p for p in client.get("/api/providers/oauth?profile=coder", headers=HEADERS).json()["providers"]}
+    for provider_id in ("anthropic", "xai-oauth"):
+        assert cards[provider_id]["status"]["logged_in"] is True
+        assert cards[provider_id]["disconnectable"] is False
+        assert "default profile" in cards[provider_id]["disconnect_hint"]
+        resp = client.delete(f"/api/providers/oauth/{provider_id}?profile=coder", headers=HEADERS)
+        assert resp.status_code == 400 and "default profile" in resp.text
+        assert profile_pool(provider_id) is None
+    assert root_pool("anthropic") == ["o1", "k1"] and root_pool("xai-oauth") == ["x1"]
+
+    (profile_home / ".anthropic_oauth.json").write_text(json.dumps(
+        {"accessToken": "sk-ant-oat01-own", "refreshToken": "r", "expiresAt": far}), encoding="utf-8")
+    resp = client.delete("/api/providers/oauth/anthropic?profile=coder", headers=HEADERS)
+
+    assert resp.status_code == 200, resp.text
+    assert not (profile_home / ".anthropic_oauth.json").exists()
+    assert profile_pool("anthropic") is None
+    assert root_pool("anthropic") == ["o1", "k1"]
+
+
 def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
     from hermes_constants import get_hermes_home
 

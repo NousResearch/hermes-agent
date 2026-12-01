@@ -68,6 +68,39 @@ def _is_hermes_owned_anthropic_login(row: Any) -> bool:
     return bool(row.get("refresh_token")) or not expired
 
 
+def own_credential_pool(provider_id: str) -> list[Any]:
+    """The ACTIVE profile's own pool rows for *provider_id*, without ``read_credential_pool``'s
+    global-root fallback: the rows a disconnect in this profile may rewrite."""
+    from hermes_cli.auth import _load_auth_store
+
+    pool = _load_auth_store().get("credential_pool")
+    rows = pool.get(provider_id) if isinstance(pool, dict) else None
+    return list(rows) if isinstance(rows, list) else []
+
+
+def login_inherited_from_root(provider_id: str) -> bool:
+    """True in a named profile whose ``auth.json`` holds nothing for *provider_id* while the default
+    profile's does: the login it shows is root's, read through the root fallback
+    (``read_credential_pool`` / ``_load_provider_state``). Root owns that login's lifecycle, so a
+    disconnect here must neither delete it nor write a profile copy of root's rows (a copy shadows
+    every later root change)."""
+    from hermes_cli.auth import _global_auth_file_path, _load_auth_store, _load_global_auth_store, pool_is_per_profile
+
+    if _global_auth_file_path() is None:
+        return False
+
+    def _holds(store: dict[str, Any], *, pool: bool) -> bool:
+        providers = store.get("providers")
+        if isinstance(providers, dict) and isinstance(providers.get(provider_id), dict):
+            return True
+        rows = store.get("credential_pool")
+        rows = rows.get(provider_id) if pool and isinstance(rows, dict) else None
+        return isinstance(rows, list) and bool(rows)
+
+    return not _holds(_load_auth_store(), pool=True) and _holds(
+        _load_global_auth_store(), pool=not pool_is_per_profile(provider_id))
+
+
 def _anthropic_pool_status() -> Optional[dict[str, Any]]:
     """Status of the first Hermes-owned Anthropic sign-in in the credential pool, or None.
 
@@ -80,12 +113,14 @@ def _anthropic_pool_status() -> Optional[dict[str, Any]]:
     if not rows:
         return None
     row = min(rows, key=lambda item: item.get("priority") if isinstance(item.get("priority"), int) else 0)
-    label = str(row.get("label") or row.get("id") or "").strip()
-    return _token_status(
+    inherited = login_inherited_from_root("anthropic")
+    label = ", ".join(part for part in (
+        str(row.get("label") or row.get("id") or "").strip(), "default profile" if inherited else "") if part)
+    return {**_token_status(
         "credential_pool", f"Credential pool ({label})" if label else "Credential pool",
         {"accessToken": row.get("access_token"), "refreshToken": row.get("refresh_token"),
          "expiresAt": row.get("expires_at_ms")},
-    )
+    ), "inherited": inherited}
 
 
 def _anthropic_oauth_status() -> dict[str, Any]:

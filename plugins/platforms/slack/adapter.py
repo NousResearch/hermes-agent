@@ -1026,6 +1026,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     _socket_watchdog_interval_s = 15.0
     _socket_ping_stale_factor = 4
     _socket_first_ping_grace_s = 60.0
+    # Reconnects that must fail to restore a live pipeline before the platform is flagged
+    # NEEDS_ATTENTION, and the silence (no successful ping/pong) that escalates without waiting.
+    _socket_reconnect_attempt_limit = 3
+    _socket_silence_alert_s = 600.0
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.SLACK)
@@ -1124,6 +1128,18 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         self._socket_watchdog_task: Optional[asyncio.Task] = None
         self._socket_reconnect_lock = asyncio.Lock()
         self._socket_handler_started_monotonic: Optional[float] = None
+        # Socket Mode escalation (DEV-1605). The probes above prove the socket
+        # is *connected*, not that inbound events still reach the handlers: a
+        # dead ``message_processor`` leaves the wire answering Slack's pings
+        # while every event sits in the queue unprocessed. Count the rebuilds
+        # that fail to restore a live pipeline and, past the limit, flag the
+        # platform NEEDS_ATTENTION in runtime status so a deaf socket is
+        # visible from /api/status instead of only in the log.
+        self._socket_reconnect_attempts = 0
+        self._socket_attention_flagged = False
+        # Monotonic instant of the last observed pong, kept across handler
+        # rebuilds: a fresh client starts with last_ping_pong_time = None.
+        self._socket_last_pong_monotonic: Optional[float] = None
 
     async def _close_workspace_clients(self) -> None:
         """Close any Slack SDK clients that may own aiohttp sessions."""
@@ -1298,6 +1314,93 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return False
         return (time.time() - last) > (ping_interval * self._socket_ping_stale_factor)
 
+    def _socket_event_pipeline_stopped(self) -> Optional[str]:
+        """Name the Socket Mode task that died while the wire looks healthy.
+
+        ``SocketModeClient.__init__`` starts ``message_processor`` — the only
+        consumer of the queue that ``receive_messages`` fills — and
+        ``connect()`` only rebinds ``message_receiver`` and
+        ``current_session_monitor``. When the consumer dies, the socket still
+        answers Slack's pings (``last_ping_pong_time`` stays fresh and
+        ``is_connected()`` stays True) while no event ever reaches the app.
+        That is the 2026-11-26 shape: four days deaf, reported connected, only
+        a process restart recovered it.
+        """
+        client = getattr(self._handler, "client", None)
+        if client is None:
+            return None
+        for attr in _SOCKET_CLIENT_TASK_ATTRS:
+            task = getattr(client, attr, None)
+            is_done = getattr(task, "done", None)
+            if not callable(is_done):
+                continue  # Task attribute absent or renamed: no signal
+            try:
+                if is_done() is True:
+                    return attr
+            except Exception:  # pragma: no cover - optional client API
+                continue
+        return None
+
+    def _socket_silence_seconds(self) -> Optional[float]:
+        """Seconds since the last ping/pong evidence, or None if never seen.
+
+        Tracked across handler rebuilds on purpose: a client built by
+        ``_start_socket_mode_handler`` starts with ``last_ping_pong_time =
+        None``, so reading only the current handler would reset the clock on
+        every reconnect and hide a transport that never answers again.
+        """
+        client = getattr(self._handler, "client", None)
+        last = getattr(client, "last_ping_pong_time", None)
+        tracked = getattr(self, "_socket_last_pong_monotonic", None)
+        if isinstance(last, (int, float)):
+            observed = time.monotonic() - max(0.0, time.time() - last)
+            if tracked is None or observed > tracked:
+                tracked = observed
+                self._socket_last_pong_monotonic = observed
+        if tracked is None:
+            return None
+        return max(0.0, time.monotonic() - tracked)
+
+    def _socket_flag_needs_attention(self, reason: str) -> None:
+        """Report a socket the watchdog cannot heal as NEEDS_ATTENTION.
+
+        Retries continue; this only makes the outage visible in runtime status
+        (``/api/status``, ``hermes status``) instead of leaving the platform
+        reported as healthy while inbound events are dropped. Logged once per
+        episode — the flag clears on recovery.
+        """
+        if self._socket_attention_flagged:
+            return
+        self._socket_attention_flagged = True
+        logger.error(
+            "[Slack] Socket Mode still unhealthy after %d reconnect attempt(s) "
+            "(%s); flagging NEEDS_ATTENTION — inbound Slack events may be "
+            "dropped silently",
+            self._socket_reconnect_attempts,
+            reason,
+        )
+        self._write_runtime_status_safe(
+            "socket_unresponsive",
+            platform_state="connected",
+            error_code="slack_socket_unresponsive",
+            error_message=reason,
+            needs_attention=True,
+        )
+
+    def _socket_clear_needs_attention(self) -> None:
+        """Clear the NEEDS_ATTENTION flag once the socket is healthy again."""
+        if not self._socket_attention_flagged:
+            return
+        self._socket_attention_flagged = False
+        logger.warning("[Slack] Socket Mode healthy again; clearing NEEDS_ATTENTION")
+        self._write_runtime_status_safe(
+            "socket_recovered",
+            platform_state="connected",
+            error_code=None,
+            error_message=None,
+            needs_attention=False,
+        )
+
     async def _restart_socket_mode(self, reason: str) -> None:
         """Reconnect Socket Mode without rebuilding adapter state."""
         if not self._running:
@@ -1314,25 +1417,56 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     async def _socket_watchdog_loop(self) -> None:
         """Monitor Socket Mode and reconnect if the task/transport dies.
-        Broad except so a transient probe/restart bug can't kill self-healing."""
+
+        Broad except so a transient probe/restart bug can't kill self-healing.
+
+        A reconnect only counts once a later tick finds the pipeline live
+        again. Rebuilds that never restore it are counted and, past the limit
+        (or after ``_socket_silence_alert_s`` with no ping/pong), escalated to
+        NEEDS_ATTENTION so "connected" cannot hide a deaf socket.
+        """
         while self._running:
             try:
                 await asyncio.sleep(self._socket_watchdog_interval_s)
                 if not self._running:
                     break
                 task = self._socket_mode_task
+                reason: Optional[str] = None
                 if task is None:
-                    await self._restart_socket_mode("socket task missing")
+                    reason = "socket task missing"
+                elif task.done():
+                    reason = "socket task stopped"
+                else:
+                    stopped = self._socket_event_pipeline_stopped()
+                    if stopped is not None:
+                        # Events arrive on the wire but nothing consumes them;
+                        # is_connected() and ping/pong both still look fine.
+                        reason = f"{stopped} task stopped"
+                    else:
+                        connected = await self._socket_transport_connected()
+                        if connected is False:
+                            reason = "transport disconnected"
+                        elif self._socket_ping_pong_stale():
+                            # is_connected() can lie when the aiohttp session is
+                            # closed but the client keeps retrying; ping/pong
+                            # staleness catches that wedged-zombie case that
+                            # the bool check above misses.
+                            reason = "ping/pong stale"
+
+                if reason is None:
+                    self._socket_reconnect_attempts = 0
+                    self._socket_clear_needs_attention()
                     continue
-                if task.done():
-                    await self._restart_socket_mode("socket task stopped")
-                    continue
-                connected = await self._socket_transport_connected()
-                if connected is False:
-                    await self._restart_socket_mode("transport disconnected")
-                elif self._socket_ping_pong_stale():
-                    # is_connected() can lie on a closed session; staleness catches the zombie.
-                    await self._restart_socket_mode("ping/pong stale")
+
+                self._socket_reconnect_attempts += 1
+                await self._restart_socket_mode(reason)
+                silence = self._socket_silence_seconds()
+                if (
+                    self._socket_reconnect_attempts
+                    >= self._socket_reconnect_attempt_limit
+                    or (silence is not None and silence >= self._socket_silence_alert_s)
+                ):
+                    self._socket_flag_needs_attention(reason)
             except asyncio.CancelledError:
                 raise
             except Exception:  # pragma: no cover - defensive logging

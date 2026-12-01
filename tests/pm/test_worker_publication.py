@@ -117,11 +117,13 @@ def test_selection_refuses_config_edits_during_preparation(client, tmp_path, mon
     edited = config if mutation == "active" else home / "profiles/sibling/config.yaml"
     expected = "plugins:\n  enabled: [concurrent]\n"
     facts = (install_state_dir(repo) / "facts.json").read_bytes()
+    built = install_state_dir(repo) / "environments" / "built-never-selected"
     injection = (
         "from pm.packages import Venv\n"
         "def apply(self, *args, **kwargs):\n"
         f"    p=Path({str(edited)!r}); p.parent.mkdir(parents=True, exist_ok=True); p.write_text({expected!r})\n"
-        "    return {}\n"
+        f"    v=Path({str(built / 'venv')!r}); v.mkdir(parents=True)\n"
+        "    return {'environment': v, 'resolved_lock': v.parent / 'uv.lock'}\n"
         "Venv.apply=apply\n"
     )
     worker_toolchain(client, monkeypatch, isolated_python, injection)
@@ -130,6 +132,7 @@ def test_selection_refuses_config_edits_during_preparation(client, tmp_path, mon
     assert edited.read_text() == expected
     assert (install_state_dir(repo) / "facts.json").read_bytes() == facts
     assert not (install_state_dir(repo) / "publication.json").exists()
+    assert not built.exists()  # never selected, so not left for the collector's day of grace
 
 
 @pytest.mark.parametrize("invalid", ["name: [", "manifest_version: 999", "requires_hermes: '>=999'", "name: other"])

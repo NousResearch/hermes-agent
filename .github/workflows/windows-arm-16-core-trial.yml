@@ -1,0 +1,302 @@
+# Temporary benchmark. Do not merge. Only the two existing native ARM64 test shards.
+name: Windows ARM64 16-core runner benchmark
+on:
+  push:
+    branches: [ci/windows-arm-16-core-trial]
+    paths: ['.github/workflows/windows-arm-16-core-trial.yml']
+permissions:
+  contents: read
+jobs:
+  cold:
+    name: 'cold ARM64 ${{ matrix.slice }}'
+    runs-on: windows-latest-16-core-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - marker: windows
+            slice: '1/2'
+            shard: one
+          - marker: windows
+            slice: '2/2'
+            shard: two
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: 88c2c67ce9f375a1df0b99ff6b2fa5fccbb7466d
+          persist-credentials: false
+
+      - name: Cache ARM64 OpenSSL development files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Cache libraries and headers only, not a vcpkg checkout or machine state.
+          path: C:\vcpkg\installed\arm64-windows-static-md
+          key: arm-16-core-trial-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}-windows-build-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/windows-build-deps.ps1', 'scripts/build/windows-deps.ps1') }}
+
+      - name: Initialize the native build environment
+        shell: powershell
+        run: |
+          & "$env:GITHUB_WORKSPACE/scripts/build/windows-deps.ps1" `
+            -StateRoot "$env:RUNNER_TEMP/windows-build-deps" `
+            -OpenSSLRoot 'C:\vcpkg' `
+            -GithubEnv $env:GITHUB_ENV -GithubPath $env:GITHUB_PATH
+
+      - name: Set up locked Python and test dependencies
+        uses: ./.github/actions/setup-pm
+        with:
+          # Installer stage tests inherit setup-pm's HERMES_RUNTIME_DIR. Prepare
+          # the verified Git pin once, before per-file parallelism; otherwise
+          # each isolated PowerShell stage races to download/extract the archive.
+          # pnpm (and with it PM's Node): tests that drive the real
+          # scripts/build/node-deps.mjs and source builds need it on PATH.
+          packages: ${{ matrix.marker == 'windows' && 'git,ripgrep,pnpm' || 'ripgrep,pnpm' }}
+          # keychain: the vault-key tests run against the host's real Keychain / Credential Manager.
+          extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+          prune-python-cache: true
+          cache-suffix: arm-16-core-trial-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+
+      - name: Warm PowerShell's module analysis cache
+        # Every PowerShell child a test spawns reads this cache (run_tests.sh forwards
+        # PSModuleAnalysisCachePath); cold, each launch costs ~22s on arm64. Started
+        # from cmd: a PowerShell step's own shell would pay the cold analysis too.
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
+
+      - name: Run ${{ matrix.marker }} tests
+        # scripts/run_tests.sh — the canonical runner, same as every other
+        # lane: per-file subprocess isolation (run_tests_parallel.py). It
+        # natively tolerates per-file empty collections (a platform-gated
+        # file collects nothing after -m filtering, exit 5, treated as a
+        # pass for that file) and fails the run itself when NOTHING was
+        # collected across all files (exit 2) — the zero-tests guard the
+        # bare-pytest variant implemented by hand with an exit-5 branch.
+        #
+        # Selection still narrows WHICH FILES run:
+        # scripts/ci/list_os_marked_tests.py emits the file list (it exits
+        # non-zero when the marker matches no file at all); the list rides
+        # to the runner via ``--files`` so an unrelated ImportError fails
+        # only ITS file, red and visible, without poisoning the lane's
+        # other files. ``-m`` stays authoritative for which TESTS run —
+        # passed after ``--`` so the runner routes it to every per-file
+        # pytest invocation (the flag REPLACES pyproject's addopts, hence
+        # repeating ``not integration``).
+        #
+        # ``--timeout-method`` needs no override: tests/conftest.py's
+        # pytest_configure already downgrades the signal-based timer on
+        # Windows, which has no SIGALRM.
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
+
+          # Process substitution would hide the helper's exit status, so write
+          # to a file and check it explicitly.
+          if ! python scripts/ci/list_os_marked_tests.py \
+                 "${{ matrix.marker }}" > "$LIST"; then
+            echo "::error::could not enumerate ${{ matrix.marker }} test files"
+            exit 1
+          fi
+          if [ ! -s "$LIST" ]; then
+            echo "::error::empty ${{ matrix.marker }} file list"
+            exit 1
+          fi
+
+          echo "selected file(s) for ${{ matrix.marker }}:"
+          cat "$LIST"
+
+          # Desktop-update hand-off integration tests spawn the real
+          # windows.ps1; deselect them unless the PR touched that surface
+          # (see the workflow_call input). ``--ignore-glob`` keeps the file
+          # list above intact, so a renamed test file still trips the
+          # zero-tests guard rather than silently vanishing.
+          # (bash 3.2 on the macOS runner: an empty array under ``set -u`` is
+          # an unbound-variable error, hence the ``${arr[@]+...}`` idiom.)
+          EXTRA_ARGS=()
+          if [ "true" != "true" ]; then
+            echo "desktop_updater lane off: skipping tests/scripts/desktop_update/test_desktop_update_windows_*.py"
+            EXTRA_ARGS+=(--ignore-glob='*test_desktop_update_windows_*.py')
+          fi
+
+          # ``tr -d '\r'``: on Windows the helper's redirected stdout gains
+          # CRLF line endings; a stray \r would corrupt the path. The list
+          # uses the native path-list separator consumed by --files.
+          #
+          # Any non-zero exit propagates red: real test failures, or the
+          # runner's own zero-run guard (every file filtered to empty by
+          # ``-m`` — "must never pass without running its OS's tests").
+          SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
+          FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          scripts/run_tests.sh --files "$FILES" -- \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -m "platforms and not integration" \
+            -v --tb=short
+        env:
+          # These files spawn nested PowerShell trees. CPU-count parallelism
+          # starves cold child startup before the fixture's idle deadline.
+          HERMES_TEST_WORKERS: ${{ matrix.marker == 'windows' && (runner.arch == 'ARM64' && '16' || '16') || '' }}
+          HERMES_TEST_SLICE: ${{ matrix.slice || '' }}
+          # Belt-and-suspenders with tests/conftest.py's env blanking: no
+          # test may reach a real provider API.
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+
+      - name: Check the checkout is clean
+        # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
+        # leaves an untracked or modified file in the checkout is reported here. Runs only when
+        # every earlier step passed: a step that failed midway can leave its own temp files
+        # (a half-extracted download, a worktree its later cleanup never removed).
+        uses: ./.github/actions/check-clean-worktree
+  warm:
+    name: 'warm ARM64 ${{ matrix.slice }}'
+    needs: cold
+    runs-on: windows-latest-16-core-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - marker: windows
+            slice: '1/2'
+            shard: one
+          - marker: windows
+            slice: '2/2'
+            shard: two
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: 88c2c67ce9f375a1df0b99ff6b2fa5fccbb7466d
+          persist-credentials: false
+
+      - name: Cache ARM64 OpenSSL development files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Cache libraries and headers only, not a vcpkg checkout or machine state.
+          path: C:\vcpkg\installed\arm64-windows-static-md
+          key: arm-16-core-trial-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}-windows-build-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/windows-build-deps.ps1', 'scripts/build/windows-deps.ps1') }}
+
+      - name: Initialize the native build environment
+        shell: powershell
+        run: |
+          & "$env:GITHUB_WORKSPACE/scripts/build/windows-deps.ps1" `
+            -StateRoot "$env:RUNNER_TEMP/windows-build-deps" `
+            -OpenSSLRoot 'C:\vcpkg' `
+            -GithubEnv $env:GITHUB_ENV -GithubPath $env:GITHUB_PATH
+
+      - name: Set up locked Python and test dependencies
+        uses: ./.github/actions/setup-pm
+        with:
+          # Installer stage tests inherit setup-pm's HERMES_RUNTIME_DIR. Prepare
+          # the verified Git pin once, before per-file parallelism; otherwise
+          # each isolated PowerShell stage races to download/extract the archive.
+          # pnpm (and with it PM's Node): tests that drive the real
+          # scripts/build/node-deps.mjs and source builds need it on PATH.
+          packages: ${{ matrix.marker == 'windows' && 'git,ripgrep,pnpm' || 'ripgrep,pnpm' }}
+          # keychain: the vault-key tests run against the host's real Keychain / Credential Manager.
+          extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+          prune-python-cache: true
+          cache-suffix: arm-16-core-trial-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+
+      - name: Warm PowerShell's module analysis cache
+        # Every PowerShell child a test spawns reads this cache (run_tests.sh forwards
+        # PSModuleAnalysisCachePath); cold, each launch costs ~22s on arm64. Started
+        # from cmd: a PowerShell step's own shell would pay the cold analysis too.
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
+
+      - name: Run ${{ matrix.marker }} tests
+        # scripts/run_tests.sh — the canonical runner, same as every other
+        # lane: per-file subprocess isolation (run_tests_parallel.py). It
+        # natively tolerates per-file empty collections (a platform-gated
+        # file collects nothing after -m filtering, exit 5, treated as a
+        # pass for that file) and fails the run itself when NOTHING was
+        # collected across all files (exit 2) — the zero-tests guard the
+        # bare-pytest variant implemented by hand with an exit-5 branch.
+        #
+        # Selection still narrows WHICH FILES run:
+        # scripts/ci/list_os_marked_tests.py emits the file list (it exits
+        # non-zero when the marker matches no file at all); the list rides
+        # to the runner via ``--files`` so an unrelated ImportError fails
+        # only ITS file, red and visible, without poisoning the lane's
+        # other files. ``-m`` stays authoritative for which TESTS run —
+        # passed after ``--`` so the runner routes it to every per-file
+        # pytest invocation (the flag REPLACES pyproject's addopts, hence
+        # repeating ``not integration``).
+        #
+        # ``--timeout-method`` needs no override: tests/conftest.py's
+        # pytest_configure already downgrades the signal-based timer on
+        # Windows, which has no SIGALRM.
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
+
+          # Process substitution would hide the helper's exit status, so write
+          # to a file and check it explicitly.
+          if ! python scripts/ci/list_os_marked_tests.py \
+                 "${{ matrix.marker }}" > "$LIST"; then
+            echo "::error::could not enumerate ${{ matrix.marker }} test files"
+            exit 1
+          fi
+          if [ ! -s "$LIST" ]; then
+            echo "::error::empty ${{ matrix.marker }} file list"
+            exit 1
+          fi
+
+          echo "selected file(s) for ${{ matrix.marker }}:"
+          cat "$LIST"
+
+          # Desktop-update hand-off integration tests spawn the real
+          # windows.ps1; deselect them unless the PR touched that surface
+          # (see the workflow_call input). ``--ignore-glob`` keeps the file
+          # list above intact, so a renamed test file still trips the
+          # zero-tests guard rather than silently vanishing.
+          # (bash 3.2 on the macOS runner: an empty array under ``set -u`` is
+          # an unbound-variable error, hence the ``${arr[@]+...}`` idiom.)
+          EXTRA_ARGS=()
+          if [ "true" != "true" ]; then
+            echo "desktop_updater lane off: skipping tests/scripts/desktop_update/test_desktop_update_windows_*.py"
+            EXTRA_ARGS+=(--ignore-glob='*test_desktop_update_windows_*.py')
+          fi
+
+          # ``tr -d '\r'``: on Windows the helper's redirected stdout gains
+          # CRLF line endings; a stray \r would corrupt the path. The list
+          # uses the native path-list separator consumed by --files.
+          #
+          # Any non-zero exit propagates red: real test failures, or the
+          # runner's own zero-run guard (every file filtered to empty by
+          # ``-m`` — "must never pass without running its OS's tests").
+          SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
+          FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          scripts/run_tests.sh --files "$FILES" -- \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -m "platforms and not integration" \
+            -v --tb=short
+        env:
+          # These files spawn nested PowerShell trees. CPU-count parallelism
+          # starves cold child startup before the fixture's idle deadline.
+          HERMES_TEST_WORKERS: ${{ matrix.marker == 'windows' && (runner.arch == 'ARM64' && '16' || '16') || '' }}
+          HERMES_TEST_SLICE: ${{ matrix.slice || '' }}
+          # Belt-and-suspenders with tests/conftest.py's env blanking: no
+          # test may reach a real provider API.
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+
+      - name: Check the checkout is clean
+        # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
+        # leaves an untracked or modified file in the checkout is reported here. Runs only when
+        # every earlier step passed: a step that failed midway can leave its own temp files
+        # (a half-extracted download, a worktree its later cleanup never removed).
+        uses: ./.github/actions/check-clean-worktree

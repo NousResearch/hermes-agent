@@ -33,6 +33,7 @@ from tools.approval_shell_tokens import _shell_tokens_with_spans
 from tools.approval_windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from tools.approval_applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from tools.approval_quoted_newlines import _mask_quoted_newlines
+from tools.approval_quoted_data import _mask_quoted_prose, is_quoted_data_mention
 from tools.approval_variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from tools.approval_wmic import WmicShadowDeleteMatcher
 
@@ -335,22 +336,6 @@ def _contains_shell_carrier(command: str) -> bool:
     return any(
         os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower() in _SHELL_CARRIER_NAMES
         for _, _, word in _iter_shell_command_word_spans(command)
-    )
-
-
-def _mask_quoted_prose(command: str) -> str:
-    """Blank out quoted string CONTENT for positionless hardline matching (detection-only).
-    Quote characters stay; inside double quotes `$(...)` and backtick spans are kept RAW because
-    the shell really executes them. An unclosed quote masks to end-of-string, which cannot hide a
-    runnable command (the shell would not run it either).
-
-    Detection-only rewrite used by the quote-masked hardline rules (redirect-to-block-device, fork bomb):
-    text inside single or double quotes is data the shell passes as an argument, so `echo "cat f >
-    /dev/sda"` must not trip the unconditional floor (#93392). Unquoted text is untouched.
-    """
-    return "".join(
-        command[i:j] if quote is None or kind in ("quote", "subst") else " " * (j - i)
-        for kind, i, j, quote in _scan_shell(command, subst="q", naive_backtick=True)
     )
 
 
@@ -1878,7 +1863,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                 owner_ranges = _upload_flag_owner_ranges(command_lower) if matches else ([], [])
                 if any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches):
                     yield description
-            elif pattern_re.search(command_lower):
+            elif pattern_re.search(command_lower) and not is_quoted_data_mention(description, command_variant, pattern_re):
                 yield description
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION

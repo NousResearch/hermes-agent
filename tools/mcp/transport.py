@@ -624,8 +624,11 @@ class MCPServerTransportMixin:
         return _credentials_rejected_error(self.name, self._http_rejection)
 
     def _credentials_rejection_recorded(self) -> bool:
-        """Whether this attempt's configured header credentials drew a 401/403 (OAuth excluded)."""
-        return self._auth_type != "oauth" and self._http_rejection.get("status") in (401, 403)
+        """Whether this attempt's configured header credentials drew a 401/403 (OAuth excluded). With
+        no configured header nothing the user configured was refused (a headerless or mTLS-only
+        server's 403): the ordinary permanent park and its scheduled self-probes apply."""
+        return (self._auth_type != "oauth" and self._sends_header_credentials
+                and self._http_rejection.get("status") in (401, 403))
 
     async def _serve_sse(self, common: tuple, connect_timeout: float, handshake_before):
         """Serve over SSE; a 401/403 to the configured header credentials parks like Streamable HTTP's."""
@@ -653,6 +656,7 @@ class MCPServerTransportMixin:
         # Hash the endpoint this attempt connects to: a second read of the runtime file could
         # publish another endpoint's identity alongside this session.
         self._resolved_identity = _registration._identity_digest(inputs)
+        self._sends_header_credentials = bool(configured_header_names)  # a 401/403 can judge only these
         url, headers = inputs
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
         self._http_rejection = {}  # last 4xx/5xx the owned client saw this attempt (recorder hook)

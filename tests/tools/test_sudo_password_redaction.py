@@ -58,8 +58,7 @@ def _profile(home):
         reset_hermes_home_override(token)
 
 
-@pytest.mark.platforms("posix")
-def test_typed_password_left_on_stdin_is_masked_in_the_tool_result(tmp_path, monkeypatch):
+def _cached_sudo_with_typed_password(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     sudo = bindir / "sudo"
@@ -71,11 +70,30 @@ def test_typed_password_left_on_stdin_is_masked_in_the_tool_result(tmp_path, mon
     # Typed at an earlier prompt of this session: cached, so no prompt and no NOPASSWD probe now.
     tts._set_cached_sudo_password(TYPED)
 
+
+@pytest.mark.platforms("posix")
+def test_typed_password_left_on_stdin_is_masked_in_the_tool_result(tmp_path, monkeypatch):
+    _cached_sudo_with_typed_password(tmp_path, monkeypatch)
+
     result = _redact_secret_source_content(tt.terminal_tool("sudo true; cat", timeout=30))
 
     output = json.loads(result)["output"]
     assert TYPED not in result
     assert output == redact_secret_sources.REDACTED_SECRET_SOURCE_VALUE  # the leftover line, masked
+
+
+@pytest.mark.platforms("posix")
+def test_no_fragment_of_the_leftover_password_survives_the_output_cap(tmp_path, monkeypatch):
+    _cached_sudo_with_typed_password(tmp_path, monkeypatch)
+    monkeypatch.setattr("tools.results.get_max_bytes", lambda: 2000)
+    # The leftover line printed back-to-back past the cap: the head and tail cuts land inside a copy.
+    # Three paddings 7 apart put at least one head cut 4+ characters into a copy.
+    fragments = {TYPED[i:i + 4] for i in range(len(TYPED) - 3)}
+    for pad in (0, 7, 14):
+        command = f"sudo true; read -r pw; printf '%{pad}s' ''; for i in $(seq 300); do printf %s \"$pw\"; done"
+        output = json.loads(_redact_secret_source_content(tt.terminal_tool(command, timeout=30)))["output"]
+        assert "truncated" in output.lower() or "omitted" in output.lower()
+        assert not [frag for frag in fragments if frag in output], (pad, output)
 
 
 def test_piped_password_is_masked_for_its_profile_only_and_survives_a_source_republish(tmp_path, monkeypatch):

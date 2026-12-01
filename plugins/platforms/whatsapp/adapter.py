@@ -251,7 +251,10 @@ def _spawn_bridge_process(argv: list, log_fh, env: dict, umask: int = -1) -> sub
     """Start the Node bridge as an owned child. It leads its own session (so a container stop
     reaches it directly, #127047) and dies with this process however this process dies: a SIGKILLed
     or OOM-killed gateway no longer leaves its bridge serving the port and the WhatsApp session.
-    ``umask`` is the session store's (``ensure_private_store``): Baileys writes creds.json and the
+    On Windows the detach flags give it its own process group and hidden console, and spawn_owned
+    drops their job breakaway: it stays in the gateway's jobs, so their teardown reaps it, and a
+    gateway in a job that forbids breakaway can start it at all (WinError 5, #68128). ``umask`` is the session
+    store's (``ensure_private_store``): Baileys writes creds.json and the
     signal keys at the process umask."""
     return spawn_owned(argv, purpose="whatsapp-bridge", stdin=subprocess.DEVNULL, stdout=log_fh,
                        stderr=log_fh, env=env, creationflags=windows_detach_flags(), umask=umask)

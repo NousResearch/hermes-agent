@@ -356,8 +356,8 @@ def _mask_quoted_prose(command: str) -> str:
 
 def _check_sudo_stdin_guard(command: str) -> tuple:
     """Detect sudo reading a password from stdin without SUDO_PASSWORD configured -> (is_blocked,
-    description); see :mod:`tools.approval_sudo_stdin`."""
-    from tools.approval_sudo_stdin import check_sudo_stdin_guard  # health: allow PLC0415 -- the guard module builds on this module's shell parser; tools.approval imports the guard from here
+    description); see :mod:`approval.detection.sudo_stdin`."""
+    from approval.detection.sudo_stdin import check_sudo_stdin_guard  # health: allow PLC0415 -- the guard module builds on this module's shell parser and the gate imports the guard from here
 
     return check_sudo_stdin_guard(command)
 
@@ -991,7 +991,7 @@ _COMMAND_WRAPPER_NON_EXECUTING_OPTIONS = {
 }
 
 _COMMAND_WRAPPER_POSITIONAL_ARGS = {"chroot": 1, "chrt": 1, "taskset": 1, "timeout": 1}
-_SHELL_COMMAND_TRANSITIONS = {"if", "then", "else", "elif", "do", "while", "until", "!"}
+_SHELL_COMMAND_TRANSITIONS = {"if", "then", "else", "elif", "do", "while", "until", "!", "coproc"}
 _SHELL_REDIRECTION_RE = re.compile(r"(?:[0-9]+)?(?:>>|<<|<>|>&|<&|>\||[<>])")
 
 _INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pattern in (

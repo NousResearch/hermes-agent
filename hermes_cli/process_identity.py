@@ -724,7 +724,7 @@ def reap_orphaned_mcp_helpers(*, project_root: Optional[Path] = None, kill_fn=No
 
 # Layer 3 — Windows job objects
 
-_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000  # spawn_owned strips it: an owned child stays in our jobs
 
 
 def _kill_process_tree_windows(proc) -> None:

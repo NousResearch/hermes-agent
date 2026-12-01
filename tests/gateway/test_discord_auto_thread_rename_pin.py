@@ -90,6 +90,35 @@ async def test_hermes_title_keeps_the_pin_and_a_moderator_rename_does_not(
 
 
 @pytest.mark.asyncio
+async def test_new_chat_thread_source_carries_its_persisted_initial_name(
+    conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, _parent, thread, turn = conversation
+    initial_name = "dwayne-20261201-120000"
+    monkeypatch.setattr(discord_platform, "_managed_thread_initial_name", lambda thread_id: initial_name)
+
+    await turn(thread, 105)
+
+    source = adapter.handle_message.await_args.args[0].source
+    assert source.auto_thread_created is True
+    assert source.auto_thread_initial_name == initial_name
+
+
+@pytest.mark.asyncio
+async def test_unmanaged_existing_thread_is_not_marked_for_semantic_rename(
+    conversation: Conversation, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, _parent, thread, turn = conversation
+    monkeypatch.setattr(discord_platform, "_managed_thread_initial_name", lambda _thread_id: None)
+
+    await turn(thread, 106)
+
+    source = adapter.handle_message.await_args.args[0].source
+    assert source.auto_thread_created is False
+    assert source.auto_thread_initial_name is None
+
+
+@pytest.mark.asyncio
 async def test_a_moderator_round_trip_during_the_edit_retires_the_record(conversation: Conversation) -> None:
     adapter, parent, thread, turn = conversation
     await turn(parent, 100)

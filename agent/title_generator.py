@@ -830,10 +830,13 @@ def auto_title_session(
             user_message, failure_callback=failure_callback, main_runtime=main_runtime,
             runtime_validator=runtime_validator, title_preview=title_preview,
         ), "llm"
+        callback_source = source
         if title and _is_provisional_greeting_title(title):
             source = "derived"
+            callback_source = "fallback"
         if not title:  # the inline attempt declined collisions; off the critical path the lineage scan is affordable
             title, source = derive_title(user_message, title_preview), "derived"
+            callback_source = "fallback"
         if not title:
             return
         try:
@@ -843,7 +846,7 @@ def auto_title_session(
             return
         if persisted is not None:
             logger.debug("Auto-generated session title: %s", persisted)
-            _notify_title(title_callback, persisted, source, "Auto-title")
+            _notify_title(title_callback, persisted, callback_source, "Auto-title")
     except Exception as e:
         # WARNING so operators see it in agent.log; names the likely cause.
         logger.warning("Auto-title failed (harmless; if this started after an update, restart the running Hermes process): %s", e)

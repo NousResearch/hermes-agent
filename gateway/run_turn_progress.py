@@ -1173,19 +1173,22 @@ class GatewayTurnProgressMixin:
                 return
             runner = self._runner
             source = runner._recover_discord_auto_thread_source(ctx.source, ctx.session_key)
-            # Both lanes spend a rate-limited platform call per title, so they use the model's title
-            # only (TitleCallback); renaming twice burns Discord's 2-per-10-min budget on a throwaway.
+            # Both lanes spend a rate-limited platform call per title, so ignore the inline derived
+            # placeholder. Discord also accepts the final post-model fallback (including a provisional
+            # greeting); Telegram keeps its existing LLM-only policy.
             # Relay Discord predicate is shape-only: whether the connector auto-threaded our reply is
             # only knowable AFTER delivery, so register eagerly and let the rename lane look up the
             # cache at fire time — gating registration on the cache read meant it never registered.
             if runner._is_telegram_topic_lane(source):
                 lane = "_schedule_telegram_topic_title_rename"
+                accepted_title_sources = ("llm",)
             elif runner._is_discord_auto_thread_lane(source) or runner._is_relay_discord_channel_lane(source):
                 lane = "_schedule_discord_semantic_thread_rename"
+                accepted_title_sources = ("llm", "fallback")
             else:
                 return
             agent._on_session_title = lambda title, title_source: (
-                title_source == "llm" and getattr(runner, lane)(source, session_id, title)
+                title_source in accepted_title_sources and getattr(runner, lane)(source, session_id, title)
             )
         except Exception:
             logger.debug("Failed to attach session title callback", exc_info=True)

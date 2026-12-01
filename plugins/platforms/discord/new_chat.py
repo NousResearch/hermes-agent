@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import threading
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -16,12 +17,17 @@ logger = logging.getLogger(__name__)
 
 NEW_CHAT_BUTTON_CUSTOM_ID = "hermes:new-chat:v1"
 _PANEL_STATE_FILENAME = "discord_new_chat_panel.json"
+_MANAGED_THREADS_STATE_FILENAME = "discord_managed_threads.json"
+_MAX_MANAGED_THREADS = 500
 _PANEL_CONTENT = (
     "**Hermes**\n"
     "Press **New chat** to create a private Discord thread with its own isolated Hermes session. "
     "Each thread is a separate conversation."
 )
 _THREAD_WELCOME = "Your private Hermes conversation is ready. Send a message here to begin."
+_managed_threads_lock = threading.Lock()
+_managed_threads_io_lock = threading.Lock()
+_managed_threads_cache: dict[Path, dict[str, str]] = {}
 
 
 def _home_channel_id(adapter: Any) -> str | None:
@@ -35,6 +41,96 @@ def _panel_state_path() -> Path:
     from hermes_constants import get_hermes_home
 
     return Path(get_hermes_home()) / _PANEL_STATE_FILENAME
+
+
+def _managed_threads_state_path() -> Path:
+    from hermes_constants import get_hermes_home
+
+    return Path(get_hermes_home()) / _MANAGED_THREADS_STATE_FILENAME
+
+
+def _load_managed_threads_locked(path: Path) -> dict[str, str]:
+    cached = _managed_threads_cache.get(path)
+    if cached is not None:
+        return cached
+    try:
+        state = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        state = {}
+    except (OSError, ValueError) as exc:
+        logger.warning("[Discord] Ignoring unreadable managed-thread state: %s", exc)
+        state = {}
+    raw_threads = state.get("threads") if isinstance(state, dict) and state.get("version") == 1 else None
+    threads = {
+        str(thread_id): name.strip()
+        for thread_id, name in raw_threads.items()
+        if str(thread_id).strip() and isinstance(name, str) and name.strip()
+    } if isinstance(raw_threads, dict) else {}
+    _managed_threads_cache[path] = threads
+    return threads
+
+
+def _save_managed_threads(path: Path) -> None:
+    """Persist the latest bounded snapshot without blocking the Discord event loop."""
+    with _managed_threads_io_lock:
+        with _managed_threads_lock:
+            threads = dict(_load_managed_threads_locked(path))
+        temporary_path = path.with_name(
+            f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path.write_text(
+                json.dumps({"version": 1, "threads": threads}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.chmod(temporary_path, 0o600)
+            os.replace(temporary_path, path)
+        except OSError:
+            with suppress(OSError):
+                temporary_path.unlink()
+            raise
+
+
+def managed_thread_initial_name(thread_id: str) -> str | None:
+    """Return the original name only for a private thread created by Hermes's New Chat button."""
+    key = str(thread_id).strip()
+    if not key:
+        return None
+    path = _managed_threads_state_path()
+    with _managed_threads_lock:
+        return _load_managed_threads_locked(path).get(key)
+
+
+async def remember_managed_thread(thread_id: str, initial_name: str) -> None:
+    """Persist the no-clobber marker before the invited user can post in the new thread."""
+    key, name = str(thread_id).strip(), str(initial_name).strip()
+    if not key or not name:
+        raise ValueError("managed Discord threads require an id and initial name")
+    path = _managed_threads_state_path()
+    with _managed_threads_lock:
+        threads = dict(_load_managed_threads_locked(path))
+        threads.pop(key, None)
+        threads[key] = name
+        while len(threads) > _MAX_MANAGED_THREADS:
+            threads.pop(next(iter(threads)))
+        _managed_threads_cache[path] = threads
+    await asyncio.to_thread(_save_managed_threads, path)
+
+
+async def forget_managed_thread(thread_id: str) -> None:
+    """Remove a marker when Discord thread initialization fails and the orphan is deleted."""
+    key = str(thread_id).strip()
+    if not key:
+        return
+    path = _managed_threads_state_path()
+    with _managed_threads_lock:
+        threads = dict(_load_managed_threads_locked(path))
+        if key not in threads:
+            return
+        del threads[key]
+        _managed_threads_cache[path] = threads
+    await asyncio.to_thread(_save_managed_threads, path)
 
 
 def _is_missing_message_error(exc: BaseException) -> bool:
@@ -179,19 +275,27 @@ async def handle_new_chat_button(adapter: Any, interaction: Any) -> None:
         return
 
     thread = None
+    thread_id = None
     try:
+        initial_name = _thread_name(user)
         thread = await channel.create_thread(
-            name=_thread_name(user),
+            name=initial_name,
             type=discord.ChannelType.private_thread,
             invitable=False,
             auto_archive_duration=1440,
             reason=f"New isolated Hermes conversation requested by {str(getattr(user, 'display_name', 'user'))[:64]}",
         )
+        thread_id = str(thread.id)
+        await remember_managed_thread(thread_id, initial_name)
+        # Set the in-memory participation gate before the user is invited, so their first message
+        # cannot race the persistent marker and get rejected by require_mention.
+        await adapter._threads.mark_async(thread_id)
         await thread.add_user(user)
         await thread.send(_THREAD_WELCOME)
-        thread_id = str(thread.id)
-        await adapter._threads.mark_async(thread_id)
     except Exception as exc:
+        if thread_id is not None:
+            with suppress(Exception):
+                await forget_managed_thread(thread_id)
         if thread is not None:
             with suppress(Exception):
                 await thread.delete(reason="Hermes private chat initialization failed")

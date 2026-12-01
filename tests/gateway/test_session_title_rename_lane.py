@@ -60,6 +60,16 @@ def test_the_rename_waits_for_the_model_title(lane):
     assert renames == ["Fix flaky auth test"]
 
 
+@pytest.mark.parametrize("lane, expected", [("discord", ["Derived fallback"]), ("telegram", [])])
+def test_only_discord_uses_the_fallback_after_the_model_title_attempt(lane, expected):
+    callback, renames = _attach(lane)
+
+    callback("Instant placeholder", "derived")
+    callback("Derived fallback", "fallback")
+
+    assert renames == expected
+
+
 def _thread_source(thread_id="thread-1", **fields):
     return SessionSource(
         platform=Platform.DISCORD, chat_id=thread_id, chat_type="thread", thread_id=thread_id, **fields,

@@ -70,8 +70,16 @@ class DiscordNewChatTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.discord_patch = patch.dict(sys.modules, {"discord": fake_discord()})
         self.discord_patch.start()
+        self.home = tempfile.TemporaryDirectory()
+        self.home_patch = patch.dict(
+            sys.modules,
+            {"hermes_constants": types.SimpleNamespace(get_hermes_home=lambda: Path(self.home.name))},
+        )
+        self.home_patch.start()
 
     def tearDown(self):
+        self.home_patch.stop()
+        self.home.cleanup()
         self.discord_patch.stop()
 
     def make_adapter(self, channel, thread=None):
@@ -119,6 +127,13 @@ class DiscordNewChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(kwargs["invitable"])
         self.assertEqual(kwargs["auto_archive_duration"], 1440)
         self.assertIn("dwayne-", kwargs["name"])
+        self.assertEqual(new_chat.managed_thread_initial_name("777"), kwargs["name"])
+        state_path = Path(self.home.name) / new_chat._MANAGED_THREADS_STATE_FILENAME
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        self.assertEqual(state["threads"]["777"], kwargs["name"])
+        self.assertEqual(stat.S_IMODE(state_path.stat().st_mode), 0o600)
+        new_chat._managed_threads_cache.pop(Path(self.home.name), None)
+        self.assertEqual(new_chat.managed_thread_initial_name("777"), kwargs["name"])
         thread.add_user.assert_awaited_once_with(interaction.user)
         thread.send.assert_awaited_once_with(new_chat._THREAD_WELCOME)
         adapter._threads.mark_async.assert_awaited_once_with("777")
@@ -174,7 +189,8 @@ class DiscordNewChatTests(unittest.IsolatedAsyncioTestCase):
         await new_chat.handle_new_chat_button(adapter, interaction)
 
         thread.delete.assert_awaited_once()
-        adapter._threads.mark_async.assert_not_awaited()
+        adapter._threads.mark_async.assert_awaited_once_with("779")
+        self.assertIsNone(new_chat.managed_thread_initial_name("779"))
         self.assertIn("Create Private Threads", interaction.followup.send.await_args.args[0])
 
     async def test_panel_is_persisted_and_reused_across_reconnects(self):

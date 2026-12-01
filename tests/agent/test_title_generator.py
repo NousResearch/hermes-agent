@@ -510,6 +510,40 @@ class TestAutoTitleSession:
         # remote call per title can take this and skip the derived one.
         assert seen == [("Readable Session", "llm")]
 
+    def test_notifies_consumers_when_the_model_stage_uses_its_derived_fallback(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "cli")
+        seen = []
+
+        with patch("agent.title_generator.generate_title", return_value=None):
+            auto_title_session(
+                db,
+                "sess-1",
+                "help me debug the scheduler",
+                title_callback=lambda title, source: seen.append((title, source)),
+                persistence=db,
+            )
+
+        assert seen == [(db.sessions.get_title("sess-1"), "fallback")]
+        assert db.sessions.get_title_source("sess-1") is TitleSource.DERIVED
+
+    def test_notifies_consumers_for_a_provisional_greeting_after_model_attempt(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "cli")
+        seen = []
+
+        with patch("agent.title_generator.generate_title", return_value="Friendly greeting"):
+            auto_title_session(
+                db,
+                "sess-1",
+                "hey there",
+                title_callback=lambda title, source: seen.append((title, source)),
+                persistence=db,
+            )
+
+        assert seen == [("Friendly greeting", "fallback")]
+        assert db.sessions.get_title_source("sess-1") is TitleSource.DERIVED
+
     def test_upgrades_a_derived_title_but_not_an_llm_one(self, tmp_path):
         """The instant title is provisional; a model title is final.
 

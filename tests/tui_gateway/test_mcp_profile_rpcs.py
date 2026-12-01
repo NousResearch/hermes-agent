@@ -366,6 +366,22 @@ def test_remove_deletes_that_profiles_oauth_tokens_only(hermes_root):
     assert token_files["other"].exists()
 
 
+def test_remove_keeps_tokens_another_configured_server_shares(hermes_root):
+    """Token files are keyed by a sanitized name, so removing `docs.prod` must not sign out the
+    still-configured OAuth server `docs_prod` whose login lives under the same key."""
+    root = hermes_root
+    _result(_call("mcp.servers.add", {"profile": "work", "name": "docs.prod", "config": {"command": "docs-bin"}}))
+    _result(_call("mcp.servers.add", {
+        "profile": "work", "name": "docs_prod", "config": {"url": "https://mcp.example.com/mcp", "auth": "oauth"}}))
+    token_dir = root / "profiles" / "work" / "mcp-tokens"
+    token_dir.mkdir()
+    (token_dir / "docs_prod.json").write_text('{"access_token": "a"}', encoding="utf-8")
+
+    assert _result(_call("mcp.servers.remove", {"profile": "work", "name": "docs.prod"}))["removed"] is True
+
+    assert (token_dir / "docs_prod.json").exists()
+
+
 def test_add_duplicate_and_missing_errors(hermes_root):
     _result(
         _call(

@@ -87,6 +87,9 @@ _DOTENV_PASSES = itertools.count()
 _DOTENV_LOCK = threading.RLock()
 # The order loads wrote os.environ in (taken under _DOTENV_LOCK): a store publication record follows it.
 _STORE_WRITE_ORDER = itertools.count(1)
+# Environment name (as the environment matches it) -> the write order of the dotenv load that last wrote
+# it, any layer's: a store owns a name it published only while its load is still the name's last writer.
+_ENV_LAST_WRITE_ORDER: dict[str, int] = {}
 
 # Per-process credentials a parent mints and injects into the child's environment (the Desktop shell /
 # a link-style launcher spawns `hermes dashboard` with a fresh HERMES_DASHBOARD_SESSION_TOKEN and keeps
@@ -463,6 +466,19 @@ def dotenv_publication_lock() -> threading.RLock:
     return _DOTENV_LOCK
 
 
+def _env_name_key(name: str) -> str:
+    """*name* as the environment matches it: case-insensitively on Windows, where ``https_proxy`` in a
+    ``.env`` and an inherited ``HTTPS_PROXY`` are one variable."""
+    from hermes_platform.host.facts import os_family
+    return name.upper() if os_family() == "win32" else name
+
+
+def dotenv_last_write_order(name: str) -> int | None:
+    """The write order of the dotenv load that last wrote *name* (any layer), None when none has. Read it
+    under :func:`dotenv_publication_lock` to judge it against ``os.environ`` as one moment."""
+    return _ENV_LAST_WRITE_ORDER.get(_env_name_key(name))
+
+
 def dotenv_publication_record() -> dict[str, tuple[str | None, str, int]]:
     """A copy of this process's dotenv publication record (``_DOTENV_PUBLISHED``)."""
     with _DOTENV_LOCK:
@@ -614,6 +630,7 @@ def _load_dotenv_with_fallback(
     with _DOTENV_LOCK:
         if load_pass is None:
             load_pass = next(_DOTENV_PASSES)
+        write_order = next(_STORE_WRITE_ORDER)
         resolved = _resolve_dotenv_assignments(assignments, _dotenv_lookup_env(load_pass), override=override)
         for name, value in resolved.items():
             if value is None or (not override and name in os.environ):
@@ -632,10 +649,10 @@ def _load_dotenv_with_fallback(
                 remember_inherited_path()  # a new terminal never reads this file; doctor judges that PATH
             os.environ[name] = value
             _DOTENV_PUBLISHED[name] = (baseline, value, load_pass)
+            _ENV_LAST_WRITE_ORDER[_env_name_key(name)] = write_order
             written[name] = value
             if value.strip():
                 _release_bridge_claim(name)
-        write_order = next(_STORE_WRITE_ORDER)
     # Every key this file defines, for the launch-residue strip: dotenv never unsets, so a key later
     # removed from the launch .env stays in os.environ and a re-parse of the file no longer names it.
     # Managed keys are recorded separately: they are administrator policy, not launch-profile residue.

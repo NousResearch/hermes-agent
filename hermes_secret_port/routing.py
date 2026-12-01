@@ -127,9 +127,11 @@ def reset_for_tests() -> None:
     with _PROVIDERS_LOCK:
         _PROVIDERS.clear()
         _BOOTSTRAP_GENERATIONS.clear()
-    with _PUBLISH_LOCK:
+    from hermes_cli import env_loader
+    with _PUBLISH_LOCK, env_loader.dotenv_publication_lock():
         _PUBLICATIONS.clear()
         _PUBLISHED_NAMES.clear()
+        env_loader._ENV_LAST_WRITE_ORDER.clear()
 
 
 # --- bootstrap and deployment ------------------------------------------------------------------
@@ -389,7 +391,7 @@ def publish(snapshot, *, home, consumer=None, loader=None, **kwargs):
     with profile_snapshot(home, snapshot):
         if consumer is not None:
             return consumer(snapshot)
-        from hermes_cli.env_loader import resolve_home_dotenv
+        from hermes_cli.env_loader import dotenv_publication_lock, resolve_home_dotenv
         from hermes_constants import hermes_home_key
         provider = routed_provider()
         key = hermes_home_key(home)
@@ -397,40 +399,55 @@ def publish(snapshot, *, home, consumer=None, loader=None, **kwargs):
             cell = _PUBLICATIONS.get(key)
             if cell is not None and cell.provider == id(provider) and snapshot.version < cell.version:
                 return None  # this store already published a newer snapshot here (versions are per store)
-            new = resolve_home_dotenv(Path(home))
-            for name, value in (cell.values if cell is not None else {}).items():
-                if name not in new and os.environ.get(name) == value:
-                    os.environ.pop(name, None)  # a mirror no longer served: revoked, or the store switched
+            served = resolve_home_dotenv(Path(home))
+            with dotenv_publication_lock():
+                _retire_unserved(cell, served)  # revoked, or the store switched
             # The loader's routed profile load records what it published (record_profile_publication).
             return loader(**kwargs)
+
+
+def _retire_unserved(cell: Optional[_Publication], served: Mapping[str, str]) -> None:
+    """Drop from ``os.environ`` each mirror *cell* recorded that *served* no longer has, while the
+    store's load that recorded it is still the name's last dotenv writer and ``os.environ`` still
+    holds the recorded value: a value another layer wrote since (managed, project, even with the same
+    bytes) is that layer's. The caller holds ``_PUBLISH_LOCK``, then the dotenv publication lock."""
+    from hermes_cli.env_loader import dotenv_last_write_order
+    for name, value in (cell.values if cell is not None else {}).items():
+        if name not in served and dotenv_last_write_order(name) == cell.order and os.environ.get(name) == value:
+            os.environ.pop(name, None)
 
 
 def record_profile_publication(read: ProfileRead, written: Mapping[str, str], order: int) -> None:
     """Record what one routed profile ``.env`` load put in ``os.environ`` as the store's mirror for its
     home, whoever loaded it (a :func:`publish` reload, or ``hermes send``'s direct one). The dotenv
     loader calls this after releasing its own lock and running its credential sanitizer: *order* is
-    the load's place in the write order, taken under that lock. Recorded: the store's names it wrote
-    (never a bootstrap name), as the sanitizer left them, where ``os.environ`` still holds them. A load
-    that wrote before the one already recorded changes nothing, whichever store either read; otherwise
-    the previous record's names this read no longer serves are retired while ``os.environ`` still holds
-    their recorded value."""
+    the load's place in the write order, taken under that lock and stamped on every name any dotenv
+    load writes. Recorded: the store's names this load wrote (never a bootstrap name) that it is still
+    the last dotenv writer of, where ``os.environ`` still holds them as the sanitizer left them; a name
+    another layer has written since, even with the same bytes, is that layer's. A load that wrote before
+    the one already recorded does not replace it, whichever store either read: it only drops its own
+    writes that record does not own (the newer view does not serve them). Otherwise the previous
+    record's names this read no longer serves are retired (:func:`_retire_unserved`). Everything is
+    judged under ``_PUBLISH_LOCK`` and then the dotenv publication lock, as :func:`publish` takes them."""
+    from hermes_cli.env_loader import dotenv_last_write_order, dotenv_publication_lock
     from hermes_constants import hermes_home_key
-    values = {}
-    for name, value in written.items():
-        if not stays_local(read.provider, name):
-            published = _as_published(name, value)
-            if os.environ.get(name) == published:
-                values[name] = published
     key = hermes_home_key(read.home)
-    with _PUBLISH_LOCK:
+    with _PUBLISH_LOCK, dotenv_publication_lock():
+        values = {}
+        for name, value in written.items():
+            if stays_local(read.provider, name):
+                continue
+            published = _as_published(name, value)
+            if dotenv_last_write_order(name) == order and os.environ.get(name) == published:
+                values[name] = published
+        _PUBLISHED_NAMES[key] = _PUBLISHED_NAMES.get(key, frozenset()) | frozenset(values)
         cell = _PUBLICATIONS.get(key)
         if cell is not None and cell.order > order:
-            return
-        for name, value in (cell.values if cell is not None else {}).items():
-            if name not in read.values and os.environ.get(name) == value:
+            for name in values.keys() - cell.values.keys():
                 os.environ.pop(name, None)
+            return
+        _retire_unserved(cell, read.values)
         _PUBLICATIONS[key] = _Publication(read.version, values, id(read.provider), order)
-        _PUBLISHED_NAMES[key] = _PUBLISHED_NAMES.get(key, frozenset()) | frozenset(values)
 
 
 def _as_published(name: str, value: str) -> str:

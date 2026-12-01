@@ -23,6 +23,8 @@ def alias_endpoint_owner(st: Any, alias: Any) -> str:
     provider = st.target_provider
     pdef = resolve_provider_full(provider, st.user_providers, st.custom_providers) if provider else None
     alias_url = normalize_route_base_url(getattr(alias, "base_url", ""))
-    if pdef is None or not alias_url or not (pdef.source == "user-config" or _resolves_to_custom(pdef.id)):
+    owns_endpoint = pdef is not None and bool(pdef.base_url) and (
+        pdef.source == "user-config" or _resolves_to_custom(pdef.id))
+    if not alias_url or not owns_endpoint:
         return provider
     return provider if alias_url == normalize_route_base_url(pdef.base_url) else "custom"

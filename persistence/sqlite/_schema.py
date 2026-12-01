@@ -1187,9 +1187,9 @@ def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> No
 
 @contextlib.contextmanager
 def _best_effort_backfill(version: int, swallow: type[Exception] = sqlite3.OperationalError):
-    """Skip a best-effort backfill that fails, except on a lock error: the chain stamps
-    ``schema_version`` at its end, so a swallowed lock error dropped the backfill for good.
-    Re-raised, it makes ``_connect_and_init_with_lock_patience`` retry the whole open before the stamp."""
+    """Suppress *swallow* from a best-effort backfill, except a SQLite lock error: the chain stamps
+    ``schema_version`` at its end, so a swallowed lock error dropped the backfill for good. Re-raised,
+    it sends the open into ``_connect_and_init_with_lock_patience``'s bounded retry before the stamp."""
     try:
         yield
     except swallow as exc:

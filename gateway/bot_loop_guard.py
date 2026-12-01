@@ -195,13 +195,13 @@ class BotLoopGuard:
             return True, "ok"
 
     def settle_turn(self, conversation: Hashable, result) -> None:
-        """A finished turn's result (``failed`` / ``failure_reason`` / ``failure_retryable``): a billing or
-        authentication failure no retry fixes holds the conversation, a success releases it, anything
-        else leaves it alone."""
+        """A finished turn's result (``failed`` / ``failure_reason`` / ``failure_retryable`` / ``completed``):
+        a billing or authentication failure no retry fixes holds the conversation, a completed turn
+        releases it, anything else (interrupted, deferred, other failures) leaves it alone."""
         result = result if isinstance(result, dict) else {}
         if not self._settings().enabled:
             return
-        if not result.get("failed"):
+        if result.get("completed") is True and not result.get("failed") and not result.get("interrupted"):
             self.release(conversation)
         elif result.get("failure_reason") in _HOLDING_FAILURE_REASONS and result.get("failure_retryable") is not True:
             self.hold(conversation)

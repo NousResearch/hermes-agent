@@ -154,8 +154,11 @@ async def test_a_billing_or_auth_failure_holds_bot_turns_until_a_human_writes(mo
     await runner._deliver_turn_response_then_limit_offer(
         asked, asked.source, None, "k", 1, failed, [], "Billing or credits exhausted: HTTP 402", None, False)
     assert await runner._hm_admit_event(_event(PEER, "still out of credits?", True)) is None
+    for unfinished in ({"failed": False, "completed": False}, {"failed": False, "completed": True, "interrupted": True}):
+        await runner._deliver_turn_response_then_limit_offer(asked, asked.source, None, "k", 1, unfinished, [], "", None, False)
+        assert await runner._hm_admit_event(_event(PEER, f"anyone? {unfinished}", True)) is None
     await runner._deliver_turn_response_then_limit_offer(
-        asked, asked.source, None, "k", 1, {"failed": False}, [], "Done.", None, False)
+        asked, asked.source, None, "k", 1, {"failed": False, "completed": True}, [], "Done.", None, False)
     assert await runner._hm_admit_event(_event(PEER, "great, thanks", True)) is not None
 
     # A failure a retry can fix (rate limit) holds nothing.

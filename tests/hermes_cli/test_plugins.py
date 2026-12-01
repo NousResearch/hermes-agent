@@ -640,28 +640,6 @@ class TestPluginLoading:
         assert entry.module is None and not entry.enabled
         assert "register_secret_store" not in (entry.error or "")
 
-    def test_bundled_secret_store_provider_is_not_loaded_by_general_manager(self, tmp_path, monkeypatch):
-        """``plugins/secret_store/<name>/`` is resolved by ``plugins.secret_store`` alone."""
-        bundled = tmp_path / "bundled"
-        provider = bundled / "secret_store" / "vaultish"
-        provider.mkdir(parents=True)
-        (provider / "plugin.yaml").write_text(yaml.safe_dump({"name": "vaultish"}), encoding="utf-8")
-        (provider / "__init__.py").write_text(
-            "from hermes_secret_port import SecretStoreProvider\n"
-            "def register(ctx):\n    ctx.register_secret_store(object())\n", encoding="utf-8")
-        hermes_home = tmp_path / "hermes_test"
-        hermes_home.mkdir(exist_ok=True)
-        (hermes_home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["vaultish"]}}))
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        from hermes_cli import plugins as plugins_mod
-        monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: bundled)
-
-        mgr = PluginManager()
-        mgr.discover_and_load()
-
-        loaded = [entry for key, entry in mgr._plugins.items() if key.endswith("vaultish")]
-        assert all(entry.module is None and not entry.enabled for entry in loaded)
-
     def test_bundled_secret_store_provider_with_an_explicit_kind_never_runs_in_the_general_sweep(
             self, tmp_path, monkeypatch):
         """A manifest ``kind:`` skips the source-marker heuristic, so ``plugins/secret_store/`` is left

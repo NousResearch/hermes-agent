@@ -14,13 +14,19 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Mapping
 
 from utils import safe_json_loads
-from agent.tool_result_classification import (
-    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited)
+from tools.results import (
+    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
+    tool_may_have_side_effect)
+from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
+from session_rules.turns import _is_multimodal_tool_result
 
 
 IDEMPOTENT_TOOL_NAMES = frozenset({
     "read_file", "search_files", "web_search", "web_extract", "session_search", "skill_view", "skills_list",
     "browser_snapshot", "browser_console", "browser_get_images",
+    # Deferred-tool bridge lookups: a deterministic catalog query that always "succeeds", so only
+    # the no-progress detector can see a search re-issued for a capability the catalog lacks.
+    "tool_search", "tool_describe",
 })
 
 # Pollers: legitimately re-invoked with identical args; the identical-call NOTICE never fires.
@@ -55,6 +61,13 @@ PROGRESS_RESET_TOOL_NAMES = frozenset({
     "write_file", "patch", "terminal", "execute_code", "browser_click", "browser_type", "browser_press",
     "browser_navigate", "process_manage", "process", "delegate_task", "send_message", "cronjob",
     "cronjob_manage", "todo", "todo_list", "memory", "skill_manage",
+})
+
+# ``action`` values that only read state: an identical-args call that succeeds with a changing
+# result is observation (``delegate_task(action="list")``, ``cronjob(action="status")``), not a
+# replayed side effect, so the successful-replay detector leaves it alone.
+_READ_ONLY_ACTIONS = frozenset({
+    "list", "status", "get", "show", "read", "view", "search", "poll", "wait", "log", "logs", "info", "describe",
 })
 
 _BOOL_FIELDS = ("warnings_enabled", "hard_stop_enabled", "non_interactive_hard_stop_enabled")
@@ -247,6 +260,10 @@ _DECISION_MESSAGES: dict[str, str] = {
         "Blocked {tool_name}: this read-only call returned the same result {count} times. "
         "Stop repeating it unchanged; use the result already provided or try a different query."
     ),
+    "repeated_successful_call_block": (
+        "Blocked {tool_name}: the same successful call ran {count} times with identical arguments. "
+        "Do not repeat a state-changing action unchanged; use its result or take a different step."
+    ),
     "same_tool_failure_halt": (
         "Stopped {tool_name}: it failed {count} times this turn. "
         "Stop retrying the same failing tool path and choose a different approach."
@@ -292,6 +309,12 @@ _IDENTICAL_CYCLE_NOTICE = (
     "proceed with what you have.]"
 )
 
+_IDENTICAL_SUCCESS_NOTICE = (
+    "[hermes note: this is the {ordinal} consecutive call to {tool_name} with identical "
+    "arguments, and each one succeeded. The action is already done — repeating it unchanged "
+    "only duplicates its effect. Move on to the next step or report back.]"
+)
+
 # tool -> (LoopCapConfig field, controller counter attribute, decision code)
 _LOOP_CAPS: dict[str, tuple[str, str, str]] = {
     "web_search": ("max_web_searches", "_turn_web_search_count", "loop_web_search_cap"),
@@ -312,14 +335,19 @@ class ToolCallGuardrailController:
         # signature -> a mutating call succeeded since its last failure
         self._progress_since_failure: dict[ToolCallSignature, bool] = {}
         self._no_progress: dict[ToolCallSignature, tuple[str, int]] = {}
+        # Successful-replay streak (#137170): CONSECUTIVE identical (tool, args) calls that each
+        # succeeded with the same result apart from its identifiers. A state-changing tool re-run
+        # returns a fresh id each time ({"ok": true, "comment_id": N}), so the byte-identical streak
+        # below never forms; a poll whose progress moves changes beyond its ids and never counts.
+        self._successful_streak_sig: ToolCallSignature | None = None
+        self._successful_streak_result = ""
+        self._successful_streak_count = 0
         self._halt_decision: ToolGuardrailDecision | None = None
         # Identical-call streak: CONSECUTIVE identical (tool, args, result) calls; any different call or
         # result resets it, so re-reads after edits and varied polling are never flagged.
         # Identical-call loop-breaker state (agent.stall_guards): tracks the CONSECUTIVE streak of identical
         # (tool, canonical args) calls whose results were also identical. Per-turn, like everything else
-        # here. NOTE: open PR #85352 (patrykkopycinski) tracks no-progress loops ACROSS turns via a
-        # detection window — a different mechanism from this per-turn consecutive streak. Coordinate future
-        # work there.
+        # here.
         self._identical_streak_sig: ToolCallSignature | None = None
         self._identical_streak_result_hash: str = ""
         self._identical_streak_count: int = 0
@@ -354,6 +382,19 @@ class ToolCallGuardrailController:
         signature = ToolCallSignature.from_call(tool_name, args)
         allow = ToolGuardrailDecision(tool_name=tool_name, signature=signature)
 
+        if signature != self._successful_streak_sig:
+            self._successful_streak_sig = None
+            self._successful_streak_count = 0
+        # Argument-only replay protection: the (block_after+1)-th identical successful call never runs.
+        elif (
+            self.config.hard_stop_enabled
+            and self._tracks_successful_replay(tool_name, args)
+            and self._successful_streak_count >= self.config.no_progress_block_after
+        ):
+            return self._decide(
+                "block", "repeated_successful_call_block", tool_name, self._successful_streak_count, signature,
+            )
+
         # Loop caps apply regardless of hard_stop_enabled (which only governs the detector).
         cap_block = self._check_loop_cap(tool_name, args, signature)
         if cap_block is not None or not self.config.hard_stop_enabled:
@@ -378,6 +419,8 @@ class ToolCallGuardrailController:
         warnings = self.config.warnings_enabled
 
         if failed:
+            self._successful_streak_sig = None
+            self._successful_streak_count = 0
             # An identical failing call is only a REPLAY if nothing landed in between;
             # a mutation since the last identical failure restarts the exact-args streak.
             if self._progress_since_failure.pop(signature, False):
@@ -422,6 +465,15 @@ class ToolCallGuardrailController:
         if tool_name in PROGRESS_RESET_TOOL_NAMES or file_mutation_result_landed(tool_name, result):
             self._progress_since_failure.update(dict.fromkeys(self._exact_failure_counts, True))
             self._same_tool_failure_counts.clear()
+        replay_hash = _replay_result_hash(result) if self._tracks_successful_replay(tool_name, args) else None
+        if replay_hash is None:
+            self._successful_streak_sig = None
+            self._successful_streak_count = 0
+        elif (signature, replay_hash) == (self._successful_streak_sig, self._successful_streak_result):
+            self._successful_streak_count += 1
+        else:
+            self._successful_streak_sig, self._successful_streak_result = signature, replay_hash
+            self._successful_streak_count = 1
         if not self._is_idempotent(tool_name):
             self._no_progress.pop(signature, None)
             return ToolGuardrailDecision(tool_name=tool_name, signature=signature)
@@ -436,6 +488,24 @@ class ToolCallGuardrailController:
 
     def _is_idempotent(self, tool_name: str) -> bool:
         return tool_name in self.config.idempotent_tools
+
+    def _tracks_successful_replay(self, tool_name: str, args: Mapping[str, Any]) -> bool:
+        """Whether an identical-args success counts toward the successful-replay streak.
+
+        Read-only tools (the idempotent set, or no side effect such as ``read_terminal``) have the
+        result-based detectors; execution/navigation tools,
+        pollers and read-only ``action`` calls legitimately re-run while their subject moves, so
+        only identical-result evidence may stop them.
+        """
+        action = args.get("action")
+        return not (
+            self._is_idempotent(tool_name)
+            or not tool_may_have_side_effect(tool_name)
+            or tool_name in FAILURE_TOLERANT_TOOL_NAMES
+            or is_stall_guard_repeatable(tool_name)
+            or _drives_live_ui(tool_name)
+            or (isinstance(action, str) and action.strip().lower() in _READ_ONLY_ACTIONS)
+        )
 
     def observe_call(
         self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,
@@ -484,6 +554,13 @@ class ToolCallGuardrailController:
                 notice, kind = _IDENTICAL_CYCLE_NOTICE.format(count=laps, period=period, tool_name=tool_name), "identical_cycle"
                 if self.config.hard_stop_enabled and laps >= self.config.no_progress_block_after and self._halt_decision is None:
                     self._decide("halt", "identical_cycle_halt", tool_name, laps, signature, period=period)
+
+        # Successful replay (streak kept by after_call, which runs first): the fresh result IS the
+        # duplicated effect, not progress. The block itself lives in before_call (hard stops only).
+        success_count = self._successful_streak_count if signature == self._successful_streak_sig else 0
+        if notice is None and not failed and success_count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
+            notice = _IDENTICAL_SUCCESS_NOTICE.format(ordinal=_ordinal(success_count), tool_name=tool_name)
+            kind = "identical_success_streak"
 
         stub = None
         if is_plain_str and count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:
@@ -568,12 +645,26 @@ def toolguard_synthetic_result(decision: ToolGuardrailDecision) -> str:
     return json.dumps({"error": decision.message, "guardrail": decision.to_metadata()}, ensure_ascii=False)
 
 
-def append_toolguard_guidance(result: str, decision: ToolGuardrailDecision) -> str:
+def append_tool_result_note(result: Any, note: str) -> Any:
+    """Append ``note`` as its own paragraph to a tool result in its own shape: a string gets it
+    concatenated, a multimodal envelope on its text part (image blocks untouched), a content-part
+    list as a new text part. Any other value is returned unchanged rather than raising."""
+    if _is_multimodal_tool_result(result):
+        _append_subdir_hint_to_multimodal(result, "\n\n" + note)
+        return result
+    if isinstance(result, list):  # a bare content-part list (MCP text + image parts)
+        return [*result, {"type": "text", "text": note}]
+    if isinstance(result, str) or result is None:
+        return (result or "") + "\n\n" + note
+    return result
+
+
+def append_toolguard_guidance(result: Any, decision: ToolGuardrailDecision) -> Any:
     """Append runtime guidance to the current tool result content."""
     if decision.action not in {"warn", "halt"} or not decision.message:
         return result
     label = "Tool loop hard stop" if decision.action == "halt" else "Tool loop warning"
-    return (result or "") + f"\n\n[{label}: {decision.code}; count={decision.count}; {decision.message}]"
+    return append_tool_result_note(result, f"[{label}: {decision.code}; count={decision.count}; {decision.message}]")
 
 
 def _tool_failure_recovery_hint(tool_name: str, count: int) -> str:
@@ -600,6 +691,12 @@ def _ordinal(count: int) -> str:
     return f"{count}{'th' if 11 <= count % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(count % 10, 'th')}"
 
 
+def _drives_live_ui(tool_name: str) -> bool:
+    """Browser / desktop drivers (built-in ``browser_*``, MCP ``*__browser_*``, ``computer_use``):
+    the same scroll, key press or page script legitimately repeats while the page moves under it."""
+    return tool_name == "computer_use" or tool_name.rpartition("__")[2].startswith("browser_")
+
+
 def _coerce_args(args: Mapping[str, Any] | None) -> Mapping[str, Any]:
     return args if isinstance(args, Mapping) else {}
 
@@ -617,6 +714,34 @@ def _without_execute_code_metadata(parsed: Any) -> Any:
     if isinstance(kernel, dict):
         cleaned["kernel"] = {k: v for k, v in kernel.items() if k != "execution_count"}
     return cleaned
+
+
+# Keys whose values a repeated state-changing call legitimately refreshes (the new resource's id,
+# link or timestamp); everything else in its result must match for the call to count as a replay.
+_IDENTIFIER_KEYS = frozenset({"id", "ids", "uuid", "guid", "url", "uri", "href", "link", "etag", "timestamp", "created", "updated"})
+_IDENTIFIER_KEY_SUFFIXES = ("_id", "_ids", "_url", "_uri", "_at", "_ts", "Id", "Ids", "Url", "At")
+
+
+def _is_identifier_key(key: Any) -> bool:
+    return isinstance(key, str) and (key.lower() in _IDENTIFIER_KEYS or key.endswith(_IDENTIFIER_KEY_SUFFIXES))
+
+
+def _without_identifiers(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _without_identifiers(v) for k, v in value.items() if not _is_identifier_key(k)}
+    if isinstance(value, list):
+        return [_without_identifiers(v) for v in value]
+    return value
+
+
+def _replay_result_hash(result: Any) -> str:
+    """Fingerprint of a successful result for the successful-replay streak: identifier fields
+    (``comment_id``, ``url``, ``created_at``) are dropped, so a re-posted comment still matches
+    while a poll whose progress or state changed does not."""
+    parsed = result if isinstance(result, (dict, list)) else safe_json_loads(result or "")
+    if parsed is None:
+        return _sha256(str(result or ""))
+    return _sha256(_canonical_json(_without_identifiers(parsed)))
 
 
 def _result_hash(result: str | None, tool_name: str = "") -> str:

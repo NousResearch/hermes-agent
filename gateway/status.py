@@ -160,11 +160,11 @@ _runtime_status_state: Optional[dict[str, Any]] = None
 
 
 def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Lay the canonical snapshot over whatever is on disk right before writing. Out-of-process
-    writers (the migration's compensator clearing multiplex-owned status, container_boot
-    seeding ``desired_state``) stamp this file directly; the gateway's fields win, theirs survive."""
+    """Lay the snapshot over the file; a readable file's ``desired_state`` (operator intent, set out of process) wins."""
     existing = _read_json_file(path)
-    return {**existing, **payload} if isinstance(existing, dict) else payload
+    if not isinstance(existing, dict):
+        return payload
+    return {**existing, **{key: value for key, value in payload.items() if key != "desired_state"}}
 
 
 _runtime_status_writer: Optional[_RuntimeStatusWriter] = None
@@ -374,6 +374,10 @@ def normalize_updated_at(value: Any) -> Optional[str]:
 # ``exit_reason`` values the out-of-loop watchdogs (gateway/shutdown_watchdog.py) stamp together with
 # ``gateway_state: degraded`` right before they hard-exit a wedged process (#113372).
 WATCHDOG_EXIT_REASONS = frozenset({"loop_liveness_watchdog", "shutdown_watchdog"})
+
+
+def is_watchdog_exit_reason(reason: Any) -> bool:  # str check first: an unhashable one would raise
+    return isinstance(reason, str) and reason in WATCHDOG_EXIT_REASONS
 
 
 def retained_gateway_state(runtime: Any) -> str:
@@ -1394,9 +1398,7 @@ def resolve_gateway_liveness(
         if alive:
             # Display-only PID: it belongs to the remote container.
             remote_pid = health_body.get("pid") if health_body else None
-            return GatewayLiveness(
-                running=True, pid=remote_pid, source="health", health_body=health_body
-            )
+            return GatewayLiveness(running=True, pid=remote_pid, source="health", health_body=health_body)
     if runtime is _UNSET:
         reader_kwargs = {"path": profile_dir / "gateway_state.json"} if scoped else {}
         runtime = guarded(_runtime_reader, **reader_kwargs)
@@ -1406,9 +1408,7 @@ def resolve_gateway_liveness(
     probe_kwargs = {"expected_home": profile_dir} if scoped else {}
     runtime_pid = guarded(_runtime_pid_probe, {} if (scoped and runtime is None) else runtime, **probe_kwargs)
     if runtime_pid is not None:
-        return GatewayLiveness(
-            running=True, pid=runtime_pid, source="runtime_status", health_body=health_body
-        )
+        return GatewayLiveness(running=True, pid=runtime_pid, source="runtime_status", health_body=health_body)
     # (4) A named profile served by the live default multiplexer: no identity files of its own, but
     # the multiplexer IS its gateway (mirrors `hermes -p X status` / `gateway list`). Unscoped, the
     # question is about the process's OWN home — which is a named profile inside a pooled

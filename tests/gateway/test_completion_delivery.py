@@ -185,7 +185,7 @@ def test_failed_async_injection_is_retried_and_only_success_is_acked(
     runner = _runner(adapter)
     _stop_after_sleeps(monkeypatch, runner, count=3, minutes_apart=True)
 
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     acknowledgements = []
     monkeypatch.setattr(
@@ -202,7 +202,7 @@ def test_failed_async_injection_is_retried_and_only_success_is_acked(
 
 
 def _persist_pending_completion(event):
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     async_delegation._persist_dispatch({
         "delegation_id": event["delegation_id"],
@@ -262,6 +262,7 @@ def test_explicit_kill_returns_output_before_consuming_notification(monkeypatch)
 
 
 def test_process_tool_redacts_explicit_kill_output(monkeypatch):
+    from tools import process_manage_tool
     from tools import process_registry as pr_module
 
     registry = ProcessRegistry()
@@ -276,15 +277,16 @@ def test_process_tool_redacts_explicit_kill_output(monkeypatch):
     )
     registry._finished[session.id] = session
     monkeypatch.setattr(pr_module, "process_registry", registry)
+    monkeypatch.setattr(process_manage_tool, "process_registry", registry)
 
     def _redact(result):
         assert result["output"] == "PRIVATE_TOKEN=opaque-value\n"
         result["output"] = "PRIVATE_TOKEN=<redacted>\n"
         return result
 
-    monkeypatch.setattr(pr_module, "_redact_process_result", _redact)
+    monkeypatch.setattr(process_manage_tool, "_redact_process_result", _redact)
 
-    result = json.loads(pr_module._handle_process({
+    result = json.loads(process_manage_tool._handle_process({
         "action": "kill",
         "session_id": session.id,
     }))
@@ -769,7 +771,7 @@ def test_same_tick_async_batch_coalesces_into_one_turn_and_acks_all_rows(
     All three durable delegation rows must be honestly acknowledged only
     after the single consolidated injection was accepted by the adapter.
     """
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     isolated = queue.Queue()
     monkeypatch.setattr(isolated_registry, "completion_queue", isolated)
@@ -843,7 +845,7 @@ def test_failed_coalesced_async_batch_releases_claims_and_retries(
     monkeypatch, isolated_registry,
 ):
     """A rejected consolidated injection leaves every durable row pending."""
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     isolated = queue.Queue()
     monkeypatch.setattr(isolated_registry, "completion_queue", isolated)
@@ -873,7 +875,7 @@ def test_sibling_claimed_by_other_consumer_is_not_double_delivered(
     monkeypatch, isolated_registry,
 ):
     """A sibling owned elsewhere is excluded from the consolidated turn."""
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     isolated = queue.Queue()
     monkeypatch.setattr(isolated_registry, "completion_queue", isolated)
@@ -906,7 +908,7 @@ def test_unavailable_delivery_preserves_budget_across_restarts(tmp_path, unavail
     """Unavailable owners/transports cannot consume any sibling's durable attempts."""
     from tests.fixtures.storage_read import transcript_rows
     from tests.fixtures.storage_seed import seed_session
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     events = [_async_event(f"deleg_unavailable_{i}") for i in range(batch_size)]
     raw = unavailable in {"raw_adapter", "api_db"}

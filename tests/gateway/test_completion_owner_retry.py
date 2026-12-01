@@ -11,7 +11,7 @@ from gateway.config import GatewayConfig, Platform
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.run import GatewayRunner, _profile_runtime_scope
 from gateway.session import SessionSource
-from tools import async_delegation as ad
+from agent.subagents import background as ad
 from tools.process_registry import process_registry
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_session

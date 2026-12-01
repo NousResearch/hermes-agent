@@ -615,7 +615,7 @@ def geometry() -> str:
 
 
 def status(profile: Optional[str] = None) -> DesktopStatus:
-    from tools.bot_desktop import browser as _bd_browser
+    from browser import desktop_profile as _bd_browser
     from tools.bot_desktop import resources
     from tools.bot_desktop import sandbox_host
     where = placement.resolve()
@@ -798,18 +798,18 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
             "HERMES_BD_ENV_FILE": str(env_file),
             "HERMES_BD_CONFIG_HOME": str(sd / "xdg"),
             "HERMES_BD_GEOMETRY": geometry(),
-            # The launcher's idle self-stop runs tools.bot_desktop.idle_watch through the install's stable
+            # The launcher's idle self-stop runs this package's idle_watch module through the install's stable
             # command (the ``hermes --run-module`` launcher on a store install, which follows Python pin changes
             # and picks the current dependency generation at every run; this interpreter elsewhere), in this
             # home, first once the screen could be due (nothing is idle at start). The screen outlives updates,
             # so the inherited PYTHONPATH generation is never pinned, and on a store install neither is this
             # interpreter.
             "HERMES_BD_IDLE_CMD": shlex.join(installation_command(
-                Path(project_root_str()), module="tools.bot_desktop.idle_watch")),
+                Path(project_root_str()), module=next_check_in.__module__)),
             "HERMES_BD_HOME": str(get_hermes_home()),
             "HERMES_BD_IDLE_FIRST_DELAY": str(next_check_in(idle_stop_seconds(), 0.0)),
         })
-        from tools.bot_desktop.browser import dock_exec_line, dock_launch
+        from browser.desktop_profile import dock_exec_line, dock_launch
         if (browser := dock_launch()) is not None:
             # The bare executable (the launcher checks it exists) and the ready-made, spec-quoted Exec= line.
             child_env["HERMES_BD_BROWSER_EXEC"] = browser[0]
@@ -867,7 +867,7 @@ def _start_in_sandbox(wait_seconds: float) -> DesktopStatus:
     with _flocked(sd / "start.lock"):
         # The dock's Browser icon runs the sandbox's own Playwright Chromium on the profile the agent's browser
         # uses there: the human's browser is the bot's browser, as on the host.
-        from tools.bot_desktop.browser import dock_exec_line
+        from browser.desktop_profile import dock_exec_line
         exe = sandbox_host.chromium_executable(env)
         browser = (exe, dock_exec_line(exe, sandbox_host.browser_profile_dir(env), sandbox_bypass=True)) if exe else (None, None)
         published = sandbox_host.start(env, _profile_name(), geometry=geometry(), wait_seconds=max(wait_seconds, 20.0),

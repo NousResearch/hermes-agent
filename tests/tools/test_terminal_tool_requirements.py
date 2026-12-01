@@ -134,12 +134,10 @@ class TestCheckFnTransientFailureSuppression:
         def never_gate():
             return False
 
-        import toolsets
-
         clock = {"now": 1000.0}
         monkeypatch.setattr(reg.time, "monotonic", lambda: clock["now"])
-        monkeypatch.setattr(toolsets, "_HERMES_CORE_TOOLS",
-                            [*toolsets._HERMES_CORE_TOOLS, "core_probe_tool", "never_probe_tool"])
+        monkeypatch.setattr(reg.registry, "core_tool_names",
+                            reg.registry.core_tool_names | {"core_probe_tool", "never_probe_tool"})
         for name, gate in (("core_probe_tool", core_gate), ("never_probe_tool", never_gate)):
             reg.registry.register(name=name, toolset=name, schema={"name": name},
                                   handler=lambda **kw: None, check_fn=gate)

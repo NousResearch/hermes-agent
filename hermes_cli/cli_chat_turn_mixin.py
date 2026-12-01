@@ -13,6 +13,8 @@ import sys
 import threading
 import time
 
+from contextlib import suppress
+from functools import cached_property
 from pathlib import Path
 from rich import box as rich_box
 from rich.panel import Panel
@@ -57,10 +59,9 @@ class CLIChatTurnMixin:
             return
         self._write_program_status(seq)
 
-    def _write_program_status(self, seq: str) -> None:
-        if not getattr(self, "program_status_enabled", True) or getattr(self, "_terminal_io_broken", False):
-            return
-        if not sys.stdout.isatty():
+    def _emit_osc_sequence(self, seq: str) -> None:
+        """Write an OSC escape sequence via the prompt_toolkit loop when running, else write_tty."""
+        if getattr(self, "_terminal_io_broken", False) or not sys.stdout.isatty():
             return
         from hermes_cli.terminal_notify import write_tty
         app = getattr(self, "_app", None)
@@ -76,6 +77,59 @@ class CLIChatTurnMixin:
                 pass
 
         _run_on_app_loop(app, _emit)
+
+    def _write_program_status(self, seq: str) -> None:
+        if not getattr(self, "program_status_enabled", True):
+            return
+        self._emit_osc_sequence(seq)
+
+    _program_resume_interactive: bool = False
+
+    @cached_property
+    def _program_resume(self):
+        from hermes_cli.program_resume import ProgramResumeReporter
+
+        return ProgramResumeReporter(self._write_osc7577)
+
+    def _write_osc7577(self, seq: str) -> None:
+        if not getattr(self, "program_resume_enabled", True):
+            return
+        self._emit_osc_sequence(seq)
+
+    def _resumable_session_id(self) -> str | None:
+        """The active session id once the session store holds its row (only then can a restart resume it)."""
+        agent = getattr(self, "agent", None)
+        sid = (getattr(agent, "session_id", None) if agent is not None else None) or getattr(self, "session_id", None)
+        if not sid:
+            return None
+        sid = str(sid)
+        if sid == getattr(self, "_program_resume_saved_sid", None):
+            return sid
+        from hermes_cli.program_resume import session_saved
+
+        if not session_saved(getattr(self, "_session_db", None), sid):
+            return None
+        self._program_resume_saved_sid = sid
+        return sid
+
+    def _sync_program_resume(self, *, force: bool = False) -> None:
+        """Report or update this pane's OSC 7577 resume command (interactive CLI only)."""
+        if (
+            not self._program_resume_interactive
+            or not getattr(self, "program_resume_enabled", True)
+            or getattr(self, "_terminal_io_broken", False)
+            or not sys.stdout.isatty()
+            or not self._program_resume.active
+        ):
+            return
+        from hermes_cli.program_resume import resume_argv
+
+        # Resolved under the reporter's lock: the SIGCONT thread must not report a session switched away from.
+        self._program_resume.sync(lambda: resume_argv(self._resumable_session_id(), "cli"), force=force)
+
+    def _clear_program_resume(self) -> None:
+        """The user ended Hermes: remove this pane's OSC 7577 record."""
+        self._program_resume.clear()
 
     # (state, msg) of the last finished turn; None = no outcome to show (fresh, early return, lost result).
     _program_turn_outcome: tuple[str, str] | None = None
@@ -160,7 +214,7 @@ class CLIChatTurnMixin:
         the concise voice-response prefix, #65827)
         """
         from cli import ChatConsole, _ChatTurn, _DIM, _RST, _accent_hex, _cprint, set_secret_capture_callback
-        from tools.process_registry_notifications import TimelineNotification
+        from agent.completion_notices.rendering import TimelineNotification
         # Single-query and direct chat callers do not go through run().
         set_secret_capture_callback(self._secret_capture_callback)
         # Reset per turn; only a real interrupt flips it, so early returns leave it False.
@@ -240,7 +294,7 @@ class CLIChatTurnMixin:
         from cli import logger
         if turn.thinking_started:
             try:
-                from tools.voice_mode import stop_thinking_sound
+                from speech.voice.mode import stop_thinking_sound
                 stop_thinking_sound()
             except Exception:
                 pass
@@ -317,7 +371,7 @@ class CLIChatTurnMixin:
             agent._persist_user_message_override = None
             agent._persist_user_message_timestamp = None
             staged_user_message = stamp_message_timestamp({"role": "user", "content": message})
-            from tools.process_registry_notifications import TimelineNotification
+            from agent.completion_notices.rendering import TimelineNotification
             if isinstance(message, TimelineNotification):
                 staged_user_message.update(content=str(message), display_kind=message.display_kind,
                                            display_metadata={"display_text": message.display_text,
@@ -346,7 +400,7 @@ class CLIChatTurnMixin:
         if self._voice_tts:
             try:
                 from tools.tts_tool import check_tts_requirements
-                from tools.tts_tool_speaker import stream_tts_to_speaker
+                from speech.synthesis.speaker import stream_tts_to_speaker
                 turn.use_streaming_tts = check_tts_requirements()
             except Exception:
                 logging.debug("streaming TTS arm check failed", exc_info=True)
@@ -417,7 +471,7 @@ class CLIChatTurnMixin:
             _approval_session_token = None
         agent_message = turn.voice_prefix + message if turn.voice_prefix else message
         self.agent._voice_turn_pending = bool(turn.voice_prefix)  # auxiliary.voice_chat route
-        # One-shot /model and /reload-skills notes; _prepend_note_to_message also handles
+        # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
         # multimodal content-part lists (string concat raised TypeError with an image).
         _taken_notes = {}
         for _note_attr in ("_pending_model_switch_note", "_pending_skills_reload_note"):
@@ -427,7 +481,7 @@ class CLIChatTurnMixin:
                 _taken_notes[_note_attr] = _note
                 setattr(self, _note_attr, None)
         # Barged mid-speech (VAD or record key)? Tell the model it was cut off.
-        from tools.tts_streaming import SPEECH_INTERRUPTED_NOTE, take_speech_interrupted
+        from speech.synthesis.streaming import SPEECH_INTERRUPTED_NOTE, take_speech_interrupted
         if take_speech_interrupted():
             agent_message = _prepend_note_to_message(agent_message, SPEECH_INTERRUPTED_NOTE)
         _moa_cfg = getattr(self, "_pending_moa_config", None)
@@ -526,7 +580,7 @@ class CLIChatTurnMixin:
         # records or a barge capture is live. voice.thinking_sound gates it (default on).
         if self._voice_mode:
             try:
-                from tools.voice_mode import start_thinking_sound
+                from speech.voice.mode import start_thinking_sound
                 turn.thinking_started = start_thinking_sound(should_play=lambda: (
                     self._voice_tts_done.is_set() and not self._voice_recording
                     and not self._voice_barge_capture.is_set()))
@@ -873,7 +927,7 @@ class CLIChatTurnMixin:
                     width=self._scrollback_box_width(),
                 ))
 
-            # Billing CTA pins the single action (Nous → /topup, others → billing page) so it
+            # Billing CTA pins the single action (Nous → /billing topup, others → billing page) so it
             # stays visible instead of scrolling away inside the response prose.
             _limit = (turn.result or {}).get("usage_limit") if turn.result else None
             if isinstance(_limit, dict):

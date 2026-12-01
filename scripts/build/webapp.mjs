@@ -81,18 +81,14 @@ export async function buildWebapp({ source, workspace, out }) {
     throw new Error(`Prepared Webapp workspace ${workspace} does not match ${source}; prepare it again`)
   }
   const { build } = await import(pathToFileURL(workspaceTool(workspace, app, 'vite')).href)
-  const preloadScript = join(workspace, app, 'scripts/preload-main-bundle.mjs')
-  const preloadPlugins = existsSync(preloadScript)
-    ? [(await import(pathToFileURL(preloadScript).href)).preloadMainBundle()]
-    : existsSync(join(workspace, app, 'vite.config.ts'))
-      ? (() => { throw new Error(`Missing Webapp preload plugin: ${preloadScript}`) })()
-      : []
+  // Webapp-only, so not in vite.config.ts (Electron's build); from the workspace, like the rest of what compiles.
+  const { preloadMainBundle } = await import(pathToFileURL(join(workspace, app, 'scripts/preload-main-bundle.mjs')).href)
   await withProduct(out, async (product, scratch) => {
     await build({
       root: join(workspace, app),
       configLoader: 'runner',
       cacheDir: join(scratch, 'vite-cache'),
-      plugins: preloadPlugins,
+      plugins: [preloadMainBundle()],
       build: { outDir: product, emptyOutDir: true, manifest: manifestName },
     })
     if (!existsSync(join(product, 'index.html'))) throw new Error('Webapp build did not produce index.html')

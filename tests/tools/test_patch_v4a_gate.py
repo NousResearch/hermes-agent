@@ -16,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 import tools.file_tools as ft
+from tools.patch_parser import patch_shape
 
 
 def _family(prov, model):
@@ -119,6 +120,20 @@ class TestPatchShapeFromArguments(unittest.TestCase):
                                          "new_string": "B", "patch": self.v4a}, task_id="shape-tie"))
         self.assertFalse(r.get("error"), r)
         self.assertEqual(self._read(), "alpha B\n")
+
+    def test_legacy_v4a_mode_breaks_a_tie(self):
+        r = json.loads(ft._handle_patch({"mode": "patch", "path": self.f1, "old_string": "beta",
+                                         "new_string": "B", "patch": self.v4a}, task_id="shape-tie-v4a"))
+        self.assertFalse(r.get("error"), r)
+        self.assertEqual(self._read(), "A B\n")
+
+    def test_non_string_mode_in_a_tie_is_the_shape_error(self):
+        for mode in ([], {}, 1):
+            args = {"mode": mode, "path": self.f1, "old_string": "beta", "new_string": "B", "patch": self.v4a}
+            self.assertIsNone(patch_shape(args), mode)
+            r = json.loads(ft._handle_patch(args, task_id="shape-tie-bad-mode"))
+            self.assertIn("Begin Patch", r["error"], mode)
+        self.assertEqual(self._read(), "alpha beta\n")
 
 
 if __name__ == "__main__":

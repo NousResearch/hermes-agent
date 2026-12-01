@@ -21,7 +21,7 @@ description: >-
   the browser. No telemetry.
 docs_url: https://github.com/NVIDIA-NeMo/nemo-compass/blob/e8a157436710f98fdbed2e2c6390dbbc3599f99e/integrations/hermes/README.md
 maintainer: NVIDIA
-tier: community
+tier: verified
 category: tools
 version: "0.1.0"
 requires_hermes: ">=0.22.0"

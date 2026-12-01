@@ -81,6 +81,15 @@ def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_pa
     dispatcher.refresh_caps(load_during_a_save)
     assert caps() == (0, 1, 1)
 
+    # The restored file can carry the signature it had before the save (same bytes, and the
+    # kernel's coarse timestamp clock gives both writes one mtime/ctime), so the read itself
+    # must notice it paired a truncated load with the whole file.
+    from hermes_cli import config_backend
+    with monkeypatch.context() as same_tick:
+        same_tick.setattr(config_backend, "config_cache_version_or_none", lambda _path: ("same-tick",))
+        dispatcher.refresh_caps(load_during_a_save)
+    assert caps() == (0, 1, 1)
+
     # The next good save applies as usual.
     _write(cfg_path, "kanban:\n  max_spawn: 2\n  max_in_progress: 4\n")
     dispatcher.refresh_caps(load_config)

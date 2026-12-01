@@ -696,6 +696,26 @@ tools:
 
 `include` wins.
 
+### Search aliases for deferred tools
+
+When [tool search](./tool-search.md) defers a large server, the model finds its
+tools by keyword. `search_aliases` maps a tool-name prefix to extra words that
+are indexed for every tool whose name starts with it, so a request phrased in
+the user's words still finds a tool whose own text uses other ones:
+
+```yaml
+mcp_servers:
+  mcp-brasil:
+    url: "http://mcp-brasil:8061/mcp"
+    search_aliases:
+      anp: "petróleo gás gasolina diesel combustíveis preço"
+      ana: "água chuva rio vazão reservatório"
+```
+
+Prefixes match the tool's own name (`anp` matches `anp_precos_revenda`, and
+`tce_sp` can add words on top of `tce`). The words only feed the search index:
+they are never sent to the model and never change a tool's description.
+
 ### Filter utility tools too
 
 You can also separately disable Hermes-added utility wrappers:

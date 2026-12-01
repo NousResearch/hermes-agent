@@ -50,7 +50,8 @@ $safeConfigKeys = @(
     'tool_loop_guardrails.hard_stop_after.same_tool_failure',
     'tool_loop_guardrails.hard_stop_after.idempotent_no_progress',
     'tool_loop_guardrails.loop_caps.max_web_searches',
-    'tool_loop_guardrails.loop_caps.max_subagents'
+    'tool_loop_guardrails.loop_caps.max_subagents',
+    'tool_budget.mcp_result_size_chars'
 )
 
 function Invoke-HermesConfig {
@@ -126,6 +127,10 @@ function Assert-SafeSnapshot {
     $agentCap = Get-SnapshotValue $Snapshot 'tool_loop_guardrails.loop_caps.max_subagents'
     if ($searchCap -lt 1 -or $searchCap -gt 20 -or $agentCap -lt 1 -or $agentCap -gt 8) {
         throw 'Refusing unbounded or excessive per-turn search/subagent caps.'
+    }
+    $mcpResultCap = Get-SnapshotValue $Snapshot 'tool_budget.mcp_result_size_chars'
+    if ($mcpResultCap -lt 4000 -or $mcpResultCap -gt 100000) {
+        throw 'Refusing an MCP result cap outside 4000..100000 characters.'
     }
 }
 

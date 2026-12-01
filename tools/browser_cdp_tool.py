@@ -13,6 +13,7 @@ import json
 import logging
 from typing import Any, Callable, Dict, Optional
 
+from agent.redact import redact_cdp_url
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -363,7 +364,7 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
             return tool_error("CDP call via supervisor failed: loop unavailable", cdp_docs=CDP_DOCS_URL)
         result_msg = fut.result(timeout=timeout + 2)
     except Exception as exc:
-        return tool_error(f"CDP call via supervisor failed: {type(exc).__name__}: {exc}", cdp_docs=CDP_DOCS_URL)
+        return tool_error(f"CDP call via supervisor failed: {type(exc).__name__}: {redact_cdp_url(exc)}", cdp_docs=CDP_DOCS_URL)
 
     return json.dumps({"success": True, "method": method, "frame_id": frame_id, "session_id": child_sid,
                        "result": _redact_cdp_method_result(method, result_msg.get("result", {}))}, ensure_ascii=False)
@@ -397,7 +398,7 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
         return tool_error("No CDP endpoint is available. Run '/browser connect' to attach to a running Chrome, "
                           "Brave, Chromium, or Edge browser, or set 'browser.cdp_url' in config.yaml.", cdp_docs=CDP_DOCS_URL)
     if not endpoint.startswith(("ws://", "wss://")):
-        return tool_error(f"CDP endpoint is not a WebSocket URL: {endpoint!r}. Expected ws://... or wss://... — "
+        return tool_error(f"CDP endpoint is not a WebSocket URL: {redact_cdp_url(endpoint)!r}. Expected ws://... or wss://... — "
                           "the /browser connect resolver should have rewritten this. Check that a Chromium-family "
                           "browser is actually listening on the debug port.")
     call_params: dict[str, Any] = params or {}
@@ -416,15 +417,16 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     try:
         result = _run_async(_cdp_call(endpoint, method, call_params, target_id, safe_timeout))
     except TimeoutError as exc:
-        return tool_error(f"CDP call timed out after {safe_timeout}s: {exc}", method=method)
+        return tool_error(f"CDP call timed out after {safe_timeout}s: {redact_cdp_url(exc)}", method=method)
     except RuntimeError as exc:
-        return tool_error(str(exc), method=method)
+        return tool_error(redact_cdp_url(exc), method=method)
     except WebSocketException as exc:
-        return tool_error(f"WebSocket error talking to CDP at {endpoint}: {exc}. The browser may have "
+        # The endpoint can carry a gateway token in its path (#158758): every echo goes through redact_cdp_url.
+        return tool_error(f"WebSocket error talking to CDP at {redact_cdp_url(endpoint)}: {redact_cdp_url(exc)}. The browser may have "
                           "disconnected — try '/browser connect' again.", method=method)
     except Exception as exc:  # pragma: no cover — unexpected
         logger.exception("browser_cdp unexpected error")
-        return tool_error(f"Unexpected error: {type(exc).__name__}: {exc}", method=method)
+        return tool_error(f"Unexpected error: {type(exc).__name__}: {redact_cdp_url(exc)}", method=method)
 
     payload: dict[str, Any] = {"success": True, "method": method, "result": _redact_cdp_method_result(method, result)}
     if target_id:

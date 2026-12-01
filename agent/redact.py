@@ -23,7 +23,7 @@ from agent.redact_control_split import mask_control_split_tokens, mask_prefix_ma
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_cdp_path import mask_cdp_path_tokens
 from agent.redact_discord import _redact_discord_tokens
-from agent.redact_field_dumps import _LABELLED_FIELD_RE, _YAML_CFG_NAMES
+from agent.redact_field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     redact_credential_store_lines,
@@ -1403,23 +1403,18 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
     # YAML after JSON; unwrap scalars before the shared assignment gate so
     # quoted programmatic env lookups retain the same exemption as bare ones.
     if ":" in text and "://" not in text:
-        def _redact_yaml(m, *, labelled=False):
+        def _redact_yaml(m):
             key, sep, value = m.groups()
             quote = value[0] if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0] else ""
             inner = value[1:-1] if quote else value
             # An empty or docs-placeholder scalar (``""``, ``"<your key>"``, ``"${API_KEY}"``) is not
             # a credential; masking it hides what the config expects, as _redact_db already rules.
-            if (quote or labelled) and (not inner or _DSN_PW_PLACEHOLDER_RE.fullmatch(inner)
+            if quote and (not inner or _DSN_PW_PLACEHOLDER_RE.fullmatch(inner)
                           or (inner.startswith("{{") and inner.endswith("}}"))):  # Helm/Jinja template
                 return m.group(0)
-            if labelled and not _key_has_secret_keyword(key):
-                return m.group(0)
-            # A typed dump's ``= value`` is judged as a token value, whatever its key's name exemptions.
-            policy_key = "api_token" if labelled and "=" in sep and not _has_password_keyword(key) else key
-            if not _should_redact_assignment(policy_key, inner, check_keyword=True):
+            if not _should_redact_assignment(key, inner, check_keyword=True):
                 return m.group(0)
             return f"{key}{sep}{quote}{mask(inner)}{quote}"
-        text = _LABELLED_FIELD_RE.sub(lambda m: _redact_yaml(m, labelled=True), text)
         text = _YAML_ASSIGN_RE.sub(_redact_yaml, text)
     return text
 
@@ -1584,6 +1579,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and
     # the surfaces that leaked them (approval cards, chat status) run this pass anyway.
     text = _redact_cli_secrets(text, _mask_token_nonreusable if file_read else None)
+    # Labelled field dumps (``field password: TYPE = "v"``) are script output, so not code_file-gated (#157615).
+    text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token)
 
     if force and "=" in text:
         # ``NAME=user:pass`` under an innocuous name (#125664): shape-only, so force-only — every

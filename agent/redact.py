@@ -29,8 +29,8 @@ from agent.redact_credential_stores import (
 )
 from agent.redact_headers import (
     _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
-    _SECRET_HEADER_JSON_UNTERMINATED_RE, json_header_value_is_credential, redact_cookie_assignments,
-    redact_header_credentials,
+    _SECRET_HEADER_JSON_UNTERMINATED_RE, json_header_value_is_credential, redact_authorization_headers,
+    redact_cookie_assignments, redact_header_credentials,
 )
 from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
@@ -598,22 +598,6 @@ _PYTHON_EXCEPTION_LINE_RE = re.compile(
     r"^(?P<prefix>(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*"
     r"(?:Error|Exception|Warning):[ \t]*)(?P<body>.*)$"
 )
-
-# Authorization / Proxy-Authorization, any scheme or bare credential; header
-# name and scheme word preserved. The credential class excludes quotes: pulling
-# a closing quote into the mask turns value corruption into SYNTAX corruption
-# (unterminated quote → shell EOF / SyntaxError). A scheme word with no token after it
-# (``"authorization: bearer "``, ``(Authorization: Basic)``) is not a credential: the optional
-# scheme group backs off and would otherwise mask the scheme word itself (#142574).
-_AUTH_SCHEME_WORD = r"(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)(?=[`)\],.;:!?]*(?:[\s\"']|$))"
-_AUTH_HEADER_RE = re.compile(
-    rf"((?:Proxy-)?Authorization:\s*)(?!\\s[*+?])([A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})([^\s\"']+)", re.IGNORECASE)
-_ENV_PLACEHOLDER_RE = re.compile(r"\\?\$\{[A-Za-z_][A-Za-z0-9_.-]*\}")
-
-# Gate for _AUTH_HEADER_RE: the header-name substring in ANY casing. A mixed-case
-# name (aUtHoRiZaTiOn) contains neither the all-lower nor the all-upper run, so
-# plain substring checks would never reach the IGNORECASE regex (issue #108807).
-_AUTH_GATE_RE = re.compile(r"uthorization", re.IGNORECASE)
 
 # Telegram bot tokens: [bot]<digits>:<token>, token >= 30 chars. Start at an
 # identifier boundary, never inside a digit run (quadratic retries on dumps).
@@ -1584,13 +1568,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
             return f"{m.group(1)}={m.group(2)}{m.group(3)}:***{m.group(2)}"
         text = _BASIC_PAIR_ASSIGN_RE.sub(_basic_pair, text)
 
-    if _AUTH_GATE_RE.search(text):  # cheapest gate over every casing
-        def _redact_auth_header(m):
-            credential = m.group(3)
-            if _ENV_PLACEHOLDER_RE.fullmatch(credential):
-                return m.group(0)
-            return m.group(1) + (m.group(2) or "") + _mask_token(credential)
-        text = _AUTH_HEADER_RE.sub(_redact_auth_header, text)
+    text = redact_authorization_headers(text, _mask_token)
 
     if ":" in text:
         text = redact_header_credentials(text)

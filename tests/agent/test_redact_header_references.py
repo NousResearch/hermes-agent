@@ -1,0 +1,39 @@
+"""A header value that only references a credential is not masked; a literal one still is."""
+
+from agent.redact import redact_sensitive_text, redact_terminal_output
+
+_REFERENCES = "\n".join((
+    "    Authorization: Bearer ${MCP_SKILLS_API_KEY}",
+    "headers: { Authorization: `Bearer ${$env.SOME_KEY}` }",
+    'curl -H "Authorization: Bearer $TOKEN" https://api.example.com',
+    'curl -H "api-key: ${K}" https://api.example.com',
+    'curl -H "x-api-key: $TOKEN" https://api.example.com',
+    'curl -H "api-key: $(cat k.txt)" https://api.example.com',
+    "x-api-key: ${K}",
+    'req.Header.Set("Authorization: Bearer %s", tok)',
+    r'rf"((?:Proxy-)?Authorization:\s*)([^\s\"\']+)"',
+))
+
+
+def test_reference_header_values_survive_terminal_and_file_reads():
+    for redacted in (
+        redact_terminal_output(_REFERENCES, "cat deploy/config.txt", force=True),
+        redact_sensitive_text(_REFERENCES, force=True, file_read=True),
+        redact_sensitive_text(_REFERENCES, force=True),
+    ):
+        assert redacted == _REFERENCES
+
+
+def test_literal_and_composite_header_values_stay_masked():
+    literal = "opaqueLiteral0123456789abcdef"
+    for text in (
+        f"Authorization: Bearer {literal}",
+        f"Authorization: `Bearer {literal}`",
+        f"Authorization: Bearer ${{X}}{literal}",
+        f'curl -H "x-api-key: {literal}" https://api.example.com',
+        f'curl -H "x-api-key: $(echo {literal})" https://api.example.com',
+        f"INFO upstream x-api-key: ${literal}",
+    ):
+        for redacted in (redact_sensitive_text(text, force=True),
+                         redact_sensitive_text(text, force=True, file_read=True)):
+            assert literal not in redacted, text

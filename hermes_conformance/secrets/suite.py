@@ -94,7 +94,8 @@ class Backend:
       raised where the port's structure puts every check that can fail: before the value is
       bound in any frame below the write method (a backend whose write lock refuses only
       part-way through the write fails there instead, its plain error re-made fresh like any
-      other writer failure). A backend with a managed-key write lock pins one.
+      other writer failure). A backend with a managed-key write lock pins one; a backend with
+      none yields ``None`` (``contextlib.nullcontext``), and the check is skipped.
     - ``fail_writes(kind)``: REQUIRED. While the context is active, the seeded agent ``"a"``'s
       writes — a set, an auth record's write and a delete, which rewrites the stored entries it
       keeps — fail part-way through at the failure point *kind* names (:data:`WRITE_FAILURES`)
@@ -509,9 +510,11 @@ class SecretPinningConformance:
                 failed_without_the_value((ValueError, TypeError),
                                          lambda level=level: store.set(NEW_NAME, marker, level=level))
             with backend.managed_key() as key:
-                # A plain error from the lock, or the fixed error when it refuses inside the boundary.
-                failed_without_the_value((ValueError, SecretWriteFailed),
-                                         lambda: store.set(key, marker, level="agent"))
+                # A plain error from the lock, or the fixed error when it refuses inside the boundary;
+                # a backend with no managed-key write lock yields no key.
+                if key is not None:
+                    failed_without_the_value((ValueError, SecretWriteFailed),
+                                             lambda: store.set(key, marker, level="agent"))
             with backend.fail_writes(kind):
                 failed_without_the_value(OSError, lambda: store.set(NEW_NAME, marker, level="agent"))
                 failed_without_the_value(OSError, lambda: store.set_auth(SEED_PROVIDER, record))

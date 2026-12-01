@@ -6,6 +6,9 @@ share a group owner. The local backend holds the agent level only, so these reso
 cannot run against it (``test_local.py`` runs the pinning part there).
 """
 
+import contextlib
+import dataclasses
+
 import pytest
 
 from hermes_conformance.secrets import LeveledSecretConformance, SecretPinningConformance
@@ -34,3 +37,11 @@ class TestReferenceLockInsideTheBoundary(SecretPinningConformance):
     @pytest.fixture
     def backend(self):
         return reference_backend(lock_inside_boundary=True)
+
+
+class TestReferenceWithoutManagedKeys(SecretPinningConformance):
+    """A backend with no managed-key write lock yields no key from the hook, and conforms."""
+
+    @pytest.fixture
+    def backend(self):
+        return dataclasses.replace(reference_backend(), managed_key=contextlib.nullcontext)

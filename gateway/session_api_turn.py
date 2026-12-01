@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from functools import partial
 import hmac
 import json
+import logging
 import re
 import threading
 import uuid
@@ -285,9 +286,10 @@ def _collect_unheld_api_images_off_loop(store, authority):
     failure is logged inside ``collect_unheld_api_images``. An adapter reconnect re-runs recovery:
     while this store's sweep is still running, it is not started again. The sweep is the profile's
     work (``track_owner_thread``): retirement waits for it before releasing the store, and a
-    retiring profile starts none."""
+    retiring profile starts none. A sweep the host cannot start is dropped from both registries (the
+    files wait for the next sweep), so it never holds retirement or blocks a later sweep."""
     from gateway.session_ingress_media import collect_unheld_api_images
-    from gateway.session_runtime_workers import track_owner_thread
+    from gateway.session_runtime_workers import track_owner_thread, untrack_owner_thread
     if getattr(authority, 'retiring', False):
         return
     key = str(store.scope.profile_dir)
@@ -299,7 +301,12 @@ def _collect_unheld_api_images_off_loop(store, authority):
         sweep = _STARTUP_SWEEPS[key] = threading.Thread(
             target=ctx.run, args=(collect_unheld_api_images, store), name='api-image-startup-sweep', daemon=True)
         track_owner_thread(authority, sweep)
-    sweep.start()
+        try:
+            sweep.start()
+        except RuntimeError:
+            del _STARTUP_SWEEPS[key]
+            untrack_owner_thread(authority, sweep)
+            logging.getLogger(__name__).warning('Startup API image sweep could not start; files stay for the next sweep', exc_info=True)
 
 
 def recover_authority_api_turns(adapter, authority):

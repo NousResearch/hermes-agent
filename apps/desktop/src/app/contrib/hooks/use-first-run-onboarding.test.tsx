@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import './use-first-run-onboarding'
+import '@/store/connection-registry-state'
 import '@/store/gateway'
 import '@/store/gateway-primary-route'
 import '@/store/gateway-switch'
@@ -15,7 +16,7 @@ import '@/store/windows'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { HermesConnection } from '@/global'
+import type { DesktopConnectionKind, DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import type { OnboardingRequest } from '@/store/onboarding-run'
 
 type HostWindow = Window & {
@@ -87,6 +88,7 @@ async function loadFresh() {
 
   const [
     hookMod,
+    registryMod,
     gatewayMod,
     primaryRouteMod,
     switchMod,
@@ -99,6 +101,7 @@ async function loadFresh() {
     statesMod
   ] = await Promise.all([
     import('./use-first-run-onboarding'),
+    import('@/store/connection-registry-state'),
     import('@/store/gateway'),
     import('@/store/gateway-primary-route'),
     import('@/store/gateway-switch'),
@@ -127,6 +130,7 @@ async function loadFresh() {
     liveSync: liveSyncMod,
     presence: presenceMod,
     primaryRoute: primaryRouteMod,
+    registry: registryMod,
     run: runMod,
     session: sessionMod,
     states: statesMod,
@@ -168,6 +172,15 @@ function makeBackend(answerNow?: { eligible: boolean; run: boolean }) {
   }
 
   return { answer: resolveState, calls, request }
+}
+
+function registryOf(...connections: [id: string, kind: DesktopConnectionKind][]): DesktopConnectionsRegistry {
+  return {
+    connections: connections.map(([id, kind]) => ({ id, kind, label: id, tokenPreview: null, tokenSet: false })),
+    primary: 'local',
+    secureTokenStorage: true,
+    version: 1
+  }
 }
 
 const openChat = vi.fn(async (): Promise<void> => undefined)
@@ -531,6 +544,83 @@ describe('useFirstRunOnboarding', () => {
     session.$selectedStoredSessionId.set('remote-tile-1')
 
     renderHook(() => hook.useFirstRunOnboarding(backend.request, openChat, true))
+
+    expect(presence.$onboardingDecided.get()).toBe(true)
+    expect(backend.calls).toEqual([])
+  })
+
+  it.each([
+    {
+      expectedCalls: [],
+      label: 'the registry lists as remote beside a local primary',
+      owner: 'vps',
+      primary: 'local' as const,
+      registry: registryOf(['local', 'local'], ['vps', 'ssh'])
+    },
+    {
+      expectedCalls: [],
+      label: 'the loaded registry does not list beside a local primary',
+      owner: 'vps',
+      primary: 'local' as const,
+      registry: registryOf(['local', 'local'])
+    },
+    {
+      expectedCalls: [],
+      label: 'a build with no connection registry cannot name beside a local primary',
+      owner: 'vps',
+      primary: 'local' as const,
+      registry: null
+    },
+    {
+      expectedCalls: ['onboarding.state'],
+      label: 'the registry lists as local beside a remote primary',
+      owner: 'local',
+      primary: 'remote' as const,
+      registry: registryOf(['local', 'local'], ['vps', 'ssh'])
+    }
+  ])(
+    'decides a focused session by its undialed, modeless owner that $label',
+    async ({ expectedCalls, owner, primary, registry: listed }) => {
+      const { gateway, hook, presence, registry, session, states } = await loadFresh()
+      const backend = makeBackend()
+      const primaryConn = primary === 'local' ? makeConnection('local', 'local') : makeConnection('remote', 'vps')
+
+      session.$connection.set(primaryConn)
+      gateway.setPrimaryGatewayConnection(primaryConn)
+      registry.$connectionsRegistry.set(listed)
+      states.$sessionTiles.set([
+        { ownerRoute: { connectionId: owner, profile: 'work' }, storedSessionId: 'owned-tile-1' } as never
+      ])
+      session.$selectedStoredSessionId.set('owned-tile-1')
+
+      renderHook(() => hook.useFirstRunOnboarding(backend.request, openChat, true))
+
+      expect(backend.calls.map(call => call.method)).toEqual(expectedCalls)
+      expect(presence.$onboardingDecided.get()).toBe(expectedCalls.length === 0)
+    }
+  )
+
+  it('waits for the connection registry before deciding a focused modeless owner beside a local primary', async () => {
+    const { gateway, hook, presence, registry, session, states } = await loadFresh()
+    const backend = makeBackend()
+    const localConn = makeConnection('local', 'local')
+
+    setDesktopBridge({ connections: { list: vi.fn(() => new Promise(() => undefined)) } } as never)
+    session.$connection.set(localConn)
+    gateway.setPrimaryGatewayConnection(localConn)
+    states.$sessionTiles.set([
+      { ownerRoute: { connectionId: 'vps', profile: 'default' }, storedSessionId: 'remote-tile-1' } as never
+    ])
+    session.$selectedStoredSessionId.set('remote-tile-1')
+
+    renderHook(() => hook.useFirstRunOnboarding(backend.request, openChat, true))
+
+    expect(presence.$onboardingDecided.get()).toBe(false)
+    expect(backend.calls).toEqual([])
+
+    act(() => {
+      registry.$connectionsRegistry.set(registryOf(['local', 'local'], ['vps', 'ssh']))
+    })
 
     expect(presence.$onboardingDecided.get()).toBe(true)
     expect(backend.calls).toEqual([])

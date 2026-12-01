@@ -2,8 +2,9 @@ import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import { firstRunIntro } from '@/components/onboarding/first-run/kickoff'
-import type { HermesConnection } from '@/global'
+import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import { hasBrowserHostBootstrap, isBrowserHostedDesktop } from '@/lib/platform'
+import { $connectionsRegistry, hasRegistryTopology } from '@/store/connection-registry-state'
 import { activeGatewayRoute, dialedGatewayModeFor, isActivePrimary, useGatewayActivationEpoch } from '@/store/gateway'
 import { $primaryGatewayRoute, type PrimaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewaySwitching } from '@/store/gateway-switch'
@@ -16,7 +17,8 @@ import {
 } from '@/store/onboarding-run'
 import { $connection } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-request-router'
+import { ownerConnectionMode } from '@/store/session-states'
 import { isMainWindow } from '@/store/windows'
 
 import { sessionRpcOwner } from '../session-rpc-dispatcher'
@@ -44,21 +46,40 @@ function modeForConnection(
   return null
 }
 
+// onboarding.state goes to this owner (the session RPC dispatcher), so the primary's mode never stands in
+// for it. The registry lists every connection, the local one included: wait while it loads, and an owner
+// it can't name is not this install's gateway. Waiting on that owner instead would hold the boot overlay
+// with no Continue, which only decideOnboarding arms.
+function ownerRouteMode(
+  owner: SessionOwnerRoute,
+  connection: Pick<HermesConnection, 'connectionId' | 'mode'> | null,
+  primaryRoute: PrimaryGatewayRoute,
+  registry: DesktopConnectionsRegistry | null
+): 'local' | 'remote' | null {
+  const mode =
+    ownerConnectionMode(owner) ?? modeForConnection(owner.connectionId, owner.profile, connection, primaryRoute)
+
+  if (mode) {
+    return mode
+  }
+
+  return registry === null && hasRegistryTopology() ? null : 'remote'
+}
+
 function resolveOnboardingTargetMode(
   connection: Pick<HermesConnection, 'connectionId' | 'mode'> | null,
   primaryRoute: PrimaryGatewayRoute,
   focusedStoredSessionId: null | string,
+  registry: DesktopConnectionsRegistry | null,
   _activationEpoch: number
 ): 'local' | 'remote' | null {
   const owner = sessionRpcOwner(focusedStoredSessionId)
 
   if (isSessionOwnerRoute(owner)) {
-    const ownerMode = owner.mode ?? modeForConnection(owner.connectionId, owner.profile, connection, primaryRoute)
+    return ownerRouteMode(owner, connection, primaryRoute, registry)
+  }
 
-    if (ownerMode) {
-      return ownerMode
-    }
-  } else if (typeof owner === 'string' && owner.trim()) {
+  if (typeof owner === 'string' && owner.trim()) {
     const profileMode = modeForConnection(null, owner, connection, primaryRoute)
 
     if (profileMode) {
@@ -81,13 +102,14 @@ export function useFirstRunOnboarding(request: OnboardingRequest, open: Onboardi
   const primaryRoute = useStore($primaryGatewayRoute)
   const focusedStoredSessionId = useStore($focusedStoredSessionId)
   const gatewaySwitching = useStore($gatewaySwitching)
+  const registry = useStore($connectionsRegistry)
   const activationEpoch = useGatewayActivationEpoch()
   const skipByHost = !isMainWindow() || hasBrowserHostBootstrap() || isBrowserHostedDesktop()
 
   const targetMode =
     skipByHost || gatewaySwitching
       ? null
-      : resolveOnboardingTargetMode(connection, primaryRoute, focusedStoredSessionId, activationEpoch)
+      : resolveOnboardingTargetMode(connection, primaryRoute, focusedStoredSessionId, registry, activationEpoch)
 
   useEffect(() => {
     if (skipByHost) {

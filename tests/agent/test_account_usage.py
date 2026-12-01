@@ -377,7 +377,7 @@ def test_redeem_clears_only_the_redeeming_credential_pool_cooldown(tmp_path, mon
             {**frozen, "id": "cred-restored", "priority": 0, "access_token": "tok-restored"},
             {**frozen, "id": "cred-still-exhausted", "priority": 1, "access_token": "tok-other"},
         ]},
-    }))
+    }), encoding="utf-8")
 
     monkeypatch.setattr(
         account_usage,
@@ -395,7 +395,7 @@ def test_redeem_clears_only_the_redeeming_credential_pool_cooldown(tmp_path, mon
     result = account_usage.redeem_codex_reset_credit()
 
     assert result.status == "reset"
-    rows = json.loads((hermes_home / "auth.json").read_text())["credential_pool"]["openai-codex"]
+    rows = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))["credential_pool"]["openai-codex"]
     by_id = {row["id"]: row for row in rows}
     assert by_id["cred-restored"]["last_status"] is None
     assert by_id["cred-restored"]["last_error_reset_at"] is None
@@ -414,22 +414,6 @@ def test_redeem_missing_credentials_reports_unavailable(monkeypatch):
 
     assert result.status == "unavailable"
     assert "hermes auth" in result.message
-
-
-def test_redeem_reset_only_clears_the_redeeming_codex_pool_credential(monkeypatch):
-    """Regression for #138121: an account reset must not unfreeze other pool accounts."""
-    cleared_tokens = []
-
-    def clear_cooldown(access_token):
-        cleared_tokens.append(access_token)
-        return 1
-
-    monkeypatch.setattr("hermes_cli.auth.clear_codex_pool_quota_cooldowns", clear_cooldown)
-
-    result = account_usage._codex_reset_outcome({"code": "reset"}, available=1, access_token="redeemed-token")
-
-    assert result.status == "reset"
-    assert cleared_tokens == ["redeemed-token"]
 
 
 def test_codex_usage_401_retry_refreshes_the_explicit_credential_not_another_account(monkeypatch, codex_usage_payload):

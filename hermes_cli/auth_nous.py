@@ -90,22 +90,32 @@ _NOUS_GRANT_EXPIRY_WARN_SECONDS = 3 * 24 * 3600
 
 
 def _apply_nous_grant_expiry(status: dict[str, Any], state: dict[str, Any]) -> None:
-    """Add the device-code grant deadline to a Nous status snapshot, in place.
+    """Set the device-code grant deadline on a Nous status snapshot, in place.
 
     The deadline is not derivable from anything else on the snapshot: the access token keeps
     rotating, so ``logged_in`` stays true right up to the refused refresh that IS the outage
     (#135518). Every surface that reports Nous status calls this, so none of them can report
-    a healthy login while the grant it belongs to is days from dead.
+    a healthy login while the grant it belongs to is days from dead. Each call replaces what an
+    earlier one set, so a state that adopted a renewed grant (or has none) leaves no stale warning.
     """
-    from hermes_cli.auth import _is_expiring
-
+    for key in ("grant_obtained_at", "grant_expires_at", "grant_expiring"):
+        status.pop(key, None)
     grant_expires_at = nous_grant_expires_at(state.get("grant_obtained_at"))
     if not grant_expires_at:
         return
     status["grant_obtained_at"] = state.get("grant_obtained_at")
     status["grant_expires_at"] = grant_expires_at
-    if _is_expiring(grant_expires_at, _NOUS_GRANT_EXPIRY_WARN_SECONDS):
+    if nous_grant_expiring(state):
         status["grant_expiring"] = True
+
+
+def nous_grant_expiring(state: Any) -> bool:
+    """Whether *state*'s device-code grant has a known deadline inside the warning window (or past it).
+    Such a sign-in is due for a fresh approval: importing or keeping it renews nothing."""
+    from hermes_cli.auth import _is_expiring
+
+    grant_expires_at = nous_grant_expires_at((state or {}).get("grant_obtained_at") if isinstance(state, dict) else None)
+    return bool(grant_expires_at) and _is_expiring(grant_expires_at, _NOUS_GRANT_EXPIRY_WARN_SECONDS)
 
 
 def nous_grant_expires_at(granted_at: Any) -> Optional[str]:
@@ -1759,9 +1769,10 @@ def _offer_shared_nous_import(timeout_seconds: float) -> Optional[dict[str, Any]
     from hermes_cli.auth import _prompt_yes_no, _read_shared_nous_state
     from hermes_cli.anon_auth import is_guest_state
     shared = _read_shared_nous_state()
-    if not shared or is_guest_state(shared):
+    if not shared or is_guest_state(shared) or nous_grant_expiring(shared):
         # A free-tier identity is not an OAuth credential to import; a real sign-in replaces it
-        # (persist_nous_credentials overwrites the singleton and the shared store).
+        # (persist_nous_credentials overwrites the singleton and the shared store). A grant about to
+        # expire renews nothing when imported: the fresh device code below starts a new one.
         return None
     try:
         shared_path = _nous_shared_store_path()

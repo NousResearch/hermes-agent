@@ -54,8 +54,14 @@ class Pruner:
     def reclaim(self) -> None:
         """Full ``git gc`` — tens of seconds on a GB store, so only the periodic prune calls it.
         A ref rewrite that ran without it leaves a marker so the next prune reclaims."""
+        from hermes_cli.config import load_config_readonly
+
+        config = load_config_readonly().get("checkpoints")
+        gc_timeout = config.get("gc_timeout_s") if isinstance(config, dict) else None
+        if type(gc_timeout) is not int or gc_timeout < 1:
+            gc_timeout = self.timeout * 3
         self._git(["reflog", "expire", "--expire=now", "--all"])
-        self._git(["gc", "--prune=now", "--quiet"], timeout=self.timeout * 3)
+        self._git(["gc", "--prune=now", "--quiet"], timeout=gc_timeout)
         # Bare stores must remain usable when gc packs all refs.
         for name in ("refs/heads", "branches"):
             (self.store / name).mkdir(parents=True, exist_ok=True)

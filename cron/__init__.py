@@ -35,6 +35,7 @@ from cron import (
     scheduler_authority, scheduler_failure_copy, scheduler_worker_failure, unreachable_retry,
 )
 from gateway import media_policy, media_repair, response_filters
+from gateway.outbound import send  # explicit `deliver: <platform>:<chat>` targets resolve and send here
 from hermes_cli import sqlite_util
 
 __all__ = [

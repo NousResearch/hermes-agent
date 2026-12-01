@@ -804,7 +804,10 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
         return history_err
     previous_response_id = body.get("previous_response_id")
     session_id = body.get("session_id") or stored_session_id
-    route = self._resolve_route(body.get("model"))
+    # Match the OpenAI-compatible handlers: connector clients commonly omit ``model``
+    # and must still receive the gateway's configured virtual-model route rather than
+    # falling through to the process-wide local default.
+    route = self._resolve_route(body.get("model") or self._model_name)
     agent_overrides = _api_server._request_agent_overrides(body, virtual_model=self._model_name)
     selection_error = self._request_route_conflict_error(
         session_id=session_id, gateway_session_key=gateway_session_key,
@@ -1160,6 +1163,13 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
         else:
             # ``runtime`` rides on both the pollable status and the run.completed event via _finish, in the
             # canonical shape every other api_server surface emits (route_source/requested, cleaned ids).
+            # The /v1/runs surface is the production path used by mobile/bridge
+            # clients.  It does not pass through the classic TurnRunner
+            # ``agent:end`` hook, so hand successful user turns to Saint's
+            # existing bounded supervisor at this canonical terminal seam.
+            with suppress(Exception):
+                from gateway.platforms.api_server import _request_saint_autonomy_continuation
+                _request_saint_autonomy_continuation(result, source="hermes:runs")
             requested = {k: run.agent_kwargs.get(f"requested_{k}") for k in ("provider", "model")}
             served_runtime = self._sanitize_runtime_metadata(
                 runtime=served_runtime, requested_runtime=requested if any(requested.values()) else None,

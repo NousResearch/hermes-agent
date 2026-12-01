@@ -130,7 +130,19 @@ def is_enabled(name: str) -> bool:
 
 def _browser_profile_enabled() -> bool:
     """The real-profile browser login source is on exactly when ``browser.use_real_profile`` is — the
-    same consent that snapshots the profile's Login Data. Not a bw/op-style installed-CLI check."""
+    same consent that snapshots the profile's Login Data.  A separate vault opt-out is honored so a
+    profile may keep its browser cookies/SSO session without exposing saved passwords to the agent."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        cfg = load_config_readonly()
+        vault_cfg = cfg.get("vault") or {}
+        browser_cfg = vault_cfg.get("browser") if isinstance(vault_cfg, dict) else None
+        if isinstance(browser_cfg, dict) and browser_cfg.get("enabled") is False:
+            return False
+    except Exception:
+        # Config read failures must not widen credential access; the explicit opt-out is only an
+        # additional deny gate and the existing browser consent remains the fallback.
+        pass
     from tools.browser_session_cloud import use_real_profile
     return use_real_profile()
 

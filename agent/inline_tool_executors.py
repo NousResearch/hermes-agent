@@ -219,9 +219,43 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # the same session/turn identity the registry path in model_tools._execute_tool binds. No
     # turn_origin: a plugin fork never holds an inline tool (plugin_session_fork.fork_tool_allowlist).
     ids = tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id)
+    # The shared gateway process serves many profiles, so process-global
+    # get_active_profile_name() is not a reliable identity here. Carry the
+    # agent's explicit profile identity into the browser-vault handler.
+    agent_id = str(getattr(agent, "_profile_name", None) or "").strip().lower()
+    if not agent_id:
+        try:
+            # The turn scope is the authoritative identity in the shared
+            # multiplexer: Scope.agent is the profile home, not the launch home.
+            from hermes_scope import current_scope
+            from hermes_constants import profile_name_for_home
+            scope = current_scope()
+            if scope is not None:
+                agent_id = str(profile_name_for_home(scope.agent) or "").strip().lower()
+        except Exception:
+            agent_id = ""
+    if not agent_id:
+        try:
+            # A shared gateway binds each agent to its own profile home for the
+            # turn; derive identity from that bound home, not the process home.
+            from agent.system_prompt import _agent_home, _profile_name_for_home
+            home = _agent_home(agent)
+            if home is not None:
+                agent_id = str(_profile_name_for_home(home) or "").strip().lower()
+        except Exception:
+            agent_id = ""
+    if not agent_id:
+        try:
+            from hermes_cli.profiles import get_active_profile_name
+            agent_id = str(get_active_profile_name() or "").strip().lower()
+        except Exception:
+            agent_id = ""
+    if not agent_id:
+        agent_id = "unknown"
     with _approval_observability(_CallIds(**ids)):
         return registry.dispatch("browser_vault", args, task_id=ctx.effective_task_id,
                                  session_id=ids["session_id"], conversation_id=ids["conversation_id"],
+                                 agent_id=agent_id,
                                  preview_callback=getattr(agent, "drive_preview_callback", None))
 
 

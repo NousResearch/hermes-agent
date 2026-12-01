@@ -62,6 +62,10 @@ _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call"}
 _HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop"}
 # After a timeout, suppress the same callback this long so a hung hook cannot pile up threads.
 _HOOK_TIMEOUT_SUPPRESSION_SECONDS = 60.0
+# Fail-closed policy hooks recover sooner than ordinary observers. The circuit
+# remains per callback and applicable tool, so this short window is a guard
+# against thread pile-up rather than a fleet-wide outage latch.
+_HOOK_FAIL_CLOSED_SUPPRESSION_SECONDS = 3.0
 # Live workers a hung callback may accumulate before it is skipped outright (#105223 / #98382).
 _HOOK_MAX_ABANDONED_WORKERS = 3
 _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE = "pre_tool_call plugin callback timed out or is still running"
@@ -181,8 +185,90 @@ class _QueuedPluginEvent:
 # Hook callback timeout (non-blocking abandon). Default cap per Python hook callback; overridden by
 # ``plugins.hook_callback_timeout``. Shell hooks enforce their own subprocess timeout.
 _HOOK_CALLBACK_TIMEOUT_SECS = 30.0
+_PRE_TOOL_CALLBACK_BUDGET_SECS = 2.0
 _MAX_HOOK_CALLBACK_TIMEOUT_SECS = 600.0
 _HOOK_SKIPPED = object()  # returned by _run_hook_callback_bounded on skip/timeout
+
+
+class HookCancellation:
+    """Best-effort cancellation handle for a bounded callback.
+
+    Python cannot safely kill an arbitrary thread.  A callback may, however,
+    register cleanup for resources it owns (subprocesses, sockets, temporary
+    handles).  The dispatcher invokes that cleanup as soon as the wall-clock
+    budget expires, while the callback's worker is allowed to unwind normally.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._cleanups: dict[int, Callable[[], Any]] = {}
+        self._next_id = 0
+
+    @property
+    def cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def add_cleanup(self, cleanup: Callable[[], Any]) -> Callable[[], None]:
+        """Register *cleanup* and return an idempotent unregister function.
+
+        If cancellation already happened, cleanup is run immediately.  This
+        closes the race where a callback starts its resource after the parent
+        thread has observed the deadline.
+        """
+        if not callable(cleanup):
+            raise TypeError("hook cleanup must be callable")
+        run_now = False
+        with self._lock:
+            if self._cancelled:
+                run_now = True
+                key = -1
+            else:
+                key = self._next_id
+                self._next_id += 1
+                self._cleanups[key] = cleanup
+        if run_now:
+            _run_hook_cleanup(cleanup)
+
+        removed = False
+
+        def remove() -> None:
+            nonlocal removed
+            if removed or key < 0:
+                return
+            removed = True
+            with self._lock:
+                self._cleanups.pop(key, None)
+
+        return remove
+
+    def cancel(self) -> None:
+        with self._lock:
+            if self._cancelled:
+                return
+            self._cancelled = True
+            cleanups = tuple(self._cleanups.values())
+            self._cleanups.clear()
+        for cleanup in cleanups:
+            _run_hook_cleanup(cleanup)
+
+
+def _run_hook_cleanup(cleanup: Callable[[], Any]) -> None:
+    try:
+        cleanup()
+    except BaseException:  # cleanup must never change hook failure semantics
+        logger.warning("hook callback cleanup failed", exc_info=True)
+
+
+_CURRENT_HOOK_CANCELLATION: contextvars.ContextVar[HookCancellation | None] = contextvars.ContextVar(
+    "hermes_current_hook_cancellation", default=None
+)
+
+
+def current_hook_cancellation() -> HookCancellation | None:
+    """Return the cancellation handle for the currently running callback."""
+    return _CURRENT_HOOK_CANCELLATION.get()
 
 
 def _hook_call_identity(kwargs: dict[str, Any], hook_name: str = "") -> Optional[str]:
@@ -199,6 +285,35 @@ def _hook_call_identity(kwargs: dict[str, Any], hook_name: str = "") -> Optional
         if isinstance(value, str) and value:
             return value
     return None
+
+
+def _hook_callback_scope(kwargs: dict[str, Any], hook_name: str) -> Optional[str]:
+    """Return the smallest safe suppression scope for a callback.
+
+    A timeout on one ``pre_tool_call`` tool must not suppress a matcher-scoped
+    hook for every other tool.  Generic policy callbacks also get a per-tool
+    circuit, so one stalled callback cannot turn an unrelated safe tool into a
+    permanent outage.  Call identity remains separate and still prevents
+    duplicate concurrent delivery of the same call.
+    """
+    if hook_name == "pre_tool_call":
+        tool_name = kwargs.get("tool_name")
+        return str(tool_name) if tool_name is not None else None
+    return None
+
+
+def _hook_callback_applies(cb: Callable, hook_name: str, kwargs: dict[str, Any]) -> bool:
+    """Apply callback-owned matching before timeout/circuit bookkeeping."""
+    matcher = getattr(cb, "hook_tool_matcher", None)
+    if hook_name != "pre_tool_call" or not callable(matcher):
+        return True
+    try:
+        return bool(matcher(kwargs.get("tool_name")))
+    except BaseException:
+        # A broken matcher is a callback configuration failure.  Let the
+        # callback run so a fail-closed policy still blocks the operation.
+        logger.warning("pre_tool_call callback matcher failed; running callback fail-closed", exc_info=True)
+        return True
 
 
 def _hook_uses_callback_timeout(hook_name: str, timeout: float) -> bool:
@@ -301,18 +416,31 @@ class PluginDispatchMixin:
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
         fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
+        deadline = time.monotonic() + min(timeout or _PRE_TOOL_CALLBACK_BUDGET_SECS, _PRE_TOOL_CALLBACK_BUDGET_SECS) if fail_closed else None
         for cb in callbacks:
             try:
-                if use_timeout:
+                if not _hook_callback_applies(cb, hook_name, kwargs):
+                    continue
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        logger.warning("hook_deadline hook=%s callback=%s tool=%s elapsed_ms=%d",
+                                       hook_name, getattr(cb, "__qualname__", type(cb).__name__),
+                                       kwargs.get("tool_name", "unknown"), round(_PRE_TOOL_CALLBACK_BUDGET_SECS * 1000))
+                        results.append({"action": "block", "message": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE})
+                        break
+                    ret = self._run_hook_callback_bounded(hook_name, cb, kwargs, remaining)
+                elif use_timeout:
                     ret = self._run_hook_callback_bounded(hook_name, cb, kwargs, timeout)
-                    if ret is _HOOK_SKIPPED:
-                        if failed is not None:
-                            failed.append(cb)
-                        if fail_closed:  # policy hook: fail closed with a block directive
-                            results.append({"action": "block", "message": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE})
-                        continue
                 else:
                     ret = self._invoke_hook_callback(cb, kwargs)
+                if ret is _HOOK_SKIPPED:
+                    if failed is not None:
+                        failed.append(cb)
+                    if fail_closed:
+                        results.append({"action": "block", "message": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE})
+                        break
+                    continue
                 if ret is not None:
                     results.append(ret)
             except (Exception, SystemExit) as exc:  # health: allow BLE001 -- moved from invoke_hook: plugin callbacks are untrusted; each failure is reported and isolated
@@ -355,9 +483,10 @@ class PluginDispatchMixin:
         (worker abandoned, never joined), or the worker could not be started. Exceptions
         propagate."""
         callback_name = getattr(cb, "__name__", repr(cb))
-        # Suppression is a fact about the CALLBACK — a hung one must keep its back-off —
-        # so that key stays coarse. The gate must instead tell CONCURRENT CALLS apart.
-        suppression_key = (hook_name, id(cb))
+        # Suppression is scoped to the hook, callback, and applicable tool. A
+        # hung policy callback keeps its back-off for that scope, while the
+        # gate still distinguishes concurrent call identities.
+        suppression_key = (hook_name, id(cb), _hook_callback_scope(kwargs, hook_name))
         gate_key = (*suppression_key, _hook_call_identity(kwargs, hook_name))
         token = object()
         with self._hook_timeout_lock:
@@ -389,6 +518,7 @@ class PluginDispatchMixin:
         done = threading.Event()
         outcome: dict[str, Any] = {}
         failure: dict[str, BaseException] = {}
+        cancellation = HookCancellation()
 
         def _release_token() -> None:
             with self._hook_timeout_lock:
@@ -401,8 +531,15 @@ class PluginDispatchMixin:
                             self._hook_abandoned.pop(suppression_key, None)
 
         def _runner() -> None:
+            def _invoke_with_cancellation() -> Any:
+                cancel_token = _CURRENT_HOOK_CANCELLATION.set(cancellation)
+                try:
+                    return self._invoke_hook_callback(cb, kwargs)
+                finally:
+                    _CURRENT_HOOK_CANCELLATION.reset(cancel_token)
+
             try:
-                outcome["value"] = context.run(self._invoke_hook_callback, cb, kwargs)
+                outcome["value"] = context.run(_invoke_with_cancellation)
             except BaseException as exc:
                 failure["exc"] = exc
             finally:
@@ -418,18 +555,30 @@ class PluginDispatchMixin:
                 "Hook '%s' callback %s worker failed to start: %s — skipping",
                 hook_name, callback_name, exc)
             return _HOOK_SKIPPED
+        wait_started = time.monotonic()
         if not done.wait(timeout=timeout):  # do not join — that would reintroduce the hang
+            # Give callback-owned resources a cancellation opportunity before
+            # abandoning the worker.  Arbitrary Python code is not force-killed;
+            # the per-scope circuit below prevents it from wedging other calls.
+            cancellation.cancel()
             with self._hook_timeout_lock:
                 # See #6622.
+                suppression_secs = (
+                    min(self._hook_timeout_suppression_seconds, _HOOK_FAIL_CLOSED_SUPPRESSION_SECONDS)
+                    if hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
+                    else self._hook_timeout_suppression_seconds
+                )
                 self._hook_timeout_suppressed_until[suppression_key] = (
-                    time.monotonic() + self._hook_timeout_suppression_seconds)
+                    time.monotonic() + suppression_secs)
                 # The worker may have finished (and released its token) between the wait
                 # expiring and this lock; recording it as abandoned then would block the
                 # callback for that call id until reload with no thread behind it.
                 if self._hook_running_callbacks.get(gate_key) is token:
                     self._hook_abandoned.setdefault(suppression_key, set()).add(gate_key)
             logger.warning(
-                "Hook '%s' callback %s timed out after %gs — skipping", hook_name, callback_name, timeout)
+                "hook_timeout hook=%s callback=%s.%s tool=%s elapsed_ms=%d",
+                hook_name, getattr(cb, "__module__", "unknown"), callback_name,
+                kwargs.get("tool_name", "unknown"), round((time.monotonic() - wait_started) * 1000))
             return _HOOK_SKIPPED
         if "exc" in failure:
             raise failure["exc"]
@@ -630,6 +779,10 @@ class PluginDispatchMixin:
         fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
         for cb in self._hooks.get(hook_name, []):
             callback_name = getattr(cb, "__name__", repr(cb))
+            if not _hook_callback_applies(cb, hook_name, kwargs):
+                continue
+            cancellation = HookCancellation()
+            cancel_token = _CURRENT_HOOK_CANCELLATION.set(cancellation)
             try:
                 ret = cb(**self._hook_callback_kwargs(cb, kwargs))
                 if inspect.isawaitable(ret):
@@ -637,6 +790,7 @@ class PluginDispatchMixin:
                 if ret is not None:
                     results.append(ret)
             except TimeoutError:
+                cancellation.cancel()
                 logger.warning("Hook '%s' callback %s timed out after %.0fs", hook_name, callback_name, timeout)
                 if fail_closed:  # policy hook: fail closed with a block directive
                     results.append({"action": "block", "message": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE})
@@ -646,6 +800,8 @@ class PluginDispatchMixin:
                 self._report_hook_failure(hook_name, cb, kwargs, exc)
                 if fail_closed:
                     results.append(_policy_error_block_directive(hook_name, cb, exc))
+            finally:
+                _CURRENT_HOOK_CANCELLATION.reset(cancel_token)
         return results
 
     def iter_hook_callbacks(self, hook_name: str) -> tuple[Callable, ...]:

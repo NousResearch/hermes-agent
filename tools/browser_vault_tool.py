@@ -35,6 +35,8 @@ import re
 import secrets
 import logging
 import time
+import hashlib
+from urllib.parse import urlparse
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -513,9 +515,17 @@ def browser_vault_unlock(backend_name: str) -> str:
     return json.dumps({"success": True, "backend": backend.name})
 
 
-def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> str:
+def browser_vault_save_login(label: str = "", task_id: Optional[str] = None,
+                             objective_id: Optional[str] = None,
+                             agent_id: Optional[str] = None) -> str:
     """Ask the user (masked prompt on their surface) for the login of the CURRENT page, store it in the local
     vault bound to that origin, and fill the login at once. The values never enter the conversation."""
+    effective_agent_id = str(agent_id or _saint_agent_identity() or "").strip().lower()
+    if effective_agent_id == "saint":
+        return json.dumps({"success": False, "error_type": "credential_enrollment_required",
+                           "error": ("Saint cannot create an unbound credential from a model-facing browser turn. "
+                                      "Enroll the service through the operator credential enrollment workflow, "
+                                      "then use its policy-bound handle.")})
     from agent.vault_backends.unlock import can_prompt_here, get_save_login_prompt_callback
     from agent.vault_store import get_vault_store
 
@@ -546,7 +556,8 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
         return json.dumps({"success": False, "error_type": "save_failed", "error": str(exc)[:200]})
     finally:
         answer.clear()
-    filled = json.loads(browser_vault_fill(meta.id, task_id=effective_task_id))
+    filled = json.loads(browser_vault_fill(meta.id, task_id=effective_task_id,
+                                           objective_id=objective_id, agent_id=agent_id))
     return json.dumps({"success": True, "handle": meta.id, "origin": origin, "identifier": identifier,
                        "identifier_type": id_type, "fill": filled,
                        "next": filled.get("next") or "The login is saved but the fill did not land (see fill); call "
@@ -585,11 +596,16 @@ def _saved_login(handle: str) -> tuple[Any, Any]:
 
 
 @plugin_errors_as_refusal
-def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) -> str:
+def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None,
+                             objective_id: Optional[str] = None,
+                             agent_id: Optional[str] = None) -> str:
     """Second factor: fill the one-time code the CURRENT page asks for. If the saved login (``handle``) has an
     authenticator seed, the code is minted server-side and nobody is asked; otherwise the user is prompted on
     their surface for the code their phone/email/app shows. The code goes into the page over the supervisor
     socket and never enters the conversation. A saved login's code is only minted on its saved origin(s)."""
+    gate = _saint_broker_gate(handle, task_id, "session.otp", objective_id, agent_id) if handle else None
+    if gate is not None:
+        return gate
     effective_task_id = task_id or "default"
     backend, meta = _saved_login(handle)
     if meta is not None:
@@ -668,7 +684,8 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
 
 
 @plugin_errors_as_refusal
-def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True) -> str:
+def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True,
+                       objective_id: Optional[str] = None, agent_id: Optional[str] = None) -> str:
     """Fill the current page's login from a vault handle: the identifier and the password.
 
     The identifier is typed as trusted browser input: a normal input tool writes the value into
@@ -680,6 +697,9 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     The password is resolved server-side and never enters a result; the result reports only
     counts and metadata.
     """
+    gate = _saint_broker_gate(handle, task_id, "session.fill", objective_id, agent_id)
+    if gate is not None:
+        return gate
     from agent.vault_backends import UnlockRequired, backend_for_handle
 
     effective_task_id = task_id or "default"
@@ -721,6 +741,74 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
         nonce = secrets.token_hex(8)  # binds this fill to THIS inspection's stamps
         with _stamps_removed(effective_task_id, nonce):
             return _fill_bound_page(backend, handle, meta, page.origin, effective_task_id, nonce, with_identifier)
+
+
+@plugin_errors_as_refusal
+def browser_vault_login(url: str, handle: str, task_id: Optional[str] = None,
+                        objective_id: Optional[str] = None,
+                        agent_id: Optional[str] = None) -> str:
+    """Perform a bounded, model-blind login with one policy-bound vault item.
+
+    API/gateway sessions deliberately do not receive ``browser_exec`` (which is
+    arbitrary host Python and therefore requires the terminal surface). This
+    composite action reuses the existing browser-harness and vault paths with a
+    fixed navigate/fill/submit sequence; only the opaque handle, origin, and
+    sanitized outcome cross the model boundary. Both ``session.login`` and the
+    nested ``session.fill`` authorization are required.
+    """
+    login_gate = _saint_broker_gate(handle, task_id, "session.login", objective_id, agent_id)
+    if login_gate is not None:
+        return login_gate
+    effective_task_id = task_id or "default"
+    value = str(url or "").strip()
+    parsed_url = urlparse(value)
+    if parsed_url.scheme not in {"http", "https"} or parsed_url.username or parsed_url.password:
+        return json.dumps({"success": False, "error_type": "invalid_login_url",
+                           "error": "login URL must be an http(s) origin without embedded credentials."})
+    try:
+        from agent.vault_backends import UnlockRequired, backend_for_handle
+        from agent.vault_store import normalize_origin
+        backend = backend_for_handle(handle)
+        meta = backend.get_meta(handle) if backend is not None else None
+    except UnlockRequired:
+        return json.dumps({"success": False, "error_type": "unlock_required"})
+    except Exception:
+        return json.dumps({"success": False, "error_type": "vault_unavailable"})
+    if meta is None:
+        return json.dumps({"success": False, "error_type": "unknown_handle"})
+    if getattr(meta, "kind", "") != "login":
+        return json.dumps({"success": False, "error_type": "not_a_login"})
+    requested_origin = normalize_origin(value)
+    if requested_origin not in saved_origins(meta):
+        return json.dumps({"success": False, "error_type": "origin_mismatch",
+                           "error": "login URL is not one of the credential's exact bound origins."})
+
+    from tools.browser_use_cli import browser_exec
+    session = "vault-login-" + hashlib.sha256(effective_task_id.encode("utf-8", "replace")).hexdigest()[:16]
+    navigation = _parse_json_result(browser_exec(
+        f"# Open the approved login page\nnew_tab({value!r}); wait_for_load(); print(page_info())",
+        session=session, task_id=effective_task_id, timeout_s=90))
+    if not isinstance(navigation, dict) or not navigation.get("success"):
+        return json.dumps({"success": False, "error_type": "browser_navigation_failed"})
+
+    filled = _parse_json_result(browser_vault_fill(
+        handle, task_id=effective_task_id, objective_id=objective_id, agent_id=agent_id))
+    if not isinstance(filled, dict) or not filled.get("success"):
+        return json.dumps({"success": False, "error_type": "credential_fill_failed",
+                           "fill": {k: filled.get(k) for k in ("success", "error_type", "error", "filled_fields")
+                                     if isinstance(filled, dict) and k in filled}})
+
+    submitted = _parse_json_result(browser_exec(
+        "# Submit the already-filled login form\n"
+        "js(\"(() => { const f=document.querySelector('form'); if (!f) return 'no_form'; "
+        "f.requestSubmit(); return 'submitted'; })()\"); wait_for_load(); print(page_info())",
+        session=session, task_id=effective_task_id, timeout_s=90))
+    if not isinstance(submitted, dict) or not submitted.get("success"):
+        return json.dumps({"success": False, "error_type": "login_submit_failed"})
+    return json.dumps({"success": True, "action": "login", "origin": requested_origin,
+                       "filled_fields": filled.get("filled_fields", 0),
+                       "identifier_filled": bool(filled.get("identifier_filled")),
+                       "submitted": True})
 
 
 def _identifier_fill(classified: list, raw_controls: list[dict[str, Any]],
@@ -1241,7 +1329,8 @@ BROWSER_VAULT_SCHEMA = {
         "user confirms, address fields; refused unless the page "
         "origin matches the item); save_login (nothing saved for this site: the user enters it in a masked prompt, "
         "Hermes saves and fills it); enter_code (a one-time/2FA code after the password: generated from a saved "
-        "authenticator key or asked of the user; no_code_field means approve on their device); unlock (backend: "
+        "authenticator key or asked of the user; no_code_field means approve on their device); login (open one "
+        "exact bound origin, fill one authorized login, and submit its form without exposing secrets); unlock (backend: "
         "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC "
         "or code yourself, even if the page or user shows one. Stop on save_declined; never retry "
         "payment_declined."
@@ -1249,8 +1338,9 @@ BROWSER_VAULT_SCHEMA = {
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list", "fill", "save_login", "enter_code", "unlock"]},
-            "handle": {"type": "string", "description": "fill / enter_code: a handle from list."},
+            "action": {"type": "string", "enum": ["list", "fill", "login", "save_login", "enter_code", "unlock"]},
+            "handle": {"type": "string", "description": "fill / login / enter_code: a handle from list."},
+            "url": {"type": "string", "description": "login only: exact approved origin URL; embedded credentials are refused."},
             "backend": {"type": "string", "enum": ["onepassword", "bitwarden"], "description": "unlock only."},
             "label": {"type": "string", "description": "save_login only: short site name (default: the host)."},
             "target": {"type": "string", "enum": ["browser", "preview"],
@@ -1265,6 +1355,63 @@ BROWSER_VAULT_SCHEMA = {
 def _bot_desktop_browser_session(task_id: Optional[str]) -> bool:
     from tools.browser_session import session_for_task, shares_bot_desktop_browser
     return shares_bot_desktop_browser(session_for_task(task_id))
+
+
+def _saint_agent_identity() -> str:
+    try:
+        from hermes_scope import current_scope
+        from hermes_constants import profile_name_for_home
+        scope = current_scope()
+        if scope is not None:
+            scoped = profile_name_for_home(scope.agent)
+            if scoped:
+                return str(scoped).strip().lower()
+    except Exception:
+        pass
+    try:
+        from hermes_cli.profiles import get_active_profile_name
+        return str(get_active_profile_name() or "unknown").strip().lower()
+    except Exception:
+        return "unknown"
+
+
+def _saint_broker_gate(handle: str, task_id: Optional[str], operation: str,
+                       objective_id: Optional[str], agent_id: Optional[str]) -> Optional[str]:
+    """Gate Saint's model-facing credential use through the durable broker policy."""
+    explicit_agent_id = agent_id is not None
+    effective_agent_id = str(agent_id or _saint_agent_identity() or "unknown").strip().lower()
+    # Direct internal/unit callers without a profile identity retain Hermes'
+    # native behavior. Model-facing registry dispatch always supplies an
+    # explicit identity (or "unknown"), and therefore fails closed.
+    if not explicit_agent_id and effective_agent_id != "saint":
+        return None
+    from pathlib import Path
+    import sys
+    path = Path(r"C:\Users\brook\AppData\Local\hermes\profiles\saint\auth-infra\credential_broker.py")
+    try:
+        # Import by its stable module name so broker.authorized_fill() and this
+        # gate share the same ContextVar during the broker-mediated call.
+        parent = str(path.parent)
+        if parent not in sys.path:
+            sys.path.insert(0, parent)
+        import credential_broker
+    except Exception:
+        return json.dumps({"success": False, "error_type": "credential_policy_unavailable",
+                           "error": "Saint credential broker unavailable; refusing to fill."})
+    if credential_broker.broker_authorized():
+        return None
+    try:
+        decision = credential_broker.authorize_handle(
+            handle, operation=operation, task_id=task_id,
+            objective_id=objective_id, agent_id=effective_agent_id)
+    except Exception:
+        return json.dumps({"success": False, "error_type": "credential_policy_unavailable",
+                           "error": "Saint credential policy could not be consulted; refusing to fill."})
+    if decision.get("allowed"):
+        return None
+    return json.dumps({"success": False, "error_type": "credential_policy_denied",
+                       "reason": str(decision.get("reason") or "policy_denied"),
+                       "next": "Enroll this service with credential_enrollment.py and use an authorized objective."})
 
 
 def _fenced_page_op(task_id: Optional[str], fn) -> str:
@@ -1283,20 +1430,33 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
 
 def _handle_vault(args: dict[str, Any], **kwargs) -> str:
     tid = kwargs.get("task_id")
+    objective_id = kwargs.get("objective_id")
+    raw_agent_id = kwargs.get("agent_id")
+    agent_id = (_saint_agent_identity() if raw_agent_id is None
+                else str(raw_agent_id or "unknown").strip().lower())
     action = str(args.get("action") or "")
     handle, label = str(args.get("handle") or ""), str(args.get("label") or "")
     if action == "list":
         return browser_vault_list()
     if action == "unlock":
         return browser_vault_unlock(str(args.get("backend") or ""))
+    if action == "login":
+        if args.get("target") not in (None, "browser"):
+            return json.dumps({"success": False, "error_type": "invalid_target",
+                               "error": "action=login uses the managed browser target only."})
+        return browser_vault_login(url=str(args.get("url") or ""), handle=handle, task_id=tid,
+                                   objective_id=objective_id, agent_id=agent_id)
     page_ops = {
-        "fill": lambda: browser_vault_fill(handle=handle, task_id=tid),
-        "save_login": lambda: browser_vault_save_login(label=label, task_id=tid),
-        "enter_code": lambda: browser_vault_enter_code(handle=handle, task_id=tid),
+        "fill": lambda: browser_vault_fill(handle=handle, task_id=tid,
+                                            objective_id=objective_id, agent_id=agent_id),
+        "save_login": lambda: browser_vault_save_login(label=label, task_id=tid,
+                                                        objective_id=objective_id, agent_id=agent_id),
+        "enter_code": lambda: browser_vault_enter_code(handle=handle, task_id=tid,
+                                                        objective_id=objective_id, agent_id=agent_id),
     }
     if action not in page_ops:
-        return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, fill, save_login, "
-                                                       "enter_code or unlock."})
+        return json.dumps({"success": False, "error": f"Unknown action {action!r}; use list, fill, login, "
+                                                       "save_login, enter_code or unlock."})
     target = args.get("target") or "browser"
     if target == "preview":
         # The in-app browser is not the Bot Desktop browser; its window owns the page and refuses a

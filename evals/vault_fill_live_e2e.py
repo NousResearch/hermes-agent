@@ -83,11 +83,17 @@ def main() -> int:
         raw = bvt.browser_vault_fill(login.id, task_id=TASK)
         out = json.loads(raw)
         print("login fill:", out)
-        assert out["success"] and out["filled_fields"] == 2, out  # the identifier and the password
+        # ``filled_fields`` counts the password/control writes; identifier delivery is reported
+        # separately so controlled inputs do not double-count the login field.
+        assert out["success"] and out["filled_fields"] >= 1 and out.get("identifier_filled") is True, out
         assert "pw-E2E-8842" not in raw
+        # The harness drove the checkout tab last; clear its driven-target hint so
+        # the post-fill read-back selects the login tab by its form probe.
+        sup.set_driven_target(None)
+        assert sup.focus_page(origin, accept=bvt._TAB_PROBES["login"])["ok"]
         dom = sup.evaluate_runtime("[location.pathname, ...['email', 'pw'].map((n) => "
                                    "document.querySelector('input[name=' + n + ']').value)].join(' ')")
-        assert dom["result"] == "/login a@b.c pw-E2E-8842", dom  # raw supervisor read (not a model surface): both landed in the login tab
+        assert dom.get("result") == "/login a@b.c pw-E2E-8842", dom  # raw supervisor read (not a model surface): both landed in the login tab
         assert "pw-E2E-8842" not in json.dumps(_redact_cdp_output({"result": {"value": dom["result"]}}))
         print("login: identifier and password landed in the /login tab; model-facing read is scrubbed")
 

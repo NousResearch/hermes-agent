@@ -139,6 +139,10 @@ class FooteredReply(str):
         instance.runtime_footer = footer
         return instance
 
+    def __getnewargs__(self):
+        # str's default pickle/deepcopy path has only the rendered text.
+        return self[:-(len(self.runtime_footer) + 2)], self.runtime_footer
+
 
 class _FooterCaption(str):
     """A photo caption that carries the runtime footer (``caption_with_footer``)."""

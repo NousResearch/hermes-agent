@@ -12,14 +12,80 @@ module level (cycle).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.message_metadata import append_message
 
 logger = logging.getLogger("agent.conversation_loop")
+
+_ROUTINE_HANDOFF = re.compile(
+    r"\b(?:(?:should i|would you like me to|do you want me to)\s+"
+    r"(?:retry|continue|proceed|investigate further|delegate|(?:use|try)\s+(?:a different|another|the alternate))"
+    r"|(?:which|what)\s+(?:task|project|workstream)\s+should i\s+(?:do|start|work on)"
+    r"|(?:can|could|please)\s+you\s+(?:manually\s+)?(?:click|search|run the command))\b",
+    re.IGNORECASE,
+)
+_HUMAN_BOUNDARY = re.compile(
+    r"\b(?:mfa|captcha|403|429|permission denied|denied permission|access denied|"
+    r"approval (?:is )?required|explicit approval|(?:need|require)\s+(?:your\s+)?approval|"
+    r"(?:missing|expired) credentials?|sign[ -]in required|spending limit|security policy|"
+    r"quota|cost|payment|purchase|irreversible|destructive|"
+    r"(?:all|every)\s+(?:available\s+)?(?:authorized\s+)?(?:methods?|alternatives?)|"
+    r"insufficient information|material ambiguity)\b", re.IGNORECASE,
+)
+_STOP_REQUEST = re.compile(
+    r"\b(?:do not|don't|never)\s+(?:retry|continue|proceed|delegate|use tools)"
+    r"|\b(?:ask|check)\s+(?:me\s+)?before\b|\b(?:answer|dry run|plan)\s+only\b",
+    re.IGNORECASE,
+)
+_COMPLETION_NOTE = (
+    "[Hermes completion check] The proposed reply hands routine execution back to the user. "
+    "If a worthwhile alternative is available within the original authority, use it now. "
+    "Observe the state first and choose a different method. For UI input, inspect accessibility "
+    "or the window and verify focus, then try a supported input method or an authorized connector. "
+    "Continue independent ready work or delegate within the current permissions when useful. "
+    "Keep existing approval, authentication, spending and tool limits. Do not repeat an action "
+    "whose effect is unknown or route around a refusal. If you reach a genuine blocker, record "
+    "attempts and remaining authorized steps on the existing task and ask only for the decision "
+    "or access that is needed. If the objective is complete, report the verified result."
+)
+
+
+def _completion_nudge(agent, response, messages) -> bool:
+    if (not isinstance(response, str) or getattr(agent, "_completion_stop_nudges", 0)
+            or getattr(agent, "_interrupt_requested", False)
+            or not getattr(agent, "valid_tool_names", ())
+            or _HUMAN_BOUNDARY.search(response)
+            or not _ROUTINE_HANDOFF.search(response)):
+        return False
+    for message in reversed(messages):
+        if message.get("role") == "tool":
+            payload = message.get("content")
+            if isinstance(payload, str) and len(payload) <= 4096 and payload.startswith("{"):
+                try:
+                    payload = json.loads(payload)
+                except ValueError:
+                    payload = None
+            if isinstance(payload, dict) and (
+                payload.get("status") in ("blocked", "approval_required", "denied")
+                or any(
+                    isinstance(value, str) and _HUMAN_BOUNDARY.search(value)
+                    for value in (payload.get("error"), payload.get("error_type"))
+                )
+            ):
+                return False
+        if message.get("role") != "user" or any(
+            key.endswith("_synthetic") and value for key, value in message.items()
+        ):
+            continue
+        content = message.get("content")
+        return isinstance(content, str) and bool(content.strip()) and not _STOP_REQUEST.search(content)
+    return False
 
 
 @dataclass
@@ -200,6 +266,11 @@ def apply_stop_gates(
         return verdict
 
     _kanban_nudge = _kanban_stop_nudge(agent, messages)
+    if _completion_nudge(agent, final_response, messages):
+        agent._completion_stop_nudges = 1
+        final_msg["_pre_verify_synthetic"] = True
+        append_message(messages, final_msg)
+        return _continue(_COMPLETION_NOTE, "_pre_verify_synthetic")
     if _kanban_nudge:
         agent._kanban_stop_nudges = getattr(agent, "_kanban_stop_nudges", 0) + 1
         final_msg["finish_reason"] = "kanban_terminal_required"

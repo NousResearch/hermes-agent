@@ -1563,6 +1563,89 @@ class TestForceReloadSymmetry:
         assert msg2 == _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE
         hold.set()
 
+    def test_timed_out_scoped_shell_hook_does_not_block_unmatched_tool(self, monkeypatch):
+        """A matcher-scoped guard must not poison tools outside its matcher.
+
+        The dispatcher may need to suppress a timed-out callback, but that
+        suppression is not a decision for an unrelated tool.  This is the
+        production failure mode that turned one stalled shell hook into a
+        fleet-wide ``pre_tool_call`` outage.
+        """
+        import time
+
+        from agent import shell_hooks
+
+        monkeypatch.setattr(
+            "hermes_cli.plugins._resolve_hook_callback_timeout", lambda: 0.05
+        )
+        hold = threading.Event()
+
+        def hung_spawn(_spec, _stdin):
+            hold.wait(timeout=5.0)
+            return {
+                "returncode": None,
+                "stdout": "",
+                "stderr": "",
+                "timed_out": False,
+                "elapsed_seconds": 0.0,
+                "error": None,
+            }
+
+        monkeypatch.setattr(shell_hooks, "_spawn", hung_spawn)
+        spec = shell_hooks.ShellHookSpec(
+            event="pre_tool_call",
+            command="test-hook",
+            matcher="terminal",
+            timeout=5,
+            fail_closed=True,
+        )
+        callback = shell_hooks._make_callback(spec)
+        mgr = PluginManager()
+        mgr._hooks["pre_tool_call"] = [callback]
+
+        try:
+            blocked = mgr.invoke_hook(
+                "pre_tool_call", tool_name="terminal", args={}, tool_call_id="terminal-1"
+            )
+            allowed = mgr.invoke_hook(
+                "pre_tool_call", tool_name="read_file", args={}, tool_call_id="read-1"
+            )
+        finally:
+            hold.set()
+            time.sleep(0.05)
+
+        assert blocked and blocked[0]["action"] == "block"
+        assert allowed == []
+
+    def test_timeout_runs_callback_owned_cleanup(self, monkeypatch):
+        """Timeouts cancel registered resources before the worker is abandoned."""
+        import time
+
+        from hermes_cli.plugins_dispatch import current_hook_cancellation
+
+        monkeypatch.setattr(
+            "hermes_cli.plugins._resolve_hook_callback_timeout", lambda: 0.05
+        )
+        started = threading.Event()
+        cleaned = threading.Event()
+        hold = threading.Event()
+
+        def blocker(**_kwargs):
+            cancellation = current_hook_cancellation()
+            assert cancellation is not None
+            cancellation.add_cleanup(cleaned.set)
+            started.set()
+            hold.wait(timeout=5.0)
+
+        mgr = PluginManager()
+        mgr._hooks["post_tool_call"] = [blocker]
+        t0 = time.monotonic()
+        assert mgr.invoke_hook("post_tool_call", tool_name="terminal") == []
+        assert started.wait(timeout=1.0)
+        assert cleaned.wait(timeout=1.0)
+        assert time.monotonic() - t0 < 2.0
+        hold.set()
+
     def test_pre_tool_call_worker_start_failure_fails_closed_without_sticking(
         self, monkeypatch
     ):

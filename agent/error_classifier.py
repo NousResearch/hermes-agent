@@ -354,7 +354,7 @@ _MODEL_NOT_FOUND_PATTERNS = (
     # Nous 404 when the provider retires a :free route — the slug is dead for every
     # credential, so fall back instead of burning retries (#123180). Unlike the free-tier
     # billing wording, the account's balance/tier is not what rejected the call.
-    "is no longer free",
+    "is no longer free", "free period has ended",
 )
 
 # Qwen/vLLM chat-template "No user query found". Shared by the invalid-body

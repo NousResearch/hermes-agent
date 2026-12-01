@@ -523,6 +523,23 @@ def _spawn(spec: ShellHookSpec, stdin_json: str) -> dict[str, Any]:
             # operator on a non-English Windows could not act on it at all.
             return failed(f"{argv[0]!r} {_NOT_DIRECTLY_EXECUTABLE}")
         return failed(str(exc))
+    remove_cancellation_cleanup = None
+    try:
+        # The plugin dispatcher may abandon the callback worker before this
+        # subprocess reaches its own configured timeout.  Register the process
+        # tree as callback-owned cleanup so that outer cancellation still
+        # reaps it instead of leaving a hook process behind.
+        try:
+            from hermes_cli.plugins_dispatch import current_hook_cancellation
+            cancellation = current_hook_cancellation()
+        except Exception:
+            cancellation = None
+        if cancellation is not None:
+            remove_cancellation_cleanup = cancellation.add_cleanup(lambda: kill_process_tree(proc))
+    except Exception:
+        # Cleanup registration is advisory; the hook's normal timeout path
+        # remains authoritative if the optional bridge is unavailable.
+        logger.debug("could not register shell-hook cancellation cleanup", exc_info=True)
     try:
         stdout, stderr = proc.communicate(input=stdin_json, timeout=spec.timeout)
     except BaseException as exc:
@@ -536,6 +553,9 @@ def _spawn(spec: ShellHookSpec, stdin_json: str) -> dict[str, Any]:
             return failed(str(exc))
         result.update(timed_out=True, elapsed_seconds=round(time.monotonic() - t0, 3))
         return result
+    finally:
+        if remove_cancellation_cleanup is not None:
+            remove_cancellation_cleanup()
     result.update(returncode=proc.returncode, stdout=stdout or "", stderr=stderr or "", elapsed_seconds=round(time.monotonic() - t0, 3))
     return result
 
@@ -555,6 +575,11 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
         return _evaluate_result(spec, _spawn(spec, _serialize_payload(spec.event, kwargs)))
 
     _callback.__name__ = _callback.__qualname__ = f"shell_hook[{spec.event}:{spec.command}]"
+    # Let the core dispatcher apply matcher scope before it consults a
+    # timed-out callback's circuit breaker.  Otherwise a stalled
+    # fail-closed hook for ``terminal`` can block unrelated ``read_file``
+    # calls before this closure gets a chance to reject the mismatch.
+    _callback.hook_tool_matcher = spec.matches_tool  # type: ignore[attr-defined]
     return _callback
 
 

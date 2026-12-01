@@ -85,9 +85,38 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
         mark_kwargs["expected_fire_owner"] = fire_owner
     if d.blocked_config:
         mark_kwargs["status"] = "blocked_config"
+    verification_outcome = d.verification_outcome
+    if verification_outcome:
+        # Delivery is evaluated after the artifact check.  Re-run the pure
+        # evaluator when a job explicitly requires successful delivery so a
+        # queued/send failure cannot leave a false green outcome behind.
+        declared = (job.get("verification") or {}).get("postconditions")
+        if isinstance(declared, list) and any(
+            (item.get("type") if isinstance(item, dict) else item) == "delivery_succeeded"
+            for item in declared
+        ):
+            try:
+                from cron.postconditions import verify_job_postconditions
+                verification_outcome = verify_job_postconditions(
+                    job, d.output_file, delivery_error=d.delivery_error)
+                d.verification_outcome = verification_outcome
+            except Exception:
+                logger.exception("Failed to re-evaluate delivery postcondition for %s", job["id"])
+    if verification_outcome and not verification_outcome.get("green", False):
+        # Keep process success separate from evidence status: the report may be
+        # delivered, but the job must never look green without passing checks.
+        mark_kwargs["status"] = verification_outcome.get("status", "verification_failed")
     # A run that removed its own record has nothing left to mark; the delivery above is its result.
     marked = scheduler.self_removal_delivery_allowed(job["id"]) or scheduler.mark_job_run(
         job["id"], d.success, d.error, **mark_kwargs)
+    if marked and verification_outcome and not scheduler.self_removal_delivery_allowed(job["id"]):
+        try:
+            from cron.jobs import update_job
+            update_job(job["id"], {"last_outcome": verification_outcome})
+        except Exception:
+            # A missing evidence write must not turn a completed run into an
+            # unreported process failure; mark_job_run already recorded the run.
+            logger.exception("Failed to persist cron verification outcome for %s", job["id"])
     if fire_owner is not None and not marked:
         scheduler.finish_execution(
             execution_id, success=False,

@@ -29,6 +29,42 @@ from typing import Any, Dict, List, Optional, Tuple
 # distinct from None (no prefix / multiplexing off -> default profile).
 _PROFILE_REJECTED = object()
 
+# Saint's durable supervisor is deliberately outside Hermes' package tree.  The
+# session-chat API is a separate execution path from the classic gateway turn
+# runner, so it must explicitly hand a completed production turn to the
+# existing supervisor.  Keep this bridge fail-open for chat delivery: a missing
+# autonomy tree must never turn a successful user turn into an API failure.
+_SAINT_AUTONOMY_DIR = Path(os.environ.get(
+    "SAINT_AUTONOMY_DIR",
+    r"C:\Users\brook\Documents\Novaaaa Vault\40-Saint\agents\saint\autonomy",
+))
+
+
+def _request_saint_autonomy_continuation(result: Any, *, source: str) -> None:
+    """Wake Saint's existing bounded supervisor after a successful API turn.
+
+    ``session_chat`` does not pass through ``run_turn_persistence`` and therefore
+    never emits the profile ``agent:end`` hook.  This is the production lifecycle
+    seam for both synchronous and streaming session-chat requests.  The helper
+    remains best-effort and the supervisor's own lock/circuit bounds duplicate
+    wake requests.
+    """
+    if not isinstance(result, dict) or result.get("failed") or result.get("completed") is False:
+        return
+    try:
+        if not (_SAINT_AUTONOMY_DIR / "production_lifecycle.py").is_file():
+            return
+        autonomy_dir = str(_SAINT_AUTONOMY_DIR)
+        if autonomy_dir not in sys.path:
+            sys.path.insert(0, autonomy_dir)
+        from production_lifecycle import request_continuation
+        request_continuation("completed production session turn", source=source)
+    except Exception:
+        # Continuation is deliberately non-blocking.  Log only; the five-minute
+        # supervisor schedule remains the recovery path if the bridge is absent.
+        logging.getLogger(__name__).warning(
+            "Saint autonomy continuation bridge failed", exc_info=True)
+
 
 def _prefix_names_served_profile(profile: str) -> bool:
     """True when a /p/<profile>/ prefix names the profile this gateway serves. Fail closed: a
@@ -2254,6 +2290,20 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if request_service_tier is not _REQUEST_OPTION_MISSING:
             agent_kwargs["service_tier"] = request_service_tier
         agent = AIAgent(**agent_kwargs)
+        # Preserve the gateway's routed profile on the agent itself. Tool execution can
+        # occur in worker threads where the request ContextVar is not available; relying on
+        # the process-global active profile there collapses a multiplexed request to
+        # ``default`` and can grant/deny the wrong credential principal. This is routing
+        # metadata only and is consumed by profile-aware tools.
+        try:
+            routed_profile = _api_request_profile.get()
+            if not routed_profile:
+                from hermes_cli.profiles import get_active_profile_name
+                routed_profile = get_active_profile_name()
+            if routed_profile:
+                agent._profile_name = str(routed_profile).strip().lower()
+        except Exception:
+            logger.debug("Unable to stamp API agent profile identity", exc_info=True)
         attach_primary_auth_failure(agent, failure_for_route(_primary_auth_failure, resolved_route, runtime_kwargs))
         route_source = (
             "session_model_lock" if confirmed_runtime_lock
@@ -2842,7 +2892,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         else:
             stored_model = self._stored_session_model(session)
             stored_route = self._resolve_route(stored_model)
-            route = stored_route or self._resolve_route(body.get("model"))
+            # A session-chat client may omit ``model``; use the API server's virtual
+            # model route consistently with /v1/chat/completions and /v1/runs.
+            route = stored_route or self._resolve_route(body.get("model") or self._model_name)
             session_model = stored_model if (stored_model and stored_route is None) else None
             agent_overrides = _request_agent_overrides(body, virtual_model=self._model_name)
             selection_error = self._request_route_conflict_error(
@@ -3066,6 +3118,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         effective_session_id = result.get("session_id") if is_dict else session_id
         final_response = _resolve_media_to_data_urls(
             result.get("final_response", "") if is_dict else "")
+        _request_saint_autonomy_continuation(result, source="hermes:session_chat")
         headers = self._session_headers(effective_session_id or session_id, gateway_session_key)
         return web.json_response(
             {"object": "hermes.session.chat.completion", "status": _response_status(result),
@@ -3140,6 +3193,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     tool_progress_callback=_tool_progress, interim_assistant_callback=_commentary,
                     active_run_id=run_id, approval_notify_callback=approval_notify,
                     approval_session_key=run_id, **ctx["run_kwargs"])
+                _request_saint_autonomy_continuation(result, source="hermes:session_chat_stream")
                 await events.flush()
                 is_dict = isinstance(result, dict)
                 final_response = _resolve_media_to_data_urls(result.get("final_response", "") if is_dict else "")

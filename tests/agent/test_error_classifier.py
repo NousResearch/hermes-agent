@@ -2060,6 +2060,14 @@ class TestNousWelcomeTier:
         assert refusal["alternates"] == ["nous/welcome"]
         assert refusal["upgrade_url"] == "https://portal.example/upgrade"
 
+    def test_expired_free_period_404_skips_same_route(self):
+        err = MockAPIError("This model's free period has ended.", status_code=404)
+        result = classify_api_error(err, provider="nous", model="retired:free")
+        assert result.reason == FailoverReason.model_not_found
+        assert result.retryable is False
+        assert result.should_fallback is True
+        assert result.should_rotate_credential is False
+
     def test_feature_not_free_is_the_same_gate(self):
         result = classify_api_error(self._refusal("feature_not_free"), provider="nous", api_key=make_jwt())
         assert result.reason == FailoverReason.model_not_found

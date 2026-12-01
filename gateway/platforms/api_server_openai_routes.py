@@ -867,7 +867,8 @@ class OpenAICompatRoutesMixin:
         from gateway.platforms.api_server import (
             ThreadSafeAsyncQueue, _api_request_profile, _chat_usage_payload, _coerce_request_bool,
             _content_has_visible_payload, _derive_chat_session_id, _error_response, _invalid_request,
-            _openai_error, _redact_api_error_text, _resolve_media_to_data_urls)
+            _openai_error, _redact_api_error_text, _resolve_media_to_data_urls,
+            _request_saint_autonomy_continuation)
         # Bound total in-flight agent runs (configurable; #7483).
         limited = self._concurrency_limited_response()
         if limited is not None:
@@ -1016,6 +1017,7 @@ class OpenAICompatRoutesMixin:
         if err is not None:
             return err
         result, usage = outcome
+        _request_saint_autonomy_continuation(result, source="hermes:chat_completions")
         presentation_muted = result.get("_notification_presentation_suppressed") is True
         final_response = _resolve_media_to_data_urls(result.get("final_response") or "")
         completed, is_partial, is_failed, err_msg = _result_flags(result)
@@ -1197,6 +1199,8 @@ class OpenAICompatRoutesMixin:
             try:
                 result, agent_usage = await agent_task
                 usage = agent_usage or usage
+                from gateway.platforms.api_server import _request_saint_autonomy_continuation
+                _request_saint_autonomy_continuation(result, source="hermes:chat_completions_stream")
             except Exception as exc:
                 agent_error = exc
                 logger.error("Agent task %s failed during SSE streaming: %s", completion_id, exc)
@@ -1281,6 +1285,9 @@ class OpenAICompatRoutesMixin:
                 await st.dispatch(item)
             await st.flush_batch()
             await st.collect_result(agent_task)
+            if isinstance(st.result, dict):
+                from gateway.platforms.api_server import _request_saint_autonomy_continuation
+                _request_saint_autonomy_continuation(st.result, source="hermes:responses_stream")
             await st.close_message_item()
             if st.agent_error and not (durable_key and st.result):
                 await st.emit_failed()
@@ -1465,6 +1472,8 @@ class OpenAICompatRoutesMixin:
             if _settled(replay):
                 return web.json_response(replay['response'], headers=replay.get('headers') or {})
         result, usage = outcome
+        from gateway.platforms.api_server import _request_saint_autonomy_continuation
+        _request_saint_autonomy_continuation(result, source="hermes:responses")
         final_response = _resolve_media_to_data_urls(result.get("final_response", ""))
         if not final_response:
             final_response = _redact_api_error_text(result.get("error", "(No response generated)"))

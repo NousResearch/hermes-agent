@@ -41,14 +41,16 @@ def finish_cron_run(job, job_name, session_id, owner_execution, scope, session_d
     job_id = job["id"]
     workdir = scope.workdir if scope is not None else None
     deferred = defer_teardown_to_running_worker(
-        worker_future, session_db, agent, job_id, job_name, session_id, workdir=workdir)
+        worker_future, session_db, agent, job_id, job_name, session_id, workdir=workdir,
+        outcome_status=job.get("_fleet_outcome_status"))
     try:
         if scope is not None:
             scope.exit()
     finally:
         if not deferred:
             if session_db is not None:
-                _finalize_cron_session(session_db, agent, job_id, job_name, session_id, workdir=workdir)
+                _finalize_cron_session(session_db, agent, job_id, job_name, session_id, workdir=workdir,
+                                       outcome_status=job.get("_fleet_outcome_status"))
             elif owner_execution is not None:
                 _end_suppressed_cron_session(owner_execution[0].persistence, job, job_id, job_name, session_id)
             if scope is not None:

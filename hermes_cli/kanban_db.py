@@ -1912,7 +1912,14 @@ def _task_status(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
 
 def _current_run_id(conn: sqlite3.Connection, task_id: str) -> Optional[int]:
     row = conn.execute("SELECT current_run_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
-    return int(row["current_run_id"]) if row and row["current_run_id"] else None
+    if not row or not row["current_run_id"]:
+        return None
+    try:
+        return int(row["current_run_id"])
+    except (TypeError, ValueError):
+        # Corrupt/foreign value (e.g. a task id written into current_run_id).
+        # Never let one bad row kill every dispatch tick.
+        return None
 
 
 # Distinguishes "caller named the acting profile" (which may legitimately be

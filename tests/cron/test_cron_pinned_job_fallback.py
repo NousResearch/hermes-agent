@@ -173,6 +173,16 @@ def test_pinned_job_agent_gets_no_runtime_fallback_ladder(tmp_path, pin):
     assert agent_kwargs["fallback_model"] is None
 
 
+def test_pinned_job_can_declare_an_explicit_bounded_fallback(tmp_path):
+    """Priority jobs may keep a pinned primary while explicitly opting into a rescue route."""
+    explicit = [{"provider": "openai-codex", "model": "gpt-5.6-sol"}]
+    success, error, _requested, agent_kwargs = _run(
+        tmp_path, _job(provider="ollama-cloud", model="kimi-k3.1-pro",
+                       fallback_providers=explicit))
+    assert (success, error) == (True, None)
+    assert agent_kwargs["fallback_model"] == explicit
+
+
 def test_unpinned_job_still_walks_the_global_chain_at_resolve_time(tmp_path):
     success, error, requested, agent_kwargs = _run(
         tmp_path, _job(), primary_error=AuthError("No Codex credentials stored"))

@@ -220,14 +220,14 @@ def publish_terminal(authority, ref, row, settled, response, captured):
     authority._publish_pending(ref)
 
 
-async def settle_and_deliver(authority, live, ref, row, response, outcome):
+async def settle_and_deliver(authority, live, ref, row, response, outcome, *, notifications=None):
     """Own settlement through delivery even if the drain's waiter is cancelled.
 
     Terminal media collection can scan a multi-GB transcript. Start it only after
     delivery (or a failed attempt), tracked separately so it cannot delay the FIFO.
     """
     admission_id = row['admission_id']
-    settled, discarded = None, False
+    settled, discarded, published = None, False, False
     try:
         settlement = {}
         try:
@@ -237,6 +237,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             captured = authority.pending_results.get(admission_id)
             try:
                 await settle_with_retry(authority, live, ref, row, response, outcome, captured, settlement)
+                published = True
             finally:
                 if 'settled' in settlement:
                     settled, response = settlement['settled'], settlement['response']
@@ -285,6 +286,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                         return True
                     response = captured['result'].get('final_response') or ''
                     publish_terminal(authority, ref, row, settled, response, captured)
+                    published = True
         finally:
             # The stamp names a claimed, unsettled execution. Left in place, idle
             # mutations (session.updated) would carry a terminal generation and
@@ -307,6 +309,8 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             waiter_replies(authority).pop(admission_id, None)
             # Taken on every exit, so a turn that never settled leaves no reset for a later one.
             reset = authority.deferred_resets.pop(live.route, None)
+        if notifications is not None:
+            await asyncio.to_thread(notifications.finish, published=published)
         await authority._run_deferred_reset(live.route, reset)
         from gateway.session_ingress import deliver_settled, fire_post_delivery
         await deliver_settled(authority, admission_id)
@@ -314,6 +318,8 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
         await authority._resolve_settled_waiter(admission_id, response)
         return True
     finally:
+        if notifications is not None:
+            notifications.finish(published=False)
         # A resolution that raced this drain handed its collection here (``_resolved_unknown``):
         # honour it on every exit, settled or not.
         owed = admission_id in getattr(authority, '_drain_owned_collection', ())

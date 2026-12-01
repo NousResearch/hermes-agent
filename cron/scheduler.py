@@ -106,7 +106,15 @@ def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
     ``delegate_task`` child follows (``scoped_fallback_chain``): a chain entry is a different
     provider and usually a different model, which is exactly what the pin ruled out. Same-provider
     credential-pool rotation is not the chain and still applies. Unpinned jobs inherit the chain.
+
+    A job may now carry an explicit ``fallback_providers`` list. This is deliberately opt-in:
+    it lets a small set of priority jobs retain a pinned primary while declaring a bounded,
+    auditable rescue route (for example, Codex when a quota-limited primary is open-circuit).
+    It does not change the long-standing rule for pinned jobs that have no explicit chain.
     """
+    explicit = job.get("fallback_providers")
+    if isinstance(explicit, list) and explicit:
+        return scoped_fallback_chain(explicit, None, pinned=False, owner="cron job")
     return scoped_fallback_chain(
         get_fallback_chain(cfg), None, pinned=_job_route_pinned(job), owner="cron job")
 
@@ -2077,7 +2085,7 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
 
 
 def _finalize_cron_session(session_db, agent, job_id: str, job_name: str, cron_session_id: str,
-                           workdir: Optional[str] = None) -> None:
+                           workdir: Optional[str] = None, outcome_status: str | None = None) -> None:
     """Title, classify, end and release the cron session after the agent turn has returned. ``session_db`` is
     the run's storage interface handle; the row writes go through its repositories."""
     # Bound every DB op so storage failure cannot hold the dispatch guard.
@@ -2157,6 +2165,8 @@ def _finalize_cron_session(session_db, agent, job_id: str, job_name: str, cron_s
         except (Exception, KeyboardInterrupt) as e:
             logger.debug("Job '%s': failed to stamp workdir on session row: %s", job_id, e, exc_info=True)
     try:
+        if outcome_status in {"failed_auth", "failed_rate_limit", "timeout", "degraded"}:
+            _end_reason = "cron_" + outcome_status
         _sessions.end(_final_cron_session_id, _end_reason)
         # The scheduler owns cron-session finalization. AIAgent.close() also finalizes owned session rows by
         # default; once the run's handle is closed, that second end would reach the just-closed
@@ -2476,6 +2486,41 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
     )
 
 
+def _cron_runtime_outcome(result=None, error=None):
+    """Classify runtime errors from provider failures and real tool messages only."""
+    result = result or {}
+    failures = [str(error)] if error else []
+    for message in result.get("messages") or []:
+        if not isinstance(message, dict) or message.get("role") != "tool":
+            continue
+        body = message.get("content")
+        if not isinstance(body, str):
+            continue
+        try:
+            item = json.loads(body)
+        except (ValueError, TypeError):
+            if body.startswith(("Error:", "Error code:", "Cell timed out")):
+                failures.append(body[:500])
+            continue
+        if not isinstance(item, dict):
+            continue
+        for key in ("error", "stderr"):
+            value = item.get(key)
+            if value and (key == "error" or item.get("exit_code") or item.get("success") is False):
+                failures.append(str(value)[:2000])
+        code = item.get("status_code") or item.get("http_status")
+        if str(code) in {"401", "429"}:
+            failures.append(f"HTTP {code}")
+    for label, pattern in (
+        ("failed_auth", r"\b(?:HTTP|error code:)\s*401\b"),
+        ("failed_rate_limit", r"\b(?:HTTP|error code:)\s*429\b"),
+        ("timeout", r"cell timed out|session kernel was killed|inactivity timeout|TimeoutError"),
+    ):
+        if any(re.search(pattern, value, re.I) for value in failures):
+            return label
+    return "degraded" if error or failures or result.get("failed") else "verified_ok"
+
+
 class _FireAudit:
     """One usage_audit.jsonl line per fire (created once the agent exists; fire id + start clock)."""
 
@@ -2496,6 +2541,8 @@ class _FireAudit:
             "deliver_target": self.job.get("deliver"),
             "model": self.model or None,
             "duration_ms": int((time.monotonic() - self.t_start) * 1000),
+            "process_exit_code": None,
+            "outcome_status": self.job.get("_fleet_outcome_status", _cron_runtime_outcome(result, error)),
             "error": error})
 
 
@@ -2569,6 +2616,10 @@ def run_job(
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
+        runtime_outcome = _cron_runtime_outcome(result)
+        job["_fleet_outcome_status"] = runtime_outcome
+        if runtime_outcome in {"failed_auth", "failed_rate_limit", "timeout"}:
+            raise RuntimeError(f"cron_outcome={runtime_outcome}")
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
@@ -2597,6 +2648,8 @@ def run_job(
             raise
         from storage_user_copy import error_type_name
         error_msg = f"{error_type_name(e)}: {e!s}"
+        if job.get("_fleet_outcome_status") not in {"failed_auth", "failed_rate_limit", "timeout"}:
+            job["_fleet_outcome_status"] = _cron_runtime_outcome(error=error_msg)
         logger.exception("Job '%s' failed: %s", job_name, error_msg)
         # Cowork-style unreachable-model re-run (cron/unreachable_retry.py): flag failures where
         # the model was never reached (transient network/DNS, zero API calls) so the bookkeeping
@@ -2611,6 +2664,8 @@ def run_job(
             _hold_s = hold_seconds_from_failure(e)
             if _hold_s:
                 job["_quota_hold_seconds"] = _hold_s
+            elif job.get("_fleet_outcome_status") == "failed_rate_limit":
+                job["_quota_hold_seconds"] = 300 + int(uuid.uuid4().hex[:2], 16) % 61
         except Exception:  # classification must never mask the real failure
             logger.debug("Job '%s': unreachable-failure classification failed", job_id)
         # No audit row when we failed before the agent existed; the audit write must never raise.
@@ -3002,6 +3057,9 @@ class _RunDelivery:
     incident_acked: bool = False
     failure_incident_id: Optional[str] = None
     side_effect_ownership_lost: bool = False
+    # Deterministic evidence computed after the durable output artifact is saved.
+    verification_outcome: Optional[dict] = None
+    output_file: Optional[str] = None
 
 
 def _save_compose_deliver(
@@ -3018,6 +3076,29 @@ def _save_compose_deliver(
         output_file = (
             None if self_removal_delivery_allowed(job["id"])
             else save_job_output(job["id"], output))
+    d.output_file = str(output_file) if output_file is not None else None
+    if d.success:
+        # A successful model turn is not sufficient evidence of a successful cron
+        # objective.  Evaluate the job's declared checks against the artifact that
+        # was actually persisted, and fail closed when the declaration is absent or
+        # malformed.  This remains separate from delivery so a user can still see
+        # the report while the durable status accurately says unverified.
+        try:
+            from cron.postconditions import verify_job_postconditions
+            d.verification_outcome = verify_job_postconditions(job, output_file)
+        except Exception as exc:
+            d.verification_outcome = {
+                "status": "verification_failed",
+                "green": False,
+                "claimed": "ok",
+                "postconditions": [],
+                "reason": f"postcondition evaluator failed: {type(exc).__name__}",
+            }
+            logger.exception("Cron job '%s' postcondition evaluation failed", job["id"])
+        if not d.verification_outcome.get("green", False):
+            logger.warning(
+                "Cron job '%s' completed without verified postconditions: %s",
+                job["id"], d.verification_outcome.get("reason", "unknown"))
     if verbose and output_file is not None:
         logger.info("Output saved to: %s", output_file)
 

@@ -8,6 +8,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import signal
@@ -107,6 +108,10 @@ class DispatchResult:
     reconciled_orphans: list[str] = field(default_factory=list)
     """``running`` cards requeued by :func:`reconcile_orphaned_running` (broken
     claim bookkeeping, dead/gone worker)."""
+    reconciled_terminal_runs: list[str] = field(default_factory=list)
+    """Terminal cards whose active ``task_runs`` row was closed during
+    bookkeeping repair.  This protects the task/run invariant after an owner
+    closes a card while the worker's final receipt is still settling."""
     reaped_terminal_workers: list[str] = field(default_factory=list)
     """Task ids whose worker outlived its closed run and was terminated by
     :func:`reap_terminal_workers`."""
@@ -526,6 +531,105 @@ def reap_terminal_workers(conn: sqlite3.Connection, *, signal_fn=None) -> list[s
                 row["id"], row["task_id"], exc_info=True,
             )
     return reaped
+
+
+def reconcile_terminal_run_rows(conn: sqlite3.Connection) -> list[str]:
+    """Close open attempt rows that belong to already-terminal task cards.
+
+    A worker can finish its receipt after an operator or owner has already
+    moved the card to ``done``.  The task is then terminal, but the attempt row
+    can remain ``running`` and retain the old claim/PID.  That false liveness
+    blocks capacity and makes later audits report a worker that no longer owns
+    work.  The terminal card is authoritative; the run is closed with an
+    explicit repair event, while its retained worker identity remains available
+    to :func:`reap_terminal_workers`.
+    """
+    terminal_statuses = ("done", "archived", "cancelled", "canceled", "failed", "blocked")
+    marks = ", ".join("?" for _ in terminal_statuses)
+    rows = conn.execute(
+        f"""SELECT t.id AS task_id,t.status AS task_status,t.current_run_id,
+                  r.id AS run_id,r.status AS run_status,r.worker_pid,r.worker_started_at,
+                  r.claim_lock,r.summary,r.metadata
+             FROM tasks t JOIN task_runs r ON r.task_id=t.id
+            WHERE lower(t.status) IN ({marks}) AND r.ended_at IS NULL
+            ORDER BY r.id""",
+        terminal_statuses,
+    ).fetchall()
+    reconciled: list[str] = []
+    now = int(time.time())
+    for row in rows:
+        task_id = str(row["task_id"])
+        run_id = int(row["run_id"])
+        task_status = str(row["task_status"]).lower()
+        outcome = "completed" if task_status in {"done", "archived"} else task_status
+        run_status = "done" if task_status in {"done", "archived"} else task_status
+        summary = row["summary"] or f"reconciled open run after terminal task state={task_status}"
+        metadata = {
+            "reason": "terminal_task_open_run_reconciled",
+            "task_status": task_status,
+            "previous_run_status": row["run_status"],
+            "run_id": run_id,
+        }
+        if row["metadata"]:
+            try:
+                prior = json.loads(row["metadata"])
+                if isinstance(prior, dict):
+                    metadata["prior_metadata"] = prior
+            except (TypeError, json.JSONDecodeError):
+                metadata["prior_metadata"] = str(row["metadata"])[:1000]
+        worker_result = conn.execute(
+            """SELECT payload FROM task_events
+               WHERE task_id=? AND run_id=? AND kind='worker_result'
+               ORDER BY id DESC LIMIT 1""",
+            (task_id, run_id),
+        ).fetchone()
+        if worker_result:
+            try:
+                payload = json.loads(worker_result["payload"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                payload = {}
+            if isinstance(payload, dict):
+                metadata["worker_result"] = {
+                    "exit_code": payload.get("exit_code"),
+                    "pid": payload.get("pid"),
+                }
+                if not row["summary"] and payload.get("last_output"):
+                    summary = str(payload["last_output"])[:2000]
+        with _kb.write_txn(conn):
+            current = conn.execute(
+                "SELECT status,current_run_id FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            active = conn.execute(
+                "SELECT ended_at FROM task_runs WHERE id=? AND task_id=?", (run_id, task_id)
+            ).fetchone()
+            if not current or not active or active["ended_at"] is not None:
+                continue
+            if str(current["status"]).lower() not in terminal_statuses:
+                continue
+            conn.execute(
+                """UPDATE task_runs
+                      SET status=?,outcome=?,summary=COALESCE(summary,?),
+                          metadata=COALESCE(metadata,?),ended_at=?,claim_expires=NULL
+                    WHERE id=? AND task_id=? AND ended_at IS NULL""",
+                (run_status, outcome, summary, _kb._json_or_null(metadata), now, run_id, task_id),
+            )
+            if current["current_run_id"] == run_id:
+                conn.execute(
+                    """UPDATE tasks
+                          SET current_run_id=NULL,claim_lock=NULL,claim_expires=NULL,
+                              worker_pid=NULL,worker_started_at=NULL
+                        WHERE id=? AND current_run_id=?""",
+                    (task_id, run_id),
+                )
+            _kb._append_event(
+                conn,
+                task_id,
+                "terminal_run_reconciled",
+                {"run_id": run_id, **metadata},
+                run_id=run_id,
+            )
+        reconciled.append(f"{task_id}:{run_id}")
+    return reconciled
 
 
 def _reap_terminal_worker_row(conn, row, host_prefix: str, signal_fn, reaped: list[str]) -> None:
@@ -2189,6 +2293,7 @@ def _run_reclaim_phase(
 ) -> None:
     """Reclaim stale/orphaned/crashed/timed-out running tasks, then promote."""
     reap_worker_zombies()
+    result.reconciled_terminal_runs = reconcile_terminal_run_rows(conn)
     result.reaped_terminal_workers = reap_terminal_workers(conn)
     result.reclaimed = _kb.release_stale_claims(conn, failure_limit=failure_limit)
     if reconcile_orphans:

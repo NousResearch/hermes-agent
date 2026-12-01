@@ -1423,13 +1423,17 @@ class SessionAuthority:
                 return
             admission_id = row['admission_id']
             from gateway.run_plugin_injection import admission_turn_scope
+            from gateway.completion_notifications import CompletionNotifications
+            notifications = CompletionNotifications()
             try:
-                with admission_turn_scope(self, ref, live, row):
+                with admission_turn_scope(self, ref, live, row), notifications.scope():
                     response, outcome = await self._execute_claimed(ref, live, row)
                 if outcome == 'settled_unknown':
+                    notifications.finish(published=False)
                     self.deferred_resets.pop(live.route, None)  # no settlement follows, as below
                     continue
             except BaseException as exc:
+                notifications.finish(published=False)
                 # No settlement follows (a lost managed worker, a cancelled drain): the turn is never
                 # replayed, so its deferred reset is dropped (the next turn re-detects the overflow),
                 # never left to fire after a later settled turn with a stale entry.
@@ -1441,7 +1445,8 @@ class SessionAuthority:
                 raise
             from gateway.session_runtime_workers import track_mutation
             from gateway.session_settlement_recovery import settle_and_deliver
-            delivery = track_mutation(self, settle_and_deliver(self, live, ref, row, response, outcome))
+            delivery = track_mutation(self, settle_and_deliver(self, live, ref, row, response, outcome,
+                                                               notifications=notifications))
             try:
                 advance = await asyncio.shield(delivery)
             except asyncio.CancelledError:

@@ -1,6 +1,6 @@
 """Secret store provider discovery: bundled ``plugins/secret_store/<name>/`` then user
 ``$HERMES_HOME/plugins/<name>/`` (bundled wins on collision). The local backend is core
-(``hermes_secret_port_local``), not discovered here. Hosted backends are standalone plugins built
+(``hermes_secret_port.local``), not discovered here. Hosted backends are standalone plugins built
 on the ``hermes_secret_port`` ABCs and run the shared suite in ``hermes_conformance.secrets``; no
 production caller uses a provider yet (``hermes_secret_port``).
 

@@ -2410,7 +2410,7 @@ def _env_write_lock(env_path: Path):
     Without flock it degrades to a depth-only guard (as auth's locks do), never to a crash.
     A thread that already holds it re-enters through a plain ``nullcontext``, whose exit never touches
     an exception: the local secret store takes the lock around its writer boundary and calls these
-    writers inside it, so a failed write is caught inside the lock (``hermes_secret_port_local``).
+    writers inside it, so a failed write is caught inside the lock (``hermes_secret_port.local``).
     """
     from hermes_cli.auth import _file_lock
 

@@ -766,6 +766,8 @@ include = [
   "terminal_backends.*",
   "hermes_conformance",
   "hermes_conformance.*",
+  "hermes_secret_port",
+  "hermes_secret_port.*",
 ]
 
 [tool.setuptools.package-data]

@@ -79,7 +79,7 @@ This is the interface and its local backend only: today's readers still call
 store directly; moving them behind this port, call site by call site, is a follow-up. The
 turn-time secret scope keeps its current shape and semantics, and ``get_secret()`` keeps failing
 closed with no scope bound. :func:`resolve_secret_store` takes the backend's name explicitly:
-``"local"`` (or empty) is ``hermes_secret_port_local`` (today's profile ``.env`` and ``auth.json``);
+``"local"`` (or empty) is ``hermes_secret_port.local`` (today's profile ``.env`` and ``auth.json``);
 any other name is a provider from ``plugins/secret_store/<name>/`` or
 ``$HERMES_HOME/plugins/<name>/``. A named provider that is missing or unavailable is an error,
 never a fallback to the local files.
@@ -276,7 +276,7 @@ def resolve_secret_store(name: str) -> SecretStoreProvider:
     fall back to another store."""
     name = name.strip()
     if name in ("", "local"):
-        from hermes_secret_port_local import LocalSecretStoreProvider
+        from hermes_secret_port.local import LocalSecretStoreProvider
         return LocalSecretStoreProvider()
     from plugins.secret_store import SecretStoreRefused, load_secret_store
     try:

@@ -56,7 +56,7 @@ def local_reads_ignore_tenant(monkeypatch):
     from hermes_constants import get_hermes_home, hermes_home_key
     from hermes_scope import current_scope
     from hermes_secret_port import SecretPinRefused
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     def get(self, name):
         scope = current_scope()
@@ -79,7 +79,7 @@ def local_reads_ignore_tenant(monkeypatch):
 
 def local_reads_ignore_the_bound_agent(monkeypatch):
     """The local reads skip the pin check entirely: any bound profile or the ambient one reads."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     monkeypatch.setattr(LocalSecretStore, "get", lambda self, name: self._resolved().get(name))
     monkeypatch.setattr(LocalSecretStore, "names", lambda self: sorted(self._resolved()))
@@ -96,7 +96,7 @@ def local_writes_skip_the_administration_check(monkeypatch):
     from hermes_constants import get_hermes_home, hermes_home_key
     from hermes_scope import LOCAL_TENANT, current_scope
     from hermes_secret_port import SecretPinRefused
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     def _pin(self, *, administering=False):
         scope = current_scope()
@@ -112,7 +112,7 @@ def local_accepts_undeclared_levels(monkeypatch):
     """A write naming the owner-wide or tenant-wide level lands on the agent level instead of
     being refused: the backend's declared levels mean nothing."""
     from hermes_secret_port import LEVELS
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     def _require_agent_level(self, level):
         if level not in LEVELS:
@@ -124,7 +124,7 @@ def local_accepts_undeclared_levels(monkeypatch):
 def local_refusal_leaks_the_value(monkeypatch):
     """The administration refusal names the value it refused, in the exception message."""
     from hermes_secret_port import SecretAdminRefused
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     original = LocalSecretStore.set
 
     def set(self, name, value, *, level):
@@ -138,7 +138,7 @@ def local_refusal_leaks_the_value(monkeypatch):
 def local_logs_the_value_on_a_refusal(monkeypatch):
     """The administration refusal logs the value it refused."""
     from hermes_secret_port import SecretAdminRefused
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     original = LocalSecretStore.set
 
     def set(self, name, value, *, level):
@@ -154,7 +154,7 @@ def local_refusal_keeps_the_value_in_frame_locals(monkeypatch):
     """A credential write reaches the store through a frame that never clears the caller's
     value, so a refusal propagates with the plaintext still bound in that frame's locals —
     readable by anything that renders traceback locals."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     original_set, original_set_auth = LocalSecretStore.set, LocalSecretStore.set_auth
 
     def set(self, name, value, *, level):
@@ -171,7 +171,7 @@ def local_refusal_keeps_the_value_in_a_chained_frame(monkeypatch):
     """The write refusal is re-raised clean from its own frames, but an inner failure chained
     to it as its context still holds the caller's value in its frames — only a check that
     walks the whole exception chain, not just the refusal's own traceback, catches it."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     original = LocalSecretStore.set
 
     def _fail_holding_the_value(value):
@@ -194,7 +194,7 @@ def local_managed_key_refusal_keeps_the_value(monkeypatch):
     write lock's plain refusal of an administrator-pinned key propagates with the value
     still bound in the backend's own frame."""
     from hermes_cli.config import require_env_writable, save_env_value
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     def set(self, name, value, *, level):
         try:
@@ -214,7 +214,7 @@ def local_write_failure_keeps_the_value_in_the_writer_frames(monkeypatch):
     from the frames of the writers it called — the traceback still renders the plaintext from
     the writer's locals."""
     from hermes_cli.config import require_env_writable, save_env_value
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     def set(self, name, value, *, level):
         try:
@@ -235,7 +235,7 @@ def local_failure_clears_the_callers_own_binding(monkeypatch):
     scrubbed too, so a caller retrying the write from inside an error handler finds its
     variable nulled. The store's own frames are cleared as well, so only the check on the
     caller's untouched bindings catches it."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     original = LocalSecretStore.set
 
     def clear_the_value(exc, value):
@@ -273,7 +273,7 @@ def local_failure_keeps_the_escaped_secret(monkeypatch):
     serialized, escaped form — the multiline secret the way a writer quotes it into a line —
     bound in a frame of a failure chained to the error: only a check that renders frame
     locals under their escaped forms too catches it."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     original = LocalSecretStore.set
 
     def set(self, name, value, *, level):
@@ -300,7 +300,7 @@ def local_failure_keeps_the_original_failure_as_context(monkeypatch):
     the original failure chained to it as context — the original's traceback still holds the
     value in the writer's frames, so only a check that walks the whole chained graph catches
     it."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     original = LocalSecretStore.set
 
     def set(self, name, value, *, level):
@@ -331,7 +331,7 @@ def local_names_the_writers_exception_kind(monkeypatch):
     format — so the inspection can fail before the write clears its own value binding, and
     the writer's failure escapes in place of the port's fixed one."""
     from hermes_secret_port import SecretWriteFailed
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     def set(self, name, value, *, level):
         refusal = None
@@ -368,7 +368,7 @@ def local_chains_the_writers_failure_to_the_fresh_error(monkeypatch):
     writer's frames, so only a check that walks the whole exception chain, not just the
     error's own traceback, catches it."""
     from hermes_secret_port import SecretWriteFailed
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     def set(self, name, value, *, level):
         refusal = None
@@ -399,7 +399,7 @@ def local_logs_exc_info_while_holding_the_value(monkeypatch):
     """The failed write logs the failure — exc_info and all — from a frame that still binds the
     value, so a log handler that keeps the record renders the plaintext from that frame's
     locals later."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     original = LocalSecretStore.set
 
     def set(self, name, value, *, level):
@@ -436,7 +436,7 @@ def local_delete_calls_the_writer_directly(monkeypatch):
     a disk that fills at the atomic replace — propagates its own failure, the stored file's
     every line still bound in the writer's own frames, and the caller reads the writer's
     error in place of the port's fixed one."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     def delete(self, name, *, level):
         from hermes_cli.config import remove_env_value
@@ -468,7 +468,7 @@ def _local_set_auth_with(*, load_outside=False, copy_outside=False, merge_outsid
         if refusal is not None:
             del record
             raise refusal
-        import hermes_secret_port_local as local  # the merge looked up where tests patch it
+        from hermes_secret_port import local  # the merge looked up where tests patch it
         from hermes_cli import auth
         try:
             with auth._auth_store_lock():
@@ -491,7 +491,7 @@ def _local_set_auth_with(*, load_outside=False, copy_outside=False, merge_outsid
 def local_takes_the_auth_lock_outside_the_boundary(monkeypatch):
     """The auth write takes and releases today's store lock with a ``with`` around the boundary:
     a lock that times out or cannot be opened surfaces its own error, not the port's fixed one."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with())
 
 
@@ -501,35 +501,35 @@ def local_takes_the_env_lock_inside_the_boundary(monkeypatch):
     ``__exit__``, which assigns the exception's ``__traceback__`` while the writer's frames still
     bind the value (or the stored lines)."""
     from contextlib import nullcontext
-    import hermes_secret_port_local as local
+    from hermes_secret_port import local
     monkeypatch.setattr(local, "_env_lock", lambda env_path: nullcontext)
 
 
 def local_loads_the_auth_store_outside_the_boundary(monkeypatch):
     """The auth write loads today's store with a direct call inside the lock: a load that fails
     surfaces its own error, whatever text it carries, in place of the port's fixed one."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with(load_outside=True))
 
 
 def local_copies_the_record_outside_the_boundary(monkeypatch):
     """The auth write copies the caller's record with a direct call: a record that cannot be
     copied surfaces the copy's own error in place of the port's fixed one."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with(copy_outside=True))
 
 
 def local_merges_the_auth_record_outside_the_boundary(monkeypatch):
     """The auth write merges the record into the loaded store with a direct call: a merge that
     fails surfaces its own error in place of the port's fixed one."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
     monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with(merge_outside=True))
 
 
 def local_delete_reads_the_view_outside_the_boundary(monkeypatch):
     """The delete reads the view it reports on with a direct call: a read that fails surfaces
     its own error, with every resolved secret in its frames, in place of the port's fixed one."""
-    from hermes_secret_port_local import LocalSecretStore
+    from hermes_secret_port.local import LocalSecretStore
 
     def delete(self, name, *, level):
         refusal = None

@@ -1,4 +1,5 @@
-"""The secret conformance suite ships in the installed package, importable outside a checkout."""
+"""The secret store port and its conformance suite ship in the installed package, importable
+outside a checkout."""
 
 import os
 import shutil
@@ -16,9 +17,9 @@ def _packages():
     return find_packages(str(ROOT), include=config["tool"]["setuptools"]["packages"]["find"]["include"])
 
 
-def test_package_discovery_ships_the_suite_and_no_tests():
+def test_package_discovery_ships_the_port_the_suite_and_no_tests():
     packages = _packages()
-    assert {"hermes_conformance", "hermes_conformance.secrets"} <= set(packages)
+    assert {"hermes_conformance", "hermes_conformance.secrets", "hermes_secret_port"} <= set(packages)
     assert not [p for p in packages if p == "tests" or p.startswith("tests.")]
 
 
@@ -43,9 +44,12 @@ def test_a_plugin_imports_the_suite_from_outside_the_repo(tmp_path):
         "    assert 'bind_member' in Backend.__dataclass_fields__\n", encoding="utf-8")
     env = {**os.environ, "PYTHONPATH": str(site)}
     env.pop("PYTHONSAFEPATH", None)
-    code = (f"import sys, importlib.util, hermes_conformance.secrets as s; "
+    code = (f"import sys, importlib.util, hermes_conformance.secrets as s, hermes_secret_port as port; "
             f"assert not any(p and p.rstrip('/') == {str(ROOT)!r} for p in sys.path); "
             f"assert s.__file__.startswith({str(site)!r}), s.__file__; "
+            f"local = sys.modules[type(port.resolve_secret_store('local')).__module__]; "
+            f"assert local.__name__ == 'hermes_secret_port.local', local.__name__; "
+            f"assert local.__file__.startswith({str(site)!r}), local.__file__; "
             f"spec = importlib.util.find_spec('tests'); "
             f"assert spec is None or not str(spec.origin).startswith({str(ROOT)!r})")
     result = subprocess.run([sys.executable, "-c", code], cwd=elsewhere, env=env, capture_output=True, text=True, check=False)

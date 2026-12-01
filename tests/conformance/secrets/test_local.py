@@ -26,7 +26,7 @@ from hermes_conformance.secrets.suite import (
 )
 from hermes_scope import LOCAL_OWNER, Group, Principal, Scope, push_state
 from hermes_secret_port import SecretAdminRefused, SecretPinRefused, SecretWriteFailed
-from hermes_secret_port_local import LocalSecretStoreProvider
+from hermes_secret_port.local import LocalSecretStoreProvider
 
 #: The key the managed-key hook pins, as an administrator would (the managed ``.env`` defines
 #: it, so the write lock refuses changing it).
@@ -336,7 +336,7 @@ _WRITE_SEAMS = {"set": ("set", "hermes_cli.config.save_env_value"),
                 "set_auth": ("set_auth", "hermes_cli.auth._save_auth_store"),
                 "set_auth lock": ("set_auth", "hermes_cli.auth._auth_store_lock"),
                 "set_auth load": ("set_auth", "hermes_cli.auth._load_auth_store"),
-                "set_auth merge": ("set_auth", "hermes_secret_port_local._merge_own")}
+                "set_auth merge": ("set_auth", "hermes_secret_port.local._merge_own")}
 
 
 @pytest.mark.parametrize("kind", _HOSTILE_CHANNELS)

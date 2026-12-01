@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_scope import LOCAL_TENANT, current_scope
-from hermes_secret_port import (
+from hermes_secret_port.base import (
     LEVELS, SecretAdminRefused, SecretLevelRefused, SecretPinRefused, SecretStore, SecretStoreProvider,
     SecretWriteFailed, write_failure,
 )
@@ -99,7 +99,7 @@ class LocalSecretStore(SecretStore):
     format, and reading one must never be able to preempt the cleanup) — and once its except
     block has exited, dropping the failure and its traceback with it, it drops its own
     bindings of the writer and the value (or record) they carried and raises the port's
-    fixed error (:func:`hermes_secret_port.write_failure`) with ``from None``. The write
+    fixed error (:func:`~hermes_secret_port.base.write_failure`) with ``from None``. The write
     method's own bindings leave its frame as the error unwinds it, so every frame that held
     the plaintext is gone: the error's traceback holds only the boundary's frame, the write
     method's and the caller's — none of them binding anything.
@@ -166,7 +166,7 @@ class LocalSecretStore(SecretStore):
         errno, notes, group members, every attribute writer text — is never read and is gone
         with its traceback when the block exits. The value (or record) reached this frame
         only through *fn* and *args*, which are dropped before anything is raised, so the
-        fixed error :func:`hermes_secret_port.write_failure` builds — naming only the
+        fixed error :func:`~hermes_secret_port.base.write_failure` builds — naming only the
         operation and the key — is raised ``from None`` out of a frame binding nothing; the
         write method's own cleanup finishes as the error unwinds it.
         """

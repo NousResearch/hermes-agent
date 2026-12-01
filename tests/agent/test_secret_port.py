@@ -11,7 +11,7 @@ import textwrap
 import pytest
 
 from hermes_secret_port import SecretStoreProvider, resolve_secret_store
-from hermes_secret_port_local import LocalSecretStoreProvider
+from hermes_secret_port.local import LocalSecretStoreProvider
 
 _PLUGIN = '''
 from hermes_secret_port import SecretStoreProvider

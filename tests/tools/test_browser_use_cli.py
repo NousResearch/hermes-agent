@@ -824,7 +824,13 @@ class TestBrowserExec:
          "token; expression: document.body.innerText.split('", "js_call("),
         ("RuntimeError: JavaScript evaluation failed: ReferenceError: sel is not defined; expression: "
          "document.querySelector(sel).click()", 'js_call("(sel) => ...", sel)'),
-    ], ids=["syntax", "python-name-in-js"])
+        ("RuntimeError: JavaScript evaluation failed: ReferenceError: browser is not defined; expression: "
+         "browser.runtime.id", "page.goto(url)"),
+        ("NameError: name 'sync_playwright' is not defined", "`browser` / `page`"),
+        ("NameError: name 'links' is not defined", "agent_helpers.py"),
+        ("TypeError: object dict can't be used in 'await' expression", "drop `await`"),
+    ], ids=["syntax", "python-name-in-js", "extension-global-in-js", "playwright-import", "lost-variable",
+            "await"])
     def test_js_failure_carries_a_recovery_hint(self, tmp_path, monkeypatch, error, expected):
         cli = _fake_cli(tmp_path, f"cat > /dev/null\necho \"{error}\" >&2\nexit 1\n")
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])

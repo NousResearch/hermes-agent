@@ -790,9 +790,32 @@ _JS_FAILURE_HINTS = (
      "selector closed the literal early, or text was pasted into the JS with + / f-string. Fix: write the JS "
      "in a raw triple-quoted string (r\"\"\"...\"\"\") and pass every Python value through "
      "js_call(\"(sel, text) => ...\", sel, text), which sends each one as a JSON literal."),
+    (re.compile(r"JavaScript evaluation failed[^\n]*?ReferenceError: (browser|chrome|page|driver) is not defined"),
+     "`{0}` does not exist inside the page's JavaScript (it is an extension/automation global, not a DOM one). "
+     "Drive the browser from Python instead: page.goto(url), page.click(sel), page.evaluate(\"(s) => ...\", sel) "
+     "or the helpers (new_tab, js, js_call, cdp) — js() code sees only window/document."),
     (re.compile(r"JavaScript evaluation failed[^\n]*?ReferenceError: (\w+) is not defined"),
      "JS cannot see Python variables: if `{0}` is a Python name, pass it as an argument with "
      "js_call(\"({0}) => ...\", {0}) instead of writing it into the JS source."),
+)
+
+
+# Python-side failures of the same habits: a name from another automation library, a variable from a previous
+# call (fresh interpreter per call), or asyncio-style Playwright code against the synchronous helpers.
+_JS_FAILURE_HINTS += (
+    (re.compile(r"NameError: name '(playwright|sync_playwright|async_playwright|webdriver|By|Keys|"
+                r"Browser|Agent|asyncio_page)' is not defined"),
+     "`{0}` is not available: browser_exec is not Playwright/Selenium/browser-use. Use the pre-bound "
+     "synchronous aliases `browser` / `page` (page.goto, page.click, page.fill, page.evaluate, "
+     "page.wait_for_selector, page.content, page.screenshot) or the helpers (new_tab, js, js_call, cdp)."),
+    (re.compile(r"NameError: name '(\w+)' is not defined"),
+     "`{0}` is undefined. Python variables do NOT survive between browser_exec calls (fresh interpreter each "
+     "call; only the browser session and the workspace persist): recompute it in this call, read it back from a "
+     "file in $BH_AGENT_WORKSPACE, or define it in agent_helpers.py there (auto-imported every call)."),
+    (re.compile(r"can't be used in 'await' expression|'await' outside (?:async )?function|"
+                r"coroutine '[^']+' was never awaited"),
+     "The browser helpers and the `browser`/`page` aliases are synchronous: drop `await`/`async def`/"
+     "asyncio.run and call them directly (page.goto(url), not await page.goto(url))."),
 )
 
 
@@ -993,6 +1016,9 @@ _HELPERS_DIGEST = (
     "document.querySelector(s).click()\", sel)); write multi-line JS as a raw string r\"\"\"...\"\"\" so "
     "Python escapes (\\n, \\') stay JS escapes, "
     "fill_input(selector, text) types into inputs, click_at_xy(x, y) clicks viewport coordinates, "
+    "`browser`/`page` are synchronous Playwright-style aliases over these (page.goto, page.click(sel), "
+    "page.fill(sel, text), page.evaluate(fn, *args), page.wait_for_selector, page.content(), "
+    "page.set_extra_http_headers; no await), "
     "capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is raw CDP — "
     "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "
     "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "

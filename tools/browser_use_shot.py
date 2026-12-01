@@ -15,6 +15,7 @@ import io
 import json
 import logging
 import os
+import re
 import tempfile
 from typing import Any, Callable
 
@@ -122,6 +123,260 @@ def make_js_call(js: Callable[..., Any]) -> Callable[..., Any]:
     return js_call
 
 
+class _CallableStr(str):
+    """A str that also answers a call with itself: ``page.title`` (Selenium) and ``page.title()``
+    (Playwright) both work."""
+    def __call__(self) -> str:
+        return str(self)
+
+
+# A JS function expression (``function``, ``async``, ``(a, b) =>``, ``x =>``), not a plain expression.
+_JS_FUNCTION_RE = re.compile(r"^(?:async\s+)?(?:function\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)")
+_INTERNAL_URL_PREFIXES = ("chrome://", "chrome-untrusted://", "devtools://", "edge://", "chrome-extension://")
+_ELEMENT_INFO_JS = r"""(sel) => Array.from(document.querySelectorAll(sel)).map((e, i) => ({
+  index: i, tag: e.tagName.toLowerCase(), id: e.id || null, name: e.getAttribute('name'),
+  type: e.getAttribute('type'), href: e.href || e.getAttribute('href'), src: e.src || null,
+  value: ('value' in e) ? e.value : null, text: (e.innerText || e.textContent || '').trim().slice(0, 500)}))"""
+_CLICK_TARGET_JS = r"""(sel) => { const e = document.querySelector(sel); if (!e) return null;
+  e.scrollIntoView({block: 'center', inline: 'center'}); const r = e.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) { e.click(); return {clicked: true}; }
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2}; }"""
+
+
+class BrowserFacade:
+    """``browser`` / ``page``: Playwright/Selenium-style names over the browser-harness helpers, synchronous
+    (no ``await``). Models trained on those libraries reach for ``browser.goto(...)`` or ``page.click(...)``;
+    without these names the call dies with ``NameError: name 'browser' is not defined``. Every method looks the
+    helper up on the helpers module at call time, so Hermes' overrides and the agent's agent_helpers.py apply.
+    Any other helper is reachable as an attribute too (``browser.page_info()``, ``browser.cdp(...)``)."""
+
+    def __init__(self, helpers: Any):
+        object.__setattr__(self, "_h", helpers)
+
+    def _call(self, name: str, *args, **kwargs):
+        return getattr(self._h, name)(*args, **kwargs)
+
+    # --- navigation ---
+    def goto(self, url: str, wait_until: Any = "load", timeout: Any = None, **_ignored) -> dict:
+        """Navigate the attached tab (a fresh tab when it is a browser-internal page) and wait for load."""
+        try:
+            cur = (self._call("current_tab") or {}).get("url") or ""
+        except Exception:
+            cur = ""
+        if cur.startswith(_INTERNAL_URL_PREFIXES):
+            self._call("new_tab", url)
+        else:
+            self._call("goto_url", url)
+        if wait_until not in (None, False, "commit"):
+            self.wait_for_load_state(wait_until, timeout=timeout)
+        return self._call("page_info")
+
+    navigate = open = visit = get = goto
+
+    def reload(self, **kwargs) -> dict:
+        self._call("cdp", "Page.reload")
+        self.wait_for_load_state(kwargs.get("wait_until", "load"), timeout=kwargs.get("timeout"))
+        return self._call("page_info")
+
+    def go_back(self, **_ignored) -> None:
+        self._call("js", "history.back()")
+        self._call("wait_for_load")
+
+    def go_forward(self, **_ignored) -> None:
+        self._call("js", "history.forward()")
+        self._call("wait_for_load")
+
+    back, forward, refresh = go_back, go_forward, reload
+
+    # --- page state ---
+    @property
+    def url(self) -> _CallableStr:
+        return _CallableStr(self._call("js", "location.href") or "")
+
+    current_url = url
+
+    @property
+    def title(self) -> _CallableStr:
+        return _CallableStr(self._call("js", "document.title") or "")
+
+    def content(self) -> str:
+        return self._call("js", "document.documentElement.outerHTML") or ""
+
+    @property
+    def page_source(self) -> str:
+        return self.content()
+
+    def text(self) -> str:
+        return self._call("js", "document.body ? document.body.innerText : ''") or ""
+
+    # --- JS ---
+    def evaluate(self, expression: str, *args):
+        """Playwright ``page.evaluate``: a JS function expression gets ``args`` as JSON values; any other
+        expression is evaluated as-is."""
+        src = (expression or "").strip()
+        if args or _JS_FUNCTION_RE.match(src):
+            return self._call("js_call", src, *args)
+        return self._call("js", src)
+
+    execute_script = evaluate
+
+    # --- elements ---
+    def query_selector_all(self, selector: str) -> list:
+        """Every element matching ``selector`` as a plain dict (tag, id, name, type, href, src, value, text)."""
+        return self._call("js_call", _ELEMENT_INFO_JS, selector) or []
+
+    def query_selector(self, selector: str):
+        found = self.query_selector_all(selector)
+        return found[0] if found else None
+
+    def inner_text(self, selector: str, **_ignored):
+        return self._call("js_call", "(s) => { const e = document.querySelector(s); "
+                          "return e ? e.innerText : null }", selector)
+
+    text_content = inner_text
+
+    def inner_html(self, selector: str, **_ignored):
+        return self._call("js_call", "(s) => { const e = document.querySelector(s); "
+                          "return e ? e.innerHTML : null }", selector)
+
+    def get_attribute(self, selector: str, name: str, **_ignored):
+        return self._call("js_call", "(s, n) => { const e = document.querySelector(s); "
+                          "return e ? e.getAttribute(n) : null }", selector, name)
+
+    def is_visible(self, selector: str, **_ignored) -> bool:
+        return bool(self._call("wait_for_element", selector, timeout=0.01, visible=True))
+
+    def click(self, selector: str, timeout: Any = None, **_ignored) -> None:
+        """Real mouse click at the element's centre (scrolled into view); a zero-size element gets el.click()."""
+        if timeout:
+            self.wait_for_selector(selector, timeout=timeout)
+        target = self._call("js_call", _CLICK_TARGET_JS, selector)
+        if target is None:
+            raise RuntimeError(f"click: element not found: {selector!r}")
+        if not target.get("clicked"):
+            self._call("click_at_xy", target["x"], target["y"])
+
+    def fill(self, selector: str, value: Any, timeout: Any = None, **_ignored) -> None:
+        self._call("fill_input", selector, str(value), timeout=_seconds(timeout) if timeout else 0.0)
+
+    def type(self, selector: str, text: Any, **_ignored) -> None:
+        self._call("fill_input", selector, str(text), clear_first=False)
+
+    send_keys = type
+
+    def press(self, selector_or_key: str, key: Any = None, **_ignored) -> None:
+        """``press("Enter")`` or Playwright's ``press(selector, "Enter")`` (focuses the element first)."""
+        if key is None:
+            return self._call("press_key", selector_or_key)
+        self._call("js_call", "(s) => { const e = document.querySelector(s); if (e) e.focus() }", selector_or_key)
+        return self._call("press_key", key)
+
+    def select_option(self, selector: str, value: Any, **_ignored) -> None:
+        self._call("js_call", "(s, v) => { const e = document.querySelector(s); if (!e) throw new Error("
+                   "'select_option: element not found: ' + s); e.value = v; "
+                   "e.dispatchEvent(new Event('input', {bubbles: true})); "
+                   "e.dispatchEvent(new Event('change', {bubbles: true})) }", selector, str(value))
+
+    def set_input_files(self, selector: str, files: Any, **_ignored) -> None:
+        self._call("upload_file", selector, files)
+
+    # --- waiting ---
+    def wait_for_selector(self, selector: str, timeout: Any = 10000, state: str = "attached", **_ignored) -> dict:
+        """Playwright semantics: ``timeout`` in ms, raises TimeoutError when the element never shows up."""
+        if not self._call("wait_for_element", selector, timeout=_seconds(timeout, 10.0),
+                          visible=state == "visible"):
+            raise TimeoutError(f"wait_for_selector: {selector!r} not found within {_seconds(timeout, 10.0):g}s")
+        return self.query_selector(selector) or {}
+
+    def wait_for_load_state(self, state: Any = "load", timeout: Any = None, **_ignored) -> bool:
+        if state == "networkidle":
+            return self._call("wait_for_network_idle", timeout=_seconds(timeout, 10.0))
+        return self._call("wait_for_load", timeout=_seconds(timeout, 15.0))
+
+    def wait_for_timeout(self, ms: Any) -> None:
+        self._call("wait", float(ms) / 1000.0)
+
+    # --- capture / network ---
+    def screenshot(self, path: Any = None, full_page: bool = False, **_ignored) -> str:
+        return self._call("capture_screenshot", path, full=full_page)
+
+    save_screenshot = screenshot
+
+    def cookies(self, *urls: str) -> list:
+        params = {"urls": list(urls)} if urls else {}
+        return self._call("cdp", "Network.getCookies", **params).get("cookies", [])
+
+    get_cookies = cookies
+
+    def add_cookies(self, cookies: list) -> None:
+        self._call("cdp", "Network.setCookies", cookies=list(cookies))
+
+    def set_extra_http_headers(self, headers: dict) -> None:
+        """Send these headers on every request of the attached tab (until changed)."""
+        self._call("cdp", "Network.enable")
+        self._call("cdp", "Network.setExtraHTTPHeaders", headers={str(k): str(v) for k, v in headers.items()})
+
+    def set_user_agent(self, user_agent: str) -> None:
+        self._call("cdp", "Network.setUserAgentOverride", userAgent=str(user_agent))
+
+    def request(self, url: str, headers: Any = None, timeout: float = 20.0) -> str:
+        """Plain HTTP GET outside the browser (the harness's http_get)."""
+        return self._call("http_get", url, headers=headers, timeout=timeout)
+
+    # --- tabs / lifecycle ---
+    def new_page(self, url: Any = None, **_ignored) -> "BrowserFacade":
+        self._call("new_tab", url or "about:blank")
+        if url:
+            self._call("wait_for_load")
+        return self
+
+    new_tab = new_page
+
+    def new_context(self, **_ignored) -> "BrowserFacade":
+        return self
+
+    @property
+    def pages(self) -> list:
+        return [self]
+
+    contexts = pages
+
+    def tabs(self) -> list:
+        return self._call("list_tabs", include_chrome=False)
+
+    def close(self, *_args, **_kwargs) -> None:
+        """No-op: the browser session outlives this call on purpose (close a tab with close_tab())."""
+
+    quit = close
+
+    def __getattr__(self, name: str):
+        helpers = object.__getattribute__(self, "_h")
+        value = getattr(helpers, name, None) if not name.startswith("_") else None
+        if callable(value):
+            return value
+        raise AttributeError(
+            f"browser/page has no {name!r}. These are Hermes' synchronous Playwright-style aliases over the "
+            "browser_exec helpers (no await, no Playwright/Selenium objects): goto, title, url, content, text, "
+            "evaluate, click, fill, type, press, wait_for_selector, wait_for_load_state, query_selector_all, "
+            "inner_text, get_attribute, screenshot, cookies, set_extra_http_headers, new_page, close; plus every "
+            "helper (page_info, js, js_call, cdp, new_tab, fill_input, click_at_xy, capture_screenshot, ...).")
+
+    def __repr__(self) -> str:
+        return "<browser_exec browser/page alias: sync Playwright-style methods over the harness helpers>"
+
+
+def _seconds(timeout: Any, default: float = 10.0) -> float:
+    """Playwright timeouts are milliseconds; small numbers are taken as seconds already."""
+    if timeout is None:
+        return default
+    t = float(timeout)
+    return t / 1000.0 if t > 100 else t
+
+
+# Names a model reaches for from Playwright / browser-use / Selenium habits, bound to the one facade.
+FACADE_NAMES = ("browser", "page", "context", "tab", "driver")
+
+
 def _is_harness_helper(fn: Any) -> bool:
     """True for the harness's own helper; a same-named function from the agent's workspace
     ``agent_helpers.py`` (loaded into the helpers module at import) is the agent's choice."""
@@ -163,11 +418,23 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     # A js_call the agent's workspace agent_helpers.py already defines is the agent's choice.
     if not callable(getattr(helpers, "js_call", None)):
         helpers.js_call = make_js_call(helpers.js)
+    # Playwright/Selenium-style names; one the agent's agent_helpers.py defines is left alone.
+    facade = BrowserFacade(helpers)
+    for name in FACADE_NAMES:
+        if getattr(helpers, name, None) is None:
+            setattr(helpers, name, facade)
 
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
+# The harness exec()s the agent's code as "<string>", the same name `python -c` gives this launcher, so a
+# traceback quoted the LAUNCHER's lines next to the agent's line numbers (seen live: a NameError on `browser`
+# pointed at "spec = importlib..."). The launcher reads stdin itself and registers the agent's code under
+# "<string>" so tracebacks quote the agent's own lines; the harness then reads the same code back from stdin.
 _LAUNCHER = """\
-import importlib.util, runpy
+import importlib.util, io, linecache, runpy, sys
+if not sys.stdin.isatty():
+    _code = sys.stdin.read(); sys.stdin = io.StringIO(_code)
+    linecache.cache['<string>'] = (len(_code), None, _code.splitlines(True), '<string>')
 spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r})
 shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
 import browser_harness.helpers

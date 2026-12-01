@@ -1,6 +1,6 @@
 import pytest
 
-from hermes_cli.secret_prompt import _collect_masked_input, masked_secret_prompt
+from hermes_cli.secret_prompt import _collect_masked_input, _posix_key_reader, masked_secret_prompt
 
 
 def _run_collect(chars: str):
@@ -84,3 +84,18 @@ def test_masked_prompt_on_a_terminal_keeps_key_sequences_out_of_the_secret(monke
         finally:
             for fd in (master, slave, out_master, out_slave):
                 os.close(fd)
+
+
+@pytest.mark.parametrize(("keys", "outcome"), [
+    ("ab\x1b[\x03", KeyboardInterrupt), ("ab\x1b[1;\x03", KeyboardInterrupt), ("ab\x1bO\x03", KeyboardInterrupt),
+    ("ab\x1b[", EOFError), ("ab\x1b[1\r", "ab"), ("ab\x1b[\rzz", "ab"),
+])
+def test_a_truncated_key_sequence_never_swallows_ctrl_c_enter_or_eof(keys, outcome):
+    """A control key after an incomplete escape sequence still cancels, submits or ends the prompt."""
+    chars = iter(keys)
+    read_key = _posix_key_reader(lambda: next(chars, ""))
+    if isinstance(outcome, str):
+        assert _collect_masked_input(read_key, lambda _t: None, "API key: ") == outcome
+    else:
+        with pytest.raises(outcome):
+            _collect_masked_input(read_key, lambda _t: None, "API key: ")

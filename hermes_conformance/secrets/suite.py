@@ -575,9 +575,11 @@ class SecretPinningConformance:
             # Every field a structured collector keeps — the message, its arguments, any ``extra``.
             fields = {name: held for name, held in vars(kept).items() if name != "exc_info"}
             texts = [kept.getMessage(), *_rendered_texts(fields)]
-            for logged in _linked_exceptions(kept.exc_info[1] if kept.exc_info else None):
-                texts += _rendered_texts({"args": logged.args, **vars(logged)})  # its payload,
-                assert_no_frame_holds(logged, marker)  # and its frames
+            logged = kept.exc_info[1] if kept.exc_info else None
+            for linked in _linked_exceptions(logged):  # the payload of each exception linked to it,
+                texts += _rendered_texts({"args": linked.args, **vars(linked)})
+            if logged is not None:
+                assert_no_frame_holds(logged, marker)  # and, in one walk of the same links, every frame
             for text in texts:
                 leaked = next((form for form in _plaintext_forms(marker) if form in text), None)
                 assert leaked is None, f"a kept log record holds the value: {text!r}"

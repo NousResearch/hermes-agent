@@ -51,12 +51,16 @@ class LocalSecretStore(SecretStore):
     that can fail (the pin, the level, today's write lock) runs before the value (or record)
     is bound in any frame below the write method, and the write itself — the only code that
     binds the value — runs through :meth:`_run_writer`, the one boundary this class puts
-    around every writer it calls. The boundary's ``try`` sits inside any context manager the
-    write holds (today's auth store lock, held across the load, the merge and the save), so
-    a writer's failure is caught before the lock's machinery unwinds it: an ``__exit__``
-    hands the exception it is given to the generator it wraps and assigns its
-    ``__traceback__``, and a hostile writer's attribute hook would otherwise run right there,
-    while the record is still bound in the frames being unwound. The boundary records only
+    around every writer it calls. The boundary's ``try`` sits inside every context manager
+    this backend holds around a writer (today's auth store lock, held across the load, the
+    merge and the save), so a writer's failure is caught before the lock's machinery unwinds
+    it: an ``__exit__`` hands the exception it is given to the generator it wraps and assigns
+    its ``__traceback__``, and a hostile writer's attribute hook would otherwise run right
+    there, while the record is still bound in the frames being unwound. Today's ``.env``
+    writers (``save_env_value``, ``remove_env_value``) take their own file lock inside
+    themselves, so that lock's exit is part of the writer: it re-raises the failure without
+    reading or logging it, and the boundary still receives it unread, but an attribute hook on
+    the writer's own exception would run there. The boundary records only
     that the write failed — it never reads the writer's exception, whose every attribute is
     text the failing code chose and a channel a hostile writer can carry the value through
     (an errno property that raises with the value it saw, an errno too large for Python to
@@ -120,9 +124,9 @@ class LocalSecretStore(SecretStore):
         """The one boundary every writer call crosses — today's ``save_env_value`` /
         ``remove_env_value``, the ``hermes_cli.auth`` store's load, merge and save, the copy
         of the record a write files: the only method that calls a writer, always from inside
-        any lock the write holds, so a writer's failure is caught before it reaches a context
-        manager's ``__exit__`` — a hostile exception's attribute hook must never be evaluated
-        while the value (or record) is still bound in a frame below this one. The handler
+        any lock this backend takes around it, so a writer's failure is caught before it
+        reaches that lock's ``__exit__`` (a lock the writer takes inside itself, as the ``.env``
+        writers do, is the writer's own code; see the class docstring). The handler
         records only that the write failed: the writer's exception — its message, type,
         errno, notes, group members, every attribute writer text — is never read and is gone
         with its traceback when the block exits. The value (or record) reached this frame

@@ -41,10 +41,11 @@ that can fail — the pin, the level, the write lock, the store a record's write
 runs BEFORE the value (or record) is bound in any frame below the port's own write method,
 and the write itself — the only code that binds the value — runs through the backend's one
 writer boundary, the private helper that calls every writer: its ``try`` sits inside any
-lock the write holds, so a writer's failure is caught before a context manager's ``__exit__``
-is handed it (an ``__exit__`` assigns the exception's ``__traceback__``, and a hostile
-writer's attribute hook would otherwise run while the record is still bound in the frames
-being unwound), and the boundary calls nothing that logs with the live exception
+lock the backend takes around a writer, so a writer's failure is caught before that lock's
+``__exit__`` is handed it (an ``__exit__`` assigns the exception's ``__traceback__``, and a
+hostile writer's attribute hook would otherwise run while the record is still bound in the
+frames being unwound; a lock a writer takes inside itself is the writer's own code), and the
+boundary calls nothing that logs with the live exception
 (``exc_info``): another component's log handler may keep the record and render its
 traceback frames later. The port's own refusals keep the messages the port wrote for them,
 and any other failure of the write — whatever the backend or its writers raised,
@@ -169,8 +170,8 @@ class SecretStore(ABC):
         pass over frames it does not own: every load and validation that can fail runs before
         *value* is bound in any frame below this method, and the write itself — the only code
         that binds *value* — runs through the backend's one writer boundary, the private helper
-        that calls every writer, its ``try`` inside any lock the write holds, so a writer's
-        failure is caught before a context manager's ``__exit__`` is handed it (an ``__exit__``
+        that calls every writer, its ``try`` inside any lock the backend takes around it, so a
+        writer's failure is caught before that lock's ``__exit__`` is handed it (an ``__exit__``
         assigns the exception's ``__traceback__``, and a hostile writer's attribute hook would
         otherwise run while the value is still bound in the frames being unwound) and nothing
         on the write path logs with the live exception (a log handler may keep the record and

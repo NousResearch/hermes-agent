@@ -1032,7 +1032,7 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
         cached = _endpoint_model_metadata_cache.get(memo_key)
         if cached is not None and (time.time() - _endpoint_model_metadata_cache_time.get(memo_key, 0)) < _ENDPOINT_MODEL_CACHE_TTL:
             return cached
-        memo = _endpoint_disk_cache_get(_endpoint_disk_slot(memo_key)) if not local else None
+        memo = _endpoint_disk_cache_get(disk_slot) if not local and (disk_slot := _endpoint_disk_slot(memo_key)) else None
         if memo is not None:
             return _remember_endpoint_models(memo_key, memo)
     # Blackholed: return empty WITHOUT caching so it is retried once the entry expires.
@@ -1069,8 +1069,8 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
             if any(m.get("owned_by") == "llamacpp" for m in payload.get("data", []) if isinstance(m, dict)):
                 with contextlib.suppress(Exception):
                     _apply_llamacpp_props(cache, request_candidate, headers, verify)
-            if cache and not local:
-                _endpoint_disk_cache_put(_endpoint_disk_slot(memo_key), cache)
+            if cache and not local and (disk_slot := _endpoint_disk_slot(memo_key)):
+                _endpoint_disk_cache_put(disk_slot, cache)
             return _remember_endpoint_models(memo_key, cache)
         except Exception as exc:
             last_error = exc

@@ -207,6 +207,11 @@ def worker_history(holder, conn, sid, payload):
     display = payload['include_compacted'] and not payload['include_inactive']
     rows = conn.execute(_lineage_rows_sql(
         f'{"session_id, compacted, display_order, " if display else ""}{_CONVERSATION_ROW_COLUMNS}', ids, active), ids).fetchall()
+    if not display:
+        # Model-restore parity with get_messages_as_conversation: a HELD row
+        # (desktop intake screen; the turn never ran) never feeds a model.
+        from persistence.sqlite.conversation._store.messages import HELD_ROW_DISPLAY_KIND
+        rows = [r for r in rows if r["display_kind"] != HELD_ROW_DISPLAY_KIND]
     if display:  # the owner's display reads' rule: a message whose newest copy was removed stays hidden
         rows = _with_removed_identities(view, rows, ids)
     if payload['include_compacted']:

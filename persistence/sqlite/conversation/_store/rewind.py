@@ -180,12 +180,13 @@ def plan_user_turn_rewind(
     from session_rules.turns import _is_ephemeral_scaffolding
 
     expected_active_ids = get_active_message_ids(holder, session_id)
-    stored = get_messages_as_conversation(holder, session_id, include_row_ids=True)
+    stored = get_messages_as_conversation(holder, session_id, include_row_ids=True, include_held=True)
     # Live replay (the pre-request repair, a resume) merges a stored ``user;user`` pair — an ask whose turn
     # ended with no reply, then the next ask — into ONE turn while both rows stay stored. Address turns on
     # that same repaired projection or the warm history is a turn short of the transcript forever
     # (#115493); the merged turn keeps the first row's identity, so the rewind starts at that row.
-    durable = get_messages_as_conversation(holder, session_id, include_row_ids=True, repair_alternation=True)
+    durable = get_messages_as_conversation(holder, session_id, include_row_ids=True, repair_alternation=True,
+                                           include_held=True)
     durable_user = _user_indices(durable)
     if user_ordinal < 0:
         user_ordinal = max(len(durable_user) + user_ordinal, 0)

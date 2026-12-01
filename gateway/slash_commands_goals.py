@@ -54,6 +54,19 @@ class GatewayGoalCommandsMixin:
                 return t("gateway.goal.gate_add_admin_only")
             return None
 
+        # W1 cycle 1i: the goal directive is viewer text that reaches the
+        # model as enqueued turns (and persists across them) - screen it
+        # before anything is dispatched or enqueued.
+        from gateway.desktop_screen import side_agent_gate_notice_async
+        goal_args = (event.get_command_args() or "").strip()
+        if goal_args:
+            notice = await side_agent_gate_notice_async(
+                None,
+                str(getattr(mgr, "session_id", "") or ""),
+                [goal_args], "desktop-side-goal")
+            if notice:
+                return notice
+
         def dispatch():
             return dispatch_goal_command(
                 mgr, event.get_command_args() or "", authorize_gate=authorize_gate,
@@ -117,6 +130,7 @@ class GatewayGoalCommandsMixin:
         except Exception as exc:
             logger.debug("goal %s failed: %s", label, exc)
 
+
     def _idle_cached_agent_or_error(self, event: MessageEvent, verb: str):
         """``(session_key, cached_agent, None)`` for /refine and /review, or ``(_, _, error_text)``:
         both need a cached agent from a completed turn and refuse while a run is in flight.
@@ -159,6 +173,16 @@ class GatewayGoalCommandsMixin:
             return error
         if not snapshot:
             return t("gateway.refine.empty")
+        # W1 cycle 1h r4 (round-3 F2): the focus is viewer text that becomes
+        # the review agent's instructions - screen it before ANY spawn
+        # (cached-agent and cold paths; gateway WS is a Desktop transport).
+        from gateway.desktop_screen import side_agent_gate_notice_async
+        notice = await side_agent_gate_notice_async(
+            None,
+            str(getattr(agent, "session_id", "") or session_id or quick_key or ""),
+            [args], "desktop-side-refine", agent=agent)
+        if notice:
+            return notice
         try:
             if agent is None:
                 from gateway.session_cold_review import start_cold_refine
@@ -194,6 +218,15 @@ class GatewayGoalCommandsMixin:
             error = None
         if error:
             return error
+        # W1 cycle 1h r4 (round-3 F2): /review <focus> is viewer text that
+        # becomes the reviewer subagent's goal - screen it before dispatch.
+        from gateway.desktop_screen import side_agent_gate_notice_async
+        notice = await side_agent_gate_notice_async(
+            None,
+            str(getattr(agent, "session_id", "") or cold_session_id or quick_key or ""),
+            [args], "desktop-side-review", agent=agent)
+        if notice:
+            return notice
         from tools.approval_context import reset_current_session_key, set_current_session_key
 
         def _dispatch():
@@ -219,6 +252,7 @@ class GatewayGoalCommandsMixin:
         from agent.review_engine import format_dispatch_note
         return format_dispatch_note(result, args)
 
+
     async def _handle_loop_command(self, event: MessageEvent) -> str:
         """Handle /loop — recurring in-session wakeups, via ``dispatch_loop_command`` (CLI mirror)."""
         try:
@@ -238,6 +272,24 @@ class GatewayGoalCommandsMixin:
         if not sid:
             return t("gateway.loop.no_session")
         mgr = LoopManager(session_id=sid)
+
+        # W1 cycle 1i (r2): the loop prompt is viewer text persisted by
+        # dispatch_loop_command and re-injected on every tick as an ordinary
+        # user turn - screen the set form BEFORE dispatch. Control verbs
+        # (status/pause/resume/stop/clear/cancel/help) carry no model text.
+        # (Upstream retired /heartbeat into "/loop ... --later --forever" and
+        # /subgoal into "/goal add", so this gate - with _handle_goal_command's
+        # desktop-side-goal gate - now covers those viewer-text paths too.)
+        loop_args = (event.get_command_args() or "").strip()
+        if loop_args and loop_args.lower() not in {
+            "status", "pause", "resume", "stop", "clear", "cancel",
+            "help", "--help", "-h",
+        }:
+            from gateway.desktop_screen import side_agent_gate_notice_async
+            notice = await side_agent_gate_notice_async(
+                None, sid, [loop_args], "desktop-side-loop")
+            if notice:
+                return notice
 
         # New loops capture the event's routing so the idle loop-wakeup watcher can inject ticks
         # here after a restart; best-effort, empty fields dropped. ``profile`` pins the wakeup to this

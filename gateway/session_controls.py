@@ -848,6 +848,15 @@ class AuthorityConnection:
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
+        # W1 desktop intake screen: gating now lives at the shared
+        # choke point (SessionAuthority._submit via
+        # gateway/desktop_screen.py authority_gate) - every viewer
+        # submit surface, including this one, funnels through that
+        # admission (the per-surface hook here missed the desktop
+        # app's own serve backend, found by the owner's 17 Nov live
+        # test). Upstream's submission() path reaches the same
+        # authority.submit -> _submit funnel, so the choke point
+        # still covers this surface after the merge.
         submission = self.submission(ref, params)  # an attached viewer's well-formed input only
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox

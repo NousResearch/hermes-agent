@@ -579,7 +579,9 @@ def _export_trace(store, args, filters):
 
     def _render_trace(sid):
         meta = store.sessions.get(sid)
-        messages = [message.as_openai_message() for message in store.messages.read_conversation(sid)]
+        from persistence.conversation.messages import ConversationRequest
+        messages = [message.as_openai_message() for message in store.messages.read_conversation(
+            sid, ConversationRequest(include_held=True))]
         if not messages:
             return None
         model = (meta.model if meta else None) or ""

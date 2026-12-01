@@ -441,6 +441,25 @@ def set_latest_matching_message_display_kind(holder: StoreHolder, session_id: st
     return holder._execute_write(_do)
 
 
+def set_message_display_kind(holder: StoreHolder, session_id: str, row_id: int, display_kind: str) -> int:
+    """W1 desktop intake screen: stamp ONE known active row's ``display_kind`` (id-addressed,
+    idempotent, returns the affected row count). When a hold stops a turn AFTER its submit-time
+    user row was persisted, the row is marked ``HELD_ROW_DISPLAY_KIND`` so model-restore reads
+    skip it (the turn never ran; the text must not ride into a later turn's context through the
+    transcript) while display reads keep it for the UI. The durable row itself is never modified
+    beyond the kind stamp."""
+    if not session_id or isinstance(row_id, bool) or not isinstance(row_id, int) or row_id <= 0:
+        return 0
+    if not isinstance(display_kind, str) or not display_kind.strip():
+        return 0
+
+    def _do(conn):
+        return conn.execute("UPDATE messages SET display_kind = ? WHERE id = ? AND session_id = ? AND active = 1",
+                            (display_kind, row_id, session_id)).rowcount
+
+    return holder._execute_write(_do)
+
+
 def _reaction_list(holder: StoreHolder, meta: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
     """Well-formed (dict) reactions stored under ``REACTIONS_METADATA_KEY``."""
     reactions = (meta or {}).get(REACTIONS_METADATA_KEY)
@@ -1501,19 +1520,33 @@ def _display_set(holder: StoreHolder, sql: str, session_ids: list[str]) -> list[
     return _in_one_read(holder, read)
 
 
+# W1 desktop intake screen (cycle 1e): display kind stamped on a user row whose turn was HELD by
+# the desktop intake screen before it ran; the model never answered, so model-restore reads skip
+# the row while display reads keep it for the UI.
+HELD_ROW_DISPLAY_KIND = "desktop_screen_hold"
+
+
 def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_ancestors: bool = False,
                                  include_inactive: bool = False, repair_alternation: bool = False,
                                  include_row_ids: bool = False,
-                                 include_compacted: bool = False) -> list[dict[str, Any]]:
+                                 include_compacted: bool = False,
+                                 include_held: bool = False) -> list[dict[str, Any]]:
     """Load messages in OpenAI format. ``include_compacted`` (deduped display history) is for DISPLAY reads
     only: the model-fed restore must not regrow what compaction summarized away. ``repair_alternation``
     repairs the loaded list for LIVE REPLAY callers (a durable ``user;user`` pair would re-trigger the
     per-request repair forever), preserving summary markers before repair so derivative context
-    cannot merge with an original user turn; the stored transcript is never mutated."""
+    cannot merge with an original user turn; the stored transcript is never mutated. Rows marked
+    ``HELD_ROW_DISPLAY_KIND`` (a desktop-intake-screen hold: the turn never ran, the model never
+    answered) are skipped by every MODEL-RESTORE read (``include_compacted`` unset) - held text must
+    not ride into a later turn's context through the transcript - while display reads keep them so
+    the UI still shows the user's send with its failed bubble; ``include_held`` is the explicit
+    display-side opt-in (reconnect render, rewind picker, trace export)."""
     display = include_compacted and not include_inactive  # removed rows too: see drop_removed
     rows = _fetch_conversation_rows(holder,
         _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id],
         _active_clause(include_inactive, include_compacted), with_session_id=False, with_compacted=display)
+    if not display and not include_held:
+        rows = [r for r in rows if r["display_kind"] != HELD_ROW_DISPLAY_KIND]
     if include_compacted:
         rows = _dedupe_display_generations(holder, rows, drop_removed=display)
     return _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=include_ancestors,
@@ -1673,7 +1706,10 @@ def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list
     # never LLM input: a resuming surface that fed it to the agent would count it in the history
     # and send a prefix the previous process never sent.
     model_history = _rows_to_conversation(holder,
-        [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"],
+        [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"
+         # W1 desktop intake screen: a HELD row (the turn never ran) never
+         # feeds the resumed model context; the display projection keeps it.
+         and r["display_kind"] != HELD_ROW_DISPLAY_KIND],
         session_id=session_id,
         include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
     display_history = _rows_to_conversation(holder,

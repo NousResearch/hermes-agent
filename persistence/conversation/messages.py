@@ -523,12 +523,13 @@ class CooldownSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class ConversationRequest:
-    """How ``read_conversation`` shapes the replay projection: the ``view``, whether to read the compression lineage root to tip (``include_lineage``), whether to run the role-alternation repair (which also keeps the ``_compressed_summary`` marker), and whether to stamp ``_row_id``."""
+    """How ``read_conversation`` shapes the replay projection: the ``view``, whether to read the compression lineage root to tip (``include_lineage``), whether to run the role-alternation repair (which also keeps the ``_compressed_summary`` marker), whether to stamp ``_row_id``, and whether a read keeps desktop-intake-screen HELD rows visible (``include_held``: display-side opt-in only - model-restore reads always skip them)."""
 
     view: TranscriptView = TranscriptView.ACTIVE
     include_lineage: bool = False
     repair_alternation: bool = False
     include_row_ids: bool = False
+    include_held: bool = False
 
 
 # Replay dict keys after role, content and the born-durable marker, in emission order, with the record field each maps to.

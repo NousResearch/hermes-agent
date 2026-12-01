@@ -1900,7 +1900,8 @@ def _(rid, params: dict, session: dict) -> dict:
                     # stamp, so an unstamped read here silently strips the one durable address clients can
                     # use. See #87059.
                     history = [m.as_openai_message() for m in persistence.messages.read_conversation(
-                        row_session, ConversationRequest(include_lineage=True, include_row_ids=True))]
+                        row_session, ConversationRequest(include_lineage=True, include_row_ids=True,
+                                                         include_held=True))]
     return _ok(rid, {"count": len(history), "messages": _history_to_messages(history, profile_home=session.get("profile_home"))})
 
 

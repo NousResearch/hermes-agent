@@ -220,7 +220,7 @@ def test_lease_and_guard_refusals_keep_the_store_texts_their_classification_read
 def test_authority_refusal_is_the_one_refusal_name_with_bounded_one_line_detail():
     import persistence
     from persistence.core import errors
-    assert not hasattr(persistence, "RuntimeStoreError") and not hasattr(errors, "RuntimeStoreError")
+    assert not hasattr(persistence, "AuthorityRefusal") and not hasattr(errors, "AuthorityRefusal")
     refusal = AuthorityRefusal("invalid_params", field="a\nb", detail="x" * 500)
     assert (str(refusal), refusal.reason, refusal.field) == ("invalid_params", "invalid_params", "a b")
     assert len(refusal.detail) == 160

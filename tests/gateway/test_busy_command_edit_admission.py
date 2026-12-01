@@ -20,7 +20,7 @@ async def test_edited_busy_command_is_queued_as_its_own_turn(monkeypatch, comman
                            what='the edited command to be admitted')
     rig.finish.set()
     await async_wait_until(lambda: [m for m, _ in rig.order].count('C') >= 2, timeout=15, what='both turns to run')
-    assert not [s for s in rig.sent if 'admission_conflict' in s or 'RuntimeStoreError' in s], rig.sent
+    assert not [s for s in rig.sent if 'admission_conflict' in s or 'AuthorityRefusal' in s], rig.sent
     assert _rows(rig) == ['A', 'C', 'C:edit:u101'], _rows(rig)
 
 
@@ -60,6 +60,6 @@ async def test_edited_goal_kickoff_is_admitted_as_its_own_turn(monkeypatch):
                                                   source=source, message_id='G', edit_revision=revision))
         await async_wait_until(lambda: len(ran) >= turns and idle() or any('admission_conflict' in s for s in sent),
                                what=f'{text} kicked off')
-    assert not [s for s in sent if 'admission_conflict' in s or 'RuntimeStoreError' in s], sent
+    assert not [s for s in sent if 'admission_conflict' in s or 'AuthorityRefusal' in s], sent
     assert _rows(rig) == ['H', 'G', 'G:edit:u7'], _rows(rig)
     assert 'write a sonnet' in ran[-1], ran

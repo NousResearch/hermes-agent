@@ -5435,7 +5435,7 @@ export const deOverrides = {
     secretSendFailed: 'Geheimnis konnte nicht gesendet werden',
     sudoTitle: 'Administrator-Passwort',
     sudoDesc:
-      'Hermes benötigt Ihr Sudo-Passwort, um einen privilegierten Befehl auszuführen. Es wird nur an Ihren lokalen Agenten gesendet.',
+      'Prüfen Sie den Befehl, bevor Sie Ihr sudo-Passwort eingeben. Das Modell sieht es nie: Hermes behält es im Arbeitsspeicher und übergibt es an sudo für diesen Befehl und jeden weiteren sudo-Befehl in dieser Sitzung.',
     sudoCommandUnavailable:
       'Dieser Agent hat den Befehl nicht mitgeliefert. Brechen Sie ab, wenn Sie ihn im Gespräch nicht überprüfen können.',
     sudoInstallDesc:

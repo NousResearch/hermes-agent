@@ -2367,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "contraseña de sudo"
     sudo_timeout: "⏱ Tiempo agotado — continuando sin sudo"
-    sudo_received: "✓ Contraseña recibida (guardada para la sesión)"
+    sudo_received: "✓ Contraseña recibida (guardada en memoria, reutilizada para sudo en esta sesión; nunca se muestra al modelo)"
     sudo_skipped: "⏭ Omitido"
     bell_unlock: "desbloquear {name}"
     stays_locked: "⏭ {name} sigue bloqueado"

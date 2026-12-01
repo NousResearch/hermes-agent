@@ -2384,7 +2384,7 @@ cli:
   secret:
     bell_sudo: "sudo jelszó"
     sudo_timeout: "⏱ Időtúllépés — folytatás sudo nélkül"
-    sudo_received: "✓ Jelszó megkapva (a munkamenetre eltárolva)"
+    sudo_received: "✓ Jelszó megkapva (a memóriában tárolva, újrahasználva a sudóhoz ebben a munkamenetben; a modell soha nem látja)"
     sudo_skipped: "⏭ Kihagyva"
     bell_unlock: "{name} feloldása"
     stays_locked: "⏭ {name} zárolva marad"

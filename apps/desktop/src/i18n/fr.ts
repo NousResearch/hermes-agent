@@ -5444,7 +5444,7 @@ export const frOverrides = {
     secretSendFailed: "Impossible d'envoyer le secret",
     sudoTitle: 'Mot de passe administrateur',
     sudoDesc:
-      "Hermes a besoin de votre mot de passe sudo pour exécuter une commande privilégiée. Il n'est envoyé qu'à votre agent local.",
+      "Vérifiez la commande avant de saisir votre mot de passe sudo. Le modèle ne le voit jamais : Hermes le garde en mémoire et le transmet à sudo pour cette commande et toute commande sudo ultérieure de cette session.",
     sudoCommandUnavailable:
       "Cet agent n'a pas fourni la commande. Annulez si vous ne pouvez pas la vérifier dans la conversation.",
     sudoInstallDesc:

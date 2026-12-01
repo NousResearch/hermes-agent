@@ -2367,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "sudo parolası"
     sudo_timeout: "⏱ Zaman aşımı — sudo olmadan devam ediliyor"
-    sudo_received: "✓ Parola alındı (oturum boyunca önbellekte)"
+    sudo_received: "✓ Parola alındı (bellekte tutulur, bu oturumdaki sudo için yeniden kullanılır; modele asla gösterilmez)"
     sudo_skipped: "⏭ Atlandı"
     bell_unlock: "{name} kilidini aç"
     stays_locked: "⏭ {name} kilitli kalıyor"

@@ -369,7 +369,7 @@ export const zhHantChat = {
     sudoSendFailed: '無法傳送 sudo 密碼',
     secretSendFailed: '無法傳送密鑰',
     sudoTitle: '管理員密碼',
-    sudoDesc: '輸入 sudo 密碼前，請先確認指令。密碼會傳送給執行指令的代理，並在本次工作階段中快取。',
+    sudoDesc: '輸入 sudo 密碼前，請先確認指令。模型永遠看不到密碼：Hermes 會將其保存在記憶體中，並在本次工作階段中將其傳給 sudo，用於此指令及之後的任何 sudo 指令。',
     sudoCommandUnavailable: '此代理未提供指令。如果無法在對話中確認，請取消。',
     sudoInstallDesc:
       'Hermes 需要您的 sudo 密碼，以在閘道主機上安裝 Bot Screen 套件（TigerVNC + Xfce）。它只會傳送到該主機。',

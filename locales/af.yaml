@@ -2367,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "sudo-wagwoord"
     sudo_timeout: "⏱ Tyd verstreke — gaan sonder sudo voort"
-    sudo_received: "✓ Wagwoord ontvang (vir sessie gekas)"
+    sudo_received: "✓ Wagwoord ontvang (in geheue gehou, hergebruik vir sudo in hierdie sessie; nooit aan die model gewys nie)"
     sudo_skipped: "⏭ Oorgeslaan"
     bell_unlock: "ontsluit {name}"
     stays_locked: "⏭ {name} bly gesluit"

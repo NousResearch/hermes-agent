@@ -1,7 +1,7 @@
 name: hunk-consent-guard
 title: Hunk Consent Guard
 repo: https://github.com/misakamikotoghr-5205/hermes-hackathon-plugins
-sha: "709f9404ea1c7d0d50fae50715fd0b864ccfe886"
+sha: "0149f9951047ee77f029c1d7bd47fb1c8bbc7bc7"
 subdir: hunk-consent-guard
 version: "1.0.0"
 description: >-
@@ -9,8 +9,10 @@ description: >-
   proposals, approve or reject individual hunks via `/hunk-desk` or `hermes hunk-desk`,
   automatically revoke approvals if the file's SHA-256 baseline drifts on disk, and record
   durable before/after rollback receipts in SQLite via `tool_execution` middleware.
-  Disclosure — reads target workspace files during `write_file`/`patch` execution and
-  explicit hunk proposal/apply/rollback commands; stores file snapshots (up to
+  Disclosure — local terminal backend only (refuses host reads/writes and skips middleware
+  capture on non-local sandboxes such as docker/ssh/modal); on local backends, reads target
+  workspace files during `write_file`/`patch` execution and explicit hunk
+  proposal/apply/rollback commands; stores file snapshots (up to
   `max_snapshot_kb`, default 256 KB) and SHA-256 receipts in
   `plugin-data/hunk-consent-guard/data.db`; never modifies Hermes's built-in approval
   prompts or executes shell commands; no network calls.

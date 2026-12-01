@@ -189,7 +189,7 @@ function PortalProjectRow({
           >
             <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
             {truncated || project.path ? (
-              <Tip label={rowTooltip} side="right">
+              <Tip label={rowTooltip} placement="row">
                 {labelSpan}
               </Tip>
             ) : (

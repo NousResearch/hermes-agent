@@ -54,6 +54,14 @@ export const $portalPinnedSectionOpen = persistentAtom(
   Codecs.bool
 )
 
+/** Redesign-only Group chats section disclosure. Global like the other portal sections: the Bots
+ *  plugin's own roster keeps its section state separately. */
+export const $portalGroupChatsSectionOpen = persistentAtom(
+  'hermes.desktop.portalSidebar.groupChatsOpen.global.v1',
+  true,
+  Codecs.bool
+)
+
 /** A hand-made order for one agent's chats: durable session ids as arranged, and when. */
 export interface AgentChatOrder {
   at: number

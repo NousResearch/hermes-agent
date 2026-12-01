@@ -968,7 +968,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-column-conversation-gutter` | `1rem` | ″ |  |
 | `--portal-composer-inset` | `1.25rem` | ″ | `(max-width: 639.98px)`: `var(--portal-space-compact)`. |
 | `--portal-column-landing` | `40rem` | ″ | The 640 column: the landing's composer before the first message (16292:14822), and what stands on the stage in its place (the splashes, the held exchange, the offers over the composer). |
-| `--portal-tool-panel-width` | `26.25rem` | ″ | The developer tool panel's default width (Files, Terminal, Review and Browser share one width, redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. |
+| `--portal-tool-panel-width` | `23.75rem` | ″ | The developer tool panel's default width (Files, Terminal, Review and Browser share one width, redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. |
 | `--page-content-inset` | `1.5rem` | ″ | The least a page's column keeps clear of its stage's sides, when the stage is narrower than the column. `(max-width: 639.98px)`: `1rem`. |
 | `--portal-scroll-edge-fade` | `1.5rem` | ″ | How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). |
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |

@@ -10,7 +10,14 @@ import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-p
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { $profiles } from '@/store/profile'
+import {
+  $portalAgentOrderByMachine,
+  $portalMachineOrder,
+  compareAgentOrder,
+  compareMachineOrder,
+  machineOrderKey
+} from '@/store/portal-agent-order'
+import { $profiles, defaultAgentDisplayName } from '@/store/profile'
 
 import { gatewayLabel } from './gateway-group-model'
 
@@ -26,7 +33,9 @@ export interface SimplifiedAgent {
 
 /** The backend owner an agent stands for: its machine and the profile that machine serves (a
  *  roster agent may be listed under another name). */
-export function agentOwner(agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>): AgentSidebarOwner {
+export function agentOwner(
+  agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>
+): AgentSidebarOwner {
   return { connectionId: agent.connectionId, profile: agent.targetProfile || agent.profile }
 }
 
@@ -86,6 +95,8 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
   const registry = useStore($connectionsRegistry)
+  const machineOrder = useStore($portalMachineOrder)
+  const agentOrderByMachine = useStore($portalAgentOrderByMachine)
   const owner = useSimplifiedOwner()
   const machineLabel = useMachineLabel(owner)
 
@@ -96,7 +107,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     agents.set(id, {
       id,
       profile: agent.profile,
-      label: agent.profile,
+      label: defaultAgentDisplayName(agent.profile),
       connectionId: agent.connectionId,
       gateway: machineLabel(agent.connectionId, agent.connectionLabel),
       connectionKind: agent.connectionKind,
@@ -136,17 +147,26 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       const profile = session.profile || 'default'
       const id = JSON.stringify([connectionId, profile])
       known.add(key)
-      agents.set(id, { id, profile, label: profile, connectionId, gateway: machineLabel(connectionId) })
+      agents.set(id, {
+        id,
+        profile,
+        label: defaultAgentDisplayName(profile),
+        connectionId,
+        gateway: machineLabel(connectionId)
+      })
     }
   }
 
-  const sorted = [...agents.values()].sort(
-    (a, b) =>
-      a.gateway.localeCompare(b.gateway) ||
-      (a.connectionId ?? '').localeCompare(b.connectionId ?? '') ||
-      a.label.localeCompare(b.label) ||
+  const sorted = [...agents.values()].sort((a, b) => {
+    const aMachine = machineOrderKey(a.connectionId)
+    const bMachine = machineOrderKey(b.connectionId)
+
+    return (
+      compareMachineOrder(machineOrder, aMachine, bMachine, a.gateway, b.gateway) ||
+      compareAgentOrder(agentOrderByMachine[aMachine], agentKey(a), agentKey(b), a.label, b.label) ||
       a.id.localeCompare(b.id)
-  )
+    )
+  })
 
   return { agents: sorted, owner, sessionsByAgent }
 }

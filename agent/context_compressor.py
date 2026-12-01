@@ -58,6 +58,7 @@ from session_rules import turns as _turns
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
+from tools.patch_parser import PatchShape, patch_shape
 from tools.results import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, user_originated_turn_view
 from session_rules.turns import (
@@ -1855,13 +1856,21 @@ def _sum_template(template: str, **defaults):
     return summarize
 
 
+_sum_patch_template = _sum_template("[patch] {mode} in {path} ({content_len:,} chars result)", path="?")
+
+
+def _sum_patch(name, args, content, content_len, line_count):
+    shape = patch_shape(args) or PatchShape.REPLACE
+    return _sum_patch_template(name, {**args, "mode": shape.value}, content, content_len, line_count)
+
+
 # tool_name -> (name, args, content, content_len, line_count) -> one-line summary.
 _TOOL_RESULT_SUMMARIZERS = {
     "terminal": _sum_terminal,
     "read_file": _sum_template("[read_file] read {path} from line {offset} ({content_len:,} chars)", path="?", offset=1),
     "write_file": _sum_write_file,
     "search_files": _sum_search_files,
-    "patch": _sum_template("[patch] {mode} in {path} ({content_len:,} chars result)", mode="replace", path="?"),
+    "patch": _sum_patch,
     **dict.fromkeys(
         ("browser_navigate", "browser_click", "browser_snapshot", "browser_type", "browser_scroll", "browser_vision"),
         _sum_browser,

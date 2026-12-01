@@ -1,7 +1,7 @@
 name: advanced-skill-review
 title: Advanced Skill Review
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "1af7aa4451d4f9327cce405d6eaded7163bd313c"
+sha: "f559ebe6acac2b194b0e7f34a3ed7a414871e148"
 subdir: advanced-skill-review
 description: "With skill approval on (skills.write_approval), every proposal waits for you and nothing tells you it exists. Advanced Skill Review makes each one reach you with a reason and a choice. When skill_manage stages a write, the agent is asked to call skill_proposal_explain: why, what changes, what you need to decide, up to two options and a recommendation. On dispatcher ticks the gateway finds new proposals in every profile and sends one Telegram message and opens one blocked Kanban card per proposal, then closes the card once the proposal is approved or rejected by any means. /skill-review asks one clarify question per proposal (recommended answer first) and applies it through the stock approve/reject path; picking an option asks the owning profile for a revision. Optional review_first (off by default): a named profile, such as default, reviews each proposal on its own card and records its review before you are told; you are notified anyway after review_wait_hours. Part of Hermes Advanced Plugins. Disclosure — reads pending/skills in the root home and each profile (never edits pending records or skill files itself); writes only under the root home's plugin-data/advanced-skill-review (explanations, state.json, a lock, log.jsonl); sends Telegram through Hermes' own outbound sender (the same path as hermes send); creates and completes only its own Kanban cards; runs scripts/skill-proposal-act.sh when present, else core's /skills approve/reject handler in-process; imports private core modules (gateway.outbound.send, hermes_cli.kanban_db, kanban_db_connect, write_approval_commands, plugin_choices; validate warns), each call wrapped so a breaking update disables only that feature; no model calls, no other network, no telemetry."
 maintainer: catduckgnaf
@@ -10,7 +10,7 @@ category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review#readme
 version: "1.1.0"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/1af7aa4451d4f9327cce405d6eaded7163bd313c/assets/advanced-skill-review.jpg
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/f559ebe6acac2b194b0e7f34a3ed7a414871e148/assets/advanced-skill-review.jpg
 readme: true
 platforms: [linux, macos]
 capabilities:

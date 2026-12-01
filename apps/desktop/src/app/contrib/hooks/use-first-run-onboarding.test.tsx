@@ -639,7 +639,10 @@ describe('useFirstRunOnboarding', () => {
     ])
     session.$selectedStoredSessionId.set('remote-tile-1')
 
-    renderHook(() => hook.useFirstRunOnboarding(backend.request, openChat, true))
+    const { rerender } = renderHook(
+      ({ gatewayOpen }) => hook.useFirstRunOnboarding(backend.request, openChat, gatewayOpen),
+      { initialProps: { gatewayOpen: false } }
+    )
 
     expect(presence.$onboardingDecided.get()).toBe(false)
     expect(backend.calls).toEqual([])
@@ -647,6 +650,36 @@ describe('useFirstRunOnboarding', () => {
     act(() => {
       registry.$connectionsRegistry.set(registryOf(['local', 'local'], ['vps', 'ssh']))
     })
+
+    expect(presence.$onboardingDecided.get()).toBe(true)
+
+    rerender({ gatewayOpen: true })
+
+    expect(presence.$onboardingDecided.get()).toBe(true)
+    expect(backend.calls).toEqual([])
+  })
+
+  it('releases the hold without onboarding.state once the gateway opens and the registry read never landed', async () => {
+    const { gateway, hook, presence, session, states } = await loadFresh()
+    const backend = makeBackend()
+    const localConn = makeConnection('local', 'local')
+
+    setDesktopBridge({ connections: { list: vi.fn(() => Promise.reject(new Error('registry read failed'))) } } as never)
+    session.$connection.set(localConn)
+    gateway.setPrimaryGatewayConnection(localConn)
+    states.$sessionTiles.set([
+      { ownerRoute: { connectionId: 'vps', profile: 'default' }, storedSessionId: 'remote-tile-1' } as never
+    ])
+    session.$selectedStoredSessionId.set('remote-tile-1')
+
+    const { rerender } = renderHook(
+      ({ gatewayOpen }) => hook.useFirstRunOnboarding(backend.request, openChat, gatewayOpen),
+      { initialProps: { gatewayOpen: false } }
+    )
+
+    expect(presence.$onboardingDecided.get()).toBe(false)
+
+    rerender({ gatewayOpen: true })
 
     expect(presence.$onboardingDecided.get()).toBe(true)
     expect(backend.calls).toEqual([])

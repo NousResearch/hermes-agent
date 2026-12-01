@@ -11,6 +11,7 @@ import logging
 import threading
 import time
 from concurrent.futures import Executor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -384,10 +385,23 @@ class PtySession:
 
 
 class RegistryFull(Exception):
-    """Every keep-alive slot holds a PTY that some tab is still attached to."""
+    """No terminal can start now: every keep-alive slot is held, or the backend is retiring."""
 
     def __init__(self, message: str = "Too many chat terminals are open in other tabs; close one and try again.") -> None:
         super().__init__(message)
+
+
+@contextmanager
+def terminal_admission():
+    """Reserve the backend's retirement admission while a terminal starts.
+
+    Refused (``RegistryFull``) while the backend is retiring, so a terminal never starts under an exit."""
+    from hermes_cli.backend_retirement import retirement
+
+    with retirement.work() as admitted:
+        if not admitted:
+            raise RegistryFull("Hermes is restarting; reconnect in a moment.")
+        yield
 
 
 async def run_reaper(registry: PtySessionRegistry, *, interval: float = 60.0) -> None:
@@ -477,19 +491,22 @@ class PtySessionRegistry:
             self._close_in_background(existing)
         if len(self._sessions) >= self._max:
             self._reap_one_idle_or_raise()
-        # PTY spawn does blocking fork/exec work — keep it off the event loop.
-        # See #53227.
-        bridge = await asyncio.to_thread(spawn)
-        session = PtySession(
-            key,
-            bridge,
-            buffer_cap=self._buffer_cap,
-            read_timeout=self._read_timeout,
-            active_session_file=active_session_file,
-            drain_executor=self._drain_executor,
-        )
-        await session.start()
-        self._sessions[key] = session
+        # Admission is held until the session is registered: a retiring backend re-checks this
+        # registry with admission frozen, so a terminal is either visible to it or never started.
+        with terminal_admission():
+            # PTY spawn does blocking fork/exec work — keep it off the event loop.
+            # See #53227.
+            bridge = await asyncio.to_thread(spawn)
+            session = PtySession(
+                key,
+                bridge,
+                buffer_cap=self._buffer_cap,
+                read_timeout=self._read_timeout,
+                active_session_file=active_session_file,
+                drain_executor=self._drain_executor,
+            )
+            await session.start()
+            self._sessions[key] = session
         return session, True
 
     async def close_other_sessions(self, prefix: str, *, keep_key: str) -> None:

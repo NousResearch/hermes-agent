@@ -113,3 +113,149 @@ def test_dashboard_on_the_selection_never_retires(tmp_path, monkeypatch, caplog)
     # An unreadable session table is never read as "nothing open".
     held = GenerationObserver(tmp_path, reason=lambda root: "pinned", sessions=lambda: None, collect=collected.append)
     assert held() is None
+
+
+@pytest.fixture
+def fence(monkeypatch):
+    """A fresh retirement fence everywhere the process reads it (committing one closes admission for good)."""
+    from hermes_cli import backend_retirement
+    from hermes_cli.web_routers import chat_ws
+
+    fresh = backend_retirement.RetirementFence()
+    monkeypatch.setattr(backend_retirement, "retirement", fresh)
+    monkeypatch.setattr(chat_ws, "retirement", fresh)
+    return fresh
+
+
+@pytest.fixture
+def serving_loop():
+    import asyncio
+    import threading
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    yield loop
+    from hermes_cli.web_server_chat import PTY_REGISTRY
+    asyncio.run_coroutine_threadsafe(PTY_REGISTRY.close_all(), loop).result(30)
+    PTY_REGISTRY.reopen()
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(10)
+    loop.close()
+
+
+def _retire_once(tmp_path, fence, *, prepare_hook=None):
+    from types import SimpleNamespace
+
+    from hermes_cli.web_server_generation_exit import GenerationObserver, start_generation_watchdog
+
+    if prepare_hook is not None:
+        prepare = fence.prepare
+
+        def hooked_prepare():
+            prepare_hook()
+            return prepare()
+        fence.prepare = hooked_prepare
+    server = SimpleNamespace(should_exit=False)
+    observer = GenerationObserver(tmp_path, reason=lambda root: "superseded", collect=lambda root: None)
+    try:
+        start_generation_watchdog(server, project_root=tmp_path, observe=observer, fence=fence, poll_s=0,
+                                  max_polls=2).join(30)
+    finally:
+        vars(fence).pop("prepare", None)
+    return server.should_exit
+
+
+@pytest.mark.platforms("posix")
+def test_a_terminal_opened_just_before_the_exit_cancels_it_or_is_refused(tmp_path, fence, serving_loop):
+    """No terminal starts between the last session check and the exit: one that registers before
+    admission freezes cancels the retirement; one that tries to start while it is frozen is refused."""
+    import asyncio
+
+    from hermes_cli import web_server_idle_proof
+    from hermes_cli.pty_bridge import PtyBridge
+    from hermes_cli.pty_session import RegistryFull
+    from hermes_cli.web_server_chat import PTY_REGISTRY
+
+    def open_terminal(key):
+        return asyncio.run_coroutine_threadsafe(PTY_REGISTRY.attach_or_spawn(
+            key, spawn=lambda: PtyBridge.spawn(["sleep", "600"])), serving_loop).result(30)
+
+    # Registered after the observer's check, before the fence freezes admission: the frozen re-check sees it.
+    assert _retire_once(tmp_path, fence, prepare_hook=lambda: open_terminal("late-tab")) is False
+    assert PTY_REGISTRY.open_count() == 1
+    assert fence.acquire(), "a cancelled retirement reopens admission"
+    fence.release()
+    asyncio.run_coroutine_threadsafe(PTY_REGISTRY.close_all(), serving_loop).result(30)
+    PTY_REGISTRY.reopen()
+
+    # Started while the fence is proving the backend idle: refused, and the retirement kills nothing.
+    refused = []
+    real_proof = web_server_idle_proof.idle_proof
+
+    def proof_racing_a_terminal(*args, **kwargs):
+        try:
+            open_terminal("racing-tab")
+        except RegistryFull as exc:
+            refused.append(str(exc))
+        return real_proof(*args, **kwargs)
+
+    web_server_idle_proof.idle_proof = proof_racing_a_terminal
+    try:
+        assert _retire_once(tmp_path, fence) is True
+    finally:
+        web_server_idle_proof.idle_proof = real_proof
+    assert refused and "restarting" in refused[0]
+    assert PTY_REGISTRY.open_count() == 0
+
+
+def test_a_running_console_command_holds_the_dashboard_and_a_new_one_is_refused(tmp_path, fence, monkeypatch):
+    import threading
+
+    from starlette.testclient import TestClient
+
+    from hermes_cli import web_server
+    from hermes_cli.console_engine import ConsoleResult, HermesConsoleEngine
+
+    started, release = threading.Event(), threading.Event()
+
+    def execute(self, line, *, confirmed=False):
+        started.set()
+        assert release.wait(30)
+        return ConsoleResult("ok", output="finished", command=line)
+
+    monkeypatch.setattr(HermesConsoleEngine, "execute", execute)
+    monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
+    monkeypatch.setattr(web_server.app.state, "bound_host", None, raising=False)
+    client = TestClient(web_server.app)
+    try:
+        with client.websocket_connect("/api/console?token=" + web_server._SESSION_TOKEN) as ws:
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json({"type": "input", "line": "status"})
+            assert started.wait(10)
+            assert _retire_once(tmp_path, fence) is False, "a command mid-run is work"
+            release.set()
+            wait_until(lambda: fence.active_count() == 0, timeout=30, what="the command to finish")
+        assert _retire_once(tmp_path, fence) is True
+        with client.websocket_connect("/api/console?token=" + web_server._SESSION_TOKEN) as ws:
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json({"type": "input", "line": "status"})
+            frames = [ws.receive_json() for _ in range(2)]
+        assert any("restarting" in str(frame) for frame in frames), frames
+    finally:
+        release.set()
+        client.close()
+
+
+def test_an_open_browser_connection_holds_the_dashboard(tmp_path, fence, monkeypatch):
+    from hermes_cli import web_server
+    from hermes_cli.web_server_generation_exit import user_session_open
+    from hermes_cli.web_server_idle_exit import IdleClientTracker
+
+    sockets = IdleClientTracker()
+    monkeypatch.setattr(web_server.app.state, "live_sockets", sockets, raising=False)
+    sockets.on_open()
+    assert user_session_open() == "browser connection"
+    assert _retire_once(tmp_path, fence) is False
+    sockets.on_close()
+    assert user_session_open() == ""

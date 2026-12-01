@@ -270,3 +270,15 @@ class TestPinnedCustomRouteReplays:
         })
         assert provider == "llamacpp"
         assert (runtime["base_url"], runtime["api_key"]) == (self.URL, "runtime-key")
+
+    def test_llamacpp_runtime_pin_ignores_a_named_entry_on_the_same_url(self, monkeypatch):
+        """The live route is llamacpp; a ``custom_providers`` entry that happens to share the URL
+        is a different credential recipient, so the pin must not become ``custom:<entry>``."""
+        monkeypatch.setattr("hermes_cli.local_runtime.endpoint.resolve_llamacpp_endpoint",
+                            lambda **_kw: {"base_url": self.URL, "api_key": "runtime-key"})
+        provider, runtime = self._pin_and_resolve(monkeypatch, {
+            "model": {"default": "local-model", "provider": "llamacpp", "base_url": self.URL},
+            "custom_providers": [{"name": "other", "base_url": self.URL, "api_key": "other-key"}],
+        })
+        assert provider == "llamacpp"
+        assert (runtime["base_url"], runtime["api_key"]) == (self.URL, "runtime-key")

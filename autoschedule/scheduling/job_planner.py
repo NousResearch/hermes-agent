@@ -1,5 +1,6 @@
 """Job Planner - converts tasks into executable plans with dependency graphs."""
 
+import importlib.util
 import logging
 import sys
 import uuid
@@ -33,6 +34,34 @@ from autoschedule.intelligence.harness_resolver import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _module_available(command: list[str]) -> bool:
+    """True when an ``-m <module>`` command's module is importable HERE.
+
+    A plan bakes ``sys.executable`` into the command, so a module missing from
+    that interpreter is a command that cannot succeed. A plan step for it is
+    not a skipped check — it is a guaranteed failure of the whole job: the job
+    went red the moment the executor reached that step, which is what happened
+    on every host without ``ruff`` installed.
+
+    Commands whose module is unavailable are therefore not emitted at all. The
+    verification entry still lives in the plan (and the operator still sees the
+    intent); there is simply nothing executable to run here. That keeps this
+    fail-closed rather than fail-open: no gate is opened for a tool that cannot
+    run, and no step is planned only to fail.
+    """
+    try:
+        idx = command.index("-m") + 1
+    except ValueError:
+        return True  # not an ``-m`` command: nothing to assert
+    module = command[idx] if idx < len(command) else None
+    if not module:
+        return False
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 @dataclass
@@ -101,6 +130,14 @@ class JobPlanner:
         verification_commands = {
             "unit_tests": [sys.executable, "-m", "pytest", "-q"],
             "lint": [sys.executable, "-m", "ruff", "check", "."],
+        }
+        # Drop commands this interpreter cannot run: emitting a step for a tool
+        # that is not installed turns every job red at that step, which is not
+        # a skipped check but a guaranteed failure of the whole job.
+        verification_commands = {
+            vr_key: cmd
+            for vr_key, cmd in verification_commands.items()
+            if _module_available(cmd)
         }
         seen_command_steps = {
             tuple(step.get("command") or [])

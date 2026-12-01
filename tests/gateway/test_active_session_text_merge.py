@@ -221,6 +221,29 @@ async def test_debounce_resets_timer_on_new_arrival():
 
 
 @pytest.mark.asyncio
+async def test_debounced_replies_to_different_messages_keep_each_reply():
+    """A merged turn keeps one reply: a plain message joined by a reply takes that reply, and a
+    reply to another message waits as its own turn instead of losing its quote."""
+    adapter = _make_adapter()
+    session_key = build_session_key(_make_event("x").source)
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    def reply(text, target):
+        event = _make_event(text)
+        event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        return event
+
+    for event in (_make_event("one"), reply("two", "x"), reply("three", "y")):
+        await adapter.handle_message(event)
+    assert await adapter._flush_text_debounce_now(session_key) is False  # the slot holds x
+    pending = adapter._pending_messages.pop(session_key)  # the drain takes the next turn
+    assert (pending.text, pending.reply_to_message_id, pending.reply_to_text) == ("one\ntwo", "x", "quoted x")
+    assert await adapter._flush_text_debounce_now(session_key) is True
+    queued = adapter._pending_messages[session_key]
+    assert (queued.text, queued.reply_to_message_id, queued.reply_to_text) == ("three", "y", "quoted y")
+
+
+@pytest.mark.asyncio
 async def test_control_and_clarify_messages_bypass_text_debounce():
     adapter = _make_adapter()
     started: list[str] = []

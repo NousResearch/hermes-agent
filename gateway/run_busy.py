@@ -544,6 +544,7 @@ class GatewayBusySessionMixin:
         }
         if (
             same_security_context
+            and not existing.reply_context_conflicts(event)  # one merged event keeps one reply
             and MessageType.PHOTO in merge_types
             and merge_types <= {MessageType.TEXT, MessageType.PHOTO}
         ):

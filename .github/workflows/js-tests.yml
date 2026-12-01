@@ -22,12 +22,16 @@ jobs:
     #
     # One larger runner installs one time. vitest, tsc and eslint each size
     # their own worker pool from the core count.
-    runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 30
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-16vcpu-ubuntu-2404' }}
+    # Standard 4-vCPU runner on PR/push gets a 60 min budget; dispatch/release keep 30.
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 60 || 30 }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
         with:
           ref: ${{ inputs.commit }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
       - name: Set up the locked JS build toolchain
         id: node
         uses: ./.github/actions/setup-pm
@@ -65,7 +69,7 @@ jobs:
       # makes the archive larger.
       - name: Restore node_modules
         id: node-modules-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             node_modules
@@ -139,6 +143,22 @@ jobs:
       # nothing.
       - name: Run all workspace checks
         run: just check-js-ci
+      # Saved after every check, like the post-step save it replaces, so the tree
+      # includes the prepared Electron runtime (the clean-worktree step stays last,
+      # tests/ci/test_clean_worktree_check.py). Never saved for workflow_dispatch, which can
+      # check out an arbitrary commit: untrusted code must not write this cache.
+      - name: Save node_modules
+        if: success() && steps.node-modules-cache.outputs.cache-hit != 'true' && github.event_name != 'workflow_dispatch'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            node_modules
+            apps/*/node_modules
+            ui-tui/node_modules
+            ui-tui/packages/*/node_modules
+            tests-js/node_modules
+            web/node_modules
+          key: ${{ steps.node-modules-cache.outputs.cache-primary-key }}
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

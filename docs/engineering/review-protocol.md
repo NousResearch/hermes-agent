@@ -70,8 +70,8 @@ mypy <changed_files>
 ```
 
 ### Step 4: Run Tests (RED and GREEN)
-- **RED:** Checkout base SHA at `/tmp/`, apply ONLY test-file changes, run tests. New tests must **fail**.
-- **GREEN:** Checkout PR head SHA at `/tmp/`, run tests. All tests must **pass**.
+- **RED:** Checkout base SHA at `/tmp/`, apply ONLY test-file changes, run tests. New tests must **fail**. <!-- no-tmp: ok — audit worktrees live outside ~/.hermes/ by design -->
+- **GREEN:** Checkout PR head SHA at `/tmp/`, run tests. All tests must **pass**. <!-- no-tmp: ok — audit worktrees live outside ~/.hermes/ by design -->
 
 ### Step 5: Record Findings
 Record findings in the Engineering Review Packet:

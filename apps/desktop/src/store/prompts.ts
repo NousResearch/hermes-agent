@@ -141,11 +141,15 @@ function escapeHiddenChar(char: string): string {
 const markEdgeSpaces = (value: string): string => {
   let start = 0
 
-  while (value.charCodeAt(start) === 0x20) start++
+  while (value.charCodeAt(start) === 0x20) {
+    start++
+  }
 
   let end = value.length
 
-  while (end > start && value.charCodeAt(end - 1) === 0x20) end--
+  while (end > start && value.charCodeAt(end - 1) === 0x20) {
+    end--
+  }
 
   return start === 0 && end === value.length
     ? value

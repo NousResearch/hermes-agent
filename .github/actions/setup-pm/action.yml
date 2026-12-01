@@ -19,24 +19,27 @@ inputs:
   cache:
     description: Cache the verified PM tool store.
     default: 'true'
+  # workflow_dispatch can check out an arbitrary commit (inputs.commit), so it
+  # is restore-only too: untrusted code must never write a cache that a later
+  # default-branch run restores.
   # Pull requests restore main's caches and never save their own: a PR-scoped
   # entry is restorable only by that PR, and the tools key hashes pm/** and
   # this action, so every push to a PR touching them wrote a fresh store.
   save-tools-cache:
     description: Save the verified PM tools on success. Set false for restore-only jobs.
-    default: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
+    default: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'false' || 'true' }}
   cache-python:
     description: Cache uv downloads and built wheels; never cache the dependency environment.
     default: 'true'
   save-python-cache:
     description: Save the uv cache on success. Set false for restore-only jobs.
-    default: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
+    default: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'false' || 'true' }}
   cache-node:
     description: Cache the package manager's downloads; never cache node_modules.
     default: 'true'
   save-node-cache:
     description: Save the node cache on success. Set false for restore-only jobs.
-    default: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
+    default: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && 'false' || 'true' }}
   python-cache-dependency-glob:
     description: Dependency files that invalidate the uv cache.
     default: |

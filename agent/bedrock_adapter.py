@@ -33,7 +33,8 @@ _bedrock_runtime_client_cache: dict[tuple[str, Optional[float]], Any] = {}
 _bedrock_control_client_cache: dict[tuple[str, Optional[float]], Any] = {}
 # Mantle SigV4: one boto3 Session per profile home, reused while its credential inputs are unchanged.
 _bedrock_openai_session_cache: dict[str, tuple[tuple[tuple[str, str], ...], Any]] = {}
-_bedrock_openai_session_lock = threading.Lock()
+_bedrock_openai_session_lock = threading.Lock()  # guards the per-home lock table only
+_bedrock_openai_session_locks: dict[str, threading.Lock] = {}
 # Routed multiplex profiles: one client per (profile home, service, region, read_timeout). boto3 freezes
 # the credential chain into the client too, so a region-only slot would sign profile B's calls with A's keys.
 _bedrock_clients_by_home: dict[tuple[str, str, str, Optional[float]], Any] = {}
@@ -320,6 +321,8 @@ def _bedrock_openai_session():
     inputs = tuple(sorted(kwargs.items())) + tuple((var, os.environ.get(var, "")) for var in _AWS_AMBIENT_CREDENTIAL_ENV)
     boto3 = _require_boto3()
     with _bedrock_openai_session_lock:
+        home_lock = _bedrock_openai_session_locks.setdefault(home_key, threading.Lock())
+    with home_lock:  # per home: one profile's slow first fetch never stalls another's requests
         cached = _bedrock_openai_session_cache.get(home_key)
         if cached is None or cached[0] != inputs:
             session = boto3.Session(**kwargs)

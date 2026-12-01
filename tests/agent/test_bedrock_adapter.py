@@ -11,6 +11,7 @@ Covers:
 
 import json
 import threading
+import time
 from contextlib import contextmanager
 from types import ModuleType
 from unittest.mock import MagicMock, patch
@@ -177,7 +178,8 @@ class TestScopedAwsSessionKwargs:
 def _credential_process_profile(tmp_path, monkeypatch, *names):
     """Real ``~/.aws/config`` profiles whose ``credential_process`` logs each call (the stand-in for
     ``sso:GetRoleCredentials``) and returns 1 h role credentials with access key ``AKIA<NAME>``;
-    the process fails once ``<log>.fail`` exists (portal session ended)."""
+    the process fails once ``<log>.fail`` exists (portal session ended), and while ``<log>.hold``
+    exists it waits for ``<log>.go`` (a portal round trip held open)."""
     import shlex
     import sys
     from datetime import UTC, datetime, timedelta
@@ -189,8 +191,8 @@ def _credential_process_profile(tmp_path, monkeypatch, *names):
     script.write_text(
         "import json, pathlib, sys, time\n"
         f"log = pathlib.Path({str(log)!r})\n"
-        "time.sleep(0.3)  # a slow portal round trip, so overlapping first requests overlap\n"
         "with log.open('a') as fh: fh.write(sys.argv[1] + '\\n')\n"
+        "while log.with_suffix('.hold').exists() and not log.with_suffix('.go').exists(): time.sleep(0.01)\n"
         "if log.with_suffix('.fail').exists(): sys.exit('UnauthorizedSSOTokenError')\n"
         "print(json.dumps({'Version': 1, 'AccessKeyId': 'AKIA' + sys.argv[1].upper(), "
         f"'SecretAccessKey': 's', 'SessionToken': 't', 'Expiration': {expiry!r}}}))\n",
@@ -232,13 +234,31 @@ class TestMantleSigV4SessionReuse:
         """Two overlapping first requests and a third cost one credential_process call (main: three), requests keep
         signing with the unexpired role credentials after the process starts failing (main: every
         request raised), and a changed ambient AWS_PROFILE still gets its own Session."""
+        from agent import bedrock_adapter
         log = _credential_process_profile(tmp_path, monkeypatch, "alpha", "beta")
         monkeypatch.setenv("AWS_PROFILE", "alpha")
         post, signed = _signing_client(monkeypatch)
-        first = [threading.Thread(target=post) for _ in range(2)]  # e.g. the turn and its title call
-        for thread in first:
-            thread.start()
-        for thread in first:
+        # Overlapping first requests (the turn and its title call): hold the first fetch open until
+        # the second request has entered the signer, then let it finish.
+        log.with_suffix(".hold").write_text("", encoding="utf-8")
+        second_entered = threading.Event()
+        scoped = bedrock_adapter.scoped_aws_session_kwargs
+
+        def scoped_and_signal():
+            if threading.current_thread().name == "second":
+                second_entered.set()
+            return scoped()
+        monkeypatch.setattr(bedrock_adapter, "scoped_aws_session_kwargs", scoped_and_signal)
+        first = threading.Thread(target=post, name="first")
+        first.start()
+        deadline = time.monotonic() + 30
+        while not log.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        second = threading.Thread(target=post, name="second")
+        second.start()
+        assert second_entered.wait(30)
+        log.with_suffix(".go").write_text("", encoding="utf-8")
+        for thread in (first, second):
             thread.join(timeout=30)
         post()
         assert log.read_text(encoding="utf-8-sig").split() == ["alpha"]

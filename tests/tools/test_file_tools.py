@@ -405,15 +405,12 @@ class TestSensitivePathCheck:
 
 class TestPatchSchemaShape:
     """The BASE schema is replace-only (V4A layers on for OpenAI-family
-    mains via _patch_schema_overrides — see test_patch_v4a_gate.py). The
-    kimi-k2.x per-mode-description concern now applies to the V4A LAYER,
-    whose composed variant still documents both modes' requirements."""
+    mains via _patch_schema_overrides — see test_patch_v4a_gate.py)."""
 
-
-    def test_v4a_layer_keeps_per_mode_documentation(self):
-        """When the V4A layer IS rendered (OpenAI-family), the strict-model
-        guidance survives: per-mode requirements in description text, no
-        anyOf/oneOf (breaks Anthropic/Fireworks/Kimi sanitizers)."""
+    def test_v4a_layer_adds_patch_without_combinators(self):
+        """When the V4A layer IS rendered (OpenAI-family), either shape is a
+        whole call: no required list and no anyOf/oneOf (breaks
+        Anthropic/Fireworks/Kimi sanitizers)."""
         from unittest.mock import patch as _p
 
         import tools.file_tools as ft
@@ -422,8 +419,8 @@ class TestPatchSchemaShape:
              _p("agent.auxiliary_client._read_main_model", return_value="gpt-5.2"):
             o = ft._patch_schema_overrides()
         params = o["parameters"]
-        assert params["required"] == ["mode"]
-        assert {"mode", "patch", "path", "old_string", "new_string"} <= set(params["properties"])
+        assert "required" not in params
+        assert {"patch", "path", "old_string", "new_string"} <= set(params["properties"])
         assert "anyOf" not in params and "oneOf" not in params
 
 

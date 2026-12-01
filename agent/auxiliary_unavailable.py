@@ -4,8 +4,8 @@
 ladder can still fall back (stored token, fallback_chain). Swallowing it at DEBUG left the goal
 loop reporting ``judge error: RuntimeError`` while the real cause was an ``invalid_grant`` refresh
 (#42177). This module remembers the latest failure so the ladder's raise and the goal judge can
-name it, and logs each distinct message once per level: WARNING when a credential failed, DEBUG
-when Hermes was never logged into Nous.
+name it, and logs each distinct message once per level: DEBUG when Hermes was never logged into
+Nous, WARNING otherwise.
 """
 
 import contextlib
@@ -256,9 +256,9 @@ def _nous_credential_present(exc: BaseException, state: Optional[dict]) -> bool:
 def record_nous_credential_failure(exc: BaseException) -> str:
     """Remember *exc* as the latest Nous credential failure.
 
-    Logged once per distinct message and level: WARNING when a real credential failed, DEBUG when
-    Hermes was simply never logged into Nous. Keying on the level too means an earlier DEBUG for the
-    same text never hides a later WARNING.
+    Logged once per distinct message and level: DEBUG when Hermes was never logged into Nous,
+    WARNING otherwise (including an unreadable auth store). Keying on the level too means an earlier
+    DEBUG for the same text never hides a later WARNING.
     """
     from hermes_cli.auth import format_auth_error
 

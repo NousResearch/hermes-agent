@@ -2,6 +2,16 @@
 
 from types import SimpleNamespace
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_launch_repair(monkeypatch):
+    # These are routing unit tests, not entry-point boot or dependency repair tests.
+    monkeypatch.setattr("hermes_cli.venv_sync.prepare_launch", lambda *args: None)
+    monkeypatch.setattr("hermes_cli._early_recovery.recover_if_needed", lambda *args: None)
+    monkeypatch.setattr("pm.environments.activate_dependencies", lambda *args: None)
+
 
 def test_explicit_client_kwargs_injects_command_for_any_external_process_profile(monkeypatch):
     from agent.agent_init import _explicit_client_kwargs
@@ -97,3 +107,14 @@ def test_should_stream_is_off_for_any_external_process_profile(monkeypatch):
 
     assert _should_stream(make("acme-acp")) is False
     assert _should_stream(make("acme-http")) is True
+
+
+def test_explicit_acp_streaming_opt_in(monkeypatch):
+    from agent.turn_api_call import _should_stream
+    from providers.base import ProviderProfile
+    profile = ProviderProfile(name="acme-acp", auth_type="external_process", supports_streaming=True)
+    monkeypatch.setattr("providers.get_provider_profile", lambda name: profile)
+    agent = SimpleNamespace(provider="acme-acp", base_url="acp://acme", _has_stream_consumers=lambda: True)
+    assert _should_stream(agent) is True
+    agent._disable_streaming = True
+    assert _should_stream(agent) is False

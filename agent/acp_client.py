@@ -52,8 +52,17 @@ _ROLE_LABELS = {"system": "System", "user": "User", "assistant": "Assistant", "t
 _ACP_PROBE_CACHE: dict[str, bool] = {}
 _PROMPT_PREAMBLE = (
     "You are being used as the active ACP agent backend for Hermes.",
-    "Use ACP capabilities to complete tasks.",
-    "IMPORTANT: If you take an action with a tool, you MUST output tool calls using <tool_call>{...}</tool_call> blocks with JSON exactly in OpenAI function-call shape.",
+    "Hermes is the host and owns the listed Hermes tools, their execution and permissions. "
+    "For any operation supported by a listed Hermes tool, request that tool instead of invoking a native ACP tool.",
+    "To request a Hermes tool, return only a <tool_call> block with id, type=function and function={name, arguments}; "
+    "arguments is a JSON-encoded string. Finish your reply immediately after the block; Hermes executes the call "
+    "and sends the result in the next conversation transcript. Do not execute it yourself or invent the result.",
+    "Native ACP tools may be used for other operations under their own permissions. "
+    "If permission is denied, do not delegate or retry via another tool to bypass it.",
+    'Example tool request: <tool_call>{"id":"call_1","type":"function",'
+    '"function":{"name":"terminal","arguments":"{\\"command\\":\\"df -h\\"}"}}</tool_call>',
+    "Never invent alternate XML tags such as <terminal_call> or separate <arguments> blocks. "
+    "A Hermes tool has NOT run until a Hermes tool result appears in the transcript.",
     "If no tool is needed, answer normally.",
 )
 _INITIALIZE_PARAMS = {
@@ -190,15 +199,32 @@ def _format_messages_as_prompt(
     # Deliberately no "requested model" line: the model is applied for real via ACP session/set_model;
     # a prompt-text mention makes a substituted backend model FALSELY self-identify as the requested
     # one. The whole Hermes toolset is forwarded; the agent's own tools run inside the agent.
-    sections: list[str] = [*_PROMPT_PREAMBLE, *_render_tool_bridge_sections(tools, tool_choice)]
+    sections: list[str] = (
+        [*_PROMPT_PREAMBLE, *_render_tool_bridge_sections(tools, tool_choice)] if tools else
+        ["This is a text-only request. Do not invoke any tools or request permissions. "
+         "Treat the transcript as context and return only the requested text."]
+    )
     transcript: list[str] = []
     for message in (m for m in messages if isinstance(m, dict)):
         role = str(message.get("role") or "unknown").strip().lower()
-        if rendered := _render_message_content(message.get("content")):
+        rendered = _render_message_content(message.get("content"))
+        if role == "assistant" and message.get("tool_calls"):
+            calls = json.dumps(message["tool_calls"], ensure_ascii=False)
+            rendered = (rendered + "\nHermes tool requests: " + calls).strip()
+        if role == "tool":
+            # Pair the result with the actual prior assistant call, including tool identity.
+            call_id = str(message.get("tool_call_id") or "")
+            name = str(message.get("name") or "")
+            transcript.append(f"Hermes tool result (id={call_id}, name={name}):\n{rendered}")
+        elif rendered:
             transcript.append(f"{_ROLE_LABELS.get(role, 'Context')}:\n{rendered}")
     if transcript:
         sections.append("Conversation transcript:\n\n" + "\n\n".join(transcript))
-    sections.append("Continue the conversation from the latest user request.")
+    sections.append(
+        "Continue from the latest user request or the latest Hermes tool result. "
+        "If requesting a Hermes tool, use ONLY the JSON <tool_call> contract above; "
+        "do not repeat malformed tool markup from earlier assistant messages."
+    )
     return "\n\n".join(section.strip() for section in sections if section and section.strip())
 
 
@@ -377,7 +403,11 @@ class ACPClient:
         tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
     ) -> Any:
         prompt_text = _format_messages_as_prompt(messages or [], model=model, tools=tools, tool_choice=tool_choice)
-        response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
+        if stream:
+            return self._stream_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model,
+                                       allow_tool_requests=bool(tools))
+        response_text, reasoning = self._run_prompt(
+            prompt_text, timeout_seconds=_effective_timeout(timeout), model=model, allow_tool_requests=bool(tools))
         tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
@@ -388,7 +418,7 @@ class ACPClient:
             usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0, prompt_tokens_details=SimpleNamespace(cached_tokens=0)),
             model=model or self.placeholder_model,
         )
-        return _completion_to_stream_chunks(completion) if stream else completion
+        return completion
 
     def _spawn(self) -> subprocess.Popen[str]:
         # Fast-fail when the CLI rejects --acp (else the parent waits the full child timeout for stdout that
@@ -444,12 +474,13 @@ class ACPClient:
         stderr_pump = threading.Thread(
             target=_pump, args=(proc.stderr, lambda line: stderr_tail.append(line.rstrip("\n"))), daemon=True)
         stderr_pump.start()
+        native_calls: dict[str, dict[str, Any]] = {}
         request_ids = iter(range(1, 1 << 62))
         # One budget for the WHOLE session (initialize + session/new + any prompt), not per
         # request: a hung CLI must not get 2x the caller's timeout on the foreground /model path.
         session_deadline = time.monotonic() + timeout_seconds
 
-        def _request(method: str, params: dict[str, Any], *, text_parts: list[str] | None = None,
+        def _request_iter(method: str, params: dict[str, Any], *, text_parts: list[str] | None = None,
                      reasoning_parts: list[str] | None = None) -> Any:
             request_id = next(request_ids)
             try:
@@ -468,10 +499,27 @@ class ACPClient:
                     msg = inbox.get(timeout=0.1)
                 except queue.Empty:
                     continue
-                if self._handle_server_message(
+                if msg.get("method") == "session/update":
+                    update = (msg.get("params") or {}).get("update") or {}
+                    call_id = update.get("toolCallId")
+                    if call_id and update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+                        native_calls.setdefault(call_id, {}).update(update)
+                elif msg.get("method") == "session/request_permission":
+                    params = dict(msg.get("params") or {})
+                    call = params.get("toolCall") or {}
+                    params["toolCall"] = {**native_calls.get(call.get("toolCallId"), {}), **call}
+                    msg = {**msg, "params": params}
+                text_count = len(text_parts) if text_parts is not None else 0
+                reasoning_count = len(reasoning_parts) if reasoning_parts is not None else 0
+                handled = self._handle_server_message(
                     msg, process=proc, cwd=self._acp_cwd, text_parts=text_parts,
                     reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
-                ) or msg.get("id") != request_id:
+                )
+                if text_parts is not None and len(text_parts) > text_count:
+                    yield "content", "".join(text_parts[text_count:])
+                if reasoning_parts is not None and len(reasoning_parts) > reasoning_count:
+                    yield "reasoning", "".join(reasoning_parts[reasoning_count:])
+                if handled or msg.get("id") != request_id:
                     continue
                 if "error" in msg:
                     raise RuntimeError(self._request_error(method, msg.get("error") or {}))
@@ -486,6 +534,15 @@ class ACPClient:
                 raise RuntimeError(f"{self.label} process exited early: {stderr_text or f'exit code {proc.returncode}'}")
             raise TimeoutError(f"Timed out waiting for {self.label} response to {method}.")
 
+        def _request(*args, **kwargs):
+            events = _request_iter(*args, **kwargs)
+            while True:
+                try:
+                    next(events)
+                except StopIteration as done:
+                    return done.value
+
+        _request.iter_updates = _request_iter
         try:
             _request("initialize", _INITIALIZE_PARAMS)
             session = _request("session/new", {"cwd": self._acp_cwd, "mcpServers": []}) or {}
@@ -500,11 +557,13 @@ class ACPClient:
         with self._session(timeout_seconds, allow_file_requests=False) as (session, _):
             return _session_model_ids(session, self.model_entry_disabled)
 
-    def _run_prompt(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None) -> tuple[str, str]:
+    @contextlib.contextmanager
+    def _prompt_request(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None,
+                        allow_tool_requests: bool = False):
         # No `--model` spawn flag: agent CLIs may validate it (an unknown id aborts the spawn) yet ignore it
         # for the session, so the model is applied over ACP after session/new instead.
         requested_model = str(model or "").strip()
-        with self._session(timeout_seconds) as (session, _request):
+        with self._session(timeout_seconds, allow_file_requests=allow_tool_requests) as (session, _request):
             session_id = str(session.get("sessionId") or "").strip()
             if requested_model and requested_model != self.placeholder_model:
                 try:
@@ -520,11 +579,132 @@ class ACPClient:
                 except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
                     logger.warning("%s model selection for %r failed; continuing with the session default: %s",
                                    self.label, requested_model, exc)
+            prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
+            yield _request, prompt
+
+    def _run_prompt(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None,
+                    allow_tool_requests: bool = False) -> tuple[str, str]:
+        with self._prompt_request(
+            prompt_text, timeout_seconds=timeout_seconds, model=model, allow_tool_requests=allow_tool_requests,
+        ) as (request, prompt):
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
-            prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
-            _request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
+            request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
+            if self._needs_tool_repair("".join(text_parts)):
+                text_parts.clear()
+                request("session/prompt", self._tool_repair_prompt(prompt),
+                        text_parts=text_parts, reasoning_parts=reasoning_parts)
+                if self._needs_tool_repair("".join(text_parts)):
+                    raise RuntimeError("ACP agent returned invalid Hermes tool-call markup after correction.")
             return "".join(text_parts), "".join(reasoning_parts)
+
+    def _stream_prompt(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None,
+                       allow_tool_requests: bool = False):
+        model_name = model or self.placeholder_model
+        text_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        emitted = ""
+        # Tool calls can appear as XML or bare JSON, split across arbitrary ACP updates.
+        # Only publish the irrevocably safe prefix; parse the remainder at end-of-turn.
+        # This also preserves the bridge's whitespace normalization and avoids leaking
+        # tool arguments in partial Discord messages.
+        held = False
+        with self._prompt_request(
+            prompt_text, timeout_seconds=timeout_seconds, model=model, allow_tool_requests=allow_tool_requests,
+        ) as (request, prompt):
+            for kind, value in request.iter_updates(
+                "session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts,
+            ):
+                if kind == "reasoning":
+                    delta = SimpleNamespace(role="assistant", content=None, tool_calls=None, reasoning_content=value)
+                else:
+                    if held:
+                        continue
+                    raw = "".join(text_parts)
+                    boundary = min((i for i in (raw.find("<"), raw.find("{")) if i >= 0), default=len(raw))
+                    held = boundary < len(raw)
+                    safe = raw[:boundary].strip()
+                    suffix = safe[len(emitted):]
+                    if not suffix:
+                        continue
+                    emitted = safe
+                    delta = SimpleNamespace(role="assistant", content=suffix, tool_calls=None, reasoning_content=None)
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(index=0, delta=delta, finish_reason=None)],
+                    model=model_name, usage=None,
+                )
+            if self._needs_tool_repair("".join(text_parts)):
+                text_parts[:] = [emitted + "\n"] if emitted else []
+                # No suspected tool markup has been published: the stream holds it at '<'.
+                for kind, value in request.iter_updates(
+                    "session/prompt", self._tool_repair_prompt(prompt),
+                    text_parts=text_parts, reasoning_parts=reasoning_parts,
+                ):
+                    if kind == "reasoning":
+                        yield SimpleNamespace(
+                            choices=[SimpleNamespace(index=0, finish_reason=None, delta=SimpleNamespace(
+                                role="assistant", content=None, tool_calls=None, reasoning_content=value))],
+                            model=model_name, usage=None,
+                        )
+                if self._needs_tool_repair("".join(text_parts)):
+                    raise RuntimeError("ACP agent returned invalid Hermes tool-call markup after correction.")
+        tool_calls, cleaned_text = _extract_tool_calls_from_text("".join(text_parts))
+        if not cleaned_text.startswith(emitted):
+            raise RuntimeError("ACP stream prefix differs from normalized final response")
+        message = SimpleNamespace(content=cleaned_text[len(emitted):], tool_calls=tool_calls,
+                                  reasoning=None, reasoning_content=None)
+        completion = SimpleNamespace(
+            choices=[SimpleNamespace(message=message, finish_reason="tool_calls" if tool_calls else "stop")],
+            usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0,
+                                  prompt_tokens_details=SimpleNamespace(cached_tokens=0)),
+            model=model_name,
+        )
+        yield from _completion_to_stream_chunks(completion)
+
+    @staticmethod
+    def _needs_tool_repair(text: str) -> bool:
+        calls, _ = _extract_tool_calls_from_text(text)
+        return not calls and re.search(r"</?(?:tool_call|arguments|\w+_call)\b", text) is not None
+
+    @staticmethod
+    def _tool_repair_prompt(prompt: dict[str, Any]) -> dict[str, Any]:
+        return {"sessionId": prompt["sessionId"], "prompt": [{
+            "type": "text",
+            "text": "Your last response used invalid Hermes tool syntax. No Hermes tool ran. "
+                    "Return the intended tool request using exactly this JSON structure, substituting "
+                    "the tool name and JSON-encoded arguments from the available schemas: "
+                    '<tool_call>{"id":"call_1","type":"function","function":'
+                    '{"name":"terminal","arguments":"{\\"command\\":\\"df -h\\"}"}}</tool_call>. '
+                    "Return only the tool-call block, then end your reply.",
+        }]}
+
+    def _permission_outcome(self, params: dict[str, Any], *, allowed: bool) -> dict[str, Any]:
+        """Bridge native consent to the owning Hermes session; grant only this action."""
+        cancelled = {"outcome": "cancelled"}
+        options = params.get("options") or []
+        once = next((o for o in options if isinstance(o, dict) and o.get("kind") == "allow_once"
+                     and isinstance(o.get("optionId"), str) and o["optionId"]), None)
+        call = params.get("toolCall") or {}
+        if not allowed or once is None or not isinstance(call, dict) or not call.get("kind"):
+            return cancelled
+        if not call.get("title") or call.get("rawInput") is None:
+            return cancelled
+        # Approval modules resolve the current turn context and notifier, not the ACP process.
+        from tools.approval import check_all_command_guards, request_tool_approval
+
+        raw = call.get("rawInput")
+        if call.get("kind") == "execute":
+            command = raw.get("command") if isinstance(raw, dict) else None
+            if not isinstance(command, str) or not command.strip():
+                return cancelled
+            if not check_all_command_guards(command, "local").get("approved"):
+                return cancelled
+        title = str(call.get("title") or call.get("kind") or "native tool")
+        detail = json.dumps({"title": title, "input": raw, "locations": call.get("locations")}, ensure_ascii=False)
+        decision = request_tool_approval("acp_native", f"{self.label}: {detail}")
+        if decision.get("approved") is not True:
+            return cancelled
+        return {"outcome": "selected", "optionId": once["optionId"]}
 
     def _handle_server_message(
         self, msg: dict[str, Any], *, process: subprocess.Popen[str], cwd: str, text_parts: list[str] | None, reasoning_parts: list[str] | None,
@@ -539,14 +719,19 @@ class ACPClient:
             content = update.get("content") or {}
             chunk_text = str(content.get("text") or "") if isinstance(content, dict) else ""
             sinks = {"agent_message_chunk": text_parts, "agent_thought_chunk": reasoning_parts}
-            if chunk_text and (sink := sinks.get(str(update.get("sessionUpdate") or "").strip())) is not None:
+            update_kind = str(update.get("sessionUpdate") or "").strip()
+            if chunk_text and (sink := sinks.get(update_kind)) is not None:
                 sink.append(chunk_text)
+            if update_kind in ("tool_call", "tool_call_update") and update.get("title") and reasoning_parts is not None:
+                title = redact_sensitive_text(str(update["title"]), force=True)
+                reasoning_parts.append(f"\nVibe tool: {title} ({update.get('status') or 'in_progress'}).\n")
             return True
         if process.stdin is None:
             return True
         message_id = msg.get("id")
         if method == "session/request_permission":
-            response = _jsonrpc_result(message_id, {"outcome": {"outcome": "cancelled"}})
+            outcome = self._permission_outcome(msg.get("params") or {}, allowed=allow_file_requests)
+            response = _jsonrpc_result(message_id, {"outcome": outcome})
         elif method in _FS_HANDLERS:
             if not allow_file_requests:
                 response = _jsonrpc_error(message_id, -32601, "File access is unavailable during model discovery.")

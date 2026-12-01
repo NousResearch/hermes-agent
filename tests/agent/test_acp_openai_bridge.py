@@ -201,3 +201,12 @@ def test_copilot_prompt_still_carries_the_contract_and_the_tools():
     assert '"name": "memory"' in prompt
     assert '"name": "read_file"' in prompt  # copilot forwards everything
     assert "hi" in prompt
+
+
+def test_named_xml_tool_call_consumes_arguments_and_preserves_nested_json():
+    calls, cleaned = extract_tool_calls_from_text(
+        '<tool_call>terminal</tool_call>\n<arguments>{"command":"df -h","nested":{"x":"}"}}</arguments>')
+    assert len(calls) == 1
+    assert calls[0].function.name == "terminal"
+    assert json.loads(calls[0].function.arguments) == {"command": "df -h", "nested": {"x": "}"}}
+    assert cleaned == ""

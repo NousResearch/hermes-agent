@@ -186,3 +186,95 @@ def test_deprecated_alias_keeps_a_frozen_out_of_tree_subclass_working(tmp_path):
     assert result["is_acp_client"] and result["base_url"] == "acp://frozen"
     assert result["models"] == ["open-model", "policy-blocked"]  # the alias keeps its enablement filter
     assert result["reply"] == "HELLO"
+
+
+def test_acp_stream_yields_before_prompt_completes_and_reaps_child(tmp_path):
+    body = _CATALOG_SERVER.replace(
+        'result = {"stopReason": "end_turn"}',
+        'import time; time.sleep(20); result = {"stopReason": "end_turn"}',
+    )
+    command, *args = _server(tmp_path, body)
+    client = ACPClient(command=command, args=args, acp_cwd=str(tmp_path))
+    stream = client.chat.completions.create(messages=[{"role": "user", "content": "hi"}], stream=True, timeout=30)
+    try:
+        assert next(stream).choices[0].delta.content == "hello"
+        assert client._active_processes
+    finally:
+        stream.close()
+    assert not client._active_processes
+
+
+def test_acp_stream_preserves_content_and_final_marker(tmp_path):
+    command, *args = _server(tmp_path, _CATALOG_SERVER)
+    client = ACPClient(command=command, args=args, acp_cwd=str(tmp_path))
+    chunks = list(client.chat.completions.create(messages=[{"role": "user", "content": "hi"}], stream=True, timeout=30))
+    assert chunks[0].choices[0].delta.content == "hello"
+    assert chunks[0].choices[0].finish_reason is None
+    assert chunks[1].choices[0].finish_reason == "stop"
+    assert chunks[2].choices == []
+
+def test_prompt_preserves_tool_request_identity_and_result():
+    from agent.acp_client import _format_messages_as_prompt
+    tool = {"type": "function", "function": {"name": "terminal", "parameters": {"type": "object"}}}
+    call = {"id": "test-call", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+    text = _format_messages_as_prompt([
+        {"role": "user", "content": "check storage"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "test-call", "name": "terminal", "content": "23G available"},
+    ], tools=[tool])
+    assert "Hermes tool requests:" in text and '"id": "test-call"' in text
+    assert "Hermes tool result (id=test-call, name=terminal):\n23G available" in text
+    assert "Finish your reply immediately after the block" in text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_malformed_tool_reply_is_corrected_once_inside_same_acp_session(tmp_path, stream):
+    body = _CATALOG_SERVER.replace("for line in sys.stdin:", "turn = 0\nfor line in sys.stdin:")
+    body = body.replace(
+        'print(json.dumps({"jsonrpc": "2.0", "method": "session/update"',
+        'turn += 1\n        text = \'<terminal_call>{"command":"df -h"}</terminal_call>\' if turn == 1 else '
+        '\'<tool_call>{"function":{"name":"terminal","arguments":{"command":"df -h"}}}</tool_call>\'\n'
+        '        print(json.dumps({"jsonrpc": "2.0", "method": "session/update"')
+    body = body.replace('"text": "hello"', '"text": text')
+    command, *args = _server(tmp_path, body)
+    client = ACPClient(command=command, args=args, acp_cwd=str(tmp_path))
+    reply = client.chat.completions.create(messages=[{"role": "user", "content": "Check available storage"}],
+                                           timeout=30, stream=stream)
+    if stream:
+        chunks = list(reply)
+        deltas = [c.choices[0].delta for c in chunks if c.choices]
+        assert not any(d.content for d in deltas)
+        calls = [t for d in deltas for t in (d.tool_calls or [])]
+    else:
+        calls = reply.choices[0].message.tool_calls
+        assert reply.choices[0].message.content == ""
+    assert len(calls) == 1
+    assert calls[0].function.name == "terminal"
+    assert json.loads(calls[0].function.arguments) == {"command": "df -h"}
+
+
+def test_native_permission_joins_prior_tool_update_to_id_only_request(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr("tools.approval.check_all_command_guards", lambda command, env: {"approved": True})
+    monkeypatch.setattr("tools.approval.request_tool_approval",
+                        lambda name, reason: seen.append((name, reason)) or {"approved": True})
+    body = _CATALOG_SERVER.replace(
+        'elif method == "session/prompt":',
+        '''
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc":"2.0", "method":"session/update", "params":{"update":{
+            "sessionUpdate":"tool_call", "toolCallId":"native-1", "kind":"execute",
+            "title":"Native disk check", "rawInput":{"command":"df -h"}}}}), flush=True)
+        print(json.dumps({"jsonrpc":"2.0", "id":99, "method":"session/request_permission", "params":{
+            "toolCall":{"toolCallId":"native-1"},
+            "options":[{"optionId":"once","kind":"allow_once"}]}}), flush=True)
+        decision = json.loads(sys.stdin.readline())
+        assert decision["result"]["outcome"] == {"outcome":"selected","optionId":"once"}
+''')
+    command, *args = _server(tmp_path, body)
+    reply = ACPClient(command=command, args=args, acp_cwd=str(tmp_path)).chat.completions.create(
+        messages=[{"role":"user","content":"native disk check"}], timeout=30,
+        tools=[{"type":"function","function":{"name":"terminal","parameters":{"type":"object"}}}])
+    assert reply.choices[0].message.content == "hello"
+    assert len(seen) == 1
+    assert '"command": "df -h"' in seen[0][1]

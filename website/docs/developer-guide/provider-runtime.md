@@ -27,6 +27,26 @@ Primary implementation:
 
 If you are trying to add a new first-class inference provider, read [Adding Providers](./adding-providers.md) and the [Model Provider Plugin guide](./model-provider-plugin.md) alongside this page.
 
+## ACP process providers
+
+An external-process profile can opt into live ACP streaming with
+`supports_streaming=True`. The client forwards message and thought chunks as
+they arrive; Hermes tool markup is held until the complete call can be parsed.
+Tool requests and their IDs remain paired with their results in subsequent
+conversation transcripts. Invalid tool markup receives one protocol correction
+inside the same ACP session and timeout budget, then fails explicitly.
+
+Native ACP permission requests use Hermes's current session approval channel.
+The client joins ID-only requests with prior tool updates so the approval shows
+the actual action and input. Execution requests pass the local command guards
+before approval; missing details, model discovery, denied or unanswered approvals
+remain cancelled. A successful decision selects only an ACP `allow_once` option.
+
+Messaging surfaces hide reasoning by default. To show it on Discord without
+changing other platforms, set `display.platforms.discord.show_reasoning: true`
+and `tool_progress: all`. Set `busy_ack_detail: false` to omit iteration counters.
+These display settings do not grant tool permissions.
+
 ## Chat-completions reasoning shapes
 
 OpenAI-compatible relays can return `reasoning` or `reasoning_content` as strings,

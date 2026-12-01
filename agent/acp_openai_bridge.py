@@ -18,6 +18,10 @@ from typing import Any, Iterable
 from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCall, Function
 
 TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+NAMED_TOOL_CALL_RE = re.compile(
+    r"<tool_call>\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*</tool_call>\s*<arguments>\s*(.*?)\s*</arguments>",
+    re.DOTALL,
+)
 TOOL_CALL_JSON_RE = re.compile(
     r"\{\s*\"id\"\s*:\s*\"[^\"]+\"\s*,\s*\"type\"\s*:\s*\"function\"\s*,\s*\"function\"\s*:\s*\{.*?\}\s*\}", re.DOTALL
 )
@@ -146,9 +150,18 @@ def extract_tool_calls_from_text(text: str) -> tuple[list[ChatCompletionMessageT
         return [], ""
     extracted: list[ChatCompletionMessageToolCall] = []
     consumed_spans: list[tuple[int, int]] = []
-    for pattern, group in ((TOOL_CALL_BLOCK_RE, 1), (TOOL_CALL_JSON_RE, 0)):
+    for pattern, group in ((NAMED_TOOL_CALL_RE, 2), (TOOL_CALL_BLOCK_RE, 1), (TOOL_CALL_JSON_RE, 0)):
         for m in pattern.finditer(text):
-            call = _parse_tool_call(m.group(group), len(extracted) + 1)
+            raw_json = m.group(group)
+            if pattern is NAMED_TOOL_CALL_RE:
+                try:
+                    arguments = json.loads(raw_json)
+                except ValueError:
+                    continue
+                if not isinstance(arguments, dict):
+                    continue
+                raw_json = json.dumps({"function": {"name": m.group(1), "arguments": arguments}})
+            call = _parse_tool_call(raw_json, len(extracted) + 1)
             if call is not None:
                 extracted.append(call)
             consumed_spans.append((m.start(), m.end()))

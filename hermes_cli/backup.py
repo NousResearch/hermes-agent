@@ -30,11 +30,13 @@ from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import prune_backup_staging, reclaim_backup_staging, staged_backup_file, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
 from hermes_cli.home_data_layout import (
-    BRIDGE_LOG_PARTS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES, profile_root_entry)
+    BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
+    profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
     _count_cron_jobs,
+    _count_kanban_rows,
     _count_session_rows,
     _default_new_file_mode,
     _detect_prefix,
@@ -42,6 +44,7 @@ from hermes_cli.backup_restore import (
     _get_config_path_value,
     _import_db_member,
     _is_store_file,
+    _print_replaced_data_warnings,
     _restore_auth_json,
     _restore_destination_epoch,
     _restore_snapshot_entry,
@@ -64,13 +67,15 @@ def _foreign_db_holder_pids(db_path: Path) -> Optional[list[int]]:
 # Where ``hermes backup --quick`` / ``/snapshot`` / the pre-update safety net write state
 # snapshots (see ``create_quick_snapshot``); defined here because the exclusion set needs it.
 _QUICK_SNAPSHOTS_DIR = "state-snapshots"
+# ``(rel, live_counts, imported_counts)`` per database an import replaced with fewer rows.
+_ShrunkDbs = list[tuple[str, tuple[int, int], tuple[int, int]]]
 
 
 def _snapshot_recovery_hint() -> str:
-    """How to restore a state snapshot. There is no `hermes snapshot` subcommand — only the /snapshot
+    """How to restore a state snapshot. There is no `hermes snapshot` subcommand — only the /backup snapshot
     slash command inside a `hermes` session (hermes_cli/commands.py)."""
-    return ("To restore a newer snapshot, start `hermes` in a terminal and run `/snapshot list`, then "
-            "`/snapshot restore <id>` (CLI only).")
+    return ("To restore a newer snapshot, start `hermes` in a terminal and run `/backup snapshot list`, then "
+            "`/backup snapshot restore <id>` (CLI only).")
 
 # Directory names to skip (matched against each path component). ``hermes-agent`` only matches at
 # the root (``_should_exclude``) so skill dirs like ``skills/.../hermes-agent/`` survive. The
@@ -116,11 +121,13 @@ _KEPT_CACHE_SUBDIRS = {
 
 
 def _in_excluded_root_dir(rel_path: Path) -> bool:
-    """True when *rel_path* is inside a regenerable tree at a profile-home root, or is the bridge log."""
-    root_entry = profile_root_entry(rel_path.parts)
-    if root_entry in _EXCLUDED_ROOT_DIRS or root_entry in _EXCLUDED_BACKUP_ROOT_DIRS:
-        return True
+    """True when *rel_path* is inside a regenerable tree at a profile-home root, a host-managed tree at
+    the Hermes root, or is the bridge log."""
     parts = rel_path.parts
+    root_entry = profile_root_entry(parts)
+    if (root_entry in _EXCLUDED_ROOT_DIRS or root_entry in _EXCLUDED_BACKUP_ROOT_DIRS
+            or parts[0] in HOST_MANAGED_ROOT_DIRS):
+        return True
     if len(parts) >= 3 and parts[0] == "profiles":
         parts = parts[2:]
     return (parts in BRIDGE_LOG_PARTS or parts[:2] == PROVIDER_PLUGIN_SNAPSHOT_PARTS
@@ -144,7 +151,7 @@ _EXCLUDED_NAMES = {".backup.lock", "gateway.pid", "cron.pid"}
 # torn-restore hazard the sidecar exclusion below exists to prevent, and the capture is an
 # operator-recovery artifact that must move as a unit (manifest + image + WAL), never partially.
 _EXCLUDED_PREFIXES = (
-    "state.db.pre-update-emergency-",
+    "state.db.pre-update-emergency-", "state.db.replaced-",  # .replaced-: what the update guard overwrote
     f"state.db{RETIRED_GENERATION_DIR_SUFFIX}",
 )
 
@@ -606,14 +613,15 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
 
 def _import_skipped(rel: str) -> bool:
     """True for a HERMES_HOME-relative member the import deliberately does not restore: runtime
-    state (``_IMPORT_SKIP_NAMES``), PM-local interpreter/dependency roots, or an archived SQLite
-    WAL/SHM/journal. A ``.db`` member is page-restored into the live file, and a sidecar from a
-    different image would replay a foreign WAL on next open (older archives may ship these)."""
+    state (``_IMPORT_SKIP_NAMES``), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
+    interpreter/dependency roots, or an archived SQLite WAL/SHM/journal. A ``.db`` member is
+    page-restored into the live file, and a sidecar from a different image would replay a foreign
+    WAL on next open (older archives may ship these)."""
     try:
         parts = tuple(normalize_archive_parts(rel))
     except ValueError:
         return False  # A rejected traversal is still reported by the import itself.
-    return (parts[-1] in _IMPORT_SKIP_NAMES or
+    return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
             profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or
             rel.endswith(_SQLITE_SIDECAR_SUFFIXES))
 
@@ -699,7 +707,7 @@ def run_import(args) -> Optional[int]:
         from hermes_cli.backup_keep_host import KeepHostRefused, keep_host_import
         try:
             with keep_host_import(args, zf, members, prefix, hermes_root) as keep_host:
-                restored, restored_external, errors, skipped_runtime, db_shrunk = _import_members(
+                restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk = _import_members(
                     zf, members, prefix, hermes_root, file_count, keep_host)
         except (OwnershipConflict, KeepHostRefused) as exc:
             print(f"\nImport refused; no files restored: {exc}")
@@ -720,20 +728,7 @@ def run_import(args) -> Optional[int]:
         if errors:
             _print_capped(f"\n  Warnings ({len(errors)} files skipped):", errors, "")
 
-        if db_shrunk:
-            # The backup predates work that is now overwritten. Say so: the
-            # reported incident was twelve sessions disappearing with nothing
-            # logged anywhere (issue #100960).
-            print("\n  ⚠ Session data replaced by older backup contents:")
-            for rel, before, after in db_shrunk:
-                print(
-                    f"    {rel}: {before[0]} session(s) / {before[1]} message(s)"
-                    f" -> {after[0]} / {after[1]}"
-                )
-            print(
-                "    Anything recorded after the backup was taken is not in it. "
-                f"{_snapshot_recovery_hint()}"
-            )
+        _print_replaced_data_warnings(db_shrunk, kanban_shrunk, _snapshot_recovery_hint)
 
         if skipped_runtime:
             print(
@@ -809,7 +804,7 @@ def run_import(args) -> Optional[int]:
 
 def _import_members(
     zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
-) -> tuple[int, int, list[str], list[str], list[tuple[str, tuple[int, int], tuple[int, int]]]]:
+) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Reserve all affected profiles before publishing even the first config file."""
     from gateway.runtime_ownership import exclusive_maintenance
     root_res = hermes_root.resolve()
@@ -861,17 +856,19 @@ def _import_external_member(
 
 def _import_members_exclusive(
     zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None,
-) -> tuple[int, int, list[str], list[str], list[tuple[str, tuple[int, int], tuple[int, int]]]]:
-    """Publish every member; return ``(restored, restored_external, errors, skipped_runtime, db_shrunk)``.
+) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
+    """Publish every member; return ``(restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk)``.
 
     ``db_shrunk`` holds ``(rel, live_counts, imported_counts)`` for every session database the
     import replaced with one holding fewer rows — allowed, but never silently (#100960).
+    ``kanban_shrunk`` is the same for a Kanban board with fewer tasks or events (#137157).
     """
     errors = []
     restored = 0
     restored_external = 0
     skipped_runtime: list[str] = []
-    db_shrunk: list[tuple[str, tuple[int, int], tuple[int, int]]] = []
+    db_shrunk: _ShrunkDbs = []
+    kanban_shrunk: _ShrunkDbs = []
     home_dir = Path.home().resolve()
     # Resolved once: every member is published via a temp file, and mkstemp
     # would otherwise create newly restored files as 0600.
@@ -906,29 +903,9 @@ def _import_members_exclusive(
             errors.append(f"  {rel}: path traversal blocked")
             continue
 
-        # Never overwrite volatile gateway/process runtime state. These are
-        # namespaced to the machine/container the backup was taken on;
-        # clobbering them (especially gateway_state.json) breaks the gateway
-        # reconciler on the target and disconnects hosted instances from the
-        # Nous portal. Matched by basename so both the root profile and
-        # named profiles (profiles/<name>/gateway_state.json) are covered.
-        if parts[-1] in _IMPORT_SKIP_NAMES or (keep_host is not None and keep_host.skips(parts)):
-            skipped_runtime.append(rel)
-            continue
-
-        # Older archives may contain PM selections pointing at another machine.
-        # Match their home-root paths; a plugin's own facts.json is user data.
-        if profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS:
-            skipped_runtime.append(rel)
-            continue
-
-        # A ``.db`` member is page-restored into the live file below; a
-        # WAL/SHM/journal member from the archive describes a different
-        # database image, and installing it beside the restored file (over
-        # a live sidecar, via os.replace) would replay a foreign WAL on
-        # the next open. Current backups never ship these
-        # (_EXCLUDED_SUFFIXES); older or hand-built archives might.
-        if rel.endswith(_SQLITE_SIDECAR_SUFFIXES):
+        # One classification with the integrity pre-flight (_import_skipped): source-machine runtime
+        # state, the host's own root trees, PM-local roots and SQLite sidecars. Keep-host adds the host's setup.
+        if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)):
             skipped_runtime.append(rel)
             continue
 
@@ -947,10 +924,14 @@ def _import_members_exclusive(
                 # Count before the write: afterwards the rows this import
                 # drops are gone and there is nothing left to compare.
                 before = _count_session_rows(target)
-                _import_db_member(zf, member, target, new_file_mode)
-                after = _count_session_rows(target)
+                kanban_before = None if before else _count_kanban_rows(target)
+                # Count the staged bytes, not the live file a writer may refill after the restore.
+                count = _count_session_rows if before else _count_kanban_rows if kanban_before else None
+                after = _import_db_member(zf, member, target, new_file_mode, count_staged=count)
                 if before and after and after[1] < before[1]:
                     db_shrunk.append((rel, before, after))
+                if kanban_before and after and (after[0] < kanban_before[0] or after[1] < kanban_before[1]):
+                    kanban_shrunk.append((rel, kanban_before, after))
             elif keep_host is None or not keep_host.publish(zf, member, parts, target, new_file_mode):
                 _extract_member_atomically(zf, member, target, new_file_mode)
             if target.name == "config.yaml":  # extraction keeps the live file's mode
@@ -964,7 +945,7 @@ def _import_members_exclusive(
         if restored % 500 == 0:
             print(f"  {restored}/{file_count} files ...")
 
-    return restored, restored_external, errors, skipped_runtime, db_shrunk
+    return restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk
 
 
 def _revive_gateway_after_import(hermes_root: Path) -> None:
@@ -1899,7 +1880,7 @@ def run_quick_backup(args) -> None:
         print(f"State snapshot created: {snap_id}")
         snaps = list_quick_snapshots()
         print(f"  {len(snaps)} snapshot(s) stored in {display_hermes_home()}/state-snapshots/")
-        print(f"  Restore with: /snapshot restore {snap_id}")
+        print(f"  Restore with: /backup snapshot restore {snap_id}")
     else:
         print("No state files found to snapshot.")
 

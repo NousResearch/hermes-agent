@@ -76,7 +76,7 @@ function keyedPromptStore<T extends KeyedPrompt>(): PromptStore<T> {
   }
 }
 
-// Approval is queue-backed on the backend (`tools/approval.py`): `requestId` is
+// Approval is queue-backed on the backend (`approval/gate.py`): `requestId` is
 // the QUEUE entry's id (what `approval.pending` / `approval.received` /
 // `approval.respond` key on), stable across delivery paths. The live prompt
 // arrives as an `approval` server request whose id is `serverRequestId`; the

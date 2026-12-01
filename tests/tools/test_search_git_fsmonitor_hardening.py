@@ -52,7 +52,7 @@ class TestPathNotFoundHint:
     def test_missing_relative_path_hint_lists_dash_named_parent(self, tmp_path):
         # An absolute parent starts with `/` and is never an ls option; the relative
         # spelling `--width/gone` is what the `--` separator actually protects.
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         from tools.file_operations import ShellFileOperations
 
         (tmp_path / "--width").mkdir()

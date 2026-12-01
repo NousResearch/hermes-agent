@@ -144,6 +144,7 @@ def _toolset_configuration_platform(ts_key: str, default: str = "cli") -> str:
 # (installed by ``_ensure_gateway_session``): ``() -> ([(key, label, description)], {portable MCP})`` or
 # None (off the gateway: this process's own registry).
 _gateway_plugin_toolsets = None
+_gateway_plugin_toolset_platforms = None  # same, for ``{toolset: default platforms}``
 
 
 def _projected_plugin_toolsets():
@@ -180,6 +181,28 @@ def _get_plugin_toolset_keys() -> set:
         return get_plugin_toolset_keys_nowait()
     except Exception:
         return set()
+
+
+def _plugin_toolset_default_platforms() -> dict[str, frozenset[str]]:
+    """Plugin toolsets that default on only for some platforms (``register_tool(default_platforms=...)``)."""
+    if _projected_plugin_toolsets() is not None:
+        provider = _gateway_plugin_toolset_platforms
+        return provider() if provider is not None else {}
+    from hermes_cli.plugins import get_plugin_toolset_default_platforms_nowait
+    return get_plugin_toolset_default_platforms_nowait()
+
+
+def _plugin_toolset_view() -> tuple[set[str], dict[str, frozenset[str]]]:
+    """Plugin toolset keys and their ``default_platforms`` read once, from one source (gateway, live registry
+    or last launch's cache)."""
+    try:
+        if (projected := _projected_plugin_toolsets()) is not None:
+            provider = _gateway_plugin_toolset_platforms
+            return {key for key, _, _ in projected[0]}, (provider() if provider is not None else {})
+        from hermes_cli.plugins import get_plugin_toolset_view_nowait
+        return get_plugin_toolset_view_nowait()
+    except Exception:  # health: allow BLE001 -- same fail-soft as _get_plugin_toolset_keys
+        return set(), {}
 
 
 def _checklist_toolset_keys(platform: str) -> set[str]:
@@ -374,7 +397,7 @@ TOOLSET_ENV_REQUIREMENTS = {"vision": [("OPENROUTER_API_KEY", "https://openroute
 # --- Platform / Toolset Helpers ---
 _PLATFORM_ENABLE_ENV_VARS = (
     ("telegram", "TELEGRAM_BOT_TOKEN"), ("discord", "DISCORD_BOT_TOKEN"), ("slack", "SLACK_BOT_TOKEN"),
-    ("whatsapp", "WHATSAPP_ENABLED"), ("qqbot", "QQ_APP_ID"))
+    ("whatsapp", "WHATSAPP_ENABLED"))
 
 
 def _get_enabled_platforms() -> list[str]:
@@ -404,7 +427,7 @@ def enabled_mcp_server_names(config: dict) -> set[str]:
     """MCP servers globally enabled in config.yaml or by a plugin (shared by platform + cron resolvers). Enabled
     unless ``enabled`` is explicitly falsey; portable-plugin servers (in-memory) count — enabling the plugin is
     the opt-in."""
-    from tools.mcp_tool_common import mcp_server_enabled
+    from tools.mcp.common import mcp_server_enabled
 
     mcp_servers = (config or {}).get("mcp_servers") or {}
     names = {
@@ -482,8 +505,24 @@ def _configurable_keys() -> set[str]:
     return {ts_key for ts_key, _, _ in CONFIGURABLE_TOOLSETS}
 
 
+def _left_core_core_bundles() -> set[str]:
+    """``toolsets.RETIRED_CORE_BUNDLES`` (``hermes-weixin``, ``hermes-qqbot``): core's bundle carried only core
+    tools, so it still reads as them and the picker still treats it as a preset."""
+    from toolsets import RETIRED_CORE_BUNDLES
+    return set(RETIRED_CORE_BUNDLES)
+
+
+def _resolve_preset(name: str) -> list[str]:
+    """``resolve_toolset``, except a left-core core-tools bundle (:func:`_left_core_core_bundles`): the core
+    tools it carried, plugin loaded or not, and ahead of a same-named MCP server or plugin toolset, as when
+    it was a static ``TOOLSETS`` entry. Both picker paths read it the same way."""
+    from toolsets import RETIRED_CORE_BUNDLES, resolve_toolset
+    retired = RETIRED_CORE_BUNDLES.get(name)  # the bundle's own definition: what a saved selection runs
+    return list(retired["tools"]) if retired else resolve_toolset(name)
+
+
 def _platform_default_keys() -> set[str]:
-    return {p["default_toolset"] for p in PLATFORMS.values()}
+    return {p["default_toolset"] for p in PLATFORMS.values()} | _left_core_core_bundles()
 
 
 def _explicit_toolsets(
@@ -496,8 +535,9 @@ def _explicit_toolsets(
 
     enabled = {ts for ts in toolset_names if ts in explicit_known_keys and _toolset_allowed_for_platform(ts, platform)}
     composite_tools = {
-        t for ts_name in toolset_names if ts_name not in explicit_known_keys and ts_name in TOOLSETS
-        for t in resolve_toolset(ts_name)}
+        t for ts_name in toolset_names if ts_name not in explicit_known_keys
+        and (ts_name in TOOLSETS or ts_name in _left_core_core_bundles())
+        for t in _resolve_preset(ts_name)}
     if composite_tools:
         enabled |= _configurable_subset_of(composite_tools, platform) - _default_off_toolsets(platform, explicitly_configured)
     _enable_recently_shipped_toolsets(enabled, config, platform)
@@ -509,7 +549,7 @@ def _composite_toolsets(toolset_names: list[str], platform: str, explicitly_conf
     saved). ``x_search`` is not in any composite, so inject it when xAI creds exist and exempt it from default-off."""
     from toolsets import resolve_toolset
 
-    all_tool_names = {t for ts_name in toolset_names for t in resolve_toolset(ts_name)}
+    all_tool_names = {t for ts_name in toolset_names for t in _resolve_preset(ts_name)}
     enabled = _configurable_subset_of(all_tool_names, platform)
     default_off = _default_off_toolsets(platform, explicitly_configured)
     if _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
@@ -518,13 +558,17 @@ def _composite_toolsets(toolset_names: list[str], platform: str, explicitly_conf
     return enabled - default_off
 
 
-def _enabled_plugin_toolsets(config: dict, platform: str, toolset_names: list[str], plugin_ts_keys: set[str]) -> set[str]:
-    """Plugin toolsets: on by default unless default-off (catalog spotify) or "known" for this platform
+def _enabled_plugin_toolsets(config: dict, platform: str, toolset_names: list[str], plugin_ts_keys: set[str],
+                             scoped: Optional[dict[str, frozenset[str]]] = None) -> set[str]:
+    """Plugin toolsets: on by default unless default-off (catalog spotify), registered with
+    ``default_platforms`` that leave out this platform, or "known" for this platform
     (``known_plugin_toolsets``, written on every save) and absent from the saved list."""
     known_for_platform = set((config.get("known_plugin_toolsets", {}) or {}).get(platform, []) or [])
+    scoped = _plugin_toolset_default_platforms() if scoped is None else scoped
     return {
         pts for pts in plugin_ts_keys
-        if pts in toolset_names or (pts not in _DEFAULT_OFF_TOOLSETS and pts not in known_for_platform)
+        if pts in toolset_names or (
+            pts not in _DEFAULT_OFF_TOOLSETS and pts not in known_for_platform and platform in scoped.get(pts, {platform}))
     }
 
 
@@ -603,7 +647,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     toolset_names = expanded
 
     configurable_keys = _configurable_keys()
-    plugin_ts_keys = _get_plugin_toolset_keys()
+    plugin_ts_keys, scoped = _plugin_toolset_view()
     platform_default_keys = _platform_default_keys()
     # Plugin toolsets are first-class on a saved list: ``[hermes-cli, a2a]`` must survive filtering.
     # Plugin-provided toolsets are first-class on a platform-toolsets list — explicit config like
@@ -618,7 +662,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
 
     _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
     if plugin_ts_keys:
-        enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys)
+        enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)
 
     # Context-engine tools are runtime-provided, not in any static composite: keep them for a non-default
     # engine even after an explicit save. An explicit EMPTY list means none, unless ``context_engine`` is added by hand.
@@ -711,7 +755,7 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
 
 
 def _recover_platform_native_toolsets(enabled_toolsets: set[str], platform: str, *, skip: set[str]) -> None:
-    """Add non-configurable platform toolsets (discord, feishu_*) in place: in the default composite but not in
+    """Add non-configurable platform toolsets (discord, a plugin platform's own) in place: in the default composite but not in
     CONFIGURABLE_TOOLSETS, so never in a checklist or saved list. Runs for BOTH ``_get_platform_tools`` branches."""
     from toolsets import resolve_toolset, TOOLSETS
 

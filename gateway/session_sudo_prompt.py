@@ -38,7 +38,7 @@ def sudo_prompt_scope(turn, agent):
 
     def callback():
         from gateway.run import _redact_approval_command
-        from tools.terminal_tool_sudo import get_sudo_prompt_command
+        from terminal_backends.sudo import get_sudo_prompt_command
         live = authority.sessions.get(session_id)
         if live is None:
             return ""

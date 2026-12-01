@@ -10,6 +10,13 @@ from __future__ import annotations
 from agent.i18n import t
 
 
+def platforms_verb_notice(arg: str) -> str | None:
+    """The line a CLI or local session answers ``/platforms pause|resume`` with: those verbs act on
+    a running gateway's adapter from a messaging chat. None for status (bare or ``list``)."""
+    action = (arg.split()[:1] or [""])[0].lower()
+    return t("commands.platforms_messaging_only", action=action) if action in {"pause", "resume"} else None
+
+
 def _box(title: str, width: int) -> list[str]:
     pad = width - len(title)
     return ["+" + "-" * width + "+", "|" + " " * (pad // 2) + title + " " * (pad - pad // 2) + "|",

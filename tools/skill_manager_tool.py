@@ -677,7 +677,7 @@ def _run_write_gate(build_staging):
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
     write_approval cannot be imported."""
     try:
-        from tools import write_approval as wa
+        from approval import write_approval as wa
     except Exception:
         return None  # fail open
     decision = wa.evaluate_gate(wa.SKILLS)
@@ -915,7 +915,7 @@ SKILL_MANAGE_SCHEMA = {
                     _op_schema("patch", {
                         "old_string": _OLD_STRING, "new_string": _NEW_STRING,
                         "replace_all": {"type": "boolean",
-                                        "description": "Replace all occurrences (default false)."},
+                                        "description": "Replace all occurrences.", "default": False},
                         "file_path": {"type": "string",
                                       "description": "Optional supporting file (write_file's shape); default SKILL.md."},
                     }, ("old_string", "new_string")),

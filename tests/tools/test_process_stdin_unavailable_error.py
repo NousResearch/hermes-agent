@@ -6,7 +6,7 @@ design; the old error blamed a "non-local backend or stdin closed", so agents re
 import pytest
 
 from tests.waiting import wait_until
-from tools.process_registry import ProcessRegistry
+from terminal_backends.process_registry import ProcessRegistry
 
 
 @pytest.fixture()

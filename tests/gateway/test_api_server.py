@@ -533,7 +533,7 @@ class TestDisconnectedAgentReap:
 
     def test_reaps_baseline_diff_for_owned_turn(self, monkeypatch):
         from gateway.platforms.api_server import _reap_disconnected_agent_processes
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         calls = []
         monkeypatch.setattr(
@@ -560,7 +560,7 @@ class TestDisconnectedAgentReap:
 
     def test_noop_when_agent_has_no_ownership_markers(self, monkeypatch):
         from gateway.platforms.api_server import _reap_disconnected_agent_processes
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         calls = []
         monkeypatch.setattr(
@@ -587,7 +587,7 @@ class TestDisconnectedAgentReap:
             _publish_turn_process_ownership,
             _reap_disconnected_agent_processes,
         )
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         calls = []
         monkeypatch.setattr(
@@ -626,7 +626,7 @@ class TestDisconnectedAgentReap:
             _publish_turn_process_ownership,
             _reap_disconnected_agent_processes,
         )
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         calls = []
         monkeypatch.setattr(
@@ -661,7 +661,7 @@ class TestDisconnectedAgentReap:
             _clear_turn_process_ownership,
             _publish_turn_process_ownership,
         )
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         monkeypatch.setattr(
             process_registry,
@@ -688,7 +688,7 @@ class TestDisconnectedAgentReap:
         """POST /v1/runs/{id}/stop abandons the run — it must reap the
         background processes that run created (#76115 sibling surface)."""
         from gateway.platforms.api_server import _publish_turn_process_ownership
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         calls = []
         monkeypatch.setattr(
@@ -862,8 +862,8 @@ class TestHealthDetailedEndpoint:
             "cancelled": {"status": "cancelled"},
         }
 
-        with patch("tools.process_registry.process_registry.completion_queue.qsize", return_value=0), \
-             patch("tools.async_delegation.active_count", return_value=0):
+        with patch("terminal_backends.process_registry.process_registry.completion_queue.qsize", return_value=0), \
+             patch("agent.subagents.background.active_count", return_value=0):
             assert adapter._readiness_work_counts() == (4, 0, 0)
 
 
@@ -947,31 +947,8 @@ class TestCapabilitiesEndpoint:
 
 
 # ---------------------------------------------------------------------------
-# /v1/skills and /v1/toolsets endpoints
+# /v1/toolsets endpoint (/v1/skills: tests/gateway/platforms/api_server/)
 # ---------------------------------------------------------------------------
-
-
-class TestSkillsEndpoint:
-    @pytest.mark.asyncio
-    async def test_skills_returns_list_envelope(self, adapter):
-        fake_skills = [
-            {"name": "github", "description": "GitHub workflow skill", "category": "github"},
-            {"name": "ascii-art", "description": "ASCII art generation", "category": "creative"},
-        ]
-        with patch(
-            "tools.skills_tool.find_all_skills",
-            return_value=list(fake_skills),
-        ):
-            app = _create_app(adapter)
-            async with TestClient(TestServer(app)) as cli:
-                resp = await cli.get("/v1/skills")
-                assert resp.status == 200
-                data = await resp.json()
-                assert data["object"] == "list"
-                names = sorted(s["name"] for s in data["data"])
-                assert names == ["ascii-art", "github"]
-                for entry in data["data"]:
-                    assert set(entry.keys()) >= {"name", "description", "category"}
 
 
 class TestToolsetsEndpoint:
@@ -2827,7 +2804,7 @@ class TestApiKeyStartupGuardFailsClosed:
     key is remote code execution".
 
     So "the strength check could not be run" must never resolve to "start
-    anyway" — the same posture ``tools/credential_files.py`` takes when its
+    anyway" — the same posture ``terminal_backends/credential_files.py`` takes when its
     deny-list cannot be consulted.
     """
 

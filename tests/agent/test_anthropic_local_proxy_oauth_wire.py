@@ -34,14 +34,18 @@ def test_agent_client_for_local_proxy_oauth_token_matches_the_body_shape(monkeyp
 
 
 def test_auxiliary_client_for_local_proxy_oauth_token_matches_the_body_shape(monkeypatch):
+    """The aux path accepts the same bare loopback proxy URL the agent client does; a foreign host
+    is still refused before any client is built."""
     pytest.importorskip("anthropic")
     from agent.auxiliary_client import _try_anthropic
 
     monkeypatch.setattr("agent.anthropic_adapter._claude_code_version_cache", "0.0.0")
     token = "sk-" + "ant-" + "oat01-" + "X" * 24
-    client, _model = _try_anthropic(explicit_api_key=token, explicit_base_url="http://127.0.0.1:8787/anthropic")
+    client, _model = _try_anthropic(explicit_api_key=token, explicit_base_url="http://127.0.0.1:8787")
     assert client is not None
+    assert str(client._real_client.base_url).startswith("http://127.0.0.1:8787")
     headers = _headers(client._real_client)
     assert headers.get("authorization") == "Bearer " + token
     assert "x-api-key" not in headers
     assert "claude-code/" in headers.get("user-agent", "")
+    assert _try_anthropic(explicit_api_key=token, explicit_base_url="https://openrouter.ai/api/v1") == (None, None)

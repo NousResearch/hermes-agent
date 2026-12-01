@@ -37,6 +37,7 @@ from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
+from agent.proxy_bypass import is_loopback_host
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
@@ -3023,14 +3024,13 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
     # both the pool row and config.yaml, under the same Anthropic-compatible host rule the
     # primary path applies. A foreign host is REFUSED outright rather than silently demoted to
     # the canonical host: continuing would send the explicit credential to a target the caller
-    # did not ask for (#121359).
+    # did not ask for (#121359). A loopback proxy is the user's own host, as on the primary (#148400).
     override_url = (explicit_base_url or "").strip().rstrip("/")
     if override_url:
-        if not _is_anthropic_compatible_host(override_url):
+        if not (_is_anthropic_compatible_host(override_url) or is_loopback_host(urlparse(override_url).hostname)):
             logger.warning(
                 "Auxiliary client: refusing anthropic explicit base_url %r — not an "
-                "Anthropic-compatible host; no client built and no request sent.",
-                override_url,
+                "Anthropic-compatible host; no client built and no request sent.", override_url,
             )
             return None, None
         base_url = override_url

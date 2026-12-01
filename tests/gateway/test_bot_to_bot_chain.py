@@ -168,6 +168,26 @@ async def test_a_billing_or_auth_failure_holds_bot_turns_until_a_human_writes(mo
     assert await runner._hm_admit_event(_event("bot_b", "still there?", True)) is not None
 
 
+def test_a_usage_window_limit_holds_bot_turns_only_until_its_reset(clock):
+    """A Nous usage-window 402 says when it resets: the hold ends then, with no human message.
+    The result is the one the agent's billing path builds (``_billing_failure_result``)."""
+    import time
+
+    from agent.conversation_loop import _billing_failure_result
+    from agent.error_classifier import ClassifiedError, FailoverReason
+
+    guard = _guard(clock)
+    limited = _billing_failure_result(
+        classified=ClassifiedError(reason=FailoverReason.billing, status_code=402, retryable=False),
+        summary="HTTP 402", messages=[], api_call_count=1, provider="nous", base_url="", model="m",
+        usage_window=("You've hit your 5-hour limit.", time.time() + 600, None))
+    assert (limited["failure_reason"], limited["failure_retryable"]) == ("billing", False)
+    guard.settle_turn(CHAT, limited)
+    assert guard.chain_admit(CHAT, PEER, "still limited?", is_bot=True) == (False, "held")
+    clock.advance(601)
+    assert guard.chain_admit(CHAT, PEER, "limit reset?", is_bot=True) == (True, "ok")
+
+
 def test_bot_users_marks_a_peer_on_a_platform_without_a_bot_flag():
     config = SimpleNamespace(extra={"bot_users": ["peer_bot", " other "]})
     assert configured_bot_user(config, "peer_bot") and configured_bot_user(config, "other")

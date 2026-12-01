@@ -88,7 +88,8 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
     per-thread interrupt-cause channel (``get_interrupt_reason()``, a trusted fixed
     category), never inferred from message text, so the caller can report a
     withdrawn prompt without inventing a user refusal."""
-    deadline = time.monotonic() + max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
+    deadline = time.monotonic() + max(_ctx.cap_approval_timeout(
+        _ctx._get_approval_timeout() if timeout_s is None else timeout_s), 0)
     heartbeat = activity_heartbeat("waiting for user approval")
     with human_wait_window(session_key):
         while True:

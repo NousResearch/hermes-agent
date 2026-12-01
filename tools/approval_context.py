@@ -340,6 +340,12 @@ def bounded_approval_deadline(deadline: float):
         _approval_deadline.reset(token)
 
 
+def cap_approval_timeout(timeout: float) -> float:
+    """Apply the absolute host deadline when a concrete wait actually begins."""
+    deadline = _approval_deadline.get()
+    return min(timeout, max(0.0, deadline - time.monotonic())) if deadline is not None else timeout
+
+
 def approval_deadline_expired() -> bool:
     deadline = _approval_deadline.get()
     return deadline is not None and time.monotonic() >= deadline
@@ -364,8 +370,7 @@ def _get_approval_timeout() -> float:
     if raw > safe_cap:
         logger.warning("approvals.timeout=%s exceeds the platform-safe maximum; clamping to %ss", raw, safe_cap)
     timeout = min(raw, safe_cap)
-    deadline = _approval_deadline.get()
-    return min(timeout, max(0.0, deadline - time.monotonic())) if deadline is not None else timeout
+    return cap_approval_timeout(timeout)
 
 
 def format_approval_window(seconds: int) -> str:

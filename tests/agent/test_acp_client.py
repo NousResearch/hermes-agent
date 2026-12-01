@@ -309,3 +309,30 @@ def test_text_only_response_never_requests_tools_or_protocol_correction(tmp_path
     else:
         assert reply.choices[0].message.content == text
         assert not reply.choices[0].message.tool_calls
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_mixed_response_keeps_valid_calls_when_only_bad_call_is_corrected(tmp_path, stream):
+    original = (
+        '<tool_call>{"id":"kept","function":{"name":"memory","arguments":"{}"}}</tool_call>\n'
+        '<terminal_call>{"command":"df -h"}</terminal_call>')
+    corrected = '<tool_call>{"id":"kept","function":{"name":"terminal","arguments":{"command":"df -h"}}}</tool_call>'
+    body = _CATALOG_SERVER.replace("for line in sys.stdin:", "turn = 0\nfor line in sys.stdin:")
+    body = body.replace('elif method == "session/prompt":',
+                        'elif method == "session/prompt":\n        turn += 1\n'
+                        '        text = ' + repr(original) + ' if turn == 1 else ' + repr(corrected))
+    body = body.replace('"text": "hello"', '"text": text')
+    command, *args = _server(tmp_path, body)
+    reply = ACPClient(command=command, args=args, acp_cwd=str(tmp_path)).chat.completions.create(
+        messages=[{"role":"user","content":"check memory and disk"}], stream=stream, timeout=30,
+        tools=[{"type":"function","function":{"name":name}} for name in ("memory","terminal")])
+    calls = ([t for chunk in reply if chunk.choices for t in (chunk.choices[0].delta.tool_calls or [])]
+             if stream else reply.choices[0].message.tool_calls)
+    assert [call.function.name for call in calls] == ["memory", "terminal"]
+    assert calls[0].id == "kept"
+    assert len({call.id for call in calls}) == 2
+
+
+def test_inline_mention_of_tool_markup_does_not_trigger_correction():
+    valid = '<tool_call>{"function":{"name":"terminal","arguments":"{}"}}</tool_call>'
+    assert not ACPClient._needs_tool_repair("Using the <tool_call> contract.\n" + valid)

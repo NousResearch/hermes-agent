@@ -563,3 +563,18 @@ class TestClearOverlaysForInterrupt:
         assert not t.is_alive(), "worker thread never unblocked"
         assert result["value"] == "deny"
 
+
+
+def test_cli_approval_wait_honors_absolute_host_deadline(monkeypatch):
+    from tools.approval_context import bounded_approval_deadline
+    cli = _make_cli_stub()
+    cli._ring_bell = MagicMock()
+    cli._paint_now = MagicMock()
+    cli._persist_prompt_summary = MagicMock()
+    monkeypatch.setitem(cli_module.CLI_CONFIG, "approvals", {"timeout": 300})
+    started = time.monotonic()
+    with bounded_approval_deadline(started + 0.05), patch.object(cli_module, "_cprint"):
+        assert cli._approval_callback("df -h", "native tool") == "timeout"
+    assert time.monotonic() - started < 2
+    assert cli._approval_state is None
+    assert not cli._approval_lock.locked()

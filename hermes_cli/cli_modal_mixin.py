@@ -336,8 +336,12 @@ class CLIModalMixin:
         paint = paint or self._paint_now
         last = _time.monotonic()
         while True:
+            deadline = getattr(self, deadline_attr)
+            remaining = None if deadline is None else deadline - _time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return _TIMED_OUT
             try:
-                return response_queue.get(timeout=1)
+                return response_queue.get(timeout=min(1.0, remaining) if remaining is not None else 1.0)
             except queue.Empty:
                 deadline = getattr(self, deadline_attr)
                 if deadline is not None and deadline - _time.monotonic() <= 0:
@@ -1153,8 +1157,12 @@ class CLIModalMixin:
         """
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
 
-        with self._approval_lock:
-            timeout = int(CLI_CONFIG.get("approvals", {}).get("timeout", 300))
+        from tools.approval_context import cap_approval_timeout
+        configured_timeout = int(CLI_CONFIG.get("approvals", {}).get("timeout", 300))
+        if not self._approval_lock.acquire(timeout=max(0.0, cap_approval_timeout(configured_timeout))):
+            return "timeout"
+        try:
+            timeout = cap_approval_timeout(configured_timeout)
             response_queue = queue.Queue()
             self._approval_state = {
                 "command": command,
@@ -1182,6 +1190,8 @@ class CLIModalMixin:
             self._persist_prompt_summary(
                 "⚠", t("cli.approval.label"), command, _approval_outcome_label(result))
             return result
+        finally:
+            self._approval_lock.release()
 
     def _approval_choices(self, command: str, *, allow_permanent: bool = True,
                           allow_session: bool = True,

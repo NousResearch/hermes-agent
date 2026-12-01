@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent.acp_openai_bridge import (
+    build_openai_tool_call as _build_openai_tool_call,
     completion_to_stream_chunks as _completion_to_stream_chunks,
     extract_tool_calls_from_text as _extract_tool_calls_from_text,
     render_tool_bridge_sections as _render_tool_bridge_sections,
@@ -599,11 +600,11 @@ class ACPClient:
             reasoning_parts: list[str] = []
             request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
             if allow_tool_requests and self._needs_tool_repair("".join(text_parts)):
+                original = "".join(text_parts)
                 text_parts.clear()
-                request("session/prompt", self._tool_repair_prompt(prompt),
+                request("session/prompt", self._tool_repair_prompt(prompt, original),
                         text_parts=text_parts, reasoning_parts=reasoning_parts)
-                if allow_tool_requests and self._needs_tool_repair("".join(text_parts)):
-                    raise RuntimeError("ACP agent returned invalid Hermes tool-call markup after correction.")
+                text_parts[:] = [self._merge_tool_repair(original, "".join(text_parts))]
             return "".join(text_parts), "".join(reasoning_parts)
 
     def _stream_prompt(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None,
@@ -643,10 +644,11 @@ class ACPClient:
                     model=model_name, usage=None,
                 )
             if allow_tool_requests and self._needs_tool_repair("".join(text_parts)):
-                text_parts[:] = [emitted + "\n"] if emitted else []
+                original = "".join(text_parts)
+                text_parts.clear()
                 # No suspected tool markup has been published: the stream holds it at '<'.
                 for kind, value in request.iter_updates(
-                    "session/prompt", self._tool_repair_prompt(prompt),
+                    "session/prompt", self._tool_repair_prompt(prompt, original),
                     text_parts=text_parts, reasoning_parts=reasoning_parts,
                 ):
                     if kind == "reasoning":
@@ -655,8 +657,8 @@ class ACPClient:
                                 role="assistant", content=None, tool_calls=None, reasoning_content=value))],
                             model=model_name, usage=None,
                         )
-                if allow_tool_requests and self._needs_tool_repair("".join(text_parts)):
-                    raise RuntimeError("ACP agent returned invalid Hermes tool-call markup after correction.")
+                merged = self._merge_tool_repair(original, "".join(text_parts))
+                text_parts[:] = [emitted + "\n" + merged if emitted else merged]
         tool_calls, cleaned_text = (
             _extract_tool_calls_from_text("".join(text_parts)) if allow_tool_requests else ([], "".join(text_parts).strip())
         )
@@ -675,19 +677,52 @@ class ACPClient:
     @staticmethod
     def _needs_tool_repair(text: str) -> bool:
         _, remaining = _extract_tool_calls_from_text(text)
-        return re.search(r"</?(?:tool_call|arguments|\w+_call)\b", remaining) is not None
+        return re.search(r"(?m)^[ \t]*</?(?:tool_call|arguments|\w+_call)\b", remaining) is not None
 
     @staticmethod
-    def _tool_repair_prompt(prompt: dict[str, Any]) -> dict[str, Any]:
+    def _tool_repair_prompt(prompt: dict[str, Any], original: str) -> dict[str, Any]:
+        calls, remaining = _extract_tool_calls_from_text(original)
         return {"sessionId": prompt["sessionId"], "prompt": [{
             "type": "text",
-            "text": "Your last response used invalid Hermes tool syntax. No Hermes tool ran. "
-                    "Return the intended tool request using exactly this JSON structure, substituting "
+            "text": f"Hermes retained {len(calls)} valid tool requests; do not repeat them. "
+                    "Correct ONLY the malformed tool request(s) below. No Hermes tool has run yet. "
+                    "Return corrected requests using exactly this JSON structure, substituting "
                     "the tool name and JSON-encoded arguments from the available schemas: "
                     '<tool_call>{"id":"call_1","type":"function","function":'
                     '{"name":"terminal","arguments":"{\\"command\\":\\"df -h\\"}"}}</tool_call>. '
-                    "Return only the tool-call block, then end your reply.",
+                    f"Return only corrected tool-call blocks, then end your reply.\nMalformed response remainder:\n{remaining}",
         }]}
+
+    @staticmethod
+    def _merge_tool_repair(original: str, correction: str) -> str:
+        """Keep valid original requests; append corrected requests without repeating actions."""
+        if ACPClient._needs_tool_repair(correction):
+            raise RuntimeError("ACP agent returned invalid Hermes tool-call markup after correction.")
+        original_calls, _ = _extract_tool_calls_from_text(original)
+        corrected_calls, cleaned = _extract_tool_calls_from_text(correction)
+        if not corrected_calls:
+            raise RuntimeError("ACP agent did not return a corrected Hermes tool request.")
+        known = {(c.function.name, c.function.arguments) for c in original_calls}
+        calls = original_calls[:]
+        used_ids = {c.id for c in calls}
+        for call in corrected_calls:
+            if (call.function.name, call.function.arguments) in known:
+                continue
+            call_id = call.id
+            ordinal = len(calls) + 1
+            while call_id in used_ids:
+                call_id = f"acp_repair_{ordinal}"
+                ordinal += 1
+            calls.append(_build_openai_tool_call(
+                call_id=call_id, name=call.function.name, arguments=call.function.arguments))
+            used_ids.add(call_id)
+        blocks = [
+            "<tool_call>" + json.dumps({
+                "id": c.id, "type": "function",
+                "function": {"name": c.function.name, "arguments": c.function.arguments},
+            }, ensure_ascii=False) + "</tool_call>" for c in calls
+        ]
+        return "\n".join([*blocks, cleaned]).strip()
 
     def _permission_outcome(self, params: dict[str, Any], *, allowed: bool) -> dict[str, Any]:
         """Bridge native consent to the owning Hermes session; grant only this action."""

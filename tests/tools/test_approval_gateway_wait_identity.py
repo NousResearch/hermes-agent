@@ -108,3 +108,37 @@ def test_the_command_guard_keys_prompts_on_what_runs(monkeypatch):
         mod.unregister_gateway_notify(SESSION_KEY)
         mod._gateway_queues.clear()
     assert prompts == 2 and not follows
+
+
+def test_gateway_wait_rechecks_deadline_after_notification(monkeypatch):
+    from tools import approval_context
+    now = [100.0]
+    monkeypatch.setattr(approval_context.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"timeout": 300})
+    monkeypatch.setattr(approval_context, "_fire_approval_hook", lambda *args, **kwargs: None)
+
+    def delayed_notification(data):
+        now[0] = 102.0
+
+    with approval_context.bounded_approval_deadline(101.0):
+        result = wait_mod._await_gateway_decision("deadline-notify", delayed_notification, dict(DISPLAYED))
+    assert not result["resolved"]
+    assert result["choice"] is None
+    assert "deadline-notify" not in mod._gateway_queues
+
+
+def test_captured_leader_timeout_cannot_extend_followers_host_deadline(monkeypatch):
+    from tools import approval_context
+    now = [100.0]
+    monkeypatch.setattr(approval_context.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(wait_mod, "is_interrupted", lambda: False)
+
+    class DeadlineEvent:
+        def wait(self, timeout):
+            assert timeout == 0.5
+            now[0] += timeout
+            return False
+
+    with approval_context.bounded_approval_deadline(100.5):
+        assert wait_mod._poll_event(DeadlineEvent(), "deadline-follow", timeout_s=300,
+                                    interrupt_log="interrupted %s") == "timeout"

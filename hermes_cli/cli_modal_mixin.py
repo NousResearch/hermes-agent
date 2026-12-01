@@ -1056,7 +1056,7 @@ class CLIModalMixin:
 
     def _clarify_panel(self, questions, ticket):
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
-        from tools.clarify_gateway import resolve_clarify_timeout
+        from approval.clarify_gateway import resolve_clarify_timeout
 
         timeout = resolve_clarify_timeout(CLI_CONFIG)
         response_queue = queue.Queue()

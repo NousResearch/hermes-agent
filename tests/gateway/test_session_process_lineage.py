@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 _ROUTE, _FOREIGN_ROUTE = 'agent:main:local:dm:root', 'agent:main:local:dm:elsewhere'
 

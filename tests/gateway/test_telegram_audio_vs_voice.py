@@ -96,7 +96,7 @@ async def test_audio_attachment_context_note_format():
         side_effect=AssertionError("must not be called"),
     ):
         with patch(
-            "tools.credential_files.to_agent_visible_cache_path",
+            "terminal_backends.credential_files.to_agent_visible_cache_path",
             side_effect=lambda p: p,
         ):
             result = await runner._prepare_inbound_message_text(

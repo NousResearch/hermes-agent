@@ -1156,6 +1156,10 @@ class GatewayStartupMixin:
         except Exception:
             logger.log(level, fail_fmt, *fail_args, exc_info=True)
 
+    def _recover_process_checkpoints(self, process_registry) -> int:
+        return process_registry.recover_from_checkpoint() + self._recover_secondary_process_checkpoints(
+            process_registry)
+
     def _recover_secondary_process_checkpoints(self, process_registry) -> int:
         """Replay every SERVED secondary profile's ``processes.json`` under its own scope.
         The launch profile's file was already read by ``recover_from_checkpoint`` above."""
@@ -1187,11 +1191,12 @@ class GatewayStartupMixin:
         self.hooks.discover_and_load()
         # Recover background processes from checkpoint (crash recovery). ``_checkpoint_path`` is
         # scope-relative, so a served secondary's turn wrote ITS home's processes.json; recover each
-        # served profile's file under its scope or those processes are never re-adopted.
+        # served profile's file under its scope or those processes are never re-adopted. The pass
+        # reads every profile's checkpoint and probes each PID, so it runs in a worker thread: on
+        # the loop a slow disk held it past the liveness watchdog (#153063).
         with _log_suppressed(logging.WARNING, "Process checkpoint recovery: %s"):
-            from tools.process_registry import process_registry
-            recovered = process_registry.recover_from_checkpoint()
-            recovered += self._recover_secondary_process_checkpoints(process_registry)
+            from terminal_backends.process_registry import process_registry
+            recovered = await asyncio.to_thread(self._recover_process_checkpoints, process_registry)
             if recovered:
                 logger.info("Recovered %s background process(es) from previous run", recovered)
         # The gateway owns delegation state: replay durable completions the previous
@@ -1390,7 +1395,7 @@ class GatewayStartupMixin:
     ) -> tuple[bool, int]:
         """Bring up multiplexed secondary-profile adapters. Returns (aborted, connected_count)."""
         from gateway.run import MultiplexConfigError
-        from tools.process_registry import process_registry as _pr
+        from terminal_backends.process_registry import process_registry as _pr
         # The launch profile's durable completions replay here, not at import (#123265); the
         # secondaries' ledgers are replayed by _restore_secondary_completion_ledgers below.
         _pr.restore_completions()
@@ -1581,7 +1586,7 @@ class GatewayStartupMixin:
         # Resume recovered process watchers. Detach the batch atomically (fresh list, not clear(): a
         # concurrent append during the yield must not be lost); yield every 100 to keep the loop live.
         with _log_suppressed(logging.ERROR, "Recovered watcher setup error: %s"):
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             watchers = process_registry.pending_watchers
             process_registry.pending_watchers = []
             for i, watcher in enumerate(watchers):
@@ -1657,7 +1662,10 @@ class GatewayStartupMixin:
                 reporter.goodbye()
             except Exception:
                 logger.debug("status report: goodbye not started", exc_info=True)
-        return await asyncio.to_thread(lever, *args)
+        accepted = await asyncio.to_thread(lever, *args)
+        if reporter is not None and not accepted:
+            reporter.awake()  # staying awake: the receiver hears so now, not after the quiet minute
+        return accepted
 
     @staticmethod
     async def _start_flush_runtime_status() -> None:

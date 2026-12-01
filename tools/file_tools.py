@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
+from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.binary_extensions import has_binary_extension
 from tools.skill_provenance import is_background_review
 from tools.file_operations import (
@@ -30,7 +31,7 @@ from tools.file_operations_common import (
 from tools import file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
-from tools.file_tools_paths import (
+from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
     _resolve_path_for_task)
 from tools.file_tools_write_guards import (
@@ -127,7 +128,7 @@ def _file_ops_uses_host_paths(file_ops) -> bool:
     env = getattr(file_ops, "env", None)
     if env is None:
         return True
-    from tools.environments.base import env_uses_host_filesystem
+    from terminal_backends.environment import env_uses_host_filesystem
 
     return env_uses_host_filesystem(env)
 
@@ -151,7 +152,7 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
     In a hosted scope only a ``~`` header changes, to the sandbox's home; every other header is the
     sandbox's to anchor and is sent as written.
     """
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     hosted = hosted_scope() is not None
     if not _file_ops_uses_host_paths(file_ops) and not hosted:
         return patch
@@ -179,7 +180,7 @@ def _is_blocked_device(filepath: str, base_dir: str | Path | None = None) -> boo
     Literal first so /dev/stdin is caught before resolving to a terminal path;
     every symlink hop is checked so an alias cannot bypass the guard.
     """
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     expanded = _expand_tilde(filepath)
     if base_dir is not None and not os.path.isabs(expanded):
         expanded = os.path.join(os.fspath(base_dir), expanded)
@@ -264,7 +265,7 @@ _file_ops_cache: dict = {}
 def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     """Build the terminal environment for *task_id* via the shared ``_create_configured_env``,
     so a file tool that runs before any terminal command still gets the configured backend."""
-    from tools.terminal_tool_config import _is_container_backend, coerce_ssh_remote_cwd
+    from terminal_backends.config import _is_container_backend, coerce_ssh_remote_cwd
     from tools.terminal_tool import (
         _create_configured_env, _get_env_config, _is_mounted_host_cwd, _is_unusable_container_cwd,
         _resolve_task_host_cwd, _select_image, get_session_cwd, resolve_task_overrides)
@@ -313,7 +314,7 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     with a registered env override keep their isolation. In a hosted scope every
     task id resolves to the agent's sandbox, so these operations run there.
     """
-    from tools.environments.sandbox_scope import admit_env
+    from terminal_backends.hosted_scope import admit_env
     from tools.terminal_tool import (
         _active_environments, _env_lock, _last_activity, _start_cleanup_thread,
         _creation_locks, _creation_locks_lock, _resolve_container_task_id,
@@ -429,7 +430,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     (size cap, encrypted, malformed), or ``None`` to fall through to the normal
     read path. Runs BEFORE the binary-extension guard.
     """
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     from tools.read_extract import (
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
         extract_document_bytes, is_extractable_document)
@@ -546,7 +547,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
             already_read=hits + 1,
             # A REFUSAL the harness chose, not a failure the tool hit: without the
             # marker the failure classifiers count the block and a repeated read
-            # escalates to `repeated_exact_failure_block` over calls that never failed.
+            # escalates to `repeated_exact_failure_steer` over calls that never failed.
             **{GUARDRAIL_REFUSAL_KEY: True})
 
     return json.dumps({
@@ -634,7 +635,7 @@ def _read_device_base(path: str, task_id: str) -> tuple[Path | PurePosixPath | N
     try:
         return (None if Path(path).expanduser().is_absolute() else _resolve_base_dir(task_id)), False
     except ValueError:
-        from tools.environments.sandbox_scope import hosted_scope
+        from terminal_backends.hosted_scope import hosted_scope
         if hosted_scope() is None:
             raise
         return None, True
@@ -991,7 +992,7 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     BOTH endpoints; only Update/Add write text and feed the binary-document
     guard; Delete and Move act on the directory entry (``entry_paths``).
     """
-    from tools.path_security import has_traversal_component
+    from utils.path_safety import has_traversal_component
 
     headers = [(m.group(3), m.group(2) in ("Update", "Add")) for m in _V4A_SINGLE_HEADER_RE.finditer(patch)]
     headers += [(g, False) for m in _V4A_MOVE_HEADER_RE.finditer(patch) for g in (m.group(2), m.group(3))]
@@ -1011,19 +1012,24 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     return paths, content_paths, entry_paths
 
 
-def patch_tool(mode: str = "replace", path: str | None = None, old_string: str | None = None,
+def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
                session_id: str | None = None) -> str:
-    """Patch a file using replace mode or V4A patch format.
+    """Patch files with a find-and-replace or a V4A patch, told apart by the arguments
+    (``patch_shape``).
 
-    ``cross_profile``: same semantics as ``write_file``'s flag (mirror-guard
-    bypass only; unadvertised).
+    ``mode`` and ``cross_profile`` are unadvertised: ``mode`` only breaks a tie when a call
+    carries both shapes, and ``cross_profile`` has ``write_file``'s semantics (mirror-guard
+    bypass only).
     """
+    shape = patch_shape({"mode": mode, "path": path, "old_string": old_string, "patch": patch})
+    if shape is None:
+        return tool_error(PATCH_SHAPE_ERROR)
     _paths_to_check = [path] if path else []
     _content_write_paths = list(_paths_to_check)
     _entry_paths: list[str] = []
-    if mode == "patch" and patch:
+    if shape is PatchShape.V4A:
         collected = _collect_v4a_header_paths(patch)
         if isinstance(collected, str):
             return collected
@@ -1050,20 +1056,16 @@ def patch_tool(mode: str = "replace", path: str | None = None, old_string: str |
 
             # Hand the shell layer the RESOLVED targets so both layers agree on
             # which file is edited even when the shell's cwd differs.
-            if mode == "replace":
+            if shape is PatchShape.REPLACE:
                 if not path:
                     return tool_error("path required")
                 if old_string is None or new_string is None:
                     return tool_error("old_string and new_string required")
                 _replace_target = _path_to_resolved.get(path) or path
                 result = file_ops.patch_replace(_replace_target, old_string, new_string, replace_all)
-            elif mode == "patch":
-                if not patch:
-                    return tool_error("patch content required")
+            else:
                 result = file_ops.patch_v4a(
                     _rewrite_v4a_patch_paths_for_host(patch, _path_to_resolved, _path_to_entry, file_ops, task_id))
-            else:
-                return tool_error(f"Unknown mode: {mode}")
 
             result_dict = result.to_dict()
             if stale_warnings:
@@ -1080,12 +1082,12 @@ def patch_tool(mode: str = "replace", path: str | None = None, old_string: str |
                 _carry_full_write_baselines(task_id, _known, getattr(result, "_writes", ()), _path_to_resolved)
                 # Clear failure counters so a future miss starts a fresh count.
                 _reset_patch_failures(task_id, [_r for _r in _path_to_resolved.values() if _r])
-        # old_string-not-found hint. Failure escalation is tracked for replace
-        # mode only (V4A misses are rare); the generic hint is suppressed when
+        # old_string-not-found hint. Failure escalation is tracked for
+        # find-and-replace only (V4A misses are rare); the generic hint is suppressed when
         # patch_replace already attached a richer "Did you mean?" snippet.
         if result_dict.get("error") and "Could not find" in str(result_dict["error"]):
             failure_count = 0
-            if mode == "replace" and path:
+            if shape is PatchShape.REPLACE and path:
                 failure_count = _record_patch_failure(task_id, _path_to_resolved.get(path) or path)
             if failure_count >= 3:
                 result_dict["_hint"] = (
@@ -1297,13 +1299,12 @@ WRITE_FILE_SCHEMA = {
 PATCH_SCHEMA = {
     "name": "patch",
     # BASE = replace-only (what nearly every model family was trained on).
-    # The V4A patch mode (mode + patch params, dual-mode description) is
-    # LAYERED ON dynamically for OpenAI-family mains only — V4A is the
-    # OpenAI apply_patch dialect their models emit natively; advertising
-    # it to everyone cost every other session ~148 tok/call
-    # (_patch_schema_overrides below). The handler accepts BOTH shapes
-    # from any model regardless (replay compat + strong models that know
-    # V4A anyway): mode defaults to 'replace' when omitted.
+    # The V4A `patch` param is LAYERED ON dynamically for OpenAI-family
+    # mains only — V4A is the OpenAI apply_patch dialect their models emit
+    # natively; advertising it to everyone cost every other session
+    # ~148 tok/call (_patch_schema_overrides below). The handler accepts
+    # BOTH shapes from any model and tells them apart by the arguments
+    # (patch_parser.patch_shape).
     "description": (
         "Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. "
         "Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. "
@@ -1332,8 +1333,9 @@ PATCH_SCHEMA = {
             },
             # NOTE: handler still accepts `cross_profile` — see write_file's
             # NOTE (mirror-guard bypass only; unadvertised by design).
-            # NOTE: handler still accepts `mode` + `patch` (V4A) from ANY
-            # model — the schema just doesn't advertise them off-family.
+            # NOTE: handler still accepts `patch` (V4A) from ANY model — the
+            # schema just doesn't advertise it off-family. A legacy `mode`
+            # is accepted and only breaks a tie (patch_parser.patch_shape).
         },
         "required": ["path", "old_string", "new_string"],
     },
@@ -1342,27 +1344,13 @@ PATCH_SCHEMA = {
 
 # V4A layer, rendered only for OpenAI-family main models (see PATCH_SCHEMA
 # comment). Kept as data so the override composes it deterministically.
-_PATCH_V4A_DESCRIPTION = (
-    "Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. "
-    "Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. "
-    "Returns a unified diff. Auto-runs syntax checks after editing.\n\n"
-    "REPLACE MODE (mode='replace', default): find a unique string and replace it. "
-    "REQUIRED PARAMETERS: mode, path, old_string, new_string.\n"
-    "PATCH MODE (mode='patch'): apply V4A multi-file patches for bulk changes. "
-    "REQUIRED PARAMETERS: mode, patch."
+_PATCH_V4A_DESCRIPTION = PATCH_SCHEMA["description"] + (
+    " For multi-file or bulk edits, send only `patch` instead: a V4A patch that can update, add, delete and move files."
 )
 
-_PATCH_V4A_PARAMS = {
-    "mode": {
-        "type": "string",
-        "enum": ["replace", "patch"],
-        "description": "Edit mode. 'replace': requires path + old_string + new_string. 'patch': requires patch content only.",
-        "default": "replace",
-    },
-    "patch": {
-        "type": "string",
-        "description": "REQUIRED when mode='patch'. V4A format patch content. Format:\n*** Begin Patch\n*** Update File: path/to/file\n@@ context hint @@\n context line\n-removed line\n+added line\n*** End Patch",
-    },
+_PATCH_V4A_PARAM = {
+    "type": "string",
+    "description": "V4A patch, sent instead of path, old_string and new_string. Format:\n*** Begin Patch\n*** Update File: path/to/file\n@@ context hint @@\n context line\n-removed line\n+added line\n*** End Patch",
 }
 
 
@@ -1464,9 +1452,9 @@ def _handle_patch(args, **kw):
     from hermes_cli.observability.shared_metrics_harness import record_file_edit
 
     tid = kw.get("task_id") or "default"
-    mode = args.get("mode", "replace")
-    return record_file_edit("patch", mode, lambda: _owned(kw.get("session_id") or tid, patch_tool,
-        mode=mode, path=args.get("path"),
+    shape = patch_shape(args)
+    return record_file_edit("patch", shape.value if shape else "replace", lambda: _owned(kw.get("session_id") or tid, patch_tool,
+        mode=args.get("mode"), path=args.get("path"),
         old_string=args.get("old_string"), new_string=args.get("new_string"),
         replace_all=args.get("replace_all", False), patch=args.get("patch"), task_id=tid,
         cross_profile=bool(args.get("cross_profile", False)),
@@ -1501,8 +1489,9 @@ registry.register(name="read_file", toolset="file", schema=READ_FILE_SCHEMA, han
 registry.register(name="write_file", toolset="file", schema=WRITE_FILE_SCHEMA, handler=_handle_write_file, check_fn=_check_file_reqs, emoji="✍️", max_result_size_chars=100_000,
                   compat_args=("cross_profile",), self_checked_args=("path", "content"))
 def _patch_schema_overrides():
-    """Layer the V4A patch mode onto the base replace-only schema for
-    OpenAI-family mains (see PATCH_SCHEMA comment). Config/context probe
+    """Layer the V4A ``patch`` param onto the base replace-only schema for
+    OpenAI-family mains (see PATCH_SCHEMA comment). Nothing is required:
+    either shape is a whole call. Config/context probe
     only — no I/O at schema-build time; compaction's tool refresh
     (#97073) re-evaluates on model switches."""
     try:
@@ -1510,12 +1499,7 @@ def _patch_schema_overrides():
             return {}
         params = {
             "type": "object",
-            "properties": {
-                "mode": _PATCH_V4A_PARAMS["mode"],
-                **PATCH_SCHEMA["parameters"]["properties"],
-                "patch": _PATCH_V4A_PARAMS["patch"],
-            },
-            "required": ["mode"],
+            "properties": {**PATCH_SCHEMA["parameters"]["properties"], "patch": _PATCH_V4A_PARAM},
         }
         return {"description": _PATCH_V4A_DESCRIPTION, "parameters": params}
     except Exception:

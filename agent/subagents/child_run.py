@@ -988,7 +988,7 @@ class _ChildRun:
         via a Future done-callback (``close_deferred=True``) — closing here would race its still-unwinding finally
         path.
         """
-        from tools.daemon_pool import DaemonThreadPoolExecutor
+        from agent.daemon_pool import DaemonThreadPoolExecutor
         child, task_index = self.child, self.task_index
         child_timeout = _get_child_timeout()
         executor = DaemonThreadPoolExecutor(
@@ -1158,7 +1158,7 @@ class _ChildRun:
         if handed:
             entry["handed_off_processes"] = handed
         with _quiet(None):
-            from tools.process_registry import process_registry, _output_tail
+            from terminal_backends.process_registry import process_registry, _output_tail
             leftover = process_registry.running_owned_by(self.child_task_id)
             if leftover:
                 entry["orphaned_processes"] = [
@@ -1224,10 +1224,10 @@ class _ChildRun:
 
         # Restore the parent's tool names so the process-global is correct for
         # any subsequent execute_code calls or other consumers.
-        import model_tools
+        from tools import schemas as tool_schemas
         saved_tool_names = getattr(child, "_delegate_saved_tool_names", None)
         if isinstance(saved_tool_names, list):
-            model_tools._last_resolved_tool_names = list(saved_tool_names)
+            tool_schemas._last_resolved_tool_names = list(saved_tool_names)
 
         _detach_child(self.parent_agent, child)
 

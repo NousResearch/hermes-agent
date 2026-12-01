@@ -1,6 +1,6 @@
 """A notification turn the gateway admits while the classic CLI is idle reaches main's screen.
 
-On main the CLI drained ``tools.process_registry`` itself and ran the ``[IMPORTANT: Background
+On main the CLI drained ``terminal_backends.process_registry`` itself and ran the ``[IMPORTANT: Background
 process ...]`` turn. Over the session authority the process (and its completion) live in the
 gateway, which admits and runs that turn on its own; the CLI viewer must paint main's
 ``◈ Background Process Finished: ...`` header and stream the turn's reply through the same callbacks.
@@ -66,7 +66,7 @@ def test_idle_cli_paints_header_and_streams_the_gateway_admitted_turn(monkeypatc
     conn, client = _connected()
     try:
         # The CLI process never owns the registry over the gateway: draining it is a bug.
-        monkeypatch.setattr("tools.process_registry.process_registry", SimpleNamespace(
+        monkeypatch.setattr("terminal_backends.process_registry.process_registry", SimpleNamespace(
             drain_notifications=Mock(side_effect=AssertionError("CLI drained the process registry"))))
         cli = _idle_cli(conn)
         _play(conn, client, _gateway_frames())
@@ -277,5 +277,51 @@ def test_idle_cli_prints_a_plugin_card_once(capsys):
         cli._drain_process_notifications("cli-idle")
         assert capsys.readouterr().out.count("  Share deploy-checklist with your team?") == 1
         assert cli._pending_input.empty()  # a card, not a turn
+    finally:
+        conn.close()
+
+
+def test_idle_cli_paints_a_turn_another_surface_sent_and_never_its_own(capsys):
+    """A turn Desktop sends into this live session reaches the gateway's history (the CLI's next turn
+    sees it) but was never on this screen: the idle CLI paints it under a line naming the sender, and
+    never repaints a turn this terminal sent or one the gateway admitted for an automation."""
+    conn, client = _connected()
+    try:
+        cli = _idle_cli(conn)
+        cli.final_response_markdown, cli.tool_progress_mode = "render", "all"
+        from hermes_cli.gateway_queue import submit_queued
+        submit_queued(cli, cli._session_db, "OWN ASK")  # this terminal's own send (its row id below)
+        own_sub = dict(client.calls)["prompt.submit"]["submission_id"]
+        conn.state(SID).queued_inputs.clear()  # that /queue turn already ran and was painted here
+        rows = [{"admission_id": "adm-desk", "status": "queued", "input_id": "desk-sub", "text": "DESK ASK",
+                 "client": {"name": "hermes-desktop", "kind": "desktop"}, "automation": False},
+                {"admission_id": "adm-own", "status": "queued", "input_id": own_sub, "text": "OWN ASK"},
+                {"admission_id": "adm-auto", "status": "queued", "input_id": "auto", "text": "AUTO ASK",
+                 "automation": True},
+                {"admission_id": "adm-hidden", "status": "queued", "input_id": "widget", "text": "HIDDEN INTENT",
+                 "display_kind": "hidden"}]
+        _play(conn, client, [
+            {"jsonrpc": "2.0", "method": "event", "params": {
+                "type": "session.info", "session_id": SID, "payload": {"running": False, "pending": rows}}},
+            frame("message.start", {}, admission="adm-desk"),
+            frame("tool.start", {"tool_id": "t1", "name": "terminal", "args": {"command": "echo desk-tool"}},
+                  admission="adm-desk"),
+            frame("tool.complete", {"tool_id": "t1", "name": "terminal", "args": {"command": "echo desk-tool"},
+                                    "duration_s": 0.4}, admission="adm-desk"),
+            frame("message.complete", {"text": "DESK REPLY", "status": "complete"}, admission="adm-desk"),
+            *[item for adm, reply in (("adm-own", "OWN REPLY"), ("adm-auto", "AUTO REPLY"),
+                                      ("adm-hidden", "WIDGET REPLY")) for item in (
+                frame("message.start", {}, admission=adm),
+                frame("message.complete", {"text": reply, "status": "complete"}, admission=adm))],
+        ])
+        cli._drain_process_notifications("cli-idle")
+        out = capsys.readouterr().out
+        assert out.count("continued on Desktop") == 1
+        assert out.index("DESK ASK") < out.index("echo desk-tool") < out.index("DESK REPLY")
+        # A hidden send (a widget intent) shows its reply under its sender line, never its model-facing text.
+        assert "continued elsewhere" in out and "WIDGET REPLY" in out
+        for never in ("OWN ASK", "OWN REPLY", "AUTO ASK", "AUTO REPLY", "HIDDEN INTENT"):
+            assert never not in out
+        assert cli._pending_input.empty()  # painted, never run again from this terminal
     finally:
         conn.close()

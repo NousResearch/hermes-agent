@@ -1,9 +1,8 @@
 """Central registry for all hermes-agent tools: each tool file calls ``registry.register()``
 at import to declare schema, handler, toolset membership and availability check;
-``model_tools.py`` queries the registry instead of keeping parallel data structures.
-Cycle-safe import chain: this module imports nothing from model_tools or tool files;
-tools/*.py import it at module level; model_tools.py imports both; run_agent/cli import
-model_tools."""
+``tools/schemas.py`` and ``tools/calls.py`` query the registry instead of keeping parallel data
+structures. Cycle-safe import chain: this module imports no tool file and none of the files above it;
+tool files import it at module level; tools/schemas.py imports both."""
 
 import functools
 import importlib
@@ -546,7 +545,7 @@ class ToolRegistry:
         self._lock = threading.RLock()
         # Bumped on every mutation; get_tool_definitions memoizes against it.
         self._generation: int = 0
-        # The tools every platform's base toolset carries; ``toolsets.py`` assigns them when it is
+        # The tools every platform's base toolset carries; ``tools/toolsets.py`` assigns them when it is
         # imported. A check that drops one is logged as a warning, since a core tool is never searchable.
         self.core_tool_names: frozenset[str] = frozenset()
 
@@ -1042,7 +1041,7 @@ class ToolRegistry:
             from storage_user_copy import error_type_name
             raw = f"Tool execution failed: {error_type_name(e)}: {e}"
             try:
-                from model_tools import _sanitize_tool_error
+                from tools.results import _sanitize_tool_error
                 sanitized = _sanitize_tool_error(raw)
             except Exception:
                 sanitized = raw  # defensive: never let the sanitizer block error propagation

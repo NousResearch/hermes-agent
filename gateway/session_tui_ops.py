@@ -253,7 +253,7 @@ async def rollback(connection, ref, params, *, kind):
         # Host checkpoints are not a container-backed session's tree (main's _container_checkpoint_refusal),
         # classified under the session's frozen terminal policy, not the owner's ambient one.
         from agent.runtime_scope import bind_terminal_policy
-        from tools.terminal_scope import reset_terminal_scope
+        from terminal_backends.terminal_scope import reset_terminal_scope
         token = bind_terminal_policy(terminal, profile_home=authority.profile_id)
         try:
             refusal = mgr.unsupported_backend_reason(task_id)

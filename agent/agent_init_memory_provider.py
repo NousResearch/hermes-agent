@@ -60,7 +60,7 @@ def resolve_memory_provider(name: str, say=None, *, agent=None):
     the home for its next watched turn (``deliver_kept_startup_notices``) instead of going to *say*."""
     from agent.side_question_lease import is_unattended_turn
     attended = agent is None or not is_unattended_turn(agent)
-    from plugins.memory import find_provider_dir, load_memory_provider, parked_provider_notice
+    from plugins.memory import find_provider_dir, load_memory_provider, missing_dependencies_notice, parked_provider_notice
 
     provider = load_memory_provider(name)
     if provider is None:
@@ -77,9 +77,9 @@ def resolve_memory_provider(name: str, say=None, *, agent=None):
                 provider = load_memory_provider(name)
         # Installed (now or before) yet not loading: neither "not installed" nor an install notice explains that.
         if provider is None and find_provider_dir(name) is not None:
+            fix = missing_dependencies_notice(name) or "The log names the error; `hermes memory status` shows the plugin's state."
             _warn_once(name, f"⚠ Memory provider '{name}' is installed but failed to load, so external memory is off "
-                             "for this session (built-in memory still works). The log names the error; "
-                             "`hermes memory status` shows the plugin's state.", say=say, kind="load")
+                             f"for this session (built-in memory still works). {fix}", say=say, kind="load")
     if provider is None or provider.is_available():
         return provider
     if _unavailable_warning_key(name) not in _warned_unavailable_providers:
@@ -89,7 +89,7 @@ def resolve_memory_provider(name: str, say=None, *, agent=None):
             reason = provider.unavailable_reason()
         except Exception:  # health: allow BLE001 -- a provider's own hint must never break agent init
             logger.debug("unavailable_reason() failed for %s", name, exc_info=True)
-        _warn_memory_provider_unavailable(name, reason, say=say)
+        _warn_memory_provider_unavailable(name, " ".join(filter(None, (reason, missing_dependencies_notice(name)))), say=say)
     return None
 
 

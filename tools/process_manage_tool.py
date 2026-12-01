@@ -3,8 +3,8 @@ terminal(background=true) processes held by the process registry."""
 
 import json
 
-from tools.process_registry import _not_found, _redact_process_result, process_registry
-from tools.process_registry_wait import process_deadline_floor
+from terminal_backends.process_registry import _not_found, _redact_process_result, process_registry
+from terminal_backends.process_registry_wait import process_deadline_floor
 from tools.registry import registry, tool_error
 
 PROCESS_SCHEMA = {

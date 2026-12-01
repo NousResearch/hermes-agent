@@ -752,8 +752,13 @@ hermes usage --json                   # one JSON document on stdout
 
 Credentials resolve exactly as they do for `/usage` in a session with no live agent (the auth store, then
 the credential pool); the command never adds or refreshes a credential it would not use for chat. Exit code
-`0` on success; `1` with a single stderr line when no credential is configured for the provider, the provider
-has no usage endpoint, or the fetch fails (stdout stays empty).
+`0` on success; `1` with a single stderr line when nothing could be fetched (stdout stays empty). The line
+names the cause: `no credential is configured for it`, `every configured credential is cooling down or
+disabled`, `the provider has no usage endpoint`, or `the fetch failed: <error type>` (an HTTP error adds its
+status, for example `HTTPStatusError: HTTP 401 Unauthorized`; a connect error is just `ConnectError`).
+Exception messages are never printed: they are free text a transport or plugin chose. A
+failed fetch is also logged to `agent.log` and `errors.log`. When the usage endpoint rejects a stored OAuth
+login with HTTP 401, the command refreshes that same pool entry once and retries before giving up.
 
 `--json` schema (keys are stable; new keys may be added):
 

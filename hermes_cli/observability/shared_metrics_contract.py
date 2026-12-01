@@ -14,7 +14,7 @@ from agent.relay_runtime import (
 )
 from hermes_cli.platforms import PLATFORMS
 from tools.connectors.gateway.names import CONNECTOR_NAME_PREFIX
-from toolsets import BUILTIN_TOOL_NAMES, BUILTIN_TOOLSET_NAMES
+from tools.toolsets import BUILTIN_TOOL_NAMES, BUILTIN_TOOLSET_NAMES
 
 from .shared_metrics_prepared_compaction import (
     PREPARED_COMPACTION_DIMENSIONS, PREPARED_COMPACTION_MARK, PREPARED_COMPACTION_METRIC,
@@ -260,7 +260,7 @@ CONTEXT_FILL_BUCKETS = frozenset({"lt_50", "50_to_75", "75_to_90", "90_to_100", 
 EXTENSION_KINDS = frozenset({"mcp_server", "plugin", "skill"})
 EXTENSION_SOURCES = frozenset({"bundled", "catalog", "hub", "local", "other", "url"})
 EXTENSION_OUTCOMES = frozenset({"failed", "success"})
-# Every built-in backend in tools/terminal_tool_config.py::_BUILTIN_BACKENDS.
+# Every built-in backend in terminal_backends/config.py::_BUILTIN_BACKENDS.
 TERMINAL_BACKENDS = frozenset({
     "daytona", "docker", "local", "managed_modal", "modal", "other", "singularity", "ssh", "vercel_sandbox",
 })

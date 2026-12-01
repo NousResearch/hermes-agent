@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import base64
 import html
+import json
 import re
 import time
 from urllib.parse import parse_qs, urlparse
@@ -33,7 +34,8 @@ from hermes_cli.dashboard_auth import (
     register_provider,
 )
 from hermes_cli.dashboard_auth import native_flow
-from hermes_cli.dashboard_auth.base import Session
+from hermes_cli.dashboard_auth.base import ProviderError, Session
+from hermes_constants import get_hermes_home
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
 
 
@@ -743,3 +745,30 @@ def test_native_refresh_dead_token_returns_401(gated_client):
     )
     assert r.status_code == 401
     assert r.json()["error"] == "session_expired"
+
+
+class _UnreachableRefreshProvider(StubAuthProvider):
+    """An IdP that is down (or rate-limits, 429) whenever a refresh token is rotated."""
+
+    def refresh_session(self, *, refresh_token: str) -> Session:
+        raise ProviderError("Portal token endpoint returned 429: slow_down")
+
+
+def test_native_refresh_idp_outage_reaches_the_audit_log(gated_client):
+    """An IdP outage on ``/auth/native/refresh`` answers 503 AND writes one ``refresh_failure``
+    audit record per attempt, as the cookie gate's refresh does (#98338); the token never lands
+    in the record."""
+    clear_providers()
+    register_provider(_UnreachableRefreshProvider())
+    canary = "canary-native-rt-must-not-be-logged-0123456789"
+    for _ in range(2):
+        r = gated_client.post("/auth/native/refresh", json={"refresh_token": canary, "provider": "stub"})
+        assert r.status_code == 503, r.text
+
+    log_path = get_hermes_home() / "logs" / "dashboard-auth.log"
+    raw = log_path.read_text(encoding="utf-8-sig") if log_path.exists() else ""
+    assert canary not in raw
+    records = [json.loads(line) for line in raw.splitlines()]
+    failures = [rec for rec in records
+                if rec["event"] == "refresh_failure" and rec.get("reason") == "provider_unreachable"]
+    assert [rec.get("provider") for rec in failures] == ["stub", "stub"], records

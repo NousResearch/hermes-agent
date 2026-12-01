@@ -121,6 +121,19 @@ def main_login_entry(provider: str, main_runtime: Optional[Mapping[str, Any]], p
     return next((entry for entry in available if entry.runtime_api_key == login), None)
 
 
+def _expiry_skew_ms(provider: str) -> int:
+    try:
+        from providers import get_provider_profile
+
+        profile = get_provider_profile(provider)
+        margin = getattr(profile, "proactive_refresh_margin_seconds", None)
+        if margin is not None and int(margin) > 0:
+            return int(margin) * 1000
+    except (AttributeError, ImportError, TypeError, ValueError):
+        logger.debug("Using default expiry skew for provider %s", provider, exc_info=True)
+    return _EXPIRY_SKEW_MS
+
+
 def plugin_row_is_expiring(entry: PooledCredential, *, unreadable: bool = False) -> bool:
     """An expiry-stamped OAuth row (a plugin's, or Anthropic's) is due within the skew of ``expires_at_ms``.
 
@@ -131,7 +144,9 @@ def plugin_row_is_expiring(entry: PooledCredential, *, unreadable: bool = False)
     ``ya29.*``) with no JWT ``exp`` to decode, so without this a long session sends the dead bearer.
     """
     try:
-        return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _EXPIRY_SKEW_MS
+        return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _expiry_skew_ms(
+            entry.provider
+        )
     except (TypeError, ValueError, OverflowError):
         if (entry.provider, entry.id) not in _UNREADABLE_EXPIRY_WARNED:
             if len(_UNREADABLE_EXPIRY_WARNED) >= 256:  # bound the set; a row may warn again after a reset

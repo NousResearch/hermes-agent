@@ -454,12 +454,6 @@ def _profile_setting(profile: str, home: Path, key: str) -> str:
     return _os.getenv(key, "") if profile == _cron_default_profile() else _profile_env_value(home, key)
 
 
-def _gateway_api_base(profile: str, home: Path) -> str:
-    """Loopback base URL of the gateway api_server serving *profile* (:func:`_listener_base`)."""
-    listener = _gateway_listener(profile, home)
-    return _listener_base(profile, listener, _listener_api_server_extra(listener[2]))
-
-
 def _gateway_api_target(profile: str, home: Path) -> tuple[str, str]:
     """``(loopback base URL, API_SERVER_KEY)`` of the gateway api_server serving *profile*, from one
     listener lookup. The key is the one that listener checks (the api_server's ``_expected_api_key``):
@@ -514,40 +508,49 @@ def _listener_base(profile: str, listener: tuple[bool, str, Path], extra: dict) 
     return f"http://127.0.0.1:{port}"
 
 
-def _gateway_fire_endpoint(profile: str, home: Path) -> str:
-    """Loopback URL of the gateway api_server's cron-fire route."""
-    return f"{_gateway_api_base(profile, home)}/api/cron/fire"
+# Covers the gateway's startup wait for a cold-booted fire (gateway/platforms/api_server_fire_startup.py,
+# 7s) plus token verification.
+_FIRE_HANDOFF_TIMEOUT_SECONDS = 10.0
+
+
+def _hand_fire_to_gateway(
+    profile: str, home: Path, job_id: str, authorization: str, fire_at: Optional[str],
+) -> Optional[tuple[int, dict[str, Any]]]:
+    """Blocking half of :func:`_forward_cron_fire_to_gateway`: the ``cron-fire`` control-socket verb
+    (``gateway/cron_fire.py``) of the gateway serving *profile*."""
+    from gateway.control_socket import query_gateway_control
+    _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
+    token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+    params = {"job_id": job_id, "token": token, "home": str(home), **({"fire_at": fire_at} if fire_at else {})}
+    answer = query_gateway_control(listener_home, "cron-fire", params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS)
+    status, body = (answer or {}).get("status"), (answer or {}).get("body")
+    if not isinstance(status, int) or not isinstance(body, dict):
+        _log.warning("cron fire hand-off to the gateway serving %s got no answer from its control socket "
+                     "(%s); returning 503 for NAS retry", profile, listener_home)
+        return None
+    return status, body
 
 
 async def _forward_cron_fire_to_gateway(
-    profile: str, job_id: str, authorization: str) -> Optional[tuple[int, dict[str, Any]]]:
-    """Forward a Chronos fire callback byte-preserved to the gateway api_server on loopback.
+    profile: str, job_id: str, authorization: str, *, fire_at: Optional[str] = None,
+) -> Optional[tuple[int, dict[str, Any]]]:
+    """Hand a Chronos fire callback (same job_id, ``fire_at`` and NAS bearer) to the gateway process.
+    ``fire_at`` names the slot, so a retry of a fire this hand-off timed out on (the gateway may
+    still run it) loses its claim.
 
     The dashboard is the hosted deployment's only public HTTP door, but cron execution belongs to
-    the GATEWAY process (live adapters → relay-fronted platforms and E2EE rooms work). Same job_id
-    and NAS bearer; the gateway re-verifies the JWT itself.
+    the GATEWAY process (live adapters → relay-fronted platforms and E2EE rooms work). The hand-off
+    uses the gateway's owner-only control socket, which every running gateway binds, never the API
+    server channel, so a user switching that channel off cannot stop scheduled jobs. The gateway
+    re-verifies the JWT itself.
 
     Returns ``(status_code, body)``, or ``None`` when the gateway is unreachable (scale-to-zero
-    wake, restart, api_server disabled). The caller maps None to 503 so NAS retries (store CAS
-    de-dupes a double fire) — unless :func:`_gateway_intentionally_stopped`, in which case it
-    drops the fire with 200: retrying into an operator-stopped gateway can never succeed.
+    wake, restart, stopped). The caller maps None to 503 so NAS retries (store CAS de-dupes a
+    double fire) — unless :func:`_gateway_intentionally_stopped`, in which case it drops the fire
+    with 200: retrying into an operator-stopped gateway can never succeed.
     """
     _profile_name, home = _cron_profile_home(profile)
-    url = await asyncio.to_thread(_gateway_fire_endpoint, _profile_name, home)
-    import httpx
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, json={"job_id": job_id}, headers={"Authorization": authorization})
-    except Exception as exc:
-        _log.warning("cron fire forward to %s failed (%s: %s); returning 503 for NAS retry", url, type(exc).__name__, exc)
-        return None
-    try:
-        body = resp.json()
-    except Exception:
-        body = {"raw": (resp.text or "")[:500]}
-    if not isinstance(body, dict):
-        body = {"raw": body}
-    return resp.status_code, body
+    return await asyncio.to_thread(_hand_fire_to_gateway, _profile_name, home, job_id, authorization, fire_at)
 
 
 def _gateway_intentionally_stopped(profile: Optional[str]) -> bool:

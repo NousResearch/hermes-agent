@@ -122,6 +122,57 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
     )
 
 
+class _UntrustedCapRead(Exception):
+    """This tick's config read cannot replace the live caps; the message names why."""
+
+
+def _spawn_cap(raw: Any) -> Optional[int]:
+    # bool is an int subclass, and ``max_spawn: yes`` is a typo, not a cap of 1.
+    if raw is None or (isinstance(raw, int) and not isinstance(raw, bool)):
+        return raw
+    raise _UntrustedCapRead(f"kanban.max_spawn={raw!r} is not an integer")
+
+
+def _positive_cap(key: str, raw: Any) -> Optional[int]:
+    value = _cap_int(raw)
+    if raw is not None and value is None:
+        raise _UntrustedCapRead(f"kanban.{key}={raw!r} is not an integer >= 1")
+    return value
+
+
+_LIVE_CAP_PARSERS = {
+    "max_spawn": _spawn_cap,
+    "max_in_progress": lambda raw: _kbd().resolve_max_in_progress(_positive_cap("max_in_progress", raw)),
+    "max_in_progress_per_profile": lambda raw: _positive_cap("max_in_progress_per_profile", raw),
+}
+
+
+def _live_caps(load_config) -> dict:
+    """The three caps from a fresh config read; raises ``_UntrustedCapRead`` instead of guessing."""
+    from hermes_cli.config import get_config_path, read_raw_config
+    from hermes_cli.config_backend import config_cache_version_or_none
+    from hermes_cli.config_read_errors import FailedConfigRead
+    path = get_config_path()
+    try:
+        before = config_cache_version_or_none(path)
+        raw, cfg = read_raw_config(), load_config()
+        after = config_cache_version_or_none(path)
+    except Exception as exc:  # health: allow BLE001 -- load_config can raise OSError/YAML/decode mid-write; the last good caps must keep serving
+        raise _UntrustedCapRead(f"cannot load config: {exc}") from exc
+    # Two reads: a save landing between them pairs one file's checks with another file's caps.
+    if before != after:
+        raise _UntrustedCapRead("config.yaml changed during the read")
+    if isinstance(cfg, FailedConfigRead) or isinstance(raw, FailedConfigRead):
+        raise _UntrustedCapRead("config.yaml could not be read")
+    if not raw:
+        raise _UntrustedCapRead("config.yaml is empty")
+    kanban_cfg = cfg.get("kanban")
+    # The loader ignores a bare ``kanban:`` (a file cut off mid-save), so check the file itself.
+    if not isinstance(kanban_cfg, dict) or ("kanban" in raw and not isinstance(raw["kanban"], dict)):
+        raise _UntrustedCapRead("the kanban section is not a mapping")
+    return {key: parse(kanban_cfg.get(key)) for key, parse in _LIVE_CAP_PARSERS.items()}
+
+
 class _KanbanDispatcher:
     """Per-tick board work for the embedded dispatcher (runs in worker threads).
 
@@ -143,28 +194,23 @@ class _KanbanDispatcher:
         """Re-read the concurrency caps so a config edit applies on the next tick.
 
         A frozen boot snapshot meant editing ``kanban.max_in_progress`` needed a
-        gateway restart, and a restart strands in-flight workers. Parsing
-        matches boot (``max_spawn`` raw, the other two via ``_cap_int``, the
-        memory-derived ``max_in_progress`` default), so a tick cannot reinterpret
-        a value boot accepted. A config read failure keeps the current caps:
-        a half-saved file must not stall the fleet. Warned once, not per tick.
+        gateway restart, and a restart strands in-flight workers. A removed key
+        returns to its boot meaning (``max_spawn`` unset, the memory-derived
+        ``max_in_progress`` default, no per-profile cap). A read that cannot be
+        trusted keeps every current cap: an unreadable or empty file (an editor
+        mid-save truncates before it writes, and the loader's defaults would
+        lift a ``max_spawn: 0`` pause), a ``kanban`` section that is not a
+        mapping, or a cap that is not a valid number (a string ``max_spawn``
+        made every tick raise). Warned once per bad stretch, not per tick.
         """
         try:
-            cfg = load_config()
-        except Exception as exc:  # health: allow BLE001 -- load_config can raise OSError/YAML/decode mid-write; the last good caps must keep serving
+            live = _live_caps(load_config)
+        except _UntrustedCapRead as exc:
             if not self._cap_read_warned:
-                logger.warning("kanban dispatcher: cap re-read cannot load config (%s); keeping "
-                               "the current caps", exc)
+                logger.warning("kanban dispatcher: cap re-read skipped (%s); keeping the current caps", exc)
                 self._cap_read_warned = True
             return
         self._cap_read_warned = False
-        kanban_cfg = cfg.get("kanban") if isinstance(cfg, dict) else None
-        kanban_cfg = kanban_cfg if isinstance(kanban_cfg, dict) else {}
-        live = {
-            "max_spawn": kanban_cfg.get("max_spawn"),
-            "max_in_progress": _kbd().resolve_max_in_progress(_cap_int(kanban_cfg.get("max_in_progress"))),
-            "max_in_progress_per_profile": _cap_int(kanban_cfg.get("max_in_progress_per_profile")),
-        }
         for key, value in live.items():
             old = getattr(self.settings, key)
             if value != old:

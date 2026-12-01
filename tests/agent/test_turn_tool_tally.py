@@ -11,7 +11,7 @@ from tests.agent.test_turn_user_intervened import _PROBE, _loop_agent, _run
 def test_turn_counts_attempts_and_real_dispatch(monkeypatch, policy):
     agent = _loop_agent()
     dispatch = MagicMock(return_value="probe ok")
-    monkeypatch.setattr("model_tools.handle_function_call", dispatch)
+    monkeypatch.setattr("tools.calls.handle_function_call", dispatch)
     if policy == "plugin":
         monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks",
                             lambda *_a, **_k: ("HTTP 401 invalid API key", None))
@@ -32,3 +32,24 @@ def test_turn_counts_attempts_and_real_dispatch(monkeypatch, policy):
     # Cached agents start each turn clean, including a text-only turn after a refusal.
     next_result = _run(agent, lambda _: _mock_response(content="hello"))
     assert not any(key.startswith("tool_calls_") for key in next_result)
+
+
+@pytest.mark.parametrize("segment", ["sequential", "parallel"])
+def test_a_malformed_call_is_an_attempt_not_a_refusal(monkeypatch, segment):
+    """One call with unparseable arguments beside one refused call is not "every call refused"."""
+    from cron import scheduler
+
+    agent = _loop_agent()
+    monkeypatch.setattr("tools.calls.handle_function_call", MagicMock(return_value="probe ok"))
+    monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks",
+                        lambda *_a, **_k: ("policy says no", None))
+    monkeypatch.setattr("agent.tool_executor._plan_tool_batch_segments",
+                        lambda calls, **_k: [(segment, list(calls))])
+    calls = [_mock_tool_call(name=_PROBE, arguments="[]"), _mock_tool_call(name=_PROBE)]
+    replies = MagicMock(side_effect=[
+        _mock_response(content=None, finish_reason="tool_calls", tool_calls=calls),
+        _mock_response(content="done"),
+    ])
+    result = _run(agent, replies)
+    assert (result["tool_calls_attempted"], result["tool_calls_refused"]) == (2, 1)
+    assert scheduler._final_response_from_result(result, "job", "Job", MagicMock()) == "done"

@@ -32,15 +32,23 @@ def _guard_refused(name, result):
                                      or body.get("approval_pending") is True))
 
 
+def count_attempt(agent):
+    """Book one attempt that is not a refusal; returns the turn's tally (None outside a turn).
+    A call whose arguments never parsed is answered before execution middleware runs, and it
+    counts here: else one malformed call beside one refused call read as every call refused."""
+    with _lock:
+        tally = getattr(agent, "_turn_tool_tally", None)
+        if tally is not None:
+            tally["attempted"] += 1
+        return tally
+
+
 def track_attempt(run):
     """Exceptions, unfinished calls and middleware short-circuits are attempts, never positive
     refusals: execution middleware may replace a call with a real result (cache, Relay handoff)."""
     @wraps(run)
     def tracked(agent, **kwargs):
-        with _lock:
-            tally = getattr(agent, "_turn_tool_tally", None)
-            if tally is not None:
-                tally["attempted"] += 1
+        tally = count_attempt(agent)
         state = run(agent, **kwargs)
         if tally is not None and (state.blocked or _guard_refused(kwargs["function_name"], state.result)):
             with _lock:

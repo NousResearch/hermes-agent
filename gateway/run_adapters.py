@@ -1021,8 +1021,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 if profile_name == active:
                     continue  # handled by the primary startup loop
                 self._renew_systemd_boot_during_prep(batch)
-                # Preserve changes made while the initial connection is awaiting I/O.
-                scan_signature = profile_serve_signature(profile_home)
+                # Preserve changes made while the initial connection is awaiting I/O. The digest
+                # reads config.yaml/.env, so it runs off the loop like the watcher's.
+                scan_signature = await asyncio.to_thread(profile_serve_signature, profile_home)
                 try:
                     await self._prepare_one_profile_adapters(profile_name, profile_home, claimed, batch)
                 except config_error_cls:
@@ -1043,7 +1044,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         Each profile connects under its own HERMES_HOME + secret scope; credential/listener collisions
         are refused here — the only point seeing every profile's credentials together."""
         from gateway.run import MultiplexConfigError, _multiplex_profile_homes
-        from gateway.run_profile_reconcile import profile_serve_signature
+        from gateway.run_profile_reconcile import profile_serve_signature, record_served_profiles_off_loop
         if not self._multiplex_on():
             # Runtime-status publication re-stamps the previous writer's record in place, so a multiplexer's
             # ``served_profiles`` would outlive it into this single-profile run and `hermes -p X ...`
@@ -1072,7 +1073,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         connected = await self._start_secondary_profiles_parallel(
             active, profile_homes, claimed, transient_failed, profile_serve_signature, MultiplexConfigError,
         )
-        self._record_served_profiles(active, profile_homes)
+        await record_served_profiles_off_loop(self, active, profile_homes)
         # ``_note_served_profiles`` fills a missing signature with the current one; that refill
         # would park a transiently-failed profile before the first watcher tick can retry it.
         for profile_name in transient_failed:
@@ -1092,7 +1093,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         one account polled once; listener: one bind+port). A queued retryable primary owns both."""
         claimed: dict[tuple, str] = {}
         for _plat, _ad in self.adapters.items():
-            fp = self._adapter_credential_fingerprint(_ad)
+            fp = None if getattr(_ad, "credential_exclusive", True) is False else self._adapter_credential_fingerprint(_ad)
             for claim in ((_plat, fp) if fp is not None else None, self._adapter_listener_claim(_plat, _ad)):
                 if claim is not None:
                     claimed[claim] = active
@@ -1832,8 +1833,12 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     @staticmethod
     def _adapter_credential_claim(platform: Platform, adapter: Any) -> Optional[tuple]:
-        """Return the exclusive credential resource claimed by an adapter."""
+        """Return the exclusive credential resource claimed by an adapter (None for an adapter whose
+        platform declares ``credential_exclusive=False``, stamped by ``PlatformRegistry.create_adapter``
+        in the owning profile's scope: every profile may run it with the same credential)."""
         from gateway.run import GatewayRunner
+        if getattr(adapter, "credential_exclusive", True) is False:
+            return None
         fingerprint = GatewayRunner._adapter_credential_fingerprint(adapter)
         return None if fingerprint is None else (platform, fingerprint)
 

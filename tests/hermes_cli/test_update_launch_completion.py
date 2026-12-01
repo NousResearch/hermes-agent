@@ -349,6 +349,37 @@ def test_failed_launch_keeps_previous_completion_and_retries(tmp_path, monkeypat
     assert not (root / ".update-incomplete").exists()
 
 
+def test_a_process_the_update_resumes_after_its_failed_sync_boots_without_syncing_again(tmp_path, monkeypatch):
+    """#145470: a gateway the update resumes after its dependency sync failed runs under the
+    update's claim; syncing there repeats the failure before it serves, inside the resume's
+    readiness window. It boots on the previous generation, as a failed sync leaves it."""
+    import pm
+    from hermes_cli import update_lock
+    root = _self_checkout(tmp_path, monkeypatch)
+    venv_sync.arm_completion(root)  # the update armed the tail before its sync failed
+    venv_sync.record_failed_sync(root)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: False)
+
+    class JoinedClaim:  # the update's lock, as its descendant sees it
+        acquired = False
+
+        def __init__(self, **kwargs):
+            pass
+
+        def acquire(self):
+            return True
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(update_lock, "UpdateLock", JoinedClaim)
+    monkeypatch.setattr(update_lock, "read_live_update", lambda **kw: object())
+    monkeypatch.setattr(venv_sync, "_sync_source_dependencies",
+                        lambda *a, **kw: pytest.fail("synced the failed inputs again"))
+    with pytest.raises(RuntimeError, match="dependency sync for these inputs already failed"):
+        venv_sync.prepare_launch(root, ["gateway", "run"])
+
+
 @pytest.mark.parametrize("corrected", ["uv.lock", "setup.py"])
 def test_failed_dependency_sync_backs_off_only_for_the_same_inputs(tmp_path, monkeypatch, corrected):
     """A failed launch sync counts toward the retry bound, so relaunches stop redoing the same

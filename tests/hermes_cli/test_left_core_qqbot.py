@@ -165,7 +165,7 @@ def test_core_s_old_disable_still_disables_the_installed_plugin(name):
 
 def test_child_processes_keep_the_qq_strip_set_core_had():
     """With the plugin absent, children lose the QQ names core's manifest made them lose."""
-    from tools.environments import local_env_policy as policy
+    from terminal_backends import local_env_policy as policy
     assert {"QQ_CLIENT_SECRET", "QQ_STT_API_KEY"} <= policy._ADAPTER_SECRET_ENV & policy._ALWAYS_STRIP_KEYS
     assert {"QQ_APP_ID", "QQ_CLIENT_SECRET", "QQ_ALLOWED_USERS", "QQBOT_HOME_CHANNEL"} <= \
         policy._HERMES_PROVIDER_ENV_BLOCKLIST
@@ -180,7 +180,7 @@ def test_yuanbao_tools_stay_off_in_qqbot_sessions():
 def test_qq_gates_stay_profile_gates_with_the_plugin_absent(name):
     """``QQ_*`` and ``QQBOT_*`` gates stayed out of another profile's children while core shipped QQ Bot
     (``Platform.QQBOT`` named the prefix); the row keeps that while the plugin is absent."""
-    from tools.environments.local_env_policy import is_profile_gate_env
+    from terminal_backends.local_env_policy import is_profile_gate_env
     assert is_profile_gate_env(name) is True
 
 
@@ -221,34 +221,35 @@ def test_a_mixed_list_naming_hermes_qqbot_keeps_its_core_tools_and_an_unchecked_
     """``telegram: [hermes-qqbot, file]`` resolved hermes-qqbot's core tools on main, plugin or not (the bundle was
     core tools only). The picker treats it as the preset it was: unchecking ``terminal`` sticks on the next read."""
     from hermes_cli import tools_config
+    from tools import toolsets
     config = {"platform_toolsets": {"telegram": ["hermes-qqbot", "file"]}}
-    enabled = tools_config._get_platform_tools(config, "telegram")
+    enabled = toolsets._get_platform_tools(config, "telegram")
     assert enabled >= {"file", "terminal", "web"}
     tools_config._save_platform_tools(config, "telegram", enabled - {"terminal"})
     assert "hermes-qqbot" not in config["platform_toolsets"]["telegram"]
-    assert "terminal" not in tools_config._get_platform_tools(config, "telegram")
+    assert "terminal" not in toolsets._get_platform_tools(config, "telegram")
 
 
 def test_a_bare_hermes_qqbot_row_reads_as_its_core_tools_without_the_plugin():
     """``telegram: [hermes-qqbot]`` alone (the composite path) shows the preset's core tools before the plugin
     loads, so a save from the picker keeps them instead of dropping the preset with nothing in its place."""
     from hermes_cli import tools_config
+    from tools import toolsets
     config = {"platform_toolsets": {"telegram": ["hermes-qqbot"]}}
-    enabled = tools_config._get_platform_tools(config, "telegram")
+    enabled = toolsets._get_platform_tools(config, "telegram")
     assert enabled >= {"file", "terminal", "web"}
     tools_config._save_platform_tools(config, "telegram", enabled)
-    assert tools_config._get_platform_tools(config, "telegram") >= {"file", "terminal", "web"}
+    assert toolsets._get_platform_tools(config, "telegram") >= {"file", "terminal", "web"}
 
 
 def test_an_mcp_server_named_hermes_qqbot_does_not_shadow_the_old_preset(monkeypatch):
     """The static bundle won over a same-named MCP toolset on main; the left-core preset still does."""
-    import toolsets
-    from hermes_cli import tools_config
+    from tools import toolsets
     real = toolsets.resolve_toolset
     monkeypatch.setattr(toolsets, "resolve_toolset",
                         lambda name, *a, **k: ["mcp_tool"] if name == "hermes-qqbot" else real(name, *a, **k))
     config = {"platform_toolsets": {"telegram": ["hermes-qqbot", "file"]}}
-    assert tools_config._get_platform_tools(config, "telegram") >= {"file", "terminal", "web"}
+    assert toolsets._get_platform_tools(config, "telegram") >= {"file", "terminal", "web"}
 
 
 def test_a_newer_yaml_disable_under_the_old_key_beats_a_gateway_json_enable(tmp_path):
@@ -301,9 +302,9 @@ def test_the_later_spelling_in_one_layer_wins_as_the_gateway_reads_it(tmp_path, 
 @pytest.mark.parametrize("collision", [False, True])
 def test_saved_qqbot_preset_still_selects_core_tools_at_runtime(monkeypatch, collision):
     from cron.scheduler import _resolve_cron_enabled_toolsets
-    from model_tools import _select_tool_names
+    from tools.toolsets import _select_tool_names
     from tools.registry import ToolRegistry
-    from toolsets import _resolve_toolset_memo
+    from tools.toolsets import _resolve_toolset_memo
 
     registry = ToolRegistry()
     monkeypatch.setattr("tools.registry.registry", registry)

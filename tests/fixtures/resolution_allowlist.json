@@ -445,12 +445,12 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/env_probe.py",
+    "path": "agent/environment_probe.py",
     "symbol": "_build_probe_line",
     "kind": "bare_which"
   },
   {
-    "path": "tools/env_probe.py",
+    "path": "agent/environment_probe.py",
     "symbol": "_py_out",
     "kind": "bare_which"
   },
@@ -590,7 +590,7 @@
     "kind": "known_path_table"
   },
   {
-    "path": "browser/desktop_profile.py",
+    "path": "tools/bot_desktop/browser.py",
     "symbol": "_system_executable",
     "kind": "bare_which"
   },

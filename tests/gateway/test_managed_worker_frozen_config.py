@@ -144,7 +144,7 @@ def test_ordinary_worker_binding_freezes_readers_but_keeps_customizations(tmp_pa
         from hermes_cli.plugins import discover_plugins
         from tools.mcp.config import _load_mcp_config
         discover_plugins()
-        from tools import approval
+        from approval import gate as approval
         approval.save_permanent_allowlist({{'echo *', 'ls *'}})
         print(json.dumps({{'safe': safe_worker_enabled(), 'turns': [load_config()['agent']['max_turns'],
             read_raw_config()['agent']['max_turns'], load_user_config_effective()['agent']['max_turns']],

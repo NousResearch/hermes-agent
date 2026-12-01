@@ -784,6 +784,11 @@ def plugin_load_error(plugin: str) -> str:
     return _home_layer().errors.get(plugin, "")
 
 
+def plugin_load_errors() -> dict[str, str]:
+    """Every bound-home provider plugin dir whose last import raised, mapped to its error."""
+    return dict(_home_layer().errors)
+
+
 def _discover_entry_point_providers() -> None:
     """Import pip-installed provider plugins via the ``hermes_agent.plugins``
     entry-point group so they self-register.

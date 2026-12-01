@@ -65,7 +65,7 @@ def test_kanban_guidance_requires_worker_task_at_agent_init(monkeypatch, task_id
     """A profile can expose kanban tools without making the session a worker."""
     from agent.agent_init import _load_tools
     from agent.prompt_builder import KANBAN_GUIDANCE
-    import model_tools
+    from tools import schemas as tool_schemas
 
     if task_id is None:
         monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
@@ -73,7 +73,7 @@ def test_kanban_guidance_requires_worker_task_at_agent_init(monkeypatch, task_id
         monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
     monkeypatch.setattr(
-        model_tools,
+        tool_schemas,
         "get_tool_definitions",
         lambda **_kwargs: [{"function": {"name": "kanban_show"}}],
     )
@@ -230,6 +230,26 @@ def _prompt_parts(agent):
         patch("agent.prompt_builder.build_context_files_prompt", return_value=""),
     ):
         return build_system_prompt_parts(agent)
+
+
+class TestSteerChannelNote:
+    """#82877: a cron agent is never reachable by a real steer, so teaching it the trusted marker only
+    hands the model a format it can self-emit and then obey; interactive sessions keep the note."""
+
+    def test_cron_session_is_not_taught_the_steer_marker(self, monkeypatch):
+        from agent import system_prompt
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform="cron"))
+        assert "STEER" not in stable
+
+    def test_interactive_and_subagent_sessions_keep_the_steer_marker(self, monkeypatch):
+        from agent import system_prompt
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        for platform in ("telegram", "subagent", "cli"):
+            stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform=platform))
+            assert "STEER" in stable, platform
 
 
 def _init_code_repo(path):
@@ -668,7 +688,7 @@ def _build(builder, **overrides):
         patch("agent.prompt_builder.load_soul_md", return_value=""),
         patch("agent.prompt_builder.build_environment_hints", return_value=""),
         patch("agent.prompt_builder.build_context_files_prompt", return_value=_CONTEXT),
-        patch("model_tools.get_toolset_for_tool", return_value=None),
+        patch("tools.schemas.get_toolset_for_tool", return_value=None),
         patch("agent.prompt_builder.build_skills_system_prompt", return_value=_SKILLS),
     ):
         return builder(agent)
@@ -992,13 +1012,13 @@ class TestSessionReadsThroughTheStorageInterface:
         from unittest.mock import MagicMock
 
         from agent.system_prompt import _bot_mode_parts
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
+        from bots.roster_probe import BOT_CHAT_TITLE
 
         handle = SimpleNamespace(read_only=False, sessions=MagicMock(), scope=SimpleNamespace(profile_dir=tmp_path))
         handle.sessions.get_title.return_value = BOT_CHAT_TITLE
         agent = self._agent(handle, session_id="sess-1")
-        with patch("tools.bot_mode_probe.get_bot_mode_protocol_section", return_value="BOT PROTOCOL") as section, \
-                patch("tools.bot_mode_probe.epoch_line", return_value="EPOCH"):
+        with patch("bots.roster_probe.get_bot_mode_protocol_section", return_value="BOT PROTOCOL") as section, \
+                patch("bots.roster_probe.epoch_line", return_value="EPOCH"):
             assert _bot_mode_parts(agent) == ["BOT PROTOCOL", "EPOCH"]
         section.assert_called_once_with(tmp_path)
         handle.sessions.get_title.assert_called_once_with("sess-1")

@@ -771,7 +771,7 @@ async def test_slash_confirm_forum_callback_followup_keeps_existing_thread_behav
     async def resolve(_session_key, _confirm_id, _choice):
         return "done"
 
-    from tools import slash_confirm
+    from approval import slash_confirm
 
     monkeypatch.setattr(slash_confirm, "resolve", resolve)
     adapter._bot = SimpleNamespace(send_message=mock_send_message)

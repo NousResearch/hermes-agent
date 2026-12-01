@@ -4,8 +4,10 @@ method-not-found detection and connect-error formatting. Split from tools/mcp/cl
 
 import asyncio
 import contextlib
+import contextvars
 import errno
 import importlib
+import json
 import logging
 import os
 import re
@@ -71,6 +73,16 @@ class NonMcpEndpointError(ConnectionError):
     so broad catches still see a connection problem."""
 
 
+class McpCredentialsRejectedError(ConnectionError):
+    """An HTTP MCP server answered 401/403 to a connect carrying the credentials Hermes sends as
+    configured headers (no ``auth: oauth``). Every attempt with the same headers gets the same
+    answer, so the server parks until they change."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
 # Streamable-HTTP rejection statuses an SSE-only server (or its load balancer) produces for the
 # chunked ``initialize`` POST: Bad Request, Method Not Allowed, Not Acceptable, Length Required.
 _STREAMABLE_REJECT_STATUSES = (400, 405, 406, 411)
@@ -91,6 +103,20 @@ def _is_streamable_http_rejection(exc: BaseException) -> bool:
 
 
 _HTTP_REJECTION_BODY_CHARS = 300
+# ``{JSON-RPC id: last HTTP status}`` of the tools/call requests ONE tool handler sent. mcp >= 2.0 runs each POST
+# in a copy of the sending task's context, so the response hook writes into the call that sent the request.
+_TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "mcp_tool_call_statuses", default=None)
+
+
+def _tools_call_id(request):
+    """JSON-RPC ``id`` of a buffered ``tools/call`` request, else None (GETs, other methods, batches)."""
+    try:
+        body = json.loads(request.content)
+    except (RuntimeError, TypeError, ValueError):  # RuntimeError: httpx RequestNotRead (streamed body)
+        return None
+    rid = body.get("id") if isinstance(body, dict) and body.get("method") == "tools/call" else None
+    return rid if isinstance(rid, (int, str)) else None
 
 
 def _make_http_rejection_recorder(sink: dict):
@@ -99,9 +125,17 @@ def _make_http_rejection_recorder(sink: dict):
     parse as a JSON-RPC error into the opaque ``-32603 Server returned an error response`` — the
     status and the server's own words (e.g. ``400 {"code":-32020,"message":"Unsupported
     MCP-Protocol-Version"}``) never reach the exception, so this is the only place they can be
-    observed. SSE bodies are never read (a stream would block the hook)."""
+    observed. SSE bodies are never read (a stream would block the hook).
+
+    Every response to a ``tools/call`` POST also lands in the sending handler's :data:`_TOOL_CALL_STATUSES`
+    under the request's JSON-RPC id: a folded 401 is the only sign that call needs sign-in. The last leg
+    wins, so a 401 the OAuth flow answered by resending the same request never marks the call; a
+    concurrent call (even of the same tool) or the background GET stream writes elsewhere."""
 
     async def _record(response):
+        statuses = _TOOL_CALL_STATUSES.get()
+        if statuses is not None and (rid := _tools_call_id(response.request)) is not None:
+            statuses[rid] = response.status_code
         if response.status_code < 400:
             return
         body = ""
@@ -135,6 +169,19 @@ def _describe_http_failure(exc: BaseException, rejection: dict) -> str:
     if rejection["body"]:
         detail += f": {rejection['body']}"
     return f"{text} ({detail})"
+
+
+def _credentials_rejected_error(server_name: str, rejection: dict) -> Optional[McpCredentialsRejectedError]:
+    """The error for a 401/403 the recorder saw on a header-authenticated connect, else None. Header
+    values never reach the text."""
+    status = rejection.get("status")
+    if status not in (401, 403):
+        return None
+    method, url, body = rejection["method"], rejection["url"], rejection["body"]
+    return McpCredentialsRejectedError(
+        f"MCP server '{server_name}': credentials rejected (HTTP {status} from {method} {url}"
+        f"{': ' + body if body else ''}); update the Authorization header or token for this server in "
+        "config.yaml or .env, then run /reload mcp", status=status)
 
 
 def _unwrap_exception_group(exc: BaseException) -> BaseException:
@@ -180,11 +227,12 @@ def _mcp_call_failed_message(exc: BaseException) -> str:
 
 def _classify_mcp_failure(exc: BaseException) -> str:
     """``'permanent'`` (``run()`` parks instead of burning the retry ladder: auth 401/403,
-    NonMcpEndpointError, InvalidMcpUrlError, missing stdio command, native addon built for another
-    Node) or ``'transient'`` (backoff retry)."""
+    HTTP credentials rejected, NonMcpEndpointError, InvalidMcpUrlError, missing stdio command, native
+    addon built for another Node) or ``'transient'`` (backoff retry)."""
     root = _unwrap_exception_group(exc)
     permanent = (_is_auth_error(root)
-                 or isinstance(root, (NonMcpEndpointError, InvalidMcpUrlError, FileNotFoundError, NodeAbiMismatchError))
+                 or isinstance(root, (NonMcpEndpointError, McpCredentialsRejectedError, InvalidMcpUrlError,
+                                      FileNotFoundError, NodeAbiMismatchError))
                  or (isinstance(root, OSError) and getattr(root, "errno", None) == errno.ENOENT)
                  # 401/403 HTTPStatusError that _is_auth_error's type-gate missed (auth types not importable here)
                  or getattr(getattr(root, "response", None), "status_code", None) in (401, 403))

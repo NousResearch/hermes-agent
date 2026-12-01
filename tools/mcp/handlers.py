@@ -7,7 +7,7 @@ import contextvars
 import inspect
 import json
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -18,7 +18,7 @@ from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp import loop as _loop
-from tools.mcp.scope import _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission
+from tools.mcp.scope import _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission, _resolve_server_key
 from tools.mcp.content import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -462,9 +462,11 @@ def _claim_tool_call_401(server: Any, tool_name: str, since: float) -> bool:
     keeps a concurrent call's 401, or one from an earlier call, from relabelling this failure."""
     sink = getattr(server, "_http_rejection", None)
     queued = sink.get("tools_call_401") if isinstance(sink, dict) else None
-    for i, (at, name) in enumerate(queued or ()):
-        if name == tool_name and at >= since:
-            del queued[i]
+    # Snapshot + remove by value: the hook appends and trims on the MCP loop thread meanwhile.
+    for entry in list(queued or ()):
+        if entry[1] == tool_name and entry[0] >= since:
+            with suppress(ValueError):  # already trimmed by the hook: still this call's 401
+                queued.remove(entry)
             return True
     return False
 
@@ -473,7 +475,6 @@ def _http_auth_shape(server_name: str) -> Optional[str]:
     """How a registered HTTP server authenticates: ``"oauth"``, ``"headers"`` (static bearer/API key) or
     ``"anonymous"`` (url only — a 401 is a first sign-in request, not an expired credential); None when
     the server is unknown or not HTTP."""
-    from tools.mcp.scope import _resolve_server_key
     with _core._lock:
         srv = _core._servers.get(_resolve_server_key(server_name))
     config = getattr(srv, "_config", None)

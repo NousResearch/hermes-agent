@@ -51,12 +51,27 @@ The checked-in `docker/hermes-runtime-config.json` is an allowlisted snapshot of
 
 ## TARS persona and routines
 
-`docker/SOUL.md` carries the TARS persona (pt-BR). The image seeds it into `/opt/data/SOUL.md` only on first boot, so an existing `.hermes-docker/` keeps its current file. `docker/tars-cron-jobs.json` defines the morning briefing (weekdays 07:30) and the weekly review (Sunday 18:00, `weekly-review-planning` skill), both in `America/Sao_Paulo` and delivered to the Telegram home channel. They build on the upstream `morning-brief` and `weekly-review` automation blueprints.
+Hermes loads only four persona-related files on its own: `$HERMES_HOME/SOUL.md` (identity, also in cron), `memories/USER.md` and `memories/MEMORY.md` (agent-managed, 1,375 and 2,200 characters), and one project file from the working directory (`.hermes.md`, then the `AGENTS.md` chain, `CLAUDE.md`, `.cursorrules`). The TARS layout maps onto those slots instead of adding files Hermes would never read:
 
-`just tars-setup` (`scripts/tars_setup.ps1`) consolidates both into the running gateway without overwriting state:
+| Source in the repo | Runtime target | Loaded |
+| --- | --- | --- |
+| `docker/SOUL.md` | `/opt/data/SOUL.md` | Always (identity, voice, reasoning, limits) |
+| `docker/tars/memories/USER.md`, `MEMORY.md` | `/opt/data/memories/` | Always; seed entries only, the agent keeps the rest |
+| `docker/tars/workspace/AGENTS.md` | `/opt/data/workspace/AGENTS.md` | Chats (`terminal.cwd`) and TARS routines (`workdir`) |
+| `docker/tars/workspace/tars/*.md` | `/opt/data/workspace/tars/` | On demand, indexed by that AGENTS.md |
+| `docker/tars/PERSONALITY.yaml` | `personalities.*` in `config.yaml` | When selected with `/personality` |
+| `docker/tars/skills/*` | `/opt/data/skills/tars/` | Skill index; body on demand |
+| `docker/tars-cron-jobs.json` | `/opt/data/cron/jobs.json` | Scheduled, with `scheduled-autonomy` |
 
-- `SOUL.md` is installed only when missing or still the stock Hermes default. A customized file is left alone unless `-ForceSoul`, which keeps a timestamped backup first.
-- Each routine is created **paused**, and skipped when a job with the same name already exists. Test it with `hermes cron run <id>`, then `hermes cron resume <id>`.
-- `-EnableKanban` initializes the board and enables the `kanban` toolset on Telegram, so long tasks become cards whose completion is reported back in the same chat. `kanban.review_dispatch: false` lives in the safe config snapshot: personal tasks are reviewed by the operator, not by the SDLC review skill.
+The repository `AGENTS.md` and `SECURITY.md` stay the upstream contributor guide and vulnerability policy. `TOOLS.md` (MCP Brasil catalog) is mounted at `/opt/data/TOOLS.md` and referenced from the workspace manual. Personal data (name, city) never enters the repository: `USER.md` is a template whose placeholders the setup fills from `-OperatorName`, `-City` and `-TimeZone`.
 
-Telegram delivery needs `TELEGRAM_HOME_CHANNEL` in `.hermes-docker/.env`; without it cron preflight blocks the job once (`blocked_config`) without spending tokens. Routine runs keep `approvals.cron_mode: deny`, so they report and recommend but never take approval-gated actions.
+`just tars-setup` (`scripts/tars_setup.ps1`) consolidates all of it into the running gateway without overwriting state:
+
+- `SOUL.md` is installed only when missing or still the stock Hermes default. A customized file is kept and the TARS version is written beside it as `SOUL.tars.md`; `-ForceSoul` replaces it after a timestamped backup.
+- Memory seeds are appended only when no entry with the same label exists and the file stays inside its limit.
+- Workspace documents and skills are copied when missing; a differing file gets the shipped version beside it as `*.new.md`.
+- `terminal.cwd`, `timezone` and each `personalities.<name>` are set only while unset or still the default.
+- Each routine is created **paused** and skipped when a job with the same name exists (the script prints the `hermes cron edit` that would align it). Test with `hermes cron run <id>`, then `hermes cron resume <id>`.
+- `-EnableKanban` initializes the board and enables the `kanban` toolset on Telegram. `kanban.review_dispatch: false` lives in the safe config snapshot: personal tasks are reviewed by the operator.
+
+Telegram delivery needs `TELEGRAM_HOME_CHANNEL` in `.hermes-docker/.env`; without it cron preflight blocks the job once (`blocked_config`) without spending tokens. Routine runs keep `approvals.cron_mode: deny`.

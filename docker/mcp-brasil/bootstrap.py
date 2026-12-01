@@ -6,7 +6,8 @@ Este diretório é montado no container (docker-compose: ./docker/mcp-brasil →
 
 1. `endpoints`: corrige rotas e contratos de clientes upstream (sem tools);
 2. domínios e adapters: substituem ferramentas dentro de cada feature;
-3. `_guard`: políticas transversais (tempo limite, erros, corte de resposta,
+3. `_nomes`: encurta nomes que passariam de 64 caracteres no Hermes;
+4. `_guard`: políticas transversais (tempo limite, erros, corte de resposta,
    anotações, descrições de parâmetros e roteamento do `executar_lote`).
 
 Veja README.md nesta pasta para a lista de overrides e como atualizar o pin.
@@ -25,6 +26,7 @@ sys.dont_write_bytecode = True  # diretório montado como somente leitura
 from mcp_brasil.server import mcp  # noqa: E402
 
 import _guard  # noqa: E402
+import _nomes  # noqa: E402
 import anp_precos  # noqa: E402
 import anvisa  # noqa: E402
 import b3  # noqa: E402
@@ -57,6 +59,7 @@ MODULES = (
 def install_all(server=mcp) -> None:
     for module in MODULES:
         module.install(server)
+    _nomes.install(server)
     _guard.install(server)
     log.info("Overrides Hermes instalados: %d ferramentas substituídas.", len(OVERRIDDEN))
 
@@ -64,4 +67,11 @@ def install_all(server=mcp) -> None:
 if __name__ == "__main__":
     logging.basicConfig(level=os.environ.get("MCP_BRASIL_HERMES_LOG_LEVEL", "INFO"))
     install_all()
-    mcp.run(transport="streamable-http", host="0.0.0.0", port=int(os.environ.get("MCP_BRASIL_PORT", "8061")))
+    run_kwargs = {"transport": "streamable-http", "host": "0.0.0.0",
+                  "port": int(os.environ.get("MCP_BRASIL_PORT", "8061"))}
+    # Sem sessão no servidor: todas as ferramentas são de leitura, e uma sessão
+    # perdida (reinício, ociosidade) derrubava o cliente Hermes com
+    # "Session not found". MCP_BRASIL_STATELESS=0 volta ao modo com sessão.
+    if os.environ.get("MCP_BRASIL_STATELESS", "1").strip().lower() not in ("0", "false", "no"):
+        run_kwargs["stateless_http"] = True
+    mcp.run(**run_kwargs)

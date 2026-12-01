@@ -35,7 +35,7 @@ ANAC Pontualidade — % atrasos/cancelamentos mensais (Res. 218) com consulta SQ
   - `numero_voo` (string; obrigatório) · Número do voo (ex: "0963").
 - **`anac_pontualidade_info_anac_pontualidade`** — Estado do cache local do dataset ANAC Pontualidade.
   - sem parâmetros
-- **`anac_pontualidade_pontualidade_aeroporto_partida`** — Pontualidade das partidas de um aeroporto, agregada por destino.
+- **`anac_pontualidade_aeroporto_partida`** — Pontualidade das partidas de um aeroporto, agregada por destino.
   - `icao_aerodromo` (string; obrigatório) · ICAO do aeroporto de origem (ex: SBGR, SBGL, SBBR).
   - `top` (integer; opcional) · padrão `20` · Máx destinos (padrão 20).
 - **`anac_pontualidade_ranking_empresas_atraso`** — Ranking de empresas com maior % médio de atrasos (>30min).
@@ -439,15 +439,15 @@ Compras públicas: PNCP, Dados Abertos Compras.gov.br, Contratos.gov.br (licita�
 
 - **`compras_contratosgovbr_consultar_contrato_id`** — Consulta um contrato específico pelo ID no Contratos.gov.br. Retorna dados completos do contrato: órgão, fornecedor, objeto, valores, vigência, modalidade e fundamento legal.
   - `contrato_id` (integer; obrigatório) · ID numérico do contrato no sistema Contratos.gov.br.
-- **`compras_contratosgovbr_consultar_empenhos_contrato`** — Lista empenhos (compromissos orçamentários) de um contrato. Empenhos representam a reserva de dotação orçamentária para pagamento do contrato. Mostra valores empenhados, liquidados e pagos.
+- **`compras_contratosgovbr_empenhos_contrato`** — Lista empenhos (compromissos orçamentários) de um contrato. Empenhos representam a reserva de dotação orçamentária para pagamento do contrato. Mostra valores empenhados, liquidados e pagos.
   - `contrato_id` (integer; obrigatório) · ID numérico do contrato no Contratos.gov.br.
-- **`compras_contratosgovbr_consultar_faturas_contrato`** — Lista faturas (notas fiscais) de um contrato. Mostra as faturas emitidas pelo fornecedor, incluindo valor, glosas, juros, multas e situação de pagamento.
+- **`compras_contratosgovbr_faturas_contrato`** — Lista faturas (notas fiscais) de um contrato. Mostra as faturas emitidas pelo fornecedor, incluindo valor, glosas, juros, multas e situação de pagamento.
   - `contrato_id` (integer; obrigatório) · ID numérico do contrato no Contratos.gov.br.
-- **`compras_contratosgovbr_consultar_historico_contrato`** — Lista termos aditivos e apostilamentos de um contrato. Mostra o histórico de alterações contratuais: prorrogações, acréscimos, supressões e apostilamentos.
+- **`compras_contratosgovbr_historico_contrato`** — Lista termos aditivos e apostilamentos de um contrato. Mostra o histórico de alterações contratuais: prorrogações, acréscimos, supressões e apostilamentos.
   - `contrato_id` (integer; obrigatório) · ID numérico do contrato no Contratos.gov.br.
 - **`compras_contratosgovbr_consultar_itens_contrato`** — Lista itens (materiais e serviços) de um contrato. Retorna todos os itens contratados com descrição, quantidade, valor unitário e valor total.
   - `contrato_id` (integer; obrigatório) · ID numérico do contrato no Contratos.gov.br.
-- **`compras_contratosgovbr_consultar_terceirizados_contrato`** — Lista trabalhadores terceirizados vinculados a um contrato. Retorna os postos de trabalho terceirizados com função, jornada, salário e custo para a administração.
+- **`compras_contratosgovbr_terceirizados_contrato`** — Lista trabalhadores terceirizados vinculados a um contrato. Retorna os postos de trabalho terceirizados com função, jornada, salário e custo para a administração.
   - `contrato_id` (integer; obrigatório) · ID numérico do contrato no Contratos.gov.br.
 - **`compras_contratosgovbr_listar_contratos_unidade`** — Lista contratos ativos de uma Unidade Gestora (UG) no Contratos.gov.br. Retorna todos os contratos ativos vinculados à UG informada, com dados de fornecedor, objeto, valor e vigência. A API Contratos.gov.br cobre contratos federais gerenciados a partir de 2021.
   - `unidade_codigo` (integer; obrigatório) · Código da Unidade Gestora (UG/UASG) — ex: 110161.
@@ -1785,7 +1785,7 @@ Portal da Transparência: contratos, despesas, servidores, licitações, sançõ
 - **`transparencia_buscar_empenhos_licitacao`** — Busca empenhos vinculados a uma licitação. Lista os documentos de empenho (compromissos de pagamento) gerados a partir da licitação.
   - `id_licitacao` (integer; obrigatório) · ID da licitação.
   - `pagina` (integer; opcional) · padrão `1` · Página de resultados (padrão: 1).
-- **`transparencia_buscar_empresas_beneficios_fiscais`** — Busca empresas habilitadas a benefícios fiscais ou imunes/isentas. Consulta empresas com tratamento tributário diferenciado.
+- **`transparencia_empresas_beneficios_fiscais`** — Busca empresas habilitadas a benefícios fiscais ou imunes/isentas. Consulta empresas com tratamento tributário diferenciado.
   - `cnpj` (string; opcional) · CNPJ da empresa (opcional).
   - `pagina` (integer; opcional) · padrão `1` · Página de resultados (padrão: 1).
   - `tipo` (string; opcional) · padrão `habilitadas` · 'habilitadas' para benefícios fiscais ou 'imunes' para imunes/isentas. Padrão: habilitadas.
@@ -1881,7 +1881,7 @@ Portal da Transparência: contratos, despesas, servidores, licitações, sançõ
 - **`transparencia_consultar_coronavirus_despesas`** — Consulta despesas públicas relacionadas à COVID-19. Dados de execução orçamentária federal para enfrentamento da pandemia de coronavírus.
   - `mes_ano` (string; obrigatório) · Mês/ano no formato AAAAMM (ex: 202003 para março de 2020).
   - `pagina` (integer; opcional) · padrão `1` · Página de resultados (padrão: 1).
-- **`transparencia_consultar_coronavirus_transferencias`** — Consulta transferências emergenciais relacionadas à COVID-19. Dados de repasses feitos pelo governo federal para enfrentamento da pandemia de coronavírus. ⚠️ Endpoint upstream do Portal da Transparência aparentemente descontinuado — retorna lista vazia (HTTP 200) para todos os períodos testados…
+- **`transparencia_coronavirus_transferencias`** — Consulta transferências emergenciais relacionadas à COVID-19. Dados de repasses feitos pelo governo federal para enfrentamento da pandemia de coronavírus. ⚠️ Endpoint upstream do Portal da Transparência aparentemente descontinuado — retorna lista vazia (HTTP 200) para todos os períodos testados…
   - `mes_ano` (string; obrigatório) · Mês/ano no formato AAAAMM (ex: 202003 para março de 2020).
   - `pagina` (integer; opcional) · padrão `1` · Página de resultados (padrão: 1).
 - **`transparencia_consultar_cpf`** — Consulta vínculos e benefícios de uma pessoa física por CPF. Mostra informações consolidadas sobre os vínculos de uma pessoa com o governo federal (servidores, beneficiários, fornecedores).

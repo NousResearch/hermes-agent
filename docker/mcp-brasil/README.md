@@ -23,9 +23,10 @@ Esta pasta adapta o [MCP Brasil](https://github.com/Mcp-Brasil/mcp-brasil) para 
 
 | Arquivo | Papel |
 |---|---|
-| `bootstrap.py` | Entrypoint. Instala os módulos na ordem `endpoints` → domínios → `_guard` e sobe o servidor. |
+| `bootstrap.py` | Entrypoint. Instala os módulos na ordem `endpoints` → domínios → `_nomes` → `_guard` e sobe o servidor HTTP sem sessão (`stateless_http`; `MCP_BRASIL_STATELESS=0` volta ao modo com sessão). |
 | `_compat.py` | Único ponto de acesso às features upstream (`registry.get_feature`), registro de overrides (`OVERRIDDEN`) e a exceção `ParametroInvalido`. |
 | `_guard.py` | Políticas transversais: middleware (tempo limite, erros, corte de resposta), transform de catálogo (descrições de parâmetros e anotações) e roteamento do `executar_lote` pelo servidor. |
+| `_nomes.py` | Encurta as ferramentas cujo nome no Hermes (`mcp__mcp_brasil__` + nome) passaria de 64 caracteres; sem isso o cliente acrescenta um sufixo hash e o nome some da documentação. |
 | `_http.py` | HTTP síncrono com User-Agent, timeout, retentativa em 429/5xx, limite de tamanho e download atômico. |
 | `_background.py` | Download de bases grandes em segundo plano (`preparar`). |
 | `_format.py` | Formatação compartilhada: moeda, inteiros, mês/ano, rodapé de paginação, linha de fonte e o mapa `FONTES` (órgão e URL por prefixo). |
@@ -74,7 +75,7 @@ Ferramentas substituídas (65 na configuração atual, listadas em `_compat.OVER
 | `saude` | código IBGE de 7 dígitos → CNES de 6, tipos de urgência 42/73/76, paginação | `saude_buscar_estabelecimentos`, `saude_buscar_urgencias`, `saude_resumo_rede_municipal` |
 | `farmacia_popular` | lista oficial de participantes em vez de tipo CNES | `farmacia_popular_buscar_farmacias`, `farmacia_popular_farmacia_mais_proxima` |
 | `b3` | cotações via brapi.dev | `b3_blue_chips` |
-| `ibge` | período e link SIDRA legível | `ibge_consultar_agregado` |
+| `ibge` | período e link SIDRA legível; parâmetro `municipio` (código de 7 dígitos) | `ibge_consultar_agregado` |
 | `legislativo` | parsers atuais da Câmara e do Senado | `camara_buscar_proposicao`, `senado_buscar_materia`, `senado_detalhe_materia` |
 | `tse` | resultados pelo CDN oficial; candidaturas pelos arquivos abertos | as 15 `tse_*` |
 | `transparencia` | rotas e parâmetros do OpenAPI oficial | 5 ferramentas de despesas, servidores, viagens e documentos |
@@ -87,6 +88,8 @@ Ferramentas substituídas (65 na configuração atual, listadas em `_compat.OVER
 | `pf_prf` | páginas atuais da PF/PRF e ajustes no Dados.gov.br | 6 `sinesp_*`, 2 `dados_gov_br_*` |
 
 Ferramentas novas, sem equivalente upstream: `pix_transacoes_por_municipio`, `pix_estatisticas_nacionais`, `pix_contestacoes_fraudes_med`, `defesa_civil_consultar_desastres_s2id`, `senado_despesas_senador`, `senado_perfil_senador_completo`, `senado_consultar_materia`, `camara_perfil_deputado_completo`, `camara_consultar_gastos`.
+
+Renomeadas por `_nomes` (nome antigo → novo): `compras_contratosgovbr_consultar_{empenhos,faturas,historico,terceirizados}_contrato` → `compras_contratosgovbr_{…}_contrato`, `transparencia_consultar_coronavirus_transferencias` → `transparencia_coronavirus_transferencias`, `transparencia_buscar_empresas_beneficios_fiscais` → `transparencia_empresas_beneficios_fiscais`, `anac_pontualidade_pontualidade_aeroporto_partida` → `anac_pontualidade_aeroporto_partida`, `anuncios_eleitorais_buscar_anuncios_por_financiador` → `anuncios_eleitorais_anuncios_por_financiador`, `anuncios_eleitorais_analisar_demografia_anuncios` → `anuncios_eleitorais_demografia_anuncios`.
 
 Correções genéricas que valem a pena propor upstream: Senado `/processo` (`legislativo.py`), Atlas CMS, TCE-CE, defaults do TCU e ANAC VRA (`endpoints.py`).
 

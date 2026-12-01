@@ -72,6 +72,20 @@ def test_overrides_registrados_e_catalogo_polido(server):
     assert tools["pix_estatisticas_nacionais"].annotations.readOnlyHint is True
 
 
+
+def test_nomes_cabem_no_limite_do_hermes(server):
+    import _nomes
+
+    async def run():
+        async with Client(server) as client:
+            return await client.list_tools()
+
+    tools = {tool.name for tool in asyncio.run(run())}
+    longos = sorted(n for n in tools if len(_nomes.PREFIXO_HERMES + n) > _nomes.LIMITE_HERMES)
+    assert not longos, f"nomes acima de 64 caracteres no Hermes: {longos}"
+    assert "compras_contratosgovbr_empenhos_contrato" in tools
+    assert "compras_contratosgovbr_consultar_empenhos_contrato" not in tools
+
 def test_executar_lote_usa_ferramentas_com_override(server):
     async def run():
         async with Client(server) as client:

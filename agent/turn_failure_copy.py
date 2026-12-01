@@ -520,30 +520,35 @@ def auth_add_command(slug: str, *, auth_type: Optional[str] = None) -> str:
     return f"hermes {profile_cli_selector()}auth add {slug}" + (f" --type {auth_type}" if auth_type else "")
 
 
-def relogin_command_hint(provider: Any) -> str:
+def relogin_command_hint(provider: Any, agent: Any = None) -> str:
     """Re-sign-in command for a rejected credential on surfaces that may not know the provider:
-    the exact OAuth command for a known OAuth slug, ``hermes auth add <slug>`` for a known API-key
-    slug, and the ``<provider>`` placeholder when the slug is unknown — always carrying the
-    ``-p <profile>`` selector so a profile user never re-signs the ROOT store (#114012)."""
+    the exact OAuth command for a known OAuth slug (or when ``agent``'s live credential is a sign-in),
+    ``hermes auth add <slug>`` for a known API-key slug, and the ``<provider>`` placeholder when the
+    slug is unknown — always carrying the ``-p <profile>`` selector so a profile user never re-signs
+    the ROOT store (#114012)."""
     slug = str(provider or "").strip().lower()
     if not slug:
         return auth_add_command("<provider>")
     from agent.error_surface import auth_kind
 
-    if _login_owned_by_external_cli(slug) or auth_kind(slug) == "oauth":
+    if _login_owned_by_external_cli(slug) or auth_kind(slug, agent) == "oauth":
         return oauth_relogin_command(slug)
     return auth_add_command(slug)
 
 
 def nonretryable_copy(
     classified: Any, *, provider: Any, model: Any, summary: str, prefix_suggestion: Optional[str] = None,
+    agent: Any = None,
 ) -> str:
-    """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx)."""
+    """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx).
+
+    ``agent`` is the turn's agent: a sign-in it sent (a Claude Code login on Anthropic) gets the
+    re-login copy even when the provider sits on the API-keys tab (#158828)."""
     label = provider_label_for(provider)
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 
-        template = _AUTH_COPY[auth_kind(str(provider or ""))]
+        template = _AUTH_COPY[auth_kind(str(provider or ""), agent)]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)
     prefix_hint = (

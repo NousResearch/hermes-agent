@@ -404,13 +404,14 @@ def render_private_launch_html() -> str:
     return _PRIVATE_LAUNCH_HTML
 
 
-# A repeat of a native sign-in's completed ``/auth/callback`` (``completed_callbacks``): the app
-# already has its sign-in, so the tab says so instead of the provider's invalid_grant error.
+# A repeat of a native sign-in's completed ``/auth/callback`` (``completed_callbacks``): the browser
+# step is done, so the tab points back to the app instead of the provider's invalid_grant error. It
+# claims no sign-in: the app has yet to redeem its one-time code at ``/auth/native/token``.
 _NATIVE_SIGN_IN_DONE_HTML = _render_notice_html(
-    title="Signed in — Hermes Agent",
-    heading="You're signed in",
+    title="Return to the app — Hermes Agent",
+    heading="You can return to the app",
     body=(
-        "<p>This sign-in already finished in the Hermes app.</p>\n"
+        "<p>This browser step is already done.</p>\n"
         "<p>You can close this tab and return to the app.</p>"
     ),
 )

@@ -433,24 +433,23 @@ async def auth_native_authorize(
 
 def _repeated_callback(request: Request, state: str):
     """The answer to a callback whose sign-in already completed (``completed_callbacks``), or
-    ``None``. Requires this browser's PKCE cookie holding *state*, like any callback. Never
-    redeems the provider's single-use code again: a native sign-in's tab says the app is signed
-    in, a browser's goes to its landing page as the first callback did. Checked before the
+    ``None``. Recognised by the server-minted *state* alone: the first callback's response
+    deleted the PKCE cookie, so a browser honouring that sends none. Never redeems the
+    provider's single-use code again and sets no session: a native sign-in's tab points back to
+    the app, a browser's goes to the landing page the first callback chose. Checked before the
     loopback Webapp's refusal, whose native exemption needs the broker the first callback used up."""
-    pkce_raw = read_pkce_cookie(request, webapp_sign_in.cookie_gateway(request))
-    parts = parse_pkce_payload(pkce_raw) if pkce_raw else {}
-    if not state or state != parts.get("state", ""):
-        return None
-    native = completed_callbacks.completed(state)
-    if native is None:
+    done = completed_callbacks.completed(state) if state else None
+    if done is None:
         return None
     _log.info("dashboard-auth: repeated /auth/callback for a completed sign-in; not redeemed again")
-    if native:
+    if done.native:
         resp = HTMLResponse(render_native_sign_in_done_html(), headers=_NO_STORE)
     else:
-        landing = _validate_post_login_target(parts.get("next", "")) or "/"
-        resp = RedirectResponse(url=_externalize_post_login_target(landing, _prefix(request)), status_code=302)
-    _clear_pkce(resp, request)
+        resp = RedirectResponse(url=done.landing, status_code=302)
+    # Clear only this sign-in's PKCE cookie: one holding another state is a newer sign-in in progress.
+    pkce_raw = read_pkce_cookie(request, webapp_sign_in.cookie_gateway(request))
+    if pkce_raw and parse_pkce_payload(pkce_raw).get("state", "") == state:
+        _clear_pkce(resp, request)
     return resp
 
 
@@ -497,7 +496,7 @@ async def auth_callback(
     _clear_pkce(resp, request)
     # Clear the one-shot auto-SSO loop-guard so it never suppresses a future silent attempt.
     clear_sso_attempt_cookie(resp, prefix=_prefix(request), gateway=webapp_sign_in.cookie_gateway(request))
-    completed_callbacks.record(state, native=native)
+    completed_callbacks.record(state, completed_callbacks.CompletedSignIn(native=native, landing="" if native else target))
     return resp
 
 

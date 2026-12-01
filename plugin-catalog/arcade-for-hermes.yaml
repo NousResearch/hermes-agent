@@ -1,6 +1,6 @@
 name: arcade-for-hermes
 repo: https://github.com/ArcadeAI/arcade-for-hermes
-sha: 30f363738a0c839c3805c5391538602db28713ba
+sha: 0d2117801c52b85417f56669469b18890bb02d1c
 title: Arcade for Hermes
 description: >
   Arcade's tools for Hermes with one Arcade principal per agent role, a look/draft/ship policy

@@ -151,19 +151,25 @@ def _registered(key: tuple[str, str]) -> tuple[str, ...]:
     return entry
 
 
+def secret_source_values(home: str) -> list[str]:
+    """Every exact value registered for the home key *home*, from every origin, longest first."""
+    if not _VALUES_BY_HOME:
+        return []
+    with _LOCK:
+        keys = [key for key in _VALUES_BY_HOME if key[0] == home]
+    values = [value for key in keys for value in _registered(key)]
+    if len(keys) > 1:  # longest first across origins too
+        values.sort(key=len, reverse=True)
+    return values
+
+
 def redact_secret_source_values(text: str) -> str:
     """Exact-substring scrub of the current profile's applied secret-source values."""
     if not _VALUES_BY_HOME or not isinstance(text, str) or not text:
         return text
     from hermes_constants import hermes_home_key
 
-    home = hermes_home_key()
-    with _LOCK:
-        keys = [key for key in _VALUES_BY_HOME if key[0] == home]
-    values = [value for key in keys for value in _registered(key)]
-    if len(keys) > 1:  # longest first across origins too
-        values.sort(key=len, reverse=True)
-    for value in values:
+    for value in secret_source_values(hermes_home_key()):
         if value in text:
             text = text.replace(value, REDACTED_SECRET_SOURCE_VALUE)
     return text

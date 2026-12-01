@@ -1,5 +1,20 @@
 # UI Automation button lookup for the Windows packaged-update driver.
 
+function Get-UpdateNavigationPatterns {
+    # Priority order covers both classic (Open settings -> About -> Check now) and redesigned
+    # (Settings -> About & Updates -> Check for updates) shells:
+    # - Check comes first so About does not re-select the sidebar entry.
+    # - About comes ahead of Settings because the redesigned left rail keeps a "Settings"
+    #   button visible while Settings is open, and clicking it again collapses the panel.
+    return @(
+        '^Check (?:now|for updates)$',
+        '^About(?: & Updates)?$',
+        '^Open settings$',
+        '^Settings$',
+        'choose a provider later'
+    )
+}
+
 function Find-InvokableButton {
     # Patterns are in priority order and the first pattern any button matches wins, whatever
     # the tree order: on the About page the sidebar's 'About' comes before 'Check now'.

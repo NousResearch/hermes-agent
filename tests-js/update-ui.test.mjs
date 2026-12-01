@@ -15,7 +15,14 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function fixture({ details = true, available = true, statusOverride } = {}) {
+function fixture({
+  details = true,
+  available = true,
+  statusOverride,
+  checkLabel = 'Check now',
+  detailsLabel = "See what's new",
+  alwaysShowDetails = false,
+} = {}) {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(0)
   const { window } = new JSDOM('<body></body>', { runScripts: 'outside-only' })
@@ -30,21 +37,26 @@ function fixture({ details = true, available = true, statusOverride } = {}) {
     return button
   }
   const revealUpdate = () => addButton('Update now')
-  const check = addButton('Check now', () => {
+  const check = addButton(checkLabel, () => {
     check.disabled = true
     if (!available) return
     if (details) {
-      const more = addButton("See what's new", () => { more.remove(); revealUpdate() })
+      const more = addButton(detailsLabel, () => { more.remove(); revealUpdate() })
     } else {
       revealUpdate()
     }
   })
+  if (alwaysShowDetails) {
+    addButton(detailsLabel, () => {})
+  }
   const status = statusOverride || { supported: true, behind: available ? 1 : 0 }
   window.hermesDesktop = { updates: { check: async () => status } }
   const page = {
     getByRole(role, { name }) {
-      expect(role).toBe('button')
-      const selected = () => [...document.querySelectorAll('button')].find(button => name.test(button.textContent))
+      const selected = () => {
+        if (role !== 'button') return null
+        return [...document.querySelectorAll('button')].find(button => name.test(button.textContent))
+      }
       const locator = {
         first: () => locator,
         isVisible: async () => Boolean(selected()),
@@ -56,10 +68,13 @@ function fixture({ details = true, available = true, statusOverride } = {}) {
       }
       return locator
     },
+    getByLabel: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
+    getByText: () => ({ first: () => ({ isVisible: async () => false, click: async () => { throw new Error('not found') } }) }),
+    locator: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
     waitForTimeout: async ms => vi.setSystemTime(Date.now() + ms),
     evaluate: async fn => window.eval(`(${fn.toString()})()`),
   }
-  return { page, clicks, log: vi.fn(), shot: vi.fn() }
+  return { page, clicks, document, addButton, log: vi.fn(), shot: vi.fn() }
 }
 
 test.each([true, false])('reveals the actual update button without applying (details=%s)', async details => {
@@ -68,6 +83,32 @@ test.each([true, false])('reveals the actual update button without applying (det
   expect(await update.isVisible()).toBe(true)
   expect(f.clicks).toEqual(details ? ['Check now', "See what's new"] : ['Check now'])
   expect(f.shot).toHaveBeenCalledWith(f.page, '04-update-available')
+})
+
+test('redesigned About & Updates triggers Check for updates directly without clicking What’s new', async () => {
+  const f = fixture({
+    details: false,
+    checkLabel: 'Check for updates',
+    detailsLabel: 'What’s new',
+    alwaysShowDetails: true,
+  })
+  const update = await updateUi.waitForUpdate(f.page, f)
+  expect(await update.isVisible()).toBe(true)
+  expect(f.clicks).toEqual(['Check for updates'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '04-update-available')
+})
+
+test('openAbout prefers exact Settings over Agent settings and opens About & Updates', async () => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  f.addButton('Agent settings', () => {})
+  f.addButton('Settings', () => {
+    f.addButton('Account & Plan', () => {})
+    f.addButton('About & Updates', () => {})
+  })
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot })
+  expect(f.clicks).toEqual(['Settings', 'About & Updates'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
 })
 
 test('checks the live Desktop bridge against the staged target before opening About', async () => {

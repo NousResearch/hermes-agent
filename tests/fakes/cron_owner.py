@@ -12,7 +12,7 @@ from gateway.config import GatewayConfig
 from gateway.session import SessionStore
 from gateway.session_authority import SessionAuthority
 from tests.fixtures.storage_seed import seed_messages
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.gateway.fixtures.storage_handles import close_storage_handles, register_storage_closer, storage_handle
 
 
 def cron_owner(home, monkeypatch):
@@ -22,7 +22,9 @@ def cron_owner(home, monkeypatch):
     (home / 'config.yaml').write_text('model: test-model\n', encoding='utf-8')
     monkeypatch.setattr(run, '_load_gateway_config', lambda: {'model': {}, 'platform_toolsets': {'cli': []}})
     persistence = storage_handle(home)
-    runner = SimpleNamespace(_draining=False, session_store=SessionStore(home / 'sessions', GatewayConfig()),
+    session_store = SessionStore(home / 'sessions', GatewayConfig())
+    register_storage_closer(session_store.close_all_db_handles)
+    runner = SimpleNamespace(_draining=False, session_store=session_store,
                              adapters={})
     authority = SessionAuthority(runner, profile_id=str(home), instance_id='test', persistence=persistence,
                                  epoch=persistence.runtime.begin_epoch(instance_id='test'))

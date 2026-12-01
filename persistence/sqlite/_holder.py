@@ -809,7 +809,7 @@ class StoreHolder:
                 f"this worker finished — #94736) and the automatic reopen failed: {exc}"
             ) from exc
         if self._wal_active:  # a reopened writer is a live generation holder like the first open
-            self._wal_lock_guard = _lockguard.hold(self.db_path)
+            self._wal_lock_guard = _lockguard.hold(self.db_path, self._wal_lock_guard)
 
     def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,

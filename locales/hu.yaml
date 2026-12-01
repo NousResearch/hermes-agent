@@ -715,6 +715,7 @@ gateway:
     bad_request: "⚠️ Az AI-modellszolgáltatás visszautasította ezt a kérést. Fogalmazd át az üzenetet, vagy válts modellt a /model paranccsal."
     connection_interrupted: "⚠️ Az AI-modellszolgáltatással a kapcsolat megszakadt a kérés közben — ez általában átmeneti. Próbáld újra a /retry paranccsal; ha ismétlődik, futtasd a `hermes doctor` parancsot a gépen."
     unreachable: "⚠️ Az AI-modellszolgáltatás jelenleg nem érhető el — a beállított modellvégpont nem fut, vagy nem elérhető. Várj egy kicsit, és használd a /retry parancsot; ha nem oldódik meg, futtasd a `hermes doctor` parancsot a gépen."
+    timeout: "⏱️ A modell végpontja nem válaszolt az időkorláton belül. Ellenőrizd a modellszolgáltatást és a kapcsolatot, majd használd a /retry parancsot. Ha a hiba továbbra is fennáll, futtasd a `hermes doctor` parancsot a gazdagépen."
     connection_unknown: "⚠️ A Hermes nem érte el az AI-modellszolgáltatást (az SDK nem adott további részletet). Próbáld újra a /retry paranccsal; ha nem oldódik meg, futtasd a `hermes doctor` parancsot a gépen."
     context_overflow: "⚠️ Ez a beszélgetés túl hosszú lett ahhoz, hogy egyben elolvassam. Rövidítsd le az előzményeket a /compress paranccsal, vagy kezdj új beszélgetést a /new paranccsal."
     usage_limit_resets: "⏱️ Elérted az AI-modellszolgáltatás használati keretét; {window} múlva áll vissza. Utána használd a /retry parancsot, vagy válts modellt a /model paranccsal."
@@ -829,6 +830,8 @@ gateway:
     detail_undo_many: "Ez eltávolítja az utolsó {count} felhasználói kört az előzményekből."
   hooks:
     command_blocked: "A `/{command}` parancsot egy hook blokkolta."
+  start:
+    welcome: "👋 Kész. Küldj egy üzenetet, vagy használd a /help parancsot a parancslistához."
   prompt_command:
     start_failed: "A /{command} nem indult el — próbáld újra."
   learn:

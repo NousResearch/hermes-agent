@@ -705,6 +705,7 @@ gateway:
     bad_request: "⚠️ Yapay zekâ model servisi bu isteği reddetti. Mesajınızı farklı ifade etmeyi deneyin veya model değiştirmek için /model kullanın."
     connection_interrupted: "⚠️ Yapay zekâ model servisiyle bağlantı istek sırasında kesildi — genellikle geçicidir. Yeniden denemek için /retry kullanın; tekrarlarsa ana makinede `hermes doctor` çalıştırın."
     unreachable: "⚠️ Yapay zekâ model servisine şu anda erişilemiyor — yapılandırılan model uç noktası çalışmıyor veya ulaşılamaz durumda. Biraz bekleyip /retry kullanın; sürerse ana makinede `hermes doctor` çalıştırın."
+    timeout: "⏱️ Model uç noktası zaman aşımından önce yanıt vermedi. Model hizmetini ve bağlantıyı kontrol edin, ardından /retry kullanın. Sorun sürerse ana makinede `hermes doctor` çalıştırın."
     connection_unknown: "⚠️ Hermes yapay zekâ model servisine ulaşamadı (SDK'dan ek ayrıntı yok). Yeniden denemek için /retry kullanın; sürerse ana makinede `hermes doctor` çalıştırın."
     context_overflow: "⚠️ Bu konuşma, tek seferde okuyamayacağım kadar uzadı. Geçmişi kısaltmak için /compress, yeni bir konuşma başlatmak için /new kullanın."
     usage_limit_resets: "⏱️ Yapay zekâ model servisinin kullanım sınırına ulaşıldı; {window} içinde sıfırlanacak. Sonrasında /retry kullanın veya model değiştirmek için /model kullanın."
@@ -819,6 +820,8 @@ gateway:
     detail_undo_many: "Bu, son {count} kullanıcı turunu geçmişten kaldırır."
   hooks:
     command_blocked: "`/{command}` komutu bir hook tarafından engellendi."
+  start:
+    welcome: "👋 Hazır. Bana bir mesaj gönderin veya komut listesini görmek için /help kullanın."
   prompt_command:
     start_failed: "/{command} başlatılamadı — lütfen yeniden deneyin."
   learn:

@@ -3,13 +3,22 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Export', 'Import')]
     [string]$Direction,
-    [string]$Container = 'hermes'
+    [string]$Container = ''
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if (-not $Container) {
+    # docker-compose.windows.yml no longer pins container_name; resolve the gateway service.
+    $composeFile = Join-Path $repoRoot 'docker-compose.windows.yml'
+    $Container = (& docker compose -f $composeFile ps -q gateway 2>$null | Select-Object -First 1)
+    if (-not $Container) {
+        throw "The gateway service from '$composeFile' is not running. Start it or pass -Container."
+    }
+    $Container = "$Container".Trim()
+}
 $snapshotPath = Join-Path $repoRoot 'docker\hermes-runtime-config.json'
 $safeConfigKeys = @(
     'model.default',

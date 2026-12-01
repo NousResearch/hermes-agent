@@ -350,9 +350,13 @@ The repo's `docker-compose.yml` runs the dashboard as a second container at `127
 
 ### Windows fork: persisted model settings and Git sync
 
-The repository's `docker-compose.windows.yml` builds `hermes-agent:fork` from the local checkout and stores `/opt/data` in a Docker named volume. The selected model, provider, API credentials, sessions and other Hermes state survive container recreation without crossing the Windows/WSL filesystem boundary, which can corrupt SQLite WAL state on bind mounts. API credentials stay inside the volume's `.env` and must not be committed.
+The repository's `docker-compose.windows.yml` builds `hermes-agent:fork` from the local checkout and bind-mounts `/opt/data` from the git-ignored `.hermes-docker/` directory at the repository root. The selected model, provider, API credentials, sessions and other Hermes state survive container recreation there. API credentials stay in `.hermes-docker/.env` and must not be committed. The same directory holds the SearXNG settings (`.hermes-docker/searxng/settings.yml`), the MCP Brasil environment file (`.hermes-docker/mcp-brasil.env`), its dataset cache and the Ollama models; create the two config files before the first `up`.
 
-To migrate an existing `%USERPROFILE%\.hermes` home into the named volume, stop the gateway and run this one-time copy. The original host folder is left in place as a backup:
+:::warning SQLite on Windows bind mounts
+A bind mount crosses the Windows/WSL filesystem boundary, and a checkout inside a OneDrive-synced folder adds a sync client on top. Both can corrupt SQLite WAL state (see [Filesystem requirements for `state.db` in containers](#filesystem-requirements-for-statedb-in-containers) below). Keep the checkout outside OneDrive, stop the stack before backups, or move `/opt/data` to a named volume if you see `database disk image is malformed`.
+:::
+
+To migrate an existing `%USERPROFILE%\.hermes` home into `.hermes-docker/`, stop the gateway and run this one-time copy. The original host folder is left in place as a backup:
 
 ```powershell
 docker compose -f docker-compose.windows.yml stop gateway

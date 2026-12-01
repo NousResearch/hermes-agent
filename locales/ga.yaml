@@ -705,6 +705,7 @@ gateway:
     bad_request: "⚠️ Dhiúltaigh seirbhís na samhla AI don iarratas seo. Bain triail as do theachtaireacht a athfhoclú, nó úsáid /model chun samhail eile a roghnú."
     connection_interrupted: "⚠️ Briseadh an ceangal le seirbhís na samhla AI i lár an iarratais — is neamhbhuan é de ghnáth. Úsáid /retry le triail eile a bhaint as; má leanann sé ar aghaidh, rith `hermes doctor` ar an óstach."
     unreachable: "⚠️ Ní féidir seirbhís na samhla AI a shroicheadh faoi láthair — níl críochphointe na samhla cumraithe ag rith nó tá sé dosroichte. Fan nóiméad agus úsáid /retry; má leanann sé ar aghaidh, rith `hermes doctor` ar an óstach."
+    timeout: "⏱️ Níor fhreagair críochphointe an mhúnla roimh an teorainn ama. Seiceáil seirbhís an mhúnla agus an nascacht, ansin úsáid /retry. Má leanann sé ar aghaidh, rith `hermes doctor` ar an óstach."
     connection_unknown: "⚠️ Níorbh fhéidir le Hermes seirbhís na samhla AI a shroicheadh (gan sonraí eile ón SDK). Úsáid /retry le triail eile a bhaint as; má leanann sé ar aghaidh, rith `hermes doctor` ar an óstach."
     context_overflow: "⚠️ D'éirigh an comhrá seo rófhada dom é a léamh in aon iarraidh. Úsáid /compress chun an stair a ghiorrú, nó /new chun comhrá úr a thosú."
     usage_limit_resets: "⏱️ Tá teorainn úsáide sheirbhís na samhla AI sroichte; athshocraítear í i {window}. Úsáid /retry ina dhiaidh sin, nó /model chun samhail eile a roghnú."
@@ -819,6 +820,8 @@ gateway:
     detail_undo_many: "Baineann sé seo na {count} seal úsáideora is déanaí den stair."
   hooks:
     command_blocked: "Cuireadh bac ar an ordú `/{command}` le crúca."
+  start:
+    welcome: "👋 Réidh. Seol teachtaireacht chugam nó úsáid /help chun liosta na n-orduithe a fheiceáil."
   prompt_command:
     start_failed: "Níorbh fhéidir /{command} a thosú — bain triail eile as le do thoil."
   learn:

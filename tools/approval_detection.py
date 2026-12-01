@@ -496,18 +496,13 @@ _DEV_TCP_REDIRECT_DESCRIPTION = "reverse shell via /dev/tcp or /dev/udp redirect
 _REG_WRITE_VERB = r'(?:sp|si|ni|set-item|new-item|md|mkdir)'
 
 DANGEROUS_PATTERNS = [
-    # `rm` must be a command word, not the `rm` embedded in a container/CLI flag: the word
-    # boundary alone also matched `--rm`, so `docker run --rm --network=none alpine true`
-    # read as `rm --network...` and tripped these rules (#132313). The lookbehind bars a
-    # leading dash; separators (`; rm`, `&& rm`) still match because `-` is not a word char.
+    # `(?<!-)`: the `rm` of a flag is not an rm command (`docker run --rm --network=none`, #132313); `; rm` still matches.
     # A drive letter is a root too (`rm X:/f`; `X:\f` arrives as `X:/f` via the Windows-path variant).
     (r'(?<!-)\brm\s+(-[^\s]*\s+)*["\']?(?:[a-z]:)?/', "delete in root path"),
     (r'(?<!-)\brm\s+-[^\s]*r', "recursive delete"),
     (r'(?<!-)\brm\s+--recursive\b', "recursive delete (long flag)"),
-    # GNU rm permutes options, so flags may FOLLOW operands (`rm build/ -rf`). The operand run
-    # cannot cross a command separator (so `rm foo | grep -r` is not attributed to rm), a quote,
-    # or a bare ` -- ` end-of-options (after which `-rf` is a literal filename). The flag token
-    # must follow whitespace so the `r` in long options like `--registry` does not count.
+    # GNU rm permutes options, so flags may FOLLOW operands (`rm build/ -rf`). The operand run cannot cross a separator (`rm foo |
+    # grep -r`), a quote, or a bare ` -- ` (then `-rf` is a filename); the flag follows whitespace, so `--registry` does not count.
     (r'(?<!-)\brm\s+(?!--(?:\s|$))(?:(?!\s--(?:\s|$))[^\n"\';|&])*\s' r'(?:-[a-z]*r[a-z]*\b|--recursive\b)',
      # GNU rm permutes options, so a recursive flag group may legally FOLLOW the operands: `rm build/ -rf`,
      # `rm build/ -r -f`, and `rm build/ --recursive --force` are all equivalent to the flags-first
@@ -683,7 +678,7 @@ DANGEROUS_PATTERNS = [
     (rf'>>?\s*["\']?{_SENSITIVE_WRITE_TARGET}', "overwrite system file via redirection"),
     (rf'\btee\b.*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via tee"),
     (rf'>>?\s*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via redirection"),
-    (r'\bxargs\s+.*\brm\b', "xargs with rm"),
+    (r'\bxargs\s+.*\b(?<!-)rm\b', "xargs with rm"),
     # -execdir has the same semantics as -exec (runs in each match's directory).
     (r'\bfind\b.*-exec(?:dir)?\s+(/\S*/)?rm\b', "find -exec/-execdir rm"),
     # Unquoted brace/glob spellings the shell can expand into the flags above at run time

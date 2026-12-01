@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from pm.environment import PythonEnvironment  # noqa: TID251
 
 from pm import paths
-from pm.filesystem import long_root
+from pm.filesystem import copy_file2, long_root
 from pm.package import InstallError
 from pm.plugin_declarations import (
     manifest_version_error,
@@ -215,7 +215,7 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
                      or entry.name in _ROOT_DATA_DIRS
                      or any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in package_roots))):
             target = destination / entry.name
-            shutil.copytree(long_root(entry), long_root(target), ignore=ignore)
+            shutil.copytree(long_root(entry), long_root(target), ignore=ignore, copy_function=copy_file2)
     for name in files:
         entry = source / name
         if not entry.is_file() or entry.is_symlink():
@@ -224,7 +224,7 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
             raise InstallError("venv", f"build input escapes the core project: {name}")
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(entry, target)
+        copy_file2(entry, target)
 
 
 def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Path, *, source: Path,

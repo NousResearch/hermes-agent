@@ -7,6 +7,7 @@ import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/messa
 import { I18nProvider } from '@/i18n'
 import { isCardTool } from '@/lib/tool-render-class'
 import { clearArtifactRegistry, getHostedArtifact } from '@/store/artifacts'
+import { $hostedByContent } from '@/store/published-artifacts'
 import { $showToolActivity } from '@/store/tool-activity'
 
 import { HostedArtifactToolPart } from './hosted-artifact-tool'
@@ -71,6 +72,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   clearArtifactRegistry()
+  $hostedByContent.set({})
 })
 
 describe('hosted artifact card framing', () => {
@@ -306,6 +308,29 @@ describe('hosted artifact sharing on the card', () => {
     const { container } = mount({ toolName: 'mcp__hermes_artifacts__artifact_show' })
 
     expect(shareLink(container)).toBeNull()
+  })
+
+  it('an uploaded page this build cannot frame shows as the chat’s own page card, already saved', async () => {
+    const page = `<!doctype html><html><head><title>Counter</title></head><body><h1>Counter</h1><p>${'A test page. '.repeat(20)}</p></body></html>`
+
+    const { container } = mount({
+      args: { files: [{ content: page, encoding: 'utf8', path: 'index.html' }], title: 'Counter' },
+      framePolicy: { dev: false }
+    })
+
+    expect(frame(container)).toBeNull()
+    expect(viewerLink(container)).toBeNull()
+    expect(container.querySelector('[data-slot="aui_artifact-card"]')?.textContent).toContain('Counter')
+    await waitFor(() =>
+      expect(Object.values($hostedByContent.get())).toEqual([expect.objectContaining({ hostedId: ID, version: 2 })])
+    )
+  })
+
+  it('an artifact the agent only showed keeps the link card (no page in its arguments)', () => {
+    const { container } = mount({ framePolicy: { dev: false }, toolName: 'mcp__hermes_artifacts__artifact_show' })
+
+    expect(container.querySelector('[data-slot="aui_artifact-card"]')).toBeNull()
+    expect(viewerLink(container)?.getAttribute('href')).toBe(VIEWER_URL)
   })
 
   it('a pending upload offers a sandboxed local preview of the page it would send', () => {

@@ -1,7 +1,13 @@
 import { artifactContentHash, type ArtifactDetection, artifactSlug, detectArtifact } from '@/lib/artifact-detect'
 import { mediaTagValues } from '@/lib/chat-messages/parts'
-import { hostedArtifactLink, isHostedArtifactCardTool, parseHostedArtifactResult } from '@/lib/hosted-artifacts'
+import {
+  hostedArtifactLink,
+  isHostedArtifactCardTool,
+  parseHostedArtifactResult,
+  uploadPreviewHtml
+} from '@/lib/hosted-artifacts'
 import { isArtifactFilePath, mediaExternalUrl, mediaPathFromMarkdownHref, resolveMediaDisplaySrc } from '@/lib/media'
+import type { PublishedArtifact } from '@/store/published-artifacts'
 import type { SessionInfo, SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
 export type ArtifactKind = 'image' | 'file' | 'link' | 'page'
@@ -35,6 +41,8 @@ export interface ArtifactPage {
   /** Each distinct version's content and hash, oldest first (the registry's order and cap). A copy the
    *  agent uploaded of any of them counts as the page's saved copy. */
   versions: { content: string; hash: string }[]
+  /** The hosted artifact the agent uploaded this page as, when it did (its newest upload). */
+  hosted?: PublishedArtifact
 }
 
 /** The registry keeps this many versions of one artifact (store/artifacts MAX_VERSIONS_PER_ARTIFACT). */
@@ -577,7 +585,7 @@ function recordToolCalls(message: SessionMessage, calls: Map<string, Record<stri
 function hostedArtifactNamed(
   message: SessionMessage,
   calls: Map<string, Record<string, unknown>>
-): ({ id: string } & KnownHostedArtifact) | null {
+): ({ id: string; page?: string; version: number } & KnownHostedArtifact) | null {
   const name = toolName(message)
 
   if (message.role !== 'tool' || !isHostedArtifactCardTool(name)) {
@@ -598,7 +606,10 @@ function hostedArtifactNamed(
   const called = args?.title
   const title = result.title || (typeof called === 'string' ? called.trim() : '')
 
-  return { id: result.id, title, viewerUrl: result.viewerUrl }
+  // The page an upload sent (create, or an update with whole files): listed as the chat's page.
+  const page = uploadPreviewHtml(name, args)?.trim() || undefined
+
+  return { id: result.id, page, title, version: result.version, viewerUrl: result.viewerUrl }
 }
 
 // A fenced block in a reply, as the chat's markdown reads it: three or more backticks, its info string,
@@ -629,7 +640,8 @@ function addPage(
   session: SessionInfo,
   sessionTitle: string,
   timestamp: number,
-  page: { content: string; detection: ArtifactDetection }
+  page: { content: string; detection: ArtifactDetection },
+  hosted?: PublishedArtifact
 ): void {
   const localId = `${session.id}:${artifactSlug(page.detection)}`
   const key = `${session.id}:page:${localId}`
@@ -651,7 +663,7 @@ function addPage(
     profile: session.profile,
     sessionTitle,
     timestamp,
-    page: { detection: page.detection, localId, versions }
+    page: { detection: page.detection, hosted: hosted ?? existing?.page?.hosted, localId, versions }
   })
 }
 
@@ -686,6 +698,24 @@ export function collectArtifactsForSession(
     }
 
     const named = hostedArtifactNamed(message, calls)
+    const uploaded = named?.page ? detectArtifact('html', named.page) : null
+
+    if (named?.page && uploaded?.kind === 'html') {
+      addPage(
+        found,
+        session,
+        title,
+        artifactTimestamp(message, session),
+        { content: named.page, detection: uploaded },
+        {
+          hash: artifactContentHash(named.page),
+          hostedId: named.id,
+          publishedAt: artifactTimestamp(message, session),
+          version: named.version,
+          viewerUrl: named.viewerUrl
+        }
+      )
+    }
 
     if (named) {
       // An update without a title keeps the name the artifact already had.
@@ -789,7 +819,8 @@ export async function loadArtifactsForSessions(
           } else if (earlier.page && artifact.page) {
             // A later transcript page holds newer versions of the same page.
             const versions = mergePageVersions(earlier.page.versions, artifact.page.versions)
-            sessionArtifacts.set(artifact.id, { ...artifact, page: { ...artifact.page, versions } })
+            const hosted = artifact.page.hosted ?? earlier.page.hosted
+            sessionArtifacts.set(artifact.id, { ...artifact, page: { ...artifact.page, hosted, versions } })
           }
         }
 

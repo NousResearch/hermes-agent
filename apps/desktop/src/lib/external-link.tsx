@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode } from 'react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { hostHas } from '@/lib/host-capabilities'
+import { hostedArtifactLink } from '@/lib/hosted-artifacts'
 import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { $alwaysExternalLinks } from '@/store/external-links'
@@ -260,6 +261,8 @@ export function hudForcesNativeLinks(search = typeof window === 'undefined' ? ''
  * no business in the webview and always hands off to the OS. The HUD has no
  * browser pane, so it always takes the OS path. The "Always open links in
  * external browser" setting (`$alwaysExternalLinks`) sends every click there.
+ * A hosted artifact's viewer page (`/a/<id>`) goes there too: it needs the
+ * user's Portal sign-in, which the in-app browser never has.
  */
 export function openLink(href: string, options: { native?: boolean } = {}): void {
   const target = normalizeExternalUrl(href)
@@ -273,6 +276,7 @@ export function openLink(href: string, options: { native?: boolean } = {}): void
     !hostHas('inAppLinks') ||
     $alwaysExternalLinks.get() ||
     isConnectorAuthorizationLink(target) ||
+    hostedArtifactLink(target)?.kind === 'viewer' ||
     hudForcesNativeLinks() ||
     !/^https?:$/i.test(parseUrl(target)?.protocol ?? '')
   ) {

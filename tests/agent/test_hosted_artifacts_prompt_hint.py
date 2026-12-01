@@ -80,7 +80,9 @@ def test_desktop_keeps_pages_local_and_says_once_they_can_be_shared():
     assert "widgets that live in the chat" in text
     assert "stays on their computer until they press Share" in text and "privately" in text
     assert "The first time you make such a page in a chat" in text and "Share on its card" in text
-    assert "Don't call artifact_create or artifact_update unless the user asks" in text
+    assert "don't call artifact_create or artifact_update unless the user asks" in text
+    # "Make an artifact" is a local page: the word alone is not a request to upload.
+    assert "anything they call an artifact" in text and "make an artifact means this page" in text
 
 
 def test_hint_guards_sharing():

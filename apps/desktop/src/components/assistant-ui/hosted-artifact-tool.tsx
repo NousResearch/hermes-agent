@@ -4,10 +4,11 @@ import { type FC, useEffect, useMemo, useRef, useState } from 'react'
 
 import { requestComposerSubmit } from '@/app/chat/composer/focus'
 import { useComposerScope, useComposerSurfaceId } from '@/app/chat/composer/scope'
+import { ArtifactCard } from '@/components/assistant-ui/artifact-card'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
-import { artifactContentHash } from '@/lib/artifact-detect'
+import { artifactContentHash, detectArtifact } from '@/lib/artifact-detect'
 import { ExternalLink } from '@/lib/external-link'
 import {
   hostedArtifactFrameFor,
@@ -100,6 +101,20 @@ export const HostedArtifactCard: FC<HostedArtifactPartProps & { artifact: Hosted
   const [origin] = useState(() =>
     hostedArtifactFrameFor(artifact, { completedAt, ...(framePolicy ? { policy: framePolicy } : {}) })
   )
+
+  // A page the agent uploaded that this build doesn't frame: the upload carries the page, so it shows
+  // as the chat's own page card. That opens in the side panel with no sign-in, and its Share
+  // knows the page is already saved (recordHostedContent above), so nothing is uploaded twice.
+  const localPage = useMemo(() => {
+    const page = origin === null && owned ? uploadPreviewHtml(toolName, args)?.trim() : undefined
+    const detection = page ? detectArtifact('html', page) : null
+
+    return page && detection?.kind === 'html' ? { detection, page } : null
+  }, [args, origin, owned, toolName])
+
+  if (localPage) {
+    return <ArtifactCard code={localPage.page} detection={localPage.detection} />
+  }
 
   const title = artifact.title || cached?.title || copy.untitled
   const newer = cached && cached.headVersion > artifact.version ? cached.headVersion : null

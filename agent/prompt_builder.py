@@ -273,14 +273,15 @@ HOSTED_ARTIFACTS_PUBLISH_GUIDANCE = (
     "visuals. "
 )
 HOSTED_ARTIFACTS_DESKTOP_GUIDANCE = (
-    "For a page the user may want to keep or share (anything they call a page, site, app, game, report or "
-    "mockup), write the complete HTML document in a ```html block in your reply instead of a file with "
+    "For a page the user may want to keep or share (anything they call an artifact, page, site, app, game, "
+    "report or mockup), write the complete HTML document in a ```html block in your reply instead of a file with "
     "::preview, which stays for widgets that live in the chat, like charts: the app shows the block as a "
     "card that opens in the side panel, and the page stays on their computer until they press Share on it, "
     "which saves it privately to their Nous account and lets them choose who can see it. The first time you "
     "make such a page in a chat, end your reply with one short sentence saying it's private to them and "
-    "that Share on its card lets them send it to others. Don't call artifact_create or artifact_update "
-    "unless the user asks you to publish or upload a page, or to change one that is already published; "
+    "that Share on its card lets them send it to others. Asking you to make an artifact means this page, not "
+    "artifact_create: don't call artifact_create or artifact_update unless the user asks you to publish, "
+    "upload or save a page to their Nous account, or to change one that is already published; "
     "when they ask you to share a page you made here, tell them to press Share on its card. "
 )
 HOSTED_ARTIFACTS_GUIDANCE = (

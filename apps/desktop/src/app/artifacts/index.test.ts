@@ -817,6 +817,45 @@ describe('collectArtifactsForSession hosted artifact links', () => {
     expect(links).toHaveLength(1)
     expect(links[0]).toMatchObject({ hostedId: ID, href: VIEWER, title: 'Bouncing Ball' })
   })
+
+  it('lists a page the agent uploaded as the chat’s page, carrying its hosted copy', () => {
+    const html = `<!doctype html><html><head><title>Counter</title></head><body><h1>Counter</h1><p>${'A test page. '.repeat(20)}</p></body></html>`
+
+    const artifacts = collectArtifactsForSession(makeSession({ id: 's1' }), [
+      {
+        content: '',
+        role: 'assistant',
+        timestamp: 1,
+        tool_calls: [
+          {
+            function: {
+              arguments: JSON.stringify({ files: [{ content: html, encoding: 'utf8', path: 'index.html' }], title: 'Counter' }),
+              name: 'mcp__hermes_artifacts__artifact_create'
+            },
+            id: 'c1',
+            type: 'function'
+          }
+        ]
+      },
+      {
+        content: JSON.stringify({ result: JSON.stringify({ content_url: TICKET, id: ID, version: 1, viewer_url: VIEWER }) }),
+        role: 'tool',
+        timestamp: 2,
+        tool_call_id: 'c1',
+        tool_name: 'mcp__hermes_artifacts__artifact_create'
+      },
+      { content: `Done: ${VIEWER}`, role: 'assistant', timestamp: 3 }
+    ])
+
+    const pages = artifacts.filter(artifact => artifact.kind === 'page')
+    expect(pages).toHaveLength(1)
+    expect(pages[0]?.label).toBe('Counter')
+    expect(pages[0]?.page?.versions.map(version => version.content)).toEqual([html])
+    expect(pages[0]?.page?.hosted).toMatchObject({ hostedId: ID, version: 1, viewerUrl: VIEWER })
+
+    // Its Portal link row goes: the page is the one row for it.
+    expect(withoutSavedPageLinks(artifacts, page => page.hosted?.hostedId).filter(a => a.kind === 'link')).toEqual([])
+  })
 })
 
 describe('collectArtifactsForSession pages', () => {

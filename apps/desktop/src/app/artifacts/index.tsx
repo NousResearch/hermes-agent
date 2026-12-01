@@ -39,7 +39,7 @@ import { cn } from '@/lib/utils'
 import { selectArtifactVersion, upsertArtifact } from '@/store/artifacts'
 import { notify, notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
-import { $hostedByContent, $publishedArtifacts, publishedFor } from '@/store/published-artifacts'
+import { $hostedByContent, $publishedArtifacts, publishedFor, recordHostedContent } from '@/store/published-artifacts'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
@@ -115,7 +115,8 @@ interface ArtifactColumn {
 const itemsLabel = (f: ArtifactFilter, a: Translations['artifacts']) =>
   f === 'link' ? a.itemsLink : f === 'file' ? a.itemsFile : f === 'page' ? a.itemsPage : a.itemsGeneric
 
-/** What a page from a chat was saved as, if anything: its own save, or a copy the agent uploaded. */
+/** What a page from a chat was saved as, if anything: its own save, or a copy the agent uploaded (recorded
+ *  on this device, or read from the chat's own upload call). */
 function usePageSavedAs(): (page: ArtifactPage) => ReturnType<typeof publishedFor> {
   const own = useStore($publishedArtifacts)
   const byContent = useStore($hostedByContent)
@@ -127,7 +128,7 @@ function usePageSavedAs(): (page: ArtifactPage) => ReturnType<typeof publishedFo
         page.versions.map(version => version.hash),
         own,
         byContent
-      ),
+      ) ?? page.hosted,
     [byContent, own]
   )
 }
@@ -356,6 +357,11 @@ export function ArtifactsView({ setStatusbarItemGroup: _setStatusbarItemGroup, .
     (artifact: ArtifactRecord) => {
       const page = artifact.page
       let opened = null
+
+      // A page the agent uploaded opens knowing it is saved, so its Share never uploads a second copy.
+      if (page?.hosted) {
+        recordHostedContent(page.hosted)
+      }
 
       for (const version of page?.versions ?? []) {
         opened = upsertArtifact(artifact.sessionId, page!.detection, version.content) ?? opened

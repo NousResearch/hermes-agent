@@ -601,12 +601,14 @@ def parked_provider_notice(name: str) -> Optional[str]:
 
 
 def missing_dependencies_notice(name: str) -> str:
-    """How to restore a user-installed provider whose declared Python dependencies the environment
-    Hermes runs in cannot import (an update or repair rebuilt it without them, #134469), or "".
-    Bundled providers install through Hermes's own extras, which ``hermes pm repair`` does not pick."""
+    """How to restore a provider in the user plugins dir whose declared Python dependencies the
+    environment Hermes runs in cannot import (an update or repair rebuilt it without them, #134469),
+    or "". Only those are PM members (``pm.plugins_state.enabled_selection`` adds the active
+    provider of the home's plugins dir), so only for them does ``hermes pm repair`` restore the
+    packages; bundled, project-local and pip providers keep the generic notice."""
     from hermes_cli.plugins_loader import missing_dependencies_in
-    provider_dir = find_provider_dir(name)
-    if provider_dir is None or _is_bundled(provider_dir):
+    provider_dir, user_dir = find_provider_dir(name), _get_user_plugins_dir()
+    if provider_dir is None or user_dir is None or not _loader.is_direct_child(provider_dir, user_dir):
         return ""
     missing = missing_dependencies_in(provider_dir)
     return (f"Its Python dependencies are missing from the environment Hermes runs in ({', '.join(missing)}): "

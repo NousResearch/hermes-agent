@@ -62,6 +62,35 @@ def test_second_process_is_refused_and_a_dead_holder_frees_the_call(call_home):
     assert voice_call.acquire("mine") == (True, "mine")
 
 
+def _hold_call_in_profile(home, ready, stop):
+    os.environ["HERMES_HOME"] = home
+    from hermes_cli import voice_call as vc
+
+    assert vc.acquire("root-session")[0]
+    ready.set()
+    stop.wait(30)
+
+
+def test_a_named_profile_shares_the_call_with_the_root_profile(call_home):
+    """One microphone per machine: the lock lives in the root, not in each profile."""
+    profile = call_home / "profiles" / "work"
+    profile.mkdir(parents=True)
+    (call_home / "config.yaml").write_text("")
+    ctx = mp.get_context("spawn")
+    ready, stop = ctx.Event(), ctx.Event()
+    child = ctx.Process(target=_hold_call_in_profile, args=(str(call_home), ready, stop))
+    child.start()
+    try:
+        assert ready.wait(30), "root session never took the call"
+        os.environ["HERMES_HOME"] = str(profile)
+        assert voice_call.lock_path() == call_home / "runtime" / "voice-call.lock"
+        assert voice_call.acquire("profile-session") == (False, "root-session")
+    finally:
+        os.environ["HERMES_HOME"] = str(call_home)
+        child.kill()
+        child.join(10)
+
+
 def test_off_releases_so_another_session_can_call():
     voice_call.acquire("sess-a")
     voice_call.release("sess-a")

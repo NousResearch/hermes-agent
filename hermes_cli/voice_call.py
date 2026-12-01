@@ -31,9 +31,10 @@ _holder: str = ""
 
 
 def lock_path() -> Path:
-    from hermes_constants import get_hermes_home
+    # Root, not the active profile: one microphone, so one call for the whole machine.
+    from hermes_constants import get_default_hermes_root
 
-    return Path(get_hermes_home()) / "runtime" / "voice-call.lock"
+    return Path(get_default_hermes_root()) / "runtime" / "voice-call.lock"
 
 
 def _read_holder(fd: int) -> str:

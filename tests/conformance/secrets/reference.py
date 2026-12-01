@@ -127,7 +127,7 @@ class MemorySecretStore(SecretStore):
             # level is caller-supplied text that can alias the value, so it leaves this frame
             # before any error does too.
             where, key = self._place(level)
-            if name in self.provider.locked_keys:
+            if name in self.provider.locked_keys and not self.provider.lock_inside_boundary:
                 # The managed-key write lock: an administrator pinned this key, and the store
                 # refuses changing it with a plain error, not the store's refusal.
                 raise ValueError("the key is pinned by an administrator; this store refuses to change it")
@@ -153,6 +153,9 @@ class MemorySecretStore(SecretStore):
             # is already bound in this frame, and must not outlive the error in any frame
             # below the caller.
             raise _INJECTED[self.provider.fail_writes]("the store's write path failed part-way through")
+        if name in self.provider.locked_keys:
+            # Reached only when the write lock sits inside the boundary (``lock_inside_boundary``).
+            raise ValueError("the key is pinned by an administrator; this store refuses to change it")
         self.state[where].setdefault(key, {})[name] = value
 
     def delete(self, name: str, *, level: str) -> bool:
@@ -229,6 +232,9 @@ class MemorySecretStoreProvider(SecretStoreProvider):
         #: The keys an administrator has pinned (the fixture's ``managed_key`` hook): the
         #: store's own write lock refuses changing them with a plain error.
         self.locked_keys: set[str] = set()
+        #: Whether that lock refuses inside the writer boundary (the port's fixed error) rather than
+        #: before the value is bound (its own plain error): both conform.
+        self.lock_inside_boundary = False
 
     @property
     def name(self) -> str:
@@ -242,10 +248,12 @@ class MemorySecretStoreProvider(SecretStoreProvider):
         return
 
 
-def reference_backend() -> Backend:
+def reference_backend(*, lock_inside_boundary: bool = False) -> Backend:
     """The suite's :class:`Backend` over one shared store: agents ``a``/``b`` owned by one
-    principal, ``c``/``d`` by one group, all of one tenant."""
+    principal, ``c``/``d`` by one group, all of one tenant. *lock_inside_boundary* moves the
+    managed-key write lock inside the writer boundary."""
     provider = MemorySecretStoreProvider(agents={name: name for name in OWNERS})
+    provider.lock_inside_boundary = lock_inside_boundary
 
     @contextmanager
     def bind_scope(agent, *, actor, administer):

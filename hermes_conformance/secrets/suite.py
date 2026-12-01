@@ -503,7 +503,9 @@ class SecretPinningConformance:
                 failed_without_the_value((ValueError, TypeError),
                                          lambda level=level: store.set(NEW_NAME, marker, level=level))
             with backend.managed_key() as key:
-                failed_without_the_value(ValueError, lambda: store.set(key, marker, level="agent"))
+                # A plain error from the lock, or the fixed error when it refuses inside the boundary.
+                failed_without_the_value((ValueError, SecretWriteFailed),
+                                         lambda: store.set(key, marker, level="agent"))
             with backend.fail_writes(kind):
                 failed_without_the_value(OSError, lambda: store.set(NEW_NAME, marker, level="agent"))
                 failed_without_the_value(OSError, lambda: store.set_auth(SEED_PROVIDER, record))

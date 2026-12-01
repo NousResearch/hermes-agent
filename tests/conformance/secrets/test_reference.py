@@ -25,3 +25,12 @@ class TestReferencePinning(SecretPinningConformance):
 
 class TestReferenceLeveled(LeveledSecretConformance):
     pass
+
+
+class TestReferenceLockInsideTheBoundary(SecretPinningConformance):
+    """A backend whose managed-key write lock refuses inside its writer boundary — the port's fixed
+    error, as ``Backend.managed_key`` allows — conforms as well as one that refuses before it."""
+
+    @pytest.fixture
+    def backend(self):
+        return reference_backend(lock_inside_boundary=True)

@@ -1563,8 +1563,9 @@ DEFAULT_CONFIG = {
         },
     },
 
-    # whatsapp.reply_prefix: None = built-in "☤ *Hermes Agent*" header; "" disables; \n allowed.
-    "whatsapp": {"web_version": ""},  # "" = automatic; "2.3000.N" = emergency WhatsApp Web build pin (goes stale)
+    "whatsapp": {
+        # reply_prefix: None = built-in header, "" disables; web_version: "2.3000.N" pins the WhatsApp Web build.
+    },
 
     "telegram": {
         "reactions": False,  # add 👀/✅/❌ reactions to messages during processing

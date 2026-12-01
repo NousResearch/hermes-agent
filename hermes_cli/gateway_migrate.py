@@ -473,14 +473,16 @@ def _credential_probe(platform_config) -> SimpleNamespace:
     )
 
 
-def _credential_claims(config) -> dict[tuple, str]:
+def _credential_claims(config, home: Optional[Path] = None) -> dict[tuple, str]:
     """``(platform, fingerprint)`` for every enabled platform with a discoverable credential, except
-    the ones the multiplexer never claims (``PlatformEntry.credential_exclusive=False``)."""
-    from gateway.platform_registry import platform_credential_exclusive
+    the ones the multiplexer never claims (``PlatformEntry.credential_exclusive=False`` in ``home``'s
+    plugin scope, ambient when ``None``)."""
     from gateway.run import GatewayRunner
+    from hermes_cli.profile_channels import non_exclusive_platforms
+    shareable = non_exclusive_platforms(home)
     claims: dict[tuple, str] = {}
     for platform, platform_config in config.platforms.items():
-        if not platform_config.enabled or not platform_credential_exclusive(platform):
+        if not platform_config.enabled or platform.value in shareable:
             continue
         fp = GatewayRunner._adapter_credential_fingerprint(_credential_probe(platform_config))
         if fp is not None:
@@ -496,14 +498,14 @@ def _credential_key_names(platform_value: str) -> str:
     return "/".join(names) or f"the {platform_value} token"
 
 
-def duplicate_credential_lines(configs: list[tuple[str, object]]) -> list[str]:
+def duplicate_credential_lines(configs: list[tuple[str, object]], homes: Optional[dict[str, Path]] = None) -> list[str]:
     """One finding per platform credential two profiles both hold, with the remedy. The SINGLE
     source for the migrate preflight, ``hermes doctor`` and ``hermes gateway status``, so all three
     name the same duplicates the same way: profile names + key names only, never a value or hash."""
     owners: dict[tuple, str] = {}
     lines: list[str] = []
     for name, cfg in configs:  # default first: it wins the claim, like at multiplexer startup
-        for claim, platform_value in _credential_claims(cfg).items():
+        for claim, platform_value in _credential_claims(cfg, (homes or {}).get(name)).items():
             owner = owners.setdefault(claim, name)
             if owner == name:
                 continue
@@ -524,18 +526,20 @@ def duplicate_credential_findings() -> list[str]:
     diagnostics that have no migration plan (doctor, gateway status). A profile whose gateway config
     does not load is skipped here — ``build_migration_plan`` reports that one as its own blocker."""
     configs: list[tuple[str, object]] = []
+    homes = dict(_profile_homes())
     with _multiplex_read_mode():
-        for name, home in _profile_homes():
+        for name, home in homes.items():
             with contextlib.suppress(Exception):
                 configs.append((name, _profile_gateway_config(home)))
-    return duplicate_credential_lines(configs)
+    return duplicate_credential_lines(configs, homes)
 
 
 def _check_duplicate_credentials(plan: MigrationPlan, configs: dict[str, object]) -> None:
     """BLOCKER: the same bot credential configured on two profiles — the multiplexer would park
     the duplicate adapter, so one profile's bot would go silent after migration."""
     plan.blockers.extend(duplicate_credential_lines(
-        [(p.name, configs[p.name]) for p in plan.profiles if p.name in configs]))
+        [(p.name, configs[p.name]) for p in plan.profiles if p.name in configs],
+        {p.name: p.home for p in plan.profiles}))
 
 
 def platform_serves_profile_prefix(platform_value: str, home: Optional[Path] = None) -> bool:

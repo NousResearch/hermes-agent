@@ -207,6 +207,17 @@ def _policy_env_keys(source_dir: Optional[Path] = None) -> set[str]:
     return names
 
 
+def non_exclusive_platforms(home: Optional[Path]) -> frozenset[str]:
+    """Platform ids registered in ``home``'s plugin scope (ambient when ``None``) that declare
+    ``credential_exclusive=False``: every profile may hold the same credential and the multiplexer never
+    parks it. A parked profile's plugins are never discovered here (#123386), so it declares none."""
+    from hermes_cli.profiles import profile_is_parked
+    if home is not None and profile_is_parked(home):
+        return frozenset()
+    with _plugin_scope(home):
+        return frozenset(entry.name for entry in _registry_entries() if not entry.credential_exclusive)
+
+
 _CREDENTIAL_SUFFIXES = (
     "_TOKEN", "_SECRET", "_KEY", "_PASSWORD", "_APP_ID", "_CLIENT_ID", "_BOT_ID", "_ACCOUNT_SID",
     "_SERVICE_ACCOUNT_JSON", "_PROJECT_ID",
@@ -489,7 +500,8 @@ def clone_channels_refusal(source_dir: Path, source_label: str) -> Optional[str]
         normalize_profile_name(p) for p in served
     }:
         return None
-    platforms = channel_platforms_configured(source_dir)
+    shareable = non_exclusive_platforms(source_dir)
+    platforms = [p for p in channel_platforms_configured(source_dir) if p not in shareable]
     if not platforms:
         return None
     return (
@@ -533,8 +545,9 @@ def shared_channel_credentials(profile_dir: Path, source_dir: Path) -> list[str]
     mine_cfg = _config_platform_tokens(profile_dir / "config.yaml")
     theirs_cfg = _config_platform_tokens(source_dir / "config.yaml")
     shared.update(pid for pid, token in mine_cfg.items() if theirs_cfg.get(pid) == token)
-    from gateway.platform_registry import platform_credential_exclusive
-    return sorted(pid for pid in shared if platform_credential_exclusive(pid))
+    # Parked only when BOTH adapters claim the credential, so either profile's declaration clears it.
+    shareable = non_exclusive_platforms(profile_dir) | non_exclusive_platforms(source_dir)
+    return sorted(shared - shareable)
 
 
 def shared_credential_warning(profile: str, platforms: list[str], source: str = "default") -> str:

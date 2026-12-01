@@ -251,10 +251,12 @@ async def test_stop_during_sentinel_force_cleans_session():
 
     with patch.object(GatewayRunner, "_handle_message_with_agent", slow_inner):
         task1 = asyncio.create_task(runner._handle_message(event1))
-        for _ in range(50):
-            await asyncio.sleep(0)
-            if runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL:
-                break
+        # The turn reaches the sentinel after executor hops; a cold one starts its worker on
+        # another thread, so wait on the clock, not a fixed number of loop ticks.
+        deadline = asyncio.get_running_loop().time() + 5
+        while (runner._running_agents.get(session_key) is not _AGENT_PENDING_SENTINEL
+               and asyncio.get_running_loop().time() < deadline):
+            await asyncio.sleep(0.005)
 
         # Sentinel should be set
         assert runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL

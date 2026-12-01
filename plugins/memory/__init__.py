@@ -600,6 +600,19 @@ def parked_provider_notice(name: str) -> Optional[str]:
             f"Turn it back on with {_loader.enable_command(name)}.")
 
 
+def missing_dependencies_notice(name: str) -> str:
+    """How to restore a user-installed provider whose declared Python dependencies the environment
+    Hermes runs in cannot import (an update or repair rebuilt it without them, #134469), or "".
+    Bundled providers install through Hermes's own extras, which ``hermes pm repair`` does not pick."""
+    from hermes_cli.plugins_loader import missing_dependencies_in
+    provider_dir = find_provider_dir(name)
+    if provider_dir is None or _is_bundled(provider_dir):
+        return ""
+    missing = missing_dependencies_in(provider_dir)
+    return (f"Its Python dependencies are missing from the environment Hermes runs in ({', '.join(missing)}): "
+            "run `hermes pm repair`, then restart Hermes.") if missing else ""
+
+
 def _explicitly_disabled(name: str, provider_dir: Path) -> bool:
     """True when a NON-bundled provider is parked in ``plugins.disabled`` under any spelling the
     plugin commands write: the provider name, its directory name or its manifest ``name:``."""

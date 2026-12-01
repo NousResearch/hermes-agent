@@ -113,3 +113,30 @@ def test_an_installed_provider_that_fails_to_import_logs_the_import_error(caplog
     named = [r.getMessage() for r in caplog.records
              if r.levelno == logging.WARNING and "No module named 'hermes_removed_module_for_test'" in r.getMessage()]
     assert len(named) == 1 and "importfailmem" in named[0] and "\n" not in named[0]
+
+
+def test_a_provider_missing_its_declared_dependencies_names_them_and_the_repair(capsys):
+    """#134469: an update or repair rebuilt the environment without a provider's declared Python
+    dependency. Startup and `hermes memory status` say which one and how to get it back, instead of
+    "the log names the error" and "NOT installed"."""
+    from hermes_cli.memory_setup import cmd_status
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    plugin = home / "plugins" / "lostdeps"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(
+        "name: lostdeps\npip_dependencies:\n  - hermes-missing-package-for-test>=1\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(
+        "from agent.memory_provider import MemoryProvider\nimport hermes_missing_package_for_test\n", encoding="utf-8")
+    (home / "config.yaml").write_text("memory:\n  provider: lostdeps\n", encoding="utf-8")
+    agent_init._warned_unavailable_providers.clear()
+    said: list[str] = []
+
+    assert agent_init.resolve_memory_provider("lostdeps", say=said.append) is None
+    assert len(said) == 1 and "hermes-missing-package-for-test>=1" in said[0] and "`hermes pm repair`" in said[0], said
+
+    cmd_status(None)
+    status = capsys.readouterr().out
+    assert "dependencies missing" in status and "`hermes pm repair`" in status and "NOT installed" not in status, status
+

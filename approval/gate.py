@@ -44,7 +44,6 @@ from approval.detection.patterns import (
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
-from approval.detection.remote_vcs import detect_remote_writes
 from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
@@ -55,6 +54,7 @@ from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
+from approval.unattended_breaker import _note_unattended_denial, _unattended_denial_context, _unattended_deny
 
 logger = logging.getLogger(__name__)
 
@@ -1122,34 +1122,6 @@ def _allowlisted(command: str) -> dict:
     return allowlisted_result(rule, "; ".join(text for _, text in findings))
 
 
-def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
-    """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow."""
-    if ctx.mode() != "deny":
-        return None
-
-    def block(subject: str, noun: str = "dangerous commands",
-              advice: str = "Find an alternative approach that avoids this command.") -> dict:
-        return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
-
-    pending = _unapproved_findings(command, _is_permanently_approved)
-    if pending is not None:
-        keys, description = pending
-        result = block(f"Command flagged as dangerous ({description})")
-        if ctx.name == "single_query":
-            result.update(pattern_key=keys[0], description=description)
-        return result
-    # A person's own turn (attended, or -q) runs these unprompted; a turn Hermes started may not.
-    if ctx.person_asked:
-        return None
-    writes = [key for key in detect_remote_writes(command) if not _is_permanently_approved(key)]
-    if not writes:
-        return None
-    description = "; ".join(writes)
-    return block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
-                 advice="Do not retry it by another route; leave the merge or push for the user and report "
-                        "that it is waiting for them.")
-
-
 # --- Human-decision engine shared by the three gates ----------------------------------------------------------------
 # Every flagged action reaches a human the same way — selected plugin transport → gateway round-trip → pending
 # fallback → CLI prompt → persist — so the consent contract (silence is not consent, deny is a hard halt, a smart-DENY
@@ -1829,8 +1801,12 @@ def check_all_command_guards(command: str, env_type: str,
 
 def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
                     use_prepared: bool) -> dict:
+    # Resolved before the floor and scan gates: their refusals loop the same way in an
+    # unattended run, so they must feed the same breaker (see _unattended_denial_context).
+    unattended = _unattended_denial_context()
+
     if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
-        return floor
+        return _note_unattended_denial(floor, unattended)
 
     if use_prepared:
         # health: allow PLC0415 -- moved as-is from check_all_command_guards; the batch module reaches back into approval.gate
@@ -1844,7 +1820,9 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     # unattended approve-mode or guardian LLM approves it (see _human_decision).
     unread = hardline_scan_incomplete(command)
     if _bypass_honoured(approval_mode):
-        return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
+        if unread:
+            return _note_unattended_denial(_scan_incomplete_block(_NO_REVIEWER_BYPASS), unattended)
+        return _approved()
     if not unread and _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
 
@@ -1853,7 +1831,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     # unattended context applies its configured deny/approve mode, else allow.
     if not is_cli and not is_gateway and not is_ask:
         if unread:
-            return _scan_incomplete_block(_NO_REVIEWER_PRESENT)
+            return _note_unattended_denial(_scan_incomplete_block(_NO_REVIEWER_PRESENT), unattended)
         for ctx in _unattended_contexts():
             result = _unattended_deny(command, ctx)
             if result is not None:

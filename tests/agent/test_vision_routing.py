@@ -222,15 +222,15 @@ model:
         assert client is not None
         assert provider == "anthropic"
 
-    def test_kimi_coding_plan_main_used(self, isolated_home, monkeypatch):
-        """The Kimi Coding Plan endpoint accepts images, so vision auto uses it (#18990)."""
+    def test_unknown_capability_kimi_coding_plan_main_used(self, isolated_home, monkeypatch):
         _write_config(isolated_home, """
 model:
   provider: kimi-coding
   default: k3
 """)
         monkeypatch.setenv("KIMI_API_KEY", "sk-kimi-" + "x" * 32)
-        _seed_models_dev(monkeypatch, {})
+        # Non-empty, so the cache counts as fresh and nothing is fetched; no Kimi entry, so capability is unknown.
+        _seed_models_dev(monkeypatch, {"anthropic": {"id": "anthropic", "models": {}}})
         _fresh_modules()
 
         from agent.auxiliary_client import resolve_vision_provider_client

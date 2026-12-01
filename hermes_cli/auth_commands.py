@@ -743,6 +743,14 @@ def auth_logout_command(args) -> None:
         return
     if moved := _moved_auth_hint("logout", _normalize_provider(raw_provider or "")):
         raise SystemExit(moved)
+    if target_sub := str(getattr(args, "sub", None) or "").strip():
+        # The built-in logout clears the provider's whole credential set; refuse before touching it.
+        provider = _normalize_provider(raw_provider or "") or raw_provider
+        raise SystemExit(
+            f"Provider '{provider}' does not support targeted logout with --sub {target_sub!r}; "
+            f"nothing was changed. Use `hermes auth remove {provider} <target>` to remove one "
+            f"credential, or run `hermes auth logout {provider}` without --sub to log out entirely."
+        )
     auth_mod.logout_command(SimpleNamespace(provider=raw_provider))
 
 

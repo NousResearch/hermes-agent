@@ -6,8 +6,10 @@ and default-model fallback)."""
 from __future__ import annotations
 
 import socket
+import sys
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -23,6 +25,7 @@ from hermes_cli.auth_plugin_providers import PLUGIN_AUTH_ACTIONS
 from providers import register_provider
 from providers.base import ProviderProfile
 from tests.providers.fake_pkce_idp import FakeIdP
+from tests.waiting import wait_until
 
 
 def test_default_oauth_timeout_is_ten_minutes_and_disconnect_action_registered():
@@ -349,13 +352,11 @@ def test_desktop_oauth_router_generic_pkce_start_poll_submit_active_provider_and
     assert "nonce" in q and len(q["nonce"][0]) >= 20
     urlopen(f"{q['redirect_uri'][0]}?{urlencode({'code': 'code-loop', 'state': q['state'][0]})}", timeout=5).close()
 
-    deadline = time.monotonic() + 5.0
-    polled: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        polled = client.get(f"/api/providers/oauth/{provider_name}/poll/{started['session_id']}").json()
-        if polled["status"] != "pending":
-            break
-        time.sleep(0.05)
+    def _settled() -> dict[str, Any] | None:
+        body = client.get(f"/api/providers/oauth/{provider_name}/poll/{started['session_id']}").json()
+        return body if body["status"] != "pending" else None
+
+    polled = wait_until(_settled, timeout=5.0, what="loopback PKCE session leaves pending")
     assert polled["status"] == "approved"
     assert polled["account_email"] == "desktop@example.com"
     assert hermes_cli.auth.get_active_provider() == provider_name
@@ -580,11 +581,11 @@ def test_manual_pkce_submit_stays_pending_during_exchange_and_honors_cancellatio
     t.start()
     assert exchange_started.wait(timeout=5.0)
     # Wait until the loopback poller thread exits after submit_code() closes the listener.
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and any(
-        th.is_alive() and th.name.startswith("oauth-") for th in threading.enumerate()
-    ):
-        time.sleep(0.01)
+    wait_until(
+        lambda: not any(th.is_alive() and th.name.startswith("oauth-") for th in threading.enumerate()),
+        timeout=5.0,
+        what="loopback PKCE poller threads exit after submit_code() closes the listener",
+    )
 
     # While exchange is in flight, poll MUST remain pending and nothing persisted.
     mid_poll = client.get(f"/api/providers/oauth/{provider_name}/poll/{started['session_id']}").json()
@@ -600,3 +601,120 @@ def test_manual_pkce_submit_stays_pending_during_exchange_and_honors_cancellatio
     assert submit_out["body"]["ok"] is False
     assert persisted == []
     assert hermes_cli.auth.get_active_provider() is None
+
+
+def test_builtin_logout_rejects_targeted_sub_before_clearing_credentials(monkeypatch, tmp_path):
+    """`hermes auth logout <built-in> --sub X` must fail without reaching the clear-everything path."""
+    import argparse
+
+    from hermes_cli.auth_commands import auth_command
+    from hermes_cli.subcommands.auth import build_auth_parser
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    cleared: list[Any] = []
+    monkeypatch.setattr(hermes_cli.auth, "logout_command", lambda a: cleared.append(("logout", a)))
+    monkeypatch.setattr(hermes_cli.auth, "clear_provider_auth", lambda *a, **k: cleared.append(("clear", a)))
+
+    parser = argparse.ArgumentParser(prog="hermes")
+    build_auth_parser(parser.add_subparsers(dest="command"), cmd_auth=auth_command)
+
+    parsed = parser.parse_args(["auth", "logout", "openai-codex", "--sub", "acct-1"])
+    with pytest.raises(SystemExit) as excinfo:
+        parsed.func(parsed)
+    assert "does not support targeted logout" in str(excinfo.value.code)
+    assert "nothing was changed" in str(excinfo.value.code)
+    assert cleared == []
+
+    # Without --sub the built-in path still runs unchanged.
+    parsed = parser.parse_args(["auth", "logout", "openai-codex"])
+    parsed.func(parsed)
+    assert [kind for kind, _ in cleared] == ["logout"]
+    assert cleared[0][1].provider == "openai-codex"
+
+
+def test_pkce_auth_handler_force_consent_adds_prompt_consent(monkeypatch, tmp_path):
+    """The real pkce_auth_handler forwards --force-consent as prompt=consent on the authorize URL."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.setattr("hermes_cli.auth_device_flow._can_open_graphical_browser", lambda: True)
+    monkeypatch.setattr(pkce, "_pool_provider", lambda args: "test-force-consent")
+    opened: list[str] = []
+
+    def browser_cancels(url: str) -> bool:
+        opened.append(url)
+        q = parse_qs(urlparse(url).query)
+        cancel = f"{q['redirect_uri'][0]}?{urlencode({'error': 'access_denied', 'state': q['state'][0]})}"
+        threading.Thread(target=lambda: urlopen(cancel, timeout=5).close(), daemon=True).start()
+        return True
+
+    monkeypatch.setattr(pkce.webbrowser, "open", browser_cancels)
+    cfg = pkce.OAuthPKCEConfig(
+        client_id="cid",
+        authorize_url="https://accounts.example.invalid/authorize",
+        token_url="https://accounts.example.invalid/token",
+        extra_authorize_params={"access_type": "offline"},
+        timeout_seconds=5.0,
+    )
+    handler = pkce.pkce_auth_handler(cfg)
+    assert handler("add", SimpleNamespace(provider="x", no_browser=False, force_consent=True)) is True
+    assert handler("add", SimpleNamespace(provider="x", no_browser=False)) is True
+
+    forced, default = (parse_qs(urlparse(u).query) for u in opened)
+    assert forced["prompt"] == ["consent"]
+    assert forced["access_type"] == ["offline"]
+    assert "prompt" not in default
+
+
+class _FakeConsole:
+    """Stand-in for Windows ``msvcrt``: replays queued keystrokes through kbhit/getwch."""
+
+    def __init__(self) -> None:
+        self.keys: list[str] = []
+
+    def kbhit(self) -> bool:
+        return bool(self.keys)
+
+    def getwch(self) -> str:
+        return self.keys.pop(0)
+
+
+class _TtyStdin:
+    def isatty(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return 0
+
+
+def test_windows_console_paste_completes_pkce_and_paste_is_not_advertised_without_tty(monkeypatch, tmp_path, capsys):
+    """On Windows the pasted callback is read from the console; without a readable stdin no paste
+    prompt is printed."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    console = _FakeConsole()
+    monkeypatch.setattr(pkce, "_IS_WINDOWS", True)
+    monkeypatch.setitem(sys.modules, "msvcrt", console)
+    monkeypatch.setattr(sys, "stdin", _TtyStdin())
+    assert pkce._stdin_supports_poll() is True
+
+    cfg = pkce.OAuthPKCEConfig(
+        client_id="win-cid",
+        authorize_url="https://accounts.example.invalid/authorize",
+        token_url="https://accounts.example.invalid/token",
+        timeout_seconds=5.0,
+        token_request=lambda grant: {"access_token": f"at-{grant['code']}", "expires_in": 60},
+    )
+    session = pkce.start_pkce_session("test-windows-paste", cfg)
+    q = parse_qs(urlparse(session.auth_url).query)
+    pasted = f"{q['redirect_uri'][0]}?{urlencode({'code': 'win-code', 'state': q['state'][0]})}"
+    console.keys = list("junk\b\b\b\b" + pasted + "\r")
+    tokens = session.wait_for_callback(allow_stdin_paste=True)
+    assert tokens is not None and tokens["access_token"] == "at-win-code"
+
+    # A Windows host whose stdin is not a console must not promise a paste that is never read.
+    monkeypatch.setattr(sys, "stdin", None)
+    assert pkce._stdin_supports_poll() is False
+    monkeypatch.setattr("hermes_cli.auth_device_flow._can_open_graphical_browser", lambda: False)
+    capsys.readouterr()
+    with pytest.raises(AuthError) as excinfo:
+        pkce.login("test-windows-paste", replace(cfg, timeout_seconds=0.1), open_browser=False)
+    assert excinfo.value.code == "oauth_callback_timeout"
+    assert "paste it here" not in capsys.readouterr().out.lower()

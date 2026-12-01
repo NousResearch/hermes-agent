@@ -460,6 +460,7 @@ def _matching_custom_identities(matches: Callable[[dict[str, Any]], bool],
     try:
         config = rp.load_config() if config is None else config
     except Exception:
+        logger.debug("custom identity lookup could not load config", exc_info=True)
         return []
     found: list[str] = []
     owned = set()
@@ -476,6 +477,7 @@ def _matching_custom_identities(matches: Callable[[dict[str, Any]], bool],
     try:
         custom_providers = rp.get_compatible_custom_providers(config)
     except Exception:
+        logger.debug("custom identity lookup could not read custom_providers", exc_info=True)
         custom_providers = None
     for entry in custom_providers or []:
         name = entry.get("name") if isinstance(entry, dict) else None
@@ -591,6 +593,10 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     # The entry the live agent resolved (*requested*) while it still serves base_url, else its owner.
     identity = session_provider_identity("custom", requested, base_url) if base_url else "custom"
     if identity != "custom":
+        # Entries sharing one relay URL differ by key and model: healing onto the URL's first entry
+        # bills its key for a model it never declared (#143568), so the one serving *model* wins.
+        if model and identity != _clean(requested):
+            identity = routed_custom_identity(base_url, model) or identity
         return identity
     identity = find_custom_provider_identity_by_model(model) if model else None
     if identity:

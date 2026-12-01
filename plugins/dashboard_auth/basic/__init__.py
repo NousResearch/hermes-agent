@@ -95,7 +95,7 @@ def validate_password_hash(encoded: str) -> bool:
     n, r, p, salt, dk = parsed
     try:
         hashlib.scrypt(b"", salt=salt, n=n, r=r, p=p, dklen=len(dk), maxmem=0)
-    except (ValueError, MemoryError):
+    except (ValueError, OverflowError, MemoryError):  # OverflowError: a parameter past C unsigned long
         return False
     return True
 
@@ -108,7 +108,7 @@ def _verify_password(password: str, encoded: str) -> bool:
     n, r, p, salt, expected = parsed
     try:
         actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=len(expected), maxmem=0)
-    except (ValueError, MemoryError):
+    except (ValueError, OverflowError, MemoryError):
         return False
     return hmac.compare_digest(actual, expected)
 

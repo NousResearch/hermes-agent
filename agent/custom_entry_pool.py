@@ -259,7 +259,11 @@ def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool
     snap = snapshot or {}
     owner, pool_key = snap.get(SNAPSHOT_OWNER_KEY), getattr(pool, "provider", None)
     if isinstance(owner, dict) and owner.get("name") and isinstance(pool_key, str):
-        return pool_key.strip().lower() in _pool_keys_for_custom_entry(owner["name"], owner)
+        # The recorded owner's pool, and only while that entry still serves the snapshot's address:
+        # a moved entry's pool would swap the primary onto its new host.
+        from agent.credential_pool import CUSTOM_POOL_PREFIX, credential_pool_matches_provider
+        return pool_key.strip().lower() in _pool_keys_for_custom_entry(owner["name"], owner) and (
+            credential_pool_matches_provider(pool, f"{CUSTOM_POOL_PREFIX}{owner['name']}", base_url=snap.get("base_url")))
     return pool_matches_runtime(pool, snap.get("provider"), snap.get("requested_provider"), str(snap.get("base_url") or ""))
 
 

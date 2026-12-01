@@ -744,6 +744,8 @@ include = [
   "hermes_platform.*",
   "hermes_agent",
   "hermes_agent.*",
+  "hermes_sdk",
+  "hermes_sdk.*",
   "pm",
   "pm.*",
   "persistence",
@@ -767,6 +769,7 @@ include = [
 ]
 
 [tool.setuptools.package-data]
+hermes_sdk = ["py.typed"]
 hermes_cli = [
   "observability/schemas/*.json",
   "data/*.json",

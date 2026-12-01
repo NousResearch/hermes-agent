@@ -7,6 +7,8 @@ description: "Step-by-step guide to building a complete Hermes plugin with tools
 
 # Build a Hermes Plugin
 
+New plugins can import everything from one package, `hermes_sdk`, and declare tools with decorators: see [Plugin SDK](./sdk.md).
+
 This guide walks through building a complete Hermes plugin from scratch. By the end you'll have a working plugin with multiple tools, lifecycle hooks, shipped data files, and a bundled skill — everything the plugin system supports.
 
 :::info Not sure which guide you need?

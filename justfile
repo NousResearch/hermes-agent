@@ -157,6 +157,7 @@ docs-build:
 [group('docs')]
 docs-generate:
     scripts/hermes-python website/scripts/extract-skills.py
+    scripts/gen_sdk_docs.py
     scripts/hermes-python website/scripts/generate-skill-docs.py
 
 # Run every docs check CI runs, after regenerating the skill docs
@@ -215,6 +216,7 @@ move-generate:
     scripts/gen_gateway_contracts.py
     scripts/gen_serve_handler_ledger.py
     scripts/gen_plugin_api_docs.py
+    scripts/gen_sdk_docs.py
     scripts/hermes-python website/scripts/generate-skill-docs.py
     scripts/gen_gateway_command_parity.py --check
 

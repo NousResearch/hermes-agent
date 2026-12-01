@@ -14,6 +14,8 @@ import pytest
 @pytest.mark.parametrize("base_url, expected", [
     ("https://us.openrouter.ai/api/v1", "https://us.openrouter.ai/api/v1/"),
     (None, "https://openrouter.ai/api/v1/"),  # no resolved endpoint: the pool row's host, as before
+    # A host OpenRouter does not own never receives the OpenRouter credential.
+    ("https://proxy.example.test/v1", "https://openrouter.ai/api/v1/"),
 ])
 def test_named_profile_keyless_init_keeps_resolved_base_url(tmp_path, monkeypatch, base_url, expected):
     home = tmp_path / "profiles" / "work"

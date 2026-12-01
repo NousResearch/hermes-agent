@@ -805,6 +805,11 @@ _SUDO_STDIN_BLOCK = [
     "sudo $'-S' whoami",
     # case-clause bodies are command positions
     "case a in a) sudo -S whoami;; esac",
+    "case a in (a) sudo -S whoami;; esac",
+    "(case a in a) sudo -S whoami;; esac)",
+    "bash -c 'case a in a) sudo -S whoami;; esac'",
+    # env -S word breaks (\\_) still split around an unresolvable ${NAME}
+    "env -S 'sudo\\_-S whoami${V}'",
     # Obfuscated spellings of the sudo word or its flag
     "s\\udo -S whoami",
     '"sudo" -S whoami',
@@ -848,6 +853,9 @@ _SUDO_STDIN_ALLOW = [
     "env -S 'echo sudo $V'",
     # Remote sudo is the ssh host's problem, not the local guard's
     "ssh host sudo -S whoami",
+    # A wrapper's option value is not a program
+    "/usr/bin/time -o sudo -f -S true",
+    "xargs -E sudo -I -S echo",
 ]
 
 _SUDO_STDIN_BLOCK_YOLO = [

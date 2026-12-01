@@ -1,10 +1,10 @@
-"""The 1 s hosted-room watcher must not enter owner_scope for an already-installed service.
+"""The 1 s hosted-room watcher must not build an owner scope for an already-installed service.
 
-Re-entering the scope re-reads each profile's .env on the event loop; with a few hundred
-multiplexed profiles that starved the gateway loop and managed workers missed their receipt
-budget.
+Building the scope reads each profile's .env and config; done on the event loop for every
+served profile every second, that starved the gateway loop and the liveness watchdog killed it.
 """
 import asyncio
+from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 
 import gateway.session_hosted_service as shs
@@ -13,14 +13,18 @@ import gateway.session_hosted_service as shs
 def _run(authority, monkeypatch):
     entered = []
 
-    class _Scope:
-        def __enter__(self):
-            entered.append(1)
+    @asynccontextmanager
+    async def _scope(a):
+        entered.append(a)
+        yield
 
-        def __exit__(self, *exc):
-            return False
+    @contextmanager
+    def _sync_scope(a, **_kwargs):
+        entered.append(a)
+        yield
 
-    monkeypatch.setattr(shs, 'owner_scope', lambda a: _Scope())
+    monkeypatch.setattr(shs, 'async_owner_scope', _scope, raising=False)
+    monkeypatch.setattr(shs, 'owner_scope', _sync_scope, raising=False)
     runner = SimpleNamespace(session_control_server=None)
     asyncio.run(shs._ensure_hosted_service(runner, authority))
     return entered
@@ -37,5 +41,5 @@ def test_uninstalled_service_still_enters_owner_scope(monkeypatch):
                         lambda *a, **k: installed.append(1))
     svc = SimpleNamespace(_transport_installed=False, attest=None)
     authority = SimpleNamespace(hosted_room_service=svc)
-    assert _run(authority, monkeypatch) == [1]
+    assert _run(authority, monkeypatch) == [authority]
     assert installed == [1] and svc._transport_installed is True

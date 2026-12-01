@@ -2072,12 +2072,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return self._any_running(lambda s: True)
 
     def snapshot_running_ids(self, task_id: str) -> frozenset[str]:
-        """Running IDs owned by ``task_id`` — a turn-boundary marker: on timeout
-        only processes absent from the starting snapshot belong to the abandoned
-        turn; older ones intentionally span turns and must survive. Ownership is
-        ``owner_task_id``: ``task_id`` is the container key (``session:<key>``,
-        ``default``), shared across turns and sessions, not the turn's id."""
-        return frozenset(s.id for s in self.running_owned_by(task_id))
+        """Running IDs owned by ``task_id`` (raw ``owner_task_id``; ``task_id`` is the container key, shared
+        across turns) — a turn-boundary marker: on timeout only processes absent from it belong to the
+        abandoned turn. Read without ``_lock``: the gateway takes it on its event loop at every turn start,
+        and the prune path holds ``_lock`` across pipe closes that can block (#153063); ``list()`` copies
+        the table in one step, and a marker read a moment early or late is still a turn boundary."""
+        return frozenset(s.id for s in list(self._running.values()) if s.owner_task_id == task_id and not s.exited)
 
     # Kill sources that are agent-lifecycle cleanup (session end / compression / error
     # recovery / turn abandon), not a deliberate stop: those must skip persist_on_release

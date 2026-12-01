@@ -1241,7 +1241,7 @@ def _apply_agent_section(agent, _agent_cfg):
     # Warm the probe (~0.5s of subprocesses) off-thread so the first prompt build finds it cached.
     if agent._environment_probe:
         with suppress(Exception):
-            from tools.env_probe import warm_environment_probe_async
+            from agent.environment_probe import warm_environment_probe_async
             warm_environment_probe_async()
 
     # "Bot Chat" gate hint for hosts that defer the DB title write past the first prompt build.

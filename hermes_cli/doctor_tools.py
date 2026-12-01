@@ -286,6 +286,9 @@ def _check_vercel_backend(issues: list[str]) -> None:
         _fail_and_issue("Vercel auth incomplete", f"({auth_status.label})", "Set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID together", issues)
     else:
         _fail_and_issue("Vercel auth not configured", f"({auth_status.label})", "Configure Vercel Sandbox auth with VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID", issues)
+    if auth_status.gateway_unknown:
+        check_warn("Vercel auth under the multi-profile gateway unknown", f"({auth_status.gateway_unknown})")
+        issues.append("Fix the default profile's config.yaml so doctor can check the multi-profile gateway's Vercel auth")
     for line in auth_status.detail_lines:
         check_info(f"Vercel auth {line}")
     persistent = os.getenv("TERMINAL_CONTAINER_PERSISTENT", "true").lower() in {"1", "true", "yes", "on"}

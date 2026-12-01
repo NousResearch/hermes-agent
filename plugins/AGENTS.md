@@ -17,7 +17,7 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
 ## What may live in this tree (policy)
 
 - **No new in-tree memory providers (May 2026).** `plugins/memory/` is closed (byterover,
-  retaindb stay until their Oct 15 2026 removal). hindsight (Sep 2026), honcho, supermemory,
+  retaindb moved to hermes-labs-plugins Nov 2026: nobody took them over). hindsight (Sep 2026), honcho, supermemory,
   mem0, openviking and holographic (Oct 2026) moved to the plugin catalog — `plugin-catalog/<name>.yaml`, auto-installed by
   `hermes_cli/memory_provider_migration.py` for homes still configured for them. Core keeps no
   provider-specific code for them: a provider owns its profile setup through
@@ -31,7 +31,7 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
   `plugin-catalog/homeassistant.yaml`; Spotify toolset → `plugin-catalog/spotify.yaml`; Singularity
   terminal backend → `plugin-catalog/singularity.yaml`) keep their
   names/config/env and get a row in
-  `hermes_cli/left_core_migration.py::LEFT_CORE` (catalog plugin + read-only "this home uses it"
+  `hermes_cli/left_core_migration/rows.py::LEFT_CORE` (catalog plugin + read-only "this home uses it"
   predicate); `hermes update` and agent/gateway start install the plugin for homes that used it.
   Installing and converting core-era state are separate steps: the toolset-scope conversion runs
   once per home and row (`_left_core_scoped` in config.yaml) even when the plugin is already there.
@@ -89,7 +89,7 @@ bare names resolve through the catalog or error.
 | Memory provider | `plugins/memory/<name>/` | `plugins/memory/__init__.py`: bundled → `$HERMES_HOME/plugins/` → `./.hermes/plugins/` (opt-in `HERMES_ENABLE_PROJECT_PLUGINS`) → `hermes_agent.memory_providers` entry points; **bundled-first** | Activated by name via `memory.provider`, so a dropped-in dir must not shadow a shipped one (reverse of general later-wins). Enumerates without importing. Implements `MemoryProvider` ABC (`agent/memory_provider.py`), orchestrated by `agent/memory_manager.py`: `sync_turn`, `prefetch`, `shutdown`, optional `post_setup`. `cli.py` with `register_cli(subparser)` is wired by `discover_plugin_cli_commands()` — only for the ACTIVE provider, so `hermes --help` stays clean |
 | Model provider | `plugins/model-providers/<name>/` | `providers/__init__.py._discover_providers()`, **lazy**, on first `get_provider_profile()`/`list_providers()`; bundled → `$HERMES_HOME/plugins/model-providers/` → legacy `providers/<name>.py` | `__init__.py` calls `providers.register_provider(ProviderProfile(...))` at load; **last-writer-wins** so a user plugin overrides a bundled profile. `PluginManager` records `kind: model-provider` manifests but does NOT import them (would double-instantiate); manifests without `kind:` are auto-coerced by source heuristic (`register_provider` + `ProviderProfile`) |
 | Context engine / image-gen / delegation / others | `plugins/context_engine/`, `plugins/image_gen/`, `plugins/delegation/`, ... | ABC + orchestrator + per-plugin directory | Plug into `agent/context_engine.py`, `agent/image_gen_provider.py`, `agent/delegation_provider.py` (`plugins/delegation/default` IS today's delegation routing) |
-| Platform adapters | `plugins/platforms/<name>/adapter.py` | gateway | Token-lock and scoped-secret rules in `gateway/AGENTS.md` (`irc`, `feishu` are canonical) |
+| Platform adapters | `plugins/platforms/<name>/adapter.py` | gateway | Token-lock and scoped-secret rules in `gateway/AGENTS.md` (`irc` is canonical) |
 
 **Discovery timing pitfall:** `discover_plugins()` runs only as a side effect of importing
 `model_tools.py`. Code that reads plugin state without importing `model_tools.py` first must call
@@ -187,9 +187,9 @@ imports, naming the core name, whether it is private, and each plugin's catalog 
 PR #102117 moved internals into `<stem>_<topic>` siblings. The temporary compat layer that kept the
 old import paths alive for external plugins was removed after its 2026-09-14 window; an old path now
 raises `ImportError`, surfaced as the plugin's load error in `hermes plugins list`. Plugins build on
-`ctx` and the documented ABCs. Never add re-export shims for an internal move; the one exception
-is the listed turn helpers pinned catalog plugins import (plugin guide § Turn helpers kept for pinned
-catalog plugins, removed with the `hermes_state` stand-in in v0.27.0). `hermes_cli/plugin_compat.py`
+`ctx` and the documented ABCs. Never add re-export shims for an internal move; the exceptions are
+the names pinned catalog plugins import, listed in the plugin guide (§ Turn helpers kept and § Moved
+modules kept for pinned catalog plugins; removed no earlier than v0.27.0). `hermes_cli/plugin_compat.py`
 survives only as three inert stubs that already-running pre-removal updaters import.
 
 ## Tests

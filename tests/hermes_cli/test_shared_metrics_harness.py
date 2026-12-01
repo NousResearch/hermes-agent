@@ -126,7 +126,7 @@ def test_foreground_terminal_commands_count_by_kind_and_outcome(direct_runtime, 
 
 
 def test_backend_exception_mentioning_timeout_is_not_a_terminal_timeout(direct_runtime, tmp_path, monkeypatch):
-    from tools.environments.base import BaseEnvironment
+    from terminal_backends.environment import BaseEnvironment
     from tools.terminal_tool import terminal_tool
 
     def connect_timeout(self, *a, **k):

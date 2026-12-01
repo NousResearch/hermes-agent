@@ -104,8 +104,8 @@ class _RecordingLock:
 def _ancillary_fixture(monkeypatch, *, on_enter=None, snapshot=None):
     from gateway import session_ancillary
     lock = _RecordingLock(on_enter)
-    live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock))
-    authority = SimpleNamespace(sessions={"s1": live})
+    live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock), source=None)
+    authority = SimpleNamespace(sessions={"s1": live}, persistence=None)
     monkeypatch.setattr(session_ancillary, "authorize", lambda *a, **k: None)
     monkeypatch.setattr(session_ancillary, "control_snapshot", snapshot or (lambda authority, ref: {"revision": "r1"}))
     ref = SimpleNamespace(session_id="s1", profile_id="fixture")

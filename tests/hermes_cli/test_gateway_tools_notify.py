@@ -205,7 +205,7 @@ def test_idle_cli_shows_a_gateway_review_subagents_completion(capsys):
     """``/review`` runs its reviewer as a gateway-side async delegation (#134889 M4/CLI-6). Its
     completion turn must reach an idle classic CLI as main's ``◈ Subagent Task ...`` header plus the
     streamed reply; a claim without the card was skipped and the result never shown."""
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
     evt = _delegation_completion("Review the work just discussed")
     text = format_process_notification(evt)
     card = _claim_card(evt, text)

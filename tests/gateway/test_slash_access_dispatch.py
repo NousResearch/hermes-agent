@@ -18,6 +18,7 @@ Coverage targets:
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -316,6 +317,94 @@ async def test_admin_runs_quick_command_when_gating_enabled():
     assert result == "quick-command-admin"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sender_id", "is_admin"), [
+    ("77214955630717@lid", True),             # group sender as LID, phone listed as admin
+    ("351912345678@s.whatsapp.net", True),    # same admin as a phone JID
+    ("99999999999999@lid", False),            # unmapped LID stays a user
+    ("351912345678@lid", False),              # unmapped LID spelling the admin's phone digits
+])
+async def test_whatsapp_group_admin_listed_by_phone_is_admin_under_any_id_form(sender_id, is_admin):
+    """WhatsApp sends a group sender as their LID while operators list phone numbers in
+    ``group_allow_admin_from``: the slash gate resolves the bridge's ``lid-mapping`` files like
+    message authorization does, so the listed admin is not refused in their own group."""
+    from hermes_constants import get_hermes_home
+
+    session_dir = get_hermes_home() / "whatsapp" / "session"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / "lid-mapping-351912345678.json").write_text(json.dumps("77214955630717"), encoding="utf-8")
+    (session_dir / "lid-mapping-77214955630717_reverse.json").write_text(
+        json.dumps("351912345678"), encoding="utf-8")
+    runner = _make_runner(platform=Platform.WHATSAPP, platform_extra={
+        "group_allow_admin_from": ["351912345678"], "group_user_allowed_commands": []})
+    source = _make_source(platform=Platform.WHATSAPP, user_id=sender_id, chat_type="group",
+                          chat_id="120363428948689789@g.us")
+
+    whoami = await runner._handle_whoami_command(_make_event("/whoami", source))
+
+    assert ("Tier: **admin**" in whoami) is is_admin
+    assert (runner._check_slash_access(source, "restart") is None) is is_admin
+    assert runner._resume_caller_is_admin(source) is is_admin
+
+
+@pytest.mark.parametrize(("listed_phone", "is_admin"), [("15550000001", True), ("15550000002", False)])
+def test_routed_whatsapp_admin_resolves_against_the_receiving_bridge(tmp_path, monkeypatch, listed_phone, is_admin):
+    """A routed turn runs in the served profile's scope, but the LID is resolved by the bridge that
+    RECEIVED it: a conflicting mapping in the served profile's own bridge must not grant admin."""
+    from gateway import whatsapp_identity
+    from gateway.run import _profile_runtime_scope
+
+    monkeypatch.setattr(whatsapp_identity, "_BRIDGE_SESSION_DIRS", {})
+    lid = "999999999999999"
+    launch_home = tmp_path / "owner-home"
+    profile_home = launch_home / "profiles" / "work"
+    for home, phone in ((launch_home, "15550000001"), (profile_home, "15550000002")):
+        bridge_dir = tmp_path / f"wa-{phone}"
+        bridge_dir.mkdir(parents=True)
+        (bridge_dir / f"lid-mapping-{lid}_reverse.json").write_text(json.dumps(phone), encoding="utf-8")
+        whatsapp_identity.register_bridge_session_dir(home, bridge_dir)
+    monkeypatch.setenv("HERMES_HOME", str(launch_home))
+    runner = _make_runner(platform=Platform.WHATSAPP, multiplex_profiles=True, platform_extra={
+        "group_allow_admin_from": [listed_phone], "group_user_allowed_commands": []})
+    source = _make_source(platform=Platform.WHATSAPP, user_id=f"{lid}@lid", chat_type="group",
+                          chat_id="120363428948689789@g.us", profile="work")
+    source._identity = RoutingIdentity(transport_profile="primary", runtime_profile="work",
+                                       authorization_home=launch_home, runtime_home=profile_home)
+
+    with _profile_runtime_scope(profile_home, hydrate_secrets=False):
+        assert (runner._check_slash_access(source, "restart") is None) is is_admin
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["/my_tool", "/my-tool"])
+async def test_non_admin_denied_a_plugin_command_under_either_separator(monkeypatch, typed):
+    """The access check sees the registered plugin name however it was typed: `/my-tool` reaches
+    plugin `my_tool` (separator folding) only through the same gate `/my_tool` meets."""
+    from hermes_cli import plugins as plugins_mod
+    ran = []
+    monkeypatch.setattr(plugins_mod, "get_plugin_commands", lambda: {"my_tool": {"description": "probe"}})
+    monkeypatch.setattr(plugins_mod, "get_plugin_command_handler",
+                        lambda name: (lambda raw: ran.append(raw) or "ran") if name == "my_tool" else None)
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": []})
+
+    result = await runner._handle_message(_make_event(typed, _make_source(user_id="999")))
+
+    assert "⛔" in (result or "")
+    assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_allowed_user_runs_a_mixed_case_quick_command_by_its_folded_spelling():
+    """The access check sees the registered quick-command name the way the allowlist stores it
+    (lowercase), so a `Report_Now` quick command allowed as `report_now` runs from `/report-now`."""
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": ["Report_Now"]})
+    runner.config.quick_commands = {"Report_Now": {"type": "exec", "command": "printf ran-report-now"}}
+
+    result = await runner._handle_message(_make_event("/report-now", _make_source(user_id="999")))
+
+    assert result == "ran-report-now"
+
+
 # ---------------------------------------------------------------------------
 # Running-agent fast-path gating — admin/user split must hold even when an
 # agent is already running. The fast-path block in _handle_message dispatches
@@ -444,3 +533,96 @@ async def test_gating_isolated_per_platform():
     tg_src = _make_source(platform=Platform.TELEGRAM, user_id="999", chat_id="t1")
     result = await runner._handle_message(_make_event("/whoami", tg_src))
     assert "Tier: unrestricted" in result
+
+
+# ---------------------------------------------------------------------------
+# Folded forms — an operator list naming a retired command (``subgoal``, ``codex-runtime``,
+# ``egress``) admits exactly the folded action through the real dispatch gate, never the
+# parent command's other actions.
+# ---------------------------------------------------------------------------
+
+
+def _gated(allowed):
+    return _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": allowed})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+async def test_subgoal_grant_runs_goal_criteria_but_not_the_goal_itself(busy):
+    runner = _gated(["subgoal"])
+    runner._handle_goal_command = AsyncMock(return_value="goal-ran")
+    runner._busy_goal_command = AsyncMock(return_value="goal-ran")
+    src = _make_source(user_id="999")
+    if busy:
+        sk = build_session_key(src)
+        runner._running_agents[sk] = MagicMock()
+        runner._session_state(sk).turn.started_ts = 0
+    for allowed in ("/goal add tests pass", "/goal remove 1", "/goal subgoals"):
+        assert await runner._handle_message(_make_event(allowed, src)) == "goal-ran", allowed
+    for denied in ("/goal ship it", "/goal clear"):
+        assert "⛔" in await runner._handle_message(_make_event(denied, src)), denied
+
+
+@pytest.mark.asyncio
+async def test_codex_runtime_grant_runs_model_runtime_but_not_a_model_switch():
+    runner = _gated(["codex-runtime"])
+    runner._handle_codex_runtime_command = AsyncMock(return_value="runtime-ran")
+    src = _make_source(user_id="999")
+    assert await runner._handle_message(_make_event("/model --runtime auto", src)) == "runtime-ran"
+    assert "⛔" in await runner._handle_message(_make_event("/model gpt-5", src))
+    runner._handle_codex_runtime_command.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_egress_grant_answers_status_with_the_egress_proxy_status_only(monkeypatch):
+    from hermes_cli import proxy_cli
+    monkeypatch.setattr(proxy_cli, "format_status_text", lambda: "EGRESS-STATUS")
+    runner = _gated(["egress"])
+    src = _make_source(user_id="999")
+    assert await runner._handle_message(_make_event("/status", src)) == "EGRESS-STATUS"
+    # An admitted command, not an answer from the gate: the command hooks still see it.
+    assert any(call.args[0] == "command:status" for call in runner.hooks.emit_collect.await_args_list)
+    assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto", src))
+
+
+@pytest.mark.asyncio
+async def test_denial_and_whoami_name_folded_grants_by_their_invocation():
+    runner = _gated(["subgoal", "codex-runtime"])
+    src = _make_source(user_id="999")
+    denial = await runner._handle_message(_make_event("/goal clear", src))
+    whoami = await runner._handle_message(_make_event("/whoami", src))
+    for text in (denial, whoami):
+        assert "/goal add" in text and "/model --runtime" in text
+        assert "/goal-add" not in text and "/model-runtime" not in text
+
+
+@pytest.mark.asyncio
+async def test_help_lists_a_folded_grant_but_not_its_parent_command():
+    runner = _gated(["subgoal", "codex-runtime", "egress"])
+    help_text = await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
+    for form in ("/goal add|remove|subgoals", "/model --runtime", "/status (egress)"):
+        assert form in help_text
+    assert "`/goal [" not in help_text and "`/model [" not in help_text
+
+
+@pytest.mark.asyncio
+async def test_help_shows_a_parent_grant_without_the_forms_folded_into_it():
+    runner = _gated(["goal", "model"])
+    help_text = await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
+    assert "`/goal [" in help_text and "`/model [" in help_text
+    for folded in ("/goal add", "add <criterion>", "subgoals", "--runtime"):
+        assert folded not in help_text, folded
+
+
+def test_every_folded_hint_names_a_live_hint_alternative():
+    """A registry wording change that orphans a folded alternative fails here, never silently in help."""
+    from hermes_cli.commands import COMMAND_REGISTRY, FOLDED_PERMISSION_FORMS, _hint_for
+
+    owners = [cmd for cmd in COMMAND_REGISTRY if cmd.folded_hints]
+    assert {key for cmd in owners for key, _ in cmd.folded_hints} <= set(FOLDED_PERMISSION_FORMS)
+    for cmd in owners:
+        parent_only = _hint_for(cmd, {cmd.name})
+        for _key, alternative in cmd.folded_hints:
+            assert alternative in cmd.args_hint, (cmd.name, alternative)
+            assert alternative not in parent_only, (cmd.name, alternative)
+        assert "||" not in parent_only.replace(" ", "") and _hint_for(cmd, None) == cmd.args_hint

@@ -238,7 +238,7 @@ class TestGatewayCleanupWiring:
             with patch("gateway.status.remove_pid_file"), \
                  patch("gateway.status.write_runtime_status"), \
                  patch("tools.terminal_tool.cleanup_all_environments"), \
-                 patch("tools.browser_session_lifecycle.cleanup_all_browsers"):
+                 patch("browser.session_lifecycle.cleanup_all_browsers"):
                 loop.run_until_complete(GatewayRunner.stop(runner))
         finally:
             loop.close()
@@ -278,7 +278,7 @@ class TestDelegationCleanup:
             set_hermes_home_override,
         )
         from agent import relay_runtime
-        from tools.delegate_tool import _run_single_child
+        from agent.subagents.spawn import _run_single_child
 
         parent = MagicMock()
         parent._active_children = []
@@ -323,7 +323,7 @@ class TestDelegationCleanup:
         from unittest.mock import MagicMock
 
         from agent import relay_runtime
-        from tools.delegate_tool import _run_single_child
+        from agent.subagents.spawn import _run_single_child
 
         parent = MagicMock()
         parent._active_children = []
@@ -361,7 +361,7 @@ class TestDelegationCleanup:
             reset_hermes_home_override,
             set_hermes_home_override,
         )
-        from tools.delegate_tool import _run_single_child
+        from agent.subagents.spawn import _run_single_child
 
         relay_runtime._reset_for_tests()
         profile_home = tmp_path / "profile-timeout"
@@ -379,7 +379,7 @@ class TestDelegationCleanup:
         parent._active_children.append(child)
         relay_host = MagicMock()
         monkeypatch.setattr(relay_runtime, "get_runtime", lambda **_kwargs: relay_host)
-        monkeypatch.setattr("tools.delegate_tool_child_run._get_child_timeout", lambda: 2)
+        monkeypatch.setattr("agent.subagents.child_run._get_child_timeout", lambda: 2)
 
         # The parent's cap must not elapse before the worker thread has opened the child's turn, or
         # the "late result" scenario degrades into "child never started" on a loaded runner. Gate the
@@ -389,7 +389,7 @@ class TestDelegationCleanup:
                 child_started.wait(timeout=5)
                 return super().wait(timeout)
 
-        from tools import delegate_tool
+        from agent.subagents import spawn as delegate_tool
 
         real_heartbeat = delegate_tool._Heartbeat
 

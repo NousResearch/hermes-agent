@@ -82,7 +82,8 @@ _CURSOR_CARRIER_SQL = (
 # The segment's newest replies, newest first, on the (session_id, id) index: an assistant row with text,
 # live or archived by an in-place compaction, never a failed turn's notice or hidden scaffolding.
 _LAST_REPLIES_SQL = (
-    "SELECT content, _compressed_summary FROM messages INDEXED BY idx_messages_session_id WHERE session_id = ? AND role = 'assistant'"
+    "SELECT content, _compressed_summary, tool_calls FROM messages INDEXED BY idx_messages_session_id"
+    " WHERE session_id = ? AND role = 'assistant'"
     " AND (active = 1 OR compacted = 1) AND content IS NOT NULL AND content <> ''"
     " AND COALESCE(display_kind, '') NOT IN ('hidden', 'failed_turn'){visible} ORDER BY id DESC LIMIT 8")
 
@@ -301,10 +302,11 @@ def sessions_in_workspace(holder: StoreHolder, session_ids: Iterable[str], works
 def _last_reply(candidates) -> Optional[str]:
     """The newest of a segment's replies that shows text, projected as a display read projects it: a pure
     handoff the compressor wrote as an assistant row shows nothing, so the reply before it stands; a carrier
-    shows the reply it wraps."""
-    for content, summary in candidates:
+    shows the reply it wraps. The row's ``tool_calls`` ride along: a tool-calling row is live work, never a
+    reworded handoff, and a projection without the field would read it as a finished text reply."""
+    for content, summary, tool_calls in candidates:
         shown = project_compaction_message_for_display(
-            {"role": "assistant", "content": content, "_compressed_summary": summary})
+            {"role": "assistant", "content": content, "_compressed_summary": summary, "tool_calls": tool_calls})
         text = _shape_preview(flatten_message_text(shown["content"])) if shown is not None else ""
         if text:
             return text
@@ -326,7 +328,8 @@ def picker_session_facts(holder: StoreHolder, root_ids: Iterable[str], unlisted_
             "AS last_active FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
             (_ids(unlisted_ids),)).fetchall()} if unlisted_ids else {}
         sql = _LAST_REPLIES_SQL.format(visible=DISPLAY_VISIBLE_SQL)
-        replies = {segment: [(_decode_content(content), bool(summary)) for content, summary in conn.execute(sql, (segment,))]
+        replies = {segment: [(_decode_content(content), bool(summary), tool_calls)
+                             for content, summary, tool_calls in conn.execute(sql, (segment,))]
                    for segment in set(segment_ids)}
     return roots, unlisted, {segment: _last_reply(candidates) for segment, candidates in replies.items()}
 

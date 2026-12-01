@@ -86,7 +86,7 @@ def _fs_path(raw_path: str, *, cwd: str | None = None, decode_fallback: bool = T
             raw = _file_url_path(raw)
         elif os.name == "nt":
             # MEDIA links can reuse Git Bash paths; native Path would read /c/ as C:\c\.
-            from tools.environments.local import _msys_to_windows_path
+            from terminal_backends.local import _msys_to_windows_path
 
             raw = _msys_to_windows_path(raw)
         candidate = _resolve_fs_candidate(raw, cwd=cwd)
@@ -170,7 +170,7 @@ def _in_fallback_sandbox(target: Path, workspace_key: str) -> bool:
     whether or not its directory exists: reads fall through to the shared copies when the session's
     file or its whole sandbox is gone, and a Save that did would change another sandbox's file."""
     from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
-    from tools.environments.base import get_sandbox_dir
+    from terminal_backends.environment import get_sandbox_dir
 
     base = get_sandbox_dir() / "docker"
     names = _docker_sandbox_dir_candidates("", workspace_key)
@@ -327,7 +327,7 @@ def _is_unmapped_container_path(raw: str, *, profile_home: Path | None = None) -
         return False
     try:
         from gateway.platforms.base import _docker_env_active, _parse_docker_volume_mounts
-        from tools.environments.local import _msys_to_windows_path
+        from terminal_backends.local import _msys_to_windows_path
 
         with _agent_path_scope(profile_home):
             if not _docker_env_active() or _msys_to_windows_path(raw) != raw:

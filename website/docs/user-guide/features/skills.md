@@ -189,7 +189,7 @@ fixed so the provider's prompt cache keeps working. When a skill is installed, c
 while a conversation is open (from the Skills Hub, `hermes skills install` in another
 terminal, a plugin, the curator, or the agent itself), your next message to the agent carries a short
 note naming the new skills with their descriptions and the removed ones. The note is sent once per change;
-the system prompt itself picks up the change at the next compaction. `/reload-skills` is not needed
+the system prompt itself picks up the change at the next compaction. `/reload skills` is not needed
 for this, it still refreshes the `/skill-name` slash commands.
 
 ## SKILL.md Format

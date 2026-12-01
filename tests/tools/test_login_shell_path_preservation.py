@@ -15,7 +15,7 @@ import re
 
 import pytest
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 _PATH_LINE = re.compile(r'^(?:declare -x|export) PATH="(.*)"$', re.MULTILINE)
 
@@ -28,13 +28,13 @@ def _managed_setup(tmp_path, monkeypatch, *, profile_body: str):
     managed.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(
-        "tools.environments.local._resolve_shell_init_files", lambda: [str(profile)]
+        "terminal_backends.local._resolve_shell_init_files", lambda: [str(profile)]
     )
     monkeypatch.setattr(
-        "tools.environments.local._resolve_hermes_bin_dir", lambda: str(managed)
+        "terminal_backends.local._resolve_hermes_bin_dir", lambda: str(managed)
     )
     monkeypatch.setattr(
-        "tools.environments.local._managed_runtime_path_entries", list
+        "terminal_backends.local._managed_runtime_path_entries", list
     )
     return managed
 

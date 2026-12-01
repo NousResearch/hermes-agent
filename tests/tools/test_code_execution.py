@@ -93,12 +93,12 @@ class TestSandboxRequirements(unittest.TestCase):
 
 class TestInterruptedOutput(unittest.TestCase):
     def tearDown(self):
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         set_interrupt(False)
 
     def test_uses_recorded_interrupt_source(self):
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         set_interrupt(True, reason="superseded by a new live turn")
 
@@ -851,7 +851,7 @@ class TestInterruptHandling(unittest.TestCase):
     def test_interrupt_event_stops_execution(self):
         """When interrupt is set for the execution thread, execute_code should stop."""
         code = "import time; time.sleep(60); print('should not reach')"
-        from tools.interrupt import set_interrupt
+        from tools.context import set_interrupt
 
         # Capture the main thread ID so we can target the interrupt correctly.
         # execute_code runs in the current thread; set_interrupt needs its ID.

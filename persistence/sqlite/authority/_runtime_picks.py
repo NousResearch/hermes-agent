@@ -7,7 +7,7 @@ import json
 from persistence.authority.runtime import parse_mutation
 from persistence.core.errors import AuthorityRefusal
 
-from ._runtime import _epoch, _json, replay_mutation_receipt
+from ._runtime import _epoch, _json, _sqlite_payload_json, _sqlite_text, replay_mutation_receipt
 
 DEFERRED_PICK_PREFIX = 'gateway.deferred_pick.v1.'
 
@@ -66,7 +66,7 @@ def model_in_transaction(holder, conn, session_id, payload, prepared):
     if level is None:
         conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
     else:
-        conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json({'reasoning': level}), key))
+        conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json({'reasoning': level}), key))
     return {session_id, target}, {'model': model, 'provider': config['provider'], 'execution_generation': generation,
                                   **({'effort': payload['reasoning']} if 'reasoning' in payload else {})}
 
@@ -81,7 +81,7 @@ def reasoning_in_transaction(holder, conn, session_id, payload, prepared):
         pick.pop('reasoning', None)
         pick.get('payload', {}).pop('reasoning', None)
         if 'application_id' in pick:
-            conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json(pick), key))
+            conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json(pick), key))
         else:
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
     return {session_id, snapshot['target']}, {'effort': payload['effort'], 'execution_generation': generation}
@@ -205,7 +205,7 @@ def commit_chat_pick(holder, *, epoch, key, digest, session_id, params, result):
         revision = conn.execute('SELECT runtime_revision FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
         committed = {**result, 'revision': revision}
         conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)',
-                     (key, _json({'digest': digest, 'result': committed})))
+                     (key, _sqlite_text(_json({'digest': digest, 'result': committed}))))
         return committed
     return holder._execute_write(write)
 
@@ -245,8 +245,8 @@ def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_i
         result = {'session_id': session_id, 'operation': operation, 'status': 'deferred', **picked,
                   'revision': row[0], 'execution_generation': row[1]}
         conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                     (DEFERRED_PICK_PREFIX + session_id, _json(value)))
-        conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, _json({'digest': digest, 'result': result})))
+                     (DEFERRED_PICK_PREFIX + session_id, _sqlite_payload_json(value)))
+        conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, _sqlite_text(_json({'digest': digest, 'result': result}))))
         return result
     return holder._execute_write(write)
 
@@ -266,7 +266,7 @@ def forget_deferred_pick(holder, session_id, stored):
 
 def replace_deferred_pick(holder, session_id, stored, pick):
     """Store *pick* in the deferred slot while it still holds exactly *stored*; returns the text written, matched or not."""
-    rest = _json(pick)
+    rest = _sqlite_payload_json(pick)
     holder._execute_write(lambda conn: conn.execute(
         'UPDATE state_meta SET value=? WHERE key=? AND value=?', (rest, DEFERRED_PICK_PREFIX + session_id, stored)))
     return rest
@@ -280,7 +280,7 @@ def mark_deferred_pick_asked(holder, session_id, stored, confirm):
         raise AuthorityRefusal('invalid_params') from exc
     if not isinstance(pick, dict):
         raise AuthorityRefusal('invalid_params')
-    value = _json({**pick, 'awaiting_confirm': confirm})
+    value = _sqlite_payload_json({**pick, 'awaiting_confirm': confirm})
     holder._execute_write(lambda conn: conn.execute(
         'UPDATE state_meta SET value=? WHERE key=? AND value=?',
         (value, DEFERRED_PICK_PREFIX + session_id, stored)))

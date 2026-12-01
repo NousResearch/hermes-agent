@@ -33,7 +33,7 @@ async def _settle(authority, receipt):
 
 
 def _no_receipt(db, home):
-    from tools.bot_live_delivery import read_delivery_result
+    from bots.live_delivery import read_delivery_result
     return read_delivery_result(home, 'e' * 64) is None
 
 

@@ -453,7 +453,7 @@ class TestCacheDirectoryMounts:
         path translation only covers mounted dirs — so the dir must appear in
         BOTH the mounts and the sync list, or a fresh paste dangles on the
         remote host."""
-        from tools.environments.file_sync import iter_sync_files
+        from terminal_backends.file_sync import iter_sync_files
 
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()

@@ -8,6 +8,7 @@ so ``tools.terminal_tool.<name>`` keeps resolving (and monkeypatching) as before
 """
 
 import logging
+import sys
 import inspect
 import threading
 import time
@@ -19,6 +20,7 @@ from tools.terminal_tool_backends import (
     _ssh_config_from_config,
 )
 from tools.terminal_tool_config import _quiet
+from terminal_backends.teardown_scope import owner_scope, wait_for_finalizers
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("tools.terminal_tool")
@@ -49,17 +51,20 @@ def _cleanup_env(env: Any, *, force_remove: Optional[bool] = None) -> None:
     ``force_remove`` is forwarded to ``cleanup()`` only when given and the backend's
     signature accepts it (``DockerEnvironment``, issue #20561; other backends don't).
     Shared by ``cleanup_vm``, the idle reaper and the prompt-time backend probe so
-    the signature check lives in one place.
+    the signature check lives in one place. Runs in the env's owning profile scope:
+    the reaper thread and atexit carry none, so sync-back and snapshot stores would
+    otherwise write into the launch profile's home.
     """
-    if hasattr(env, 'cleanup'):
-        if force_remove is not None and "force_remove" in inspect.signature(env.cleanup).parameters:
-            env.cleanup(force_remove=force_remove)
-        else:
-            env.cleanup()
-    elif hasattr(env, 'stop'):
-        env.stop()
-    elif hasattr(env, 'terminate'):
-        env.terminate()
+    with owner_scope(env):
+        if hasattr(env, 'cleanup'):
+            if force_remove is not None and "force_remove" in inspect.signature(env.cleanup).parameters:
+                env.cleanup(force_remove=force_remove)
+            else:
+                env.cleanup()
+        elif hasattr(env, 'stop'):
+            env.stop()
+        elif hasattr(env, 'terminate'):
+            env.terminate()
 
 
 def _settle_env_processes(env: Any) -> None:
@@ -81,7 +86,9 @@ def _teardown_env(env: Any, task_id: str, *, force_remove: Optional[bool] = None
     A 404/"not found" error means the sandbox is already gone — logged at info."""
     try:
         if stop_idle:
-            env.stop_idle()
+            # Suspending can sync back or snapshot too: same owning-profile scope as _cleanup_env.
+            with owner_scope(env):
+                env.stop_idle()
         else:
             _cleanup_env(env, force_remove=force_remove)
         logger.info(done_msg, task_id)
@@ -208,7 +215,7 @@ def _suspends_when_idle(env: Any, key: str) -> bool:
 
 
 def _is_sandbox_key(key: str) -> bool:
-    """A hosted agent's sandbox key (``tools.environments.sandbox_scope.SandboxIdentity.key``)."""
+    """A hosted agent's sandbox key (``terminal_backends.hosted_scope.SandboxIdentity.key``)."""
     return str(key or "").startswith("sandbox:")
 
 
@@ -219,7 +226,7 @@ def _is_workspace_key(key: str) -> bool:
 
 def get_active_env(task_id: str):
     """Return the active BaseEnvironment for *task_id*, or None."""
-    from tools.environments.sandbox_scope import admit_env, hosted_scope
+    from terminal_backends.hosted_scope import admit_env, hosted_scope
     from tools.terminal_tool import _active_environments, _env_lock, _resolve_container_task_id
     lookup = _resolve_container_task_id(task_id)
     with _env_lock:
@@ -309,12 +316,31 @@ def is_persistent_env(task_id: str) -> bool:
     return bool(getattr(env, "_session_scoped", False) or getattr(env, "_persistent", False))
 
 
+def drain_teardown_workers(timeout: float = 15.0) -> None:
+    """At exit, wait for teardowns still running on worker threads, each drain bounded by *timeout*.
+
+    Cleanups a garbage-collected env handed to a worker go first: a docker env's cleanup starts its
+    own teardown worker, which the docker drain must still see. Workers of envs the idle reaper
+    already detached are in no registry, only in docker's drain (#86317).
+    """
+    with _quiet("finalizer drain raised on exit"):
+        if not wait_for_finalizers(timeout=timeout):
+            logger.warning("Exit drain: a collected environment's cleanup was still running after %.0fs; "
+                           "its sync-back or snapshot may be lost", timeout)
+    if "terminal_backends.docker" in sys.modules:
+        with _quiet("teardown drain raised on exit"):
+            sys.modules["terminal_backends.docker"].DockerEnvironment.wait_for_all_teardowns(timeout=timeout)
+
+
 def cleanup_all_environments():
     """Clean up ALL active environments (process exit). Use with caution."""
-    from tools.environments.base import kill_live_foreground_processes
+    from terminal_backends.environment import kill_live_foreground_processes
     from tools.terminal_tool import _active_environments
     # A command still running when the host exits would outlive it in its own process group.
     kill_live_foreground_processes()
+    # ...and one that already exited may have left a daemonized descendant in its scope.
+    from terminal_backends.local import stop_foreground_scopes  # health: allow PLC0415 -- host-exit only; the lifecycle module must import without the local backend (a remote-only terminal loads just its own backend)
+    stop_foreground_scopes()
     cleaned = 0
     for task_id in list(_active_environments.keys()):
         try:
@@ -341,7 +367,7 @@ def cleanup_vm(task_id: str, *, force_remove: bool = False):
     directly, so persist-mode idle envs are likewise no-op'd; only the orphan
     reaper at next startup reclaims them.
     """
-    from tools.environments.sandbox_scope import current_sandbox_key
+    from terminal_backends.hosted_scope import current_sandbox_key
     if sandbox := current_sandbox_key():
         # A hosted agent's sandbox is shared by all its sessions and outlives each of them (the idle
         # reaper and the backend's own suspend end it): a session's teardown releases nothing, and an
@@ -365,7 +391,7 @@ def _evict_environment_for_task(task_id: Optional[str]) -> None:
     from tools.terminal_tool import (
         _active_environments, _env_lock, _last_activity, _resolve_container_task_id,
     )
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     keys = {_resolve_container_task_id(task_id)}
     if task_id and hosted_scope() is None:  # a hosted scope evicts only its own sandbox
         keys.add(task_id)

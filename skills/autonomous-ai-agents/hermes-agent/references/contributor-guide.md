@@ -30,9 +30,9 @@ Config: `~/.hermes/config.yaml` (settings), `~/.hermes/.env` (API keys) — both
 
 ### Adding a Tool
 
-Two files. Auto-discovery imports any `tools/*.py` with a top-level
-`registry.register()` call, but a tool is only *exposed* to an agent once
-its name appears in a toolset.
+Three edits. Discovery imports the modules listed in
+`tools/registry.py::_TOOL_MODULES`, and a tool is only *exposed* to an agent
+once its name appears in a toolset.
 
 **1. Create `tools/your_tool.py`:**
 ```python
@@ -56,7 +56,10 @@ registry.register(
 )
 ```
 
-**2. Wire it into a toolset in `toolsets.py`** — add the name to
+**2. Add `"tools.your_tool"` to `_TOOL_MODULES` in `tools/registry.py`.**
+`just check` fails when a tool file is missing from it.
+
+**3. Wire it into a toolset in `toolsets.py`** — add the name to
 `_HERMES_CORE_TOOLS` (every platform) or to a specific toolset.
 
 All handlers must return JSON strings. Use `get_hermes_home()` for paths,

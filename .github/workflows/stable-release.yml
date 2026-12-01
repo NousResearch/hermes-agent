@@ -664,6 +664,93 @@ jobs:
             --candidate-manifest-sha256 "$CANDIDATE_MANIFEST_SHA256" --candidate-commit "$RELEASE_COMMIT" \
             "${args[@]}"
 
+  publish-linux-updater:
+    name: Publish diagnostic Linux AppImage updater feeds
+    # Diagnostic only: strictly one-way downstream of publish-canary and both single-arch
+    # diagnostic Linux candidate calls. Never listed in acceptance, publish-canary,
+    # publish-bundles, publication, complete, or track-canary-red.
+    needs: [admit, candidates-linux-x64, candidates-linux-arm64, publish-canary]
+    if: >-
+      always() && !cancelled()
+      && needs.admit.result == 'success'
+      && needs.admit.outputs.policy == 'canary'
+      && needs.publish-canary.result == 'success'
+    continue-on-error: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+      RELEASE_ARCHIVE_TAG: ${{ needs.admit.outputs.claim-tag }}
+      RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
+      LINUX_X64_STAGED: ${{ needs.candidates-linux-x64.outputs.linux-x64-staged }}
+      LINUX_X64_SMOKE_PASSED: ${{ needs.candidates-linux-x64.outputs.linux-x64-smoke-passed }}
+      LINUX_ARM64_STAGED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-staged }}
+      LINUX_ARM64_SMOKE_PASSED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed }}
+      PUBLISH_CANARY_RESULT: ${{ needs.publish-canary.result }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - name: Publish Linux canary updater feeds when both arches passed
+        # Feed parsing/rewriting uses hermes_yaml (ruamel); bootstrap Python has none.
+        run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.linux publish
+
+  stage-linux-evidence:
+    name: Record diagnostic Linux AppImage smoke evidence
+    # Diagnostic only: strictly one-way downstream of both single-arch diagnostic Linux
+    # candidate calls for opt-in stable claims (--with linux). Persists an immutable
+    # archive-scoped receipt (releases/tag/<claim>/linux-evidence.json) so a separate
+    # stable-release-publication.yml run can promote releases/linux/stable/ feeds only
+    # after scripts/releases/sequencer.py publishes the release. Never touches live feeds
+    # and never listed in acceptance, publish-bundles, publication, complete, or track-canary-red.
+    needs: [admit, candidates-linux-x64, candidates-linux-arm64]
+    if: >-
+      always() && !cancelled()
+      && needs.admit.result == 'success'
+      && needs.admit.outputs.policy == 'stable'
+      && needs.candidates-linux-x64.outputs.linux-x64-staged == 'true'
+      && needs.candidates-linux-x64.outputs.linux-x64-smoke-passed == 'true'
+      && needs.candidates-linux-arm64.outputs.linux-arm64-staged == 'true'
+      && needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed == 'true'
+    continue-on-error: true
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+      RELEASE_ARCHIVE_TAG: ${{ needs.admit.outputs.claim-tag }}
+      RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
+      LINUX_X64_STAGED: ${{ needs.candidates-linux-x64.outputs.linux-x64-staged }}
+      LINUX_X64_SMOKE_PASSED: ${{ needs.candidates-linux-x64.outputs.linux-x64-smoke-passed }}
+      LINUX_ARM64_STAGED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-staged }}
+      LINUX_ARM64_SMOKE_PASSED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - name: Record Linux stable smoke evidence receipt
+        # Feed validation uses hermes_yaml (ruamel); bootstrap Python has none.
+        run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.linux record-evidence
+
   publish-commit:
     name: Render the commit build's page
     # Commit policy only (lanes.POLICY_JOBS). A commit build publishes to no channel, feed,

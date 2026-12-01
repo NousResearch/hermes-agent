@@ -1795,6 +1795,16 @@ button.portal-section-title:hover {
   outline-offset: var(--portal-focus-ring-inset);
 }
 
+.portal-project-loading {
+  display: flex;
+  min-height: var(--portal-sidebar-chat-row);
+  align-items: center;
+  padding-inline: var(--portal-sidebar-chat-start) var(--portal-sidebar-chat-end);
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+}
+
 .portal-project-rename-input {
   min-width: 0;
   flex: 1;

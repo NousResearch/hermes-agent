@@ -9,7 +9,7 @@ import logging
 import subprocess
 from typing import Any, Dict, Optional
 
-from agent.secret_scope import serves_routed_profile
+from agent.secret_scope import get_secret, serves_routed_profile
 from terminal_backends.device import build_device_environment
 from terminal_backends.docker import DockerEnvironment as _DockerEnvironment
 from terminal_backends.local import LocalEnvironment as _LocalEnvironment
@@ -364,8 +364,8 @@ def _check_vercel(config: dict[str, Any]) -> bool:
     if importlib.util.find_spec("vercel") is None:
 
         return _reject("vercel is required for the Vercel Sandbox terminal backend. Run hermes setup terminal and select Vercel Sandbox.")
-    from agent.secret_scope import get_secret, serves_routed_profile
     if serves_routed_profile():
+        # health: allow PLC0415 -- the Vercel backend module loads only when Vercel is the selected backend
         from terminal_backends.vercel_sandbox import _routed_credentials
         try:
             _routed_credentials()

@@ -2367,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "sudo 비밀번호"
     sudo_timeout: "⏱ 시간 초과 — sudo 없이 계속해요"
-    sudo_received: "✓ 비밀번호를 받았어요 (메모리에 보관하고 이 세션 동안 모델이 아닌 sudo에 전달해요)"
+    sudo_received: "✓ 비밀번호를 받았어요 (메모리에 보관하고 이 세션 동안 모델이 아닌 sudo에 전달해요. 명령 출력은 평소처럼 모델에 전달돼요)"
     sudo_skipped: "⏭ 건너뜀"
     bell_unlock: "{name} 잠금 해제"
     stays_locked: "⏭ {name}은(는) 잠긴 상태로 유지돼요"

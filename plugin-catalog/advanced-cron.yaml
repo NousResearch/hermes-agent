@@ -1,7 +1,7 @@
 name: advanced-cron
 title: Advanced Cron
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "1bbe9ac1b80928cbe384b7fb478dd53a83632151"
+sha: "1af7aa4451d4f9327cce405d6eaded7163bd313c"
 subdir: advanced-cron
 description: "Nothing a cron job does gets lost in a bot chat. A failed routine otherwise shows only as a needs-you card in a profile's bot chat. In the root gateway, after dispatcher ticks, Advanced Cron reads the cron failure incidents of every profile and sends one Telegram notice per new or re-opened incident (profile, job, failure type, error, last good run, next run) with Rerun, Fix (a Kanban card for the owning profile), Snooze 1d and Ack (which also acknowledges the core incident and clears the bot-chat card). Repeats edit the same message and recovery marks it resolved. Uses Advanced Clarify for the message and buttons when it is enabled, otherwise plain hermes send with the exact commands. Optional bot_chat_output (off by default): copy or redirect jobs that deliver to a bot chat, undoable with one command; local delivery is never touched. /cron-review walks open incidents. Part of Hermes Advanced Plugins. Disclosure — reads each profile's cron/executions.db (SQLite mode=ro) and cron/jobs.json read-only, because the CLI has no machine-readable incident listing; imports no Hermes module; writes only under the root home's plugin-data/advanced-cron (state.json, a lock); runs only the public hermes CLI (clarify ask/clear/list, cron run, cron incidents ack, kanban create, cron edit for redirect and undo, send), and nothing acts unless you press a button, answer /cron-review, run its CLI or turn on redirect; no model calls, no other network, no telemetry, no credentials."
 maintainer: catduckgnaf
@@ -10,7 +10,7 @@ category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-cron#readme
 version: "1.0.0"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/1bbe9ac1b80928cbe384b7fb478dd53a83632151/assets/advanced-cron.jpg
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/1af7aa4451d4f9327cce405d6eaded7163bd313c/assets/advanced-cron.jpg
 readme: true
 platforms: [linux, macos]
 capabilities:

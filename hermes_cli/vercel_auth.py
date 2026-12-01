@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Optional
 
 from hermes_cli.gateway_multiplex_mode import default_gateway_multiplexes
+from hermes_cli.profiles import profile_is_standalone
+from hermes_constants import get_hermes_home
+from terminal_backends.vercel_sandbox import RoutedCredentialsMissing, multiplexed_gateway_credentials
 
 _TOKEN_TUPLE_VARS = ("VERCEL_TOKEN", "VERCEL_PROJECT_ID", "VERCEL_TEAM_ID")
+_GATEWAY_NOTE = ("note: the multi-profile gateway serves this profile and ignores VERCEL_OIDC_TOKEN; it needs "
+                 "VERCEL_TOKEN, VERCEL_PROJECT_ID and VERCEL_TEAM_ID in this profile's .env or secret source "
+                 "(the default profile's may also come from the gateway's own environment)")
 
 
 @dataclass(frozen=True)
@@ -15,12 +22,26 @@ class VercelAuthStatus:
     ok: bool
     label: str
     detail_lines: tuple[str, ...]
-    # The multi-profile gateway refuses this profile's auth (OIDC without the full token triple).
+    # The multi-profile gateway serves this profile and the backend would refuse its credentials there.
     gateway_refuses: bool = False
 
 
-def describe_vercel_auth() -> VercelAuthStatus:
-    """Return Vercel auth status without exposing secret values."""
+def _gateway_missing_token_vars() -> Optional[tuple[str, ...]]:
+    """The triple names the backend's routed create finds unset for this profile when the default profile's
+    multi-profile gateway serves it (``()`` when it finds all three), or ``None`` when that gateway does not
+    serve it (single-profile, or ``gateway.standalone: true``) and the session's own resolution applies."""
+    home = get_hermes_home()
+    if profile_is_standalone(home) or not default_gateway_multiplexes():
+        return None
+    try:
+        multiplexed_gateway_credentials(home)
+    except RoutedCredentialsMissing as exc:
+        return exc.missing
+    return ()
+
+
+def _session_auth() -> VercelAuthStatus:
+    """What a single-profile session's SDK resolution finds in this process's env."""
     present_token_vars = tuple(name for name in _TOKEN_TUPLE_VARS if os.getenv(name))
     missing_token_vars = tuple(name for name in _TOKEN_TUPLE_VARS if not os.getenv(name))
 
@@ -32,17 +53,7 @@ def describe_vercel_auth() -> VercelAuthStatus:
         ]
         if present_token_vars:
             details.append(f"also present: {', '.join(present_token_vars)}")
-        if not default_gateway_multiplexes():
-            return VercelAuthStatus(True, "OIDC token via VERCEL_OIDC_TOKEN", tuple(details))
-        # The multi-profile gateway routes every profile's sandboxes and never uses OIDC for them.
-        details.append("note: the gateway serves several profiles and ignores OIDC; it needs "
-                       "VERCEL_TOKEN, VERCEL_PROJECT_ID and VERCEL_TEAM_ID in this profile")
-        if not missing_token_vars:
-            return VercelAuthStatus(True, "OIDC token for CLI sessions; the multi-profile gateway uses "
-                                          "VERCEL_TOKEN, VERCEL_PROJECT_ID, VERCEL_TEAM_ID", tuple(details))
-        return VercelAuthStatus(False, f"OIDC token only; the multi-profile gateway refuses it "
-                                       f"(missing {', '.join(missing_token_vars)})", tuple(details),
-                                gateway_refuses=True)
+        return VercelAuthStatus(True, "OIDC token via VERCEL_OIDC_TOKEN", tuple(details))
 
     if not missing_token_vars:
         return VercelAuthStatus(
@@ -69,3 +80,20 @@ def describe_vercel_auth() -> VercelAuthStatus:
         ("recommended: set VERCEL_TOKEN, VERCEL_PROJECT_ID, and VERCEL_TEAM_ID",
          "development-only alternative: set VERCEL_OIDC_TOKEN"),
     )
+
+
+def describe_vercel_auth() -> VercelAuthStatus:
+    """Return Vercel auth status without exposing secret values: the session's own resolution, and, when the
+    default profile's multi-profile gateway serves this profile, the backend's routed verdict for it."""
+    session = _session_auth()
+    gateway_missing = _gateway_missing_token_vars()
+    if gateway_missing is None:
+        return session
+    details = session.detail_lines + (_GATEWAY_NOTE,)
+    if gateway_missing:
+        return VercelAuthStatus(False, f"the multi-profile gateway refuses it (missing {', '.join(gateway_missing)} "
+                                       "in this profile's .env or secret source)", details, gateway_refuses=True)
+    if session.label.startswith("OIDC"):
+        return VercelAuthStatus(True, "OIDC token for CLI sessions; the multi-profile gateway uses "
+                                      "VERCEL_TOKEN, VERCEL_PROJECT_ID, VERCEL_TEAM_ID", details)
+    return replace(session, detail_lines=details)

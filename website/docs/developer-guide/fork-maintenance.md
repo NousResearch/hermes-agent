@@ -26,7 +26,7 @@ This guide keeps a Hermes fork close to `NousResearch/hermes-agent` while making
 
 ## Runtime autonomy profile
 
-The Windows Docker gateway uses a named volume for `/opt/data`; the agent's `terminal.backend: local` therefore runs inside the gateway container rather than on the Windows host. The image does not mount the Docker socket or a host workspace. Keep that boundary when changing Compose.
+The Windows Docker gateway bind-mounts the git-ignored `.hermes-docker/` directory as `/opt/data`; the agent's `terminal.backend: local` therefore runs inside the gateway container rather than on the Windows host. The image does not mount the Docker socket or a host workspace. Keep that boundary when changing Compose.
 
 The intended autonomy level is moderate to high for reversible work inside the container:
 
@@ -38,10 +38,11 @@ The intended autonomy level is moderate to high for reversible work inside the c
 - Keep automatic plugin application disabled. Review updates and apply them explicitly through Hermes' supported update path.
 - Before enabling shared messaging rooms, set user allowlists and finite approval IDs. Do not use wildcard room access or rely on the default wildcard approver list in a shared chat.
 
-The checked-in `docker/hermes-runtime-config.json` is an allowlisted snapshot of model routing and safety/autonomy keys. Use `just sync-docker-runtime-config Export` to refresh it from the running gateway and `Import` after pulling a reviewed snapshot. The helper rejects keys outside its allowlist; `.env`, `auth.json`, sessions, memories and logs remain in Docker's named volume and are never synced.
+The checked-in `docker/hermes-runtime-config.json` is an allowlisted snapshot of model routing and safety/autonomy keys. Use `just sync-docker-runtime-config Export` to refresh it from the running gateway and `Import` after pulling a reviewed snapshot. The helper rejects keys outside its allowlist; `.env`, `auth.json`, sessions, memories and logs remain in `.hermes-docker/` and are never synced.
 
 ## Runtime and source control boundary
 
-- Keep `.env`, OAuth state, `auth.json`, sessions, databases, logs, memory and plugin state inside the Docker volume. Do not copy `.hermes` into the repository.
+- Keep `.env`, OAuth state, `auth.json`, sessions, databases, logs, memory and plugin state inside `.hermes-docker/` (git-ignored). Do not commit it or copy `.hermes` into tracked paths.
 - Commit only reviewed source, docs and the safe allowlisted config snapshot. A model ID or provider name is safe to share; API keys, tokens, account identifiers, private URLs and profile-specific allowlists are not.
-- The original `%USERPROFILE%\.hermes` folder is a migration backup only after switching to the named volume. Do not point the running Compose services back to that Windows bind mount; Docker Desktop bind mounts cross the Windows/WSL boundary and can corrupt SQLite WAL state.
+- The original `%USERPROFILE%\.hermes` folder is a migration backup only. Do not point the running Compose services back to it.
+- Docker Desktop bind mounts cross the Windows/WSL boundary, and OneDrive sync can rewrite files under it; both can corrupt SQLite WAL state. Prefer a checkout outside OneDrive, and switch `/opt/data` to a named volume if session databases show corruption.

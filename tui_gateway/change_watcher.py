@@ -433,8 +433,10 @@ def _wake_room_drivers() -> None:
     pass, at most one per watch tick); ``wakeup`` only sets an event. Reads the store signatures the
     groups watch already cached: no store access of its own."""
     from tui_gateway.hosted_room_service import live_room_services
-    heads = {store: {room_id: part.next_seq for room_id, part in rows.items()}
-             for store, (_mtime, rows, _fallback) in _room_store_sig_cache.items() if rows}
+    # An empty store is kept as {}: the first room another process creates there is a move, which an
+    # idle driver (backed off toward a minute) must see now. A store first seen is the baseline.
+    heads = {store: {room_id: part.next_seq for room_id, part in (rows or {}).items()}
+             for store, (_mtime, rows, _fallback) in _room_store_sig_cache.items()}
     moved = {store for store, rooms in heads.items() if _groups_woken_heads.get(store, rooms) != rooms}
     _groups_woken_heads.clear()
     _groups_woken_heads.update(heads)

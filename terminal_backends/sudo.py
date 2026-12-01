@@ -272,7 +272,7 @@ def _prompt_for_sudo_password(timeout_seconds: int = 45, *, command: str = "") -
             human.outcome = "provided" if password else "skipped"
             # Newline after the hidden input, then the outcome line.
             if password:
-                print("\n  ✓ Password received (cached for this session)\n")
+                print("\n  ✓ Password received (kept in memory, reused for sudo in this session; never shown to the model)\n")
             else:
                 print("\n  ⏭ Skipped - continuing without sudo\n")
             sys.stdout.flush()

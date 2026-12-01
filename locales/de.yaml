@@ -2367,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "sudo-Passwort"
     sudo_timeout: "⏱ Zeitüberschreitung — es geht ohne sudo weiter"
-    sudo_received: "✓ Passwort erhalten (für diese Sitzung zwischengespeichert)"
+    sudo_received: "✓ Passwort erhalten (im Arbeitsspeicher gehalten, für sudo in dieser Sitzung wiederverwendet; dem Modell nie gezeigt)"
     sudo_skipped: "⏭ Übersprungen"
     bell_unlock: "{name} entsperren"
     stays_locked: "⏭ {name} bleibt gesperrt"

@@ -2367,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "password sudo"
     sudo_timeout: "⏱ Timeout — si continua senza sudo"
-    sudo_received: "✓ Password ricevuta (in cache per la sessione)"
+    sudo_received: "✓ Password ricevuta (tenuta in memoria, riutilizzata per sudo in questa sessione; mai mostrata al modello)"
     sudo_skipped: "⏭ Saltato"
     bell_unlock: "sblocca {name}"
     stays_locked: "⏭ {name} resta bloccato"

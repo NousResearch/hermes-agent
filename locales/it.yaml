@@ -648,6 +648,7 @@ gateway:
     smart_deny_line: "DENY intelligente: l'override del proprietario vale solo per questa singola operazione."
     smart_deny_heading: "⚠️ **DENY intelligente — override del proprietario per una sola operazione:**"
     timed_out_notice: "⌛ Approvazione scaduta dopo {window} — il comando NON è stato eseguito. Chiedimi di riprovare se lo vuoi ancora, oppure aumenta approvals.timeout in config.yaml."
+    timed_out_upload_notice: "⌛ Approvazione scaduta dopo {window} — non è stato caricato nulla. Chiedimelo di nuovo se lo vuoi ancora."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Consenti una volta"
     action_session: "Consenti per la sessione"

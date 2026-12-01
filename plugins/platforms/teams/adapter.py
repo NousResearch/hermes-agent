@@ -59,7 +59,9 @@ from gateway.platforms.helpers import MessageDeduplicator
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, SendResult, cache_image_from_url, cache_media_bytes_async,
     describe_proxy_error, env_proxy_for_redaction)
-from gateway.platforms.base_exec_approval import approval_timeout_seconds, ea_header_text, ea_reason_label_text, format_approval_deadline_line
+from gateway.platforms.base_exec_approval import (
+    approval_card_copy, approval_timeout_seconds, current_card_copy, ea_header_text, ea_reason_label_text,
+    format_approval_deadline_line)
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
@@ -375,9 +377,10 @@ class TeamsAdapter(BasePlatformAdapter):
         self._require_mention: bool = self._parse_require_mention(config)
         # Outbound activity ids (bounded) so require_mention can exempt replies to our own messages.
         self._sent_ids: deque = deque(maxlen=500)
-        # prompt id → (command preview, reason) for the resolved card; button data carries only the id,
-        # because a copy per button can push a long non-ASCII command past Teams' ~28 KB card cap.
-        self._approval_previews: dict[str, tuple[str, str]] = {}
+        # prompt id → (command preview, reason, card wording) for the resolved card; button data carries
+        # only the id, because a copy per button can push a long non-ASCII command past Teams' ~28 KB card
+        # cap. The wording is the upload's heading for an upload's card, else None (current_card_copy).
+        self._approval_previews: dict[str, tuple[str, str, Optional[tuple[str, str]]]] = {}
 
     @staticmethod
     def _parse_require_mention(config) -> bool:
@@ -667,12 +670,15 @@ class TeamsAdapter(BasePlatformAdapter):
                                          choice=choice):
             return self._invoke_message(refusal_text(requester))  # shown to the clicker; card keeps its buttons
         # Cards from an older build carry cmd/desc in the button data instead.
-        cmd, desc = self._approval_previews.get(data.get("prompt_id", ""), (data.get("cmd", ""), data.get("desc", "")))
+        cmd, desc, wording = self._approval_previews.get(
+            data.get("prompt_id", ""), (data.get("cmd", ""), data.get("desc", ""), None))
         if not has_blocking_approval(session_key) or not resolve_gateway_approval_card(
                 session_key, choice, data.get("request_id"), actor_id=clicker, extra=self.config.extra):
-            body = _approval_body(cmd, desc)
+            with approval_card_copy(wording):
+                body = _approval_body(cmd, desc)
             return self._invoke_card([*body, TextBlock(text=t("platform.shared.approval_expired"), wrap=True)])
-        body = _approval_body(cmd, desc)
+        with approval_card_copy(wording):
+            body = _approval_body(cmd, desc)
         body.append(TextBlock(text=t(_APPROVAL_LABEL_KEYS[choice]), wrap=True, weight="Bolder"))
         return self._invoke_card(body)
 
@@ -709,7 +715,7 @@ class TeamsAdapter(BasePlatformAdapter):
         # The resolved card shows the prompt's own command preview, looked up by id on click.
         cmd = self._truncate_preview(prompt.command, self._EA_CMD_BUDGET)
         prompt_id = uuid.uuid4().hex
-        self._approval_previews[prompt_id] = (cmd, prompt.description)
+        self._approval_previews[prompt_id] = (cmd, prompt.description, current_card_copy())
         if len(self._approval_previews) > self._EA_PREVIEWS_KEPT:
             self._approval_previews.pop(next(iter(self._approval_previews)))
         btn_data_base = {"session_key": prompt.session_key, "prompt_id": prompt_id}

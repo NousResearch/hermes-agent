@@ -737,6 +737,7 @@ gateway:
     smart_deny_line: "Smart DENY : la dérogation du propriétaire ne s'applique qu'à cette seule opération."
     smart_deny_heading: "⚠️ **Smart DENY — dérogation du propriétaire pour une seule opération :**"
     timed_out_notice: "⌛ Approbation expirée après {window} — la commande n'a PAS été exécutée. Demandez-moi de réessayer si vous la voulez toujours, ou augmentez approvals.timeout dans config.yaml."
+    timed_out_upload_notice: "⌛ Approbation expirée après {window} — rien n'a été téléversé. Redemandez-moi si vous le voulez toujours."
     timed_out_card_body: |-
       {notice}
       ```

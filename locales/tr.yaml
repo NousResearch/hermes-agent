@@ -648,6 +648,7 @@ gateway:
     smart_deny_line: "Akıllı REDDET: sahip geçersiz kılması yalnızca bu tek işlem için geçerlidir."
     smart_deny_heading: "⚠️ **Akıllı REDDET — tek işlem için sahip geçersiz kılması:**"
     timed_out_notice: "⌛ Onay {window} sonra zaman aşımına uğradı — komut çalıştırılMADI. Hâlâ istiyorsanız yeniden denememi isteyin veya config.yaml içinde approvals.timeout değerini yükseltin."
+    timed_out_upload_notice: "⌛ Onay {window} sonra zaman aşımına uğradı — hiçbir şey yüklenmedi. Hâlâ istiyorsanız yeniden isteyin."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Bir Kez İzin Ver"
     action_session: "Oturum İçin İzin Ver"

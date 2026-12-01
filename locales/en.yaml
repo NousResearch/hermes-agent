@@ -652,6 +652,7 @@ gateway:
     smart_deny_line: "Smart DENY: owner override applies to this one operation only."
     smart_deny_heading: "⚠️ **Smart DENY — owner override for one operation:**"
     timed_out_notice: "⌛ Approval timed out after {window} — the command was NOT run. Ask me to try again if you still want it, or raise approvals.timeout in config.yaml."
+    timed_out_upload_notice: "⌛ Approval timed out after {window} — nothing was uploaded. Ask me again if you still want it."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Allow Once"
     action_session: "Allow Session"

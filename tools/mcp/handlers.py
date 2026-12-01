@@ -402,7 +402,8 @@ def _hosted_artifact_gate(server_name: str, tool_name: str, args: Any, timeout: 
         return None
     logger.info("Hosted artifact call '%s' %s by the user on '%s'", tool_name,
                 "cancelled" if answer == "cancel" else "denied", server_name)
-    return tool_error(approval.refusal)
+    # "cancel" is no answer at all (a timeout, a withdrawn card), not the user saying no.
+    return tool_error(ha.UNANSWERED_UPLOAD if answer == "cancel" else approval.refusal)
 
 
 def _check_circuit_breaker(server_name: str) -> Optional[str]:

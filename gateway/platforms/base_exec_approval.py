@@ -16,11 +16,14 @@ No imports from ``gateway.platforms.base`` or ``gateway.run`` — both import th
 from __future__ import annotations
 
 import contextvars
+import logging
 import re
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
 from agent.i18n import t
+
+logger = logging.getLogger(__name__)
 
 # Bare strings; adapters add their own bold/HTML around them.
 EA_HEADER_TEXT = "Hermes wants to run a command that needs your OK"
@@ -50,18 +53,35 @@ def ea_reason_label_text() -> str:
     return copy[1] if copy else t("gateway.exec_approval.reason_label")
 
 
-def card_copy_for(approval_data: dict) -> Optional[tuple[str, str]]:
-    """``(heading, note label)`` for an approval that is not a command, else None. A hosted artifact
-    upload (``tools.hosted_artifacts.UPLOAD_KIND_*``) is headed by its own question ("Save this as a
-    page you can share?") rather than "wants to run a command", and its note (the description, which
-    says how to answer) is not labelled as why a command was flagged."""
-    from tools.hosted_artifacts import UPLOAD_KIND_CREATE, UPLOAD_KIND_UPDATE
+# What ``tools.hosted_artifacts`` calls an upload's approval (``UPLOAD_KIND_*``). Literals, so choosing
+# a card's wording imports nothing on the path every approval takes; a test pins them to the tool's.
+_UPLOAD_KINDS = frozenset({"hosted_artifact_create", "hosted_artifact_update"})
+_HEADING_MAX_CHARS = 120
 
-    title = approval_data.get("title")
-    if approval_data.get("kind") not in (UPLOAD_KIND_CREATE, UPLOAD_KIND_UPDATE) or not isinstance(title, str):
+
+def card_copy_for(approval_data: Any) -> Optional[tuple[str, str]]:
+    """``(heading, note label)`` for an approval that is not a command, else None. A hosted artifact
+    upload is headed by its own question ("Save this as a page you can share?") rather than "wants to
+    run a command", and its note (the description, which says how to answer) is not labelled as why a
+    command was flagged.
+
+    Runs for every approval a chat shows, before the card is sent, so it never raises: anything
+    unexpected keeps the command wording, and the card goes out exactly as it did before."""
+    try:
+        if not isinstance(approval_data, dict) or approval_data.get("kind") not in _UPLOAD_KINDS:
+            return None
+        title = approval_data.get("title")
+        heading = " ".join(title.split())[:_HEADING_MAX_CHARS] if isinstance(title, str) else ""
+        return (heading, t("gateway.exec_approval.upload_reason_label")) if heading else None
+    except Exception:  # health: allow BLE001 -- the wording is cosmetic; the card must still go out
+        logger.debug("Approval card kept the command wording", exc_info=True)
         return None
-    heading = " ".join(title.split())
-    return (heading, t("gateway.exec_approval.upload_reason_label")) if heading else None
+
+
+def current_card_copy() -> Optional[tuple[str, str]]:
+    """The copy the card being rendered uses (``approval_card_copy``), for an adapter that keeps it with
+    the card to draw it again later (after the answer, say); None for a command card."""
+    return _CARD_COPY.get()
 
 
 @contextmanager
@@ -119,6 +139,11 @@ def format_approval_deadline_line(timeout_s: int) -> str:
 
 def format_approval_timed_out_notice(timeout_s: int) -> str:
     return approval_timed_out_notice(format_approval_window(timeout_s))
+
+
+def format_upload_timed_out_notice(timeout_s: int) -> str:
+    """The timed-out notice for an upload's card (``card_copy_for``): nothing was uploaded."""
+    return t("gateway.exec_approval.timed_out_upload_notice", window=format_approval_window(timeout_s))
 
 
 def code_fence(command: str) -> str:

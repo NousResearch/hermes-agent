@@ -648,6 +648,7 @@ gateway:
     smart_deny_line: "Smart DENY: Der Besitzer-Override gilt nur für diesen einen Vorgang."
     smart_deny_heading: "⚠️ **Smart DENY — Besitzer-Override für einen Vorgang:**"
     timed_out_notice: "⌛ Zeitüberschreitung der Genehmigung nach {window} — der Befehl wurde NICHT ausgeführt. Bitten Sie mich um einen neuen Versuch, wenn Sie ihn noch möchten, oder erhöhen Sie approvals.timeout in config.yaml."
+    timed_out_upload_notice: "⌛ Zeitüberschreitung der Genehmigung nach {window} — es wurde nichts hochgeladen. Fragen Sie mich erneut, wenn Sie es noch möchten."
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "Einmalig erlauben"
     action_session: "Für Sitzung erlauben"

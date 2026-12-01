@@ -143,6 +143,13 @@ class TestUploadsAsk:
         assert "Nothing was uploaded" in error and "ask the user about it again" in error
         assert servers[SERVER].calls == []
 
+    def test_an_unanswered_upload_is_not_reported_as_a_refusal(self, servers):
+        # Timed out, or the card could not be shown: the user never said no.
+        raw, _ = _call(SERVER, "artifact_create", {"title": "T", "files": []}, "cancel")
+        error = json.loads(raw)["error"]
+        assert "Nothing was uploaded" in error and "no one answered" in error and "chose not" not in error
+        assert servers[SERVER].calls == []
+
     @pytest.mark.parametrize(
         ("share", "line"),
         [

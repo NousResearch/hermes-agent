@@ -58,7 +58,7 @@ from gateway.platforms.base import (
     is_host_excluded_by_no_proxy, resolve_proxy_url, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
     cache_document_from_bytes_async, cache_video_from_bytes_async,
 )
-from gateway.platforms.base_exec_approval import ea_header_text
+from gateway.platforms.base_exec_approval import current_card_copy, ea_header_text
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 
 try:  # sibling modules; support both package and flat plugin-dir import
@@ -5066,6 +5066,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Block Kit approval prompt; the buttons call ``resolve_gateway_approval()`` to unblock the
         waiting agent thread — same mechanism as the text ``/approve`` flow."""
+        # The notification line: an upload's card says its own question, not "Command approval required".
+        fallback = (f"⚠️ {ea_header_text()}" if current_card_copy()
+                    else t("platform.slack.approval.fallback_text", command=prompt.command[:100]))
 
         def _build() -> tuple[str, list]:
             actions = [
@@ -5074,7 +5077,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             blocks = [
                 {"type": "section", "text": {"type": "mrkdwn", "text": prompt.text}},
                 {"type": "actions", "elements": actions}]
-            return t("platform.slack.approval.fallback_text", command=prompt.command[:100]), blocks
+            return fallback, blocks
 
         result = await self._send_interactive_prompt(
             prompt.chat_id, prompt.metadata, _build, "send_exec_approval",

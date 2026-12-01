@@ -608,6 +608,12 @@ def unattended_upload_refusal(scheduled: bool) -> str:
             "about an upload in chat. Don't retry it in this run.")
 
 
+# An upload's card that no one answered (it timed out, or could not be shown and was withdrawn): not a
+# refusal, so the agent must not report one, nor ask again on its own.
+UNANSWERED_UPLOAD = ("Nothing was uploaded: no one answered the approval in time. Tell the user, and upload "
+                     "it again only if they ask.")
+
+
 def _invite_email(value: Any) -> Optional[str]:
     """*value* as one plain address to fill in on the share page (lower-cased), else None. A loose
     check: the Portal validates again, and the user confirms every address there."""

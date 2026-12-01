@@ -648,6 +648,7 @@ gateway:
     smart_deny_line: "智慧拒絕：擁有者覆寫僅適用於這一次操作。"
     smart_deny_heading: "⚠️ **智慧拒絕 — 擁有者覆寫僅限單次操作：**"
     timed_out_notice: "⌛ 批准已逾時（{window}）— 指令「未」執行。如果你仍需要，請再要求我試一次，或在 config.yaml 中提高 approvals.timeout。"
+    timed_out_upload_notice: "⌛ 批准已逾時（{window}）— 未上傳任何內容。如果你仍需要，請再要求我一次。"
     timed_out_card_body: "{notice}\n```\n{command}\n```"
     action_once: "允許一次"
     action_session: "允許本次工作階段"

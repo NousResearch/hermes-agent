@@ -313,7 +313,7 @@ from gateway.platforms.base import (
     cache_document_from_bytes_async, SUPPORTED_DOCUMENT_TYPES, _TEXT_INJECT_EXTENSIONS,
     _prefix_within_utf16_limit, utf16_len, validate_inbound_media_size,
 )
-from gateway.platforms.base_exec_approval import ea_header_text, ea_reason_label_text
+from gateway.platforms.base_exec_approval import current_card_copy, ea_header_text, ea_reason_label_text
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from utils.url_safety import is_safe_url
 from gateway.platforms._shared import (
@@ -5418,11 +5418,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     # class constants: the wording comes from the catalog for the language active at send time.
     @property
     def _EA_HEADER(self) -> str:
+        if current_card_copy():  # not a command (an upload): its heading already asks the question
+            return f"⚠️ **{ea_header_text()}**\n\n"
         return (f"⚠️ **{ea_header_text()}**\n\n"
                 f"{t('platform.discord.approval.question')}\n\n"
                 f"**{t('platform.discord.approval.requested_command_label')}**\n")
 
-    _EA_CODE_OPEN = "```bash\n"
+    @property
+    def _EA_CODE_OPEN(self) -> str:
+        return "```\n" if current_card_copy() else "```bash\n"
+
     _EA_CODE_CLOSE = "\n```\n"
 
     @property
@@ -5460,13 +5465,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if view.request_id and not self._observe_exec_approval_settle(prompt.session_key, view):
             view.pending_retire = "gone"  # already gone: how it ended is unknown
 
+        # Read now, with the card's wording in force, not whenever the builder runs.
+        embed_title = _truncate_discord_component_text(f"⚠️ {ea_header_text()}", _DISCORD_EMBED_TITLE_LIMIT)
+
         def _build(_channel):
             content = prompt.text
             mention_content = self._approval_mention_content()
             if mention_content:
                 content = f"{mention_content}\n{content}"
             embed = discord.Embed(
-                title=_truncate_discord_component_text(f"⚠️ {ea_header_text()}", _DISCORD_EMBED_TITLE_LIMIT),
+                title=embed_title,
                 color=discord.Color.orange(),
             )
             send_kwargs: dict[str, Any] = {"content": content, "embed": embed, "view": view}

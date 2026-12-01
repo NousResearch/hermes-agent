@@ -32,8 +32,34 @@ export class McpOAuthCancelled extends Error {
 const defaultSleep = (milliseconds: number) => new Promise<void>(resolve => window.setTimeout(resolve, milliseconds))
 const UPDATE_BACKEND = 'Update the Hermes backend to support Desktop MCP OAuth callbacks.'
 
-const pinnedCallbackOnBackendHost = (serverName: string, redirectUri: string | null) =>
-  `${serverName} signs in through its fixed callback ${redirectUri}, which only the machine running the Hermes backend can receive. Run \`hermes mcp login ${serverName}\` on that machine, or update the Hermes backend if it predates Desktop MCP OAuth callbacks.`
+function pinnedCallbackOnBackendHost(serverName: string, redirectUri: string | null, profile?: string): string {
+  const flag = profile && profile !== 'default' ? `--profile ${profile} ` : ''
+
+  return `${serverName} signs in through its fixed callback ${redirectUri}, which only the machine running the Hermes backend can receive. Run \`hermes ${flag}mcp login ${serverName}\` on that machine, or update the Hermes backend if it predates Desktop MCP OAuth callbacks.`
+}
+
+/** The 'local' connection still routes a profile with its own remote/SSH override to that
+ *  backend (electron/connection-registry.ts::resolveRegistryLocalRoute), so a backend-owned
+ *  loopback callback is reachable from this machine only when the profile's own connection
+ *  mode is local too. An unreadable config counts as remote: the caller then explains instead
+ *  of opening a browser whose redirect may land on the wrong machine. */
+async function backendOnThisMachine(scope: { connectionId?: string; profile?: string }): Promise<boolean> {
+  if (scope.connectionId !== 'local') {
+    return false
+  }
+
+  const read = window.hermesDesktop.getConnectionConfig
+
+  if (!read) {
+    return true
+  }
+
+  try {
+    return (await read(scope.profile || 'default')).mode === 'local'
+  } catch {
+    return false
+  }
+}
 
 function isLoopbackCallbackUri(redirectUri: string | null): boolean {
   try {
@@ -127,11 +153,11 @@ export async function completeMcpDesktopOAuth({
     // Pre-registered clients use the backend's configured loopback listener.
     // That is safe only for a local backend: a remote backend cannot receive a
     // browser callback sent to the Desktop machine's loopback interface.
-    if (!relayToDesktop && (!isLoopbackCallbackUri(redirectUri) || scope.connectionId !== 'local')) {
+    if (!relayToDesktop && (!isLoopbackCallbackUri(redirectUri) || !(await backendOnThisMachine(scope)))) {
       if (listener && isLoopbackCallbackUri(redirectUri)) {
         // A relay-capable backend keeps a pinned callback (oauth.client_id +
         // redirect_port) because the provider registered exactly that URI.
-        throw new Error(pinnedCallbackOnBackendHost(serverName, redirectUri))
+        throw new Error(pinnedCallbackOnBackendHost(serverName, redirectUri, scope.profile))
       }
 
       if (listener) {
@@ -142,6 +168,15 @@ export async function completeMcpDesktopOAuth({
     }
 
     const flowId = sessionId
+
+    // The backend's own listener takes this redirect. Release the unused Desktop
+    // listener now: only wait() arms its timeout, so a renderer that reloads
+    // mid-sign-in would otherwise leave it holding one of the bridge's slots.
+    if (bridge && listener && !relayToDesktop) {
+      const unused = listener
+      listener = undefined
+      await bridge.cancel(unused.id).catch(() => {})
+    }
 
     if (bridge && listener && relayToDesktop) {
       void bridge

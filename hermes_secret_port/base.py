@@ -391,8 +391,9 @@ class SecretStoreProvider(ABC):
         raise NotImplementedError(f"secret store {self.name!r} does not expose its installed snapshot")
 
     def view_version(self, home: Any) -> str:
-        """An opaque token that changes whenever *home*'s view does (caches key on it)."""
-        return ""
+        """An opaque token that changes whenever *home*'s view does (caches key on it). The default
+        is the installed snapshot's version, so a store need not keep a second version clock."""
+        return str(self.current_snapshot(home).version)
 
     def doctor_warnings(self, home: Any) -> tuple:
         """``(warning, hint, issue)`` triples ``hermes doctor`` reports for *home*'s secrets."""

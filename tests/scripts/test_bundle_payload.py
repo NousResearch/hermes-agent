@@ -144,7 +144,8 @@ def test_launcher_runs_a_named_module_like_the_store_launcher(tmp_path):
                                        target="darwin-arm64"), encoding="utf-8")
 
     def run(*args):
-        return subprocess.run(["sh", str(launcher), *args], cwd=tmp_path, capture_output=True, text=True, check=False)
+        return subprocess.run(["sh", str(launcher), *args], cwd=tmp_path, capture_output=True,
+                              text=True, encoding="utf-8", check=False)
 
     result = run("--run-module", "probe", "two words", "$(nope)", "")
     assert result.returncode == 7, result.stdout + result.stderr
@@ -174,7 +175,7 @@ def test_launcher_prints_the_runtime_command_like_the_store_launcher(tmp_path, t
 
     def run(*args):
         return subprocess.run(["sh", str(launcher), *args], cwd=tmp_path, env=env,
-                              capture_output=True, text=True, check=False)
+                              capture_output=True, text=True, encoding="utf-8", check=False)
 
     result = run("--print-runtime-command", "--", "desktop", "two words", "$(nope)")
     assert result.returncode == 0, result.stdout + result.stderr

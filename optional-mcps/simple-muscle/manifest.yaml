@@ -1,0 +1,19 @@
+manifest_version: 1
+name: simple-muscle
+connector_slug: simple-muscle
+description: Save strength workout plans and review logged iPhone training with an authorized AI assistant.
+source: https://simplemuscle.ai/connect
+transport:
+  type: http
+  url: https://api.simplemuscle.ai/mcp
+auth:
+  type: oauth
+suggest:
+  keywords:
+    - simple muscle
+  hosts:
+    - simplemuscle.ai
+    - api.simplemuscle.ai
+post_install: |
+  On first connection, authorize Hermes in your Simple Muscle account.
+  Restart the session to load the tools.

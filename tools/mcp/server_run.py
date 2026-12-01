@@ -9,8 +9,12 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 from tools.mcp.common import _core, _get_lifecycle_seconds, _jittered, _resolve_tool_timeout
+from agent.secret_scope import reset_secret_scope
+from tools.mcp import config as _mcp_config
+from tools.mcp import discovery as _discovery
 from tools.mcp import errors as _errors
 from tools.mcp import registration as _registration
+from tools.mcp import transport as _transport
 from tools.mcp import sampling as _sampling
 
 logger = logging.getLogger("tools.mcp.client")
@@ -597,9 +601,7 @@ class MCPServerRunMixin:
         resolved on the path that attempt takes (``_refresh_remote_config`` re-reads the config,
         ``_run_http`` resolves and hashes it). A missing entry or an unavailable live endpoint counts as
         changed: the probe runs and reports why. The caller binds the owner's secret scope."""
-        from tools.mcp import config as _config
-        from tools.mcp import transport as _transport
-        fresh = (_config._load_mcp_config() or {}).get(self.name)
+        fresh = (_mcp_config._load_mcp_config() or {}).get(self.name)
         if not isinstance(fresh, dict) or "url" not in fresh:
             return False
         try:
@@ -612,13 +614,11 @@ class MCPServerRunMixin:
         """True while parked on rejected header credentials whose inputs have not changed."""
         if self._header_auth_park is None:
             return False
-        from tools.mcp.discovery import _install_owner_secret_scope
-        scope_token = await _install_owner_secret_scope()
+        scope_token = await _discovery._install_owner_secret_scope()
         try:
             return self._header_auth_inputs_unchanged()
         finally:
             if scope_token is not None:
-                from agent.secret_scope import reset_secret_scope
                 reset_secret_scope(scope_token)
 
     async def start(self, config: dict):

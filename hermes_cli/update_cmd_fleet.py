@@ -1292,12 +1292,12 @@ def _repair_unit_without_fatal_exit_park(svc_name: str, scope: str) -> None:
 def _restart_one_systemd_gateway_unit(
     svc_name: str, *, scope: str, scope_cmd: list, drain_budget: float, _manage_cmd_cache: dict,
     restarted_services: list, failed_or_stale_units: list, self_restart_pending: set | None = None,
-    left_running: set | None = None,
+    left_running: dict | None = None,
 ) -> None:
     """Restart one active systemd gateway/serve unit: graceful SIGUSR1 drain, then forced restart.
 
-    Appends settled names to ``restarted_services`` and failures to ``failed_or_stale_units``; the
-    MainPID of a unit deliberately not restarted goes to ``left_running``.
+    Appends settled names to ``restarted_services`` and failures to ``failed_or_stale_units``; a
+    unit deliberately not restarted also goes to ``left_running`` (name -> MainPID, 0 if unread).
     """
     check = _systemctl(scope_cmd + ["is-active", svc_name], timeout=5)
     if check.stdout.strip() != "active":
@@ -1310,8 +1310,8 @@ def _restart_one_systemd_gateway_unit(
     if _needs_sudo(scope) and (unit_home := stale_system_unit_home(svc_name, scope)) is not None:
         failed_or_stale_units.append(svc_name)
         warn_stale_system_unit_left_running(svc_name, unit_home)
-        if left_running is not None and (pid := _unit_main_pid(scope_cmd, svc_name)) > 0:
-            left_running.add(pid)  # fleet verification must not drain it into the same respawn
+        if left_running is not None:  # fleet verification must not drain it into the same respawn
+            left_running[svc_name] = _unit_main_pid(scope_cmd, svc_name)
         return
 
     # None ⇒ no non-interactive privilege path; avoid manage-units verbs
@@ -1537,9 +1537,10 @@ class _GatewayRestartOutcome:
     #: (``_drain_or_signal_gateway_for_update`` branch 1): they restart only after this process
     #: exits, so the fleet matrix renders them as pending instead of STALE (#119597).
     self_restart_pending_pids: set = field(default_factory=set)
-    #: MainPIDs of system units left running because restarting them would boot a stale runtime
-    #: (#151375); the stale-survivor escalation must not drain them into that same respawn.
-    left_running_pids: set = field(default_factory=set)
+    #: System units left running because restarting them would boot a stale runtime (#151375),
+    #: name -> MainPID: the stale-survivor escalation must not drain them into that same respawn,
+    #: and the generic ``systemctl restart`` advice must not name them (it boots that runtime).
+    left_running_units: dict = field(default_factory=dict)
     #: Units the restart phase itself could not restart. Verification warns about the ones its fleet
     #: probe does not prove current: a timed-out ``systemctl`` call can still bring its unit up. Not
     #: ``failed_or_stale_units``: the Windows resume merge and an aborted phase add to that list, and
@@ -1819,7 +1820,7 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
 
         _restart_systemd_gateway_units(
             out.restarted_services, out.failed_or_stale_units, restarted_scoped_units, _drain_budget,
-            out.self_restart_pending_pids, out.left_running_pids,
+            out.self_restart_pending_pids, out.left_running_units,
         )
 
         # macOS: EVERY ai.hermes.gateway* LaunchAgent (systemd parity).
@@ -1835,7 +1836,8 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
         if out.failed_or_stale_units:
             # Owed restart (C3): verification records the follow-up; the /update marker stays committed.
             out.incomplete = True
-        out.unrestarted_units = list(out.failed_or_stale_units)
+        # A left-running unit already printed its own root repair; the generic advice would boot it.
+        out.unrestarted_units = [u for u in out.failed_or_stale_units if u not in out.left_running_units]
         out.record_receipt()
         _force_kill_stuck_gateways(out.killed_pids)
 

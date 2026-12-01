@@ -26,12 +26,10 @@ logger = logging.getLogger(__name__)
 
 def _expected_exec_start(unit_path) -> list[str]:
     from hermes_cli.gateway import _read_systemd_user_from_unit, generate_systemd_unit
+    from hermes_cli.update_fleet_scope import systemd_exec_start_argv
 
-    text = generate_systemd_unit(system=True, run_as_user=_read_systemd_user_from_unit(unit_path))
-    for line in text.splitlines():
-        if line.startswith("ExecStart="):
-            return shlex.split(line[len("ExecStart="):].lstrip("-@:+!"))
-    return []
+    return systemd_exec_start_argv(
+        generate_systemd_unit(system=True, run_as_user=_read_systemd_user_from_unit(unit_path)))
 
 
 def stale_system_unit_home(svc_name: str, scope: str) -> str | None:
@@ -60,6 +58,10 @@ def stale_system_unit_home(svc_name: str, scope: str) -> str | None:
             return None
         unit_home = os.environ.get("HERMES_HOME", "")  # adopted from the unit by the comparison
         return unit_home if installed != _expected_exec_start(unit_path) else None
+    except Exception:  # the comparison is advisory: one unreadable unit must not abort the fleet
+        logger.warning("Could not compare %s with the generated unit; restarting it as before",
+                       svc_name, exc_info=True)
+        return None
     finally:
         if launch_home is None:
             os.environ.pop("HERMES_HOME", None)
@@ -97,7 +99,7 @@ def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> l
     """
     from hermes_cli.update_cmd_fleet import _drain_or_signal_gateway_for_update, _restart_left_pending, _signalled_identity
 
-    pids = stale_fleet_survivor_pids(fleet, set(restart.killed_pids) | restart.left_running_pids)
+    pids = stale_fleet_survivor_pids(fleet, set(restart.killed_pids) | set(restart.left_running_units.values()))
     if not pids:
         return []
     try:

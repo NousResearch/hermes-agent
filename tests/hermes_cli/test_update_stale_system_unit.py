@@ -42,7 +42,7 @@ def _restart_installed_unit(tmp_path, monkeypatch, edit):
     fleet._restart_one_systemd_gateway_unit(
         svc, scope="system", scope_cmd=["systemctl"], drain_budget=1.0, _manage_cmd_cache={},
         restarted_services=out.restarted_services, failed_or_stale_units=out.failed_or_stale_units,
-        left_running=out.left_running_pids)
+        left_running=out.left_running_units)
     mutating = [c for c in calls if {"restart", "start", "reset-failed"} & set(c)]
     return svc, out, mutating, drained
 
@@ -67,3 +67,41 @@ def test_drift_outside_exec_start_still_restarts(tmp_path, monkeypatch):
 
     assert (out.restarted_services, out.failed_or_stale_units, drained) == ([svc], [], [MAIN_PID])
     assert mutating
+
+
+@pytest.mark.platforms("linux")
+def test_unit_that_cannot_be_compared_restarts_as_before(tmp_path, monkeypatch, caplog):
+    """A comparison failure (here a ``User=`` with no passwd entry) must not escape the per-unit loop,
+    which catches only timeouts: it would skip every later unit and gateway of the fleet restart."""
+    svc, out, mutating, drained = _restart_installed_unit(
+        tmp_path, monkeypatch, lambda line: "User=no-such-user-151375" if line.startswith("User=") else line)
+
+    assert (out.restarted_services, out.failed_or_stale_units, drained) == ([svc], [], [MAIN_PID])
+    assert mutating
+    assert f"Could not compare {svc}" in caplog.text
+
+
+@pytest.mark.platforms("linux")
+def test_left_running_unit_gets_no_generic_systemctl_restart_advice(monkeypatch):
+    """``sudo systemctl restart <unit>`` boots the stale ExecStart: the end-of-update warning must not
+    advise it for the unit the restart phase left running (its own warning names the root repair)."""
+    from hermes_cli import gateway
+
+    def restart_units(restarted, failed, _scoped, _budget, _pending, left_running):
+        failed.append("hermes-gateway")
+        left_running["hermes-gateway"] = MAIN_PID
+
+    monkeypatch.setattr(gateway, "find_gateway_pids", lambda **kw: [MAIN_PID])
+    monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", lambda pids, **kw: list(pids))
+    monkeypatch.setattr(fleet, "_gateway_drain_budget", lambda: 1.0)
+    monkeypatch.setattr(fleet, "_restart_systemd_gateway_units", restart_units)
+    monkeypatch.setattr(fleet, "_restart_manual_gateways", lambda out, budget: None)
+    monkeypatch.setattr(fleet, "_force_kill_stuck_gateways", lambda killed: None)
+    monkeypatch.setattr(gateway, "is_macos", lambda: False)
+    monkeypatch.setattr(fleet, "_recover_after_restart_phase_abort",
+                        lambda exc, *_a, **_k: pytest.fail(f"restart phase aborted: {exc!r}"))
+
+    restart = fleet._restart_gateway_fleet_after_update(SimpleNamespace(runtimes=[]), gateway_mode=False)
+
+    assert (restart.failed_or_stale_units, restart.unrestarted_units, restart.incomplete) == (
+        ["hermes-gateway"], [], True)

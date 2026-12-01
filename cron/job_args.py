@@ -336,7 +336,9 @@ def _endpoint_for(base_url: str, configured: str) -> Optional[str]:
 
 
 def _first_endpoint(base_url: str, configured: list) -> Optional[str]:
-    return next((url for c in configured if c and (url := _endpoint_for(base_url, str(c)))), None)
+    """An exact origin match anywhere in *configured* beats an earlier entry's loopback alias."""
+    urls = [url for c in configured if c and (url := _endpoint_for(base_url, str(c)))]
+    return base_url if base_url in urls else next(iter(urls), None)
 
 
 def _base_url_refused(bu: str, prov: str, why: str) -> str:

@@ -548,6 +548,20 @@ class TestGuardJobCredentialExfil:
             _resolve_job_runtime({"provider": "ollama-local", "base_url": "http://127.0.0.1:11434/v1/"}, "j", jc)
             assert resolve.call_args.kwargs["explicit_base_url"] == "http://127.0.0.1:11434/v1/"  # as stored
 
+    def test_exact_configured_endpoint_beats_an_earlier_loopback_alias(self, monkeypatch):
+        """Bare custom: an override that exactly matches a later configured URL is sent as is,
+        not rewritten onto an earlier entry that is only its loopback alias."""
+        import hermes_cli.runtime_provider as rp
+        from cron.job_args import cron_send_base_url
+
+        monkeypatch.setattr(rp, "has_usable_secret", lambda key: True)
+        monkeypatch.setattr(rp, "load_config", lambda: {"model": {"base_url": "http://127.0.0.2:11434/v1"}})
+        monkeypatch.setattr(rp, "get_compatible_custom_providers", lambda cfg: [])
+        monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:11434/v1")
+
+        assert cron_send_base_url("custom", "http://127.0.0.1:11434/v1") == "http://127.0.0.1:11434/v1"
+        assert cron_send_base_url("custom", "http://localhost:11434/v1") == "http://127.0.0.2:11434/v1"
+
     def test_no_base_url_is_allowed(self):
         from cron.scheduler import _guard_job_credential_exfil
 

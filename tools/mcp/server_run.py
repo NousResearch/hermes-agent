@@ -28,6 +28,13 @@ class _RetryBudget:
     backoff: float = 1.0
 
 
+def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
+    """What a rejected-credentials park waits on: the resolved URL + headers digest plus the
+    auth mode and client certificate, so switching to OAuth or another certificate wakes it too."""
+    return _registration._identity_digest([identity, _registration._auth_type(config),
+                                           config.get("client_cert"), config.get("client_key")])
+
+
 class MCPServerRunMixin:
     """Methods of :class:`tools.mcp.client.MCPServerTask` (mixed in; relies on its attributes)."""
 
@@ -594,7 +601,7 @@ class MCPServerRunMixin:
         The digest is the one ``_run_http`` published at the start of the failed attempt, so a token
         replaced while that attempt ran still counts as a change."""
         if self._auth_type != "oauth" and isinstance(root, _errors.McpCredentialsRejectedError):
-            self._header_auth_park = self._resolved_identity
+            self._header_auth_park = _header_auth_park_key(self._resolved_identity, self._config or {})
 
     def _header_auth_inputs_unchanged(self) -> bool:
         """Whether the inputs the next attempt would connect with still hash to the rejected ones,
@@ -610,7 +617,7 @@ class MCPServerRunMixin:
             logger.debug("MCP server '%s': cannot resolve its connection inputs; letting the parked probe run",
                          self.name, exc_info=True)
             return False
-        return _registration._identity_digest(inputs) == self._header_auth_park
+        return _header_auth_park_key(_registration._identity_digest(inputs), fresh) == self._header_auth_park
 
     async def _header_auth_probe_gated(self) -> bool:
         """True while parked on rejected header credentials whose inputs have not changed."""

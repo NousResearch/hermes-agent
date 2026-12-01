@@ -240,3 +240,25 @@ def test_headerless_server_403_keeps_probing_on_schedule(guarded_server, monkeyp
             await asyncio.wait_for(run, 10)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", [{"auth": "oauth"}, {"client_cert": "cert.pem"}], ids=["oauth", "client-cert"])
+def test_auth_mode_or_certificate_change_wakes_the_credentials_park(tmp_path, change):
+    """The park waits on everything that authenticates the connect, not only URL and headers."""
+    from tools.mcp import errors as _errors
+    from tools.mcp import transport as _transport
+    from tools.mcp.registration import _identity_digest
+
+    entry = {"url": "http://127.0.0.1:9/mcp", "headers": {"Authorization": f"Bearer {_EXPIRED}"}}
+    _write_config(entry)
+    task = MCPServerTask("srv")
+    task._config = dict(entry)
+    task._resolved_identity = _identity_digest(_transport._connect_inputs("srv", entry)[0])
+    task._arm_header_auth_park(_errors.McpCredentialsRejectedError("rejected", status=401))
+    assert task._header_auth_inputs_unchanged()  # control: same inputs stay parked
+
+    if "client_cert" in change:
+        (tmp_path / "cert.pem").write_text("-", encoding="utf-8")
+        change = {"client_cert": str(tmp_path / "cert.pem")}
+    _write_config({**entry, **change})
+    assert not task._header_auth_inputs_unchanged()

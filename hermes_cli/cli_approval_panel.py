@@ -26,12 +26,17 @@ def print_full_approval_text(command: str, description: str) -> None:
 
 def fit_rows(lines: list, budget: int, marker: str, wrap, width: int, *, keep_one: bool) -> list:
     """Cut wrapped *lines* to *budget* rows ending with the wrapped *marker*, whose real row count
-    is reserved. ``keep_one`` (the command) always keeps a content row even past the budget."""
+    is reserved. ``keep_one`` (the command) always keeps a content row even past the budget; a
+    marker with no room beside that row is omitted rather than pushing the choices off the panel.
+    Without ``keep_one`` (the description) text that cannot carry its marker is dropped whole, so a
+    cut is never shown as if it were complete."""
     if len(lines) <= budget:
         return lines
     marker_rows = wrap(marker, width)
-    rows = lines[:max(int(keep_one), budget - len(marker_rows))] + marker_rows
-    return rows if keep_one else rows[:max(0, budget)]
+    keep = budget - len(marker_rows)
+    if keep < int(keep_one):
+        return lines[:max(1, budget)] if keep_one else []
+    return lines[:keep] + marker_rows
 
 
 def command_overflow_marker(state: dict) -> str:

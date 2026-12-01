@@ -651,6 +651,7 @@ def test_a_relative_bound_agent_is_the_directory_it_names_after_the_cwd_moves(tm
             store.get("ANTHROPIC_API_KEY")
 
 
+@pytest.mark.require_symlinks
 def test_a_relative_bound_agent_follows_a_retargeted_symlink(tmp_path, monkeypatch):
     backend, homes, _provider = local_backend(tmp_path, monkeypatch)
     store = backend.open("a")

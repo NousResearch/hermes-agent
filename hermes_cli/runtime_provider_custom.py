@@ -11,7 +11,7 @@ import logging
 import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from hermes_cli.providers import custom_provider_aliases, custom_provider_slug
+from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
 from agent.custom_entry_pool import custom_entry_for_endpoint, entry_declares_credential, entry_scoped_pool
 from agent.secret_scope import get_secret_str
 from utils import base_url_hostname
@@ -329,6 +329,12 @@ def _match_legacy_custom_provider(requested_norm: str, custom_providers) -> Opti
                                    api_mode=_rp()._parse_api_mode(entry.get("api_mode")))
         return result, entry
     return None
+
+
+def is_builtin_xai_route(provider: str) -> bool:
+    """``xai`` / ``xai-oauth`` under any accepted spelling (``grok``, ``x-ai``), unless a
+    ``providers:`` entry under that name owns the route, as it does for the client."""
+    return normalize_provider(provider or "") in {"xai", "xai-oauth"} and not has_named_custom_provider(provider)
 
 
 def _get_named_custom_provider(

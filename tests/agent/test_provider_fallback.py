@@ -320,6 +320,30 @@ class TestFallbackChainAdvancement:
             assert agent.provider == provider
             assert agent.api_mode == "codex_responses"
 
+    @pytest.mark.parametrize(("provider", "shadow", "expected"), [
+        ("grok", False, "codex_responses"), ("x-ai", False, "codex_responses"),
+        ("grok-oauth", False, "codex_responses"), ("grok", True, "chat_completions"),
+    ])
+    def test_xai_alias_fallback_selects_the_wire_of_the_provider_it_resolves_to(
+            self, provider, shadow, expected, tmp_path, monkeypatch):
+        """``grok`` / ``x-ai`` are xai to the router, so the fallback wire matches; a ``providers:``
+        entry under the alias owns the route instead and keeps host detection."""
+        import json
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        if shadow:
+            cfg = {"providers": {provider: {"base_url": "https://relay.example/v1", "api_key": "k"}}}
+            (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+        agent = _make_agent(fallback_model=[{"provider": provider, "model": "grok-4.5"}])
+        with (
+            patch("agent.chat_completion_helpers._fallback_entry_unavailable_without_network", return_value=None),
+            patch("agent.auxiliary_client.resolve_provider_client",
+                  return_value=(_mock_client(base_url="https://relay.example/v1"), "grok-4.5")),
+        ):
+            assert agent._try_activate_fallback() is True
+        assert (agent.provider, agent.api_mode) == (provider, expected)
+
 
 # ── Pool-rotation vs fallback gating (#11314) ────────────────────────────
 

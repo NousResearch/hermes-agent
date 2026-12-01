@@ -1,9 +1,10 @@
 """#138160: a cron turn stopped by a locked session store before any tool ran is re-run.
 
 The finalizer stamps ``session_persistence_failed:locked`` when the tool-call row cannot be
-saved before its tools run, so the turn's last row is an assistant tool call that never
-executed. That is the only pre-tool shape; a turn whose earlier tool round already ran must
-never be re-run automatically. Kept apart from ``test_scheduler.py`` (over its FILE_LINES cap).
+saved before its tools run, so the turn ends on an assistant tool call that never executed;
+the turn's tool tally (``tool_calls_attempted``) stays absent. A turn that dispatched a tool,
+or a job whose pre-run script already ran, must never be re-run automatically. Kept apart
+from ``test_scheduler.py`` (over its FILE_LINES cap).
 """
 
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from cron import unreachable_retry as ur
 from cron.jobs import create_job, get_job
 from cron.scheduler_bookkeeping import finish_completed_run
 from gateway import session_cron
+from hermes_constants import get_hermes_home
 from tests.cron.test_scheduler import _run_owned_job
 
 _CALL = {"id": "call-1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
@@ -23,17 +25,20 @@ _PRE_TOOL = [
     {"role": "user", "content": "run the brief"},
     {"role": "assistant", "content": "", "tool_calls": [_CALL]},
 ]
-_TOOL_RAN = [
-    {"role": "user", "content": "run the brief"},
-    {"role": "assistant", "content": "", "tool_calls": [_CALL]},
-    {"role": "tool", "tool_call_id": "call-1", "content": "sent the email"},
-    {"role": "assistant", "content": "", "tool_calls": [dict(_CALL, id="call-2")]},
-]
 
 
-@pytest.mark.parametrize(("messages", "flagged"), [(_PRE_TOOL, True), (_TOOL_RAN, None)])
-def test_run_job_flags_only_a_pre_tool_locked_turn(tmp_path, messages, flagged):
+@pytest.mark.parametrize(("tally", "script", "flagged"), [
+    ({}, None, True),
+    ({"tool_calls_attempted": 1, "tool_calls_refused": 0}, None, None),  # a tool was dispatched
+    ({}, "consume_trigger.sh", None),  # the pre-run script already ran (and may have used its trigger)
+], ids=["pre-tool", "tool-dispatched", "pre-run-script"])
+def test_run_job_flags_only_a_pre_tool_locked_turn(tmp_path, tally, script, flagged):
     job = {"id": "storage-busy-job", "name": "test", "prompt": "hello", "model": "test-model"}
+    if script:
+        scripts = get_hermes_home() / "scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / script).write_text("#!/bin/sh\necho ready\n")
+        job["script"] = script
     fake_db = MagicMock()
     fake_db.get_compression_tip.side_effect = lambda session_id: session_id
     seen = {}
@@ -50,7 +55,7 @@ def test_run_job_flags_only_a_pre_tool_locked_turn(tmp_path, messages, flagged):
         "failed": True, "completed": False,
         "failure_reason": "session_persistence_failed:locked",
         "error": "session storage was busy", "final_response": "",
-        "current_turn_user_idx": 0, "messages": messages,
+        "current_turn_user_idx": 0, "messages": _PRE_TOOL, **tally,
     }
     with patch("cron.scheduler._hermes_home", tmp_path), \
          patch("cron.scheduler_delivery._resolve_origin", return_value=None), \

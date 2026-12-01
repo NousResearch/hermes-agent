@@ -81,50 +81,36 @@ def is_model_unreachable_failure(exc: BaseException, agent: Any = None) -> bool:
     return _is_transient_provider_resolve_error(exc)
 
 
-def is_session_storage_busy_failure(result: Any, agent: Any = None) -> bool:
-    """True for a locked-store turn failure proven to precede every tool effect.
+def is_session_storage_busy_failure(result: Any) -> bool:
+    """True for a locked-store turn failure no tool of the turn ran before.
 
-    The finalizer stamps ``session_persistence_failed:locked`` only for the
-    SQLite-lock cause bucket, and only the tool round produces it: either the
-    tool-call row could not be saved BEFORE its tools ran
-    (``agent/turn_tool_round.py``), or a tool result could not be saved after
-    (``_incremental_persistence_failed``). The first is pre-tool only when that
-    row is the turn's FIRST tool-call round: an earlier round's tools already
-    ran. Tool rows after it are the synthetic unknown-tool errors staged with
-    it, never an execution. When the turn boundary is not proven
-    (``current_turn_user_idx``), scan the whole transcript rather than risk
-    repeating an action."""
-    if not isinstance(result, dict) or result.get("failed") is not True:
-        return False
-    if str(result.get("failure_reason") or "") != "session_persistence_failed:locked":
-        return False
-    if getattr(agent, "_incremental_persistence_failed", False):
-        return False
-    messages = result.get("messages")
-    if not isinstance(messages, (list, tuple)):
-        return False
-    start = result.get("current_turn_user_idx")
-    turn_messages = (
-        messages[start:]
-        if isinstance(start, int) and not isinstance(start, bool) and 0 <= start < len(messages)
-        else messages
-    )
-    rows = [row for row in turn_messages if isinstance(row, dict)]
-    rounds = [i for i, row in enumerate(rows) if row.get("role") == "assistant" and row.get("tool_calls")]
-    if len(rounds) > 1:
-        return False
-    first_round = rounds[0] if rounds else len(rows)
-    return not any(row.get("role") == "tool" for row in rows[:first_round])
+    The finalizer stamps ``session_persistence_failed:locked`` when a write hit
+    the SQLite lock; on the tool round that is either the tool-call row (saved
+    BEFORE its tools run, ``agent/turn_tool_round.py``) or a tool result saved
+    after one ran. ``tool_calls_attempted`` (``agent/turn_tool_tally.py``, set
+    at the single tool-dispatch seam and exported only when non-zero) is the
+    turn-wide proof that nothing was dispatched, whatever a context engine did
+    to the transcript."""
+    return (isinstance(result, dict) and result.get("failed") is True
+            and result.get("failure_reason") == "session_persistence_failed:locked"
+            and not result.get("tool_calls_attempted"))
 
 
 def flag_transient_retry_failure(
     job: dict[str, Any], exc: BaseException, agent: Any = None, result: Any = None,
 ) -> Optional[str]:
-    """Flag a failed run for the bounded ladder; returns its cause or ``None``."""
+    """Flag a failed run for the bounded ladder; returns its cause or ``None``.
+
+    A job with a pre-run ``script`` is never flagged: the script already ran (and may
+    have consumed its trigger, e.g. deleted a readiness file), so a silent re-run would
+    see ``wakeAgent: false`` and record a success that did none of the work. Its
+    failure alerts and it waits for its own next occurrence."""
+    if job.get("script"):
+        return None
     if is_model_unreachable_failure(exc, agent):
         job["_model_unreachable"] = True
         return MODEL_UNREACHABLE_CAUSE
-    if is_session_storage_busy_failure(result, agent):
+    if is_session_storage_busy_failure(result):
         job["_session_storage_busy"] = True
         return STORAGE_BUSY_CAUSE
     return None

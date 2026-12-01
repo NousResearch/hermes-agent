@@ -414,6 +414,36 @@ export function mergeRegistries(store: ConnectionRegistry, incoming: ConnectionR
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
 /**
+ * Per-owner SSH reuse tokens (#142454) merge key by key: two writers that
+ * adopted different owners from the same revision must both survive, or the
+ * loser's owner presents a stale token and its live serve is reaped.
+ */
+function rebaseOwnerTokens(
+  base: RegistryConnection | undefined,
+  next: RegistryConnection,
+  disk: RegistryConnection | undefined
+): RegistryConnection {
+  if (next.kind !== 'ssh' || disk?.kind !== 'ssh') {
+    return next
+  }
+
+  const before = base?.ownerTokens ?? {}
+  const after = next.ownerTokens ?? {}
+  const merged: Record<string, unknown> = { ...disk.ownerTokens }
+
+  for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (!sameJson(before[id], after[id])) {
+      merged[id] = after[id]
+    }
+  }
+
+  const ownerTokens = Object.fromEntries(Object.entries(merged).filter(([, envelope]) => envelope !== undefined))
+  const { ownerTokens: _drop, ...rest } = next
+
+  return Object.keys(ownerTokens).length > 0 ? { ...rest, ownerTokens } : rest
+}
+
+/**
  * Re-apply what a caller changed (`base` → `next`) on top of a store another
  * writer moved meanwhile (`disk`): changed/added entries upsert, entries the
  * caller removed go, scalars the caller changed win, everything else is disk's.
@@ -429,9 +459,15 @@ export function rebaseRegistry(
 
   for (const entry of next.connections) {
     if (!sameJson(baseById.get(entry.id), entry)) {
+      const merged = rebaseOwnerTokens(
+        baseById.get(entry.id),
+        entry,
+        connections.find(c => c.id === entry.id)
+      )
+
       connections = connections.some(c => c.id === entry.id)
-        ? connections.map(c => (c.id === entry.id ? entry : c))
-        : [...connections, entry]
+        ? connections.map(c => (c.id === entry.id ? merged : c))
+        : [...connections, merged]
     }
   }
 

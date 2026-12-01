@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import random
 import threading
 from dataclasses import replace
@@ -10,6 +11,9 @@ from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
+
+# The pool's own logger: rotation lines read as one subsystem in the log.
+logger = logging.getLogger("agent.credential_pool")
 
 # Maps a row's stored base URL to the URL a client built from it calls (MiniMax rows store
 # ``/anthropic``; a chat-completions client calls the ``/v1`` sibling).
@@ -199,15 +203,16 @@ class CredentialPoolSelectionMixin:
 
     def _select_unlocked(
         self, *, refresh: bool = True, count: bool = True, model: Optional[str] = None,
-        endpoint_url: Optional[str] = None,
+        endpoint_url: Optional[str] = None, exclude_ids: frozenset = frozenset(),
     ) -> tuple[Optional[PooledCredential], list[PooledCredential]]:
         """Select the best available entry; returns ``(entry, pending_refresh)``.
 
         ``count=False`` skips the ``request_count`` bump for selections that are
         not going to serve a request (a forced-refresh target lookup).
+        ``exclude_ids`` are never picked (the entries a rotation is moving away from).
         """
         available, pending_refresh = self._available_entries(clear_expired=True, refresh=refresh, model=model)
-        available = _serving(available, endpoint_url)
+        available = [e for e in _serving(available, endpoint_url) if e.id not in exclude_ids]
         if not available:
             self._current_id = None
             self._log_no_available_entries()
@@ -217,6 +222,60 @@ class CredentialPoolSelectionMixin:
         # logs immediately.
         self._last_no_entries_log_at = None
         return self._record_pick(self._strategy_pick(available), available, count=count), pending_refresh
+
+    def _rotation_target(
+        self, *, exclude_ids: frozenset = frozenset(), model: Optional[str] = None,
+    ) -> Optional[PooledCredential]:
+        """The entry a rotation hands out, never one in ``exclude_ids`` (the entries it moves away from).
+
+        Rotation runs under the pool lock, so the selection defers single-use-token refreshes; an entry whose
+        access token is expiring is refreshed here before it is returned (#142473), or the caller retries an
+        expired bearer and gives up. An entry whose refresh fails is skipped for the next one.
+        """
+        tried = set(exclude_ids)
+        while True:
+            entry, _pending = self._select_unlocked(refresh=False, model=model, exclude_ids=frozenset(tried))
+            if entry is None or not self._entry_needs_refresh(entry):
+                return entry
+            refreshed = self._refresh_entry(entry, force=False)
+            if refreshed is not None:
+                self._current_id = refreshed.id
+                return refreshed
+            tried.add(entry.id)
+            self._current_id = None
+
+    def _rotate_unmatched(self) -> Optional[PooledCredential]:
+        """Rotate without marking anything when the failed identity matches no entry.
+
+        Falling through to current()/_select_unlocked() would bench an innocent healthy key for the full TTL. But
+        this must be BOUNDED (#70401): with OAuth-token auth the 401's key hint never matches any
+        ``runtime_api_key``, so every retry lands here, nothing is marked, and the caller retries the same dead token
+        forever. Cap consecutive no-mark rotations at one lap of the available entries, then surface the error; no
+        cooldown is written.
+        """
+        self._unmatched_rotation_streak += 1
+        available_count = len(self._available_entries()[0])
+        if self._unmatched_rotation_streak > max(available_count, 1):
+            logger.warning(
+                "credential pool: failed credential identity matched no %s entry for %d consecutive rotations "
+                "(pool size %d) — surfacing the error instead of rotating again",
+                self.provider, self._unmatched_rotation_streak, available_count,
+            )
+            self._unmatched_rotation_streak = 0
+            self._current_id = None
+            return None
+        logger.info(
+            "credential pool: failed credential identity matched no %s entry; rotating without marking any "
+            "credential exhausted", self.provider,
+        )
+        self._current_id = None
+        if len(self._entries) == 1:
+            # A single-entry pool cannot rotate: returning its only entry would report a recovery without changing
+            # the credential. Key on pool size, not availability (#127722): with siblings cooling, the one available
+            # entry still differs from the unmatched failed identity, and repeats stay bounded by the cap above.
+            self._unmatched_rotation_streak = 0
+            return None
+        return self._rotation_target()
 
     def _strategy_pick(self, available: list[PooledCredential]) -> PooledCredential:
         from agent.credential_pool import STRATEGY_LEAST_USED, STRATEGY_RANDOM

@@ -1294,7 +1294,14 @@ class LocalEnvironment(BaseEnvironment):
         if login:
             cmd_string = _append_dropped_path_entries(cmd_string, run_env.get("PATH", ""))
             cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files())
-        args = [bash, *(["-l"] if login else []), "-c", cmd_string]
+        if _IS_WINDOWS and len(cmd_string) > 4000:
+            import tempfile
+            fd, script_path = tempfile.mkstemp(prefix="hermes_cmd_", suffix=".sh")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(cmd_string)
+            args = [bash, *(["-l"] if login else []), script_path.replace("\\", "/")]
+        else:
+            args = [bash, *(["-l"] if login else []), "-c", cmd_string]
         # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
         # its group to the owner-death supervisor and _wait_for_process releases it.
         try:

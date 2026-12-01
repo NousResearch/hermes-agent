@@ -300,7 +300,7 @@ function GoogleConnectedFooter({
       {canDisconnect ? (
         <>
           <Button
-            className="h-auto px-0 py-0 text-[0.68rem] leading-4"
+            className="text-[0.68rem] leading-4"
             disabled={disconnecting}
             onClick={() => onSignOutLocal(provider)}
             size="inline"
@@ -310,7 +310,7 @@ function GoogleConnectedFooter({
             {googleCopy.signOutLocal}
           </Button>
           <Button
-            className="h-auto px-0 py-0 text-[0.68rem] leading-4 text-destructive hover:text-destructive/80"
+            className="text-[0.68rem] leading-4 text-destructive hover:text-destructive/80"
             disabled={disconnecting}
             onClick={() => onDisconnect(provider)}
             size="inline"
@@ -683,19 +683,28 @@ export function ProvidersSettings({
         return
       }
 
-      if (isGoogle && result.revoked === false) {
-        const connectionsUrl = result.connections_url || GOOGLE_ACCOUNT_CONNECTIONS_URL
+      // A remote revocation failure only applies to a real disconnect; a
+      // local sign-out never attempts revocation, so it stays a success.
+      const revokeFailed =
+        result.revoked === false && result.mode !== 'sign_out' && (result.mode === 'disconnect' || isGoogle)
+
+      if (revokeFailed) {
+        const connectionsUrl = result.connections_url || (isGoogle ? GOOGLE_ACCOUNT_CONNECTIONS_URL : '')
 
         notify({
-          action: {
-            label: googleCopy.accountConnections,
-            onClick: () => window.open(connectionsUrl, '_blank', 'noopener,noreferrer')
-          },
+          action: connectionsUrl
+            ? {
+                label: isGoogle ? googleCopy.accountConnections : t.settings.providers.manageConnections,
+                onClick: () => window.open(connectionsUrl, '_blank', 'noopener,noreferrer')
+              }
+            : undefined,
           detail: result.revoke_error || undefined,
           durationMs: 10_000,
           kind: 'warning',
-          message: `Local sign-in for ${name} was removed, but remote revocation failed. Revoke access at ${connectionsUrl}.`,
-          title: 'Local credentials removed — remote revocation failed'
+          message: connectionsUrl
+            ? t.settings.providers.revokeFailedMessageWithUrl(name, connectionsUrl)
+            : t.settings.providers.revokeFailedMessage(name),
+          title: t.settings.providers.revokeFailedTitle
         })
       } else {
         notify({
@@ -705,6 +714,7 @@ export function ProvidersSettings({
           message: t.settings.providers.removedMessage(name)
         })
       }
+
       await refreshOAuthProviders().catch(() => undefined)
     } catch (err) {
       notifyError(err, t.settings.providers.failedRemove(name))

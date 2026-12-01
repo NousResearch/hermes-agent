@@ -569,5 +569,88 @@ describe('ProvidersSettings', () => {
     expect(note.detail).toBe('temporarily unavailable')
     expect(note.message).toContain('https://myaccount.google.com/connections')
     expect(note.action?.label).toBe('Google Account Connections')
+    expect(note.title).toBe('Local credentials removed — remote revocation failed')
+  })
+
+  async function disconnectMiniMax(result: Record<string, unknown>) {
+    const { $notifications } = await import('@/store/notifications')
+    $notifications.set([])
+    $activeGatewayProfile.set('default')
+    $settingsScopeOverride.set(null)
+    disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'minimax-oauth', ...result })
+    listOAuthProviders.mockResolvedValue({ providers: [provider('minimax-oauth', true, { flow: 'pkce' })] })
+
+    await renderProvidersSettings()
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove MiniMax' }))
+    })
+    await act(async () => {
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
+    })
+
+    await waitFor(() => expect($notifications.get().length).toBeGreaterThan(0))
+
+    return $notifications.get()[0]
+  }
+
+  it('surfaces the revocation-failure warning with a recovery link for a non-Google PKCE provider', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    const note = await disconnectMiniMax({
+      connections_url: 'https://example.com/connected-apps',
+      mode: 'disconnect',
+      revoke_error: 'revocation endpoint unavailable',
+      revoked: false
+    })
+
+    expect(disconnectOAuthProvider).toHaveBeenCalledWith('minimax-oauth', 'default')
+    expect(note.kind).toBe('warning')
+    expect(note.title).toBe('Local credentials removed — remote revocation failed')
+    expect(note.detail).toBe('revocation endpoint unavailable')
+    expect(note.message).toContain('MiniMax')
+    expect(note.message).toContain('https://example.com/connected-apps')
+    expect(note.action?.label).toBe('Manage connected apps')
+    note.action?.onClick()
+    expect(open).toHaveBeenCalledWith('https://example.com/connected-apps', '_blank', 'noopener,noreferrer')
+  })
+
+  it('omits the recovery action for a non-Google provider that returns no connections URL', async () => {
+    const note = await disconnectMiniMax({ mode: 'disconnect', revoked: false })
+
+    expect(note.kind).toBe('warning')
+    expect(note.message).toBe('Local sign-in for MiniMax was removed, but remote revocation failed.')
+    expect(note.action).toBeUndefined()
+  })
+
+  it('keeps the normal success notice when a sign-out result reports revoked: false', async () => {
+    const note = await disconnectMiniMax({ mode: 'sign_out', revoked: false })
+
+    expect(note.kind).toBe('success')
+    expect(note.title).toBe('Account removed')
+  })
+
+  it('lets the shared inline button size own the Google footer button layout', async () => {
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        {
+          disconnectable: true,
+          flow: 'pkce',
+          id: 'google-ai-ultra',
+          name: 'Google AI Ultra plan',
+          status: { email: 'ultra.user@example.com', has_refresh_token: true, logged_in: true }
+        }
+      ]
+    })
+
+    await renderProvidersSettings()
+
+    for (const name of ['Sign out on this device', 'Disconnect Google Account']) {
+      const button = await screen.findByRole('button', { name })
+      const classes = button.className.split(/\s+/)
+      // size="inline" already contributes h-auto/p-0; no local copies on top.
+      expect(classes.filter(c => c === 'h-auto')).toHaveLength(1)
+      expect(classes).not.toContain('px-0')
+      expect(classes).not.toContain('py-0')
+    }
   })
 })

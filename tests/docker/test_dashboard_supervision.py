@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 FINISH = REPO / "docker" / "s6-rc.d" / "dashboard" / "finish"
 
 

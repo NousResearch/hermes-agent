@@ -451,6 +451,7 @@ from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
 from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
+from tools.environments.base import get_sandbox_dir
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
@@ -847,8 +848,7 @@ def _media_delivery_denied_paths() -> list[Path]:
     # Native ``~``, an operator ``$HOME``, AND the account home a re-homed child keeps only in HERMES_REAL_HOME.
     real_home = _or_default(get_real_home, "", exc=(OSError, RuntimeError, ValueError))
     homes = dict.fromkeys(Path(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), real_home) if h)
-    # ...plus each ``{home}/home`` (``terminal.home_mode: profile``) and Docker sandbox home (MEDIA:/root/...).
-    from tools.environments.base import get_sandbox_dir  # creates the dir: a failure there means no sandbox homes
+    # ...plus each {home}/home (home_mode: profile) and Docker sandbox home; none if get_sandbox_dir() can't mkdir.
     sandbox_homes = _or_default(lambda: list((get_sandbox_dir() / "docker").glob("*/home")), [], exc=(OSError,))
     homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *sandbox_homes]))
     return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),

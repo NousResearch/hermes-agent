@@ -189,14 +189,16 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))
 
 
-def _pool_may_recover_from_rate_limit(pool) -> bool:
+def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool:
     """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
 
     Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
+    Asked for the failing *model*: a cooldown another model left on an entry does not stop it serving this one,
+    and the model-blind answer sent the turn to the fallback while a healthy entry sat idle (#120216).
 
     See issues #11314 and #13636.
     """
-    return pool is not None and pool.has_available() and len(pool.entries()) > 1
+    return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
 
 
 class _StreamErrorEvent(Exception):

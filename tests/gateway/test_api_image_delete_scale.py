@@ -159,6 +159,8 @@ def test_startup_image_collection_never_blocks_recovery(api, owner, monkeypatch)
     assert time.monotonic() - started < 2.0, 'startup recovery waited for the history scan'
     assert scheduled == ['queued']
     assert entered.wait(5.0), 'the startup sweep never ran'
+    recover_api_turns(api)  # an adapter reconnect re-runs recovery while the sweep still scans
+    assert sum(t.name == 'api-image-startup-sweep' and t.is_alive() for t in threading.enumerate()) == 1
     assert len(_remaining(planted)) == 3
     release.set()
     _join_startup_sweeps()

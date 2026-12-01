@@ -1,11 +1,13 @@
 """Trusted API preparation and observation of the canonical durable FIFO."""
 import asyncio
+import contextvars
 from contextvars import ContextVar
 from contextlib import contextmanager
 from functools import partial
 import hmac
 import json
 import re
+import threading
 import uuid
 
 from gateway.config import Platform
@@ -268,6 +270,11 @@ def recover_api_turns(adapter):
             recover_authority_api_turns(adapter, authority)
 
 
+# Profile dir -> the startup image sweep still running for that store (one in flight per store).
+_STARTUP_SWEEPS: dict = {}
+_STARTUP_SWEEPS_LOCK = threading.Lock()
+
+
 def _collect_unheld_api_images_off_loop(store):
     """Startup's retained-image sweep reads every transcript row (``_history_mentions``): on a large
     store that is minutes of CPU, and run inline it blocked the event loop past the liveness
@@ -275,35 +282,44 @@ def _collect_unheld_api_images_off_loop(store):
     Run it on a daemon thread instead, in the caller's owner scope (``copy_context`` carries the
     profile's home override). Concurrent turns are safe: ``release_unheld_media`` re-checks holders
     under the write lock, as the post-delete sweep in ``api_server`` already relies on; a store
-    failure is logged inside ``collect_unheld_api_images``."""
-    import contextvars
-    import threading
+    failure is logged inside ``collect_unheld_api_images``. An adapter reconnect re-runs recovery:
+    while this store's sweep is still running, it is not started again."""
     from gateway.session_ingress_media import collect_unheld_api_images
-    ctx = contextvars.copy_context()
-    threading.Thread(target=ctx.run, args=(collect_unheld_api_images, store),
-                     name='api-image-startup-sweep', daemon=True).start()
+    key = str(store.scope.profile_dir)
+    with _STARTUP_SWEEPS_LOCK:
+        running = _STARTUP_SWEEPS.get(key)
+        if running is not None and running.is_alive():
+            return
+        ctx = contextvars.copy_context()
+        sweep = _STARTUP_SWEEPS[key] = threading.Thread(
+            target=ctx.run, args=(collect_unheld_api_images, store), name='api-image-startup-sweep', daemon=True)
+    sweep.start()
 
 
 def recover_authority_api_turns(adapter, authority):
     import logging
     store = authority_persistence(authority)
-    _collect_unheld_api_images_off_loop(store)
-    from gateway.session_api_media import compact_settled_api_payloads
-    compact_settled_api_payloads(store)
-    targets = sorted(store.admissions.pending_targets(statuses=frozenset({'queued'}), principal_id='api'))
-    for sid in targets:
-        try:
-            ref = restore_api_session(authority, sid)
-            pending = store.admissions.list(session_id=sid)
-            if any(row.status == 'unknown' for row in pending):
-                continue
-            for row in pending:
-                if row.status == 'queued':
-                    check_api_turn(authority, ref, row.payload)
-            authority._schedule(ref)
-        except AuthorityRefusal as exc:
-            from gateway.session_local_recovery import _refused_check
-            logging.getLogger(__name__).warning('API session %s paused: %s', sid, _refused_check(exc))
+    try:
+        from gateway.session_api_media import compact_settled_api_payloads
+        compact_settled_api_payloads(store)
+        targets = sorted(store.admissions.pending_targets(statuses=frozenset({'queued'}), principal_id='api'))
+        for sid in targets:
+            try:
+                ref = restore_api_session(authority, sid)
+                pending = store.admissions.list(session_id=sid)
+                if any(row.status == 'unknown' for row in pending):
+                    continue
+                for row in pending:
+                    if row.status == 'queued':
+                        check_api_turn(authority, ref, row.payload)
+                authority._schedule(ref)
+            except AuthorityRefusal as exc:
+                from gateway.session_local_recovery import _refused_check
+                logging.getLogger(__name__).warning('API session %s paused: %s', sid, _refused_check(exc))
+    finally:
+        # Started after this pass's own reads: on a store without a pooled reader the scan holds the
+        # read path, and recovery here must not queue behind it.
+        _collect_unheld_api_images_off_loop(store)
 
 
 async def run_api_turn(adapter, *, approval_notify_callback=None, approval_session_key=None, **kwargs):

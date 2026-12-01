@@ -581,7 +581,7 @@ def gateway_lifecycle_block(
     Returns the JSON error string when blocked, else None.
     """
     from tools.environments.sandbox_scope import hosted_scope
-    from tools.process_registry import _is_supervised_gateway_process
+    from gateway.systemd_scope import _is_supervised_gateway_process
     from tools.terminal_tool import _resolve_command_cwd, get_session_cwd
 
     # A hosted command runs in the agent's remote sandbox, which cannot reach this gateway; the

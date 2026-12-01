@@ -64,7 +64,8 @@ def _db_returning(rows: dict) -> MagicMock:
     origin or chat, as on these rows)."""
     db = MagicMock()
     db.sessions.get.side_effect = (
-        lambda sid: SimpleNamespace(origin=None, chat_id=None, **rows[sid]) if sid in rows else None)
+        lambda sid: SimpleNamespace(origin=None, chat_id=None, as_session_row=lambda: dict(rows[sid]), **rows[sid])
+        if sid in rows else None)
     db.routing.route_retired.return_value = False
     return db
 

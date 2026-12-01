@@ -24,12 +24,13 @@ description: "如何向 Hermes Agent 添加新工具——schema、handler、注
 
 ## 概述
 
-添加一个工具涉及 **2 个文件**：
+添加一个工具涉及 **3 个文件**：
 
 1. **`tools/your_tool.py`** — handler、schema、check 函数、`registry.register()` 调用
-2. **`toolsets.py`** — 将工具名称添加到 `_HERMES_CORE_TOOLS`（或特定 toolset）
+2. **`tools/registry.py`** — 将模块名添加到 `_TOOL_MODULES`（启动时导入的工具模块列表）
+3. **`toolsets.py`** — 将工具名称添加到 `_HERMES_CORE_TOOLS`（或特定 toolset）
 
-任何包含顶层 `registry.register()` 调用的 `tools/*.py` 文件都会在启动时被自动发现——无需手动维护导入列表。
+如果 `tools/` 下某个文件在顶层调用了 `registry.register()` 却不在 `_TOOL_MODULES` 中，`just check` 会失败。
 
 ## 第一步：创建内置工具文件
 
@@ -135,9 +136,18 @@ _HERMES_CORE_TOOLS = [
 },
 ```
 
-## ~~第三步：添加发现导入~~（不再需要）
+## 第三步：登记模块
 
-包含顶层 `registry.register()` 调用的工具模块会由 `tools/registry.py` 中的 `discover_builtin_tools()` 自动发现。无需手动维护导入列表——只需在 `tools/` 中创建文件，启动时即可自动加载。
+将模块名添加到 `tools/registry.py` 的 `_TOOL_MODULES` 中：
+
+```python
+_TOOL_MODULES: tuple[str, ...] = (
+    ...
+    "tools.your_tool",
+)
+```
+
+`discover_builtin_tools()` 在启动时按顺序导入该列表中的模块，且只导入这些模块。如果某个注册了工具的模块不在列表中，`scripts/check_tool_discovery.py`（`just check` 的一部分）会失败。以包形式存在的工具从 `tools/<pkg>/tool.py` 注册，并登记为 `tools.<pkg>.tool`。
 
 ## 异步 Handler
 
@@ -155,7 +165,7 @@ registry.register(
     schema=WEATHER_SCHEMA,
     handler=lambda args, **kw: weather_tool_async(args.get("location", "")),
     check_fn=check_weather_requirements,
-    is_async=True,  # registry calls _run_async() automatically
+    is_async=True,  # registry calls run_async() automatically
 )
 ```
 

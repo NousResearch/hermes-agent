@@ -117,7 +117,7 @@ class TestHiddenCounterAccumulation:
             host._emit_focus_recovery_line()
 
         assert printer.call_count == 1
-        assert "/focus off" in printer.call_args[0][0]
+        assert "/verbose focus off" in printer.call_args[0][0]
         # Reset so the next turn starts from zero.
         assert host._focus_hidden_lines == 0
         assert host._focus_last_counted_tool is None

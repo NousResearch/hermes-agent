@@ -17,6 +17,7 @@ Two facts anchor this module:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import os
@@ -29,6 +30,10 @@ logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _snapshot: Optional[dict[str, str]] = None
+# This process's dotenv publication record when the snapshot froze. The launch ``.env``'s ``${VAR}``s
+# resolve against the snapshot with that output peeled back: by this record, as a later reload's no
+# longer matches the frozen values, applied to the snapshot as it is now, as it follows secret sources.
+_snapshot_dotenv_record: dict[str, tuple[Optional[str], str, int]] = {}
 # Per (profile home key, name): a secret-source write the frozen launch env holds — (source, value the
 # source put in the snapshot, the snapshot's value before the source's first write or None). Kept apart
 # from env_loader's ``os.environ`` write record on purpose: that record is dropped or retargeted whenever
@@ -43,12 +48,32 @@ def capture_launch_env() -> dict[str, str]:
     Called at activation, immediately before the first secondary home is registered as
     served — the last moment ambient env is provably the launch profile's.
     """
-    global _snapshot, _source_writes
+    global _snapshot, _snapshot_dotenv_record, _source_writes
     with _lock:
+        if _snapshot is not None:
+            return dict(_snapshot)
+    # The first capture holds the dotenv loader's publication lock (taken before ``_lock``, the order
+    # env_loader documents), so a ``.env`` reload can't land between the env copy and the record copy.
+    loader = sys.modules.get("hermes_cli.env_loader")  # not imported yet: nothing published
+    with loader.dotenv_publication_lock() if loader is not None else contextlib.nullcontext(), _lock:
         if _snapshot is None:
             _snapshot = dict(os.environ)
+            _snapshot_dotenv_record = loader.dotenv_publication_record() if loader is not None else {}
             _source_writes = _source_writes_held_by(_snapshot)
         return dict(_snapshot)
+
+
+def launch_template_env() -> dict[str, str]:
+    """What the launch ``.env``'s ``${VAR}``s resolve against in the frozen launch env (see
+    ``_snapshot_dotenv_record``). A name a secret source holds there (``_source_writes``, read with the
+    snapshot) is the source's value and is never peeled, even one equal to what the ``.env`` published."""
+    capture_launch_env()
+    with _lock:
+        snapshot = dict(_snapshot)
+        held = {name for (_home, name), rec in _source_writes.items() if snapshot.get(name) == rec[1]}
+        record = {name: rec for name, rec in _snapshot_dotenv_record.items() if name not in held}
+    loader = sys.modules.get("hermes_cli.env_loader")
+    return loader.dotenv_lookup_from(snapshot, record) if loader is not None else snapshot
 
 
 def _source_writes_held_by(snapshot: dict[str, str]) -> dict[tuple[str, str], tuple[str, str, Optional[str]]]:
@@ -133,7 +158,9 @@ def _servable_profile_homes() -> set:
     from hermes_constants import named_profile_has_servable_identity
     from hermes_cli.profiles import profiles_to_serve
 
-    homes = {Path(home).resolve() for name, home in profiles_to_serve(multiplex=True, include_standalone=True, include_parked=True)
+    # A profile a plugin runs elsewhere counts: the host serves it again as soon as it comes back.
+    homes = {Path(home).resolve() for name, home in profiles_to_serve(
+                 multiplex=True, include_standalone=True, include_parked=True, include_run_elsewhere=True)
              if name == "default" or named_profile_has_servable_identity(home)}
     homes.add(Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").resolve())
     return homes
@@ -202,7 +229,8 @@ def launch_terminal_env() -> dict[str, str]:
     return {k: v for k, v in capture_launch_env().items() if k.startswith("TERMINAL_")}
 
 
-def launch_secret_scope(launch_home: str | Path) -> dict[str, str]:
+def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[str, str]] = None,
+                        process_home: Optional[bool] = None) -> dict[str, str]:
     """The launch profile's secret mapping: its ``.env`` + external sources over the launch env
     (systemd / ``op run`` injection survives the fail-closed flip; a secondary never sees it because
     its scope is built from its own files only). Bound for EVERY launch-profile body, multiplexing or
@@ -217,6 +245,13 @@ def launch_secret_scope(launch_home: str | Path) -> dict[str, str]:
     not purely "stricter" for the launch tenant, it also changes which of the launch profile's own
     two values it sees. Env-only keys (systemd ``Environment=``, ``op run``, Compose) are unaffected:
     nothing in the files shadows them.
+
+    *template_env* is what the ``.env``'s ``${VAR}``s resolve against in place of the live env: the launch env
+    multiplexing froze (``launch_template_env``) for a caller that builds the mapping again later in a body (the
+    plugin host's launcher), which must not follow a write to the live env since the body bound, and passes
+    the same mapping to its child's env. *process_home* is ``build_profile_secret_scope``'s, for a caller that decided
+    *launch_home* is the launch profile's by another rule (the plugin host's launcher, by the key the
+    process remembered for its own path, where a renamed link no longer leads).
     """
     from agent.secret_scope import _is_global_env, build_profile_secret_scope
     from gateway.bridged_env import follow_bridged_env
@@ -224,7 +259,7 @@ def launch_secret_scope(launch_home: str | Path) -> dict[str, str]:
     # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
     # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
     follow_bridged_env(scope)
-    scope.update(build_profile_secret_scope(Path(launch_home)))
+    scope.update(build_profile_secret_scope(Path(launch_home), process_home=process_home, template_env=template_env))
     return scope
 
 
@@ -273,7 +308,7 @@ def launch_body() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def launch_profile_runtime_scope(launch_home: str | Path) -> Iterator[None]:
+def launch_profile_runtime_scope(launch_home: str | Path, *, prepared: Optional[tuple] = None) -> Iterator[None]:
     """Bind the launch profile's own runtime scope for one body: HERMES_HOME override naming the
     launch home, ``launch_secret_scope``, and its terminal policy over the frozen launch
     ``TERMINAL_*`` overlay. For hosts whose launch-profile bodies are not RPC sessions (the
@@ -284,13 +319,17 @@ def launch_profile_runtime_scope(launch_home: str | Path) -> Iterator[None]:
     plugin runtime bindings such as OMH's ``pre_tool_call`` gate, per-home slots keyed on the
     override), so a launch-profile turn without it was indistinguishable from no turn at all and
     every plugin hook it fired saw an unscoped process (#118538). Routed turns already bind theirs
-    (``gateway/run.py::_profile_runtime_scope``); the launch profile is a tenant like any other."""
+    (``gateway/run.py::_profile_runtime_scope``); the launch profile is a tenant like any other.
+
+    *prepared* is ``(secrets, terminal policy)`` from :func:`_prepare_launch_profile_runtime_scope`,
+    built in a worker so this bind reads no profile file; without it both are read here."""
     from agent.runtime_scope import bind_state, scope_for_profile
 
     home = Path(launch_home)
+    secrets, policy = prepared if prepared is not None else (launch_secret_scope(home), None)
     # Own home: secrets unstamped (no foreign-home stamp), terminal policy over the frozen overlay.
-    tokens = bind_state(scope_for_profile(home), secrets=launch_secret_scope(home), stamp_home=False,
-                        env_overlay=launch_terminal_env())
+    tokens = bind_state(scope_for_profile(home), secrets=secrets, stamp_home=False,
+                        env_overlay=None if policy is not None else launch_terminal_env(), terminal_policy=policy)
     try:
         yield
     finally:
@@ -350,9 +389,27 @@ def launch_profile_scope_if_multiplexed():
     return launch_profile_runtime_scope(get_process_hermes_home())
 
 
+def _prepare_launch_profile_runtime_scope(launch_home: Path) -> tuple:
+    """Worker half of :func:`async_launch_profile_scope_if_multiplexed`: enter the real launch scope
+    (one definition of how it is built) and return what it bound, ``(secrets, terminal policy)``."""
+    from agent.secret_scope import current_secret_scope
+    from tools.terminal_scope import get_terminal_scope
+    with launch_profile_runtime_scope(launch_home):
+        return current_secret_scope(), get_terminal_scope()
+
+
 @contextlib.asynccontextmanager
 async def async_launch_profile_scope_if_multiplexed():
-    """``async with`` twin of :func:`launch_profile_scope_if_multiplexed` (no I/O of its own: the
-    launch scope is rebuilt from already-hydrated sources, so there is nothing to move off-loop)."""
-    with launch_profile_scope_if_multiplexed():
+    """``async with`` twin of :func:`launch_profile_scope_if_multiplexed`. Building the launch scope
+    reads the launch home's ``.env`` and ``config.yaml``; those reads run in a worker thread and the
+    loop binds the prepared values, so they cannot hold the loop past the liveness watchdog
+    (#144883). Single-profile hosts bind nothing, as before."""
+    from agent.secret_scope import is_multiplex_active
+    if not is_multiplex_active():
+        yield
+        return
+    from hermes_constants import get_process_hermes_home
+    home = Path(get_process_hermes_home())
+    prepared = await asyncio.to_thread(_prepare_launch_profile_runtime_scope, home)
+    with launch_profile_runtime_scope(home, prepared=prepared):
         yield

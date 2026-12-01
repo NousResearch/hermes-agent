@@ -1,14 +1,17 @@
-"""scripts/check_tool_discovery.py: a tool registered where discovery never looks is flagged."""
+"""scripts/check_tool_discovery.py: the listed tool modules and the modules that register a tool must agree."""
 
 import subprocess
 from pathlib import Path
 
-from scripts.check_tool_discovery import unreached_registrations
+import pytest
+
+from scripts.check_tool_discovery import discovery_problems
 
 _REGISTERS = (
     "from tools.registry import registry\n"
     "registry.register(name='x', toolset='x', schema={}, handler=lambda *_a, **_k: '{}')\n"
 )
+_LIBRARY = "def helper():\n    return 1\n"
 
 
 def _tracked_tools(tmp_path: Path, files: dict[str, str]) -> Path:
@@ -21,28 +24,25 @@ def _tracked_tools(tmp_path: Path, files: dict[str, str]) -> Path:
     return tools_dir
 
 
-def test_registration_outside_tool_py_in_a_package_is_flagged(tmp_path):
+def test_flat_modules_and_package_tool_py_that_are_listed_pass(tmp_path):
     tools_dir = _tracked_tools(tmp_path, {
-        "__init__.py": "",
-        "flat_tool.py": _REGISTERS,
-        "pkg/__init__.py": "",
-        "pkg/tool.py": _REGISTERS,
-        "pkg/extra.py": _REGISTERS,
+        "__init__.py": "", "flat_tool.py": _REGISTERS, "helpers.py": _LIBRARY,
+        "pkg/__init__.py": "", "pkg/tool.py": _REGISTERS, "pkg/helpers.py": _LIBRARY,
     })
-    assert unreached_registrations(tools_dir) == [tools_dir / "pkg/extra.py"]
+    assert discovery_problems(tools_dir, ["tools.flat_tool", "tools.pkg.tool"]) == []
 
 
-def test_flat_modules_and_package_tool_py_pass(tmp_path):
-    tools_dir = _tracked_tools(tmp_path, {
-        "__init__.py": "",
-        "flat_tool.py": _REGISTERS,
-        "pkg/__init__.py": "",
-        "pkg/tool.py": _REGISTERS,
-        "pkg/helpers.py": "def helper():\n    return 1\n",
-    })
-    assert unreached_registrations(tools_dir) == []
-
-
-def test_package_tool_py_without_init_is_flagged(tmp_path):
-    tools_dir = _tracked_tools(tmp_path, {"__init__.py": "", "pkg/tool.py": _REGISTERS})
-    assert unreached_registrations(tools_dir) == [tools_dir / "pkg/tool.py"]
+@pytest.mark.parametrize("files, listed, problem", [
+    ({"new_tool.py": _REGISTERS}, [], "tools.new_tool: registers a tool at import but is not in"),
+    ({"pkg/__init__.py": "", "pkg/tool.py": _REGISTERS, "pkg/extra.py": _REGISTERS}, ["tools.pkg.tool"],
+     "tools.pkg.extra: registers a tool at import but is not in"),
+    ({"helpers.py": _LIBRARY}, ["tools.helpers"], "tools.helpers: listed in tools.registry._TOOL_MODULES but registers no tool"),
+    ({}, ["tools.gone_tool"], "tools.gone_tool: listed in tools.registry._TOOL_MODULES but registers no tool"),
+    ({"pkg/__init__.py": "", "pkg/extra.py": _REGISTERS}, ["tools.pkg.extra"],
+     "tools.pkg.extra: a tool in a package registers from <pkg>/tool.py"),
+    ({"pkg/tool.py": _REGISTERS}, ["tools.pkg.tool"], "tools.pkg.tool: its package has no __init__.py"),
+])
+def test_a_difference_between_the_list_and_the_registering_modules_is_reported(tmp_path, files, listed, problem):
+    tools_dir = _tracked_tools(tmp_path, {"__init__.py": "", **files})
+    problems = discovery_problems(tools_dir, listed)
+    assert len(problems) == 1 and problems[0].startswith(problem), problems

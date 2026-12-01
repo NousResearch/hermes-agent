@@ -19,8 +19,9 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
+from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
-from utils import atomic_json_write
+from utils import atomic_json_write, publish_new_file
 
 logger = logging.getLogger(__name__)
 
@@ -105,16 +106,27 @@ def hand_over_held_inbound(source: Any, target: Any) -> None:
 _to_thread = asyncio.to_thread
 
 
-async def cancel_task(task: Optional[asyncio.Task]) -> None:
-    """Cancel *task* and wait for it to unwind. ``None``/finished tasks are no-ops; awaiting the
-    current task would deadlock, so a self-cancel only requests cancellation. Exceptions the task
-    dies with are swallowed: at teardown nobody is left to handle them."""
+async def cancel_task(task: Optional[asyncio.Task], timeout: Optional[float] = None) -> bool:
+    """Cancel *task* and wait for it to unwind; True once it has. ``None``/finished tasks are no-ops;
+    awaiting the current task would deadlock, so a self-cancel only requests cancellation. Exceptions
+    the task dies with are swallowed: at teardown nobody is left to handle them.
+
+    With *timeout*, a task still running at the deadline (one that swallows cancellation, e.g. a
+    client reconnect loop) is detached and False returned, so it cannot wedge its owner's teardown."""
     if task is None or task.done():
-        return
+        return True
     task.cancel()
-    if task is not asyncio.current_task():
+    if task is asyncio.current_task():
+        return False
+    if timeout is None:
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
+        return True
+    try:
+        await asyncio.wait({task}, timeout=timeout)
+    finally:
+        task.add_done_callback(consume_detached_task_result)
+    return task.done()
 
 
 def tag_safe_display_name(value: Any) -> str:
@@ -304,9 +316,11 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
     # The handler's own gate runs under the scope its wrapper binds (``_standalone_scoped``: the launch
     # profile's once multi-profile hosting is active); ambient ``os.environ`` can differ from it then.
     launch_scope = getattr(runner, "_standalone_launch_scope", None)
+    muted = getattr(runner, "_mute_drops", None)
     try:
         with launch_scope() if callable(launch_scope) else contextlib.nullcontext():
-            verdict = bool(check(source))
+            # A /mute'd chat sees no typing or 👀 either: its message will be dropped too.
+            verdict = bool(check(source)) and not (callable(muted) and muted(event) is True)
     except Exception:
         logger.debug("Activity authorization probe failed; keeping typing/reactions", exc_info=True)
         verdict = True
@@ -490,26 +504,19 @@ def _read_or_create_log_hash_salt(home: Path) -> bytes:
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
             try:
                 os.link(temporary, path)
             except FileExistsError:
                 data = path.read_bytes()
-            except OSError:  # no hard links (Android SELinux, exFAT): exclusive create, first wins
-                data = _create_log_hash_salt_exclusive(path, data)
+            except (OSError, AttributeError):  # no hard links (Android SELinux/exFAT, Termux's Python has no os.link)
+                if not publish_new_file(temporary, path):
+                    data = path.read_bytes()
         finally:
             temporary.unlink(missing_ok=True)
     if len(data) != 32:
         raise ValueError("log hash salt is invalid")
-    return data
-
-
-def _create_log_hash_salt_exclusive(path: Path, data: bytes) -> bytes:
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return path.read_bytes()
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(data)
     return data
 
 
@@ -670,7 +677,7 @@ async def spoken_mention_clips(paths: list[str], patterns, *, adapter: Any = Non
     results: dict = {}
     try:
         async with _gate_stt_scope(adapter, source):
-            from tools.transcription_tools import is_stt_enabled
+            from speech.transcription.transcriber import is_stt_enabled
             enabled = stt_enabled_for_turn(getattr(adapter, "gateway_runner", None)) \
                 and _sender_may_use_bot(adapter, source) and await asyncio.to_thread(is_stt_enabled)
             for path in paths if enabled else ():
@@ -739,7 +746,7 @@ def compile_mention_patterns(raw, *, log_prefix: str, platform_label: str | None
                              logger_: logging.Logger | None = None) -> list[re.Pattern]:
     """Compile regex wake-word/mention patterns from config or env values.
 
-    * **Config-style** (dingtalk, telegram): pass ``platform_label``. ``raw`` must be a
+    * **Config-style** (telegram): pass ``platform_label``. ``raw`` must be a
       list or string (else warn + ``[]``); non-string entries skipped; info log on load.
     * **Wakeword-style** (photon, bluebubbles): pass ``defaults``. ``raw`` may be None
       (defaults), a string (JSON list or comma/newline separated), a list, or a scalar.
@@ -790,7 +797,7 @@ def compile_mention_patterns(raw, *, log_prefix: str, platform_label: str | None
 # ─── Fence-Aware Markdown Chunking ───────────────────────────────────────────
 # Shared core for gateway/stream_consumer.py (``prefer_paragraphs=False, balance_fences=True``),
 # paragraph mode (``prefer_paragraphs=True, balance_fences=False``, derived from the Yuanbao adapter,
-# now a plugin) and weixin (``greedy_pack_blocks``).
+# now a plugin) and plugin adapters such as Weixin (``greedy_pack_blocks``).
 
 
 def text_has_unclosed_fence(text: str) -> bool:
@@ -1142,13 +1149,13 @@ def is_discord_channel_obfuscated(channel) -> bool:
 
 def platform_http_client(**kwargs: Any) -> Any:
     """``httpx.AsyncClient`` for a platform adapter: connect-time SSRF validation
-    (``tools.url_safety.create_ssrf_safe_async_client``), every redirect hop re-checked
+    (``utils.url_safety.create_ssrf_safe_async_client``), every redirect hop re-checked
     (``gateway.platforms.base.ssrf_redirect_guard``, run before any caller ``response`` hooks) and the
     shared keepalive pool limits (``platform_httpx_limits()``; pass ``limits=None`` for httpx's
     defaults). Defaults ``timeout=30.0`` and ``follow_redirects=True``; other kwargs go to httpx."""
     from gateway.platforms._http_client_limits import platform_httpx_limits
     from gateway.platforms.base import ssrf_redirect_guard
-    from tools.url_safety import create_ssrf_safe_async_client
+    from utils.url_safety import create_ssrf_safe_async_client
     hooks = dict(kwargs.pop("event_hooks", None) or {})
     hooks["response"] = [ssrf_redirect_guard, *hooks.get("response", ())]
     kwargs.setdefault("timeout", 30.0)
@@ -1180,12 +1187,12 @@ def _sends_credentials(session: Any, kwargs: dict) -> bool:
 @contextlib.asynccontextmanager
 async def ssrf_checked_aiohttp_get(session: Any, url: str, *, first_hop_vetted: bool = False, **kwargs: Any):
     """``session.get(url)`` on an aiohttp session with every redirect hop checked by
-    ``tools.url_safety.async_is_safe_url``. aiohttp follows redirects by default, so a pre-flight
+    ``utils.url_safety.async_is_safe_url``. aiohttp follows redirects by default, so a pre-flight
     check alone lets a public URL 302 to loopback or cloud metadata. Raises ``ValueError`` on a
     blocked hop, a credential-bearing cross-origin hop, or too many redirects. ``first_hop_vetted``
     skips the check on ``url`` itself for a caller that vetted it another way (a host allowlist);
     redirect targets are always checked."""
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     # aiohttp spends one ``total`` across its own redirect loop and the body read; each hop here
     # is a fresh request, so the whole chain shares one deadline or ``total`` multiplies per hop.
     total = getattr(kwargs.get("timeout") or getattr(session, "timeout", None), "total", None)

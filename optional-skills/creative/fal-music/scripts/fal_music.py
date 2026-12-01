@@ -270,7 +270,7 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--lyrics", help="lyrics with [verse]/[chorus] structure tags (models with lyrics support)")
     p.add_argument("--duration", type=_positive_seconds, help="target length in seconds (clamped to the model's range)")
     p.add_argument("--seed", type=int, help="seed (models that declare one)")
-    p.add_argument("--negative-prompt", help="qualities to avoid (stable-audio-3 only)")
+    p.add_argument("--negative-prompt", help="qualities to avoid (stable-audio-3, lyria3, lyria3-pro)")
     p.add_argument("--instrumental", action="store_true", help="no vocals (elevenlabs-music, minimax-music-2.6)")
     p.add_argument("--loop", action="store_true", help="seamless loop (elevenlabs-sfx only)")
     p.add_argument("--dry-run", action="store_true", help="print the endpoint + payload and exit without calling fal")
@@ -293,7 +293,8 @@ def main(argv: Optional[list] = None) -> int:
     if a.dry_run:
         print(json.dumps({"endpoint": MODELS[a.model]["endpoint"], "payload": payload}, indent=2))
         return 0
-    output = a.output or os.path.join(os.getcwd(), f"fal-music-{a.model}.{MODELS[a.model]['ext']}")
+    # Absolute, so the printed path can go straight into a MEDIA: reply.
+    output = os.path.abspath(a.output or f"fal-music-{a.model}.{MODELS[a.model]['ext']}")
     print(json.dumps(generate(a.model, payload, output), indent=2))
     return 0
 

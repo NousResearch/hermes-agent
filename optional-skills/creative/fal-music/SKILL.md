@@ -81,7 +81,11 @@ fal's model API; the rest bill per fal's dashboard rate card.
 3. Turn the request into a style prompt. Genre, mood, tempo/BPM, instrumentation,
    vocal type, era, and "instrumental" when no vocals are wanted. The
    `songwriting-and-ai-music` skill's craft (structure tags, style painting)
-   transfers directly to `--lyrics` / `--prompt` here.
+   transfers directly to `--lyrics` / `--prompt` here. For a `seed-audio` scene,
+   write a script instead: each speaker's voice and emotion, the exact lines in
+   quotes, and the effects, with `[Ns-Ms]` marks. Those marks set the length
+   (the model has no `--duration`): a 10 s request ending at `[9s-10s]` came
+   back 10.00 s.
 4. Preview the payload, then generate:
    ```bash
    python "$SKILL_DIR/scripts/fal_music.py" --model elevenlabs-music \
@@ -109,7 +113,7 @@ fal's model API; the rest bill per fal's dashboard rate card.
      --prompt "heavy wooden door creaks open slowly, stone hallway reverb" --duration 4 -o door.mp3
    ```
 5. The script prints JSON with `output`, `url`, and any extra fields the endpoint
-   returned (`seed`, `duration`, `lyrics`). Return the file with `MEDIA:<absolute path of lofi.mp3>`
+   returned (`seed`, `duration`, `lyrics`). `output` is an absolute path; return the file as `MEDIA:<output>`
    and mention the seed when the model returned one so the user can iterate.
 6. Iterate by changing one thing at a time (prompt wording, duration, seed). For a
    longer piece than the model allows, generate sections and concatenate with
@@ -146,4 +150,5 @@ fal's model API; the rest bill per fal's dashboard rate card.
 - `python fal_music.py --list` prints all fourteen models.
 - `--dry-run` shows the exact endpoint + payload before any billable call.
 - After generation, `ffprobe -hide_banner out.mp3` reports a duration close to
-  the requested one (ElevenLabs/MiniMax may land ±10 %).
+  the requested one (ElevenLabs/MiniMax may land ±10 %); for `seed-audio`, compare
+  against the last timing mark and transcribe to confirm every line was spoken.

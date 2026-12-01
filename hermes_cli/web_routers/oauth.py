@@ -674,10 +674,11 @@ async def list_oauth_providers(profile: Optional[str] = None):
             providers.append({
                 "id": p["id"], "name": p["name"], "flow": p["flow"],
                 "cli_command": _external_process_cli_command(p["id"], p["cli_command"]),
-                "completion": p.get("completion", "provider"),
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
                 "disconnect_command": _oauth_provider_disconnect_command(p),
                 "disconnectable": disconnect_hint is None, "status": status, **p.get("card_extras", {}),
+                # Only a card that declares it carries `completion`; absent means `provider` (Desktop default).
+                **({"completion": p["completion"]} if p.get("completion") else {}),
             })
         return {"providers": providers}
 

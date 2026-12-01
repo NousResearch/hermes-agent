@@ -28,9 +28,10 @@ def test_agent_init_names_a_plugins_missing_dependencies_once_per_home(monkeypat
     said: list[str] = []
     monkeypatch.setattr(AIAgent, "_emit_startup_warning", lambda self, message: said.append(message))
 
-    for _ in range(2):  # the gateway builds an agent per message
+    # A cron run before the first chat only logs; then the gateway builds an agent per message.
+    for platform in ("cron", "cli", "cli"):
         AIAgent(model="test/model", api_key="test-key", base_url="http://127.0.0.1:9/v1", quiet_mode=True,
-                skip_context_files=True, skip_memory=True, platform="cli")
+                skip_context_files=True, skip_memory=True, platform=platform)
 
     assert len(said) == 1, said
     assert "lostdeps" in said[0] and "hermes-missing-package-for-test>=1" in said[0], said

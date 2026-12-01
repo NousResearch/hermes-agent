@@ -1,0 +1,20 @@
+name: qwen-limits
+repo: https://github.com/degin/hermes-qwen-limits
+sha: "1b43a6f776c69b8a7eeb6e39d8570ea1548e3a11"
+screenshots:
+  - https://raw.githubusercontent.com/degin/hermes-qwen-limits/1b43a6f776c69b8a7eeb6e39d8570ea1548e3a11/screenshots/qwen-limits.png
+title: Qwen limits
+description: >-
+  Read-only Hermes Desktop status-bar chip showing the Qwen Plus weekly agent quota used and a countdown to the weekly reset. Windows only: it reads the local Qwen desktop app session cookie (%APPDATA%\Qwen) to mint a short-lived web token, and calls only Qwen's own endpoints (auth.qwen.ai, sg-entitlement.qwen.com). Tokens stay in backend memory; only percentages and reset times reach the UI. No API key required.
+maintainer: degin
+tier: community
+category: desktop
+version: "1.0.0"
+requires_hermes: ">=0.22.5"
+platforms: [windows]
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

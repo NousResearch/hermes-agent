@@ -368,6 +368,25 @@ def test_scope_cli_rejects_unrelated_flags_without_running_steps(monkeypatch):
         assert ran == []
 
 
+def test_successful_migration_keeps_no_copy_of_an_env_it_never_touched(tmp_path, monkeypatch):
+    """A schema bump that leaves .env alone must not leave a plaintext .env.bak-* copy behind (#158376)."""
+    from hermes_cli.config import DEFAULT_CONFIG
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(
+        f"_config_version: {DEFAULT_CONFIG['_config_version'] - 1}\nmodel:\n  default: m\n", encoding="utf-8"
+    )
+    (home / ".env").write_text("SOME_TOKEN=value\n", encoding="utf-8")
+
+    result = step_migrate_config()
+
+    assert result["ok"] is True and "migrated" in result
+    assert list(home.glob(".env.bak-*")) == []
+    assert len(list(home.glob("config.yaml.bak-*"))) == 1, "the migrated config keeps its rollback copy"
+
+
 @pytest.mark.platforms("posix")
 def test_migration_backups_are_owner_only_even_from_a_world_readable_source(tmp_path, monkeypatch):
     """copy2 keeps the source mode, and migration backups outlive a successful run (#148317)."""

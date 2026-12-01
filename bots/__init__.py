@@ -12,3 +12,6 @@
 - ``failure_reasons``: typed failure-reason codes for bot turns and relay replies.
 - ``desktop``: the Bot Desktop, a per-profile headless Xfce screen over RFB.
 """
+from hermes_agent.compat.loaded_modules import rebind_loaded_modules
+
+rebind_loaded_modules(__name__)

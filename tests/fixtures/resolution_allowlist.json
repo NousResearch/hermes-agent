@@ -590,7 +590,7 @@
     "kind": "known_path_table"
   },
   {
-    "path": "browser/desktop_profile.py",
+    "path": "tools/bot_desktop/browser.py",
     "symbol": "_system_executable",
     "kind": "bare_which"
   },

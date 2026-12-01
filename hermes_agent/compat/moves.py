@@ -18,6 +18,7 @@ MOVES: dict[str, str] = {
     "tools.approval_yolo": "approval.yolo",
     "tools.bot_delivery_status": "bots.delivery_status",
     "tools.bot_desktop": "bots.desktop",
+    "tools.bot_desktop.browser": "browser.desktop_profile",
     "tools.bot_failure_reasons": "bots.failure_reasons",
     "tools.bot_live_delivery": "bots.live_delivery",
     "tools.bot_mode_dm": "bots.dm_delivery",

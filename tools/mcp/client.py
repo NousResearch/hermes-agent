@@ -520,6 +520,9 @@ _server_scope_keys: dict[Any, Optional[str]] = {}
 # Registry scopes that have adopted a live server connection. The owning scope above remains
 # authoritative for connection teardown; this set preserves visibility for shared connections.
 _server_tool_scopes: dict[Any, set] = {}
+# key -> {adopter scope: the owner's resolved identity digest that scope was admitted under}.
+# A foreign scope dispatches only while the connection still carries that identity (#133722).
+_server_adopted_identities: dict[Any, dict] = {}
 _server_connecting: set = set()
 _server_connect_errors: dict[Any, str] = {}
 # adopter scope -> server names whose shared connection an owner's scoped shutdown tore down;

@@ -482,7 +482,7 @@ def profile_matches_home(name: str, home: Path | None = None) -> bool:
         return False
 
 
-def _iter_named_profile_dirs(*, incomplete_only: bool = False) -> list[Path]:
+def _iter_named_profile_dirs(*, incomplete_only: bool = False, strict: bool = False) -> list[Path]:
     """Sorted valid named-profile dirs, either live or left by incomplete deletes.
 
     A dir is a profile only when it carries an identity marker (``named_profile_has_identity``):
@@ -491,7 +491,7 @@ def _iter_named_profile_dirs(*, incomplete_only: bool = False) -> list[Path]:
     shell into a "real" profile on the next ``hermes update`` (#95188, #94823, #99392).
     Incomplete deletes are shown only in the CLI recovery list, never served.
     A named profile's process denied the profiles folder (a backend a plugin runs elsewhere) sees
-    only its own, and none in the recovery list; any other process gets the error."""
+    only its own, and none in the recovery list; any other process, or a ``strict`` call, gets the error."""
     eligible = named_profile_delete_incomplete if incomplete_only else named_profile_is_live
     profiles_root = _get_profiles_root()
     try:
@@ -499,7 +499,7 @@ def _iter_named_profile_dirs(*, incomplete_only: bool = False) -> list[Path]:
             return []
         entries = sorted(profiles_root.iterdir())
     except PermissionError as denied:
-        # A denied backend sees the profile it runs; the recovery list of unfinished deletes is the host's.
+        if strict: raise  # else a denied backend sees its own profile; the unfinished-deletes list is the host's.
         own = own_profile_dir_when_unlistable(profiles_root, denied, live_only=True)
         return [] if incomplete_only else own
     return [

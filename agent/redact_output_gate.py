@@ -14,6 +14,8 @@ never an ALL-CAPS identifier, a placeholder, or a short literal).
 """
 import re
 
+from agent.redact_credential_stores import _LINE_NUMBER_GUTTER
+
 _CRED_KEYWORD = (
     r"(?:access[-_ ]?token|refresh[-_ ]?token|auth[-_ ]?token|session[-_ ]?token|"
     r"api[-_ ]?key|apikey|client[-_ ]?secret|secret|password|passwd|credential[s]?|private[-_ ]?key)"
@@ -37,3 +39,41 @@ def output_is_credential_dump(output: str) -> bool:
         if m and not _BARE_CONST_RE.match(m.group(1)) and not _PLACEHOLDER_RE.match(m.group(1)):
             return True
     return False
+
+
+
+# The labelled untyped/unquoted dump shape: ``db field password: <opaque>``.
+# ``_YAML_ASSIGN_RE``'s key anchor cannot cross the ``field``/``db field``
+# gutter (spaces), and ``redact_field_dumps._LABELLED_FIELD_RE`` deliberately
+# claims only typed or quoted values (its prose anchor must survive). This
+# pattern owns exactly the leftover intersection - untyped, UNQUOTED,
+# value-to-end-of-line - so the three passes stay disjoint. ``agent.redact``
+# applies it only under ``secret_file`` (secret context already established);
+# ``cfg_names`` is agent.redact's _YAML_CFG_NAMES (kept there to avoid a cycle).
+_LABELLED_DUMP_PREFIX = r"(?:db[ \t]{1,8})?field[ \t]{1,8}"
+
+
+def mask_labelled_untyped_yaml(text: str, mask, should_redact_assignment, cfg_names: str) -> str:
+    labelled_re = re.compile(
+        rf"(^[ \t]*+{_LINE_NUMBER_GUTTER}{_LABELLED_DUMP_PREFIX}"
+        rf"[A-Za-z0-9_.\-]*{cfg_names}[A-Za-z0-9_.\-]*+)"
+        r"(:[ \t]++)(?![\"'])"
+        r"([^\"'\s&][^\s&]*)"
+        r"[ \t]*\r?$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+    def _sub(m):
+        key, sep, value = m.groups()
+        # Opaque only: >=16 chars, not an ALL-CAPS placeholder, no leading
+        # ``<``/``$`` template marker, and at least one digit or separator -
+        # prose like ``debug: password is required`` never reaches the mask.
+        if len(value) < 16 or value.isupper() or value[0] in "<$":
+            return m.group(0)
+        if not any(ch.isdigit() or ch in "_." for ch in value):
+            return m.group(0)
+        if not should_redact_assignment(key, value, check_keyword=True):
+            return m.group(0)
+        return f"{key}{sep}{mask(value)}"
+
+    return labelled_re.sub(_sub, text)

@@ -148,6 +148,8 @@ _runtime_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 
 # Short TTL so rotated keys / base_url edits are picked up within 5 minutes.
 _RUNTIME_CACHE_TTL_SECONDS = 300.0
+# Marks a slot runtime whose api_key is the credential pool's current pick (not a pinned key).
+_POOL_OWNED_KEY = "_pool_owned_key"
 
 # Cap on concurrent reference calls (guards pathologically large presets).
 _MAX_REFERENCE_WORKERS = 8
@@ -268,6 +270,8 @@ def _slot_runtime(slot: dict[str, Any]) -> dict[str, Any]:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         rt = resolve_runtime_provider(requested=provider, target_model=model)
         out.update({k: rt[k] for k in ("base_url", "api_key", "api_mode") if rt.get(k)})
+        if rt.get("credential_pool") is not None and out.get("api_key"):
+            out[_POOL_OWNED_KEY] = True
         overrides = rt.get("request_overrides")
         extra_body = overrides.get("extra_body") if isinstance(overrides, dict) else None
         if isinstance(extra_body, dict) and extra_body:
@@ -279,6 +283,16 @@ def _slot_runtime(slot: dict[str, Any]) -> dict[str, Any]:
     with _runtime_cache_lock:
         _runtime_cache[cache_key] = (now, out)
     return out
+
+
+def _call_runtime(runtime: dict[str, Any]) -> dict[str, Any]:
+    """``call_llm`` kwargs of a slot runtime. A pool-picked key is left out so the auxiliary layer
+    selects it per call: the cached snapshot outlives a rotation by another process, and a pinned
+    key would also pin every retry after the auxiliary ladder rotated the pool. The snapshot keeps
+    the key for metadata lookups (pricing, context length)."""
+    if not runtime.get(_POOL_OWNED_KEY):
+        return runtime
+    return {k: v for k, v in runtime.items() if k not in ("api_key", _POOL_OWNED_KEY)}
 
 
 def _merge_slot_extra_body(slot_extra_body: Any, caller_extra_body: Any) -> Any:
@@ -454,14 +468,14 @@ def _run_reference(
                     task="moa_reference", messages=trimmed, temperature=temperature,
                     max_tokens=max_tokens,
                     timeout=reference_timeout, reasoning_config=_slot_reasoning_config(slot),
-                    extra_headers=initiator_headers, **runtime,
+                    extra_headers=initiator_headers, **_call_runtime(runtime),
                 )
         else:
             response = call_llm(
                 task="moa_reference", messages=trimmed, temperature=temperature,
                 max_tokens=max_tokens,
                 timeout=reference_timeout, reasoning_config=_slot_reasoning_config(slot),
-                extra_headers=initiator_headers, **runtime,
+                extra_headers=initiator_headers, **_call_runtime(runtime),
             )
         output_text = _extract_text(response) or "(empty response)"
         acct = _RefAccounting(*_price_reference_response(response, slot, runtime), messages=trimmed, output=output_text, **trace_fields)
@@ -980,7 +994,7 @@ def aggregate_moa_context(
         # reads it back and a marker would only pay a cache write (is_one_shot_request).
         synthesis = _extract_text(call_llm(
             task="moa_aggregator", messages=[{"role": "user", "content": synth_prompt}], temperature=aggregator_temperature,
-            reasoning_config=_aggregator_reasoning_config(aggregator), **agg_runtime,
+            reasoning_config=_aggregator_reasoning_config(aggregator), **_call_runtime(agg_runtime),
         ))
     except Exception as exc:
         logger.warning("MoA aggregator model %s failed: %s", agg_label, exc)
@@ -1254,7 +1268,7 @@ class MoAChatCompletions:
             call_llm, task="moa_aggregator", temperature=prepared["aggregator_temperature"],
             max_tokens=api_kwargs.get("max_tokens"), tools=tools, extra_body=agg_extra_body,
             reasoning_config=_aggregator_reasoning_config(aggregator),  # same policy as direct create()
-            **stream_kwargs, **agg_runtime,
+            **stream_kwargs, **_call_runtime(agg_runtime),
         )
         self.last_aggregator_attempt = attempt_facts({"messages": agg_messages, "tools": tools, "extra_body": agg_extra_body})
         try:

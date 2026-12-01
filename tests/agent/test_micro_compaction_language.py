@@ -35,3 +35,19 @@ def test_micro_summary_prompt_keeps_the_users_language():
     prompt = "\n".join(m["content"] for m in request)
     assert _SECTION_INSTRUCTIONS[True]["language"].strip() in prompt
     assert "请帮我修复第5个解析错误" in prompt
+
+
+def test_a_skill_invocations_reference_is_what_the_user_typed():
+    """A ``/skill`` turn's content starts with the English activation note and skill body: the
+    400-char reference must come from the user's own instruction, not that preamble."""
+    from agent.skill_commands import _build_skill_message
+
+    cc = ContextCompressor(model="test-model", threshold_percent=0.75, protect_first_n=1, protect_last_n=2,
+                           quiet_mode=True, config_context_length=40960, provider="test")
+    invoked = _build_skill_message(
+        {"name": "parser-fix", "content": "Follow these English steps carefully. " * 40}, None,
+        '[IMPORTANT: The user has invoked the "parser-fix" skill, indicating they want you to follow its '
+        "instructions. The full skill content is loaded below.]", user_instruction="请帮我修复解析错误")
+    reference = cc._micro_language_reference([{"role": "user", "content": invoked}])
+    assert "请帮我修复解析错误" in reference
+    assert "English steps" not in reference

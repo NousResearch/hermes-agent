@@ -90,3 +90,37 @@ def test_a_failed_staleness_read_skips_the_cycle_and_frees_the_lock(tmp_path, mo
         agent.close()
 
     assert (skipped, summary.call_count) == (0, 1)
+
+
+def test_history_from_the_gateway_loader_is_checked_too(tmp_path, monkeypatch):
+    """The gateway's live-replay loader (``SessionStore.load_transcript``) stamps no ``_row_id``: the
+    check must still find the loser's pre-commit history stale by the identities every load restores."""
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    store = storage_handle(tmp_path)
+    sid = "gateway-loaded-session"
+    seed_session(store, sid, "telegram", model="test/model")
+    seed_messages(store, sid, *(
+        {"role": role, "content": f"{role} message {i} {FILLER}"}
+        for i in range(10) for role in ("user", "assistant")))
+    sessions = SessionStore(config=GatewayConfig(), sessions_dir=tmp_path / "sessions")
+    sessions._db, sessions._persistence_beside = store, lambda pinned: pinned
+    winner, loser = _agent(store, sid), _agent(store, sid)
+    stale = sessions.load_transcript(sid)
+    assert stale and not any("_row_id" in m for m in stale)
+    try:
+        with patch.object(winner.context_compressor, "_generate_summary", return_value="FIRST SUMMARY"):
+            winner._compress_context(sessions.load_transcript(sid), "sys", approx_tokens=80_000, trigger="pre_api")
+        with patch.object(loser.context_compressor, "_generate_summary", return_value="SECOND SUMMARY") as summary:
+            loser._compress_context(stale, "sys", approx_tokens=80_000, trigger="post_tool")
+        fresh = sessions.load_transcript(sid)  # a holder that loaded after the commit still compacts
+        with patch.object(loser.context_compressor, "_generate_summary", return_value="THIRD SUMMARY") as current:
+            loser._compress_context(fresh, "sys", approx_tokens=80_000, force=True)
+    finally:
+        winner.close()
+        loser.close()
+
+    assert summary.call_count == 0
+    assert current.call_count == 1

@@ -12,10 +12,11 @@ function usePointerPull(ref: RefObject<HTMLElement | null>) {
   useEffect(() => {
     const wing = ref.current
 
-    if (!wing || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    if (!wing) {
       return
     }
 
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     let frame = 0
 
     const rest = () => {
@@ -44,10 +45,22 @@ function usePointerPull(ref: RefObject<HTMLElement | null>) {
       })
     }
 
-    window.addEventListener('pointermove', move, { passive: true })
+    // The preference can change while the wing is up, so follow it instead of reading it once.
+    const follow = () => {
+      if (reduced?.matches) {
+        window.removeEventListener('pointermove', move)
+        rest()
+      } else {
+        window.addEventListener('pointermove', move, { passive: true })
+      }
+    }
+
+    follow()
+    reduced?.addEventListener('change', follow)
     document.documentElement.addEventListener('pointerleave', rest)
 
     return () => {
+      reduced?.removeEventListener('change', follow)
       window.removeEventListener('pointermove', move)
       document.documentElement.removeEventListener('pointerleave', rest)
       rest()

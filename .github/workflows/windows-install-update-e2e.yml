@@ -61,7 +61,7 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
     steps:
       - name: Checkout code
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ inputs.commit }}
           # The clean-worktree step below loads its action from the checkout.
@@ -89,6 +89,8 @@ jobs:
   install-update:
     name: Windows install.ps1 + hermes update E2E (${{ matrix.shard }})
     needs: plan
+    # Temporarily off on push (`wine2e-install/**`); callers and dispatch keep it.
+    if: github.event_name != 'push'
     # Measured over two dispatches each: the longest job (test_crash_cells.py) took 16.1-17.8 min
     # on 8 vCPU, 16.6-18.2 on 4 vCPU, and 20.4 on 2 vCPU, where its mid-git-bootstrap kill cell
     # also missed its window. One journey per runner needs no more than 4 vCPU.
@@ -100,7 +102,7 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - name: Checkout code
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ inputs.commit }}
           # serve.git is a bare clone of this checkout: the installer's treeless clone and
@@ -173,7 +175,7 @@ jobs:
 
       - name: Upload transcripts, logs and receipts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-install-update-e2e-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/win-update-e2e

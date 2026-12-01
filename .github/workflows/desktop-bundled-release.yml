@@ -279,7 +279,7 @@ jobs:
       channel-request-sha256: ${{ ((inputs.disposable_channel != '' || inputs.channel != '') && steps.allocate.outputs.channel_request_sha256) || '' }}
       disposable-run: ${{ (inputs.disposable_channel != '' && github.run_id) || inputs.disposable_run || '' }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ (inputs.build_commit != '' || inputs.channel != '' || inputs.release-phase != '') && github.sha || inputs.tag }}
           # Full checkout, always. Commit admission (require_pushed) needs the
@@ -493,7 +493,7 @@ jobs:
       # Check out the SHA the validate job admitted — never the tag ref,
       # which a force-push can move between jobs. This is the privileged
       # (release-signing) build; it must run the reviewed bytes.
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
           fetch-depth: ${{ (inputs.build_commit != '' || needs.validate.outputs.channel-build != '') && 1 || 0 }}
@@ -503,7 +503,7 @@ jobs:
 
       - name: Check out trusted channel controller
         if: needs.validate.outputs.channel-build != ''
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ github.sha }}
           path: .build/channel-controller
@@ -609,7 +609,7 @@ jobs:
 
       - name: Azure login (OIDC)
         if: vars.AZURE_CLIENT_ID != '' && inputs.skip-signed != true
-        uses: azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -744,7 +744,7 @@ jobs:
         # build code can never tamper with controller scripts or spoof sidecar metadata.
         id: commit_artifact
         if: inputs.release-phase == 'candidate' && startsWith(inputs.tag, 'commit.')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: commit-claim-${{ matrix.target.label }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -835,7 +835,7 @@ jobs:
       DOWNLOAD_PATH: staged-artifacts
       STAGE_INCLUDES: --include *.msix --include metadata-windows-x64.json
     steps: &stage-commit-steps
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -855,7 +855,7 @@ jobs:
             exit 1
           fi
       - name: Download commit claim artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           artifact-ids: ${{ env.COMMIT_ARTIFACT_ID }}
           merge-multiple: true
@@ -1036,7 +1036,7 @@ jobs:
       # Check out the SHA the validate job admitted — never the tag ref,
       # which a force-push can move between jobs. This is the privileged
       # (release-signing) build; it must run the reviewed bytes.
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
           # Channel/commit builds derive versions from the request/env, not
@@ -1052,7 +1052,7 @@ jobs:
         if: >-
           needs.validate.outputs.channel-build != ''
           || (inputs.release-phase == 'candidate' && inputs.build_commit == '' && inputs.channel == '')
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ github.sha }}
           path: .build/channel-controller
@@ -1354,7 +1354,7 @@ jobs:
       - name: Upload commit claim artifacts for staging
         id: commit_artifact
         if: inputs.release-phase == 'candidate' && startsWith(inputs.tag, 'commit.')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: commit-claim-${{ matrix.target.label }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -1477,7 +1477,7 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends git ca-certificates
 
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
           fetch-depth: 0
@@ -1679,7 +1679,7 @@ jobs:
       CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
       CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ startsWith(inputs.tag, 'commit.') && github.sha || needs.validate.outputs.sha }}
           # Claim custody is re-checked in place: full history and the tags.
@@ -1913,7 +1913,7 @@ jobs:
     steps:
       # Full checkout: stage-msixbundle.mjs imports ./msix-shared.mjs and the
       # job runs it with no checkout at all today — ERR_MODULE_NOT_FOUND.
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           # Channel and commit-claim assembly/receipt code stays at the trusted controller
           # so pre-PR commits remain compatible and unreviewed commits never own assembly code.
@@ -1984,7 +1984,7 @@ jobs:
 
       - name: Azure login (OIDC)
         if: inputs.skip-signed != true
-        uses: azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -2118,7 +2118,7 @@ jobs:
       CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
       CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ github.sha }}
           # require_pushed proves commit-build ancestry from local history;
@@ -2174,7 +2174,7 @@ jobs:
       CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
     steps:
       # Use the admitted commit, not a tag that can move after validation.
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
           fetch-depth: 0
@@ -2183,7 +2183,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out controller Termux build action
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ github.sha }}
           path: .build/termux-action
@@ -2308,6 +2308,151 @@ jobs:
           python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
             --name termux --root termux-build --include 'deb/*.deb' --include 'apt/**/*' --include 'metadata-*.json'
 
+  publish-win32-updater:
+    name: Publish the tested Windows canary bundle
+    needs: [validate, assemble-win32-bundle, smoke-win32-arm64, smoke-win32-x64]
+    if: >-
+      !cancelled() && inputs.build_commit == '' && inputs.channel == '' && inputs.upload_release == true
+      && inputs.release-phase == ''
+      && needs.validate.outputs.win32-arm64 == 'true' && needs.validate.outputs.win32-x64 == 'true'
+      && needs.validate.outputs.win32-bundle == 'true'
+      && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
+      && needs.assemble-win32-bundle.result == 'success'
+      && needs.smoke-win32-arm64.result == 'success' && needs.smoke-win32-x64.result == 'success'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 15
+    concurrency:
+      group: win32-updater-feed-canary
+      cancel-in-progress: false
+    env:
+      HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
+      HERMES_DESKTOP_VARIANT: bundled
+      RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: ./.github/actions/setup-pm
+        with:
+          toolchain: all
+          cache-python: false
+          cache-node: false
+      - name: Retrieve the tested universal bundle
+        shell: bash
+        run: |
+          python -m scripts.releases.handoff fetch --tag "$HERMES_PAYLOAD_TAG" --commit "$RELEASE_COMMIT" \
+            --name windows-universal --root staged --include 'HermesBundled-*-win.msixbundle'
+      - name: Publish identical tested bytes without rebuilding
+        shell: bash
+        run: |
+          node --input-type=module -e '
+            import identity from "./apps/desktop/product-identity.cjs";
+            import { appIdentity, OUT_OF_STORE_PUBLISHER } from "./scripts/msix-shared.mjs";
+            const build = appIdentity(process.cwd() + "/apps/desktop");
+            console.log(JSON.stringify({identity: identity.msixAppIdWithOrg, publisher: OUT_OF_STORE_PUBLISHER, version: build.version}));
+          ' > staged/expected-identity.json
+          python - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          from scripts.bundles.release_artifacts import main, single
+          expected = json.loads(Path('staged/expected-identity.json').read_text(encoding='utf-8'))
+          bundle = single(Path('staged').glob('HermesBundled-*-win.msixbundle'))
+          # The handoff binds the assembly filename and bytes. Never recompute
+          # its revision against stable tags that can change after native smoke.
+          match = re.fullmatch(r'HermesBundled-(\d+\.\d+\.\d+\.\d+)-win\.msixbundle', bundle.name)
+          if not match:
+              raise ValueError('Missing assembly version in receipt-bound bundle name')
+          version = match[1]
+          if (any(str(int(part)) != part or int(part) > 65535 for part in version.split('.'))
+                  or version != expected['version']):
+              raise ValueError('Assembly version differs from the admitted build identity')
+          # publish-appinstaller compares this version to the baked envelope.
+          main(['publish-appinstaller', '--root', 'staged', '--bundle', str(bundle),
+                '--tag', os.environ['HERMES_PAYLOAD_TAG'], '--variant', 'bundled',
+                '--identity', expected['identity'], '--publisher', expected['publisher'],
+                '--version', version])
+          PY
+
+  # ── macOS updater channel (REAL) ───────────────────────────────────────────
+  # Turns the arm64 feed yml (arm64-stable-mac.yml / arm64-canary-mac.yml)
+  # into releases/darwin/<channel>/<channel>-mac.yml via
+  # scripts/releases/r2.py finalize. The binaries were staged by the build
+  # leg (releases/tag/<tag>/); the feed POINTER is written here, last, only
+  # after the darwin leg and its smoke are green — a failed leg can never
+  # publish the channel. The concurrency group is scoped to the channel so two
+  # dispatches for the same channel serialize their feed writes (r2-release
+  # finalize also refuses backward publication); stable and canary still
+  # publish in parallel by design (distinct feed files).
+
+  publish-darwin-updater:
+    name: Publish the macOS updater feed
+    needs: [validate, build-darwin-arm64, smoke-darwin-arm64]
+    if: >-
+      !cancelled() && inputs.build_commit == '' && inputs.channel == '' && inputs.upload_release == true
+      && inputs.release-phase == ''
+      && needs.validate.outputs.darwin-arm64 == 'true'
+      && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
+      && needs.build-darwin-arm64.result == 'success'
+      && needs.smoke-darwin-arm64.result == 'success'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 15
+    concurrency:
+      group: darwin-updater-feed-${{ needs.validate.outputs.channel }}
+      cancel-in-progress: false
+    env:
+      HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
+        with:
+          # Privileged job: pin to the SHA validate admitted, not the tag.
+          ref: ${{ needs.validate.outputs.sha }}
+
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+
+      - name: Retrieve macOS feed inputs from R2
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+        run: |
+          python -m scripts.releases.handoff fetch --tag "$HERMES_PAYLOAD_TAG" --commit "$RELEASE_COMMIT" \
+            --name darwin-arm64 --root staged --include '*-mac.yml'
+
+      - name: Assert the arm64 feed is present
+        shell: bash
+        # finalize validates *-mac.yml (feed-side); here we fail fast if the
+        # leg never produced its yml.
+        run: |
+          shopt -s nullglob
+          ymls=(staged/*-mac.yml)
+          if [ ${#ymls[@]} -ne 1 ] || [ "$(basename "${ymls[0]}" | cut -d- -f1)" != arm64 ]; then
+            echo "::error::expected exactly the arm64 feed yml in the staged artifacts, found ${#ymls[@]}: ${ymls[*]}"
+            exit 1
+          fi
+          echo "staged feed: ${ymls[*]}"
+
+      - name: Finalize the macOS updater feeds
+        # Writes releases/darwin/<channel>/<channel>-mac.yml pointing at the
+        # already-staged /releases/tag/<tag>/ binaries. Immutable objects
+        # referenced by the feed are verified before the pointer uploads
+        # (feed-side); the pointer upload is the last write of the run.
+        shell: bash
+        run: |
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.r2 finalize --tag "$HERMES_PAYLOAD_TAG" --dir staged
+
   termux-deb-commit:
     name: Build the termux .deb (aarch64, commit)
     # Read-only cache token, no GHCR push permission, and no APT GPG signing key:
@@ -2338,7 +2483,7 @@ jobs:
       CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
       CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
           fetch-depth: 1
@@ -2347,7 +2492,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out controller Termux build action
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ github.sha }}
           path: .build/termux-action
@@ -2389,12 +2534,95 @@ jobs:
       - name: Upload commit claim artifacts for staging
         id: commit_artifact
         if: inputs.release-phase == 'candidate' && startsWith(inputs.tag, 'commit.')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: commit-claim-termux-${{ github.run_id }}-${{ github.run_attempt }}
           path: termux-build/deb/*.deb
           if-no-files-found: error
           retention-days: 7
+
+  builds-pending:
+    name: Mark the builds table as in progress
+    needs: validate
+    # Pairs with builds-table: a pending page nothing finalizes must not be written.
+    if: >-
+      inputs.build_commit == '' && inputs.upload_release == true
+      && (needs.validate.outputs.all-jobs == 'true' || needs.validate.outputs.canary-table-selected == 'true')
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - name: Render the placeholder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if ! gh release view "$HERMES_PAYLOAD_TAG" >/dev/null 2>&1; then
+            echo "::error::no release exists for $HERMES_PAYLOAD_TAG — cannot mark the builds table"
+            exit 1
+          fi
+          python3 scripts/render-builds-table.py \
+            --tag "$HERMES_PAYLOAD_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pending-run-url "$RUN_URL"
+
+  builds-table:
+    name: Render the release builds table
+    needs:
+      [
+        validate,
+        build-win32-x64,
+        build-win32-arm64,
+        build-darwin-arm64,
+        assemble-win32-bundle,
+        smoke-darwin-arm64,
+        smoke-win32-arm64,
+        smoke-win32-x64,
+        publish-win32-updater,
+        publish-darwin-updater,
+        termux-deb
+      ]
+    # Failed builds still get a per-tag diagnostic page. The renderer only
+    # advances the channel landing page when every prerequisite succeeded.
+    if: |
+      always() && inputs.build_commit == '' && inputs.channel == '' && inputs.upload_release == true && inputs.release-phase == ''
+      && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
+      && (needs.validate.outputs.all-jobs == 'true' || needs.validate.outputs.canary-table-selected == 'true')
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
+        with:
+          # Privileged job: pin to the SHA validate admitted. A bare checkout
+          # here would land on the dispatch branch, not the release bytes.
+          ref: ${{ needs.validate.outputs.sha }}
+      - name: Render
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
+          RELEASE_NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+        run: |
+          python3 scripts/render-builds-table.py \
+            --tag "$HERMES_PAYLOAD_TAG" --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL"
+
+      # publish-canary consumes this job's result even when rendering succeeds for a failed build.
+      - name: Preserve release success gate
+        env:
+          RELEASE_NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from scripts.releases.stable import require_success
+          needs = json.loads(os.environ['RELEASE_NEEDS'])
+          require_success(needs, list(needs))
+          PY
 
   stage-commit-termux:
     name: stage termux commit claim
@@ -2458,7 +2686,7 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           # Runs from the admitted commit so the renderer matches the built bytes.
           ref: ${{ needs.validate.outputs.sha }}
@@ -2513,7 +2741,7 @@ jobs:
       CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
       CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
       - uses: ./.github/actions/setup-pm
@@ -2549,7 +2777,7 @@ jobs:
       MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
       MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
       - uses: ./.github/actions/setup-pm
@@ -2600,7 +2828,7 @@ jobs:
       ]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ github.sha }}
       - name: Require every phase job

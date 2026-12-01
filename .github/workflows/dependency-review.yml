@@ -1,0 +1,34 @@
+name: Dependency review
+
+# Per-PR diff of dependency changes: fails when a newly added or bumped package
+# has a known vulnerability at moderate severity or higher. Runs only when a
+# dependency manifest changes. Requires the dependency graph to be enabled in
+# the repository settings.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - uv.lock
+      - pnpm-lock.yaml
+      - pyproject.toml
+      - package.json
+      - '**/package.json'
+      - '**/pnpm-lock.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+          comment-summary-in-pr: never

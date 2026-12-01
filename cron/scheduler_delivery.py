@@ -656,7 +656,9 @@ def _resolve_single_delivery_target(
     token (``all``) rather than written by the user; broadcast expansions carry no mirror
     provenance (fan-out is never continuable), while a user-written bare platform token is a
     deliberate home-channel address and gets the ``home`` tag. ``skipped`` collects the error of
-    each saved home the origin fallback passed over because its platform plugin is not loaded."""
+    each saved home the origin fallback passed over because its platform plugin is not loaded.
+    Control characters are stripped from the target before it reaches logs or run results."""
+    deliver_value = deliver_value.replace("\r", " ").replace("\n", " ")
     origin = _resolve_origin(job)
     if deliver_value == "local":
         return None
@@ -1790,9 +1792,11 @@ def _unresolved_delivery_outcome(job: dict, for_failure: bool, skipped: list) ->
             # so failing here would make every CLI `deliver=origin` (or auto-detect) job emit a spurious "no
             # delivery target resolved" error on every run (#43014). The output is still persisted in
             # last_output for `cron list`/resume.
+            # Job name falls back to the prompt prefix (cron/jobs.py::_normalize_job_record), so the
+            # id is the only safe identifier to log here.
             "Job '%s': deliver=origin but no origin or home channels — "
             "skipping delivery (output saved in last_output)",
-            job.get("name", job.get("id", "?")))
+            job.get("id", "?"))
         return None
     msg = "; ".join([f"no delivery target resolved for deliver={deliver_value}", *skipped])
     logger.warning("Job '%s': %s", job["id"], msg)
@@ -1917,7 +1921,7 @@ def _deliver_result(
         return msg
 
     for error in skipped:
-        logger.warning("Job '%s': %s", job["id"], error)
+        logger.warning("Job %r: %r", job["id"], error)
     delivery_errors = list(skipped)
     reached = 0  # targets that received the text (bot chat / room / local count when error-free)
     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop

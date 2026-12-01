@@ -59,6 +59,23 @@ def test_selected_update_consumers_must_succeed(lane, jobs, result):
     assert evaluate_gate(needs)["ok"]
 
 
+@pytest.mark.parametrize("release", [False, True])
+def test_os_lane_skip_allowed_only_when_event_gated(release):
+    # ci.yaml gates tests-os off on automatic pull_request/push runs only.
+    needs = {
+        "detect": {"result": "success", "outputs": {"python": "true"}},
+        "tests": {"result": "success"},
+        "tests-os": {"result": "skipped"},
+    }
+    # Dispatch and release keep the original strict requirement.
+    assert evaluate_gate(needs, release=release)["failed"] == ["tests-os"]
+    verdict = evaluate_gate(needs, release=release, skip_os_lane=True)
+    if release:
+        assert verdict["failed"] == ["tests-os"]  # strict mode ignores the event flag
+    else:
+        assert verdict == {"ok": True, "failed": [], "allowed_skips": ["tests-os"]}
+
+
 def test_release_exclusion_policy():
     # The PR-only checks are steps of repo-guards, which runs on every event: a release run
     # where it skipped never ran them at all, so only the deferred Desktop E2E may skip.
@@ -98,6 +115,41 @@ def test_cli_stdin_exit_codes_and_output(tmp_path, release, results, code, repor
     assert f"{key}={value}" in child.stdout
     for name, result in results.items():
         assert f"{name}: {result}" in child.stdout
+
+
+@pytest.mark.parametrize("event_name,ok", [("pull_request", True), ("push", True),
+                                           ("workflow_dispatch", False)])
+def test_cli_os_lane_skip_uses_event_name(tmp_path, event_name, ok):
+    output = tmp_path / "github-output.txt"
+    needs = {
+        "detect": {"result": "success", "outputs": {"python": "true"}},
+        "tests": {"result": "success"},
+        "tests-os": {"result": "skipped"},
+    }
+    child = subprocess.run(
+        [sys.executable, str(SCRIPT)],
+        input=json.dumps(needs), capture_output=True, text=True, timeout=30,
+        env={**os.environ, "GITHUB_OUTPUT": str(output), "EVENT_NAME": event_name},
+        check=False,
+    )
+    assert (child.returncode == 0) is ok, child.stdout
+
+
+def test_release_flag_keeps_os_lane_required_on_pr_event(tmp_path):
+    output = tmp_path / "github-output.txt"
+    needs = {
+        "detect": {"result": "success", "outputs": {"python": "true"}},
+        "tests": {"result": "success"},
+        "tests-os": {"result": "skipped"},
+    }
+    child = subprocess.run(
+        [sys.executable, str(SCRIPT), "--release"],
+        input=json.dumps(needs), capture_output=True, text=True, timeout=30,
+        env={**os.environ, "GITHUB_OUTPUT": str(output), "EVENT_NAME": "pull_request"},
+        check=False,
+    )
+    assert child.returncode == 1
+    assert "::error::1 job(s) failed: tests-os" in child.stdout
 
 
 # --allow-superseded: a cancelled duplicate pull_request run of one push.

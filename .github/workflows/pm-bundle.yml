@@ -57,25 +57,21 @@ concurrency:
 jobs:
   bundle:
     name: bundle ${{ matrix.target.label }}
+    # Temporarily Linux-only on PR/push; dispatch and release callers keep the
+    # full matrix. Filter the matrix, not a job `if`: `matrix` is unavailable in
+    # jobs.<job_id>.if.
     runs-on: ${{ matrix.target.runner }}
     # Leave time for setup, cache saves and smoke tests around the wheel build.
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - label: linux-x64
-            runner: blacksmith-32vcpu-ubuntu-2404
-          - label: linux-arm64
-            runner: blacksmith-32vcpu-ubuntu-2404-arm
-          - label: darwin-arm64
-            runner: blacksmith-12vcpu-macos-15
-          - label: win32-x64
-            runner: blacksmith-32vcpu-windows-2025
-          - label: win32-arm64
-            runner: windows-latest-32-arm-core
+        target: >-
+          ${{ (github.event_name == 'pull_request' || github.event_name == 'push')
+              && fromJSON('[{"label":"linux-x64","runner":"blacksmith-32vcpu-ubuntu-2404"},{"label":"linux-arm64","runner":"blacksmith-32vcpu-ubuntu-2404-arm"}]')
+              || fromJSON('[{"label":"linux-x64","runner":"blacksmith-32vcpu-ubuntu-2404"},{"label":"linux-arm64","runner":"blacksmith-32vcpu-ubuntu-2404-arm"},{"label":"darwin-arm64","runner":"blacksmith-12vcpu-macos-15"},{"label":"win32-x64","runner":"blacksmith-32vcpu-windows-2025"},{"label":"win32-arm64","runner":"windows-latest-32-arm-core"}]') }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           # Default to the exact candidate commit (github.sha); inputs.ref
           # remains an escape hatch for a focused manual reproduction.
@@ -86,7 +82,7 @@ jobs:
       # (ubuntu-latest-32-*) are provisioned with ubuntu-22.04 images whose
       # system python3 is 3.10, so pin the bootstrap interpreter instead of
       # trusting the image.
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 

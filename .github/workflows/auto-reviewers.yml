@@ -1,0 +1,49 @@
+name: auto-reviewers
+
+# Request one reviewer on every new PR. The choice follows the author so the
+# author never reviews their own PR. Existing review requests are untouched.
+# No checkout: PR code is never executed with the write-scoped token.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: reviewers-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  assign:
+    if: '!github.event.pull_request.draft'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Request a reviewer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+
+          existing=$(gh pr view "$PR" --repo "$REPO" --json reviewRequests --jq '.reviewRequests | length')
+          if [ "$existing" -gt 0 ]; then
+            echo "$existing reviewer(s) already requested."
+            exit 0
+          fi
+
+          case "$AUTHOR" in
+            belbelion) reviewer=Abelion512 ;;
+            *) reviewer=belbelion ;;
+          esac
+          if [ "$reviewer" = "$AUTHOR" ]; then
+            echo "Reviewer would be the author. Skipping."
+            exit 0
+          fi
+
+          echo "Requesting review from $reviewer."
+          gh pr edit "$PR" --repo "$REPO" --add-reviewer "$reviewer"

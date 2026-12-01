@@ -10,6 +10,7 @@ _REFERENCES = "\n".join((
     'curl -H "x-api-key: $TOKEN" https://api.example.com',
     'curl -H "api-key: $(cat k.txt)" https://api.example.com',
     "x-api-key: ${K}",
+    'curl -H "x-api-key: ${SERVICE1_API_KEY}" https://api.example.com',
     "x-api-key: $(cat key.txt)",
     "x-api-key: <token>",
     'req.Header.Set("Authorization: Bearer %s", tok)',

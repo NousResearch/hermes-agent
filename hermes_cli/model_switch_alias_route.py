@@ -1,30 +1,27 @@
-"""Which provider a ``model_aliases`` entry with its own ``base_url`` routes as once ``/model`` adopts it.
+"""Which provider a bare-``custom`` ``model_aliases`` entry routes as under an explicit ``--provider custom``.
 
-Split out of ``hermes_cli/model_switch.py`` (at its line cap); its alias routing steps call it."""
+Split out of ``hermes_cli/model_switch.py`` (at its line cap); ``_route_explicit_provider`` calls it."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from hermes_cli.providers import resolve_provider_full
 from hermes_cli.route_identity import normalize_route_base_url
 
 
-def alias_endpoint_owner(st: Any, alias: Any) -> str:
-    """``st.target_provider`` (a ``model_switch._Switch``), or bare ``custom`` when *alias* sends a
-    configured endpoint provider elsewhere.
+def alias_endpoint_owner(st: Any, pdef: Any, alias: Any) -> str:
+    """``st.target_provider`` (a ``model_switch._Switch``), or bare ``custom`` for a bare-endpoint
+    alias at another endpoint than *pdef*'s.
 
-    A configured entry (``custom_providers`` / ``providers:``, or bare ``custom``, which takes its
-    identity from ``model.base_url``) owns one endpoint and its credential. Kept as the route of an
-    alias at another endpoint, every turn re-resolves the entry and sends the entry's endpoint or key,
-    not the alias's (#161848). The alias endpoint is a bare endpoint route of its own instead."""
+    Bare ``custom`` takes its identity from ``model.base_url``, so ``/model <model> --provider custom``
+    (what the CLI and TUI commit for an alias pick) resolves to the ``custom_providers`` entry owning
+    that URL. An alias whose own provider is bare ``custom`` at another endpoint is not that entry's:
+    kept under the entry's id, every turn re-resolves the entry's endpoint or key, not the alias's
+    (#161848). It routes as bare ``custom`` at its endpoint, as when the alias name itself is typed.
+    An alias that names the entry itself keeps the entry's id."""
     from hermes_cli.runtime_provider import _resolves_to_custom
 
-    provider = st.target_provider
-    pdef = resolve_provider_full(provider, st.user_providers, st.custom_providers) if provider else None
     alias_url = normalize_route_base_url(getattr(alias, "base_url", ""))
-    owns_endpoint = pdef is not None and bool(pdef.base_url) and (
-        pdef.source == "user-config" or _resolves_to_custom(pdef.id))
-    if not alias_url or not owns_endpoint:
-        return provider
-    return provider if alias_url == normalize_route_base_url(pdef.base_url) else "custom"
+    if not alias_url or not _resolves_to_custom(getattr(alias, "provider", "")):
+        return st.target_provider
+    return st.target_provider if alias_url == normalize_route_base_url(pdef.base_url) else "custom"

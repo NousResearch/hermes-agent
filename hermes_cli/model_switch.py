@@ -1285,7 +1285,7 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         if (_provider_identity(alias_provider, st.user_providers, st.custom_providers)
                 == _provider_identity(st.target_provider, st.user_providers, st.custom_providers)):
             st.resolved_alias = alias_name
-            st.target_provider = alias_endpoint_owner(st, DIRECT_ALIASES.get(alias_name))
+            st.target_provider = alias_endpoint_owner(st, pdef, DIRECT_ALIASES.get(alias_name))
     return None
 
 
@@ -1397,7 +1397,6 @@ def _route_from_model_input(st: _Switch) -> Optional[ModelSwitchResult]:
             return st.fail(_ambiguous_alias_message(err))
         if alias_result is not None:
             st.target_provider, st.new_model, st.resolved_alias = alias_result
-            st.target_provider = alias_endpoint_owner(st, DIRECT_ALIASES.get(st.resolved_alias))
             logger.debug("Alias '%s' resolved to %s on %s", st.resolved_alias, st.new_model, st.target_provider)
         elif raw_input.strip().lower() in MODEL_ALIASES:
             fail = _route_alias_fallback(st, raw_input.strip().lower())

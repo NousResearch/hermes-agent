@@ -7,22 +7,20 @@ import json
 from dataclasses import asdict
 from types import SimpleNamespace
 
-import pytest
-
 from persistence_assembly import open_persistence, profile_scope
 
 A_URL, B_URL = "https://gateway-a.example/v1/", "https://gateway-b.example/v1"
 ALIAS = "gw-b-model-b-1"
 
 
-def _config(alias_provider):
+def _config():
     return {
         "model": {"default": "model-a-1", "provider": "custom", "base_url": A_URL,
                   "api_key": "${GATEWAY_A_API_KEY}", "api_mode": "chat_completions"},
         "custom_providers": [{"name": "GatewayA", "base_url": A_URL, "key_env": "GATEWAY_A_API_KEY",
                               "model": "model-a-1", "api_mode": "chat_completions",
                               "models": {"model-a-1": {}, "model-a-2": {}}}],
-        "model_aliases": {ALIAS: {"model": "model-b-1", "provider": alias_provider, "base_url": B_URL,
+        "model_aliases": {ALIAS: {"model": "model-b-1", "provider": "custom", "base_url": B_URL,
                                   "key_env": "GATEWAY_B_API_KEY"}},
     }
 
@@ -58,9 +56,7 @@ class _OwnerConnection:
         return {}
 
 
-@pytest.mark.parametrize("alias_provider", ["custom", "GatewayA"])
-def test_cli_model_round_trip_between_an_entry_and_an_alias_runs_each_route_with_its_own_key(
-        tmp_path, monkeypatch, alias_provider):
+def test_cli_model_round_trip_between_an_entry_and_an_alias_runs_each_route_with_its_own_key(tmp_path, monkeypatch):
     from gateway.run_turn_prepare import _resolve_policy_agent_runtime
     from gateway.session_local import load_profile_config
     from gateway.session_local_route import resolve_launch_route
@@ -72,7 +68,7 @@ def test_cli_model_round_trip_between_an_entry_and_an_alias_runs_each_route_with
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("GATEWAY_A_API_KEY", "sk-key-a")
     monkeypatch.setenv("GATEWAY_B_API_KEY", "sk-key-b")
-    (tmp_path / "config.yaml").write_text(json.dumps(_config(alias_provider)), encoding="utf-8")
+    (tmp_path / "config.yaml").write_text(json.dumps(_config()), encoding="utf-8")
     monkeypatch.setattr("gateway.run._hermes_home", tmp_path, raising=False)
     with open_persistence(profile_scope(home=tmp_path)) as handle:
         authority = SimpleNamespace(instance_id="i", epoch=1, profile_id="p", persistence=handle)

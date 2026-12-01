@@ -243,6 +243,12 @@ class TestCliApprovalUi:
                     overflow.append((width, height, len(rows), budget))
         assert overflow == [], overflow[:20]
 
+    def test_a_short_command_with_a_long_description_offers_the_full_view(self):
+        """The panel cuts a long description too, so "Show full command" must be offered for it."""
+        cli = _make_cli_stub()
+        assert "view" in cli._approval_choices("rm -rf build", description="x " * 300)
+        assert "view" not in cli._approval_choices("rm -rf build", description="recursive delete")
+
 
 
 

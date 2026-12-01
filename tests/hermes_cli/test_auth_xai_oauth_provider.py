@@ -315,6 +315,26 @@ def test_resolve_xai_runtime_credentials_skips_dead_pool_rows(tmp_path, monkeypa
     assert creds["api_key"] == live
 
 
+def test_xai_url_rejection_never_echoes_userinfo(caplog):
+    """A rejected URL whose authority carries userinfo must not put that credential in the
+    AuthError or the warning log."""
+    import logging
+
+    from hermes_cli.auth_xai import _xai_validate_inference_base_url, _xai_validate_oauth_endpoint
+
+    secret = "s3cr3t-pass"
+    urls = (f"https://user:{secret}@api.x.ai/v1", f"https://user:{secret}@evil.example/v1",
+            f"http://user:{secret}@api.x.ai/v1", f"https://{secret}\\@api.x.ai/v1")
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.auth"):
+        for url in urls:
+            assert _xai_validate_inference_base_url(url, fallback="https://api.x.ai/v1") == "https://api.x.ai/v1"
+            with pytest.raises(AuthError) as excinfo:
+                _xai_validate_oauth_endpoint(url, field="token_endpoint")
+            assert secret not in str(excinfo.value)
+    assert len(caplog.records) == len(urls)
+    assert secret not in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Inference base-URL host guard (xai-oauth bearer leak protection)
 #

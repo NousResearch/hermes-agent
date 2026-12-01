@@ -203,17 +203,19 @@ def _is_xai_origin_host(host: str) -> bool:
 
 
 def _xai_url_problem(url: str) -> tuple[Optional[str], str]:
-    """``(problem, host)`` — problem is ``"scheme"``, ``"host"``, ``"origin"`` or None when *url* is HTTPS on x.ai."""
+    """``(problem, host)`` — problem is ``"authority"``, ``"scheme"``, ``"host"``, ``"origin"`` or
+    None when *url* is HTTPS on x.ai. An ``"authority"`` problem reports no host: it may hold userinfo."""
     parsed = urlparse(url)
+    # HTTP clients disagree on where a backslash or userinfo ends the authority (Requests sends
+    # ``https://evil\\@api.x.ai`` to ``evil``), so an ambiguous authority is never on-origin. Checked
+    # first so no diagnostic echoes a URL whose userinfo can be a credential.
+    if "\\" in url or "@" in parsed.netloc:
+        return "authority", ""
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https":
         return "scheme", host
     if not host:
         return "host", host
-    # HTTP clients disagree on where a backslash or userinfo ends the authority (Requests sends
-    # ``https://evil\@api.x.ai`` to ``evil``), so an ambiguous authority is never on-origin.
-    if "\\" in url or "@" in parsed.netloc:
-        return "origin", parsed.netloc.lower()
     if not _is_xai_origin_host(host):
         return "origin", host
     return None, host
@@ -229,6 +231,10 @@ def _xai_validate_oauth_endpoint(url: str, *, field: str) -> str:
     if problem is None:
         return url
     message = {
+        "authority": (
+            f"xAI OIDC discovery {field} has userinfo or a backslash in its authority, so it is "
+            f"not on the xAI origin; re-authenticate with `hermes model` to re-fetch."
+        ),
         "scheme": f"xAI OIDC discovery returned a non-HTTPS {field}: {url!r}.",
         "host": f"xAI OIDC discovery {field} is missing a hostname: {url!r}.",
         "origin": (
@@ -256,7 +262,12 @@ def _xai_validate_inference_base_url(value: str, *, fallback: str) -> str:
         return fallback
     if problem is None:
         return candidate
-    if problem == "scheme":
+    if problem == "authority":
+        logger.warning(
+            "Refusing xAI base_url override with userinfo or a backslash in its authority "
+            "(the xai-oauth bearer could reach another host); falling back to %s.", fallback,
+        )
+    elif problem == "scheme":
         logger.warning(
             "Refusing non-HTTPS xAI base_url override %r (xai-oauth bearer would "
             "be sent in cleartext); falling back to %s.",

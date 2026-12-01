@@ -66,7 +66,7 @@ With `hermes --tui -w`, closing the terminal detaches from the gateway-owned
 session. A clean worktree is removed with its branch on quit unless something
 still needs it. It is retained when it has uncommitted changes or unpushed
 commits, when the gateway still has a turn queued or running there, when a
-session in it has an active `/loop`, `/heartbeat` or `/goal`, when an enabled
+session in it has an active `/loop` (or a saved heartbeat) or `/goal`, when an enabled
 cron job runs in it or is bound to such a session, or when another viewer (a
 Desktop window, say) still holds that session. Resuming a session uses its
 working directory: if quit removed the worktree, `hermes --tui --resume <id>`,

@@ -12,6 +12,7 @@ import { zhErrorCodes } from './zh_error_codes'
 import { zhErrorLayers } from './zh_error_layers'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
+import { zhInbox } from './zh_inbox'
 import { zhLocalModels } from './zh_local_models'
 import { zhMemoryLayers } from './zh_memory_layers'
 import { zhModelMenu } from './zh_model_menu'
@@ -42,6 +43,7 @@ export const zhOverrides = {
     close: '关闭'
   },
   sharedMetrics: zhSharedMetrics,
+  inbox: zhInbox,
   firstRun: zhFirstRun,
   intro: introZh,
   connectors: zhConnectorCard,
@@ -1881,6 +1883,14 @@ export const zhOverrides = {
       removeTerminalRunning: provider => `正在终端中断开 ${provider}…`,
       removedTitle: '账号已移除',
       removedMessage: provider => `${provider} 已移除。`,
+      revokeFailedTitle: '已移除本地凭据 — 远程撤销失败',
+      revokeFailedMessage: provider => `已移除 ${provider} 的本地登录，但远程撤销失败。`,
+      revokeFailedMessageWithUrl: (provider, url) => `已移除 ${provider} 的本地登录，但远程撤销失败。请在 ${url} 撤销访问权限。`,
+      manageConnections: '管理已关联的应用',
+      signOutLocal: '在此设备上退出登录',
+      disconnectAccount: '断开账户连接',
+      signOutConfirm: '登录此账户的其他设备将保持连接。',
+      disconnectConfirm: '这将在服务提供方处撤销 Hermes 的访问权限，并移除此设备上的凭据。',
       failedRemove: provider => `无法移除 ${provider}`,
       noProviderKeys: '没有可用的提供方 API 密钥。',
       searchKeys: '搜索提供方…',
@@ -3156,7 +3166,8 @@ export const zhOverrides = {
       capabilities: '技能与工具',
       messaging: '消息平台',
       artifacts: '产物',
-      cron: '定时任务'
+      cron: '定时任务',
+      inbox: '收件箱'
     },
     searchAria: '搜索会话',
     searchPlaceholder: '搜索会话…',
@@ -3350,24 +3361,18 @@ export const zhOverrides = {
       '/queue': '排队、查看、编辑、移除、移动或清空下一轮提示词',
       '/steer': '在下一次工具调用后插入消息，不会中断当前工作',
       '/goal': '设置持续目标，让 Hermes 跨回合工作直到完成',
-      '/heartbeat': '设置周期性提示词，在空闲时重新进入此会话',
       '/refine': '立即检查此对话，并将心得保存到记忆或技能',
       '/review': '生成独立子代理，审查刚才讨论的工作（PR、代码、文档）',
       '/loop': '在此会话中以固定间隔重新运行提示词',
       '/plan': '将 Markdown 实施计划写入 .hermes/plans/，不执行任何操作',
       '/moa': '使用默认的 Mixture of Agents 组合运行提示词，完成后还原模型',
-      '/subgoal': '添加或管理活跃目标的额外条件',
       '/status': '显示当前会话状态',
-      '/egress': '显示 Docker 对外连接代理状态',
       '/context': '显示详细的上下文窗口，包括用量、分类明细、压缩统计与吞吐量',
       '/whoami': '显示你的斜线命令访问权限（admin / user）',
       '/profile': '切换活跃的 Hermes 配置档案',
-      '/codex-runtime': '切换 OpenAI/Codex 模型使用的 Codex app-server runtime',
       '/personality': '设置预定义人格',
-      '/battery': '切换状态栏中的彩色电池指示器',
       '/timestamps': '切换消息与 /history 上的 [HH:MM] 时间戳',
       '/diff': '显示工作目录中的 Git 更改',
-      '/focus': '切换专注视图 — 只显示你的提示词与最终回复',
       '/yolo': '切换 YOLO — 自动批准危险命令',
       '/approvals': '显示或设置持久化的危险命令批准模式',
       '/reasoning': '管理推理强度和显示方式',
@@ -3385,8 +3390,6 @@ export const zhOverrides = {
       '/browser': '管理智能体浏览器 [connect|disconnect|status]',
       '/palette': '打开模糊搜索命令面板（也可使用 Ctrl+P）',
       '/usage': '显示 Token 用量与速率限制；`reset` 可兑换保留的 Codex 限额重置',
-      '/subscription': '查看你的 Nous 方案，并在浏览器中更改',
-      '/topup': '显示你的 Nous 余额，并在 Portal 管理账务',
       '/platform': '暂停、恢复或列出故障的网关平台',
       '/version': '显示 Hermes Agent 版本',
       '/debug': '调试报告（版本、配置键名、错误计数；不含日志文本）：先显示隐私声明；/debug upload 分享链接',

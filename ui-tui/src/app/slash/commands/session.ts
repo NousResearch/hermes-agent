@@ -25,7 +25,7 @@ import { runCanonicalSessionControl } from '../canonicalSessionControls.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 import { usageTotalsSections } from '../usagePanel.js'
 
-import { densityCommand, detailsCommand, focusCommand, indicatorCommand } from './display.js'
+import { densityCommand, detailsCommand, focusCommand } from './display.js'
 
 // `/verbose <mode> [args]`: the other "how much detail do I see" controls, run by their own handlers.
 const VERBOSE_DETAIL_MODES: Record<string, SlashCommand> = {
@@ -172,7 +172,7 @@ export const sessionCommands: SlashCommand[] = [
         return patchOverlayState({ modelPicker: true })
       }
 
-      // `/model --runtime [auto|codex_app_server]` is /codex-runtime: the backend's /model handler runs it.
+      // `/model --runtime [auto|codex_app_server]`: the backend's /model handler runs it.
       if (/^--runtime(\s|$)/i.test(arg.trim())) {
         return void ctx.gateway.gw
           .request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: ctx.sid })
@@ -539,6 +539,7 @@ export const sessionCommands: SlashCommand[] = [
   {
     forwardsBare: true,
     help: 'toggle / adopt / resize an animated pet',
+    localArgs: ['list'],
     name: 'pet',
     usage: '/pet [toggle | list | scale <n> | <slug>]',
     run: (arg, ctx, cmd) => {
@@ -583,7 +584,7 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.transcript.sys(t('slashCmd.session.theme.usage'))
       }
 
-      // Apply only after the write is confirmed (mirrors /indicator): a
+      // Apply only after the write is confirmed (mirrors /statusbar indicator): a
       // failed config.set must not leave the session showing a theme that
       // reverts on restart. A few ms later than an optimistic flip, but the
       // env/theme state and config.yaml never disagree.
@@ -626,8 +627,6 @@ export const sessionCommands: SlashCommand[] = [
         )
     }
   },
-
-  indicatorCommand,
 
   {
     help: 'toggle yolo mode (per-session approvals)',
@@ -893,7 +892,7 @@ export const sessionCommands: SlashCommand[] = [
           }
         }
 
-        // The /topup CTA belongs to a Nous route only (an older backend sends no flag).
+        // The /billing topup CTA belongs to a Nous route only (an older backend sends no flag).
         const cta = () => r?.nous_route !== false && sys(t('slashCmd.session.usage.cta'))
 
         if (!r?.calls) {

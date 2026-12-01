@@ -232,7 +232,7 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> bool:
 
 def _wire_callbacks(sid: str):
     from tools.terminal_tool import set_sudo_password_callback
-    from tools.terminal_tool_sudo import get_sudo_prompt_command
+    from terminal_backends.sudo import get_sudo_prompt_command
     from gateway.run import _redact_approval_command
     from tools.skills_tool import set_secret_capture_callback
     from tools.project_tools import set_project_workspace_callback
@@ -447,7 +447,7 @@ def _side_agent_session_db(parent_db):
     Handing the parent's object across is not enough: the parent releases its reference from
     ``AIAgent.close()`` / a session reset, and when it was the last holder the store closes
     under the still-running background turn (the delegated-child path opens its own reference
-    the same way, ``tools/delegate_tool._open_child_session_db``). Released on exit."""
+    the same way, ``agent/subagents/spawn._open_child_session_db``). Released on exit."""
     if not _is_handle(parent_db):
         yield parent_db
         return

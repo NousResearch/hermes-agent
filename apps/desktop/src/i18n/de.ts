@@ -11,6 +11,7 @@ import { deErrorCodes } from './de_error_codes'
 import { deErrorLayers } from './de_error_layers'
 import { deFirstRun } from './de_first_run'
 import { deGatewayHost } from './de_gateway_host'
+import { deInbox } from './de_inbox'
 import { deLocalModels } from './de_local_models'
 import { deMemoryLayers } from './de_memory_layers'
 import { deModelMenu } from './de_model_menu'
@@ -36,6 +37,7 @@ export const deOverrides = {
     missing: "Dieser Gruppenchat existiert nicht mehr."
   },
   sharedMetrics: deSharedMetrics,
+  inbox: deInbox,
   firstRun: deFirstRun,
   intro: introDe,
   connectors: deConnectorCard,
@@ -2262,6 +2264,14 @@ export const deOverrides = {
       removeTerminalRunning: provider => `${provider}-Trennung wird im Terminal ausgeführt…`,
       removedTitle: 'Konto entfernt',
       removedMessage: provider => `${provider} wurde entfernt.`,
+      revokeFailedTitle: 'Lokale Anmeldedaten entfernt – Widerruf auf dem Server fehlgeschlagen',
+      revokeFailedMessage: provider => `Die lokale Anmeldung für ${provider} wurde entfernt, aber der Widerruf auf dem Server ist fehlgeschlagen.`,
+      revokeFailedMessageWithUrl: (provider, url) => `Die lokale Anmeldung für ${provider} wurde entfernt, aber der Widerruf auf dem Server ist fehlgeschlagen. Entziehe den Zugriff unter ${url}.`,
+      manageConnections: 'Verbundene Apps verwalten',
+      signOutLocal: 'Auf diesem Gerät abmelden',
+      disconnectAccount: 'Konto trennen',
+      signOutConfirm: 'Andere mit diesem Konto angemeldete Geräte bleiben verbunden.',
+      disconnectConfirm: 'Dadurch wird der Zugriff von Hermes beim Anbieter widerrufen und die Anmeldedaten auf diesem Gerät werden entfernt.',
       failedRemove: provider => `${provider} konnte nicht entfernt werden`,
       noProviderKeys: 'Keine Provider-API-Keys verfügbar.',
       searchKeys: 'Provider suchen…',
@@ -3693,7 +3703,8 @@ export const deOverrides = {
       capabilities: 'Fähigkeiten',
       messaging: 'Messaging',
       artifacts: 'Artefakte',
-      cron: 'Geplante Jobs'
+      cron: 'Geplante Jobs',
+      inbox: 'Posteingang'
     },
     searchAria: 'Sessions durchsuchen',
     searchPlaceholder: 'Sessions durchsuchen…',
@@ -3895,25 +3906,19 @@ export const deOverrides = {
         'Einen Prompt für den nächsten Turn einreihen oder eingereihte Prompts auflisten/bearbeiten/entfernen/verschieben/leeren',
       '/steer': 'Nach dem nächsten Tool-Aufruf eine Nachricht einfügen, ohne zu unterbrechen',
       '/goal': 'Ein dauerhaftes Ziel festlegen, an dem Hermes über mehrere Turns arbeitet, bis es erreicht ist',
-      '/heartbeat': 'Einen wiederkehrenden Prompt festlegen, der bei Leerlauf in diese Session zurückkehrt',
       '/refine': 'Diese Unterhaltung jetzt prüfen und Erkenntnisse in Gedächtnis/Skills speichern',
       '/review': 'Einen unabhängigen Subagent starten, der die gerade besprochene Arbeit prüft (PR, Code, Doku)',
       '/loop': 'Einen Prompt in dieser Session in regelmäßigen Abständen erneut ausführen',
       '/plan': 'Einen Markdown-Umsetzungsplan in .hermes/plans/ schreiben, ohne etwas auszuführen',
       '/moa': 'Einen Prompt mit der Standard-Mixture-of-Agents-Vorlage ausführen und dann Ihr Modell wiederherstellen',
-      '/subgoal': 'Zusätzliche Kriterien zum aktiven Ziel hinzufügen oder verwalten',
       '/status': 'Status der aktuellen Session anzeigen',
-      '/egress': 'Status des Docker-Egress-Proxys anzeigen',
       '/context':
         'Detaillierte Ansicht des Kontextfensters mit Nutzungsanzeige, Aufschlüsselung nach Kategorie, Komprimierungsstatistik und Durchsatz anzeigen',
       '/whoami': 'Ihren Zugriff auf Slash-Befehle anzeigen (Admin / Benutzer)',
       '/profile': 'Aktives Hermes-Profil wechseln',
-      '/codex-runtime': 'Codex-App-Server-Runtime für OpenAI/Codex-Modelle umschalten',
       '/personality': 'Eine vordefinierte Persönlichkeit festlegen',
-      '/battery': 'Farbcodierte Akkuanzeige in der Statusleiste umschalten',
       '/timestamps': '[HH:MM]-Zeitstempel bei Nachrichten und /history umschalten',
       '/diff': 'Git-Änderungen im Arbeitsverzeichnis anzeigen',
-      '/focus': 'Fokusansicht umschalten – nur Ihren Prompt und die finale Antwort anzeigen',
       '/yolo': 'YOLO umschalten – gefährliche Befehle automatisch genehmigen',
       '/approvals': 'Dauerhaften Genehmigungsmodus für gefährliche Befehle anzeigen oder festlegen',
       '/reasoning': 'Reasoning-Aufwand oder -Anzeige [<level> [--global]|show|hide|full|clamp]',
@@ -3932,8 +3937,6 @@ export const deOverrides = {
       '/browser': 'Browser des Agenten verwalten [connect|disconnect|status]',
       '/palette': 'Die unscharfe Befehlspalette öffnen (auch Strg+P)',
       '/usage': 'Token-Nutzung und Ratenlimits anzeigen; `reset` löst ein angespartes Codex-Limit-Reset ein',
-      '/subscription': 'Ihren Nous-Tarif ansehen und im Browser ändern',
-      '/topup': 'Ihr Nous-Guthaben anzeigen und die Abrechnung im Portal verwalten',
       '/platform': 'Eine fehlerhafte Gateway-Plattform pausieren, fortsetzen oder auflisten',
       '/version': 'Hermes-Agent-Version anzeigen',
       '/debug': 'Debug-Bericht (Versionen, Konfigurationsschlüssel, Fehlerzähler; kein Logtext): zeigt zuerst den Datenschutzhinweis; /debug upload teilt Links',

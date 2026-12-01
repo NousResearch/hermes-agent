@@ -11,6 +11,7 @@ import acp
 from acp.schema import ToolCallLocation, ToolCallProgress, ToolCallStart, ToolKind
 
 from agent.display import build_tool_preview
+from tools.patch_parser import PatchShape, patch_shape
 
 logger = logging.getLogger(__name__)
 
@@ -749,7 +750,8 @@ def _preview(label: str, value: str, limit: int) -> str:
 # would make Zed render an unhelpful Output section before completion.
 _START_CONTENT_BUILDERS: dict[str, Optional[Callable[[Args], Any]]] = {
     "patch": lambda a: (
-        f"Preparing {a.get('mode', 'replace')} edit for {a.get('path') or 'patch input'}. Approval prompt shows the diff."
+        f"Preparing {'V4A' if patch_shape(a) is PatchShape.V4A else 'replace'} edit for "
+        f"{a.get('path') or 'patch input'}. Approval prompt shows the diff."
     ),
     "write_file": lambda a: _fmt(a.get("path", ""), "Preparing write to {}. Approval prompt shows the diff.",
                                  "Preparing file write. Approval prompt shows the diff."),

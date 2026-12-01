@@ -17,14 +17,14 @@ it. New commands land often; `/help` in-session is always authoritative.
 /stop                    Kill background processes
 /rollback [N]            List/restore filesystem checkpoints
 /diff [mode] [--stat]    Git changes in cwd (staged|all|session modes)
-/snapshot [sub]          Create/restore Hermes config+state snapshots (CLI)
+/backup snapshot [sub]   Create/restore Hermes config+state snapshots (CLI)
 /bg <prompt>              Run a prompt in a separate background session
 /btw <question>           Ask a side question about the current conversation without interrupting it
 /queue (/q) <prompt>     Queue prompt for next turn
 /steer <prompt>          Inject a message after the next tool call
 /agents (/tasks)         Show active agents and running tasks
 /goal [text|sub]         Standing goal across turns (status|pause|resume|clear)
-/subgoal [text]          Add/manage criteria on the active goal
+/goal add|remove|subgoals Add/manage extra criteria on the active goal
 /branch (/fork) [name]   Branch the session
 /resume [name]           Resume a named session
 /handoff <platform>      Hand live session off to a messaging platform (CLI)
@@ -39,17 +39,17 @@ it. New commands land often; `/help` in-session is always authoritative.
 /personality [name]      Set a personality
 /reasoning [level|show|hide] Reasoning effort/display (none..xhigh|max|ultra)
 /fast [normal|fast]      Priority/fast processing tier
-/verbose                 Cycle tool progress: off → new → all → verbose → log (CLI)
+/verbose                 Cycle tool progress: off → new → all → verbose → log (CLI); /verbose focus = focus view
 /voice [on|off|tts]      Voice mode
 /yolo                    Toggle approval bypass
 /busy [queue|steer|interrupt] How messages behave while working (CLI + gateway)
-/indicator [style]       TUI busy indicator: kaomoji|emoji|unicode|ascii (CLI)
 /footer [on|off]         Gateway runtime-metadata footer on replies
 /skin [name]             Change theme (CLI)
 /statusbar (/sb)         Toggle status bar (CLI)
-/battery [on|off]        Battery indicator in status bar (CLI)
+/statusbar battery [on|off] Battery indicator in status bar (CLI)
+/statusbar indicator [style] TUI busy indicator: kaomoji|emoji|unicode|ascii (CLI)
 /timestamps (/ts) [on|off] Message timestamps (CLI)
-/codex-runtime [auto|codex_app_server] Codex runtime toggle
+/model --runtime [auto|codex_app_server] Codex runtime toggle
 ```
 
 ### Tools & Skills
@@ -61,7 +61,7 @@ it. New commands land often; `/help` in-session is always authoritative.
 /learn <source>          Learn a reusable skill from dirs/URLs/this chat
 /memory [pending|approve|reject] Review pending memory writes / approval gate
 /pet [toggle|list|<slug>] Petdex mascot control (CLI)
-/hatch [description]     Generate a new pet from a description (CLI)
+/pet hatch <description> Generate a new pet from a description (CLI)
 /cron [sub]              Manage scheduled tasks (CLI)
 /suggestions (/suggest)  Review suggested automations
 /blueprint (/bp) [name]  Set up an automation from a blueprint
@@ -82,21 +82,18 @@ it. New commands land often; `/help` in-session is always authoritative.
 /restart                   Restart gateway after draining active runs (GW)
 /sethome                   Set current chat as home channel (GW)
 /topic [off|help]          Telegram DM topic sessions (GW)
-/platform <pause|resume|list> Pause/resume a failing platform (GW)
-/commands [page]           Browse all commands, paginated (GW)
+/platforms [pause|resume|list] Pause/resume a failing platform (GW)
 ```
 
 ### Info
 ```
-/help                    Show commands
+/help [page]             Show commands (/help <page> browses everything, paginated)
 /usage [reset]           Token usage and rate limits
 /insights [days]         Usage analytics
 /whoami                  Slash-command access level (admin/user)
 /profile                 Active profile info
-/platforms (/gateway)    Platform connection status (CLI)
+/platforms               Platform connection status
 /journey (/learning)     Learned skills + memories timeline (CLI)
-/subscription (/upgrade) Nous plan info (CLI)
-/topup                   Nous balance / billing
 /billing [topup|upgrade] Nous balance; topup adds credits, upgrade changes plan
 /copy [N]                Copy last response to clipboard (CLI)
 /paste                   Attach clipboard image (CLI)

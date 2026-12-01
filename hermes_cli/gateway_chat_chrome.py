@@ -31,7 +31,7 @@ import threading
 import time
 from contextlib import suppress
 
-from tools.ansi_strip import strip_ansi
+from utils.text import strip_ansi
 
 logger = logging.getLogger(__name__)
 

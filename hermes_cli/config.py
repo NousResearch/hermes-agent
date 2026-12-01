@@ -47,7 +47,7 @@ from utils import atomic_replace, fast_safe_load, file_cache_version, file_signa
 from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_credential_values import (
-    _check_non_ascii_credential, refuse_redacted_config_credentials, refuse_redacted_env_value)
+    _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
     get_config_backend, probe_config_readable, read_config_doc, supports_file_tooling,
@@ -2555,9 +2555,7 @@ def save_env_value(key: str, value: str, env_path: Optional[Path] = None):
     if _env_write_blocked(key, "set"):
         return
     validate_env_var_name_for_write(key)
-    value = value.replace("\n", "").replace("\r", "")
-    refuse_redacted_env_value(key, value)
-    value = _check_non_ascii_credential(key, value)
+    value = normalize_env_value_for_write(key, value)
     ensure_hermes_home()
     env_path = Path(env_path) if env_path is not None else get_env_path()
     with _env_write_lock(env_path):
@@ -3228,7 +3226,7 @@ def set_config_value(key: str, value: str, force: bool = False):
         _set_nested(user_config, key, value)
     except ValueError as e:
         _exit_invalid(f"✗ {e}")
-    from tools.mcp_tool_common import drop_legacy_disabled_for_key
+    from tools.mcp.common import drop_legacy_disabled_for_key
     for _note in _dropped_shadow_notes(user_config, key, legacy_key, drop_legacy_disabled_for_key):
         print(_note)
     # api_base -> base_url alias at set-time too (mirrors _normalize_root_model_keys).

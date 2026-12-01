@@ -92,13 +92,14 @@ def test_model_runtime_flag_is_codex_runtime_on_cli_and_gateway(value, monkeypat
     cli, _ = _cli()
     cli.model, cli.provider = "some-model", "openrouter"
 
-    def typed(command):
+    def typed(run, command):
         _reset_runtime()
         lines.clear()
-        cli.process_command(command)
+        run(command)
         return list(lines), load_config().get("model")
-    old = typed(f"/codex-runtime {value}".strip())
-    new = typed(f"/model --runtime {value}".strip())
+    # The oracle is the handler /codex-runtime ran before it retired into /model --runtime.
+    old = typed(cli._handle_codex_runtime, f"/codex-runtime {value}".strip())
+    new = typed(cli.process_command, f"/model --runtime {value}".strip())
     assert new == old and new[0] and cli.model == "some-model"
 
     from gateway.run import GatewayRunner
@@ -148,9 +149,8 @@ async def test_help_page_is_the_commands_page(monkeypatch):
         return MessageEvent(text=text, source=SessionSource(
             platform=Platform.DISCORD, chat_id="c", user_id="u", user_name="t", chat_type="dm"))
     via_help = await runner._handle_help_command(event("/help 2"))
-    via_commands = await runner._handle_commands_command(event("/commands 2"))
     assert "page 2/" in via_help
-    assert via_help.replace("/help ", "/commands ") == via_commands
+    assert "/commands" not in via_help  # page navigation names the live command
     assert "`/help 1`" in via_help and "`/help 3`" in via_help
 
 
@@ -169,6 +169,37 @@ async def test_folded_forms_keep_the_folded_commands_slash_access():
     source = SessionSource(platform=Platform.DISCORD, chat_id="c", user_id="u", user_name="u", chat_type="dm")
     _reset_runtime()
     denied = await runner._handle_model_command(MessageEvent(text="/model --runtime codex_app_server", source=source))
-    assert "codex-runtime" in denied and load_config()["model"]["openai_runtime"] == "auto"
-    assert "subgoal" in await runner._handle_goal_command(MessageEvent(text="/goal add tests pass", source=source))
+    assert "/model --runtime is admin-only" in denied and load_config()["model"]["openai_runtime"] == "auto"
+    assert "/goal add|remove|subgoals is admin-only" in await runner._handle_goal_command(MessageEvent(text="/goal add tests pass", source=source))
     assert runner._status_egress_lines(source) == []
+
+
+def _gated_runner(allowed):
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True, token="***", extra={
+        "allow_admin_from": ["admin"], "user_allowed_commands": allowed})})
+    runner._primary_profile_name, runner._profile_configs = "primary", {}
+    return runner, SessionSource(platform=Platform.DISCORD, chat_id="c", user_id="u", user_name="u", chat_type="dm")
+
+
+@pytest.mark.parametrize("allowed, sees_egress", [
+    (["status"], False),  # /status alone never opens the egress block
+    (["status", "status-egress"], True),
+    (["status", "egress"], True),  # a list written before the fold keeps what it granted
+])
+def test_status_egress_block_follows_its_own_permission(allowed, sees_egress, monkeypatch):
+    monkeypatch.setattr("hermes_cli.status_report.egress_status_lines", lambda: ["", "Egress proxy status"])
+    runner, source = _gated_runner(allowed)
+    assert (runner._status_egress_lines(source) == ["", "Egress proxy status"]) is sees_egress
+
+
+@pytest.mark.parametrize("old, new", [
+    ("subgoal", "goal-add"), ("codex-runtime", "model-runtime"), ("commands", "help-pages"), ("topup", "billing")])
+def test_an_old_name_in_user_allowed_commands_grants_what_replaced_it(old, new):
+    runner, source = _gated_runner([old])
+    assert runner._check_slash_access(source, new) is None
+    denied_runner, _ = _gated_runner(["status"])
+    assert denied_runner._check_slash_access(source, new) is not None

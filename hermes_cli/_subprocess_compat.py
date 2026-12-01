@@ -29,6 +29,7 @@ __all__ = [
     "noninteractive_repo_git_env",
     "pid_exists_stdlib",
     "pid_is_hermes",
+    "popen_detached",
     "resolve_node_command",
     "restore_ambient_pythonpath",
     "selected_git_env",
@@ -185,8 +186,9 @@ def windows_detach_flags() -> int:
     console descendants (git, gh, cmd, node, …) inherit so they don't flash — deliberately replacing
     the old DETACHED_PROCESS approach, which re-created the per-descendant console-flash bug
     (#54220/#56747) at every spawn; CREATE_BREAKAWAY_FROM_JOB escapes Electron/Tauri job objects. A
-    job that forbids breakaway yields PermissionError from Popen — callers catch OSError and fall
-    back to :func:`windows_detach_flags_without_breakaway`.
+    job that forbids breakaway yields PermissionError (WinError 5) from Popen: :func:`popen_detached`
+    retries with :func:`windows_detach_flags_without_breakaway`. Only for children that must outlive
+    this process; an owned child (``process_identity.spawn_owned``) never breaks away.
 
     Rationale: This both detaches it from the parent's console lifetime (closing the launching terminal
     doesn't CTRL_CLOSE it) AND gives every console-subsystem descendant (git, gh, cmd, node, …) a console to
@@ -274,6 +276,28 @@ def windows_detach_popen_kwargs() -> dict:
         return {"creationflags": windows_detach_flags()}
     # detached-spawn: ok — the detach helper itself; every call site is checked on its own
     return {"start_new_session": True}
+
+
+_ERROR_ACCESS_DENIED = 5
+
+
+def popen_detached(argv, **popen_kwargs) -> subprocess.Popen:
+    """``subprocess.Popen`` for a child that must OUTLIVE this process: the one way to detach.
+
+    POSIX: ``start_new_session=True``. Windows: :func:`windows_detach_flags`, so the child escapes a
+    job that would take it down with its parent. A job without ``JOB_OBJECT_LIMIT_BREAKAWAY_OK`` (an
+    IDE or agent host, Task Scheduler, some service wrappers) refuses ``CREATE_BREAKAWAY_FROM_JOB``
+    with ERROR_ACCESS_DENIED; the child is then started inside that job with
+    :func:`windows_detach_flags_without_breakaway`, which is the best that parent allows. Any other
+    refusal propagates. ``popen_kwargs`` must not carry ``creationflags``/``start_new_session``.
+    A child that must die WITH this process uses ``process_identity.spawn_owned`` instead.
+    """
+    try:
+        return subprocess.Popen(argv, **popen_kwargs, **windows_detach_popen_kwargs())  # detached-spawn: ok — the detach helper itself
+    except OSError as exc:
+        if not IS_WINDOWS or getattr(exc, "winerror", None) != _ERROR_ACCESS_DENIED:
+            raise
+        return subprocess.Popen(argv, **popen_kwargs, creationflags=windows_detach_flags_without_breakaway())
 
 
 # Read-only probes must never lazy-fetch. In a partial (blobless/treeless) clone a missing object makes

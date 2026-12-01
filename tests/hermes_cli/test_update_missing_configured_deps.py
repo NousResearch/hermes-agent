@@ -45,8 +45,8 @@ def configured_update(source_launch, tmp_path, monkeypatch):
     # Application source is unchanged; the toy manifest keeps PM resolution
     # offline while exercising the real selected-environment launch boundary.
     for path in repository.iterdir():
-        if (path.name in {"hermes_cli", "gateway", "agent", "tools", "plugins", "pm", "hermes_platform", "providers", "utils",
-                          "persistence", "session_rules"}
+        if (path.name in {"hermes_cli", "gateway", "agent", "tools", "browser", "plugins", "pm", "hermes_platform", "providers", "utils",
+                          "persistence", "session_rules", "speech", "approval", "bots", "terminal_backends"}
                 or path.suffix == ".py"):
             if (root / path.name).exists():
                 # source_launch already stubs hermes_cli/source_completion.py; link the rest of that
@@ -146,3 +146,65 @@ def test_update_installs_the_extras_configured_features_need(monkeypatch, tmp_pa
     out = capsys.readouterr().out
     assert "IRC: irc hint" in out
     assert "Discord" not in out and "MCP servers" not in out
+
+
+@pytest.mark.parametrize(("profile_mode", "env_mode", "rows"), [
+    ("off", "required", []),  # the profile turned E2EE off: no python-olm build, nothing missing
+    ("required", "off", [("Matrix", "hermes pm install --extra matrix-e2ee", "matrix-e2ee")]),
+])
+def test_update_installs_matrix_e2ee_by_the_profiles_own_mode(monkeypatch, tmp_path, profile_mode, env_mode, rows):
+    """#139398: the updater picks Matrix's extras with the E2EE mode its adapter connects with
+    (config.yaml here outranks a stray process env), not one read from the environment alone."""
+    import pm.extras
+    from hermes_cli import main_install_repair as repair
+    from plugins.platforms.matrix import adapter as matrix_adapter
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in ("MATRIX_ACCESS_TOKEN", "MATRIX_PASSWORD", "MATRIX_HOMESERVER", "MATRIX_ENCRYPTION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MATRIX_E2EE_MODE", env_mode)
+    (tmp_path / "config.yaml").write_text(
+        f"platforms:\n  matrix:\n    enabled: true\n    token: syt_profile_token\n    e2ee_mode: '{profile_mode}'\n"
+        "    extra:\n      homeserver: https://matrix.example.org\n      user_id: '@bot:example.org'\n",
+        encoding="utf-8")
+    monkeypatch.setattr(pm.extras, "available", lambda extra: extra != "matrix-e2ee")  # plain SDK only
+    monkeypatch.setattr(pm, "available", pm.extras.available)
+    monkeypatch.setattr(matrix_adapter, "_check_e2ee_deps", lambda: False)
+    assert repair._configured_features_missing_deps() == rows
+
+
+class _NotInstalled:
+    """A meta-path finder standing in for distributions this venv does not hold."""
+
+    def __init__(self, names: set[str]) -> None:
+        self.names = names
+
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in self.names:
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+
+@pytest.mark.platforms("linux")
+def test_plain_matrix_beside_a_kept_python_olm_still_installs_the_e2ee_extra(monkeypatch, tmp_path):
+    """python-olm left over from an older venv beside plain mautrix imports, but OlmMachine does not
+    (mautrix.crypto also needs unpaddedbase64, pycryptodome and base58): [matrix-e2ee] is still owed."""
+    from types import ModuleType
+
+    from hermes_cli import main_install_repair as repair
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in ("MATRIX_ACCESS_TOKEN", "MATRIX_PASSWORD", "MATRIX_HOMESERVER", "MATRIX_ENCRYPTION", "MATRIX_E2EE_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "config.yaml").write_text(
+        "platforms:\n  matrix:\n    enabled: true\n    token: syt_profile_token\n    e2ee_mode: 'required'\n"
+        "    extra:\n      homeserver: https://matrix.example.org\n      user_id: '@bot:example.org'\n",
+        encoding="utf-8")
+    for name in ("mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", "olm"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    absent = {"unpaddedbase64", "Crypto", "base58"}
+    for name in absent:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_NotInstalled(absent), *sys.meta_path])
+
+    assert repair._configured_features_missing_deps() == [
+        ("Matrix", "hermes pm install --extra matrix-e2ee", "matrix-e2ee")]

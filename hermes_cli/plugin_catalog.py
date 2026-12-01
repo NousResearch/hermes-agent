@@ -21,6 +21,7 @@ import dataclasses
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -231,25 +232,32 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
 
 _YAML_CACHE: dict[Path, tuple[tuple, Any]] = {}
 _YAML_CACHE_MAX = 8192
+# Gateway start reads the whole catalog on several threads at once (the launch recovery beside the start,
+# the platform reconcile, each served profile's recovery). Without the lock each one missed the cache for
+# every file the others were still parsing, so a boot parsed the ~2,700 files once per thread.
+_YAML_CACHE_LOCK = threading.Lock()
 
 
 def _read_yaml(path: Path) -> Any:
     """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same
-    ``utils.file_cache_version``) is parsed once per process: every install of a default-plugins pass reads the
-    whole in-tree catalog, thousands of files, again; the caller gets its own copy."""
+    ``utils.file_cache_version``) is parsed once per process, however many threads read it at once: every
+    install of a default-plugins pass reads the whole in-tree catalog, thousands of files, again; the caller
+    gets its own copy."""
     from utils import file_cache_version
-    try:
-        signature = file_cache_version(path)
-        cached = _YAML_CACHE.get(path)
-        if cached is not None and cached[0] == signature:
-            return copy.deepcopy(cached[1])
-        data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
-    except Exception as exc:
-        logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
-        return None
-    if len(_YAML_CACHE) >= _YAML_CACHE_MAX:
-        _YAML_CACHE.clear()
-    _YAML_CACHE[path] = (signature, data)
+    with _YAML_CACHE_LOCK:
+        try:
+            signature = file_cache_version(path)
+            cached = _YAML_CACHE.get(path)
+            if cached is not None and cached[0] == signature:
+                data = cached[1]
+            else:
+                data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+                if len(_YAML_CACHE) >= _YAML_CACHE_MAX:
+                    _YAML_CACHE.clear()
+                _YAML_CACHE[path] = (signature, data)
+        except Exception as exc:
+            logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
+            return None
     return copy.deepcopy(data)
 
 

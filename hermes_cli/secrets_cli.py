@@ -133,7 +133,6 @@ def _setup_token(args: argparse.Namespace, console: Console, token_env: str) -> 
     if not token.startswith("0."):
         console.print(_NOT_BSM_TOKEN_WARNING_CONTINUING)
     save_env_value(token_env, token)
-    os.environ[token_env] = token  # so the test fetch below sees it
     console.print(f"  [green]✓[/green] stored in {get_env_path()} as {token_env}")
     return token
 

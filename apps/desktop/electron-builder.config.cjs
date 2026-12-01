@@ -51,7 +51,12 @@ function mustStoreMsix(value) {
 // The out-of-store MSIX publisher (ATS cert subject) — single source, shared
 // with the .appinstaller generator so the manifest and the App Installer can
 // never drift (see scripts/msix-shared.mjs).
-const { OUT_OF_STORE_PUBLISHER, channelBuildRequest, stageChannelManifest } = require('../../scripts/msix-shared.mjs')
+const {
+  OUT_OF_STORE_PUBLISHER,
+  channelBuildRequest,
+  sideloadAutoUpdateFeed,
+  stageChannelManifest
+} = require('../../scripts/msix-shared.mjs')
 const { macIconResource } = require('./scripts/mac-icon.cjs')
 const channelRequest = channelBuildRequest()
 
@@ -70,6 +75,14 @@ const feedChannel = channel === 'canary' || channel === 'light-canary' ? 'canary
 const macFeed = channelRequest ? null : feedContract.darwinFeed(feedChannel, light)
 const publicUrl = feedContract.feedBaseUrl(process.env.CLOUDFLARE_R2_PUBLIC_URL)
 const linuxFeed = channelRequest || light ? null : feedContract.linuxFeed(feedChannel, 'x64')
+const autoUpdateFeed = sideloadAutoUpdateFeed({
+  tag: process.env.HERMES_PAYLOAD_TAG,
+  store,
+  light,
+  channelRequest,
+  publicUrl,
+  variant: process.env.HERMES_DESKTOP_VARIANT || ''
+})
 
 /** @satisfies {Configuration} */
 module.exports = {
@@ -244,7 +257,10 @@ module.exports = {
     // The updaters' relaunch waiter is PowerShell run outside the package. The
     // sealed payload's snapshot omits scripts/, so it ships as a resource
     // (RELAUNCH_WAITER_SCRIPT in electron/updater/relaunch-waiter.ts).
-    extraResources: [{ from: 'scripts/update-relaunch-waiter.ps1', to: 'update-relaunch-waiter.ps1' }],
+    extraResources: [
+      { from: 'scripts/update-relaunch-waiter.ps1', to: 'update-relaunch-waiter.ps1' },
+      ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : [])
+    ],
     ...windowsSigning()
   },
   msix: {
@@ -291,8 +307,17 @@ module.exports = {
       : 'Native desktop shell for Hermes Agent.',
     target: ['AppImage'],
     // The packaged AppImage updater reads the app-update.yml generated from this.
+    // Cloudflare R2 rejects multipart Range requests with HTTP 400, which otherwise
+    // forces electron-updater to fall back from ~10–25 MiB deltas to full 1.8+ GiB downloads.
     publish: publicUrl && channel && linuxFeed
-      ? [{ provider: 'generic', url: `${publicUrl}/${linuxFeed.directory}/`, channel: linuxFeed.channel }]
+      ? [
+          {
+            provider: 'generic',
+            url: `${publicUrl}/${linuxFeed.directory}/`,
+            channel: linuxFeed.channel,
+            useMultipleRangeRequest: false
+          }
+        ]
       : null
   }
 }

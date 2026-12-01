@@ -425,7 +425,7 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/browser_lightpanda.py",
+    "path": "browser/lightpanda.py",
     "symbol": "find_lightpanda_binary",
     "kind": "bare_which"
   },
@@ -445,12 +445,12 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/env_probe.py",
+    "path": "agent/environment_probe.py",
     "symbol": "_build_probe_line",
     "kind": "bare_which"
   },
   {
-    "path": "tools/env_probe.py",
+    "path": "agent/environment_probe.py",
     "symbol": "_py_out",
     "kind": "bare_which"
   },
@@ -462,6 +462,11 @@
   {
     "path": "tools/environments/local.py",
     "symbol": "_resolve_hermes_bin_dir",
+    "kind": "bare_which"
+  },
+  {
+    "path": "tools/environments/local.py",
+    "symbol": "LocalEnvironment._force_kill_process",
     "kind": "bare_which"
   },
   {
@@ -490,18 +495,23 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_build_systemd_scope_argv",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_stop_systemd_unit",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_systemd_run_user_scope_available",
+    "kind": "bare_which"
+  },
+  {
+    "path": "gateway/systemd_scope.py",
+    "symbol": "list_systemd_user_scope_units",
     "kind": "bare_which"
   },
   {
@@ -515,27 +525,27 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/transcription_audio.py",
+    "path": "speech/transcription/audio.py",
     "symbol": "_convert_caf_to_wav",
     "kind": "bare_which"
   },
   {
-    "path": "tools/transcription_audio.py",
+    "path": "speech/transcription/audio.py",
     "symbol": "_find_binary",
     "kind": "bare_which"
   },
   {
-    "path": "tools/tts_tool_delivery.py",
+    "path": "speech/synthesis/delivery.py",
     "symbol": "_concat_audio_files",
     "kind": "bare_which"
   },
   {
-    "path": "tools/tts_tool_delivery.py",
+    "path": "speech/synthesis/delivery.py",
     "symbol": "_finalize_wav_output",
     "kind": "bare_which"
   },
   {
-    "path": "tools/tts_tool_delivery.py",
+    "path": "speech/synthesis/delivery.py",
     "symbol": "_write_wav_bytes_as",
     "kind": "bare_which"
   },

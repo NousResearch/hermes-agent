@@ -229,16 +229,16 @@ def _refresh_tui_before_print(cli) -> None:
 def _print_lightpanda_engine_status() -> None:
     """``/browser status`` line(s) about ``browser.engine: lightpanda`` — silent unless set;
     says whether it is in use or which higher-precedence setting shadows it."""
-    if not _probe("tools.browser_lightpanda", "using_lightpanda_engine", False):
+    if not _probe("browser.lightpanda", "using_lightpanda_engine", False):
         return
-    used, reason = _probe("tools.browser_lightpanda", "lightpanda_engine_status", (None, None))
+    used, reason = _probe("browser.lightpanda", "lightpanda_engine_status", (None, None))
     if reason is None:
         return
     if not used:
         return print(f"   {_t('browser.engine_not_in_use', reason=reason)}")
     print(f"   {_t('browser.engine_lightpanda', reason=reason)}")
     try:
-        from tools.browser_lightpanda import LIGHTPANDA_INSTALL_HINT, find_lightpanda_binary
+        from browser.lightpanda import LIGHTPANDA_INSTALL_HINT, find_lightpanda_binary
         lightpanda_bin = find_lightpanda_binary()
     except Exception:
         return
@@ -286,7 +286,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
         return
     cdp_url, port = normalized
     # Clear any existing browser sessions so the next tool call uses the new backend
-    _probe("tools.browser_session_lifecycle", "cleanup_all_browsers", None)
+    _probe("browser.session_lifecycle", "cleanup_all_browsers", None)
     print()
     # Already serving CDP? For the default-local URL probe both loopbacks: a squatter
     # on 127.0.0.1:<port> (e.g. an IDE debugger) can push the browser to bind [::1] only.
@@ -305,7 +305,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
         return _say_block(_t("browser.not_connected"))
     os.environ["BROWSER_CDP_URL"] = found
     # Eagerly start the CDP supervisor so pending_dialogs + frame_tree show up in the next snapshot.
-    _probe("tools.browser_session_cdp", "ensure_cdp_supervisor", None, "default")
+    _probe("browser.session_cdp", "ensure_cdp_supervisor", None, "default")
     _say_block(_t("browser.connected"), f"   {_t('browser.endpoint', url=found)}")
     # Tell the model the CDP browser was made available on purpose.
     if hasattr(cli, '_pending_input'):
@@ -326,8 +326,8 @@ def _browser_disconnect(cli) -> None:
         return _say_block(_t("browser.already_default"))
     os.environ.pop("BROWSER_CDP_URL", None)
     with suppress(Exception):
-        from tools.browser_session_lifecycle import cleanup_all_browsers
-        from tools.browser_session_cdp import stop_cdp_supervisor
+        from browser.session_lifecycle import cleanup_all_browsers
+        from browser.session_cdp import stop_cdp_supervisor
         stop_cdp_supervisor("default")
         cleanup_all_browsers()
     _say_block(_t("browser.disconnected"), f"   {_t('browser.reverted')}")
@@ -365,12 +365,12 @@ def _browser_status() -> None:
         except Exception:
             print(f"   {_t('browser.status_unreachable')}")
     else:
-        provider = _probe("tools.browser_session_cloud", "get_cloud_provider", None)
+        provider = _probe("browser.session_cloud", "get_cloud_provider", None)
         if provider is not None:
             print(_t("browser.status_cloud", provider=provider.display_name))
             _print_lightpanda_engine_status()
         else:
-            engine = _probe("tools.browser_session_cloud", "get_browser_engine", "auto")
+            engine = _probe("browser.session_cloud", "get_browser_engine", "auto")
             _pr(*_local_engine_lines(engine))
             if engine == "lightpanda":
                 _print_lightpanda_engine_status()
@@ -501,7 +501,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         cwd = os.getenv("TERMINAL_CWD", os.getcwd())
         if mode == "session":
             return self._print_session_diff(cwd, stat_only)
-        from tools.working_diff import collect_working_diff
+        from hermes_cli.working_diff import collect_working_diff
         result = collect_working_diff(cwd, mode=mode, paths=paths or None)
         if not result.get("success"):
             return print(f"  {result.get('error') or _t('shared.could_not_generate_diff')}")
@@ -761,7 +761,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         from gateway.slash_commands_branch_thread import parse_branch_args
         _, branch_name = parse_branch_args(_command_arg(cmd_original))
         now = datetime.now()
-        from tools.approval_yolo import transfer_session_yolo, with_session_yolo
+        from approval.yolo import transfer_session_yolo, with_session_yolo
         # Create the child BEFORE ending the parent: a failed create_session or gateway branch (or its /yolo
         # carry) must leave the session the user is still on open, not ended "branched" with no branch (#11030).
         # The stable ``_branched_from`` marker keeps the branch visible in /resume + /sessions even after the
@@ -1093,7 +1093,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         review_words = {"pending", "approve", "apply", "reject", "deny", "drop", "diff", "approval", "mode"}
         if args and args[0].lower() in review_words:
             from hermes_cli.write_approval_commands import handle_pending_subcommand
-            from tools import write_approval as wa
+            from approval import write_approval as wa
             out = handle_pending_subcommand(
                 wa.SKILLS, args, set_mode_fn=lambda enabled: self._save_write_approval("skills", enabled),
             )
@@ -1105,7 +1105,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _handle_memory_command(self, cmd: str):
         """Handle /memory slash command — pending review + approval-gate toggle."""
         from hermes_cli.write_approval_commands import handle_pending_subcommand
-        from tools import write_approval as wa
+        from approval import write_approval as wa
         args = cmd.strip().split()[1:]
         store = getattr(self.agent, "_memory_store", None) if getattr(self, "agent", None) else None
         if store is None:
@@ -1427,7 +1427,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             return gateway_browser(self, connection, word, rest.strip())
         handler(self, rest.strip())
 
-    # ---- /heartbeat, /refine, /review -----------------------------------------------------
+    # ---- /refine, /review -----------------------------------------------------
     def _session_manager(self, getter, label: str):
         """The session-scoped manager from ``getter()``, or None after the standard dim
         "<label> unavailable (no active session)." line."""
@@ -1435,60 +1435,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if mgr is None:
             _cp(_dim_line(_t("shared.unavailable_no_session", label=label)))
         return mgr
-
-    def _handle_heartbeat_command(self, cmd: str) -> None:
-        """Dispatch /heartbeat: set / status / pause / resume / clear. ``/heartbeat every 10m <prompt>``
-        sets the session's one recurring instruction, injected as a normal user turn when due.
-        Session-scoped and in-process — use `hermes cron` for durable schedules."""
-        from hermes_cli.heartbeat import format_interval
-        arg = _command_arg(cmd)
-        lower = arg.lower()
-        mgr = self._session_manager(self._get_heartbeat_manager, _t("heartbeat.label"))
-        if mgr is None:
-            return
-        if not arg or lower == "status":
-            _cp(f"  {mgr.status_line()}")
-        elif lower == "pause":
-            state = mgr.pause()
-            _cp(f"  {_t('heartbeat.paused', prompt=state.prompt)}" if state
-                else _dim_line(_t("heartbeat.none_set")))
-        elif lower == "resume":
-            state = mgr.resume()
-            if state is None:
-                _cp(_dim_line(_t("heartbeat.none_to_resume")))
-            else:
-                self._start_heartbeat_watchdog()
-                _cp(f"  {_t('heartbeat.resumed', interval=format_interval(state.interval_seconds), prompt=state.prompt)}")
-        elif lower in {"clear", "stop", "off"}:
-            _cp(f"  {_t('heartbeat.cleared')}" if mgr.clear() else _dim_line(_t("heartbeat.none_set")))
-        else:
-            self._heartbeat_set(mgr, arg)
-
-    def _heartbeat_set(self, mgr, arg: str) -> None:
-        """Set: ``/heartbeat every 10m <prompt>`` (also accepts ``10m <prompt>``)."""
-        from hermes_cli.heartbeat import parse_interval, format_interval
-        tokens = arg.split(None, 2)
-        interval = None
-        prompt = ""
-        if tokens and tokens[0].lower() == "every" and len(tokens) >= 2:
-            interval = parse_interval(f"every {tokens[1]}")
-            prompt = tokens[2] if len(tokens) > 2 else ""
-        elif tokens:
-            interval = parse_interval(tokens[0])
-            prompt = arg[len(tokens[0]):].strip() if interval and interval > 0 else ""
-        if interval is None:
-            return _cp(f"  {_t('heartbeat.usage')}", _dim_line(_t("heartbeat.usage_also")))
-        if interval < 0:
-            from hermes_cli.heartbeat import MIN_INTERVAL_SECONDS
-            return _cp(f"  {_t('heartbeat.interval_too_small', min_seconds=MIN_INTERVAL_SECONDS)}")
-        if not prompt.strip():
-            return _cp(f"  {_t('heartbeat.prompt_required')}")
-        state = _attempt(_t("heartbeat.invalid_label"), ValueError, mgr.set, prompt, interval)
-        if state is _FAILED:
-            return
-        self._start_heartbeat_watchdog()
-        _cp(f"  {_t('heartbeat.set', interval=format_interval(state.interval_seconds), prompt=state.prompt)}",
-            _dim_line(_t("heartbeat.set_note")))
 
     def _handle_refine_command(self, cmd: str) -> None:
         """Dispatch /refine — run the memory/skill review fork on demand (same machinery as the
@@ -1560,12 +1506,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _handle_loop_command(self, cmd: str) -> None:
         """Dispatch /loop — recurring in-session wakeups: ``/loop [interval] <prompt> [--times N]
         [--until <cond>]`` starts one; ``status | pause | resume | stop`` control it."""
-        arg = _command_arg(cmd)
-        mgr = self._session_manager(self._get_loop_manager, _t("loop.label"))
-        if mgr is None:
+        if (mgr := self._session_manager(self._get_loop_manager, _t("loop.label"))) is None:
             return
         from hermes_cli.loops import dispatch_loop_command
-        result = dispatch_loop_command(mgr, arg)
+        result = dispatch_loop_command(mgr, _command_arg(cmd), heartbeat=self._get_heartbeat_manager())
+        if result.get("heartbeat") == "resume":  # /loop resume woke the session's /heartbeat
+            self._start_heartbeat_watchdog()
         for line in (result.get("output") or "").splitlines():
             _cp(f"  {line}")
         if result.get("created"):
@@ -1574,43 +1520,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                 if _goal_blocks_loop_tick(mgr):
                     _cp(_dim_line(_t("loop.goal_defers_note")))
 
-    def _handle_subgoal_command(self, cmd: str) -> None:
-        """Dispatch /subgoal: bare → show, ``<text>`` → append, ``remove <n>`` (1-based), ``clear``.
-        Subgoals join the judge + continuation prompts at the next turn boundary (no kick)."""
-        parts = (cmd or "").strip().split(None, 2)
-        arg = " ".join(parts[1:]).strip() if len(parts) > 1 else ""
-        mgr = self._session_manager(self._get_goal_manager, _t("goal.label"))
-        if mgr is None:
-            return
-        if not mgr.has_goal():
-            return _cp(_dim_line(_t("subgoal.no_goal")))
-        if not arg:  # list current subgoals
-            _cp(f"  {mgr.status_line()}")
-            return _cp(f"  {mgr.render_subgoals()}")
-        tokens = arg.split(None, 1)
-        verb = tokens[0].lower()
-        rest = tokens[1].strip() if len(tokens) > 1 else ""
-        if verb == "remove":
-            if not rest:
-                return _cp(f"  {_t('subgoal.usage_remove')}")
-            try:
-                idx = int(rest.split()[0])
-            except ValueError:
-                return _cp(f"  {_t('subgoal.remove_needs_int')}")
-            removed = _attempt("/subgoal remove", (IndexError, RuntimeError), mgr.remove_subgoal, idx)
-            if removed is not _FAILED:
-                _cp(f"  {_t('subgoal.removed', index=idx, text=removed)}")
-        elif verb == "clear":
-            prev = _attempt("/subgoal clear", RuntimeError, mgr.clear_subgoals)
-            if prev is not _FAILED:
-                _cp("  " + _tn("subgoal.cleared", prev) if prev else _dim_line(_t("subgoal.none_to_clear")))
-        else:  # append the whole arg as a new subgoal
-            text = _attempt("/subgoal", (ValueError, RuntimeError), mgr.add_subgoal, arg)
-            if text is not _FAILED:
-                idx = len(mgr.state.subgoals) if mgr.state else 0
-                _cp(f"  {_t('subgoal.added', index=idx, text=text)}")
-
-    # ---- /skin, /prompt -------------------------------------------------------------------
     def _handle_skin_command(self, cmd: str):
         """Handle /skin [name] — show or change the display skin."""
         from cli import _ACCENT
@@ -1982,7 +1891,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     def _persist_wake_word_enabled(self, enabled: bool):
         """Save ``wake_word.enabled`` so the /wake toggle sticks for future sessions."""
-        persisted = _probe("tools.wake_word", "load_wake_word_config", None)
+        persisted = _probe("speech.wake_word.listener", "load_wake_word_config", None)
         if isinstance(persisted, dict) and bool(persisted.get("enabled")) == enabled:
             return  # already persisted — don't rewrite config or re-announce
         if _save("wake_word.enabled", enabled):

@@ -53,7 +53,9 @@ def scoped_aws_session_kwargs() -> dict[str, str]:
     would then resolve the ambient default chain (process env, ~/.aws, instance metadata), i.e. the
     launch context's identity, exactly the borrow the Entra adapter refuses. ``AWS_PROFILE`` counts as
     an explicit per-profile choice (it names an entry in the shared AWS config, like the Entra
-    ``AZURE_CLIENT_ID``-only managed-identity opt-in)."""
+    ``AZURE_CLIENT_ID``-only managed-identity opt-in). So does the profile's own
+    ``AWS_BEARER_TOKEN_BEDROCK`` (a Bedrock API key) — it is not a Session kwarg, so the bearer
+    client is assembled in ``_cached_client``, not here (#132685)."""
     from hermes_constants import get_hermes_home_override
     if get_hermes_home_override() is None:
         return {}
@@ -65,16 +67,18 @@ def scoped_aws_session_kwargs() -> dict[str, str]:
     # ambient chain (process env, ~/.aws, instance metadata), i.e. the launch context's identity —
     # the same borrow the Entra adapter refuses. Require a COMPLETE credential: the key pair, or
     # AWS_PROFILE naming an entry in the shared AWS config (an explicit per-profile choice, like
-    # the Entra AZURE_CLIENT_ID-only managed-identity opt-in).
+    # the Entra AZURE_CLIENT_ID-only managed-identity opt-in), or the profile's own Bedrock API key.
     complete = ("aws_access_key_id" in kwargs and "aws_secret_access_key" in kwargs) \
-        or "profile_name" in kwargs
+        or "profile_name" in kwargs \
+        or bool((scope.get("AWS_BEARER_TOKEN_BEDROCK") or "").strip())
     if not complete and is_multiplex_active():
         raise RuntimeError(
             "Bedrock auth is refused for this profile: it sets no complete AWS credential of its "
             "own, and under multiplexed profiles the ambient default chain (process env, ~/.aws, "
             "instance metadata) would sign this profile's calls with the LAUNCH context's identity. "
             "Set AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY in this profile's own config, or "
-            "AWS_PROFILE to name a shared AWS config profile."
+            "AWS_PROFILE to name a shared AWS config profile, or AWS_BEARER_TOKEN_BEDROCK for a "
+            "Bedrock API key."
         )
     return kwargs
 
@@ -129,7 +133,8 @@ def _require_boto3():
     return boto3
 
 
-def _new_client(factory: Any, service: str, region: str, read_timeout: Optional[float]):
+def _new_client(factory: Any, service: str, region: str, read_timeout: Optional[float], *,
+                signature_version: Optional[str] = None):
     """``factory.client(...)`` with botocore's own timeouts (60s read / 60s connect) unless a
     request timeout is configured. The model-call client makes one attempt per call: Hermes's
     retry loop owns retries and backoff (throttles classify as rate_limit there), and botocore's
@@ -139,6 +144,8 @@ def _new_client(factory: Any, service: str, region: str, read_timeout: Optional[
     config = Config(retries={"total_max_attempts": 1}) if service == "bedrock-runtime" else Config()
     if read_timeout is not None:
         config = config.merge(Config(read_timeout=read_timeout, connect_timeout=_BOTO_CONNECT_TIMEOUT_SECONDS))
+    if signature_version is not None:
+        config = config.merge(Config(signature_version=signature_version))
     return factory.client(service, region_name=region, config=config)
 
 
@@ -159,7 +166,21 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
         # Scope check first: a cred-less multiplex profile must hit the ambient-chain
         # refusal, not a boto3 ImportError on hosts that lack the package.
         kwargs = scoped_aws_session_kwargs()
-        client = _new_client(_require_boto3().Session(**kwargs), service, region, read_timeout)
+        bearer = resolve_bedrock_bearer_token()
+        boto3 = _require_boto3()
+        # botocore picks bearer auth from the PROCESS env (_should_prefer_bearer_auth), i.e. the
+        # launch profile's token under multiplexing. Pin the method either way: the profile's own
+        # bearer (it wins over its IAM settings, as the unscoped chain does), else SigV4 so a
+        # launch-env bearer never signs this profile's calls.
+        if bearer:
+            import botocore.session, botocore.tokens
+            scoped = botocore.session.get_session()
+            scoped.register_component("token_provider", botocore.tokens.ScopedEnvTokenProvider(
+                scoped, environ={"AWS_BEARER_TOKEN_BEDROCK": bearer}))
+            client = _new_client(boto3.Session(botocore_session=scoped), service, region, read_timeout,
+                                 signature_version="bearer")
+        else:
+            client = _new_client(boto3.Session(**kwargs), service, region, read_timeout, signature_version="v4")
         _bedrock_clients_by_home[home_key] = client
     return client
 
@@ -395,11 +416,31 @@ def _boto3_chain_has_credentials(*, instance_metadata: bool = True) -> bool:
     return False
 
 
+def _aws_auth_detection_env() -> dict[str, str]:
+    """Env for AWS auth detection. Under a HERMES_HOME override each chain var resolves through
+    ``get_secret``, the lookup ``resolve_bedrock_bearer_token`` uses: the profile's secret scope
+    first, then ``os.environ`` unless the task serves another profile. Under multiplexing the
+    process env holds the LAUNCH profile's ``AWS_*``, which must not admit or label a served
+    profile, so a served profile sees only its own scope and nothing when none is bound."""
+    from hermes_constants import get_hermes_home_override
+    if get_hermes_home_override() is None:
+        return dict(os.environ)
+    from agent.secret_scope import UnscopedSecretError, get_secret
+    names = {var for group in _AWS_AUTH_ENV_CHAIN for var in group}
+    try:
+        return {name: value for name in names if (value := get_secret(name))}
+    except UnscopedSecretError:
+        return {}
+
+
 def resolve_aws_auth_env_var(
     env: Optional[dict[str, str]] = None, *, instance_metadata: bool = True,
 ) -> Optional[str]:
-    """Name of the active AWS auth source: env vars first (no I/O), then ``"iam-role"`` via boto3's chain, else None."""
-    env = env if env is not None else os.environ
+    """Name of the active AWS auth source: env vars first (no I/O), then ``"iam-role"`` via boto3's chain, else None.
+
+    Unscoped, the env-var read defaults to the routed profile's secret scope under a HERMES_HOME
+    override, so a served profile's own bearer/key pair answers — never the launch env's (#132685)."""
+    env = env if env is not None else _aws_auth_detection_env()
     for group in _AWS_AUTH_ENV_CHAIN:
         if all(env.get(var, "").strip() for var in group):
             return group[0]

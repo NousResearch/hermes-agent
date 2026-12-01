@@ -158,27 +158,35 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
 
     # ------------------------------------------------------------------ gating
     @staticmethod
-    def _matches_whatsapp_allowlist(candidate: str, allow_from) -> bool:
+    def _register_lid_mapping_dir(profile_home, session_dir) -> None:
+        """LID aliases (authorization, session keys) resolve against this bridge's session dir,
+        custom ``session_path`` included, never a union with other profiles' stores."""
+        from gateway.whatsapp_identity import register_bridge_session_dir
+        register_bridge_session_dir(profile_home, session_dir)
+
+    @staticmethod
+    def _matches_whatsapp_allowlist(candidate: str, allow_from, bridge_home=None) -> bool:
         """Match a WhatsApp identifier against an allowlist across phone/LID forms. Inbound senders
         arrive as ``<id>@lid`` while allowlists hold phone numbers (or vice versa), so resolve both
-        sides through the bridge's lid-mapping files via ``gateway.whatsapp_identity``."""
+        sides through the lid-mapping files of *bridge_home*'s bridge via ``gateway.whatsapp_identity``."""
         if not allow_from:
             return False
         if candidate in allow_from:
             return True
         from gateway.whatsapp_identity import expand_whatsapp_aliases, normalize_whatsapp_identifier
-        candidate_aliases = expand_whatsapp_aliases(candidate)
+        candidate_aliases = expand_whatsapp_aliases(candidate, bridge_home)
         if not candidate_aliases:
             return False
         return any(
             entry == "*"
             or normalize_whatsapp_identifier(entry) in candidate_aliases
-            or expand_whatsapp_aliases(entry) & candidate_aliases
+            or expand_whatsapp_aliases(entry, bridge_home) & candidate_aliases
             for entry in allow_from
         )
 
     def _entry_matches(self, entries, target: str) -> bool:
-        return self._matches_whatsapp_allowlist(target, entries)
+        # This adapter received the event, so its own bridge's mappings decide (#135139).
+        return self._matches_whatsapp_allowlist(target, entries, getattr(self, "_profile_home", None))
 
     def _compile_mention_patterns(self):
         patterns = self.config.extra.get("mention_patterns")

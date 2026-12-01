@@ -35,7 +35,7 @@ export const slashCmdSessionEn = {
     indicator: {
       current: (style: string) => `indicator: ${style}`,
       switched: (style: string) => `indicator → ${style}`,
-      usage: (styles: string) => `usage: /indicator [${styles}]`
+      usage: (styles: string) => `usage: /statusbar indicator [${styles}]`
     },
     model: {
       cancel: 'Cancel',

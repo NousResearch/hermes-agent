@@ -359,7 +359,7 @@ def test_cli_only_commands_refuse_with_what_to_use_instead(tmp_path):
                 for command, hint in [('backup export', 'hermes profile export'),
                                       ('backup import x.tar.gz', 'hermes profile import'),
                                       ('backup snapshot', 'hermes backup'), ('backup snapshot list', 'hermes backup'),
-                                      ('handoff telegram', 'hermes --cli'), ('hatch a cat', 'hermes --cli'),
+                                      ('handoff telegram', 'hermes --cli'), ('pet hatch a cat', 'hermes --cli'),
                                       ('worktree new', 'hermes -w'), ('palette', 'Type /')]:
                     refused = (await rpc(ws, 'slash.exec', command=command, session_id=sid))['error']
                     assert refused['message'] == 'unsupported_command', (command, refused)

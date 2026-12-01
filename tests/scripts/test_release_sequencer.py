@@ -1187,3 +1187,48 @@ def test_reconcile_linux_warns_when_the_live_feed_is_not_yaml(tmp_path, r2_serve
     assert "::warning title=Linux AppImage feeds::" in capsys.readouterr().err
     assert r2_server.store[live] == (b"version: [0.23.5\n", '"live"')
     assert [path for method, path, _ in r2_server.requests if method == "PUT"] == []
+
+
+def test_reconcilers_bound_r2_time_and_warn_on_stalled_endpoint(monkeypatch, capsys):
+    import time
+    from scripts.releases import channel_releases, r2, sequencer
+    from tests.scripts.test_release_r2 import _stalling_tcp_server
+
+    port, _accepted, close = _stalling_tcp_server()
+    monkeypatch.setenv("CLOUDFLARE_R2_ACCOUNT_ID", "loopback")
+    monkeypatch.setenv("CLOUDFLARE_R2_ACCESS_KEY_ID", "test-inert")
+    monkeypatch.setenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "test-inert")
+    monkeypatch.setenv("CLOUDFLARE_R2_BUCKET", "hermes-releases")
+    monkeypatch.setattr(r2, "s3_endpoint", lambda _acct: f"http://127.0.0.1:{port}")
+    monkeypatch.setattr(sequencer, "RECONCILE_R2_BUDGET_SECONDS", 0.25)
+    monkeypatch.setattr(sequencer, "RECONCILE_R2_REQUEST_TIMEOUT", 0.08)
+
+    try:
+        # 1. Stalled Linux receipt GET warns cleanly inside the budget instead of stalling 600s x 3.
+        start = time.monotonic()
+        sequencer._reconcile_linux([_linux_record()])
+        assert time.monotonic() - start < 5.0
+        err = capsys.readouterr().err
+        assert "::warning title=Linux AppImage feeds::TimeoutError:" in err
+
+        # 2. Stalled Store archive manifest GET warns cleanly inside the same budget.
+        store_record = {
+            **_linux_record(),
+            "lanes": frozenset({"windows-store"}),
+            "candidate_manifest_sha256": "0" * 64,
+        }
+        start = time.monotonic()
+        sequencer._reconcile_store({}, [store_record], channel_releases.read_archive_bytes)
+        assert time.monotonic() - start < 5.0
+        err = capsys.readouterr().err
+        assert "::warning title=Microsoft Store::" in err
+
+        # 3. Non-timeout R2RequestError during Store archive read also warns instead of crashing.
+        def _fail_r2(key: str) -> bytes:
+            raise r2.R2RequestError("GET", f"/{key}", 502, "bad gateway")
+
+        sequencer._reconcile_store({}, [store_record], _fail_r2)
+        err = capsys.readouterr().err
+        assert "::warning title=Microsoft Store::R2 GET /" in err and "-> 502: bad gateway." in err
+    finally:
+        close()

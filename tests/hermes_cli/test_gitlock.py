@@ -776,3 +776,70 @@ def test_a_live_hermes_shallow_lock_holder_keeps_its_lock(repo: Path) -> None:
     with _ShallowLock(repo / ".git" / "shallow"):
         assert release_dead_fetch_locks(repo) == []
         assert (repo / ".git" / "shallow.lock").exists()
+
+
+def _write_running_receipt_record(record: dict) -> None:
+    import json
+
+    from hermes_cli import update_receipt
+
+    directory = update_receipt._receipt_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(record) + "\n").encode("utf-8")
+    update_receipt._run_file(directory, record).write_bytes(payload)
+    update_receipt._write_latest(payload)
+
+
+def test_killed_fetch_ref_lock_reclaimed_when_next_update_inherits_same_pid_within_two_seconds(repo: Path) -> None:
+    from datetime import UTC
+    import sys
+
+    from hermes_cli.gitlock import release_dead_fetch_locks
+    from hermes_cli.process_identity import _process_create_time
+
+    own_ct = _process_create_time(os.getpid())
+    assert own_ct is not None
+    ref_dir = repo / ".git" / "refs" / "remotes" / "origin"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    lock = ref_dir / "main.lock"
+    started = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
+    _write_running_receipt_record({
+        "schema": 1,
+        "update_id": "killed-same-pid-run",
+        "started_at": started,
+        "finished_at": None,
+        "outcome": "running",
+        "pid": os.getpid(),
+        "pid_create_time": own_ct - 0.5,
+        "writer_pid": os.getpid(),
+        "writer_create_time": own_ct - 0.5,
+    })
+    lock.write_bytes(b"")
+
+    assert release_dead_fetch_locks(repo) == [str(lock)]
+    assert not lock.exists()
+
+    live_owner = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        live_ct = _process_create_time(live_owner.pid)
+        assert live_ct is not None
+        _write_running_receipt_record({
+            "schema": 1,
+            "update_id": "live-other-pid-run",
+            "started_at": (datetime.now(UTC) - timedelta(seconds=2)).isoformat(),
+            "finished_at": None,
+            "outcome": "running",
+            "pid": live_owner.pid,
+            "pid_create_time": live_ct,
+            "writer_pid": live_owner.pid,
+            "writer_create_time": live_ct,
+        })
+        lock.write_bytes(b"")
+        assert release_dead_fetch_locks(repo) == []
+        assert lock.exists()
+    finally:
+        live_owner.stdin.close()
+        live_owner.wait(timeout=10)

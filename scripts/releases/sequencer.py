@@ -439,26 +439,32 @@ def _unfinished_desktop_head(env: dict, records: list[dict], read_archive, head:
     return {"advance": desktop} if pointer != candidate or aliases == "behind" else None
 
 
+RECONCILE_R2_BUDGET_SECONDS = 300.0
+RECONCILE_R2_REQUEST_TIMEOUT = 60.0
+
+
 def _reconcile_store(env: dict, records: list[dict], read_archive) -> None:
-    from scripts.releases import store
+    import http.client
+    from scripts.releases import r2, store
 
     # Channels are already durable; Store recovery must not depend on advancing them again.
-    for record in sorted(records, key=lambda row: _key(row["version"]), reverse=True):
-        if record["state"] != "published" or "windows-store" not in record["lanes"]:
-            continue
-        log(f"Reconciling the Microsoft Store submission for {record['tag']}")
-        try:
-            raw = read_archive(f"releases/tag/{record['claim_tag']}/release-candidates.json")
-            if hashlib.sha256(raw).hexdigest() != record["candidate_manifest_sha256"]:
-                raise store.StoreError("the archived candidate manifest differs from the receipt")
-            result = store.release_from_env(env, json.loads(raw))
-        except (store.StoreError, ValueError, OSError) as error:
-            print(f"::warning title=Microsoft Store::{error}. The release is published; "
-                  "check its Store submission in Partner Center.")
-            return
-        # A newer public release may have failed its advisory upload, leaving an older one held.
-        if result != "superseded":
-            return
+    with r2.time_budget(RECONCILE_R2_BUDGET_SECONDS, per_request_timeout=RECONCILE_R2_REQUEST_TIMEOUT):
+        for record in sorted(records, key=lambda row: _key(row["version"]), reverse=True):
+            if record["state"] != "published" or "windows-store" not in record["lanes"]:
+                continue
+            log(f"Reconciling the Microsoft Store submission for {record['tag']}")
+            try:
+                raw = read_archive(f"releases/tag/{record['claim_tag']}/release-candidates.json")
+                if hashlib.sha256(raw).hexdigest() != record["candidate_manifest_sha256"]:
+                    raise store.StoreError("the archived candidate manifest differs from the receipt")
+                result = store.release_from_env(env, json.loads(raw))
+            except (store.StoreError, ValueError, OSError, http.client.HTTPException, r2.R2RequestError) as error:
+                warning(f"{error}. The release is published; check its Store submission in Partner Center.",
+                        title="Microsoft Store")
+                return
+            # A newer public release may have failed its advisory upload, leaving an older one held.
+            if result != "superseded":
+                return
 
 
 def _reconcile_linux(records: list[dict]) -> None:
@@ -475,12 +481,13 @@ def _reconcile_linux(records: list[dict]) -> None:
     ]
     if not candidates:
         return
-    from scripts.releases import linux
+    from scripts.releases import linux, r2
 
     record = candidates[0]
     log(f"Reconciling the Linux AppImage updater feeds for {record['tag']}")
     try:
-        result = linux.publish_stable_record(record)
+        with r2.time_budget(RECONCILE_R2_BUDGET_SECONDS, per_request_timeout=RECONCILE_R2_REQUEST_TIMEOUT):
+            result = linux.publish_stable_record(record)
     except Exception as error:  # health: allow BLE001 -- the release is already durable, so nothing in this advisory lane may fail publication; the traceback is logged
         log(traceback.format_exc().rstrip())
         result = {"published": False, "reasons": [f"{type(error).__name__}: {error}"]}

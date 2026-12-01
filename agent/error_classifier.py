@@ -892,13 +892,17 @@ def _profile_verdict(c: _Ctx) -> Optional[Verdict]:
 
 _HINT_FLAGS = ("retryable", "should_compress", "should_rotate_credential", "should_fallback")
 
+# Reasons whose recovery is shrinking the request (compress / cap the window).
+CONTEXT_PRESSURE_REASONS = frozenset({
+    FailoverReason.context_overflow, FailoverReason.payload_too_large, FailoverReason.long_context_tier,
+})
+CONTEXT_PRESSURE_REASON_VALUES = frozenset(r.value for r in CONTEXT_PRESSURE_REASONS)  # as stamped on results
 # Reasons the retry loop keeps retrying (with backoff) even though the verdict may also carry
 # ``should_fallback``: the cascade for these runs after the backoff budget, not immediately.
-RETRYABLE_CLIENT_REASONS = frozenset({
+RETRYABLE_CLIENT_REASONS = CONTEXT_PRESSURE_REASONS | {
     FailoverReason.rate_limit, FailoverReason.upstream_rate_limit, FailoverReason.overloaded,
-    FailoverReason.context_overflow, FailoverReason.payload_too_large, FailoverReason.long_context_tier,
     FailoverReason.thinking_signature,
-})
+}
 
 
 # A welcome-host 403 that spells one of these out is a safety block or a billing wall, not the
@@ -1176,7 +1180,9 @@ def classify_api_error(
 def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]:
     """Shape facts only the auxiliary client reads: ``transport`` (timeout | connection, also behind a 502),
     ``statusless_structured`` (an SSE error after HTTP 200), ``hook_declines_fallback`` (a hook's
-    ``should_fallback=False``), and for built-in verdicts ``quota_exhausted`` and ``route_rejects_model``."""
+    ``should_fallback=False``), and for built-in verdicts ``quota_exhausted`` and ``route_rejects_model``.
+    ``hook_declines_rotation`` (a hook's explicit ``should_rotate_credential=False``) is read by the main
+    loop: built-in verdicts leave that hint unset on paths the pool still rotates, so only a hook can veto."""
     extra: dict[str, Any] = {}
     reason = verdict["reason"]
     if isinstance(c.error, TimeoutError) or "Timeout" in c.error_type or "timed out" in c.msg:
@@ -1190,6 +1196,8 @@ def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]
     if isinstance(err, str) and err.strip() or isinstance(err, dict) and any(err.get(k) for k in ("type", "code", "message")):
         extra["statusless_structured"] = True
     if hooked:
+        if verdict.get("should_rotate_credential") is False:
+            extra["hook_declines_rotation"] = True
         return {**extra, "hook_declines_fallback": True} if verdict.get("should_fallback") is False else extra
     # An upstream's quota behind a healthy aggregator key (OpenRouter's wrapper), or quota wording in a
     # policy refusal, benches nothing.

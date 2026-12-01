@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 # ``openrouter not in PROVIDER_REGISTRY``.
 _REGISTRY_PLUGIN_SKIP = frozenset({"kimi-coding", "kimi-coding-cn", "zai", "openrouter", "custom"})
 
-PLUGIN_AUTH_ACTIONS = ("add", "status", "logout", "refresh")
+PLUGIN_AUTH_ACTIONS = ("add", "status", "logout", "disconnect", "refresh")
 
 # Names whose PROVIDER_REGISTRY row came from a plugin profile (not the built-in rows). Only these
 # can be "OAuth-shaped with nobody to log them in": a bundled OAuth provider (nous, openai-codex …)
@@ -81,7 +81,8 @@ class HomeScopedRegistry(dict):
         if not self._sync_pending or getattr(_SYNCING, "active", False):
             return
         import providers
-        if getattr(providers, "_discovering", False):
+        discovery_active = getattr(providers, "_discovery_active", None)
+        if discovery_active is not None and discovery_active():
             return
         _SYNCING.active = True  # the sync reads the registry
         try:
@@ -323,6 +324,12 @@ def registry_lookup(provider_id: str) -> Optional[Any]:
     return pconfig
 
 
+def pool_is_per_profile(provider_id: str) -> bool:
+    """An agent CLI's logins (``external_process``) belong to one profile: a named profile never reads them through
+    the root ``auth.json`` fallback, or the root's login would beat the profile's own (and its isolation setting)."""
+    return getattr(registry_lookup(provider_id), "auth_type", "") == "external_process"
+
+
 def plugin_profile(provider: str) -> Optional[Any]:
     """The registered ``ProviderProfile`` for *provider*, or None (also when the layer is unavailable)."""
     try:
@@ -410,17 +417,18 @@ def get_plugin_oauth_auth_status(provider_id: str) -> dict[str, Any]:
     """Status for an OAuth-shaped PLUGIN provider, read from the credential pool its ``auth_handler`` fills.
 
     ``configured`` = the profile is registered; ``logged_in`` = a pool row carries a live token;
-    ``needs_refresh`` = every token is expired but refresh material (and a ``refresh_credential`` hook)
-    exists. Bundled OAuth providers keep their bespoke builders (``_BESPOKE_STATUS_FUNCTIONS``) — this
+    ``needs_refresh`` = every token is expired but a non-DEAD row still carries refresh material (and
+    a ``refresh_credential`` hook exists); a DEAD (revoked / relogin-required) row never counts. Bundled OAuth providers keep their bespoke builders (``_BESPOKE_STATUS_FUNCTIONS``) — this
     one is gated on the plugin-mirrored set so their status bytes never change.
     """
     if provider_id not in PLUGIN_MIRRORED_PROVIDERS:
         return {"logged_in": False}
-    from agent.credential_pool import load_pool
+    from agent.credential_pool import STATUS_DEAD, load_pool
 
     entries = [e for e in load_pool(provider_id).entries() if (e.access_token or e.agent_key or "").strip()]
     live = [e for e in entries if not _pool_entry_expired(e)]
-    refreshable = [e for e in entries if e.refresh_token] if not live and plugin_refresh_hook(provider_id) else []
+    refreshable = ([e for e in entries if e.refresh_token and e.last_status != STATUS_DEAD]
+                   if not live and plugin_refresh_hook(provider_id) else [])
     return {
         "configured": True, "provider": provider_id, "logged_in": bool(live),
         "needs_refresh": bool(refreshable), "accounts": len(entries),

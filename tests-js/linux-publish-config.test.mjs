@@ -18,9 +18,11 @@ it.each([
   ['canary.20260906T000000Z-v0.29.0', 'canary']
 ])('the AppImage of %s bakes the %s feed the client reads', (tag, channel) => {
   const baked = linuxPublish({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_PAYLOAD_TAG: tag })
-  expect(baked).toEqual([{ provider: 'generic', url: `https://updates.example/releases/linux/${channel}/`, channel }])
+  // R2 answers a multipart Range request with 400, which turns every delta into a full download.
+  const singleRange = { useMultipleRangeRequest: false }
+  expect(baked).toEqual([{ provider: 'generic', url: `https://updates.example/releases/linux/${channel}/`, channel, ...singleRange }])
   const feed = feedContract.linuxFeed(channel, 'arm64')
-  expect(baked[0]).toEqual({ provider: 'generic', url: `https://updates.example/${feed.directory}/`, channel: feed.channel })
+  expect(baked[0]).toEqual({ provider: 'generic', url: `https://updates.example/${feed.directory}/`, channel: feed.channel, ...singleRange })
 })
 
 it('bakes no feed where nothing publishes one', () => {

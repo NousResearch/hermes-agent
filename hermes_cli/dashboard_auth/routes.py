@@ -713,12 +713,19 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         return JSONResponse(
             {"error": "session_expired",
              "detail": "Refresh token expired or invalid; start a new sign-in."}, status_code=401)
+
+    def _audit_unreachable(provider) -> None:
+        # Same audit record the cookie gate writes (``middleware._attempt_refresh``): without it
+        # an IdP outage on this route reached only agent.log and the audit trail showed nothing.
+        _audit(request, AuditEvent.REFRESH_FAILURE, provider=provider.name,
+               reason="provider_unreachable")
+
     try:
         # Off the event loop: the provider call is synchronous network I/O and a slow IdP
         # otherwise wedges every public endpoint (/api/status) behind it.
         refreshed = await run_in_threadpool(
             refresh_session_coalesced, body.refresh_token, body.provider,
-            phase="native refresh", log=_log)
+            phase="native refresh", log=_log, on_unreachable=_audit_unreachable)
     except ProviderError as e:
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:

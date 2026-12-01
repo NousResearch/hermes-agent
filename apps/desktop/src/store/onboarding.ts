@@ -49,7 +49,7 @@ export interface OnboardingSignedIn {
   handoff: AppHandoffStatus | null
 }
 
-function signedInFrom(result: OAuthPollResponse): OnboardingSignedIn | undefined {
+function signedInFrom(result: Pick<OAuthPollResponse, 'account_email' | 'handoff_status'>): OnboardingSignedIn | undefined {
   const email = result.account_email ?? null
   const handoff = result.handoff_status ?? null
 
@@ -229,7 +229,7 @@ function clearPollExpiry() {
  * polling a dead session forever. Uses the flow's own `expires_in`; the
  * backend poller may still flip the session to error first, and its message
  * (surfaced by `pollSession`) is preferred whenever it arrives in time. */
-function schedulePollExpiry(start: DeviceStart, onExpire: () => void) {
+function schedulePollExpiry(start: OAuthStartResponse, onExpire: () => void) {
   clearPollExpiry()
   const ttlMs = Math.max(1, Number(start.expires_in) || 0) * 1000
   pollExpiryTimer = window.setTimeout(() => {
@@ -1026,6 +1026,18 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
     if (start.flow === 'pkce') {
       setFlow({ status: 'awaiting_user', provider, start, code: '' })
 
+      if (start.poll_interval && start.poll_interval > 0) {
+        schedulePollExpiry(start, () =>
+          setFlow({
+            status: 'error',
+            provider,
+            start,
+            message: translateNow('onboarding.signInExpired')
+          })
+        )
+        void pollSession(provider, start, ctx, generation)
+      }
+
       return
     }
 
@@ -1048,13 +1060,22 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   }
 }
 
-// Long-poll a session-backed device-code flow until it resolves. The loop ends with its flow: a
-// cancel, a newer flow, or the local expiry floor all move the flow off this session's `polling`.
-async function pollSession(provider: OAuthProvider, start: DeviceStart, ctx: OnboardingContext, generation: number) {
+// Long-poll a session-backed device-code or loopback PKCE flow until it resolves. The loop ends with its flow: a
+// cancel, a newer flow, or the local expiry floor all move the flow off this session's `polling`/`awaiting_user`.
+async function pollSession(
+  provider: OAuthProvider,
+  start: OAuthStartResponse,
+  ctx: OnboardingContext,
+  generation: number
+) {
   const live = () => {
     const { flow } = $desktopOnboarding.get()
 
-    return generation === flowGeneration && flow.status === 'polling' && sessionIdFor(flow) === start.session_id
+    return (
+      generation === flowGeneration &&
+      (flow.status === 'polling' || flow.status === 'awaiting_user') &&
+      sessionIdFor(flow) === start.session_id
+    )
   }
 
   try {
@@ -1137,14 +1158,26 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
       return
     }
 
-    if (resp.ok && resp.status === 'approved') {
+    // The session is settled either way: stop the expiry timer so it cannot
+    // later overwrite the real outcome with "expired".
+    clearPoll()
+
+    // `approved` wins even on a race response (`ok: false`): the loopback
+    // callback may have completed the same session first.
+    if (resp.status === 'approved') {
       setFlow({ status: 'success', provider })
-      await completeWithModelConfirm(ctx, provider.name, [provider.id], reason =>
-        setFlow({
-          status: 'error',
-          provider,
-          message: providerResolutionFailure(reason)
-        })
+      await completeWithModelConfirm(
+        ctx,
+        provider.name,
+        [provider.id],
+        reason =>
+          setFlow({
+            status: 'error',
+            provider,
+            message: providerResolutionFailure(reason)
+          }),
+        false,
+        signedInFrom({ account_email: resp.account_email ?? null })
       )
     } else {
       setFlow({ status: 'error', provider, start, ...signInDidNotFinish(provider, resp.message) })
@@ -1154,6 +1187,7 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
       return
     }
 
+    clearPoll()
     setFlow({ status: 'error', provider, start, ...signInDidNotFinish(provider, error) })
   }
 }

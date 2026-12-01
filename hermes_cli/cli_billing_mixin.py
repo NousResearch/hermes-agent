@@ -2,8 +2,8 @@
 cli.py symbols are imported LAZILY inside methods — never at module load (import cycle).
 
 User-facing copy is looked up through ``agent.i18n.t`` at call time (never at import — the
-active language is not known when this module loads), under ``cli.billing.*`` (shared /topup
-copy) and ``cli.subscription.*`` (/subscription copy). Modal choice VALUES (index 0) stay
+active language is not known when this module loads), under ``cli.billing.*`` (shared /billing topup
+copy) and ``cli.subscription.*`` (/billing upgrade copy). Modal choice VALUES (index 0) stay
 English identifiers; only labels/descriptions are translated."""
 
 from __future__ import annotations
@@ -151,7 +151,7 @@ class CLIBillingMixin:
         _cprint(f"  {_DIM}✓ {msg}{_RST}")
 
     def _print_logged_out(self, state, load_failed, cmd) -> None:
-        """Logged-out / fetch-failed block shared by /subscription and /topup."""
+        """Logged-out / fetch-failed block shared by /billing upgrade and /billing topup."""
         if state.error:
             self._dim(t("cli.billing.load_failed", label=load_failed, error=state.error), icon="💳 ", lead=True)
         else:
@@ -289,10 +289,10 @@ class CLIBillingMixin:
         """The `/usage` call-to-action; mirrors the TUI's ``USAGE_CTA``. Nous-account only."""
         self._dim(t("cli.billing.usage_cta"))
 
-    # ── /subscription — view plan + change it (CLI surface) ──
+    # ── /billing upgrade — view plan + change it (CLI surface) ──
 
     def _show_subscription(self):
-        """`/subscription` (alias `/upgrade`). Deep-links NAS's ``/manage-subscription`` (NOT Stripe); never charges."""
+        """`/billing upgrade`. Deep-links NAS's ``/manage-subscription`` (NOT Stripe); never charges."""
         from agent.subscription_view import build_subscription_state, subscription_manage_url
         state = build_subscription_state()
         if not state.logged_in:
@@ -671,10 +671,10 @@ class CLIBillingMixin:
         self._dim(t("cli.subscription.rerun_to_check_plan"))
         self._print_portal_line(exc)
 
-    # ── /topup — Remote Spending (CLI surface, all 5 screens) ──
+    # ── /billing topup — Remote Spending (CLI surface, all 5 screens) ──
 
     def _handle_billing_command(self, cmd_original: str = "") -> None:
-        """`/billing` = /topup's view; `/billing topup` = /topup; `/billing upgrade` = /subscription."""
+        """`/billing` and `/billing topup` show the balance view; `/billing upgrade` the plan view."""
         words = cmd_original.split()
         sub = words[1].lower() if len(words) > 1 else ""
         routes = {"": self._show_billing, "topup": self._show_billing, "upgrade": self._show_subscription}
@@ -685,7 +685,7 @@ class CLIBillingMixin:
         route()
 
     def _show_billing(self, command: str = "/billing topup"):
-        """`/topup` — ZERO sub-commands (argument ignored; Overview is the only route). Non-interactive never
+        """`/billing topup` — ZERO sub-commands (argument ignored; Overview is the only route). Non-interactive never
         prompts. Money is Decimal end-to-end; the terminal never collects card details."""
         from agent.billing_view import build_billing_state
         state = build_billing_state()

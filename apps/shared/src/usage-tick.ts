@@ -170,3 +170,32 @@ export function mergeUsage<
 export function promptCacheLive(warmUntil: null | number | undefined, nowMs: number): boolean | undefined {
   return typeof warmUntil === 'number' && Number.isFinite(warmUntil) ? nowMs < warmUntil * 1000 : undefined
 }
+
+/** How long a live prompt cache has left, for the status bars: whole minutes (`4m`, `1h 5m`), `<1m` in the
+ *  last minute, so a bar re-renders once a minute. Same rule as `agent/prompt_cache_clock.py::prompt_cache_time_left`. */
+export function promptCacheTimeLeft(warmUntil: number, nowMs: number): string {
+  const remaining = Math.floor(warmUntil - nowMs / 1000)
+
+  if (remaining < 60) {
+    return '<1m'
+  }
+
+  const minutes = Math.floor(remaining / 60) % 60
+  const hours = Math.floor(remaining / 3600)
+
+  return hours ? (minutes ? `${hours}h ${minutes}m` : `${hours}h`) : `${minutes}m`
+}
+
+/** When `promptCacheTimeLeft` next changes (ms epoch): as each whole minute left runs out, the last one at
+ *  the deadline. A bar that does not tick schedules one re-render there. */
+export function promptCacheNextChangeMs(warmUntil: number, nowMs: number): number {
+  return (warmUntil - 60 * Math.floor(Math.max(0, warmUntil - nowMs / 1000) / 60)) * 1000
+}
+
+/** The widest label `promptCacheTimeLeft` can show from `nowMs` to the deadline: the countdown is not
+ *  monotonic in width (`1m` → `<1m`, `2h` → `1h 59m`), so a bar that reserves space up front reserves this. */
+export function promptCacheWidestTimeLeft(warmUntil: number, nowMs: number): string {
+  const hours = Math.floor(Math.max(0, warmUntil - nowMs / 1000) / 3600)
+
+  return hours ? `${hours}h 59m` : '<1m'
+}

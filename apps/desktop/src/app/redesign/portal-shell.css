@@ -596,11 +596,21 @@
   font-weight: var(--portal-weight-medium);
 }
 
+:root.dark[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true'] {
+  border-color: var(--portal-stroke-hairline);
+  background-color: var(--portal-surface-chrome-hover);
+  box-shadow: 0 1px 2px var(--portal-raw-ink-10);
+}
+
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
   border-color: var(--portal-stroke-control);
   background-color: var(--portal-surface-elevated);
 }
-/* Overflow scroll buttons wear the same chrome tile family as the tabs they flank. */
+
+:root.dark[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
+  border-color: var(--portal-stroke-hairline);
+  background-color: var(--portal-surface-chrome-hover);
+}
 :root[data-shell='portal'] [data-zone-tabstrip] :is([data-slot='pane-tab-scroll-left'], [data-slot='pane-tab-scroll-right']) {
   inline-size: 1.5rem;
   block-size: 1.625rem;
@@ -675,12 +685,11 @@
   }
 }
 
-/* Chat tabs in Engineer mode: fixed-width shrinking down to ~100px, hover/focus-only × (Figma E3/N1). */
+/* Chat tabs in Engineer mode: fixed-width 160px shrinking to ~100px, no chat icon, hover/focus × (Figma E3/N1). */
 :root[data-shell='portal'] [data-tree-group][data-zone-pane='workspace'] > [data-panel-header] [role='tab'] {
-  flex: 0 1 11rem;
+  flex: 0 1 10rem;
   min-inline-size: 6.25rem;
 }
-
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-closeable]:focus-visible [data-slot='pane-tab-close'] {
   opacity: 1;
   pointer-events: auto;

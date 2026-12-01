@@ -2,7 +2,8 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
-import { $paneVisible, activateTreePane, revealTreePane } from '@/components/pane-shell/tree/store'
+import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
+import { $paneVisible, activateTreePane, closeTabPane, revealTreePane } from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -10,19 +11,20 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { CHAT_ITEMS_PANE_ID, openChatItems } from '@/store/chat-items'
 import { $rightRailActiveTabId, setFileBrowserOpen } from '@/store/layout'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $visiblePreviewTabs, browserTabFor, openBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { openReview } from '@/store/review'
 import { $focusedWorkspaceCwd } from '@/store/session-states'
 
-import { prepareDeveloperToolPanel } from './developer-tool-panel'
-
+import { prepareDeveloperToolPanel, toggleDeveloperToolPanel } from './developer-tool-panel'
 export interface OverflowTabEntry {
   active: boolean
   closeable: boolean
@@ -297,6 +299,49 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
             {tool.open && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
           </DropdownMenuItem>
         ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** Engineer-mode `⋮` More menu right next to `+` in the side panel tab row (Figma 2366:20758). */
+export function PortalPanelMoreMenu({ shownPanes }: { shownPanes: readonly string[] }) {
+  const { t } = useI18n()
+  const closeable = shownPanes.filter(id => id !== OVERVIEW_PANE_ID)
+
+  return (
+    <DropdownMenu>
+      <Tip label="More panel actions" placement="toolbar">
+        <DropdownMenuTrigger asChild>
+          <Button
+            aria-label="More panel actions"
+            className="portal-panel-more-tool [-webkit-app-region:no-drag]"
+            data-slot="portal-panel-more-tool"
+            onPointerDown={event => event.stopPropagation()}
+            size="icon-xs"
+            type="button"
+            variant="ghost"
+          >
+            <Codicon name="ellipsis" size="0.8125rem" />
+          </Button>
+        </DropdownMenuTrigger>
+      </Tip>
+      <DropdownMenuContent align="end" className="portal-panel-add-menu" sideOffset={6}>
+        <DropdownMenuItem onSelect={() => toggleDeveloperToolPanel()}>
+          <Codicon name="layout-sidebar-right-off" size="0.875rem" />
+          <span>{t.titlebar.hideRightSidebar}</span>
+        </DropdownMenuItem>
+        {closeable.length > 0 && (
+          <DropdownMenuItem onSelect={() => closeable.forEach(id => closeTabPane(id))}>
+            <Codicon name="close-all" size="0.875rem" />
+            <span>Close tool tabs</span>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>
+          <Codicon name="layout" size="0.875rem" />
+          <span>{t.titlebar.layoutEditor}</span>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )

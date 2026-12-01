@@ -379,7 +379,7 @@ export function OverviewPane() {
               </span>
             </button>
           </h3>
-          <div className="portal-overview-rows">
+          <div className={routines.length === 0 ? 'portal-overview-rows' : 'portal-overview-card'}>
             {routines.length === 0 ? (
               <p className="portal-overview-empty">No routines yet</p>
             ) : (
@@ -427,7 +427,7 @@ export function OverviewPane() {
               <span className="portal-overview-section-title">{copy.pane}</span>
             )}
           </h3>
-          <div className="portal-overview-rows">
+          <div className={itemRows.length === 0 ? 'portal-overview-rows' : 'portal-overview-card'}>
             {itemRows.length === 0 ? (
               <p className="portal-overview-empty">Files from this chat show up here</p>
             ) : (

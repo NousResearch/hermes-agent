@@ -29,9 +29,12 @@ import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { isSidePanelZone } from './developer-tool-panel'
-import { PortalAgentSettingsAction, useConversationAgent } from './portal-agent-settings'
-import { type OverflowTabEntry, PortalPanelAddToolMenu, PortalTabOverflowChip } from './portal-tab-overflow'
-
+import {
+  type OverflowTabEntry,
+  PortalPanelAddToolMenu,
+  PortalPanelMoreMenu,
+  PortalTabOverflowChip
+} from './portal-tab-overflow'
 /** Chat panes AND group/bot chat tabs (HADESK-228) share the conversation header contract. */
 function isConversationPane(paneId: string): boolean {
   return isSessionStripPane(paneId) || paneId.startsWith('hermes-bots:')
@@ -86,7 +89,12 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       stripTrailing: (
         <>
           {overflowCount > 0 && <PortalTabOverflowChip hiddenCount={overflowCount} tabs={toOverflowEntries()} />}
-          {advanced && <PortalPanelAddToolMenu groupId={node.id} />}
+          {advanced && (
+            <>
+              <PortalPanelAddToolMenu groupId={node.id} />
+              <PortalPanelMoreMenu shownPanes={options.shown} />
+            </>
+          )}
         </>
       ),
       stripVisible: advanced ? true : !onlyOverview
@@ -170,12 +178,11 @@ function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
 }
 
 /** Chrome stays outside the chat host, so mode/theme changes cannot discard its draft.
- *  Engineer mode 48px chat bar trailing controls: sidebar reveal (when folded), agent label,
- *  side-panel toggle, Agent settings, and View menu (status bar remains intact at bottom). */
+ *  Engineer mode 48px chat bar trailing controls (Figma J1–J3 / M3): sidebar reveal (when folded),
+ *  right side-panel toggle, and compact ⌄ View menu (bottom status bar stays intact). */
 export function PortalConversationHeader({ paneId }: { paneId: string }) {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
-  const { label, open } = useConversationAgent(paneId)
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
     return null
@@ -184,9 +191,7 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   return (
     <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
       <PortalSidebarToggle />
-      {label && <span className="portal-chat-status-pill">{label}</span>}
       <PortalSidePanelToggle />
-      <PortalAgentSettingsAction open={open} />
       <PortalViewMenu />
     </div>
   )
@@ -252,7 +257,7 @@ export function PortalSidePanelToggle() {
   )
 }
 
-/** Engineer mode "View" menu (Figma J3): Right sidebar (checked when open), divider, Layout editor, HUD mode, Settings. */
+/** Engineer mode compact ⌄ "View" menu next to the side-panel toggle (Figma J3). */
 function PortalViewMenu() {
   const { t } = useI18n()
   const navigate = useNavigate()
@@ -261,18 +266,19 @@ function PortalViewMenu() {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          aria-label={t.keybinds.categories.view}
-          className="portal-chat-view [-webkit-app-region:no-drag]"
-          size="sm"
-          type="button"
-          variant="ghost"
-        >
-          <span>{t.keybinds.categories.view}</span>
-          <TitlebarIcon name="chevron-down" />
-        </Button>
-      </DropdownMenuTrigger>
+      <Tip label={t.keybinds.categories.view} placement="toolbar">
+        <DropdownMenuTrigger asChild>
+          <Button
+            aria-label={t.keybinds.categories.view}
+            className="portal-chat-view portal-chrome-button [-webkit-app-region:no-drag]"
+            size="icon-titlebar"
+            type="button"
+            variant="ghost"
+          >
+            <TitlebarIcon name="chevron-down" />
+          </Button>
+        </DropdownMenuTrigger>
+      </Tip>
       <DropdownMenuContent align="end" className="portal-chat-view-menu" sideOffset={8}>
         <DropdownMenuLabel className="normal-case tracking-normal">{t.keybinds.categories.view}</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => right.toggle()}>

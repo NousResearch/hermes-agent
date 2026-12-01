@@ -1,6 +1,7 @@
 """auth.json reads ride out a real Windows no-share hold (AV scanners, other processes' exclusive opens).
 
-Uses the production retry delays, unlike test_auth_store_read_failure.py, which zeroes them to count attempts.
+Uses the production retry budget (``utils.read_text_contended``); off Windows a PermissionError still
+raises at once (test_auth_store_read_failure.py).
 
 Contributed by @zachariahismyname (from #133151) and verified on Windows 10/11
 against main + this PR before being folded in.
@@ -13,7 +14,7 @@ import time
 
 import pytest
 
-import hermes_cli.auth as auth
+from hermes_cli import auth
 
 pytestmark = pytest.mark.platforms("windows")
 
@@ -28,7 +29,7 @@ def _hold_without_sharing(path, seconds, ready):
         return  # ``ready`` stays unset; the test fails on its wait instead of hanging.
     try:
         ready.set()
-        time.sleep(seconds)
+        time.sleep(seconds)  # health: allow HX013 -- the hold length is the behaviour under test (inside vs past the read retry budget)
     finally:
         kernel32.CloseHandle(ctypes.c_void_p(handle))
 
@@ -59,4 +60,4 @@ def test_auth_store_load_under_a_real_no_share_hold(tmp_path, hold_s, readable):
     finally:
         holder.join(10)
     # Fail-loud, never degrade: the store on disk is left untouched either way.
-    assert auth_file.read_text(encoding="utf-8") == json.dumps(store)
+    assert auth_file.read_text(encoding="utf-8-sig") == json.dumps(store)

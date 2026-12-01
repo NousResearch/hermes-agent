@@ -2,8 +2,8 @@
 
 The old code moved the route without stamping ``_chat_adopted``; the guard now reads such a row as a
 subagent's capture and evicts the chat. A handoff state of any kind records a user's /handoff request,
-which the capture path (peer stamp, completion re-pin) never writes, so v34 adopts those rows and
-nothing else. Real ``SessionStore`` on a real SQLite store, rows written the way the old code left them, then
+which the capture path (peer stamp, completion re-pin) never writes, so v34 adopts only such rows
+(the cases below pin the exclusions). Real ``SessionStore`` on a real SQLite store, rows written the way the old code left them, then
 reopened through the schema migration.
 """
 

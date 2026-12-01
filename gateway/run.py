@@ -960,7 +960,7 @@ def _warm_turn_machinery_sync() -> int:
     enabled_toolsets = None
     try:
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
 
         enabled_toolsets = sorted(_get_platform_tools(load_config_readonly(), "cli"))
     except Exception:

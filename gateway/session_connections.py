@@ -130,11 +130,11 @@ def _retry(authority, ref, operation, request):
 
 def _require_connectors(authority, ref):
     """The sidecar's ``_session_connector_gate``: connectors on, and ``manage_connections`` in the session's tools."""
-    import model_tools
+    from tools import toolsets
     from tools.connectors import connectors_available
     from tui_gateway import connector_refusals as refusals
     enabled, disabled = _session_toolsets(authority, ref)
-    if 'manage_connections' not in model_tools._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
+    if 'manage_connections' not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
         raise ConnectorRefusal(*refusals.CONNECTORS_UNAVAILABLE)
 
 

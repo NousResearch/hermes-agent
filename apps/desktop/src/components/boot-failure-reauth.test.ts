@@ -3,8 +3,6 @@ import { describe, expect, it } from 'vitest'
 import type { DesktopConnectionConfig } from '@/global'
 
 import { makeReauthRequiredError, makeUnsignedOauthError } from '../../electron/backend-health'
-import { gatewayTicketTransportMessage } from '../../electron/connection-config'
-import { oauthTicketFailureAuthMessage } from '../../electron/native-auth-decisions'
 
 import {
   deriveProviderShape,
@@ -110,8 +108,11 @@ describe('isRemoteReauthFailure', () => {
     mode => {
       for (const error of [
         'Timed out minting the gateway WebSocket URL',
-        gatewayTicketTransportMessage(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })),
-        gatewayTicketTransportMessage(new Error('socket hang up'))
+        // What the IPC bridge hands the renderer for a ticket-mint transport
+        // fault (electron/connection-config.ts gatewayTicketTransportMessage).
+        "Error invoking remote method 'hermes:connection': Error: Could not reach the remote Hermes gateway " +
+          'while refreshing its WebSocket ticket. Try reconnecting.',
+        'Hermes backend did not become ready: timeout'
       ]) {
         expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(false)
       }
@@ -123,9 +124,8 @@ describe('isRemoteReauthFailure', () => {
     mode => {
       for (const error of [
         makeUnsignedOauthError().message,
-        makeReauthRequiredError().message,
-        oauthTicketFailureAuthMessage(false),
-        oauthTicketFailureAuthMessage(true)
+        `Error invoking remote method 'hermes:connection': Error: ${makeUnsignedOauthError().message}`,
+        makeReauthRequiredError().message
       ]) {
         expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(true)
       }

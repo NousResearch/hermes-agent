@@ -398,6 +398,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 
 | Old module | Module now |
 |---|---|
+| `tools.ansi_strip` | `utils.text` |
 | `tools.approval_detection` | `approval.detection.patterns` |
 | `tools.approval_floors` | `approval.floors` |
 | `tools.approval_prompt` | `approval.prompt` |
@@ -428,6 +429,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.mcp_tool_handlers` | `tools.mcp.handlers` |
 | `tools.mcp_tool_schema` | `tools.mcp.schema` |
 | `tools.mcp_tool_scope` | `tools.mcp.scope` |
+| `tools.path_security` | `utils.path_safety` |
 | `tools.process_registry` | `terminal_backends.process_registry` |
 | `tools.process_registry_awaiting` | `agent.completion_notices.awaiting` |
 | `tools.send_message_targets` | `gateway.outbound.targets` |

@@ -203,7 +203,7 @@ class SecretSource(ABC):
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-# Deliberately NOT tools.ansi_strip.strip_ansi: the optional terminator here
+# Deliberately NOT utils.text.strip_ansi: the optional terminator here
 # also strips *unterminated* OSC sequences (a CLI killed mid-write), which
 # strip_ansi leaves untouched.
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)")

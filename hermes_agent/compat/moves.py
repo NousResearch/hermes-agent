@@ -11,6 +11,7 @@ target by the first key that names it, so the oldest one is listed first.
 """
 
 MOVES: dict[str, str] = {
+    "tools.ansi_strip": "utils.text",
     "tools.approval": "approval.gate",
     "tools.approval_context": "approval.context",
     "tools.approval_notify_lease": "approval.notify_lease",
@@ -42,6 +43,7 @@ MOVES: dict[str, str] = {
     "tools.mcp_elicitation_form": "tools.mcp.elicitation_form",
     "tools.mcp_oauth": "tools.mcp.oauth",
     "tools.mcp_tool_discovery": "tools.mcp.discovery",
+    "tools.path_security": "utils.path_safety",
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
     "tools.process_registry": "terminal_backends.process_registry",
     "tools.process_registry_awaiting": "agent.completion_notices.awaiting",

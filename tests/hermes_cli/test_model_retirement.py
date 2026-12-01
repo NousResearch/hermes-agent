@@ -70,3 +70,25 @@ def test_migration_moves_a_saved_retired_moa_codex_advisor_only():
     assert presets["mine"]["reference_models"] == [{"provider": "chatgpt", "model": "gpt-6.1-sol"}]
     assert presets["hand"]["reference_models"] == [{"provider": "openai-codex", "model": "gpt-6.1-sol"}]
     assert model_retirement("openai-codex", "gpt-6.1-sol") is None
+
+
+def test_migration_moves_the_flat_moa_advisor_the_runtime_resolves():
+    """A flat v55 ``moa:`` block beside ``presets: {}`` is the preset the runtime runs: after
+    migrate and a fresh load, the resolved advisor is the replacement, not retired gpt-5.5."""
+    import hermes_yaml as yaml
+    from hermes_cli.config import load_config, migrate_config
+    from hermes_cli.moa_config import resolve_moa_preset
+    from hermes_constants import get_hermes_home
+
+    config_path = get_hermes_home() / "config.yaml"
+    config_path.write_text(yaml.safe_dump({"_config_version": 55, "moa": {
+        "presets": {},
+        "reference_models": [{"provider": "openai-codex", "model": "gpt-5.5"},
+                             {"provider": "openrouter", "model": "openai/gpt-5.5"}],
+        "aggregator": {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"}}}), encoding="utf-8")
+
+    migrate_config(interactive=False, quiet=True)
+
+    resolved = resolve_moa_preset(load_config()["moa"])["reference_models"]
+    assert [(s["provider"], s["model"]) for s in resolved] == [
+        ("openai-codex", "gpt-6.1-sol"), ("openrouter", "openai/gpt-5.5")]

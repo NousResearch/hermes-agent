@@ -842,8 +842,12 @@ def _migrate_to_56(results: dict[str, Any], quiet: bool) -> None:
     from hermes_cli.moa_config import _reference_slots
 
     config = read_raw_config()
+    moa = _dict_at(config, "moa")
     moved: list[str] = []
-    for name, preset in _dict_at(_dict_at(config, "moa"), "presets").items():
+    # The legacy flat ``moa:`` mapping is a preset too: normalize_moa_config seeds the default
+    # preset from it when ``presets`` is empty (``presets: {}`` stays empty through load_config).
+    flat = [("moa", moa)] if "reference_models" in moa else []
+    for name, preset in [*_dict_at(moa, "presets").items(), *flat]:
         if not isinstance(preset, dict):
             continue
         refs = _reference_slots(preset.get("reference_models"))  # the loader's shapes: list, mapping, JSON

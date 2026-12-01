@@ -584,7 +584,9 @@ async def test_delegate_completion_preserves_real_route_ownership(
 @pytest.mark.parametrize("config, delivered_to", [
     ({}, None), ({"_delegate_from": ""}, None), ({"_delegate_from": "gone-parent"}, None),
     ({"_chat_adopted": True}, "worker"), ("marked", "parent"), ("over_hop_limit", None), ("taken_over", "parent"),
-], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit", "taken_over"])
+    ("taken_over_newer_chat", None), ("taken_over_other_key", None),
+], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit", "taken_over",
+        "taken_over_newer_chat", "taken_over_other_key"])
 async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
     tmp_path, request, private_db_probe_cleanup, config, delivered_to,
 ):
@@ -609,7 +611,8 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         db = store.persistence
         parent = entry.session_id
         seed_messages(db, parent, {"role": "user", "content": "host apps on the cluster"})
-        model_config = {"_delegate_from": parent} if config in ("marked", "taken_over") else config
+        taken_over = isinstance(config, str) and config.startswith("taken_over")
+        model_config = {"_delegate_from": parent} if config == "marked" or taken_over else config
         if config == "over_hop_limit":  # worker -> link-1 .. link-16 -> parent: one climb past the walk's budget
             from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS as limit
             links = [f"link-{i}" for i in range(1, limit + 1)]
@@ -619,10 +622,15 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         seed_session(db, "worker", "subagent", parent_session_id=parent, model_config=model_config)
         db.routing.record_session_peer("worker", source="telegram", session_key=entry.session_key,
                                        chat_id="owner-chat", chat_type="dm")
-        if config == "taken_over":  # a pre-#136225 completion re-pin: the chat's row ended session_switch
+        if taken_over:  # a pre-#136225 completion re-pin: the chat's row ended session_switch
             assert store.switch_session(entry.session_key, "worker") is not None
             raw_holder(db)._execute_write(lambda conn: conn.execute(
                 "UPDATE sessions SET model_config = json_remove(model_config, '$._chat_adopted') WHERE id = 'worker'"))
+        if config == "taken_over_newer_chat":  # another chat row on the key: the owner proof fails
+            seed_session(db, "newer-chat", "telegram", session_key=entry.session_key, chat_id="owner-chat")
+        if config == "taken_over_other_key":  # the chat row belongs to another route key
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET session_key = 'agent:main:telegram:dm:elsewhere' WHERE id = ?", (parent,)))
         with store._lock:  # the capture: the route names the worker, written without switch_session
             store._entries[entry.session_key] = replace(entry, session_id="worker")
             store._save()

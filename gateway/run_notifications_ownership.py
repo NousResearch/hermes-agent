@@ -24,14 +24,6 @@ def _delegate_parent(config) -> str:
     return parent if isinstance(parent, str) and parent.strip() else ""
 
 
-def _ended_by_takeover(row, saved_route) -> bool:
-    """*row* is the chat a stale worker route took over: it ended ``session_switch`` once that worker had
-    started, the stamp the takeover itself writes (``_poisoned_route_owner``'s rule), so the turn hands the
-    route back to it rather than treating the switch as the user leaving."""
-    return (saved_route is not None and row.end_reason == "session_switch"
-            and row.ended_at >= saved_route[1].started_at)
-
-
 def _is_execution_transcript(source, created_source, config) -> bool:
     """A markerless row is a subagent's execution transcript when it runs as one, or was created as one
     and no chat has since owned it: the peer stamp rewrites ``source`` to the chat platform, while
@@ -132,12 +124,18 @@ class GatewayNotificationOwnershipMixin:
             return ""
         return target
 
+    async def _taken_over_route_owner(self, worker_id: str, worker) -> Optional[str]:
+        """The chat the route heal hands *worker*'s route key back to (``_poisoned_route_owner``), or None."""
+        store = getattr(self, "session_store", None)
+        if store is None or not worker.session_key:
+            return None
+        return await asyncio.to_thread(store._poisoned_route_owner, worker.session_key, worker_id)
+
     async def _lookup_completion_owner(self, session_id: str, current_session_id: str = ""):
         """Nonmutating delegation proof shared by preflight and route resolution.
 
-        A current route is an ownership boundary unless it names a marked subagent row no chat owns:
-        the turn's route heal moves off such a row to its proven owner, so the walk climbs its marker
-        the same way, and a markerless one is dropped.
+        A current route is an ownership boundary unless it names a subagent row no chat owns: the turn's
+        route heal moves off such a row, so the walk climbs a marked one's marker and drops the rest.
         Generic parent pointers also describe compression and branches; only
         ``_delegate_from`` authorizes walking out of an execution transcript.
         """
@@ -166,9 +164,18 @@ class GatewayNotificationOwnershipMixin:
                 return "terminal", session_id, None
             # User closure is a boundary at EVERY hop, including execution rows.
             # Ordinary delegate completion may still follow provenance to its owner.
-            if (row.ended_at and row.end_reason in _USER_BOUNDARY_END_REASONS
-                    and not _ended_by_takeover(row, saved_route)):
-                return "terminal", session_id, row
+            if row.ended_at and row.end_reason in _USER_BOUNDARY_END_REASONS:
+                # A chat a stale worker route took over ended session_switch at the takeover; it is the
+                # owner only when the turn's route heal will hand the route back to it.
+                if not (saved_route and row.end_reason == "session_switch"):
+                    return "terminal", session_id, row
+                try:
+                    restored = await self._taken_over_route_owner(*saved_route)
+                except Exception:
+                    logger.debug("Completion takeover proof failed for %s", saved_route[0], exc_info=True)
+                    return "retry", session_id, None
+                if restored != session_id:
+                    return "terminal", session_id, row
             config = row.model_config
             if session_id == current_session_id:
                 if not is_delegate_child_row({"model_config": config, "created_source": row.created_source}):

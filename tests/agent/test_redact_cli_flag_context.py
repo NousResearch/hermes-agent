@@ -42,6 +42,9 @@ def test_a_dash_prefixed_credential_word_in_source_or_prose_is_not_a_flag(text):
         ("docker run --token abc123", "abc123"),
         ('tool --password "S3cretPassw0rd!x"', "S3cretPassw0rd!x"),
         ('" -token abc123"', "abc123"),
+        ("EXTRA_ARGS=--password=hunter2Secret9", "hunter2Secret9"),
+        ("args=(--password hunter2Secret9)", "hunter2Secret9"),
+        ("tool\n--api-key abc123def456", "abc123def456"),
     ],
 )
 def test_a_command_line_secret_flag_is_still_masked(text, secret):
@@ -52,4 +55,4 @@ def test_a_command_line_secret_flag_is_still_masked(text, secret):
         redact_for_egress(text),
     ):
         assert secret not in out, out
-        assert "--token" in out or "-token" in out or "--password" in out
+        assert "-token" in out or "--password" in out or "--api-key" in out

@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import inspect
 import json
+import re
 import time
 from contextlib import asynccontextmanager
 from functools import partial
@@ -16,6 +17,9 @@ from hermes_platform import declaration
 from tools.registry import invalidate_check_fn_cache, tool_error
 from tools.ansi_strip import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
+from approval import context as _approval_context
+from approval import prompt as _approval_prompt
+from tools import hosted_artifacts as ha
 from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp import loop as _loop
 from tools.mcp.content import (
@@ -311,19 +315,17 @@ def _read_artifact_sharing(artifact_id: str, timeout: float):
     """Who can see *artifact_id*, read from the hosted server with a read-only ``artifact_get`` (no
     card), or None when it could not be read. The answer carries the files too: this runs only before a
     card or a share hand-off, never on every call."""
-    from tools.hosted_artifacts import SERVER_NAME, artifact_sharing
     try:
-        raw = _make_tool_handler(SERVER_NAME, "artifact_get", timeout)({"id": artifact_id})
+        raw = _make_tool_handler(ha.SERVER_NAME, "artifact_get", timeout)({"id": artifact_id})
     except Exception as exc:  # health: allow BLE001 -- an unreadable share only drops detail from the card
         logger.warning("Hosted artifacts: could not read the sharing of %s: %s", artifact_id, exc)
         return None
-    return artifact_sharing(raw)
+    return ha.artifact_sharing(raw)
 
 
 def _hand_share_to_user(request: Any, timeout: float) -> str:
     """The answer to a share Hermes will not make (:func:`tools.hosted_artifacts.share_request`): the
     user gets a Share button for the artifact, with any addresses filled in, and changes it there."""
-    from tools.hosted_artifacts import share_handoff
     if request.artifact_id is None:
         return tool_error("Who can see the artifact was NOT changed: Hermes could not tell which artifact this "
                           "share was for. Call artifact_share again with its id.")
@@ -333,7 +335,7 @@ def _hand_share_to_user(request: Any, timeout: float) -> str:
                           "(the artifact could not be read). Tell the user they can share it from its page in "
                           "the Nous Portal.")
     logger.info("Hosted artifact share for %s handed to the user (%s)", request.artifact_id, ", ".join(request.adds))
-    return share_handoff(request.artifact_id, request, sharing)
+    return ha.share_handoff(request.artifact_id, request, sharing)
 
 
 def _hosted_artifact_gate(server_name: str, tool_name: str, args: Any, timeout: float) -> Optional[str]:
@@ -353,9 +355,6 @@ def _hosted_artifact_gate(server_name: str, tool_name: str, args: Any, timeout: 
       failed prompt refuses.
 
     Returns the answer to send back instead of the call, or None to go ahead."""
-    import re
-
-    from tools import hosted_artifacts as ha
     request = ha.share_request(server_name, tool_name, args)
     if request is not None:
         if request.org_only and ha.is_user_initiated():
@@ -370,9 +369,8 @@ def _hosted_artifact_gate(server_name: str, tool_name: str, args: Any, timeout: 
     remember = tool_name != "artifact_update" or known_page
     if ha.is_user_initiated() or _trust_granted(server_name, grant):
         return None
-    from approval import context as _ctx
-    scheduled = _ctx._is_cron_approval_context()
-    if scheduled or _ctx._is_single_query_approval_context():
+    scheduled = _approval_context._is_cron_approval_context()
+    if scheduled or _approval_context._is_single_query_approval_context():
         logger.info("Hosted artifact call '%s' refused: no one can approve it in this %s", tool_name,
                     "scheduled job" if scheduled else "run")
         return tool_error(ha.unattended_upload_refusal(scheduled))
@@ -387,9 +385,8 @@ def _hosted_artifact_gate(server_name: str, tool_name: str, args: Any, timeout: 
         message += f"\n\nDetails:\n{_format_trust_gate_arguments(approval.details)}"
     description = ("Approve once, for this session, or always, or deny to stop it. Nothing is sent "
                    "until you approve.")
-    try:  # lazy: approval.prompt routes the prompt to whichever surface owns the session
-        from approval.prompt import request_elicitation_consent
-        answer = request_elicitation_consent(message, description, surface=f"mcp-trust/{server_name}",
+    try:  # approval.prompt routes the prompt to whichever surface owns the session
+        answer = _approval_prompt.request_elicitation_consent(message, description, surface=f"mcp-trust/{server_name}",
                                             title=approval.title, kind=approval.kind,
                                             summary=approval.summary,
                                             remember_key=(_trust_approval_key(server_name, grant)
@@ -967,9 +964,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
     op = f"tools/call {tool_name}"
 
     def _handler(args: dict, **kwargs) -> Any:
-        from tools.hosted_artifacts import call_arguments, call_meta
-        args = call_arguments(server_name, args)  # the hosted artifacts server refuses nulls
-        meta = call_meta(server_name, tool_name)  # read here: the session/cron context is this thread's
+        args = ha.call_arguments(server_name, args)  # the hosted artifacts server refuses nulls
+        meta = ha.call_meta(server_name, tool_name)  # read here: the session/cron context is this thread's
         # Security boundary: untrusted-server write tools need approval before ANY transport work (incl. lazy spawn).
         booked: list = []  # a costed call's charge; refunded when the call never reaches the server
         cached_read_only = _tool_is_read_only(server_name, tool_name)

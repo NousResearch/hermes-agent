@@ -377,16 +377,15 @@ def _tool_search_scoped_names(agent) -> frozenset:
     MCP server's tools would stay uncallable for the agent's lifetime."""
     try:
         import model_tools
-        from tools import tool_search as _ts
+        from tools import hosted_artifacts, tool_search as _ts
     except Exception:
         return frozenset()
     try:
-        from tools.hosted_artifacts import late_attach_drops
         return _ts.scoped_deferrable_names(model_tools.get_tool_definitions(
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
             quiet_mode=True, skip_tool_search_assembly=True,
-        ) or []) - late_attach_drops(agent)  # artifacts never reach a session that started without them
+        ) or []) - hosted_artifacts.late_attach_drops(agent)  # artifacts never reach a session that started without them
     except Exception:
         return frozenset()
 

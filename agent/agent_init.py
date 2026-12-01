@@ -2134,12 +2134,10 @@ def init_agent(
     _set_defaults(agent, _STREAM_STATE)
     _build_client(agent, api_key, base_url, fallback_model)
     _init_fallback_chain(agent, fallback_model)
-    agent.session_start = datetime.now()  # the id exists before the first tool load, which latches per session
-    agent.session_id = session_id = session_id or new_session_id(agent.session_start)  # (tools/hosted_artifacts.py)
-    _load_tools(agent, enabled_toolsets, disabled_toolsets)
+    agent.session_start, agent.session_id = (now := datetime.now()), (session_id := session_id or new_session_id(now))
+    _load_tools(agent, enabled_toolsets, disabled_toolsets)  # after the session id: hosted artifacts latch per session
     persistence = persistence if persistence is not None else stand_in_interface(session_db)
-    _init_session_state(
-        agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
+    _init_session_state(agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
         checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
         persistence=persistence)
 

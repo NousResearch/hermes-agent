@@ -21,6 +21,7 @@ from tools.mcp import config as _config
 from tools.mcp import events as _events
 from tools.mcp import lifecycle as _lifecycle
 from tools.mcp import registration as _registration
+from tools import hosted_artifacts
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -536,8 +537,7 @@ class MCPServerTransportMixin:
         ``auth: nous`` sends the profile's Nous access token, resolved fresh on every request, and only
         to the managed hosted artifacts server."""
         if self._auth_type == "nous":
-            from tools.hosted_artifacts import nous_bearer_auth
-            return nous_bearer_auth(url, self.name)
+            return hosted_artifacts.nous_bearer_auth(url, self.name)
         if self._auth_type != "oauth":
             return None
         try:

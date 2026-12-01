@@ -20,16 +20,31 @@ that this client supports hosted artifacts.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import enum
+import json
 import logging
+import re
 import threading
 import time
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+import hermes_constants
+from cron import execution_identity
+from gateway import session_context
+from hermes_cli import auth as hermes_auth
+from hermes_cli import config as hermes_config
+from hermes_cli import nous_account
+from tools import managed_tool_gateway
+from tools.mcp.common import _core as _mcp_core
+from tools.mcp.schema import mcp_prefixed_tool_name, sanitize_mcp_name_component
+from tools.registry import registry
+from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +73,6 @@ _FALSE_STRINGS = frozenset({"false", "0", "no", "off"})
 
 def contract_tool_names() -> frozenset[str]:
     """Registry names of the contract's tools (``mcp__hermes_artifacts__artifact_show`` ...)."""
-    from tools.mcp.schema import mcp_prefixed_tool_name
-
     return frozenset(mcp_prefixed_tool_name(SERVER_NAME, tool) for tool in CONTRACT_TOOLS)
 
 
@@ -106,9 +119,8 @@ def default_base_url() -> str:
     """The managed artifacts gateway: ``{scheme}://gateway-gateway.{domain}``, built by the same helper
     and environment (``TOOL_GATEWAY_SCHEME``, ``TOOL_GATEWAY_DOMAIN``) as the managed tool gateways, so
     a non-production domain follows them. ``artifacts.base_url`` overrides it."""
-    from tools.managed_tool_gateway import build_vendor_gateway_url
 
-    return build_vendor_gateway_url(GATEWAY_VENDOR)
+    return managed_tool_gateway.build_vendor_gateway_url(GATEWAY_VENDOR)
 
 
 def _origin(url: str) -> Optional[str]:
@@ -139,9 +151,7 @@ def resolve_mcp_url(config: ArtifactsConfig) -> tuple[Optional[str], Reason]:
 
 def _read_account() -> Any:
     """The fresh ``/api/oauth/account`` read (a JWT snapshot carries no ``artifacts_access``)."""
-    from hermes_cli.nous_account import get_nous_portal_account_info
-
-    return get_nous_portal_account_info(force_fresh=True)
+    return nous_account.get_nous_portal_account_info(force_fresh=True)
 
 
 def entitlement(account: Any) -> Reason:
@@ -191,16 +201,14 @@ def reset_decisions() -> None:
 def forget_decision() -> None:
     """Forget this profile home's remembered attach decisions, so the next one reads the account (a new
     sign-in may be another account, or one that has artifacts access now)."""
-    from hermes_constants import get_hermes_home
 
-    prefix = f"{get_hermes_home()}|"
+    prefix = f"{hermes_constants.get_hermes_home()}|"
     with _decisions_lock:
         for key in [key for key in _decisions if key.startswith(prefix)]:
             del _decisions[key]
 
 
 def _on_event_loop() -> bool:
-    import asyncio
 
     try:
         asyncio.get_running_loop()
@@ -217,9 +225,8 @@ def cached_decision(config: ArtifactsConfig, *, now: Callable[[], float] = time.
     known from the local sign-in state with no Portal read, and the first session after signing in must
     read the account rather than inherit it. An unreadable account is remembered only briefly
     (:data:`UNREADABLE_TTL_SECONDS`)."""
-    from hermes_constants import get_hermes_home
 
-    key = f"{get_hermes_home()}|{config.enabled}|{config.base_url}"
+    key = f"{hermes_constants.get_hermes_home()}|{config.enabled}|{config.base_url}"
     with _decisions_lock:
         hit = _decisions.get(key)
     if hit is not None:
@@ -243,10 +250,9 @@ def attached_server_names(root_config: dict) -> frozenset[str]:
     """``{SERVER_NAME}`` when this profile's remembered decision attached the server, else empty. Never
     reads the account: the decision is the one MCP config loading made (a toolset resolver must not
     turn into a Portal round trip), so before that load the server is simply not enabled yet."""
-    from hermes_constants import get_hermes_home
 
     config = ArtifactsConfig.from_raw((root_config or {}).get("artifacts"))
-    key = f"{get_hermes_home()}|{config.enabled}|{config.base_url}"
+    key = f"{hermes_constants.get_hermes_home()}|{config.enabled}|{config.base_url}"
     with _decisions_lock:
         hit = _decisions.get(key)
     return frozenset({SERVER_NAME}) if hit is not None and hit[1].attach else frozenset()
@@ -258,9 +264,8 @@ def server_entry(url: str) -> dict[str, Any]:
 
 
 def _profile_config() -> ArtifactsConfig:
-    from hermes_cli.config import load_config
 
-    return ArtifactsConfig.from_raw(load_config().get("artifacts"))
+    return ArtifactsConfig.from_raw(hermes_config.load_config().get("artifacts"))
 
 
 def attach_to(servers: dict[str, dict], root_config: dict) -> None:
@@ -268,7 +273,6 @@ def attach_to(servers: dict[str, dict], root_config: dict) -> None:
     Its name is Hermes's whether or not it attaches: any configured or plugin entry whose tools would
     register under the same names (``hermes-artifacts``, ``hermes_artifacts``, ``hermes.artifacts``...)
     is dropped, so nothing else can stand in for it."""
-    from tools.mcp.schema import sanitize_mcp_name_component
 
     reserved = sanitize_mcp_name_component(SERVER_NAME)
     for name in [n for n in servers if sanitize_mcp_name_component(n) == reserved]:
@@ -310,13 +314,10 @@ def nous_bearer_auth(url: str, server_name: str):
     resolving (and refreshing) the token off the event loop. Refuses any server but the managed one at
     its attached URL, so another MCP entry declaring ``auth: nous`` cannot receive the token, even one
     pointed at the same URL."""
-    import asyncio
 
-    from hermes_cli.auth import resolve_nous_access_token
-    from tools.mcp.client import sdk_httpx
 
     # The SDK's httpx flavour (httpx2 on mcp >= 2.0): its AsyncClient rejects any other Auth class.
-    httpx = sdk_httpx()
+    httpx = _mcp_core.sdk_httpx()
 
     if server_name != SERVER_NAME or not bearer_allowed(url):
         raise ValueError(f"auth: {AUTH_TYPE} is reserved for the managed {SERVER_NAME} server")
@@ -326,14 +327,14 @@ def nous_bearer_auth(url: str, server_name: str):
         # attached endpoint itself (same scheme, host, port and path) ever carries the token.
         def sync_auth_flow(self, request):
             if same_endpoint(str(request.url), url):
-                request.headers["Authorization"] = f"Bearer {resolve_nous_access_token()}"
+                request.headers["Authorization"] = f"Bearer {hermes_auth.resolve_nous_access_token()}"
             else:
                 request.headers.pop("Authorization", None)
             yield request
 
         async def async_auth_flow(self, request):
             if same_endpoint(str(request.url), url):
-                token = await asyncio.to_thread(resolve_nous_access_token)
+                token = await asyncio.to_thread(hermes_auth.resolve_nous_access_token)
                 request.headers["Authorization"] = f"Bearer {token}"
             else:
                 request.headers.pop("Authorization", None)
@@ -372,14 +373,12 @@ def call_meta(server_name: str, tool_name: str) -> Optional[dict[str, Any]]:
     Read from this turn's bound session and cron execution; model output cannot reach either."""
     if server_name != SERVER_NAME or tool_name not in _VERSION_TOOLS:
         return None
-    from cron.execution_identity import current_cron_execution
-    from gateway.session_context import get_session_env
 
     source: dict[str, str] = {}
-    session_id = get_session_env("HERMES_SESSION_ID", "")
+    session_id = session_context.get_session_env("HERMES_SESSION_ID", "")
     if session_id:
         source["session_id"] = session_id
-    cron = current_cron_execution()
+    cron = execution_identity.current_cron_execution()
     if cron is not None:
         source.update(cron_job_id=cron.job_id, cron_job_name=cron.job_name)
     return {PROVENANCE_META_KEY: source} if source else None
@@ -651,7 +650,6 @@ def share_request(server_name: str, tool_name: str, args: Any) -> Optional[Share
     people (a non-empty ``emails`` list could also drop invites it leaves out); ``org: true`` opens the
     artifact to the whole organisation; a ``pin`` changes which version everyone it is shared with sees.
     Anything unexpected counts as adding people."""
-    import re
 
     if server_name != SERVER_NAME or tool_name != SHARE_TOOL:
         return None
@@ -687,7 +685,6 @@ def share_request(server_name: str, tool_name: str, args: Any) -> Optional[Share
 def share_page_url(viewer_url: str, emails: Any = ()) -> str:
     """The artifact's viewer page with its share sheet open (``?share=1``) and *emails* filled in for
     the user to confirm (``&invite=a@example.com,b@example.net``)."""
-    from urllib.parse import parse_qsl, urlencode, urlunsplit
 
     parts = urlsplit(viewer_url)
     query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in ("share", "invite")]
@@ -701,7 +698,6 @@ def share_handoff(artifact_id: str, request: ShareRequest, sharing: ArtifactShar
     """The answer the model gets in place of a share Hermes did not make: nothing changed, and the user
     has a Share button that opens the share page (with any addresses filled in). The same body carries
     ``share_url`` for the surfaces that draw that button (the desktop's card, a chat's link line)."""
-    import json
 
     with_emails = ", with these addresses filled in" if request.emails else ""
     body = {
@@ -723,7 +719,6 @@ def share_handoff(artifact_id: str, request: ShareRequest, sharing: ArtifactShar
 @dataclass(frozen=True)
 class ShareLink:
     """A Share button for one artifact: its share page, and the addresses filled in there."""
-
     url: str
     title: Optional[str] = None
     emails: tuple[str, ...] = ()
@@ -740,7 +735,6 @@ class ShareLink:
 def share_link(tool_name: Any, result: Any) -> Optional[ShareLink]:
     """The Share button of a share request Hermes handed to the user (:func:`share_handoff`), else None.
     The share page must be on the viewer page's own origin."""
-    from tools.mcp.schema import mcp_prefixed_tool_name
 
     if tool_name != mcp_prefixed_tool_name(SERVER_NAME, SHARE_TOOL):
         return None
@@ -765,7 +759,6 @@ def tool_call_arguments(tool_name: str, args: Any) -> Any:
 
 
 def _registered_tool_names() -> frozenset[str]:
-    from tools.registry import registry
 
     return frozenset(registry.get_tool_names_for_toolset(TOOLSET_NAME) or ())
 
@@ -778,7 +771,7 @@ def _catalog_names(agent: Any) -> frozenset[str]:
     """Every tool *agent*'s toolset selection offers before Tool Search collapses it into the bridge.
     Empty when that cannot be read (the latch then fails closed)."""
     try:
-        import model_tools
+        import model_tools  # health: allow PLC0415 -- it loads every tool module (~0.5 s); read only at a session's first tool load
 
         return frozenset((tool.get("function") or {}).get("name") for tool in model_tools.get_tool_definitions(
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
@@ -792,17 +785,15 @@ def _catalog_names(agent: Any) -> frozenset[str]:
 def _surface_names(agent: Any, tools: list[dict[str, Any]]) -> frozenset[str]:
     """Every tool name *tools* (a session's first tool load) offers: its definitions and, when the
     Tool Search bridge stands in for deferred tools, the deferred catalog of the session's selection."""
-    from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
 
     names = frozenset((tool.get("function") or {}).get("name") for tool in tools or ())
     return names | _catalog_names(agent) if names & BRIDGE_TOOL_NAMES else names
 
 
 def _session_key(agent: Any) -> Optional[tuple[str, str]]:
-    from hermes_constants import get_hermes_home
 
     session_id = getattr(agent, "session_id", None)
-    return (str(get_hermes_home()), session_id) if isinstance(session_id, str) and session_id else None
+    return (str(hermes_constants.get_hermes_home()), session_id) if isinstance(session_id, str) and session_id else None
 
 
 def _store_latch(agent: Any, latched: bool) -> None:
@@ -872,7 +863,6 @@ _TITLE_MAX_CHARS = 120
 @dataclass(frozen=True)
 class ViewerLink:
     """The shareable viewer page of one artifact, and its title when the result carried one."""
-
     url: str
     title: Optional[str] = None
 
@@ -912,7 +902,6 @@ def _clean_title(value: Any) -> Optional[str]:
 def _result_bodies(result: Any) -> list[Any]:
     """The JSON objects a tool result may carry the artifact in: the handler envelope itself, its
     ``result`` (JSON text or an object) and its ``structuredContent``."""
-    import json
 
     def _load(value: Any) -> Any:
         if isinstance(value, str):
@@ -934,7 +923,6 @@ def viewer_link(tool_name: Any, result: Any) -> Optional[ViewerLink]:
     Only ``viewer_url`` is ever returned: ``content_url`` is a short-lived ticket for an embedded
     frame and must not be printed or sent. A result that reports an error, a URL that is not a
     plain http(s) link (or that equals the ticket URL) and anything unparsable yield None."""
-    from tools.mcp.schema import mcp_prefixed_tool_name
 
     if not isinstance(tool_name, str) or tool_name not in {
             mcp_prefixed_tool_name(SERVER_NAME, tool) for tool in LINK_TOOLS}:
@@ -963,10 +951,7 @@ def publish_outcome(tool_name: str, raw: Any) -> dict[str, Any]:
     """A user-initiated create/update result as the desktop shows it: ``{ok: True, id, version,
     viewer_url}``, or ``{ok: False, error, stale, head_version}``. Never the short-lived
     ``content_url``; the viewer URL passes the same checks as the chat's artifact links."""
-    import json
-    import re
 
-    from tools.mcp.schema import mcp_prefixed_tool_name
 
     bodies = [b for b in _result_bodies(raw) if isinstance(b, dict)]
     for body in bodies:

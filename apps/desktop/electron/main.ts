@@ -321,11 +321,7 @@ import {
 } from './hardening'
 import { isHermesProcess } from './hermes-process'
 import { assertNotPassiveSpawn } from './host-backend-singleton'
-import {
-  denyHostedArtifactPermissionChecks,
-  denyHostedArtifactPermissionRequests,
-  installSubframeNavigationFence
-} from './hosted-artifact-fence'
+import { installSubframeNavigationFence } from './hosted-artifact-fence'
 import { hostedArtifactFramePolicy } from './hosted-artifact-frame'
 import { requestHudClose } from './hud-close'
 import { cursorPointInWindow } from './hud-cursor'
@@ -399,7 +395,7 @@ import {
   waitForManagedUpdateOperations
 } from './managed-ssh-update'
 import { registerMcpOauthCallbackIpc } from './mcp-oauth-callback-ipc'
-import { isMediaCapturePermission } from './media-capture-permission'
+import { installMediaPermissions } from './media-capture-permission'
 import { createMediaProtocolHandler, MEDIA_PROTOCOL, mediaProtocolDownloadName } from './media-protocol'
 import { fetchLocalMedia } from './media-range'
 import { createMinimizeToTray } from './minimize-to-tray'
@@ -6720,29 +6716,6 @@ function installDownloadHandling() {
       // No Downloads directory to offer — keep Chromium's default prompt.
     }
   })
-}
-
-function installMediaPermissions() {
-  // Async request handler: the prompt-style path (most platforms).
-  // A hosted artifact frame is untrusted content: both handlers grant it nothing.
-  session.defaultSession.setPermissionRequestHandler(
-    denyHostedArtifactPermissionRequests(HOSTED_ARTIFACT_FRAME_POLICY, (_webContents, permission, callback, details) => {
-      callback(isMediaCapturePermission(permission, details))
-    })
-  )
-
-  // Synchronous check handler: Chromium consults this for getUserMedia on
-  // Windows in addition to (or instead of) the request handler. Without it,
-  // the check defaults to false and capture is denied before the request
-  // handler ever runs. The check handler carries no mediaTypes metadata, so
-  // the shared predicate runs with `undefined` details and allows the capture
-  // permissions — identical policy to the request handler below, just without
-  // the metadata refinement (absent metadata is allowed there too).
-  session.defaultSession.setPermissionCheckHandler(
-    denyHostedArtifactPermissionChecks(HOSTED_ARTIFACT_FRAME_POLICY, (_webContents, permission) => {
-      return isMediaCapturePermission(permission, undefined)
-    })
-  )
 }
 
 // ---------------------------------------------------------------------------
@@ -17359,7 +17332,7 @@ app.whenReady().then(async () => {
   // decision lives in the extracted helper.
   enableRendererAccessibility({ appApi: app })
 
-  installMediaPermissions()
+  installMediaPermissions(session.defaultSession, HOSTED_ARTIFACT_FRAME_POLICY)
   installDownloadHandling()
   registerMediaProtocol()
   installEmbedReferer()

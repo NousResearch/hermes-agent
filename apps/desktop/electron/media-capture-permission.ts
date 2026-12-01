@@ -2,8 +2,12 @@ import type {
   FilesystemPermissionRequest,
   MediaAccessPermissionRequest,
   OpenExternalPermissionRequest,
-  PermissionRequest
+  PermissionRequest,
+  Session
 } from 'electron'
+
+import { denyHostedArtifactPermissionChecks, denyHostedArtifactPermissionRequests } from './hosted-artifact-fence'
+import type { HostedArtifactFramePolicy } from './hosted-artifact-frame'
 
 /**
  * Permission strings the media-capture session hooks can receive.
@@ -100,4 +104,27 @@ export function isMediaCapturePermission(
   }
 
   return mediaTypes.includes('audio') || mediaTypes.includes('video')
+}
+
+/** The session's media permission handlers. A hosted artifact frame is untrusted content: both grant it nothing. */
+export function installMediaPermissions(ses: Session, artifactFrames: HostedArtifactFramePolicy): void {
+  // Async request handler: the prompt-style path (most platforms).
+  ses.setPermissionRequestHandler(
+    denyHostedArtifactPermissionRequests(artifactFrames, (_webContents, permission, callback, details) => {
+      callback(isMediaCapturePermission(permission, details))
+    })
+  )
+
+  // Synchronous check handler: Chromium consults this for getUserMedia on
+  // Windows in addition to (or instead of) the request handler. Without it,
+  // the check defaults to false and capture is denied before the request
+  // handler ever runs. The check handler carries no mediaTypes metadata, so
+  // the shared predicate runs with `undefined` details and allows the capture
+  // permissions — identical policy to the request handler above, just without
+  // the metadata refinement (absent metadata is allowed there too).
+  ses.setPermissionCheckHandler(
+    denyHostedArtifactPermissionChecks(artifactFrames, (_webContents, permission) => {
+      return isMediaCapturePermission(permission, undefined)
+    })
+  )
 }

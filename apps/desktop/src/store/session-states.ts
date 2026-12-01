@@ -749,13 +749,17 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
       })
     }
 
+    // The conversation's preview tabs follow it onto the new tip (#73890) —
+    // BEFORE the tile is re-keyed: the other way round, the tile's pane names
+    // the new tip while its tabs still name the old one, so for that moment
+    // they belong to no chat on screen and their zone leaves the tree, to come
+    // back as a fresh split beside the tile.
+    rekeyPreviewTabsSession(previous.storedSessionId, next.storedSessionId)
     // Re-home any open tile keyed on the pre-rotation id to the new tip so the
     // conversation keeps ONE pane (#98622). Not gated on the active runtime:
     // a background tile's conversation rotates too, and its pane would
     // otherwise keep the stale id forever (duplicate/differently-titled tabs).
     rekeySessionTile(previous.storedSessionId, next.storedSessionId, runtimeId)
-    // The conversation's preview tabs follow it onto the new tip (#73890).
-    rekeyPreviewTabsSession(previous.storedSessionId, next.storedSessionId)
 
     clearSettled(previous.storedSessionId)
     setSessionStalled(previous.storedSessionId, false)

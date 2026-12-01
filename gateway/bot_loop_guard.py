@@ -24,6 +24,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Deque, Dict, Hashable, Tuple
 
+from hermes_time import deadline_clock
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["BotLoopGuard", "BotLoopGuardSettings", "configured_bot_user", "load_settings", "settings_from_config"]
@@ -117,7 +119,7 @@ class BotLoopGuard:
     def __init__(
         self,
         settings: Callable[[], BotLoopGuardSettings] = load_settings,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = deadline_clock,
     ) -> None:
         self._settings = settings
         self._clock = clock
@@ -272,7 +274,7 @@ class _Chain:
 
     def __init__(self) -> None:
         self.held = False
-        self.held_until: float | None = None  # monotonic; None = until a human or a success
+        self.held_until: float | None = None  # guard clock (counts suspend); None = until a human or a success
         self.hops = 0
         self.asks: set[tuple[str, str]] = set()
         self.replied_to: str = ""

@@ -1,9 +1,8 @@
 """OpenAI-compatible API server platform adapter (aiohttp).
 
-Serves /v1/chat/completions, /v1/responses, /v1/models, /v1/capabilities, /api/sessions,
-/v1/runs, /api/jobs and /health* (full table: ``APIServerAdapter._http_route_table``); any
-OpenAI-compatible frontend connects at http://localhost:8642/v1 with API_SERVER_KEY. Under
-``gateway.multiplex_profiles`` secondary profiles live at ``/p/<profile>/...``.
+Serves /v1/chat/completions, /v1/responses, /v1/models, /v1/capabilities, /api/sessions, /v1/runs, /api/jobs and
+/health* (full table: ``APIServerAdapter._http_route_table``); any OpenAI-compatible frontend connects at
+http://localhost:8642/v1 with API_SERVER_KEY. Under ``gateway.multiplex_profiles`` secondary profiles live at ``/p/<profile>/...``.
 """
 
 from __future__ import annotations
@@ -112,9 +111,8 @@ except ImportError:
 
 from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
-from gateway.platforms import api_server_room_dispatch as _room_dispatch
-from gateway.platforms import api_server_room_grants as _room_grants
-from gateway.platforms import api_server_runs as _api_runs
+from gateway.platforms import (
+    api_server_room_dispatch as _room_dispatch, api_server_room_grants as _room_grants, api_server_runs as _api_runs)
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
 from gateway.platforms.api_server_bot_chat import reset_local_title_owner

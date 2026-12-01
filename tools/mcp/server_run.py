@@ -333,7 +333,9 @@ class MCPServerRunMixin:
         self._error = exc
         self._ready.set()
 
-    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport")
+    # client_cert/client_key: a replaced certificate must reach the next attempt (it also wakes a
+    # rejected-credentials park, _header_auth_park_key).
+    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key")
 
     def _refresh_remote_config(self, config: dict) -> dict:
         """Before rebuilding a remote transport, re-read this server's definition from config.yaml and
@@ -613,11 +615,12 @@ class MCPServerRunMixin:
             return False
         try:
             inputs, _names = _transport._connect_inputs(self.name, fresh)
+            key = _header_auth_park_key(_registration._identity_digest(inputs), fresh)
         except Exception:  # unresolvable (no live endpoint, a malformed edit): the probe runs and reports it
             logger.debug("MCP server '%s': cannot resolve its connection inputs; letting the parked probe run",
                          self.name, exc_info=True)
             return False
-        return _header_auth_park_key(_registration._identity_digest(inputs), fresh) == self._header_auth_park
+        return key == self._header_auth_park
 
     async def _header_auth_probe_gated(self) -> bool:
         """True while parked on rejected header credentials whose inputs have not changed."""

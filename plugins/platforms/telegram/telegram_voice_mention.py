@@ -55,4 +55,5 @@ async def cache_inbound_voice(adapter: Any, msg: Any, event: MessageEvent, clips
         await adapter._cache_inbound_av(msg, event, msg.voice, "voice message", "voice", ".ogg", "audio/ogg")
         return
     event.media_urls, event.media_types = list(clips), ["audio/ogg"] * len(clips)
+    event.media_text_inlined = [False] * len(clips)
     event.reply_expected = True

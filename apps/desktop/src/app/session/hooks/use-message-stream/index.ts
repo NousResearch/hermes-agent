@@ -14,6 +14,7 @@ import {
   type GatewayEventPayload,
   hasUnresolvedToolCall,
   isRedeliveredToolEvent,
+  mediaCardTagsFromText,
   mergeFinalAssistantText,
   normalizeWs,
   partsText,
@@ -21,6 +22,7 @@ import {
   reasoningPart,
   renderMediaTags,
   sealOpenToolParts,
+  stripMediaTagsForComparison,
   toolEventOwnerMessageId,
   upsertToolPart
 } from '@/lib/chat-messages'
@@ -853,6 +855,8 @@ export function useMessageStream({
 
         const streamId = state.streamId ?? state.heartbeatSettledStreamId ?? null
         const finalText = renderMediaTags(text).trim()
+        const finalComparableText = stripMediaTagsForComparison(text)
+        const finalMediaCards = mediaCardTagsFromText(text).map(entry => entry.card)
         // Structured failure from the terminal frame wins over the legacy text
         // heuristic ("Error: <provider detail>" texts don't match the regexes).
         const completionError = failure?.error ?? completionErrorText(finalText, status)
@@ -984,6 +988,7 @@ export function useMessageStream({
 
         // #123801 — see identicalInterimSiblingIndex.
         const identicalInterimIndex = identicalInterimSiblingIndex(prev, lastUserIndex, finalText, {
+          finalComparableText,
           excludeIndex: streamIndex,
           hasFailure,
           interimBoundaryPending
@@ -993,12 +998,16 @@ export function useMessageStream({
           collapsed =
             collapseDuplicateFinalAfterToolInterim(prev, streamIndex, {
               completeMessage,
+              finalComparableText,
+              finalMediaCards,
               finalText,
               hasFailure,
               interimBoundaryPending
             }) ??
             collapseDuplicateFinalOntoIdenticalInterim(prev, streamIndex, identicalInterimIndex, {
               completeMessage,
+              finalComparableText,
+              finalMediaCards,
               finalText
             })
           nextMessages = collapsed?.messages ?? settleAt(streamIndex)

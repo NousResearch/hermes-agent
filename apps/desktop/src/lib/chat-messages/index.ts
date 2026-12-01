@@ -10,12 +10,15 @@ export {
   dedupeRepeatedTextInParts,
   finalizeInterruptedMessages,
   lastTextPartText,
+  mediaCardTagsFromText,
   mergeFinalAssistantText,
   normalizeWs,
   partsText,
   reasoningPart,
   reasoningTextFromDetails,
   renderMediaTags,
+  stripMediaTagsForComparison,
+  stripMediaTagsPreservingBoundaries,
   textPart
 } from './parts'
 export type { UnspokenTurnSpeech } from './parts'

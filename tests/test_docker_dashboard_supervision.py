@@ -83,7 +83,7 @@ def test_dashboard_service_defaults_to_loopback_bind():
     container never hits the auth-gate refusal restart loop (#49567)."""
     # Run the script's expansion the way s6 would with the env unset:
     # dash_host=${HERMES_DASHBOARD_HOST:-<default>}.
-    text = RUN.read_text(encoding="utf-8")
+    text = RUN.read_text(encoding="utf-8-sig")
     marker = 'dash_host="${HERMES_DASHBOARD_HOST:-'
     start = text.index(marker) + len(marker)
     default = text[start:text.index("}", start)]
@@ -95,7 +95,7 @@ def test_dashboard_service_defaults_to_loopback_bind():
 
 
 def _load_compose(path: Path) -> dict:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     return data or {}
 
 

@@ -403,10 +403,11 @@ def _sanitize_loaded_credentials() -> None:
         )
 
 
-def _parse_dotenv_file(path: Path) -> list[tuple[str, str | None]]:
-    """``(name, raw value)`` assignments of one dotenv file, uninterpolated, in file order."""
+def _parse_dotenv_file(path: Path, *, profile: bool = True) -> list[tuple[str, str | None]]:
+    """``(name, raw value)`` assignments of one dotenv file, uninterpolated, in file order. A project
+    ``.env`` (*profile* False) is never a profile's file, so never read through the secret store."""
     from hermes_secret_routing import routed_profile_env
-    routed = routed_profile_env(path)
+    routed = routed_profile_env(path) if profile else None
     if routed is not None:
         return list(routed.items())
     raw = path.read_bytes()
@@ -500,6 +501,13 @@ def environ_before_dotenv(name: str) -> str | None:
         return _dotenv_lookup_env(None).get(name)
 
 
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.resolve() == b.resolve() or os.path.samefile(a, b)
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop on Python < 3.13; such a file is absent here
+        return False
+
+
 def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[str] = frozenset()) -> dict[str, str]:
     """What ``load_hermes_dotenv`` would publish from the checkout's *project_env* in a process started
     for *home* now, read-only, with the names in *removed* gone from *home*'s ``.env``: the process's own
@@ -516,11 +524,14 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
     for name, value in _resolve_dotenv_assignments(home_assignments, lookup_env, override=True).items():
         if value is not None:
             lookup_env[name] = value
+    from hermes_secret_routing import env_file_exists, routed_profile_env
+    if routed_profile_env(user_env) is not None and _same_file(project_env, user_env):
+        return {}  # the profile's own .env under a store: its layer is the store's view, above (as at load)
     try:
-        assignments = _parse_dotenv_file(project_env)
+        assignments = _parse_dotenv_file(project_env, profile=False)
     except OSError:
         return {}
-    override = not user_env.exists()
+    override = not env_file_exists(user_env)  # a store's view stands in for the file, as at load
     return {name: value for name, value in
             _resolve_dotenv_assignments(assignments, lookup_env, override=override).items()
             if value is not None and (override or name not in lookup_env)}
@@ -577,7 +588,7 @@ def _release_bridge_claim(name: str) -> None:
 
 
 def _load_dotenv_with_fallback(
-    path: Path, *, override: bool, load_pass: int | None = None, managed: bool = False,
+    path: Path, *, override: bool, load_pass: int | None = None, managed: bool = False, project: bool = False,
 ) -> None:
     """Load one dotenv file into ``os.environ`` like ``dotenv.load_dotenv`` — same parser, same
     ``${VAR}`` / ``${VAR:-default}`` / precedence rules — except that ``${VAR}`` resolves against the value
@@ -586,7 +597,7 @@ def _load_dotenv_with_fallback(
     ``load_pass`` groups the layered files of one ``load_hermes_dotenv`` call: within a pass a later layer
     (project, managed) still sees the earlier layer's output, as it always did; only OTHER passes' output
     is peeled. A bare call (``hermes send``'s direct reload) is its own pass."""
-    assignments = _parse_dotenv_file(path)
+    assignments = _parse_dotenv_file(path, profile=not project)
     with _DOTENV_LOCK:
         if load_pass is None:
             load_pass = next(_DOTENV_PASSES)
@@ -1052,12 +1063,16 @@ def _load_hermes_dotenv(
     bootstrap_deployment(home_path, project_env_path, home_elsewhere=elsewhere)
 
     has_user_env = not elsewhere and user_env.exists()
+    # Under a store: whether the checkout's .env is the profile's own (a checkout at the home, a link to its
+    # file), asked before the sanitizers below can rewrite either file and break a link.
+    from hermes_secret_routing import routed_provider
+    project_is_profile_env = (bool(project_env_path) and not elsewhere and routed_provider() is not None
+                              and _same_file(project_env_path, user_env))
     if has_user_env:  # normalize formatting / strip NULs before parsing
         _sanitize_env_file_if_needed(user_env)
     if project_env_path and project_env_path.exists():
         _sanitize_env_file_if_needed(project_env_path)
 
-    from hermes_secret_routing import routed_provider
     routed = routed_provider() is not None  # the selector bootstrap_deployment just published
     # A store that keeps the profile's secrets off disk stands in for the profile .env, absent like the file
     # while a plugin runs the profile elsewhere.
@@ -1077,9 +1092,11 @@ def _load_hermes_dotenv(
     if not elsewhere and op_env.exists() and not os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
         _load_user_dotenv(op_env, load_pass=load_pass, override=False)
 
-    if project_env_path and project_env_path.exists():
+    # A checkout at the profile home (or a link to its .env) under a store: that file's layer is the
+    # store's view, published above; its raw lines would publish keys the store does not hold.
+    if project_env_path and project_env_path.exists() and not (routed_env and project_is_profile_env):
         _load_dotenv_with_fallback(project_env_path, override=not (has_user_env or routed_env),
-                                   load_pass=load_pass)
+                                   load_pass=load_pass, project=True)
         loaded.append(project_env_path)
 
     # The override=True loads above wrote the raw .env line (``__BITWARDEN_MANAGED__`` placeholder, stale

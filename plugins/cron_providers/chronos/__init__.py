@@ -20,11 +20,26 @@ from ._nas_client import NasCronClientError
 logger = logging.getLogger("cron.chronos")
 
 
+_root_refusal_logged = False
+
+
 def _cfg(key: str) -> Any:
-    """Read ``cron.chronos.<key>`` from the ROOT config (no network; see ``settings.py``)."""
+    """Read ``cron.chronos.<key>`` from the ROOT config (no network; see ``settings.py``).
+
+    A refused root read (a managed worker serving a named profile) is a real misconfiguration,
+    not an absent key: it is logged once per process before the caller falls back to the ticker.
+    """
+    global _root_refusal_logged
+    from hermes_cli.config_effective import RootConfigUnavailable
+
+    from .settings import chronos_settings
     try:
-        from .settings import chronos_settings
         return chronos_settings().get(key) or ""
+    except RootConfigUnavailable as exc:
+        if not _root_refusal_logged:
+            _root_refusal_logged = True
+            logger.warning("Chronos cannot read the root config (%s); the built-in ticker fires jobs instead", exc)
+        return ""
     except Exception:
         return ""
 

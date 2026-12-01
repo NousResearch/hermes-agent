@@ -10,6 +10,11 @@ All NAS calls are mocked — ZERO live network. These prove:
     (job gone) stops re-arming.
 """
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from tests.chronos_fixtures import (
@@ -66,6 +71,34 @@ def test_is_available_false_without_config(temp_home, monkeypatch):
 
     monkeypatch.setattr("plugins.cron_providers.chronos._cfg", lambda *k, default="": "")
     assert ChronosCronScheduler().is_available() is False
+
+
+_WORKER_PROBE = """
+import logging, sys
+logging.basicConfig(stream=sys.stdout, level=logging.WARNING, format="LOG %(name)s %(message)s")
+from agent.safe_worker_policy import _bind_worker_config
+_bind_worker_config({"cron": {"chronos": {"portal_url": "https://portal.test", "callback_url": "https://cb.test"}}})
+from plugins.cron_providers.chronos import ChronosCronScheduler
+print("available", ChronosCronScheduler().is_available(), ChronosCronScheduler().is_available())
+"""
+
+
+def test_a_refused_root_read_is_logged_once_before_falling_back_to_the_ticker(tmp_path):
+    """A managed worker serving a named profile cannot read the root config: Chronos reports
+    unavailable (the ticker fires) and says why once, instead of falling back silently."""
+    profile = tmp_path / "profiles" / "work"
+    profile.mkdir(parents=True)
+    repo = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONPATH": str(repo), "HERMES_HOME": str(profile)}
+    out = subprocess.run(
+        [sys.executable, "-c", _WORKER_PROBE], cwd=repo, env=env, capture_output=True, text=True,
+        encoding="utf-8", timeout=60, check=True, stdin=subprocess.DEVNULL,
+    ).stdout
+    refusals = [line for line in out.splitlines() if line.startswith("LOG cron.chronos") and "root config" in line]
+
+    assert "available False False" in out
+    assert len(refusals) == 1
+    assert "https://cb.test" not in refusals[0]
 
 
 # -- arming -------------------------------------------------------------------

@@ -2,6 +2,7 @@
 
 import logging
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -68,7 +69,15 @@ class VerificationEngine:
                 break
 
         completed_at = datetime.now()
-        overall_success = all(r.success for r in results)
+        # An empty plan is NOT a pass: `all([])` used to return True, so a job
+        # with no configured verification completed "verified" without a single
+        # check. Fail closed instead.
+        if not results:
+            logger.warning(
+                f"No verification checks ran for job {job.job_id}: "
+                "the plan's checks are all disabled by config"
+            )
+        overall_success = bool(results) and all(r.success for r in results)
         total_duration = (completed_at - started_at).total_seconds()
 
         report = VerificationReport(
@@ -702,9 +711,10 @@ class VerificationEngine:
         """Run Python tests."""
         try:
             if test_type == "integration":
-                # Could filter by markers
+                # Could filter by markers. sys.executable, not PATH `python`:
+                # the runner's interpreter is the one with pytest installed.
                 result = subprocess.run(
-                    ["python", "-m", "pytest", "-m", "integration", "-v"],
+                    [sys.executable, "-m", "pytest", "-m", "integration", "-v"],
                     cwd=root,
                     capture_output=True,
                     text=True,
@@ -713,7 +723,7 @@ class VerificationEngine:
                 )
             else:
                 result = subprocess.run(
-                    ["python", "-m", "pytest", "-v"],
+                    [sys.executable, "-m", "pytest", "-v"],
                     cwd=root,
                     capture_output=True,
                     text=True,

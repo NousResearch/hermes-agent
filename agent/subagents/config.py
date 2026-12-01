@@ -493,7 +493,7 @@ def _recovered_custom_route_matches_parent(
     runtime: dict, identity: str, parent_agent, *, target_model: str,
 ) -> bool:
     """Allow live overrides only when recovery preserves the active route."""
-    parent_base_url = normalize_route_base_url(parent_agent.base_url)
+    parent_base_url = normalize_route_base_url(getattr(parent_agent, "base_url", None))
     if not parent_base_url or parent_base_url != normalize_route_base_url(runtime.get("base_url")):
         return False
     # Bare custom identities can share one gateway. The active credential and
@@ -503,13 +503,14 @@ def _recovered_custom_route_matches_parent(
             or runtime.get("command") != getattr(parent_agent, "acp_command", None)
             or tuple(runtime.get("args") or ()) != tuple(getattr(parent_agent, "acp_args", None) or ())):
         return False
-    parent_provider = parent_agent.provider.strip().lower()
+    parent_provider = str(getattr(parent_agent, "provider", "") or "").strip().lower()
     if parent_provider != _RUNTIME_PROVIDER_CUSTOM:
         return identity == parent_provider
-    if target_model == parent_agent.model:
+    parent_model = str(getattr(parent_agent, "model", "") or "").strip()
+    if target_model == parent_model:
         return True
     return identity == runtime_provider.canonical_custom_identity(
-        base_url=parent_base_url, config_provider=parent_provider, model=parent_agent.model,
+        base_url=parent_base_url, config_provider=parent_provider, model=parent_model,
     )
 
 def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:

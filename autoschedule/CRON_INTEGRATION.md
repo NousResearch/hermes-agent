@@ -19,9 +19,13 @@ and `cron/job_definition.py` at commit 8fc0374447).
   "why is a job blocked", which counts alone cannot give.
 - `python -m autoschedule.run_cycle --health` — the repo's own quality gates
   over THIS package (ruff check, ruff format, the `ty` type-gate) as one
-  verdict; a red gate exits non-zero, which is the cron-monitor contract. The
-  argv a monitor job runs comes from `autoschedule.health.monitor_command()` —
-  the doc and the job share that string instead of transcribing it.
+  three-state verdict: [PASS] ran-and-clean, [FAIL] ran-and-red,
+  [UNAVAILABLE] the tool is absent in the invoking interpreter. Unavailable
+  stays non-green and exits non-zero (unverified ≠ green) but no longer reads
+  as a code failure — a monitor chasing a nonexistent code bug is worse than
+  no monitor. The argv a monitor job runs comes from
+  `autoschedule.health.monitor_command()` — the doc and the job share that
+  string instead of transcribing it.
 
 ## Phase-1 monitor (available, install stays an operator action)
 

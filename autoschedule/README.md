@@ -55,9 +55,14 @@ collapsed to one line. On this home the six blocked jobs read
 data defect.
 
 `--health` runs the repo's own gates over THIS package (ruff check, ruff
-format, the `ty` type-gate) and returns one verdict; a red gate exits non-zero,
-which is the cron-monitor contract. Runner failures (timeout, missing tool)
-fail that gate only — the rest of the verdict stays valid.
+format, the `ty` type-gate) and returns one verdict in THREE states:
+[PASS] the gate ran and the code is fine, [FAIL] the gate ran and the code is
+red, [UNAVAILABLE] the gate could not run in the invoking interpreter at all
+(no ruff/ty there). An unavailable gate is deliberately still not green — an
+unverified check must never read as fine — and still exits non-zero, so the
+monitor keeps failing loudly; it just no longer claims the code is broken.
+Runner failures (timeout, OS error) isolate to their own gate, never the whole
+report.
 
 ## Gates (all fail-closed by default)
 

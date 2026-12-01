@@ -118,6 +118,7 @@ def test_missing_tool_is_unavailable_not_a_code_failure():
 def test_a_real_gate_failure_is_still_fail():
     """The other half: a tool that RAN and went red must stay FAIL, not be
     softened into UNAVAILABLE by the new distinction."""
+
     def runner(command):
         if command[2] == "ty":
             return _fail_runner(command)

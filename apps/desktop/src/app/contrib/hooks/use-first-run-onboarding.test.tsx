@@ -600,31 +600,40 @@ describe('useFirstRunOnboarding', () => {
     }
   )
 
-  it('trusts the dialed socket over the registry kind when a local-entry profile has a remote override', async () => {
-    const { gateway, hook, presence, registry, session, states } = await loadFresh()
-    const backend = makeBackend({ eligible: false, run: false })
-    const localPrimary = makeConnection('local', 'local')
-    const overrideBackend = makeConnection('remote', 'local', 'work')
+  it.each([
+    ['a modeless owner', undefined],
+    ['a Bot Mode owner stamped local from its connection', 'local' as const]
+  ])(
+    'trusts the dialed socket over the registry kind and a stamped mode for %s on a local-entry remote override',
+    async (_label, stampedMode) => {
+      const { gateway, hook, presence, registry, session, states } = await loadFresh()
+      const backend = makeBackend({ eligible: false, run: false })
+      const localPrimary = makeConnection('local', 'local')
+      const overrideBackend = makeConnection('remote', 'local', 'work')
 
-    session.$connection.set(localPrimary)
-    gateway.setPrimaryGatewayConnection(localPrimary)
-    registry.$connectionsRegistry.set(registryOf(['local', 'local']))
-    setDesktopBridge({
-      getConnectionFor: vi.fn(async () => overrideBackend),
-      getGatewayWsUrlFor: vi.fn(async () => overrideBackend.wsUrl)
-    })
-    await gateway.ensureGatewayForAgent('local', 'work')
-    expect(gateway.dialedGatewayModeFor('local', 'work')).toBe('remote')
-    states.$sessionTiles.set([
-      { ownerRoute: { connectionId: 'local', profile: 'work' }, storedSessionId: 'override-tile-1' } as never
-    ])
-    session.$selectedStoredSessionId.set('override-tile-1')
+      session.$connection.set(localPrimary)
+      gateway.setPrimaryGatewayConnection(localPrimary)
+      registry.$connectionsRegistry.set(registryOf(['local', 'local']))
+      setDesktopBridge({
+        getConnectionFor: vi.fn(async () => overrideBackend),
+        getGatewayWsUrlFor: vi.fn(async () => overrideBackend.wsUrl)
+      })
+      await gateway.ensureGatewayForAgent('local', 'work')
+      expect(gateway.dialedGatewayModeFor('local', 'work')).toBe('remote')
+      states.$sessionTiles.set([
+        {
+          ownerRoute: { connectionId: 'local', mode: stampedMode, profile: 'work' },
+          storedSessionId: 'override-tile-1'
+        } as never
+      ])
+      session.$selectedStoredSessionId.set('override-tile-1')
 
-    renderHook(() => hook.useFirstRunOnboarding(backend.request, openChat, true))
+      renderHook(() => hook.useFirstRunOnboarding(backend.request, openChat, true))
 
-    expect(backend.calls).toEqual([])
-    expect(presence.$onboardingDecided.get()).toBe(true)
-  })
+      expect(backend.calls).toEqual([])
+      expect(presence.$onboardingDecided.get()).toBe(true)
+    }
+  )
 
   it('waits for the connection registry before deciding a focused modeless owner beside a local primary', async () => {
     const { gateway, hook, presence, registry, session, states } = await loadFresh()

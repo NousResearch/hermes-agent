@@ -47,11 +47,11 @@ function modeForConnection(
 }
 
 // onboarding.state goes to this owner (the session RPC dispatcher), so the primary's mode never stands in
-// for it. The owner's dialed socket outranks the registry's connection kind: a per-profile remote override
-// on the local entry dials a remote backend. Until the window's gateway opens, the registry or a socket may
-// still name an unknown owner; once it is open, an owner still unknown skips the check. Waiting longer would
-// hold the boot overlay with no Continue (only decideOnboarding arms it), for good if the registry read
-// never lands.
+// for it. The owner's dialed socket outranks its route mode and the registry's connection kind: a per-profile
+// remote override on the local entry dials a remote backend, while Bot Mode stamps the route's mode from the
+// connection alone. Until the window's gateway opens, the registry or a socket may still name an unknown
+// owner; once it is open, an owner still unknown skips the check. Waiting longer would hold the boot overlay
+// with no Continue (only decideOnboarding arms it), for good if the registry read never lands.
 function ownerRouteMode(
   owner: SessionOwnerRoute,
   connection: Pick<HermesConnection, 'connectionId' | 'mode'> | null,
@@ -59,7 +59,6 @@ function ownerRouteMode(
   gatewayOpen: boolean
 ): 'local' | 'remote' | null {
   const mode =
-    owner.mode ??
     dialedGatewayModeFor(owner.connectionId, owner.profile) ??
     ownerConnectionMode(owner) ??
     modeForConnection(owner.connectionId, owner.profile, connection, primaryRoute)

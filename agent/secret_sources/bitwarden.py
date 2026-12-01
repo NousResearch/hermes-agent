@@ -177,20 +177,40 @@ def apply_server_url_to_env(env: dict[str, str], server_url: str) -> Optional[st
 # First matching rule wins. The BSM identity endpoint rejects a revoked /
 # expired machine-account token with an OAuth-style
 # `[400 Bad Request] {"error":"invalid_client"}`, hence those AUTH tokens.
-# A 429 lands here before AUTH: the shared-vault burst answer is
-# `[429 Too Many Requests] ... Slow down! ... Try again in 1s` (#126831).
+# AUTH outranks every transient kind: RATE_LIMITED, TIMEOUT and NETWORK may be
+# answered from the stale cache, so a dump that also carries an auth reject must
+# fail closed instead of serving last-good secrets over a revoked token.
+# The burst answer to profiles sharing one machine account is
+# `[429 Too Many Requests] ... Slow down! ... Try again in 1s` (#126831); a
+# server-side `[503 Service Unavailable]` is as transient as a DNS blip. Status
+# codes match only in bws's bracketed form so a UUID or exit code cannot hit them.
 _BWS_ERROR_RULES = (
-    (ErrorKind.TIMEOUT, ("timed out",)),
-    (ErrorKind.RATE_LIMITED, ("429", "too many requests", "slow down", "rate limit")),
     (ErrorKind.BINARY_MISSING, ("binary not available", "failed to invoke")),
     (ErrorKind.AUTH_FAILED, ("unauthorized", "invalid token", "access token", "401", "403",
                              "invalid_client", "invalid_grant", "400 bad request")),
-    (ErrorKind.NETWORK, ("network", "connection", "resolve", "download", "dns")),
+    (ErrorKind.RATE_LIMITED, ("[429", "too many requests", "slow down", "rate limit")),
+    (ErrorKind.TIMEOUT, ("timed out",)),
+    (ErrorKind.NETWORK, ("network", "connection", "resolve", "download", "dns",
+                         "[500", "[502", "[503", "[504", "internal server error",
+                         "bad gateway", "service unavailable", "gateway timeout")),
 )
+
+
+class BwsCommandError(RuntimeError):
+    """A failed ``bws`` run. ``kind`` is classified from the WHOLE error summary;
+    the message carries only a display-length excerpt of it."""
+
+    def __init__(self, message: str, kind: ErrorKind) -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 def _classify_bws_error(message: str) -> ErrorKind:
     return classify_cli_error(message, _BWS_ERROR_RULES)
+
+
+def _bws_error_kind(exc: BaseException) -> ErrorKind:
+    return exc.kind if isinstance(exc, BwsCommandError) else _classify_bws_error(str(exc))
 
 
 # --- Binary discovery + lazy install ----------------------------------------
@@ -310,7 +330,7 @@ def _fetch_with_rate_limit_retry(
             return _run_bws_list(bws, access_token, project_id, server_url)
         except RuntimeError as exc:
             if (attempt >= _BWS_RATE_LIMIT_RETRIES
-                    or _classify_bws_error(str(exc)) != ErrorKind.RATE_LIMITED):
+                    or _bws_error_kind(exc) != ErrorKind.RATE_LIMITED):
                 raise
             match = _RETRY_AFTER_RE.search(str(exc))
             delay = min(float(match.group(1)) + 0.5, _BWS_RETRY_MAX_DELAY) if match else 1.0
@@ -380,7 +400,7 @@ def fetch_bitwarden_secrets(
         # one project all stops on a network blip). With the encrypted cache on it
         # is the ONLY fallback (at-rest payload must never be plaintext); else the
         # plain DiskCache is read with ttl=inf, but only when the real TTL > 0.
-        if use_cache and _classify_bws_error(str(exc)) in (
+        if use_cache and _bws_error_kind(exc) in (
                 ErrorKind.NETWORK, ErrorKind.TIMEOUT, ErrorKind.RATE_LIMITED):
             stale = label = None
             if encrypted_cache_enabled:
@@ -442,7 +462,7 @@ def _run_bws_list(bws: Path, access_token: str, project_id: str, server_url: str
 
     if proc.returncode != 0:
         err = _summarize_bws_stderr(proc.stderr or proc.stdout or "")
-        raise RuntimeError(f"bws exited {proc.returncode}: {err[:200]}")
+        raise BwsCommandError(f"bws exited {proc.returncode}: {err[:200]}", _classify_bws_error(err))
 
     raw = proc.stdout.strip()
     if not raw:
@@ -537,7 +557,7 @@ class BitwardenSource(SecretSource):
         except BitwardenConfigError as exc:  # refused before any spawn: not a token or network failure
             return result.fail(str(exc), ErrorKind.NOT_CONFIGURED)
         except RuntimeError as exc:
-            result.fail(str(exc), _classify_bws_error(str(exc)))
+            result.fail(str(exc), _bws_error_kind(exc))
             if result.error_kind == ErrorKind.AUTH_FAILED:  # say what the raw OAuth reject means first
                 result.error = ("Bitwarden rejected the machine-account access token "
                                 f"({access_token_env}) — it was likely revoked, expired, "

@@ -3671,6 +3671,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Same sender, and not replies to different messages (a merged event keeps one reply)."""
         return existing.same_burst_sender(event) and not existing.reply_context_conflicts(event)
 
+    def _pending_takes_text(self, pending: MessageEvent, event: MessageEvent) -> bool:
+        """The slot can absorb debounced text: ``merge_pending_message_event`` joins it into a TEXT
+        or media slot and would REPLACE any other (a queued location)."""
+        return self._can_merge_text_debounce_events(pending, event) and (
+            pending.message_type == MessageType.TEXT or bool(pending.media_urls))
+
     def _text_debounce_delay(self, session_key: str) -> float:
         """Return bounded busy-text debounce delay for ``session_key``."""
         state = self._text_debounce_store().get(session_key)
@@ -3691,7 +3697,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             state = store.get(session_key)
             if state is not None and not self._can_merge_text_debounce_events(state.event, event):
                 existing_pending = self._pending_messages.get(session_key)
-                if existing_pending is not None and self._can_merge_text_debounce_events(existing_pending, event):
+                if existing_pending is not None and self._pending_takes_text(existing_pending, event):
                     merge_pending_message_event(self._pending_messages, session_key, event, merge_text=True)
                     return
                 if not state.event.same_burst_sender(event):
@@ -3736,7 +3742,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         state.cancel_timer(unless=asyncio.current_task())
         state.task = None
         pending = self._pending_messages.get(session_key)
-        if pending is not None and not self._can_merge_text_debounce_events(pending, state.event):
+        if pending is not None and not self._pending_takes_text(pending, state.event):
             return False
         store.pop(session_key, None)
         merge_pending_message_event(self._pending_messages, session_key, state.event, merge_text=True)

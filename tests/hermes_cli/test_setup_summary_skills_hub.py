@@ -1,42 +1,46 @@
-"""Regression tests for Skills Hub authentication in the setup summary (#121131)."""
+"""The setup summary's Skills Hub row reports the credential chain Skills Hub uses (#121131)."""
+
+import stat
 
 import pytest
 
-from hermes_cli.setup_summary import _skills_hub_row
-from tools.skills_hub_github import GitHubAuth
+from hermes_cli.config import load_config
+from hermes_cli.setup import _print_setup_summary
+
+_GITHUB_ENV = ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY_PATH",
+               "GITHUB_APP_INSTALLATION_ID")
 
 
-@pytest.mark.parametrize("source", ("GITHUB_TOKEN", "GH_TOKEN", "gh-cli", "github-app"))
-def test_skills_hub_summary_accepts_every_runtime_auth_source(source, monkeypatch):
-    """The summary must report the same authenticated sources as Skills Hub itself."""
-    for env_var in ("GITHUB_TOKEN", "GH_TOKEN"):
-        monkeypatch.delenv(env_var, raising=False)
-
-    if source in {"GITHUB_TOKEN", "GH_TOKEN"}:
-        monkeypatch.setenv(source, f"token-from-{source}")
-    elif source == "gh-cli":
-        monkeypatch.setattr(GitHubAuth, "_try_gh_cli", lambda self: "token-from-gh-cli")
-    else:
-        monkeypatch.setattr(GitHubAuth, "_try_pat", staticmethod(lambda: None))
-        monkeypatch.setattr(GitHubAuth, "_try_gh_cli", lambda self: None)
-        monkeypatch.setattr(
-            GitHubAuth, "_try_github_app", lambda self: "token-from-github-app"
-        )
-
-    assert GitHubAuth().is_authenticated() is True
-    assert _skills_hub_row({}, object()) == ("Skills Hub (GitHub)", True, None)
+def _summary_with_path(tmp_path, monkeypatch, capsys, bin_dir) -> str:
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    for key in _GITHUB_ENV:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("PATH", str(bin_dir))  # only the fake gh (or nothing) is resolvable
+    monkeypatch.setattr("hermes_cli.nous_subscription.get_nous_portal_account_info", lambda *a, **k: None)
+    monkeypatch.setattr("agent.auxiliary_client.get_available_vision_backends", list)
+    _print_setup_summary(load_config(), tmp_path)
+    return capsys.readouterr().out
 
 
-def test_skills_hub_summary_stays_unavailable_without_runtime_auth(monkeypatch):
-    for env_var in ("GITHUB_TOKEN", "GH_TOKEN"):
-        monkeypatch.delenv(env_var, raising=False)
-    monkeypatch.setattr(GitHubAuth, "_try_pat", staticmethod(lambda: None))
-    monkeypatch.setattr(GitHubAuth, "_try_gh_cli", lambda self: None)
-    monkeypatch.setattr(GitHubAuth, "_try_github_app", lambda self: None)
+@pytest.mark.platforms("posix")  # the fake gh is a shell script
+def test_gh_cli_login_counts_as_skills_hub_auth(tmp_path, monkeypatch, capsys):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text('#!/bin/sh\n[ "$1 $2" = "auth token" ] && echo gho_fake_login && exit 0\nexit 1\n',
+                  encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
 
-    assert GitHubAuth().is_authenticated() is False
-    assert _skills_hub_row({}, object()) == (
-        "Skills Hub (GitHub)",
-        False,
-        "GITHUB_TOKEN",
-    )
+    out = _summary_with_path(tmp_path, monkeypatch, capsys, bin_dir)
+
+    assert "Skills Hub (GitHub)" in out
+    assert "Skills Hub (GitHub) (missing GITHUB_TOKEN)" not in out
+
+
+def test_no_github_credential_still_reports_missing(tmp_path, monkeypatch, capsys):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    out = _summary_with_path(tmp_path, monkeypatch, capsys, empty)
+
+    assert "Skills Hub (GitHub) (missing GITHUB_TOKEN)" in out

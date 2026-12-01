@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopConnectionConfig } from '@/global'
 
+import { makeReauthRequiredError, makeUnsignedOauthError } from '../../electron/backend-health'
+import { gatewayTicketTransportMessage } from '../../electron/connection-config'
+import { oauthTicketFailureAuthMessage } from '../../electron/native-auth-decisions'
+
 import {
   deriveProviderShape,
   isRemoteConfig,
@@ -100,6 +104,33 @@ describe('isRemoteReauthFailure', () => {
     expect(isRemoteReauthFailure(null)).toBe(false)
     expect(isRemoteReauthFailure(undefined)).toBe(false)
   })
+
+  it.each(['remote', 'cloud'] as const)(
+    'keeps a disconnected %s timeout or transport failure on the retry path',
+    mode => {
+      for (const error of [
+        'Timed out minting the gateway WebSocket URL',
+        gatewayTicketTransportMessage(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })),
+        gatewayTicketTransportMessage(new Error('socket hang up'))
+      ]) {
+        expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(false)
+      }
+    }
+  )
+
+  it.each(['remote', 'cloud'] as const)(
+    'still offers sign-in for the not-signed-in and expired %s boot errors',
+    mode => {
+      for (const error of [
+        makeUnsignedOauthError().message,
+        makeReauthRequiredError().message,
+        oauthTicketFailureAuthMessage(false),
+        oauthTicketFailureAuthMessage(true)
+      ]) {
+        expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(true)
+      }
+    }
+  )
 })
 
 describe('isRemoteReauthError', () => {

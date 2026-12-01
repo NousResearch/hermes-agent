@@ -289,3 +289,36 @@ def test_facade_names_never_replace_the_agents_own():
     browser_use_shot.install(helpers)
     assert helpers.browser is mine
     assert isinstance(helpers.page, browser_use_shot.BrowserFacade) and helpers.page is helpers.driver
+
+
+def test_hermes_tools_imports_work_inside_browser_exec(run_exec, tmp_path):
+    # Seen live on TARS: an execute_code-style script in browser_exec died with
+    # "ModuleNotFoundError: No module named 'hermes_tools'".
+    target = tmp_path / "ws" / "a.txt"
+    code = (f"from hermes_tools import read_file, write_file, terminal, search_files, json_parse, page\n"
+            f"print(write_file({str(target)!r}, 'um\\ndois\\n')['status'])\n"
+            f"print(read_file({str(target)!r}, offset=2)['content'].strip())\n"
+            f"print(terminal('echo oi; exit 3'))\n"
+            f"print(len(search_files('dois', path={str(target.parent)!r})['matches']))\n"
+            f"print(json_parse('[1]'), type(page).__name__)\n")
+    result, _, _ = run_exec(True, code=code)
+
+    assert result.get("success") is True, result.get("stderr") or result
+    assert result["output"].splitlines() == ["ok", "dois", "{'output': 'oi\\n', 'exit_code': 3}", "1",
+                                             "[1] BrowserFacade"], result["output"]
+
+
+def test_hermes_tools_names_the_agent_side_tools_it_cannot_run(run_exec):
+    result, _, _ = run_exec(True, code="from hermes_tools import web_search\n")
+
+    assert result.get("success") is False
+    assert "Call that tool directly outside browser_exec" in result.get("hint", ""), result
+
+
+def test_hermes_tools_module_getattr_explains_what_to_use():
+    from tools.browser_use_shot import make_hermes_tools_module
+
+    mod = make_hermes_tools_module(SimpleNamespace(page_info=lambda: {"url": "u"}))
+    assert mod.page_info() == {"url": "u"}
+    with pytest.raises(AttributeError, match="http_get"):
+        mod.web_extract

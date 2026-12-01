@@ -808,6 +808,10 @@ _JS_FAILURE_HINTS += (
      "`{0}` is not available: browser_exec is not Playwright/Selenium/browser-use. Use the pre-bound "
      "synchronous aliases `browser` / `page` (page.goto, page.click, page.fill, page.evaluate, "
      "page.wait_for_selector, page.content, page.screenshot) or the helpers (new_tab, js, js_call, cdp)."),
+    (re.compile(r"cannot import name '(\w+)' from 'hermes_tools'"),
+     "Inside browser_exec, hermes_tools offers the local tools only (read_file, write_file, terminal, "
+     "search_files, json_parse, shell_quote, retry) plus every browser helper; `{0}` is not one of them. "
+     "Call that tool directly outside browser_exec, or use http_get(url) / page.goto(url) + page.text() here."),
     (re.compile(r"NameError: name '(\w+)' is not defined"),
      "`{0}` is undefined. Python variables do NOT survive between browser_exec calls (fresh interpreter each "
      "call; only the browser session and the workspace persist): recompute it in this call, read it back from a "
@@ -1018,7 +1022,8 @@ _HELPERS_DIGEST = (
     "fill_input(selector, text) types into inputs, click_at_xy(x, y) clicks viewport coordinates, "
     "`browser`/`page` are synchronous Playwright-style aliases over these (page.goto, page.click(sel), "
     "page.fill(sel, text), page.evaluate(fn, *args), page.wait_for_selector, page.content(), "
-    "page.set_extra_http_headers; no await), "
+    "page.set_extra_http_headers; no await), `from hermes_tools import read_file, write_file, terminal, "
+    "search_files` works here as in execute_code, "
     "capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is raw CDP — "
     "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "
     "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "

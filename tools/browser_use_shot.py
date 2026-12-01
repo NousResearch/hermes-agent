@@ -373,6 +373,141 @@ def _seconds(timeout: Any, default: float = 10.0) -> float:
     return t / 1000.0 if t > 100 else t
 
 
+# --- hermes_tools inside browser_exec -------------------------------------------------------------------
+# execute_code scripts do `from hermes_tools import read_file, terminal, ...`; a model that moves such a script
+# into browser_exec died with "ModuleNotFoundError: No module named 'hermes_tools'" (seen live on TARS). The
+# harness runs on the same machine as Hermes with full Python, so the local tools are implemented here
+# directly (same names, arguments and dict results); tools that need the agent (web_search, web_extract,
+# patch) raise an ImportError that says what to use instead.
+_HERMES_TOOLS_ELSEWHERE = {
+    "web_search": "call the web_search tool directly (outside browser_exec), or search in the browser itself",
+    "web_extract": "use http_get(url) for the raw page, or page.goto(url) + page.text() for the rendered text",
+    "patch": "read_file + str.replace + write_file here, or the patch tool outside browser_exec",
+    "browser_exec": "you are already inside browser_exec: call the helpers (page.goto, js, ...) directly",
+}
+
+
+def _ht_read_file(path: str, offset: int = 1, limit: int = 2000) -> dict:
+    """Read a file (1-indexed lines). Returns dict with "content" and "total_lines"."""
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines(True)
+    except OSError as e:
+        return {"error": str(e)}
+    start = max(int(offset or 1), 1) - 1
+    return {"content": "".join(lines[start:start + int(limit or 2000)]), "total_lines": len(lines),
+            "path": os.path.abspath(os.path.expanduser(path))}
+
+
+def _ht_write_file(path: str, content: str, cross_profile: bool = False) -> dict:
+    """Write content to a file (always overwrites; parent dirs created). Returns dict with status."""
+    full = os.path.abspath(os.path.expanduser(path))
+    try:
+        os.makedirs(os.path.dirname(full) or ".", exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(content if isinstance(content, str) else str(content))
+    except OSError as e:
+        return {"error": str(e)}
+    return {"status": "ok", "path": full, "bytes": len(content.encode("utf-8", "replace"))}
+
+
+def _ht_terminal(command: str, timeout: Any = None, workdir: Any = None) -> dict:
+    """Run a shell command (foreground only). Returns dict with "output" and "exit_code"."""
+    import subprocess
+    try:
+        proc = subprocess.run(command, shell=True, cwd=os.path.expanduser(workdir) if workdir else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                              timeout=float(timeout) if timeout else 180)
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return {"output": out, "exit_code": 124, "error": f"timed out after {e.timeout}s"}
+    return {"output": proc.stdout, "exit_code": proc.returncode}
+
+
+def _ht_search_files(pattern: str, target: str = "content", path: str = ".", file_glob: Any = None,
+                     limit: int = 50, offset: int = 0, output_mode: str = "content", context: int = 0,
+                     order: str = "discovery") -> dict:
+    """Search file contents (target="content", regex) or find files by name (target="files", glob).
+    Returns dict with "matches"."""
+    import fnmatch
+    root = os.path.expanduser(path or ".")
+    matches: list = []
+    rx = re.compile(pattern) if target != "files" else None
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in ("node_modules", "__pycache__")]
+        for name in filenames:
+            full = os.path.join(dirpath, name)
+            if target == "files":
+                if fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(full, pattern):
+                    matches.append({"path": full})
+                continue
+            if file_glob and not fnmatch.fnmatch(name, file_glob):
+                continue
+            try:
+                with open(full, encoding="utf-8", errors="strict") as f:
+                    for no, line in enumerate(f, 1):
+                        if rx.search(line):
+                            matches.append({"path": full, "line": no, "content": line.rstrip("\n")[:500]})
+            except (OSError, UnicodeDecodeError):
+                continue
+            if len(matches) >= offset + limit:
+                break
+        if len(matches) >= offset + limit:
+            break
+    return {"matches": matches[offset:offset + limit], "total_count": len(matches)}
+
+
+def _ht_json_parse(text: str):
+    """Parse JSON tolerant of control characters and a UTF-8 BOM (strict=False)."""
+    if isinstance(text, str) and text.startswith("﻿"):
+        text = text[1:]
+    return json.loads(text, strict=False)
+
+
+def _ht_shell_quote(s: str) -> str:
+    """Shell-escape a string for safe interpolation into terminal() commands."""
+    import shlex
+    return shlex.quote(s)
+
+
+def _ht_retry(fn, max_attempts: int = 3, delay: float = 2):
+    """Retry fn up to max_attempts times with exponential backoff."""
+    import time
+    last_err = None
+    for attempt in range(max_attempts):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 — the caller's own retry policy
+            last_err = e
+            if attempt < max_attempts - 1:
+                time.sleep(delay * (2 ** attempt))
+    raise last_err
+
+
+def make_hermes_tools_module(helpers: Any = None):
+    """A ``hermes_tools`` module for browser_exec code: the local tools of execute_code's module, plus the
+    browser helpers and the ``browser``/``page`` alias, so ``from hermes_tools import *`` costs nothing."""
+    import types
+    mod = types.ModuleType("hermes_tools", "Hermes tools inside browser_exec (local implementations).")
+    for name, fn in (("read_file", _ht_read_file), ("write_file", _ht_write_file), ("terminal", _ht_terminal),
+                     ("search_files", _ht_search_files), ("json_parse", _ht_json_parse),
+                     ("shell_quote", _ht_shell_quote), ("retry", _ht_retry)):
+        fn.__name__ = fn.__qualname__ = name
+        setattr(mod, name, fn)
+    mod.__all__ = ["read_file", "write_file", "terminal", "search_files", "json_parse", "shell_quote", "retry"]
+
+    def __getattr__(name: str):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        if helpers is not None and not name.startswith("_") and getattr(helpers, name, None) is not None:
+            return getattr(helpers, name)  # browser helpers and the browser/page alias
+        where = _HERMES_TOOLS_ELSEWHERE.get(name, "it does not exist in browser_exec's hermes_tools")
+        raise AttributeError(f"hermes_tools.{name} is not available inside browser_exec: {where}. "
+                             f"Available here: {', '.join(mod.__all__)}, plus every browser helper.")
+    mod.__getattr__ = __getattr__
+    return mod
+
+
 # Names a model reaches for from Playwright / browser-use / Selenium habits, bound to the one facade.
 FACADE_NAMES = ("browser", "page", "context", "tab", "driver")
 
@@ -439,6 +574,8 @@ spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r
 shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
 import browser_harness.helpers
 shot.install(browser_harness.helpers, activate={activate!r})
+if importlib.util.find_spec('hermes_tools') is None:  # execute_code's imports work here too
+    sys.modules['hermes_tools'] = shot.make_hermes_tools_module(browser_harness.helpers)
 runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
 """
 

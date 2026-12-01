@@ -271,34 +271,38 @@ def _wire_callbacks(sid: str):
     from agent.vault_backends.unlock import (set_code_prompt_callback, set_current_session_id,
                                              set_save_login_prompt_callback, set_unlock_prompt_callback)
     set_current_session_id(sid)  # an unlock made on this turn belongs to this session (released with it)
-    set_unlock_prompt_callback(lambda backend, display_name: _ask(
+    set_unlock_prompt_callback(lambda backend, display_name: _vault_ask(
         "vault.unlock_prompt", sid, {"backend": backend, "display_name": display_name}, timeout=120))
 
     def save_login_cb(origin, site):
         return _save_login_prompt(sid, origin, site)
 
     set_save_login_prompt_callback(save_login_cb)
-    set_code_prompt_callback(lambda site, hint: _ask(
+    set_code_prompt_callback(lambda site, hint: _vault_ask(
         "vault.code", sid, {"site": site, "hint": hint}, timeout=180))
 
 
-def _save_login_prompt(sid: str, origin: str, site: str):
-    """Bridge the surface's save-login card onto one ``vault.save_login`` server request: the renderer
-    shows identifier + masked password, and the JSON answer goes straight to the vault store.
+def _vault_ask(method: str, sid: str, params: dict, *, timeout: float) -> str:
+    """One ``vault.*`` server request (unlock, save login, one-time code): the card's ``value``.
 
-    None = the user was asked and declined (the card answers an empty value). Raises
-    SaveLoginPromptUnavailable when NO renderer answered at all — a client build without the card, no
-    handler for the method, cancelled before delivery — so the tool reports the limitation instead of
-    "the user chose not to save" on hosted surfaces where no card ever appeared (#135420)."""
-    from agent.vault_backends.unlock import SaveLoginPromptUnavailable
+    An answered empty value is the user's decline. Raises VaultPromptUnavailable when NO renderer
+    answered at all (a client build without the card, an error response, a timeout, cancelled before
+    delivery), so the tool reports the limitation instead of blaming the user for a card that never
+    appeared (#135420). ``_ask`` folds both into "", so this asks ``server_requests`` directly."""
+    from agent.vault_backends.unlock import VaultPromptUnavailable
     from tui_gateway import server_requests
 
-    # _ask folds "nobody answered" into "" just like an explicit decline; ask server_requests directly
-    # to keep the two apart (an answered {"value": ""} IS a decline).
-    result = server_requests.send("vault.save_login", sid, {"origin": origin, "site": site}, timeout=180)
+    result = server_requests.send(method, sid, params, timeout=timeout)
     if result is None:
-        raise SaveLoginPromptUnavailable
-    raw = result.get("value") if isinstance(result.get("value"), str) else ""
+        raise VaultPromptUnavailable
+    value = result.get("value")
+    return value if isinstance(value, str) else ""
+
+
+def _save_login_prompt(sid: str, origin: str, site: str):
+    """The save-login card: identifier + masked password, the JSON answer goes straight to the vault
+    store. None = the user was asked and declined."""
+    raw = _vault_ask("vault.save_login", sid, {"origin": origin, "site": site}, timeout=180)
     try:
         data = json.loads(raw) if raw else None
     except ValueError:

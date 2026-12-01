@@ -1195,10 +1195,16 @@ class GatewayAgent:
         """A gateway server→client request (``sudo``, ``secret``, the ``vault.*`` prompts, ``clarify``): main's own modal
         answers it on this (agent) thread, through the callback HermesCLI registered for the turn; the
         answer travels only in the JSON-RPC response frame."""
+        # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a server request needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
         method = frame["method"]
         self._open_request = (frame["id"], method, threading.get_ident())
         try:
             answer = _SERVER_REQUESTS[method](self, frame.get("params") or {})
+        except VaultPromptUnavailable:
+            # Main's panel timed out unanswered: an error response, so the gateway does not read a decline.
+            self.connection.reply(frame["id"], error={"code": -32000, "message": "prompt not answered"})
+            return
         except Exception:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
             logger.debug("server request %s failed", method, exc_info=True)
             answer = {"outcome": "cancelled"} if method == "clarify" else ""

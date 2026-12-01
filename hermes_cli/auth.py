@@ -740,14 +740,14 @@ def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
             "rather than degrading to an empty one",
             auth_file)
         raise
-    except Exception:
+    except Exception:  # health: allow BLE001 -- any parse failure is corruption; no traceback: it holds the file
         # Genuine corruption: unparseable JSON or non-UTF-8 bytes. Preserve a copy, but never
         # advertise a backup that was not written.
         corrupt_path = auth_file.with_suffix(".json.corrupt")
         try:
             shutil.copy2(auth_file, corrupt_path)
             preserved = True
-        except Exception:  # fixed text below: its context is the parse error, whose doc is the file
+        except OSError:  # copy2's failures; fixed text below: its context is the parse error, whose doc is the file
             preserved = False
             logger.debug("auth: could not preserve a copy of the corrupt store at %s",
                          corrupt_path)

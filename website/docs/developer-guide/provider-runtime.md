@@ -29,6 +29,13 @@ If you are trying to add a new first-class inference provider, read [Adding Prov
 
 ## ACP process providers
 
+ACP agents advertising HTTP MCP receive Hermes tools through a session-local,
+loopback MCP handoff. The handoff queues requests; the outer Hermes turn owns
+execution and approvals. An ACP subclass can set `supports_mcp_tool_handoff=True`
+when its agent supports HTTP MCP but omits the capability advertisement. No tools
+are registered for auxiliary text-only requests. Agents without HTTP MCP retain
+the text protocol below.
+
 An external-process profile can opt into live ACP streaming with
 `supports_streaming=True`. The client forwards message and thought chunks as
 they arrive; Hermes tool markup is held until the complete call can be parsed.

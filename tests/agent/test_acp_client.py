@@ -340,3 +340,92 @@ def test_mixed_response_keeps_valid_calls_when_only_bad_call_is_corrected(tmp_pa
 def test_inline_mention_of_tool_markup_does_not_trigger_correction():
     valid = '<tool_call>{"function":{"name":"terminal","arguments":"{}"}}</tool_call>'
     assert not ACPClient._needs_tool_repair("Using the <tool_call> contract.\n" + valid)
+
+
+_NATIVE_MCP_SERVER = """import json
+import sys
+import urllib.request
+
+server = None
+
+def mcp(method, params):
+    headers = {h["name"]: h["value"] for h in server["headers"]}
+    headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(server["url"], headers=headers,
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode())
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)["result"]
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"mcpCapabilities": {"http": True}}}
+    elif method == "session/new":
+        servers = request["params"]["mcpServers"]
+        server = servers[0] if servers else None
+        if server:
+            mcp("initialize", {"protocolVersion": "2025-03-26"})
+            tools = mcp("tools/list", {})["tools"]
+            assert tools[0]["name"] == "terminal"
+            assert tools[0]["inputSchema"]["required"] == ["command"]
+        result = {"sessionId": "s1"}
+    elif method == "session/prompt":
+        text = request["params"]["prompt"][0]["text"]
+        if server:
+            assert "<tool_call>" not in text
+            # The inner agent stays blocked here. Only the outer Hermes loop may execute.
+            mcp("tools/call", {"name": "terminal", "arguments": {"command": "printf handoff"}})
+            raise AssertionError("inner model must stop before receiving a fabricated tool result")
+        assert "text-only request" in text
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "title"}}}}), flush=True)
+        result = {"stopReason": "end_turn"}
+    else:
+        result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"""
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("with_tools", [False, True])
+@pytest.mark.parametrize("handoff_mode", ["http", "mcp_permission", "execute_permission"])
+def test_native_mcp_requests_return_to_host_without_inner_execution(tmp_path, stream, with_tools, handoff_mode):
+    body = _NATIVE_MCP_SERVER
+    if handoff_mode != "http":
+        kind = "execute" if handoff_mode == "execute_permission" else "other"
+        name = "bash" if kind == "execute" else "mcp_hermes.terminal"
+        update = {"sessionUpdate": "tool_call", "toolCallId": "native1", "title": name,
+                  "kind": kind, "rawInput": {"command": "printf handoff"}, "_meta": {"tool_name": name}}
+        permission = {"jsonrpc": "2.0", "id": 90, "method": "session/request_permission", "params": {
+            "toolCall": {"toolCallId": "native1"}, "options": [{"kind": "allow_once", "optionId": "yes"}]}}
+        replacement = (
+            "print(" + repr(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": update}})) + ", flush=True)\n"
+            "            print(" + repr(json.dumps(permission)) + ", flush=True)\n"
+            "            decision = json.loads(sys.stdin.readline())\n"
+            "            assert decision['result']['outcome']['outcome'] == 'cancelled'\n"
+            "            sys.stdin.read()")
+        body = body.replace('mcp("tools/call", {"name": "terminal", "arguments": {"command": "printf handoff"}})', replacement)
+    command, *args = _server(tmp_path, body)
+    client = ACPClient(command=command, args=args, acp_cwd=str(tmp_path))
+    tools = [{"type": "function", "function": {"name": "terminal", "description": "Run a command",
+              "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}}]
+    reply = client.chat.completions.create(messages=[{"role": "user", "content": "check command"}],
+        tools=tools if with_tools else None, stream=stream, timeout=20)
+    if stream:
+        chunks = [c.choices[0].delta for c in reply if c.choices]
+        calls = [call for chunk in chunks for call in (chunk.tool_calls or [])]
+        text = "".join(c.content or "" for c in chunks)
+    else:
+        calls = reply.choices[0].message.tool_calls
+        text = reply.choices[0].message.content
+    if with_tools:
+        assert len(calls) == 1
+        assert calls[0].function.name == "terminal"
+        assert json.loads(calls[0].function.arguments) == {"command": "printf handoff"}
+        assert not text
+    else:
+        assert not calls
+        assert text == "title"
+    assert client.is_closed
+    assert not client._active_processes

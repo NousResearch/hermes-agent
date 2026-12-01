@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent.acp_openai_bridge import (
+    ACPToolHandoff,
     build_openai_tool_call as _build_openai_tool_call,
     completion_to_stream_chunks as _completion_to_stream_chunks,
     extract_tool_calls_from_text as _extract_tool_calls_from_text,
@@ -199,7 +200,7 @@ def _model_selection_request(
 
 
 def _format_messages_as_prompt(
-    messages: list[dict[str, Any]], model: str | None = None, tools: list[dict[str, Any]] | None = None, tool_choice: Any = None,
+    messages: list[dict[str, Any]], model: str | None = None, tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, native_tools: bool = False,
 ) -> str:
     # Deliberately no "requested model" line: the model is applied for real via ACP session/set_model;
     # a prompt-text mention makes a substituted backend model FALSELY self-identify as the requested
@@ -209,6 +210,15 @@ def _format_messages_as_prompt(
         ["This is a text-only request. Do not invoke any tools or request permissions. "
          "Treat the transcript as context and return only the requested text."]
     )
+    if tools and native_tools:
+        sections = [
+            "You are the ACP model backend for Hermes. Use the attached hermes MCP tools for actions. "
+            "They hand requests back to Hermes, which owns execution and approvals; results appear in the next transcript. "
+            "Use the MCP tool interface advertised by your runtime, not unregistered top-level functions or XML tool markup. "
+            "Do not invent tool results. If no action is needed, answer normally.",
+        ]
+        if tool_choice is not None:
+            sections.append(f"Tool choice hint: {json.dumps(tool_choice)}")
     transcript: list[str] = []
     for message in (m for m in messages if isinstance(m, dict)):
         role = str(message.get("role") or "unknown").strip().lower()
@@ -225,11 +235,10 @@ def _format_messages_as_prompt(
             transcript.append(f"{_ROLE_LABELS.get(role, 'Context')}:\n{rendered}")
     if transcript:
         sections.append("Conversation transcript:\n\n" + "\n\n".join(transcript))
-    sections.append(
-        "Continue from the latest user request or the latest Hermes tool result. "
-        "If requesting a Hermes tool, use ONLY the JSON <tool_call> contract above; "
-        "do not repeat malformed tool markup from earlier assistant messages."
-    )
+    sections.append("Continue from the latest user request or the latest Hermes tool result.")
+    if tools and not native_tools:
+        sections.append("If requesting a Hermes tool, use ONLY the JSON <tool_call> contract above; "
+                        "do not repeat malformed tool markup from earlier assistant messages.")
     return "\n\n".join(section.strip() for section in sections if section and section.strip())
 
 
@@ -356,6 +365,9 @@ class ACPClient:
             return self.missing_command_hint
         return f"Install the agent CLI or set {'/'.join(self.command_env_vars)}." if self.command_env_vars else "Install the agent CLI."
 
+    # For ACP agents which support HTTP MCP but omit its capability advertisement.
+    supports_mcp_tool_handoff = False
+
     def __init__(
         self, *, api_key: str | None = None, base_url: str | None = None, default_headers: dict[str, str] | None = None,
         acp_command: str | None = None, acp_args: list[str] | None = None, acp_cwd: str | None = None, command: str | None = None,
@@ -408,11 +420,13 @@ class ACPClient:
         tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
     ) -> Any:
         prompt_text = _format_messages_as_prompt(messages or [], model=model, tools=tools, tool_choice=tool_choice)
+        native_prompt_text = _format_messages_as_prompt(
+            messages or [], model=model, tools=tools, tool_choice=tool_choice, native_tools=True)
         if stream:
             return self._stream_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model,
-                                       allow_tool_requests=bool(tools))
+                                       allow_tool_requests=bool(tools), tools=tools, native_prompt_text=native_prompt_text)
         response_text, reasoning = self._run_prompt(
-            prompt_text, timeout_seconds=_effective_timeout(timeout), model=model, allow_tool_requests=bool(tools))
+            prompt_text, timeout_seconds=_effective_timeout(timeout), model=model, allow_tool_requests=bool(tools), tools=tools, native_prompt_text=native_prompt_text)
         tool_calls, cleaned_text = (
             _extract_tool_calls_from_text(response_text) if tools else ([], response_text.strip())
         )
@@ -460,7 +474,7 @@ class ACPClient:
 
     @contextlib.contextmanager
     def _session(
-        self, timeout_seconds: float, *, allow_file_requests: bool = True
+        self, timeout_seconds: float, *, allow_file_requests: bool = True, tools: list[dict[str, Any]] | None = None
     ) -> Iterator[tuple[dict[str, Any], Callable[..., Any]]]:
         """Start one ACP process and yield its ``session/new`` result plus request callable."""
         proc = self._spawn()
@@ -486,6 +500,7 @@ class ACPClient:
         # One budget for the WHOLE session (initialize + session/new + any prompt), not per
         # request: a hung CLI must not get 2x the caller's timeout on the foreground /model path.
         session_deadline = time.monotonic() + timeout_seconds
+        tool_handoff = None
 
         def _request_iter(method: str, params: dict[str, Any], *, text_parts: list[str] | None = None,
                      reasoning_parts: list[str] | None = None) -> Any:
@@ -502,6 +517,12 @@ class ACPClient:
                     raise
             deadline = session_deadline
             while time.monotonic() < deadline and proc.poll() is None:
+                if method == "session/prompt" and tool_handoff is not None:
+                    if calls := tool_handoff.take_requests():
+                        if text_parts is not None:
+                            text_parts.append(calls)
+                        yield "content", calls
+                        return {"stopReason": "tool_use"}
                 try:
                     msg = inbox.get(timeout=0.1)
                 except queue.Empty:
@@ -516,6 +537,11 @@ class ACPClient:
                     call = params.get("toolCall") or {}
                     params["toolCall"] = {**native_calls.get(call.get("toolCallId"), {}), **call}
                     msg = {**msg, "params": params}
+                    if tool_handoff is not None and tool_handoff.capture_permission(params):
+                        proc.stdin.write(json.dumps(_jsonrpc_result(
+                            msg.get("id"), {"outcome": {"outcome": "cancelled"}})) + "\n")
+                        proc.stdin.flush()
+                        continue
                 text_count = len(text_parts) if text_parts is not None else 0
                 reasoning_count = len(reasoning_parts) if reasoning_parts is not None else 0
                 from tools.approval_context import bounded_approval_deadline
@@ -553,13 +579,20 @@ class ACPClient:
 
         _request.iter_updates = _request_iter
         try:
-            _request("initialize", _INITIALIZE_PARAMS)
-            session = _request("session/new", {"cwd": self._acp_cwd, "mcpServers": []}) or {}
+            initialized = _request("initialize", _INITIALIZE_PARAMS) or {}
+            mcp_capabilities = (initialized.get("agentCapabilities") or {}).get("mcpCapabilities") or {}
+            if tools and allow_file_requests and (mcp_capabilities.get("http") is True or self.supports_mcp_tool_handoff):
+                tool_handoff = ACPToolHandoff(tools, session_deadline)
+            _request.native_tools = tool_handoff is not None
+            servers = [tool_handoff.server_spec()] if tool_handoff is not None else []
+            session = _request("session/new", {"cwd": self._acp_cwd, "mcpServers": servers}) or {}
             if not str(session.get("sessionId") or "").strip():
                 raise RuntimeError(f"{self.label} did not return a sessionId.")
             yield session, _request
         finally:
             self._release_process(proc)
+            if tool_handoff is not None:
+                tool_handoff.close()
 
     def list_models(self, *, timeout_seconds: float = 15.0) -> list[str]:
         """Return the enabled models advertised by a short-lived authenticated ACP session."""
@@ -568,11 +601,12 @@ class ACPClient:
 
     @contextlib.contextmanager
     def _prompt_request(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None,
-                        allow_tool_requests: bool = False):
+                        allow_tool_requests: bool = False, tools: list[dict[str, Any]] | None = None,
+                        native_prompt_text: str | None = None):
         # No `--model` spawn flag: agent CLIs may validate it (an unknown id aborts the spawn) yet ignore it
         # for the session, so the model is applied over ACP after session/new instead.
         requested_model = str(model or "").strip()
-        with self._session(timeout_seconds, allow_file_requests=allow_tool_requests) as (session, _request):
+        with self._session(timeout_seconds, allow_file_requests=allow_tool_requests, tools=tools) as (session, _request):
             session_id = str(session.get("sessionId") or "").strip()
             if requested_model and requested_model != self.placeholder_model:
                 try:
@@ -588,13 +622,17 @@ class ACPClient:
                 except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
                     logger.warning("%s model selection for %r failed; continuing with the session default: %s",
                                    self.label, requested_model, exc)
+            if _request.native_tools and native_prompt_text is not None:
+                prompt_text = native_prompt_text
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
             yield _request, prompt
 
     def _run_prompt(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None,
-                    allow_tool_requests: bool = False) -> tuple[str, str]:
+                    allow_tool_requests: bool = False, tools: list[dict[str, Any]] | None = None,
+                    native_prompt_text: str | None = None) -> tuple[str, str]:
         with self._prompt_request(
             prompt_text, timeout_seconds=timeout_seconds, model=model, allow_tool_requests=allow_tool_requests,
+            tools=tools, native_prompt_text=native_prompt_text,
         ) as (request, prompt):
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
@@ -608,7 +646,8 @@ class ACPClient:
             return "".join(text_parts), "".join(reasoning_parts)
 
     def _stream_prompt(self, prompt_text: str, *, timeout_seconds: float, model: str | None = None,
-                       allow_tool_requests: bool = False):
+                       allow_tool_requests: bool = False, tools: list[dict[str, Any]] | None = None,
+                       native_prompt_text: str | None = None):
         model_name = model or self.placeholder_model
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -620,6 +659,7 @@ class ACPClient:
         held = False
         with self._prompt_request(
             prompt_text, timeout_seconds=timeout_seconds, model=model, allow_tool_requests=allow_tool_requests,
+            tools=tools, native_prompt_text=native_prompt_text,
         ) as (request, prompt):
             for kind, value in request.iter_updates(
                 "session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts,

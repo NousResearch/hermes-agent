@@ -430,7 +430,7 @@ def test_run_prompt_receives_picker_model(tmp_path):
     client = _AcmeClient(acp_cwd=str(tmp_path))
     seen = {}
 
-    def fake_run_prompt(prompt_text, *, timeout_seconds, model=None, allow_tool_requests=False):
+    def fake_run_prompt(prompt_text, *, timeout_seconds, model=None, allow_tool_requests=False, **kwargs):
         seen["model"] = model
         return "ok", ""
 

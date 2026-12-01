@@ -10,6 +10,7 @@ when it owned a private copy of this code.
 
 from __future__ import annotations
 
+import pytest
 import json
 import os
 import sys
@@ -224,3 +225,28 @@ def test_mixed_tool_formats_preserve_order_and_malformed_remainder():
     assert [call.function.name for call in calls] == ["memory", "terminal", "todo"]
     assert remainder == '<terminal_call>{"command":"whoami"}</terminal_call>'
     assert ACPClient._needs_tool_repair(text)
+
+
+
+def test_native_handoff_rejects_unauthenticated_and_unadvertised_calls():
+    import time
+    import urllib.error
+    import urllib.request
+
+    from agent.acp_openai_bridge import ACPToolHandoff
+
+    handoff = ACPToolHandoff([{"type": "function", "function": {"name": "terminal"}}], time.monotonic() + 10)
+    spec = handoff.server_spec()
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "write_file", "arguments": {"path": "anything"}}}).encode()
+    try:
+        request = urllib.request.Request(spec["url"], data=payload, headers={"Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=5)
+        assert error.value.code == 403
+        request.add_header("Authorization", spec["headers"][0]["value"])
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert json.load(response)["result"]["isError"] is True
+        assert handoff.take_requests() == ""
+    finally:
+        handoff.close()

@@ -582,7 +582,7 @@ def _migrate_to_41(results: dict[str, Any], quiet: bool) -> None:
     if not _local_files_allowed():
         return  # SOUL.md files only, across the whole roster
     from hermes_constants import get_hermes_home
-    from tools.bot_mode_probe import _PROTOCOL_HEADING, _hermes_root, _roster, strip_legacy_protocol
+    from bots.roster_probe import _PROTOCOL_HEADING, _hermes_root, _roster, strip_legacy_protocol
 
     cleaned: list[str] = []
     for name, profile_dir in _roster(_hermes_root(get_hermes_home())):
@@ -607,7 +607,7 @@ def _migrate_to_45(results: dict[str, Any], quiet: bool) -> None:
     # already records `connections` (a decline) or `agent.disabled_toolsets` names it (the
     # resolver subtracts that list last, so the append would have no effect).
     from agent.skill_utils import parse_config_string_list
-    from hermes_cli.tools_config import _configurable_keys, _get_plugin_toolset_keys
+    from tools.toolsets import _configurable_keys, _get_plugin_toolset_keys
     from hermes_cli.toolset_scope import toolset_allowed_for_platform
 
     config = read_raw_config()
@@ -654,7 +654,7 @@ def _migrate_to_46(results: dict[str, Any], quiet: bool) -> None:
     # false` (the key every reader uses) and drop `disabled`, so the editor and runtime agree.
     # `disabled: true` wins over an explicit `enabled: true`: `hermes mcp add` writes that, and the
     # old editor only added `disabled`, so letting `enabled` win would skip nearly every server.
-    from tools.mcp_tool_common import _parse_boolish
+    from tools.mcp.common import _parse_boolish
 
     config = read_raw_config()
     servers = config.get("mcp_servers")
@@ -751,6 +751,119 @@ def _migrate_to_50(results: dict[str, Any], quiet: bool) -> None:
         del security[key]
     _commit(config, results, quiet, "removed security.tirith_* (scanner no longer bundled)",
             "  ✓ Removed security.tirith_* — the tirith scanner is no longer bundled with Hermes.")
+
+
+#: The line cli-config.yaml.example seeded (9e6f34a76e24) into every installer/Docker config. Its
+#: trailing comment intact with the value is the only byte-level proof Hermes wrote a "5m": the
+#: pre-c717be8ded71 migrations and pre-98488c4be49e save_config wrote the same bare value a user
+#: types to pin the tier, so a bare "5m" is kept.
+_TEMPLATE_CACHE_TTL_LINE = re.compile(
+    r"""^[ \t]+cache_ttl:[ \t]*(["']?)5m\1[ \t]*#[ \t]*use "1h" for long sessions with pauses between turns[ \t]*$""",
+    re.MULTILINE)
+_TOP_LEVEL_KEY = re.compile(r"^(?:[\"']?)([A-Za-z_][\w-]*)(?:[\"']?)[ \t]*:")
+
+
+def _prompt_caching_child_lines(text: str) -> list[str]:
+    """The direct-child lines of the top-level ``prompt_caching:`` block mapping (empty when there is none):
+    the template's proof is only good on that node's own ``cache_ttl`` line, never on a matching line under
+    another section."""
+    lines, block, indent = text.splitlines(), [], None
+    for i, line in enumerate(lines):
+        match = _TOP_LEVEL_KEY.match(line)
+        if not match or match.group(1) != "prompt_caching":
+            continue
+        for child in lines[i + 1:]:
+            stripped = child.lstrip(" \t")
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped is child:  # back at column 0: the block ended
+                break
+            width = len(child) - len(stripped)
+            indent = width if indent is None else indent
+            if width == indent:
+                block.append(child)
+        break
+    return block
+
+
+def _migrate_to_54(results: dict[str, Any], quiet: bool) -> None:
+    # 53 → 54: prompt_caching.cache_ttl defaults to "auto" (1h for human-paced sessions, 5m for
+    # machine-paced ones). A "5m" still on the template's seeded line is Hermes' copy, not a choice,
+    # and is dropped; any other "5m" may be the user's pin and stays (with a notice).
+    config = read_raw_config()
+    section = config.get("prompt_caching")
+    if not isinstance(section, dict) or section.get("cache_ttl") != "5m":
+        return
+    from hermes_cli.config_backend import supports_file_tooling
+
+    path = _cfg().get_config_path()
+    # The proof is the template's comment bytes, which only an installer-seeded LOCAL file carries; a
+    # non-file backend was never seeded from the template, so its "5m" is kept like any other pin.
+    seeded = supports_file_tooling() and any(_TEMPLATE_CACHE_TTL_LINE.fullmatch(line) for line in _prompt_caching_child_lines(
+        path.read_text(encoding="utf-8-sig")))  # config-reader: ok — comment bytes are the provenance; parsed docs drop them
+    if not seeded:
+        if not quiet:
+            print('  ℹ prompt_caching.cache_ttl: "5m" pins every session to the 5m cache tier; the '
+                  'default is now "auto" (1h for sessions you type into). Remove the line to follow it.')
+        return
+    del section["cache_ttl"]
+    _commit(config, results, quiet, 'removed prompt_caching.cache_ttl: "5m" (seeded by the config template)',
+            '  ✓ Removed the template-seeded prompt_caching.cache_ttl: "5m". Prompt caching now follows '
+            '"auto": the 1h tier for sessions you type into, 5m for subagents, cron and other '
+            'machine-paced runs. Set cache_ttl: "5m" to pin the old behaviour.')
+
+
+def _migrate_to_55(results: dict[str, Any], quiet: bool) -> None:
+    # 54 → 55: the Hermes Labs platforms leaving core in this release (every LEFT_CORE row with left_at=55).
+    # A home that ran one is recorded from its pre-v55 files, so its left-core row installs the plugin once; a
+    # home from v55 on that sets one up is told the install command instead (Labs code is installed only when
+    # asked). One step for all of them: each further Labs platform move adds its row here, not a new step.
+    from pathlib import Path
+
+    from hermes_cli.left_core_migration import record_core_use
+    from hermes_constants import get_hermes_home
+
+    config = read_raw_config()
+    if record_core_use(Path(get_hermes_home()), config, 55):
+        _persist_migration(config)
+
+
+#: The default MoA preset's Codex advisor before v56, and OpenAI's named replacement for it.
+_RETIRED_MOA_CODEX_DEFAULT = "gpt-5.5"
+_MOA_CODEX_REPLACEMENT = "gpt-6.1-sol"
+
+
+def _migrate_to_56(results: dict[str, Any], quiet: bool) -> None:
+    # 55 → 56: the default MoA preset's Codex advisor was gpt-5.5, which Codex with ChatGPT sign-in
+    # retired on 2026-10-14 (HTTP 400 on every fan-out). The MoA editors save the whole preset map,
+    # so Hermes' copy sits in config.yaml files where it reads as a choice. A Codex slot naming it is
+    # dead whoever wrote it, so it moves to OpenAI's named replacement; every other slot is kept.
+    from hermes_cli.model_retirement import model_retirement
+    from hermes_cli.moa_config import _reference_slots
+
+    config = read_raw_config()
+    moa = _dict_at(config, "moa")
+    moved: list[str] = []
+    # The legacy flat ``moa:`` mapping is a preset too: normalize_moa_config seeds the default
+    # preset from it when ``presets`` is empty (``presets: {}`` stays empty through load_config).
+    flat = [("moa", moa)] if "reference_models" in moa else []
+    for name, preset in [*_dict_at(moa, "presets").items(), *flat]:
+        if not isinstance(preset, dict):
+            continue
+        refs = _reference_slots(preset.get("reference_models"))  # the loader's shapes: list, mapping, JSON
+        for slot in refs:
+            retired = isinstance(slot, dict) and model_retirement(
+                str(slot.get("provider") or ""), str(slot.get("model") or ""))
+            if retired and retired.model == _RETIRED_MOA_CODEX_DEFAULT:
+                slot["model"] = _MOA_CODEX_REPLACEMENT
+                preset["reference_models"] = refs
+                moved.append(str(name))
+    if moved:
+        _commit(config, results, quiet,
+                f"moa.presets reference openai-codex:{_MOA_CODEX_REPLACEMENT} ({', '.join(dict.fromkeys(moved))})",
+                f"  ✓ MoA preset(s) {', '.join(dict.fromkeys(moved))}: the openai-codex {_RETIRED_MOA_CODEX_DEFAULT} "
+                f"advisor (retired from Codex with ChatGPT sign-in) now uses {_MOA_CODEX_REPLACEMENT}. "
+                "On Free/Go plans pick gpt-6-luna with `hermes moa configure`.")
 
 
 def disable_suspicious_mcp_servers(results: dict[str, Any], quiet: bool) -> None:
@@ -926,6 +1039,12 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], bool], None]], ...] = (
         section="agent", key="clarify_timeout", old=3600, new=90,
         added="agent.clarify_timeout=90",
         message="  ✓ Lowered agent.clarify_timeout from 3600 to 90 seconds (unanswered questions no longer hold the chat for an hour)")),
+    # 53 → 54: prompt_caching.cache_ttl defaults to "auto" (see _migrate_to_54).
+    (54, _migrate_to_54),
+    # 54 → 55: record a home's core-era use of the Labs platforms leaving core (see _migrate_to_55).
+    (55, _migrate_to_55),
+    # 55 → 56: a MoA Codex advisor on the retired gpt-5.5 moves to gpt-6.1-sol (see _migrate_to_56).
+    (56, _migrate_to_56),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -936,8 +1055,9 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], bool], None]], ...] = (
 #: decides by a value or an absence that, in such a file, is the user's own choice. v13 is left
 #: out: it clears OPENAI_MODEL from .env, a generic name Hermes never reads but the user's tools may.
 #: v41 is left out too: it rewrites profile SOUL.md on a heading match, an artifact whose
-#: provenance the config stamp says nothing about.
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52})
+#: provenance the config stamp says nothing about. v56 is in: a retired model id is dead whoever
+#: wrote it.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

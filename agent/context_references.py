@@ -26,6 +26,7 @@ from hermes_cli._subprocess_compat import (
 )
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.sizefmt import format_bytes
+from hermes_platform.resolver.git import inspect_git
 
 # ── Plugin context-reference provider API ────────────────────────────────────
 
@@ -233,7 +234,7 @@ async def preprocess_context_references_async(
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
-    from tools.hosted_tool_policy import host_feature_refusal
+    from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("context_references", "@-references"):
         return ContextReferenceResult(message=message, original_message=message, references=refs,
                                       warnings=[refusal], blocked=True)
@@ -474,6 +475,8 @@ def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None)
 
 
 def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], label: str) -> Expansion:
+    if not inspect_git(cwd=cwd).usable:
+        return f"{ref.raw}: git is not available", None
     # The repository's named clean/smudge/process filters run during `diff` on a stat-dirty file:
     # their commands are emptied, and git is not spawned when they cannot be discovered.
     env = noninteractive_repo_git_env(cwd)
@@ -548,7 +551,7 @@ def _agent_staged_path(path: Path) -> bool:
     backend-visible path via ``to_agent_visible_cache_path``.
     """
     try:
-        from tools.credential_files import get_cache_directory_mounts
+        from terminal_backends.credential_files import get_cache_directory_mounts
         return any(_is_under(path, Path(entry["host_path"]).expanduser().resolve())
                    for entry in get_cache_directory_mounts())
     except Exception:
@@ -688,7 +691,7 @@ def _agent_visible_path(path: Path) -> str:
     try:
         from tools.terminal_tool import _ensure_terminal_env_bridged
         _ensure_terminal_env_bridged()
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         return to_agent_visible_cache_path(str(path))
     except Exception:
         return str(path)

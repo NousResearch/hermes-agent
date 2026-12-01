@@ -15,6 +15,9 @@ from typing import Any, Dict, NamedTuple, Optional, Tuple
 from agent.error_classifier import FailoverReason
 from agent.stream_max_lifetime import StreamLifetimeExceeded
 from hermes_constants import display_hermes_home
+from persistence.conversation.messages import (
+    CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
+)
 
 # Failure codes minted by loop sites that are not provider verdicts (see module docstring).
 SITE_FAILURE_CODES = frozenset({
@@ -24,7 +27,7 @@ SITE_FAILURE_CODES = frozenset({
 
 
 def launch_credentials_copy(error: Any) -> str:
-    """The refusal for a session whose own launch/route API key changed or is gone (``RuntimeStoreError``
+    """The refusal for a session whose own launch/route API key changed or is gone (``AuthorityRefusal``
     or an RPC refusal carrying ``field``/``detail``). A session never sends a different key than it
     started with, so /retry repeats the refusal: the copy names /new on every surface."""
     from agent.i18n import t
@@ -82,12 +85,8 @@ FAILED_TURN_DISPLAY_KIND = "failed_turn"
 # SEEING their message: the user row is retained in the DISPLAY projection (never the model read)
 # and tagged with this display_kind, while the raw tool rounds + refusal detail collapse into
 # CONTENT_REFUSED_NOTICE. Rendered cross-surface (Desktop, CLI/TUI, ACP) as a greyed block.
-CONTENT_REFUSED_DISPLAY_KIND = "content_refused"
-CONTENT_REFUSED_NOTICE = (
-    "This message was refused by the model's safety filter — try a different query."
-)
-# messages.display_metadata key carrying the stored notice, so every surface renders one copy.
-CONTENT_REFUSED_METADATA_KEY = "content_refused"
+# The kind, the notice and the display_metadata key are the stored row shape the store's retention
+# and open-time repair write, so they are defined once, in the transcript contract (imported above).
 
 
 def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
@@ -368,9 +367,8 @@ _ONE_OFF_COPY: dict[str, str] = {
         "your settings (compression.enabled). Run /compress to shrink it now, /new to start "
         "fresh, or pick a model with a bigger context window."
     ),
-    # Wording deliberately avoids the overflow phrases gateway/run_turn.py matches on
-    # (``_CONTEXT_OVERFLOW_ERROR_PHRASES``): this failure is transient, so the user's
-    # message must stay in the transcript and the session must not be auto-reset.
+    # Transient: stamped ``server_error`` (agent/turn_overflow.py), so the gateway keeps the user's
+    # message in the transcript and does not auto-reset the session.
     "server_context_rejection": (
         "The model server rejected this request as too large, but this conversation is only "
         "about {tokens:,} tokens — well under the {window:,}-token window Hermes knows for "
@@ -515,21 +513,26 @@ def _login_owned_by_external_cli(slug: str) -> bool:
     return getattr(plugin_profile(slug), "auth_type", "") == "external_process" and plugin_auth_handler(slug) is None
 
 
+def auth_add_command(slug: str, *, auth_type: Optional[str] = None) -> str:
+    """``hermes [-p <profile> ]auth add <slug>[ --type <auth_type>]`` for the active profile's store."""
+    from hermes_constants import profile_cli_selector
+
+    return f"hermes {profile_cli_selector()}auth add {slug}" + (f" --type {auth_type}" if auth_type else "")
+
+
 def relogin_command_hint(provider: Any) -> str:
     """Re-sign-in command for a rejected credential on surfaces that may not know the provider:
     the exact OAuth command for a known OAuth slug, ``hermes auth add <slug>`` for a known API-key
     slug, and the ``<provider>`` placeholder when the slug is unknown — always carrying the
     ``-p <profile>`` selector so a profile user never re-signs the ROOT store (#114012)."""
-    from hermes_constants import profile_cli_selector
-
     slug = str(provider or "").strip().lower()
     if not slug:
-        return f"hermes {profile_cli_selector()}auth add <provider>"
+        return auth_add_command("<provider>")
     from agent.error_surface import auth_kind
 
     if _login_owned_by_external_cli(slug) or auth_kind(slug) == "oauth":
         return oauth_relogin_command(slug)
-    return f"hermes {profile_cli_selector()}auth add {slug}"
+    return auth_add_command(slug)
 
 
 def nonretryable_copy(

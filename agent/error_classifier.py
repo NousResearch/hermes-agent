@@ -892,13 +892,17 @@ def _profile_verdict(c: _Ctx) -> Optional[Verdict]:
 
 _HINT_FLAGS = ("retryable", "should_compress", "should_rotate_credential", "should_fallback")
 
+# Reasons whose recovery is shrinking the request (compress / cap the window).
+CONTEXT_PRESSURE_REASONS = frozenset({
+    FailoverReason.context_overflow, FailoverReason.payload_too_large, FailoverReason.long_context_tier,
+})
+CONTEXT_PRESSURE_REASON_VALUES = frozenset(r.value for r in CONTEXT_PRESSURE_REASONS)  # as stamped on results
 # Reasons the retry loop keeps retrying (with backoff) even though the verdict may also carry
 # ``should_fallback``: the cascade for these runs after the backoff budget, not immediately.
-RETRYABLE_CLIENT_REASONS = frozenset({
+RETRYABLE_CLIENT_REASONS = CONTEXT_PRESSURE_REASONS | {
     FailoverReason.rate_limit, FailoverReason.upstream_rate_limit, FailoverReason.overloaded,
-    FailoverReason.context_overflow, FailoverReason.payload_too_large, FailoverReason.long_context_tier,
     FailoverReason.thinking_signature,
-})
+}
 
 
 # A welcome-host 403 that spells one of these out is a safety block or a billing wall, not the
@@ -1344,8 +1348,8 @@ def _usage_window_display_message(body: Any) -> str:
 
 def _has_large_inline_image(content: Any) -> bool:
     """True when a rejected ``content`` list carries a ``data:image/`` part the shrink pass would rewrite
-    (over ``conversation_compression._IMAGE_SHRINK_TARGET_BYTES``; below it a shrink retry is a no-op)."""
-    from agent.conversation_compression import _IMAGE_SHRINK_TARGET_BYTES
+    (over ``conversation_compression_image_shrink._IMAGE_SHRINK_TARGET_BYTES``; below it a shrink retry is a no-op)."""
+    from agent.conversation_compression_image_shrink import _IMAGE_SHRINK_TARGET_BYTES
 
     for part in content if isinstance(content, list) else ():
         image = part.get("image_url") if isinstance(part, dict) else None

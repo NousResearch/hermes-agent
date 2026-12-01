@@ -213,7 +213,7 @@ class _CuaDriverSession:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         from tools.computer_use import cua_backend as _cb
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
 
         self._shutdown_event = asyncio.Event()  # built on the loop's own thread
         _t0 = _time.monotonic()
@@ -369,6 +369,28 @@ class _CuaDriverSession:
         properties = schema.get("properties") if isinstance(schema, dict) else None
         return isinstance(properties, dict) and property_name in properties
 
+    def supports_input_value(self, tool: str, property_name: str, value: Any) -> bool:
+        """Validate a value against the live property schema, never fetching remote refs.
+
+        jsonschema ships with MCP; missing/invalid schemas or an unavailable validator fail closed.
+        Property presence alone is insufficient for enums such as get_window_state.tree_format.
+        """
+        if not self.supports_input_property(tool, property_name):
+            return False
+        schema = self._tool_schemas[tool]
+        try:
+            from jsonschema.validators import validator_for
+            from referencing import Registry
+
+            validator = validator_for(schema)
+            validator.check_schema(schema)
+            return validator(schema, registry=Registry()).evolve(
+                schema=schema["properties"][property_name]).is_valid(value)
+        except Exception:
+            logger.debug("cua-driver input value schema validation failed for %s.%s", tool, property_name,
+                         exc_info=True)
+            return False
+
     @property
     def capabilities_discovered(self) -> bool:
         """tools/list populated the map; when False ``_has_tool`` is untrustworthy."""
@@ -433,7 +455,7 @@ class _CuaDriverSession:
         multi-megabyte base64 blob that congests the socket; ``_cli_result`` reads it back."""
         import tempfile as _tempfile
         from tools.computer_use import cua_backend as _cb
-        from tools.environments.local import _sanitize_subprocess_env
+        from terminal_backends.local import _sanitize_subprocess_env
 
         call_args, shot_file = dict(args), None
         if name == "get_window_state" and "screenshot_out_file" not in call_args:

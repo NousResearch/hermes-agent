@@ -179,13 +179,13 @@ def test_the_sweep_never_touches_a_process_another_interpreter_recorded(monkeypa
 def test_a_worker_scope_that_will_not_stop_aborts_the_update(monkeypatch, tmp_path, no_record):
     """The killed gateway's worker scope holds a child ignoring SIGTERM and its stop fails even
     after the scope is SIGKILLed: that is an unsettled stop naming the scope, never a clean sweep."""
-    from tools import process_registry
+    from gateway import systemd_scope
     gateway, killed = _child(ignore_term=True), []
     try:
         (tmp_path / "processes.json").write_text(json.dumps([
             {"session_id": "proc_w", "pid": None, "pid_scope": "host", "host_start_time": None,
              "systemd_unit": "hermes-worker-proc_w.scope", "owner_pid": gateway.pid, "command": "x"}]))
-        monkeypatch.setattr(process_registry, "_stop_systemd_unit", lambda unit: False)
+        monkeypatch.setattr(systemd_scope, "_stop_systemd_unit", lambda unit: False)
         monkeypatch.setattr(force_stop, "_kill_scope", killed.append, raising=False)
         monkeypatch.setattr(force_stop, "FORCE_KILL_AFTER_S", 0.5)
         monkeypatch.setattr(force_stop, "_live_work", lambda entry: [])

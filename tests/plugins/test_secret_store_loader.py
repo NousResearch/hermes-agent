@@ -61,6 +61,34 @@ def test_same_named_providers_in_two_profiles_each_load_their_own_code(tmp_path)
     assert (first, second, again) == ("A", "B", "A")
 
 
+def test_a_provider_name_that_leaves_the_plugin_roots_is_not_found(tmp_path):
+    home = tmp_path / "home"
+    (home / "plugins").mkdir(parents=True)
+    (home / "config.yaml").write_text("plugins:\n  isolation: in_process\n")
+    escaped = _install(tmp_path / "elsewhere", "OUT", name="escaped")
+    with bind_profile_scope(home, hydrate_secrets=False):
+        with pytest.raises(LookupError, match="no such secret store provider"):
+            resolve_secret_store("../../elsewhere/plugins/escaped")
+    assert not (escaped / "imported").exists()
+
+
+@pytest.mark.require_symlinks
+def test_a_symlink_in_the_bundled_root_is_not_trusted_as_bundled(tmp_path, monkeypatch):
+    """Bundled providers load in-process past ``plugins.isolation: host``; a link in the bundled
+    root that leads to a user directory is that user code, and is refused like it."""
+    from plugins import secret_store
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    home = tmp_path / "hosted"
+    target = _install(home, "LINKED", name="linkedprobe", isolation="host")
+    (bundled / "linkedprobe").symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(secret_store, "_PLUGINS_DIR", bundled)
+    with bind_profile_scope(home, hydrate_secrets=False):
+        with pytest.raises(LookupError, match="plugins.isolation is 'host'"):
+            resolve_secret_store("linkedprobe")
+    assert not (target / "imported").exists()
+
+
 def test_under_host_isolation_a_user_provider_is_refused_with_the_reason(tmp_path):
     home = tmp_path / "hosted"
     plugin = _install(home, "HOST", name="hostprobe", isolation="host")

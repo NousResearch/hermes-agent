@@ -48,8 +48,11 @@ def _is_provider_dir(path: Path) -> bool:
 
 
 def find_provider_dir(name: str) -> Optional[Path]:
-    """Resolve a provider name to its directory (bundled first, then user-installed)."""
-    bundled = _PLUGINS_DIR / name
+    """Resolve a provider name to its directory (bundled first, then user-installed). A name that
+    is not a plain directory name is not found: it never leaves the plugin roots."""
+    bundled = _loader.plugin_child_dir(_PLUGINS_DIR, name)
+    if bundled is None:
+        return None
     if bundled.is_dir() and (bundled / "__init__.py").exists():
         return bundled
     user_dir = _loader.user_plugins_dir()
@@ -75,7 +78,8 @@ def load_secret_store(name: str) -> Optional[SecretStoreProvider]:
 
 
 def _is_bundled(provider_dir: Path) -> bool:
-    return provider_dir.parent == _PLUGINS_DIR
+    # As written and resolved: a symlink in the bundled root that leads elsewhere is not bundled.
+    return _loader.is_direct_child(provider_dir, _PLUGINS_DIR)
 
 
 def _user_namespace(provider_dir: Path) -> str:

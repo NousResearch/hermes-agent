@@ -1535,6 +1535,9 @@
   "api_mode": "anthropic_messages",
   "base_url": "https://api.anthropic.com",
   "high": {
+   "extra_headers": {
+    "anthropic-beta": "interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14,thinking-binding-controls-2026-08-01"
+   },
    "max_tokens": 128000,
    "messages": [
     {
@@ -1581,6 +1584,9 @@
    },
    "system": "You are a test agent.",
    "thinking": {
+    "block_binding": {
+     "prefix_mismatch_behavior": "drop_block"
+    },
     "display": "summarized",
     "type": "adaptive"
    },

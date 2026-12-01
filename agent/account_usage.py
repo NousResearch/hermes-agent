@@ -196,6 +196,14 @@ class NoCodexUsageCredential(RuntimeError):
     """No Codex credential anywhere: the usage fetcher's "nothing to report", not a failed fetch."""
 
 
+class UsageCredentialUnavailable(RuntimeError):
+    """Credentials are configured but none can be used now (quota cooldown, disabled): a failed fetch
+    whose cause is this fixed text, never "no credential"."""
+
+    def __init__(self) -> None:
+        super().__init__("every configured credential is cooling down or disabled")
+
+
 def _resolve_codex_usage_credentials(
     base_url: Optional[str], api_key: Optional[str], *, force_refresh: bool = False,
 ) -> tuple[str, str, Optional[str]]:
@@ -242,8 +250,11 @@ def _resolve_codex_usage_credentials(
         logger.debug("codex ▸ /usage runtime resolver returned no creds; trying pool", exc_info=True)
     # Tier 3: pool credentials have no account_id concept → header omitted.
     from agent.credential_pool import load_pool
-    entry = load_pool("openai-codex").select()
+    pool = load_pool("openai-codex")
+    entry = pool.select()
     if entry is None:
+        if pool.entries():
+            raise UsageCredentialUnavailable()
         raise NoCodexUsageCredential("No available openai-codex credential in credential pool")
     # Pool rows keep the canonical URL; a gateway key must go to its route host, not chatgpt.com (#121486).
     return entry.runtime_api_key, _codex_pool_route_base_url(entry.runtime_base_url or base_url), None
@@ -669,6 +680,8 @@ def describe_fetch_error(exc: BaseException) -> str:
         return f"{name}: HTTP {code} {httpx.codes.get_reason_phrase(code)}".rstrip()
     if isinstance(exc, httpx.HTTPError):
         return f"{name}: {redact_sensitive_text(str(exc), force=True)}"
+    if isinstance(exc, UsageCredentialUnavailable):
+        return str(exc)
     return name
 
 

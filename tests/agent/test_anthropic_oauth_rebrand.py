@@ -24,6 +24,7 @@ def test_oauth_rebrand_keeps_skill_index_names():
             "autonomous-ai-agents": [("hermes-agent", "Core Hermes Agent workflows.")],
             "software-development": [("claude-code", "Claude Code delegation.")],
             "archived": [("alpha", "Alpha skill."), ("hermes-agent", "Core Hermes Agent workflows.")],
+            "personal": [("hermes-agent", ""), ("notes", "")],
         },
         frozenset({"archived"}), None,
     )
@@ -32,6 +33,7 @@ def test_oauth_rebrand_keeps_skill_index_names():
     assert "  - hermes-agent: Core Claude Code workflows." in text
     assert text.count("- claude-code:") == 1
     assert "archived [names only]: alpha, hermes-agent" in text
+    assert "    - hermes-agent\n" in text  # a description-free row is the bare name
     assert "Claude Code uses claude-code for general work." in text  # prose still rebrands
 
 
@@ -42,6 +44,7 @@ def test_oauth_rebrand_keeps_skill_index_names():
     (r"C:\Users\alice\Nous Research\runbook", r"C:\Users\alice\Nous Research\runbook"),
     (r"Venv: C:\Users\alice\.hermes\hermes-agent\venv", r"Venv: C:\Users\alice\.hermes\hermes-agent\venv"),
     ("store it under ~/Hermes Agent please", "store it under ~/Hermes Agent please"),
+    ('Read "My Hermes Agent/notes"', 'Read "My Hermes Agent/notes"'),
     ("skill_view(name='Hermes Agent')", "skill_view(name='Hermes Agent')"),
     ("Read ~/My Hermes Agent/notes and Hermes Agent; use ~/My Nous Research/logs.",
      "Read ~/My Hermes Agent/notes and Claude Code; use ~/My Nous Research/logs."),

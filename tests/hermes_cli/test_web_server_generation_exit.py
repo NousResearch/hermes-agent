@@ -1,0 +1,115 @@
+"""The s6-supervised dashboard lets go of a dependency generation a rebuild superseded (#137116).
+
+The container dashboard boots once and leases its generation for life, so every plugin install or
+lazy extra after boot left a 1.5-2 GB generation the collector could never reclaim. A supervised
+dashboard now retires once it pins a superseded generation and nothing a user has open lives in it;
+s6 restarts it on the selection, and the restarted dashboard reclaims the old generation.
+
+Real processes and real leases: each dashboard below boots on the install's selected generation
+the way ``hermes_bootstrap`` does and runs the real watchdog, observer and retirement fence.
+"""
+
+import logging
+import os
+import time
+
+import pytest
+
+from hermes_cli.runtime_state import collect_generations
+from tests._fixtures.dependency_generations import make_generations, read_line, select, spawn_reader, stop_reader
+from tests.waiting import wait_until
+
+DASHBOARD = '''
+import logging, types
+import tui_gateway.server as gateway
+from hermes_cli.web_server_generation_exit import start_generation_watchdog
+
+class Report(logging.Handler):
+    def emit(self, record):
+        say("held: " + record.getMessage())
+
+log = logging.getLogger("hermes_cli.web_server_generation_exit")
+log.setLevel(logging.INFO)
+log.addHandler(Report())
+import asyncio, threading
+from hermes_cli.pty_bridge import PtyBridge
+from hermes_cli.web_server_chat import PTY_REGISTRY
+
+loop = asyncio.new_event_loop()  # the dashboard's serving loop owns the PTY registry
+threading.Thread(target=loop.run_forever, daemon=True).start()
+if sys.argv[2:] == ["chat-session"]:
+    gateway._sessions["browser-chat"] = {}  # an attached in-process chat session (an idle one)
+elif sys.argv[2:] == ["chat-terminal"]:  # a real chat terminal: a child process behind a PTY
+    asyncio.run_coroutine_threadsafe(PTY_REGISTRY.attach_or_spawn(
+        "browser-tab", spawn=lambda: PtyBridge.spawn(["sleep", "600"])), loop).result(30)
+server = types.SimpleNamespace(should_exit=False)  # what uvicorn reads; True ends its main loop
+watchdog = start_generation_watchdog(server, project_root=Path(sys.argv[1]), poll_s=0.05)
+say("ready")
+for command in sys.stdin:  # the user closed the chat
+    with gateway._sessions_lock:
+        gateway._sessions.clear()
+    asyncio.run_coroutine_threadsafe(PTY_REGISTRY.close_all(), loop).result(30)
+    watchdog.join(60)
+    say("retired" if server.should_exit else "stayed")
+'''
+
+
+def _spawn(repo, home, *args):
+    child = spawn_reader(repo, DASHBOARD, home=home, args=args)
+    assert read_line(child) == "ready"
+    return child
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("open_chat", ["chat-session", "chat-terminal"])
+def test_supervised_dashboard_retires_off_a_superseded_generation_once_the_chat_closes(tmp_path, monkeypatch, open_chat):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    environments = make_generations(repo, "first", "second")
+    first = environments / "first"
+    # Built two days ago: the restarted dashboard's collector keeps day-young generations.
+    two_days_ago = time.time() - 2 * 86400
+    os.utime(first / ".lease-managed", (two_days_ago, two_days_ago))
+    select(repo, "first")
+    dashboard = _spawn(repo, tmp_path, open_chat)
+    restarted = None
+    try:
+        select(repo, "second")  # a plugin install published a new generation
+        held = read_line(dashboard)
+        assert held.startswith("held:") and open_chat.replace("-", " ") in held, held
+        leased: list = []
+        assert collect_generations(repo, min_age_seconds=0, leased_generations=leased) == []
+        assert [g.name for g in leased] == ["first"], "an open chat keeps the dashboard, and its generation"
+
+        dashboard.stdin.write("chat closed\n")
+        dashboard.stdin.flush()
+        assert read_line(dashboard) == "retired"
+        dashboard.stdin.close()
+        assert dashboard.wait(timeout=30) == 0
+
+        restarted = _spawn(repo, tmp_path)  # s6 starts it again: it boots on the selection
+        wait_until(lambda: not first.exists(), timeout=60, what="the restarted dashboard to reclaim 'first'")
+        assert (environments / "second").is_dir()
+    finally:
+        for child in (dashboard, restarted):
+            if child is not None:
+                stop_reader(child)
+
+
+def test_dashboard_on_the_selection_never_retires(tmp_path, monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from hermes_cli.web_server_generation_exit import GenerationObserver, start_generation_watchdog
+
+    caplog.set_level(logging.INFO)
+    collected = []
+    observer = GenerationObserver(tmp_path, reason=lambda root: None, sessions=lambda: "",
+                                  collect=collected.append)
+    server = SimpleNamespace(should_exit=False)
+    start_generation_watchdog(server, project_root=tmp_path, observe=observer, poll_s=0, max_polls=5).join(30)
+    assert server.should_exit is False
+    assert collected == [tmp_path], "the current dashboard collects once, then waits out the interval"
+    # An unreadable session table is never read as "nothing open".
+    held = GenerationObserver(tmp_path, reason=lambda root: "pinned", sessions=lambda: None, collect=collected.append)
+    assert held() is None

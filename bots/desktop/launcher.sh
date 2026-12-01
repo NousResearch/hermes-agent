@@ -27,12 +27,13 @@ DEPTH=24
 export XDG_CONFIG_HOME="$HERMES_BD_CONFIG_HOME"
 export XDG_CACHE_HOME="${HERMES_BD_CACHE_HOME:-$HERMES_BD_CONFIG_HOME/.cache}"
 export XDG_DATA_HOME="${HERMES_BD_DATA_HOME:-$HERMES_BD_CONFIG_HOME/.local-share}"
-export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE
+export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE XDG_MENU_PREFIX=xfce-
 export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb NO_AT_BRIDGE=1 GTK_A11Y=none
 export LANG="${LANG:-C.UTF-8}"
 # Inheriting a login session's bus/session manager yields "Another session manager is already
-# running" / "Unable to contact settings server".
-unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS DISPLAY XAUTHORITY WAYLAND_DISPLAY
+# running" / "Unable to contact settings server", and host XDG_* vars (e.g. XDG_MENU_PREFIX=hyprland-)
+# break xfce4-panel's applications menu lookup.
+unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_BACKEND XDG_SESSION_DESKTOP
 
 mkdir -p "$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml" "$XDG_CONFIG_HOME/autostart" \
          "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$(dirname "$HERMES_BD_SOCKET")"

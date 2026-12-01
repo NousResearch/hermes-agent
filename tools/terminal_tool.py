@@ -1887,5 +1887,6 @@ registry.register(
     max_result_size_chars=100_000,
     # ``code`` is the wrong-tool guard (points at execute_code); the other two are the legacy notify interface.
     compat_args=("code", "notify_on_complete", "watch_patterns"),
+    project_unknown_args=True,
     deadline_floor=_terminal_deadline_floor,
 )

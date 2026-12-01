@@ -11,11 +11,12 @@ from unittest.mock import MagicMock
 from tools.registry import ToolEntry, ToolRegistry
 
 
-def _entry(name, schema, handler):
+def _entry(name, schema, handler, *, project_unknown_args=False):
     return ToolEntry(
         name=name, toolset="test", schema=schema,
         handler=handler, check_fn=None, requires_env=[],
         is_async=False, description="test", emoji="t",
+        project_unknown_args=project_unknown_args,
     )
 
 
@@ -41,7 +42,7 @@ def test_dispatch_projects_with_scope_resolved_schema():
     loose_handler.__module__ = "tools.test"
     reg._tools["shared"] = _entry("shared", _schema(additional=True), loose_handler)
     reg._scoped_tools["profile_A"] = {
-        "shared": _entry("shared", _schema(additional=False), strict_handler)
+        "shared": _entry("shared", _schema(additional=False), strict_handler, project_unknown_args=True)
     }
 
     reg.dispatch("shared", {"cmd": "ls", "secret": True}, scope="profile_A")
@@ -82,13 +83,26 @@ def test_terminal_legacy_notifications_and_wrong_tool_guard_survive_projection(m
     assert len(received) == 2
 
 
+def test_strict_schema_projection_is_explicit_opt_in():
+    """A strict schema alone does not strip keys: handlers such as manage_catalog
+    keep the upstream warn-and-run/self-check contract unless they opt in."""
+    reg = ToolRegistry()
+    handler = MagicMock(return_value='{}')
+    handler.__module__ = "tools.test"
+    reg._tools["shared"] = _entry("shared", _schema(additional=False), handler)
+
+    reg.dispatch("shared", {"cmd": "ls", "typo": True})
+
+    assert handler.call_args[0][0] == {"cmd": "ls", "typo": True}
+
+
 def test_scoped_compatibility_allowlist_does_not_authorize_another_scope():
     reg = ToolRegistry()
     handler = MagicMock(return_value='{}')
     handler.__module__ = "tools.test"
     ambient = _entry("shared", _schema(additional=False), handler)
     ambient.compat_args = frozenset({"force"})
-    scoped = _entry("shared", _schema(additional=False), handler)
+    scoped = _entry("shared", _schema(additional=False), handler, project_unknown_args=True)
     scoped.compat_args = frozenset({"legacy"})
     reg._tools["shared"] = ambient
     reg._scoped_tools["profile_A"] = {"shared": scoped}

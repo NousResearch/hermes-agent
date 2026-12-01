@@ -647,7 +647,9 @@ def describe_fetch_error(exc: BaseException) -> str:
     from agent.redact import redact_sensitive_text
     name = type(exc).__name__
     if isinstance(exc, httpx.HTTPStatusError):
-        return f"{name}: HTTP {exc.response.status_code} {exc.response.reason_phrase}".rstrip()
+        # The standard phrase, not the server's status line: a remote party controls that text.
+        code = exc.response.status_code
+        return f"{name}: HTTP {code} {httpx.codes.get_reason_phrase(code)}".rstrip()
     if isinstance(exc, httpx.HTTPError):
         return f"{name}: {redact_sensitive_text(str(exc), force=True)}"
     return name

@@ -35,12 +35,29 @@ def test_coding_plan_endpoint_wins_when_every_endpoint_accepts_the_key(zai_home,
     assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/coding/paas/v4"
 
 
-@pytest.mark.parametrize(("cached_id", "cached_url", "reprobed"), [
-    ("global", "https://api.z.ai/api/paas/v4", True),
-    ("coding-global", "https://api.z.ai/api/coding/paas/v4", False),
+def test_finished_higher_priority_probe_wins_when_yielded_last(zai_home, monkeypatch):
+    """A probe can be done before as_completed hands it back; priority, not yield order, decides."""
+    import concurrent.futures as cf
+    from hermes_cli.auth import detect_zai_endpoint
+
+    def lowest_priority_first(futures):
+        cf.wait(futures)
+        return reversed(list(futures))
+
+    monkeypatch.setattr(cf, "as_completed", lowest_priority_first)
+    assert detect_zai_endpoint("id.planandwallet", timeout=1.0)["id"] == "coding-global"
+
+
+@pytest.mark.parametrize(("cached_id", "cached_url", "status", "expected"), [
+    ("global", "https://api.z.ai/api/paas/v4", 200, "https://api.z.ai/api/coding/paas/v4"),
+    # A China-only key whose refresh fails keeps its cached URL, not the Global registry default.
+    ("cn", "https://open.bigmodel.cn/api/paas/v4", 401, "https://open.bigmodel.cn/api/paas/v4"),
+    ("coding-global", "https://api.z.ai/api/coding/paas/v4", 200, "https://api.z.ai/api/coding/paas/v4"),
 ])
-def test_generic_pick_cached_by_the_old_order_is_probed_again(zai_home, monkeypatch, cached_id, cached_url, reprobed):
+def test_generic_pick_cached_by_the_old_order_is_probed_again(zai_home, monkeypatch, cached_id, cached_url, status, expected):
     home, probed = zai_home
+    import hermes_cli.auth_zai_kimi as zai_kimi
+    monkeypatch.setattr(zai_kimi.httpx, "post", lambda url, **_kw: probed.append(url) or _Resp(status))
     key = "id.planandwallet"
     cached = {"base_url": cached_url, "endpoint_id": cached_id, "key_hash": hashlib.sha256(key.encode()).hexdigest()[:16]}
     store = {"version": 1, "providers": {"zai": {"detected_endpoint": cached}}}
@@ -48,5 +65,7 @@ def test_generic_pick_cached_by_the_old_order_is_probed_again(zai_home, monkeypa
     monkeypatch.setenv("GLM_API_KEY", key)
     from hermes_cli.auth import resolve_api_key_provider_credentials
 
-    assert resolve_api_key_provider_credentials("zai")["base_url"] == "https://api.z.ai/api/coding/paas/v4"
-    assert bool(probed) is reprobed
+    assert resolve_api_key_provider_credentials("zai")["base_url"] == expected
+    first_round = len(probed)
+    assert resolve_api_key_provider_credentials("zai")["base_url"] == expected
+    assert (bool(first_round), len(probed)) == (not cached_id.startswith("coding-"), first_round)

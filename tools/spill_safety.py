@@ -13,6 +13,7 @@ import os
 import stat
 from pathlib import Path
 from typing import IO
+# health: allow HX018 -- hermes_dir_acl is where Hermes creates user directories; beyond the stdlib and pywin32 it imports only hermes_constants, which utils may import
 from hermes_dir_acl import make_user_dir
 
 __all__ = ["ensure_owned_private_dir", "ensure_spill_dir", "open_exclusive", "write_text_exclusive"]

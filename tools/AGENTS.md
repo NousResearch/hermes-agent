@@ -66,7 +66,7 @@ Rules for tool code:
 - **Agent-level tools** (`todo`, `memory`) are intercepted before `handle_function_call()` via the
   `INLINE_TOOL_EXECUTORS` table (`agent/inline_tool_executors.py`; `agent/AGENTS.md`).
 - **`_last_resolved_tool_names`** is a process-global in `model_tools.py`; `_run_single_child()` in
-  `delegate_tool.py` saves/restores it around child runs — readers may see it stale mid-delegation.
+  `agent/subagents/spawn.py` saves/restores it around child runs — readers may see it stale mid-delegation.
 - New tools integrate with existing setup UX (`hermes tools`, `hermes setup`, auto-install) rather
   than a raw env var; secrets go in `OPTIONAL_ENV_VARS` (`hermes_cli/AGENTS.md`).
 
@@ -146,7 +146,7 @@ teardown, kills the worker cgroup) runs only after that PID kill in `kill()`, or
 proven dead/recycled (`session.exited`, `_signal_kill` recycled-PID path, checkpoint recovery) —
 it is never the first signal a live parent receives.
 
-## Delegation (`tools/delegate_tool.py`)
+## Delegation (`agent/subagents/`)
 
 Spawns a subagent with isolated context + terminal session. A top-level model call returns a delegation id and
 re-enters the result via the async-delegation completion queue where the session can receive it and does not join

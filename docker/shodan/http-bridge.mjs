@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
+import { callLocalTool, isLocalTool, toolDefinitions } from "./shodan-tools.mjs";
 
 const PORT = Number(process.env.BRIDGE_PORT || 8062);
 const TIMEOUT_MS = Number(process.env.BRIDGE_TIMEOUT_MS || 120000);
@@ -25,7 +26,19 @@ createInterface({ input: child.stdout }).on("line", (line) => {
   entry.resolve({ ...msg, id: entry.originalId });
 });
 
-function forward(msg) {
+// tools/list soma as tools do upstream às de shodan-tools.mjs; tools/call das nossas não passa pelo filho.
+async function forward(msg) {
+  if (msg.method === "tools/call" && isLocalTool(msg.params?.name)) {
+    return { jsonrpc: "2.0", id: msg.id, result: await callLocalTool(msg.params.name, msg.params.arguments || {}) };
+  }
+  const reply = await forwardToChild(msg);
+  if (msg.method === "tools/list" && reply?.result?.tools) {
+    reply.result.tools = [...reply.result.tools, ...toolDefinitions()];
+  }
+  return reply;
+}
+
+function forwardToChild(msg) {
   if (msg.id === undefined || msg.id === null) {  // notificação: não espera resposta
     child.stdin.write(JSON.stringify(msg) + "\n");
     return Promise.resolve(null);

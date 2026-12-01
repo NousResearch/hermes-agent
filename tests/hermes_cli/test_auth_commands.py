@@ -857,9 +857,11 @@ def test_auth_remove_digit_target_is_an_index_not_a_label(tmp_path, monkeypatch)
 
 
 def test_auth_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
-    """An alias-named pool listed by ``auth list`` remains addressable."""
+    """An alias-named pool listed by ``auth list`` remains addressable, and removing its stale
+    ``env:`` row leaves the variable the canonical pool still signs in with."""
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("BAR_API_KEY", raising=False)
     _write_auth_store(
         tmp_path,
         {
@@ -869,10 +871,11 @@ def test_auth_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
                 "bar": [{"id": "bar-key", "label": "canonical", "auth_type": "api_key",
                          "priority": 0, "source": "manual", "access_token": "bar-secret"}],
                 "foo": [{"id": "foo-key", "label": "alias", "auth_type": "api_key",
-                         "priority": 0, "source": "manual", "access_token": "foo-secret"}],
+                         "priority": 0, "source": "env:BAR_API_KEY"}],
             },
         },
     )
+    (hermes_home / ".env").write_text("BAR_API_KEY=bar-env-secret\n", encoding="utf-8")
     monkeypatch.setattr("hermes_cli.auth._plugin_aliases", lambda: {"foo": "bar"})
 
     from hermes_cli.auth_commands import auth_remove_command
@@ -882,6 +885,7 @@ def test_auth_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
     payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
     assert payload["credential_pool"]["foo"] == []
     assert payload["credential_pool"]["bar"][0]["id"] == "bar-key"
+    assert "BAR_API_KEY=bar-env-secret" in (hermes_home / ".env").read_text(encoding="utf-8-sig")
 
 
 def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):

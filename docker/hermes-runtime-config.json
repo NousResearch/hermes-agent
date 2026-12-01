@@ -1,6 +1,10 @@
 {
-    "model.default":  "nvidia/nemotron-3.5-super-vl",
-    "model.provider":  "openrouter",
+    "model.default":  "huihui_ai/gemma-4-abliterated:E4b-qat",
+    "model.provider":  "custom",
+    "model.base_url":  "http://ollama:11434/v1",
+    "model.context_length":  65536,
+    "model.ollama_num_ctx":  65536,
+    "agent.reasoning_effort":  false,
     "terminal.backend":  "local",
     "approvals.mode":  "smart",
     "approvals.timeout":  300,

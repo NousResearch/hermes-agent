@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 from contextlib import suppress
+from copy import copy as _shallow_copy
 from typing import Any, Dict, List, Optional
 
 from utils import normalize_proxy_env_vars
@@ -580,10 +581,26 @@ def build_anthropic_bedrock_client(region: str, timeout: float | None = None):
         max_retries=0,  # retry belongs to hermes's outer loop (honors Retry-After)
         default_headers={**_beta_header([*_COMMON_BETAS, _CONTEXT_1M_BETA]), **bedrock_guardrail_headers()},
     )
-    client.api_key = bearer or None
-    for name, value in aws_kwargs.items():
-        if value:
-            setattr(client, name, value)
+    return _pin_bedrock_auth(client, {"api_key": bearer or None, **aws_kwargs}, sdk.AnthropicBedrock.copy)
+
+
+def _pin_bedrock_auth(client: Any, auth: dict[str, Any], sdk_copy: Any) -> Any:
+    """Install the selected Bedrock auth on *client* and on every ``copy``/``with_options`` clone.
+
+    The SDK's ``copy`` rebuilds from ``api_key or self.api_key`` (None re-reads the launch env's
+    bearer, or raises beside IAM fields) and drops ``aws_profile``. The clone is therefore built from
+    a template with no auth to read, then given this client's auth (the warmer's clone, #146546)."""
+    for name, value in auth.items():
+        setattr(client, name, value)
+
+    def copy(**overrides: Any) -> Any:
+        template = _shallow_copy(client)
+        for name in auth:
+            setattr(template, name, None)
+        template.api_key = "unused"  # any value: keeps the SDK off AWS_BEARER_TOKEN_BEDROCK
+        return _pin_bedrock_auth(sdk_copy(template, **overrides), auth, sdk_copy)
+
+    client.copy = client.with_options = copy
     return client
 
 

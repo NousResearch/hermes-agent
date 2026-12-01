@@ -167,10 +167,10 @@ _PREFIX_PATTERNS = [
     r"sk_live_[A-Za-z0-9]{10,}",        # Stripe secret key (live)
     r"sk_test_[A-Za-z0-9]{10,}",        # Stripe secret key (test)
     r"rk_live_[A-Za-z0-9]{10,}",        # Stripe restricted key
-    # SendGrid API key: ``SG.`` + 22-char key id + ``.`` + 43-char secret. A bare key id still
-    # masks, unless it reads as code: a snake_case or UPPER_SNAKE name, or a call
+    # SendGrid API key: ``SG.`` + 22-char key id + ``.`` + secret (43 chars; any 10+ masks). A bare
+    # key id still masks, unless it reads as code: a snake_case or UPPER_SNAKE name, or a call
     # (``SG.rebound_binding_fields(``, #161417).
-    r"SG\.(?:[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|(?![a-z0-9_]{22}(?![A-Za-z0-9_-]))"
+    r"SG\.(?:[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{10,}|(?![a-z0-9_]{22}(?![A-Za-z0-9_-]))"
     r"(?![A-Z0-9_]{22}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{22}(?!\())",
     r"hf_[A-Za-z0-9]{10,}",             # HuggingFace token
     r"r8_[A-Za-z0-9]{10,}",             # Replicate API token

@@ -47,6 +47,7 @@ def test_code_using_an_sg_alias_kept(line):
 
 
 def test_three_part_key_with_identifier_shaped_id_still_masked():
-    key_id = "rebound_binding_fields"
-    for out in _outputs(f"key: SG.{key_id}.{KEY_SECRET}"):
-        assert KEY_SECRET not in out, out
+    for key_id, secret in (("rebound_binding_fields", KEY_SECRET),
+                           (KEY_ID, KEY_SECRET[:-3]), (KEY_ID, KEY_SECRET + "Zq9")):
+        for out in _outputs(f"key: SG.{key_id}.{secret}"):
+            assert secret[-12:] not in out, out

@@ -237,6 +237,7 @@ class LoadedPlugin:
     commands_registered: list[str] = field(default_factory=list)
     enabled: bool = False
     error: Optional[str] = None
+    load_failed: bool = False  # its import or register() raised or overran its deadline
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
 
@@ -1198,6 +1199,15 @@ def plugin_command_absent_nowait(name: str) -> bool:
     """True when this home's plugins are loaded and none registered command *name*. Never discovers
     (discovery runs every plugin's ``register()``, which needs the caller's profile scope)."""
     return _loaded_registry_nowait(lambda manager: name not in manager._plugin_commands)
+
+
+def failed_plugin_loads_nowait() -> Optional[list[LoadedPlugin]]:
+    """``PluginManager.failed_loads()`` once this home's plugins are loaded; None while that is unknown
+    (no sweep finished, the last one raised, or another thread's sweep holds the discovery lock; the
+    sweeping thread itself would see its partial registry). Safe on an event loop."""
+    failed: list[LoadedPlugin] = []
+    loaded = _loaded_registry_nowait(lambda manager: failed.extend(manager.failed_loads()) or True)
+    return failed if loaded else None
 
 
 def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:

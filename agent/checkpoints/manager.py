@@ -1043,7 +1043,7 @@ class CheckpointManager:
         Never raises — all errors are silently logged. Never in a hosted scope: the working
         directory is the agent's sandbox's, not this host's.
         """
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not self.enabled or not host_feature_enabled("checkpoints"):
             return False
 
@@ -1257,7 +1257,7 @@ class CheckpointManager:
         ``failed_deletes`` listing paths that could not be removed.
         """
         from agent.checkpoints.pruning import PruneError, store_lock
-        from tools.hosted_tool_policy import host_feature_refusal
+        from tools.context import host_feature_refusal
         if refusal := host_feature_refusal("checkpoints", "Checkpoint restore"):
             return {"success": False, "error": refusal}
 

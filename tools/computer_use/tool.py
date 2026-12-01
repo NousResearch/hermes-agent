@@ -886,7 +886,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         return None
     problem, temp_image_path = "aux-vision import failed", None
     try:
-        from model_tools import _run_async
+        from tools.context import run_async  # health: allow PLC0415 -- this module must import on a host without fcntl, and tools.context imports utils
         from tools.vision_tools import vision_analyze_tool
         problem = "failed to decode capture base64"
         raw = base64.b64decode(cap.png_b64, validate=False)
@@ -896,7 +896,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         raw, scale_note = _shrink_capture_for_vision(raw, ext)
         _write_private_bytes(temp_image_path, raw)
         prompt = _VISION_PROMPT + summary + (f"\n\nNote: {scale_note}" if scale_note else "")
-        result_json = _run_async(vision_analyze_tool(str(temp_image_path), prompt))
+        result_json = run_async(vision_analyze_tool(str(temp_image_path), prompt))
     except Exception as exc:
         if problem:
             logger.debug("computer_use: %s: %s", problem, exc)

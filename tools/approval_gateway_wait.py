@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 
-from tools.interrupt import get_interrupt_reason, is_interrupted
+from tools.context import get_interrupt_reason, is_interrupted
 from tools import approval_context as _ctx
 from tools.approval_human_wait import activity_heartbeat, human_wait_window
 

@@ -225,6 +225,7 @@ def test_headless_terminal_result_survives_cli_exit(tmp_path, request):
 
     consumer = textwrap.dedent('''
         import json, sys
+        import tools.process_manage_tool
         import tools.process_registry as pr
         from tools.registry import registry
         result = registry.get_entry("process_manage").handler(

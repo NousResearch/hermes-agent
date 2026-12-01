@@ -556,7 +556,7 @@ def test_an_agent_given_only_the_stand_in_saves_its_turn(sole):
 
 
 def test_a_child_delegated_from_a_stand_in_agent_on_another_home_opens_that_homes_store(quiet, tmp_path):
-    from tools.delegate_tool import _open_child_session_db
+    from agent.subagents.spawn import _open_child_session_db
 
     home = tmp_path / "other"
     home.mkdir()

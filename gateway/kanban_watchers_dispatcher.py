@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from gateway.kanban_watchers_common import _board_slugs, _positive_int_setting, logger
+from gateway.kanban_watchers_common import _board_slugs, _cap_int, _positive_int_setting, logger
 
 
 def _kbc():
@@ -31,7 +31,12 @@ _CORRUPT_DB_MARKERS = ("file is not a database", "database disk image is malform
 
 @dataclass
 class _DispatcherSettings:
-    """``kanban.*`` dispatch settings, read once at boot (restart to apply)."""
+    """``kanban.*`` dispatch settings, resolved at boot.
+
+    The concurrency caps (``max_spawn``, ``max_in_progress``,
+    ``max_in_progress_per_profile``) are re-read every tick by
+    :meth:`_KanbanDispatcher.refresh_caps`; everything else needs a restart.
+    """
 
     interval: float
     max_spawn: Any
@@ -132,6 +137,40 @@ class _KanbanDispatcher:
         self.kb = kb
         self.settings = settings
         self.disabled_corrupt_boards: dict[str, tuple[tuple[str, int | None, int | None], float]] = {}
+        self._cap_read_warned = False
+
+    def refresh_caps(self, load_config) -> None:
+        """Re-read the concurrency caps so a config edit applies on the next tick.
+
+        A frozen boot snapshot meant editing ``kanban.max_in_progress`` needed a
+        gateway restart, and a restart strands in-flight workers. Parsing
+        matches boot (``max_spawn`` raw, the other two via ``_cap_int``, the
+        memory-derived ``max_in_progress`` default), so a tick cannot reinterpret
+        a value boot accepted. A config read failure keeps the current caps:
+        a half-saved file must not stall the fleet. Warned once, not per tick.
+        """
+        try:
+            cfg = load_config()
+        except Exception as exc:  # health: allow BLE001 -- load_config can raise OSError/YAML/decode mid-write; the last good caps must keep serving
+            if not self._cap_read_warned:
+                logger.warning("kanban dispatcher: cap re-read cannot load config (%s); keeping "
+                               "the current caps", exc)
+                self._cap_read_warned = True
+            return
+        self._cap_read_warned = False
+        kanban_cfg = cfg.get("kanban") if isinstance(cfg, dict) else None
+        kanban_cfg = kanban_cfg if isinstance(kanban_cfg, dict) else {}
+        live = {
+            "max_spawn": kanban_cfg.get("max_spawn"),
+            "max_in_progress": _kbd().resolve_max_in_progress(_cap_int(kanban_cfg.get("max_in_progress"))),
+            "max_in_progress_per_profile": _cap_int(kanban_cfg.get("max_in_progress_per_profile")),
+        }
+        for key, value in live.items():
+            old = getattr(self.settings, key)
+            if value != old:
+                logger.info("kanban dispatcher: %s %s -> %s (config changed; applies without a restart)",
+                            key, old, value)
+                setattr(self.settings, key, value)
 
     def _board_slugs(self) -> list:
         return _board_slugs(self.kb)

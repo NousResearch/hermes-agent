@@ -312,7 +312,7 @@ export interface DelegationStatusResult {
   max_spawn_depth: number
   max_concurrent_children: number
 }
-/** One live child from ``tools/delegate_tool_registry.py::list_active_subagents`` (the record is extended by the child runner — ``missed_steer`` etc. — so it stays open). */
+/** One live child from ``agent/subagents/registry.py::list_active_subagents`` (the record is extended by the child runner — ``missed_steer`` etc. — so it stays open). */
 export interface ActiveSubagent {
   subagent_id: string
   parent_id?: string | null
@@ -2548,9 +2548,9 @@ export interface SubagentSnapshot {
   accepting_steer?: boolean | null
   child_session_id?: string | null
 }
-/** Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
+/** Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'error' | 'timeout' | 'interrupted'
-/** ``async_delegation.failed_delegations_for_session`` row: one failed task of an async delegation. */
+/** ``agent.subagents.background.failed_delegations_for_session`` row: one failed task of an async delegation. */
 export interface FailedDelegation {
   delegation_id: string
   task_index?: number
@@ -3234,7 +3234,7 @@ export interface WakeStatusResult {
   sample_rate: number
   frame_length: number
 }
-/** ``tools/wake_word.py::_describe_input_device`` — PortAudio diagnostics for the configured mic. */
+/** ``speech/wake_word/listener.py::_describe_input_device`` — PortAudio diagnostics for the configured mic. */
 export interface WakeInputDevice {
   selector?: number | string | null
   name?: string | null
@@ -4476,7 +4476,7 @@ export interface McpServersStatusResult {
   servers: McpServerRuntimeRow[]
   checked_at: number
 }
-/** Safe projection of ``tools.mcp_tool_discovery.get_mcp_status`` rows. */
+/** Safe projection of ``tools.mcp.discovery.get_mcp_status`` rows. */
 export interface McpServerRuntimeRow {
   name: string
   transport: string
@@ -5151,6 +5151,33 @@ export interface CronAdmissionParams {
 }
 export interface CronCancelResult {
   ok: boolean
+}
+export interface InboxListParams {
+  profile?: string | null
+  limit?: number
+}
+export interface InboxListResult {
+  items: InboxItem[]
+  unread_count: number
+}
+/** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
+export interface InboxItem {
+  session_id: string
+  job_id: string
+  job_name: string
+  delivered_at: number
+  preview: string
+  unread: boolean
+  running: boolean
+}
+export interface InboxReadParams {
+  profile?: string | null
+  session_id: string
+  read?: boolean
+}
+export interface InboxReadResult {
+  session_id: string
+  unread: boolean
 }
 export interface KanbanRunParams {
   board: string
@@ -6207,7 +6234,7 @@ export interface ToolOutputRiskPayload {
   findings: string[]
   redacted: boolean
 }
-/** ``agent.tool_progress_relay.tool_progress_payload`` — an MCP server's ``notifications/progress`` for a running call, throttled to one per 500 ms per call. */
+/** ``tools.context.tool_progress_payload`` — an MCP server's ``notifications/progress`` for a running call, throttled to one per 500 ms per call. */
 export interface ToolProgressPayload {
   tool_id: string
   name: string
@@ -6312,7 +6339,7 @@ export interface SubagentEventPayload {
   duration_seconds?: number | null
   tool_preview?: string | null
 }
-/** ``tools/delegate_tool_results.py::_extract_output_tail`` row. */
+/** ``agent/subagents/results.py::_extract_output_tail`` row. */
 export interface SubagentOutputTailEntry {
   tool: string
   preview: string
@@ -7271,6 +7298,10 @@ export interface CanonicalRpcMethods {
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
+  /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
+  'inbox.list': { params: InboxListParams; result: InboxListResult }
+  /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
+  'inbox.read': { params: InboxReadParams; result: InboxReadResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
@@ -7349,6 +7380,8 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.revoke',
   'groups.retry',
   'image.attach_bytes',
+  'inbox.list',
+  'inbox.read',
   'kanban.run',
   'profiles.list',
   'prompt.cancel',

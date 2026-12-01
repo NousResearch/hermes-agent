@@ -24,7 +24,8 @@ from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
 from gateway.restart import (
-    DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE, is_global_startup_conflict
+    DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
+    is_foreign_startup_conflict, is_global_startup_conflict,
 )
 from gateway.run_shutdown import _log_suppressed, _send_error
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
@@ -108,6 +109,8 @@ class GatewayStartupMixin:
     _startup_parked_platforms: bool = False
     # A startup platform failure was a live foreign token/profile holder (exit 78 when nothing else runs).
     _startup_ownership_conflict: bool = False
+    # A secondary-profile platform is queued to retry once the gateway runs: exiting 78 would strand it.
+    _startup_secondary_retry_queued: bool = False
 
     def _serving_state(self) -> str:
         return "degraded" if self._startup_parked_platforms else "running"
@@ -1194,7 +1197,7 @@ class GatewayStartupMixin:
         # The gateway owns delegation state: replay durable completions the previous
         # process never delivered. Explicit here, never at tools import (clients).
         with _log_suppressed(logging.WARNING, "Could not restore async delegation completions: %s"):
-            from tools.async_delegation import restore_undelivered_completions
+            from agent.subagents.background import restore_undelivered_completions
             restore_undelivered_completions(process_registry.completion_queue)
         # Recover the turns the last process left marked (in flight, or reply not yet ledgered).
         # SKIP after a clean exit — the previous process already drained.
@@ -1356,7 +1359,9 @@ class GatewayStartupMixin:
                 continue
             # A live foreign token holder is an ownership conflict, not a blip: retryable only for
             # MID-RUN reconnects; at startup route it non-retryable so the gateway exits 78, not deaf.
-            _conflict = is_global_startup_conflict(adapter.fatal_error_code)
+            # A holder on our OWN home (restart race) is the exception: the adapter keeps its
+            # retry and the reconnect watcher takes the lock once it is released (#131875).
+            _conflict = is_foreign_startup_conflict(adapter)
             if _conflict:
                 self._startup_ownership_conflict = True
             _retryable = adapter.fatal_error_retryable and not _conflict
@@ -1444,20 +1449,21 @@ class GatewayStartupMixin:
                 )
             return False
         if startup_nonretryable_errors and not startup_retryable_errors:
-            if self._startup_ownership_conflict:
+            if self._startup_ownership_conflict and not self._startup_secondary_retry_queued:
                 # Another gateway owns a token/profile: staying up would be a second, deaf owner.
                 reason = "; ".join(startup_nonretryable_errors)
                 logger.error("Gateway hit a non-retryable startup conflict: %s", reason)
                 self._startup_fail_fatal_config(reason)
                 return True
-            # Every platform is parked, but local clients and cron still need this gateway: exiting 78
-            # would take them all down over one unusable bot. Stay up degraded, like the mixed case.
+            # Every primary platform is parked, but local clients, cron and any queued secondary retry
+            # still need this gateway: exiting 78 would take them all down. Stay up degraded.
             self._startup_parked_platforms = True
             logger.error(
                 "%d configured platform(s) failed to start and are parked (fix the reported error, then "
                 "`hermes gateway restart`): %s. The gateway is DEGRADED — it serves local clients and "
-                "cron with no messaging platform.",
-                len(startup_nonretryable_errors), "; ".join(startup_nonretryable_errors),
+                "cron %s.", len(startup_nonretryable_errors), "; ".join(startup_nonretryable_errors),
+                "while secondary-profile platforms retry" if self._startup_secondary_retry_queued
+                else "with no messaging platform",
             )
             return False
         if startup_nonretryable_errors:
@@ -1693,7 +1699,7 @@ class GatewayStartupMixin:
         startup_nonretryable_errors: list[str] = []
         startup_retryable_errors: list[str] = []
         self._startup_parked_platforms = False  # fresh boot: no platform has failed yet
-        self._startup_ownership_conflict = False
+        self._startup_ownership_conflict = self._startup_secondary_retry_queued = False
         (
             _aborted, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
         ) = await self._start_prefilter_platforms()

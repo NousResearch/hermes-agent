@@ -170,7 +170,7 @@ class TestAsyncDelegationsSchemaAgreement:
     def test_fresh_session_db_then_tool(self, tmp_path):
         import sqlite3
 
-        from tools import async_delegation
+        from agent.subagents import background as async_delegation
 
         db_path = tmp_path / "state.db"
         db = StoreHolder(db_path=db_path)
@@ -198,7 +198,7 @@ class TestAsyncDelegationsSchemaAgreement:
     def test_legacy_store_then_tool_then_session_db(self, tmp_path):
         import sqlite3
 
-        from tools import async_delegation
+        from agent.subagents import background as async_delegation
 
         db_path = tmp_path / "legacy-tool" / "state.db"
         db_path.parent.mkdir()

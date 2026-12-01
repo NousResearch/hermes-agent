@@ -15,7 +15,7 @@ import hermes_startup_watchdog as sw
 from gateway.config import GatewayConfig
 from hermes_constants import get_hermes_home
 from hermes_startup_watchdog import StartupWatchdogHandle, arm_startup_watchdog, disarm_startup_watchdog
-from tools import mcp_tool as _mcp_core
+from tools.mcp import client as _mcp_core
 
 
 def _expected_per_profile_lease_s() -> float:
@@ -42,7 +42,7 @@ async def test_multiplex_mcp_discovery_reports_per_profile_startup_lease(
     """Every multiplexed profile renews the startup-watchdog lease before its discovery runs,
     using the honest bound derived from mcp_tool's pass ceiling + lock-wait budget."""
     import gateway.run as gateway_run
-    from tools import mcp_tool_discovery as _mcp_discovery
+    from tools.mcp import discovery as _mcp_discovery
 
     homes = [
         ("default", tmp_path / "default"),
@@ -85,7 +85,7 @@ async def test_multiplex_mcp_discovery_logs_start_and_finish_with_elapsed(
 ) -> None:
     """Each multiplexed profile emits INFO start and finish lines (with elapsed seconds)."""
     import gateway.run as gateway_run
-    from tools import mcp_tool_discovery as _mcp_discovery
+    from tools.mcp import discovery as _mcp_discovery
 
     homes = [("default", tmp_path / "default"), ("ops", tmp_path / "ops")]
     for _name, home in homes:
@@ -114,7 +114,7 @@ async def test_multiplex_mcp_discovery_failure_warns_and_continues_subsequent_pr
     """A failing profile logs a WARNING (no finish INFO) and does not block subsequent profiles
     from receiving their startup-watchdog lease and running discovery."""
     import gateway.run as gateway_run
-    from tools import mcp_tool_discovery as _mcp_discovery
+    from tools.mcp import discovery as _mcp_discovery
 
     homes = [("broken", tmp_path / "broken"), ("healthy", tmp_path / "healthy")]
     for _name, home in homes:
@@ -241,7 +241,7 @@ async def test_multiplex_mcp_discovery_keeps_armed_watchdog_alive_across_slow_pr
     """Reproduces #160479: with zero CPU progress and N serial I/O-bound profiles exceeding the
     watchdog deadline, per-profile leases keep the armed watchdog from firing."""
     import gateway.run as gateway_run
-    from tools import mcp_tool_discovery as _mcp_discovery
+    from tools.mcp import discovery as _mcp_discovery
 
     homes = [(f"p{i}", tmp_path / f"p{i}") for i in range(3)]
     for _name, home in homes:
@@ -310,8 +310,8 @@ async def test_multiplex_mcp_discovery_empty_config_runs_cleanly_without_stackin
     """Profiles with no configured mcp_servers return immediately from discover_mcp_tools without
     acquiring the discovery lock and without cumulatively stacking the watchdog lease."""
     import gateway.run as gateway_run
-    from tools import mcp_tool_config as _mcp_config
-    from tools import mcp_tool_discovery as _mcp_discovery
+    from tools.mcp import config as _mcp_config
+    from tools.mcp import discovery as _mcp_discovery
 
     homes = [("empty_a", tmp_path / "empty_a"), ("empty_b", tmp_path / "empty_b")]
     for _name, home in homes:
@@ -349,7 +349,7 @@ async def test_single_profile_mcp_discovery_preserves_existing_behavior(
 ) -> None:
     """Single-profile mode keeps the direct unscoped call with no multiplex loop or profile lease."""
     import gateway.run as gateway_run
-    from tools import mcp_tool_discovery as _mcp_discovery
+    from tools.mcp import discovery as _mcp_discovery
 
     discovered: list[str] = []
     leases: list[tuple[float, str]] = []

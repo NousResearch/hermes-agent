@@ -77,7 +77,7 @@ def _run(loop, coro):
 def _ask_in_background(turn, agent=None):
     """Run the turn's code prompt on a worker (the agent thread blocks there); returns (thread, out)."""
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     out, ready, release = {}, threading.Event(), threading.Event()
 
     def run():
@@ -206,7 +206,7 @@ def test_unanswered_card_times_out_and_a_late_submit_enters_nothing(loop, monkey
 def test_turn_end_releases_a_tool_thread_still_waiting_on_the_card(loop):
     """A tool worker abandoned by its batch deadline can outlive the turn: the scope's exit wakes it."""
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     adapter, channel = _adapter()
     out = {}
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):

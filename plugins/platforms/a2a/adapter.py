@@ -903,4 +903,5 @@ class A2AAdapter(BasePlatformAdapter):
             self._resolve_task(task_id, *{
                 ProcessingOutcome.FAILURE: (protocol.STATE_FAILED, "[agent processing failed]"),
                 ProcessingOutcome.CANCELLED: (protocol.STATE_CANCELED, ""),
+                ProcessingOutcome.FILTERED: (protocol.STATE_CANCELED, ""),
             }.get(outcome, default))

@@ -8,6 +8,9 @@ The chain rules (``chain_admit``) end an exchange long before that budget: a hum
 new chain; each bot message after it is one hop and ``max_hops`` caps them; a bot repeating the same
 text inside one chain is one hop, not a new ask; and with ``bot_replies_expect_reply`` false (the
 default) a bot answering the reply this bot delivered to it is not answered again (#137027).
+
+After a turn there fails on billing or authentication (``hold``), no bot message starts a turn in that
+conversation until a human message arrives: every such turn would fail the same way (#143940).
 """
 
 from __future__ import annotations
@@ -159,7 +162,7 @@ class BotLoopGuard:
 
     def chain_admit(self, conversation: Hashable, sender: str, text: str, *, is_bot: bool) -> tuple[bool, str]:
         """Apply the chain rules to one admitted inbound message. Returns ``(allowed, state)``; state is
-        ``disabled``, ``human`` (chain reset), ``ok``, ``max_hops``, ``duplicate`` or ``reply_to_reply``."""
+        ``disabled``, ``human`` (chain reset), ``ok``, ``held``, ``max_hops``, ``duplicate`` or ``reply_to_reply``."""
         settings = self._settings()
         if not settings.enabled:
             return True, "disabled"
@@ -170,6 +173,8 @@ class BotLoopGuard:
                 self._chains.pop(conversation, None)
                 return True, "human"
             chain = self._chains.get(conversation)
+            if chain is not None and chain.held:
+                return False, "held"
             if chain is None or now - chain.updated > settings.cooldown_seconds:
                 chain = self._chains[conversation] = _Chain()
             chain.updated = now
@@ -183,6 +188,17 @@ class BotLoopGuard:
             chain.hops += 1
             chain.asks.add(ask)
             return True, "ok"
+
+    def hold(self, conversation: Hashable) -> None:
+        """A turn in ``conversation`` failed on billing or authentication: bot messages start no turn
+        there until a human message ends the hold. It never times out; a retry cannot succeed until
+        someone fixes the account, and that person's next message lifts it."""
+        if not self._settings().enabled:
+            return
+        with self._lock:
+            chain = self._chains.setdefault(conversation, _Chain())
+            chain.held = True
+            chain.updated = self._clock()
 
     def note_reply(self, conversation: Hashable, recipient: str) -> None:
         """Record that this bot's reply to bot ``recipient`` went out. Only a delivered reply makes the
@@ -205,15 +221,17 @@ class BotLoopGuard:
             del self._events[key]
         for key in [k for k, until in self._cooldown_until.items() if until <= now]:
             del self._cooldown_until[key]
-        for key in [k for k, chain in self._chains.items() if now - chain.updated > settings.cooldown_seconds]:
+        for key in [k for k, chain in self._chains.items()
+                    if not chain.held and now - chain.updated > settings.cooldown_seconds]:
             del self._chains[key]
 
 
 class _Chain:
     """One bot-to-bot exchange since the last human message in a conversation."""
-    __slots__ = ("asks", "hops", "replied_to", "updated")
+    __slots__ = ("asks", "held", "hops", "replied_to", "updated")
 
     def __init__(self) -> None:
+        self.held = False
         self.hops = 0
         self.asks: set[tuple[str, str]] = set()
         self.replied_to: str = ""

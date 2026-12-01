@@ -15,7 +15,7 @@ import { DESKTOP_DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, SlidersHorizontal, Wrench } from '@/lib/icons'
-import { $desktopBoot } from '@/store/boot'
+import { $desktopBoot, triggerInPlaceBootRetry } from '@/store/boot'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
 
@@ -349,8 +349,23 @@ export function BootFailureOverlay() {
     return null
   }
 
+  const canManageGateway = hostHas('gatewayManagement')
+
   const retry = async () => {
     setBusy('retry')
+
+    if (!canManageGateway) {
+      if (triggerInPlaceBootRetry()) {
+        setBusy(null)
+
+        return
+      }
+
+      window.location.reload()
+
+      return
+    }
+
     await window.hermesDesktop?.resetBootstrap().catch(() => undefined)
     window.location.reload()
   }
@@ -487,7 +502,7 @@ export function BootFailureOverlay() {
   const { actions, hint } = resolveRecoveryActions({
     bootError: boot.error,
     bundled,
-    canManageGateway: hostHas('gatewayManagement'),
+    canManageGateway,
     cloudDown,
     copy,
     label,

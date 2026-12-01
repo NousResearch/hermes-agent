@@ -1,6 +1,7 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { BootFailureOverlay } from '@/components/boot-failure-overlay'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
 import { $desktopBoot } from '@/store/boot'
@@ -556,5 +557,67 @@ describe('useGatewayBoot Webapp ticket-mint retries', () => {
 
     await flush(30_000)
     expect(getGatewayWsUrl).toHaveBeenCalledTimes(1)
+  })
+
+  it('restarts Webapp boot in place when clicking Retry on BootFailureOverlay without reloading the page', async () => {
+    const reload = vi.fn()
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...window.location, reload }
+    })
+
+    let mintAttempts = 0
+    let recover = false
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input))
+
+        if (url.pathname.endsWith('/api/webapp/socket-ticket')) {
+          mintAttempts += 1
+
+          if (!recover) {
+            return new Response('Bad Gateway', { status: 502 })
+          }
+
+          return new Response(JSON.stringify({ ticket: `ticket-${mintAttempts}` }), { status: 200 })
+        }
+
+        return new Response(JSON.stringify({}), { status: 200 })
+      })
+    )
+
+    try {
+      enableGatedWebapp()
+      render(
+        <>
+          <Harness />
+          <BootFailureOverlay />
+        </>
+      )
+      await flush()
+
+      for (let i = 0; i < 8; i += 1) {
+        await advanceWebappBackoff()
+      }
+
+      expect(mintAttempts).toBe(6)
+      expect($desktopBoot.get().error).toContain('502: Bad Gateway')
+
+      const retryButton = screen.getByRole('button', { name: /retry/i })
+      recover = true
+      fireEvent.click(retryButton)
+      await flush(10)
+
+      expect(reload).not.toHaveBeenCalled()
+      expect(mintAttempts).toBe(7)
+      expect($gatewayState.get()).toBe('open')
+      expect($desktopBoot.get().error).toBeNull()
+      expect($desktopBoot.get().running).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'location', originalLocation)
+    }
   })
 })

@@ -8,7 +8,7 @@ import {
   LOCAL_CONNECTION_ID,
   reconnectBackoffDelayMs
 } from '@hermes/shared'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
@@ -38,6 +38,7 @@ import {
   applyDesktopUpdateHold,
   completeDesktopBoot,
   failDesktopBoot,
+  registerBootRetry,
   resumeDesktopBootForRetry,
   setDesktopBootStep
 } from '@/store/boot'
@@ -389,6 +390,10 @@ export function useGatewayBoot({
 
   // One presence reporter per window, beside the connection it reports on; it never renders.
   useEffect(() => startPresenceReporter(), [])
+
+  const [bootNonce, setBootNonce] = useState(0)
+
+  useEffect(() => registerBootRetry(() => setBootNonce(n => n + 1)), [])
 
   useEffect(() => {
     let cancelled = false
@@ -1199,6 +1204,10 @@ export function useGatewayBoot({
       })
       .catch(() => undefined)
 
+    if (bootNonce > 0) {
+      resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
+    }
+
     setDesktopBootStep({
       phase: 'renderer.boot',
       message: translateNow('boot.steps.startingDesktopConnection'),
@@ -1981,5 +1990,5 @@ export function useGatewayBoot({
       setPrimaryGateway(null)
       $gateway.set(null)
     }
-  }, [])
+  }, [bootNonce])
 }

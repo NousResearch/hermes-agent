@@ -203,10 +203,14 @@ class CronScheduler(ABC):
             return False
         return self.fire_claimed(claimed_job, adapters=adapters, loop=loop)
 
-    def claim_fire(self, job_id: str, *, force: bool = False, manual: bool = False) -> dict | None:
+    def claim_fire(
+        self, job_id: str, *, force: bool = False, manual: bool = False, occurrence: str | None = None,
+    ) -> dict | None:
         """Durably claim one fire + create its audit attempt. Transports call this synchronously
         before acknowledging, then pass the exact snapshot to ``fire_claimed`` off-thread. Nothing
-        is claimed for a profile a plugin runs elsewhere (``hermes_cli.profiles_run_elsewhere``)."""
+        is claimed for a profile a plugin runs elsewhere (``hermes_cli.profiles_run_elsewhere``).
+        ``occurrence``: the slot an external caller says this fire is for (NAS ``fire_at``), so a
+        redelivery of a slot a run already took is refused (``redelivered_occurrence_taken``)."""
         from cron.executions import create_execution, finish_execution, set_execution_occurrence
         from cron.jobs import claim_job_for_fire
         from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
@@ -221,6 +225,8 @@ class CronScheduler(ABC):
             claim_kwargs["force"] = True
         if manual:
             claim_kwargs["manual"] = True
+        if occurrence:
+            claim_kwargs["occurrence"] = occurrence
         try:
             claimed_job = claim_job_for_fire(job_id, **claim_kwargs)
             if isinstance(claimed_job, dict):
@@ -272,6 +278,20 @@ def provider_fire_due_accepts(provider: Any, name: str) -> bool:
         )
         for p in parameters
     )
+
+
+def provider_claim_fire_kwargs(provider: Any, *, occurrence: Any) -> dict[str, Any]:
+    """``claim_fire`` keywords for an external fire naming *occurrence*: dropped for a provider whose
+    ``claim_fire`` predates the keyword (it then dedupes on its claim alone, as before)."""
+    if not isinstance(occurrence, str) or not occurrence:
+        return {}
+    try:
+        parameters = inspect.signature(provider.claim_fire).parameters.values()
+    except (TypeError, ValueError):
+        return {}
+    accepts = any(p.kind is inspect.Parameter.VAR_KEYWORD or (
+        p.name == "occurrence" and p.kind is not inspect.Parameter.POSITIONAL_ONLY) for p in parameters)
+    return {"occurrence": occurrence} if accepts else {}
 
 
 def provider_supports_split_fire(provider: Any) -> bool:

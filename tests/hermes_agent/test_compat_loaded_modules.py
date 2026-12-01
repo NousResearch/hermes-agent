@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import types
 from unittest import mock
 
 import pytest
@@ -84,3 +85,18 @@ def test_a_package_that_moved_whole_keeps_its_loaded_modules_and_finds_its_new_o
 
     assert added_by_the_update.runtime is held
     assert added_by_the_update.runtime.PUBLISHED == {"display": ":7"}
+
+
+def test_a_process_whose_table_predates_the_move_reads_the_rows_from_the_tree(monkeypatch):
+    held = types.ModuleType("tools.browser_session")
+    held.OPEN_SESSIONS = {"task": "ws://127.0.0.1:9222"}
+    monkeypatch.setitem(sys.modules, "tools.browser_session", held)
+    for name in [n for n in sys.modules if n == "browser" or n.startswith("browser.")]:
+        monkeypatch.delitem(sys.modules, name)
+    with mock.patch.dict(MOVES):
+        for old in [old for old, new in MOVES.items() if new.startswith("browser.")]:
+            del MOVES[old]
+
+        current = importlib.import_module("browser.session")
+
+    assert current is held and current.OPEN_SESSIONS == {"task": "ws://127.0.0.1:9222"}

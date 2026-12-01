@@ -425,11 +425,13 @@ def _retry_once(server_name: str, retry_call, op_description: str, what: str):
     return _record_call_outcome(server_name, result)
 
 
-def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str):
+def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
+                                 swallowed_401: Callable[[], bool] = lambda: False):
     """OAuth recovery + one retry; None when *exc* is not an auth error. ``handle_401`` decides
     viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. Any
-    failure returns the structured ``needs_reauth`` error so the model stops refreshing."""
-    if not _is_auth_error(exc) and not _swallowed_401(server_name):
+    failure returns the structured ``needs_reauth`` error so the model stops refreshing.
+    *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
+    if not _is_auth_error(exc) and not swallowed_401():
         return None
     from tools.mcp.oauth_manager import get_manager
     try:
@@ -448,19 +450,23 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         if result is not None:
             return result
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
-    return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)), needs_reauth=True, server=server_name)
+    return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
+                   needs_reauth=True, server=server_name)
 
 
-def _swallowed_401(server_name: str, window_s: float = 30.0) -> bool:
-    """True (once) when the owned httpx client recorded a 401 on this server within *window_s* — the
-    mcp >= 2.0 Streamable HTTP client reports it only as a generic INTERNAL_ERROR, so the status is
-    recovered from the transport hook (:func:`~tools.mcp.errors._make_unauthorized_recorder`)."""
-    srv = _lookup_reconnectable_server(server_name)
-    at = getattr(srv, "_unauthorized_at", 0.0)
-    if not isinstance(at, (int, float)) or not at or time.monotonic() - at > window_s:
-        return False
-    srv._unauthorized_at = 0.0
-    return True
+def _claim_tool_call_401(server: Any, tool_name: str, since: float) -> bool:
+    """True (once) when the owned httpx client saw a 401 on a ``tools/call`` of *tool_name* at or after
+    *since* (this call's start). mcp >= 2.0 Streamable HTTP reports that 401 only as a generic
+    INTERNAL_ERROR, so the status survives only in the response hook's queue
+    (:func:`~tools.mcp.errors._make_http_rejection_recorder`). Matching the tool and the call's own window
+    keeps a concurrent call's 401, or one from an earlier call, from relabelling this failure."""
+    sink = getattr(server, "_http_rejection", None)
+    queued = sink.get("tools_call_401") if isinstance(sink, dict) else None
+    for i, (at, name) in enumerate(queued or ()):
+        if name == tool_name and at >= since:
+            del queued[i]
+            return True
+    return False
 
 
 def _http_auth_shape(server_name: str) -> Optional[str]:
@@ -1044,9 +1050,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             return _tracked_call(cleared_as_read_only and not _trust_granted(server_name, tool_name))
 
         session_expired = partial(_handle_session_expired_and_retry, call_may_have_side_effects=not read_only)
+        auth = partial(_handle_auth_error_and_retry,
+                       swallowed_401=partial(_claim_tool_call_401, server, tool_name, time.monotonic()))
         text = _dispatch(
             server_name, server, op, _attempt, tool_timeout,
-            (_handle_stdio_child_exited_and_retry, _handle_auth_error_and_retry, session_expired),
+            (_handle_stdio_child_exited_and_retry, auth, session_expired),
             _on_failure, record_outcome=True)
         if isinstance(text, _RefusedRetry) and all(_never_reached_server(exc) for exc in failures):
             for charge in booked:  # refused, and no earlier attempt reached the server: nothing ran

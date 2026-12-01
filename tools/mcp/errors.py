@@ -6,9 +6,10 @@ import asyncio
 import contextlib
 import errno
 import importlib
+import json
 import logging
-import time
 import os
+import time
 import re
 from typing import Any, List, Optional
 from urllib.parse import urlparse
@@ -102,6 +103,18 @@ def _is_streamable_http_rejection(exc: BaseException) -> bool:
 
 
 _HTTP_REJECTION_BODY_CHARS = 300
+_TOOL_CALL_401_KEEP = 16  # unclaimed tools/call 401s kept per connection (a recovered OAuth 401 is never claimed)
+
+
+def _rejected_tool_name(request) -> Optional[str]:
+    """``params.name`` of a buffered JSON-RPC ``tools/call`` request, else None (GETs, other methods, batches)."""
+    try:
+        body = json.loads(request.content)
+    except (RuntimeError, TypeError, ValueError):  # RuntimeError: httpx RequestNotRead (streamed body)
+        return None
+    params = body.get("params") if isinstance(body, dict) and body.get("method") == "tools/call" else None
+    name = params.get("name") if isinstance(params, dict) else None
+    return name if isinstance(name, str) else None
 
 
 def _make_http_rejection_recorder(sink: dict):
@@ -110,11 +123,20 @@ def _make_http_rejection_recorder(sink: dict):
     parse as a JSON-RPC error into the opaque ``-32603 Server returned an error response`` — the
     status and the server's own words (e.g. ``400 {"code":-32020,"message":"Unsupported
     MCP-Protocol-Version"}``) never reach the exception, so this is the only place they can be
-    observed. SSE bodies are never read (a stream would block the hook)."""
+    observed. SSE bodies are never read (a stream would block the hook).
+
+    A 401 on a ``tools/call`` POST is also queued under ``tools_call_401`` as ``(monotonic(), tool name)``:
+    it is the only sign that call needs sign-in, and the handler of THAT tool claims it
+    (:func:`~tools.mcp.handlers._claim_tool_call_401`). Keyed by tool so a concurrent call failing for
+    another reason, or a 401 on the background GET stream, never borrows it."""
 
     async def _record(response):
         if response.status_code < 400:
             return
+        if response.status_code == 401 and (tool := _rejected_tool_name(response.request)) is not None:
+            queued = sink.setdefault("tools_call_401", [])
+            queued.append((time.monotonic(), tool))
+            del queued[:-_TOOL_CALL_401_KEEP]
         body = ""
         if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
             try:
@@ -312,18 +334,6 @@ def _apply_identity_header(server_name: str, config: dict, headers: dict) -> dic
     else:
         headers[name] = value
     return headers
-
-
-def _make_unauthorized_recorder(server):
-    """httpx response hook for an anonymously connected Streamable HTTP server: the mcp >= 2.0 client
-    folds a non-2xx ``tools/call`` into a generic INTERNAL_ERROR ("Server returned an error response"),
-    losing the status — so a server that serves initialize/tools/list without auth but 401s on
-    tools/call (the MCP runtime auth challenge) surfaced as a plain tool error. Record
-    the 401 on the server task; the auth recoverer consumes it (:func:`~tools.mcp.handlers._swallowed_401`)."""
-    async def _record_401(response):
-        if response.status_code == 401:
-            server._unauthorized_at = time.monotonic()
-    return _record_401
 
 
 def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = False,

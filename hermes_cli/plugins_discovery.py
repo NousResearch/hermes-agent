@@ -54,6 +54,40 @@ def plugin_discovery_suppressed() -> bool:
     return _discovery_suppressed.get()
 
 
+# Set by the sweep (``record_discovery_read_errors``): the readers below fail open (an unreadable
+# directory or config.yaml reads as "nothing there"), so the sweep would otherwise report a complete
+# verdict it never saw (#162096). A contextvar so a probe reading the same helpers records nothing.
+_read_errors: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "hermes_plugin_discovery_read_errors", default=None)
+
+
+@contextlib.contextmanager
+def record_discovery_read_errors():
+    """Collect, in order and once each, the read errors the discovery helpers hit inside the block."""
+    errors: list[str] = []
+    token = _read_errors.set(errors)
+    try:
+        yield errors
+    finally:
+        _read_errors.reset(token)
+
+
+def _note_read_error(text: str) -> None:
+    errors = _read_errors.get()
+    if errors is not None and text not in errors:
+        errors.append(text)
+
+
+def _plugins_config_list(key: str) -> Any:
+    """``plugins.<key>`` from the loaded config; a config.yaml that could not be READ (not one with bad
+    YAML, which needs an edit) is a read error, since its fallback hides the operator's lists."""
+    from hermes_cli.config import load_config
+    config = load_config()
+    if isinstance(read_error := getattr(config, "read_error", None), OSError):
+        _note_read_error(f"config.yaml could not be read: {read_error}")
+    return cfg_get(config, "plugins", key)
+
+
 def _select_entry_point_group(entry_points: Any, group: str) -> list:
     """Return one metadata entry-point group across supported Python APIs."""
     if hasattr(entry_points, "select"):
@@ -106,10 +140,10 @@ def _classify_entrypoint_value_kind(value: str) -> str:
 def _get_disabled_plugins() -> set:
     """Read ``plugins.disabled`` — a deny-list that wins over ``plugins.enabled``."""
     try:
-        from hermes_cli.config import load_config
-        disabled = cfg_get(load_config(), "plugins", "disabled", default=[])
+        disabled = _plugins_config_list("disabled")
         return set(disabled) if isinstance(disabled, list) else set()
-    except Exception:
+    except Exception as exc:
+        _note_read_error(f"plugins.disabled could not be read: {exc}")
         return set()
 
 
@@ -118,10 +152,10 @@ def _get_enabled_plugins() -> Optional[set]:
     enabled yet"; the first ``migrate_config`` run grandfathers installed user plugins); ``set()`` = explicitly
     empty; else the allow-list."""
     try:
-        from hermes_cli.config import load_config
-        enabled = cfg_get(load_config(), "plugins", "enabled")
+        enabled = _plugins_config_list("enabled")
         return set(enabled) if isinstance(enabled, list) else None
-    except Exception:
+    except Exception as exc:
+        _note_read_error(f"plugins.enabled could not be read: {exc}")
         return None
 
 
@@ -149,6 +183,7 @@ def scan_directory(
         children = sorted(path.iterdir())
     except OSError as exc:
         logger.warning("Skipping unreadable plugin directory %s: %s", path, exc)
+        _note_read_error(f"plugin directory {path} could not be read: {exc}")
         return manifests
     for child in children:
         if is_skipped_plugin_dir(child.name):
@@ -166,6 +201,7 @@ def scan_directory(
             # stat() raises (not "False") on an unsearchable directory — Windows ACLs (WinError 5) or a
             # mode-000 dir; one such plugin must not abort discovery for every other plugin (#111804).
             logger.warning("Skipping unreadable plugin directory %s: %s", child, exc)
+            _note_read_error(f"plugin directory {child} could not be read: {exc}")
             continue
         if manifest_file is not None:
             manifest = parse_manifest_file(manifest_file, child, source, prefix)

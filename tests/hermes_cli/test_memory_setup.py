@@ -122,3 +122,29 @@ def test_cmd_status_memory_tool_gate_enabled(capsys, monkeypatch):
     assert re.search(r"Memory tool:\s+enabled", captured)
     assert re.search(r"Memory injection:\s+enabled", captured)
     assert re.search(r"User profile:\s+disabled", captured)
+
+
+def _setup_pressing_enter(tmp_path, monkeypatch, memory_cfg: dict) -> dict:
+    """Run ``hermes memory setup`` against a real config.yaml, accepting the picker's cursor."""
+    from hermes_cli.config import load_config, save_config
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    cfg = load_config()
+    cfg["memory"] = memory_cfg
+    save_config(cfg)
+    providers = [("first", "local", SimpleNamespace()), ("active", "local", SimpleNamespace())]
+    monkeypatch.setattr(memory_setup, "_get_available_providers", lambda: providers)
+    monkeypatch.setattr(memory_setup, "_install_dependencies", lambda name: None)
+    monkeypatch.setattr(memory_setup, "_curses_select", lambda title, items, default=0, **kw: default)
+
+    memory_setup.cmd_setup(SimpleNamespace())
+    return load_config()["memory"]
+
+
+def test_cmd_setup_enter_keeps_the_active_provider(tmp_path, monkeypatch):
+    """#57931: the cursor started on "Built-in only", so Enter silently cleared memory.provider."""
+    assert _setup_pressing_enter(tmp_path, monkeypatch, {"provider": "active"})["provider"] == "active"
+
+
+def test_cmd_setup_enter_on_fresh_install_stays_builtin(tmp_path, monkeypatch):
+    assert _setup_pressing_enter(tmp_path, monkeypatch, {})["provider"] == ""

@@ -4165,6 +4165,8 @@ export const frOverrides = {
       stageAll: 'Tout mettre en zone de préparation',
       viewAsTree: 'Voir en arbre',
       viewAsList: 'Voir en liste',
+      viewAsSmart: 'Voir par importance',
+      applySmartOrder: 'Appliquer l’ordre mis à jour',
       revert: 'Rétablir',
       revertAll: 'Tout rétablir',
       revertConfirm:

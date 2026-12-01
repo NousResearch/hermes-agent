@@ -22,6 +22,7 @@ import pytest
 
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.turn_api_error import settle_unrecovered_error
+from agent.turn_recovery import recover_after_classification
 from agent.turn_retry_state import TurnRetryState
 
 
@@ -93,6 +94,20 @@ def _settle(agent, err, *, retry_count=0):
     return verdict, classified
 
 
+def _credential_refreshes(err):
+    """Credential refreshes ``recover_after_classification`` attempts for ``err`` on an Anthropic route."""
+    agent = _Agent()
+    agent.api_mode, agent._anthropic_api_key, refreshes = "anthropic_messages", "sk-ant-placeholder", []
+    agent._try_refresh_anthropic_client_credentials = lambda: refreshes.append("anthropic") or False
+    agent._extract_api_error_context = lambda error: {}
+    agent._recover_with_credential_pool = lambda **kw: (False, kw["has_retried_429"])
+    classified = classify_api_error(err, provider=PROVIDER, model="main_model", base_url=LITELLM)
+    with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None):
+        recover_after_classification(agent, err, classified, TurnRetryState(), status_code=401, error_context={},
+                                     messages=[], api_messages=[])
+    return refreshes
+
+
 def test_connect_flavored_401_retries_instead_of_settling_as_a_client_error():
     """The classification-time bug: ``not retryable and not should_compress and reason not in
     RETRYABLE_CLIENT_REASONS`` is what routed the fire straight to the terminal result. With the
@@ -103,6 +118,7 @@ def test_connect_flavored_401_retries_instead_of_settling_as_a_client_error():
     assert classified.retryable is True
     assert verdict.action == "fallthrough"          # -> compute_error_backoff + next attempt
     assert agent.activated == []                    # no eager fallback switch on attempt 1
+    assert _credential_refreshes(_ProxyError(CONNECT_401)) == []  # no refresh, so no sign-in advice
 
 
 def test_true_credential_401_still_settles_as_a_client_error_on_attempt_1():
@@ -114,6 +130,7 @@ def test_true_credential_401_still_settles_as_a_client_error_on_attempt_1():
     assert classified.retryable is False
     assert verdict.action == "break"                # fallback activated, turn restarts there
     assert len(agent.activated) == 1
+    assert _credential_refreshes(_ProxyError(BAD_KEY_401)) == ["anthropic"]
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ def _schema_version(path):
         raw.close()
 
 
-def test_a_contended_backfill_lands_before_the_version_stamp(tmp_path, monkeypatch):
+def test_a_contended_v18_backfill_lands_before_the_version_stamp(tmp_path, monkeypatch):
     path = tmp_path / "state.db"
     holder = StoreHolder(db_path=path)
     create_session(holder, "gw-session", source="telegram")
@@ -65,8 +65,8 @@ def test_a_contended_backfill_lands_before_the_version_stamp(tmp_path, monkeypat
     assert _schema_version(path) == SCHEMA_VERSION
 
 
-@pytest.mark.parametrize("error", [sqlite3.OperationalError("no such function: json_set"), ValueError("bad sessions.json")])
-def test_a_backfill_that_fails_without_a_lock_is_still_skipped(tmp_path, monkeypatch, error):
+@pytest.mark.parametrize("error", [sqlite3.OperationalError("no such column: chat_type"), ValueError("bad sessions.json")])
+def test_a_v18_backfill_failing_without_a_lock_is_still_skipped(tmp_path, monkeypatch, error):
     path = _store_at_version(tmp_path, 17)
     calls = []
 

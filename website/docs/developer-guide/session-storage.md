@@ -359,9 +359,9 @@ The `schema_version` table stores a single integer. Simple column additions are 
 
 Versions not listed above were declarative column additions handled by `_reconcile_columns()` (version bump only, no data migration).
 
-The chain stamps `schema_version` once, at its end, and once stamped a backfill it skipped never runs again. The best-effort backfills (v16/v18/v20/v33) skip on failure, except on a lock error from a sibling process holding the write lock: that propagates, and the open's lock-patience loop reruns the chain before the stamp. The v25 prompt dedupe still stops on any error; rows it did not reach keep the inline `system_prompt` as a read fallback.
+The data-migration chain stamps `schema_version` once, at its end, and not at all while FTS5 is unavailable; once stamped, a backfill it skipped never runs again. v16, v20 and v33 skip on a non-lock `OperationalError` and v18 on any exception, as before. A SQLite lock error from a sibling process holding the write lock propagates instead, so the open's lock-patience loop retries the whole open, up to its deadline, before the stamp. The v25 prompt dedupe still stops on any `OperationalError`, a lock included; rows it did not reach keep the inline `system_prompt` as a read fallback.
 
-Declarative column adds use `ALTER TABLE ADD COLUMN` wrapped in try/except to handle the column-already-exists case (idempotent). The version number is bumped after each successful migration block.
+Declarative column adds use `ALTER TABLE ADD COLUMN` wrapped in try/except to handle the column-already-exists case (idempotent).
 
 
 ## Write Contention Handling

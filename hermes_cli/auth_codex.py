@@ -861,38 +861,50 @@ def _codex_pool_owner_store() -> Optional[Path]:
     return None if _profile_owns_pool_provider("openai-codex") else _borrowed_single_use_pool_root()
 
 
+def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
+    """Refresh an expired pool row's grant in the store that owns it; return the row's new token.
+
+    Owner lookup, re-read, single-use POST and write-back are one transaction. The active store's
+    lock pins ownership (a profile gaining Codex rows of its own writes under it), and the owner's
+    lock serialises peers holding the same grant. Resolving the owner after the POST could write
+    the rotated pair to a store that no longer holds the row. A row a peer already rotated is
+    adopted, never re-POSTed. None = nothing to refresh, or the refresh failed."""
+    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
+    grant = (_stripped(entry.get("access_token")), _stripped(entry.get("refresh_token")))
+    if not all(grant) or not _codex_access_token_is_expiring(grant[0], 0):
+        return None
+    lock_timeout = max(float(AUTH_LOCK_TIMEOUT_SECONDS), 25.0)  # outlive a peer's 20 s POST
+    fresh: Optional[dict[str, Any]] = None
+    try:
+        with _auth_store_lock(lock_timeout):
+            target = _codex_pool_owner_store()
+            with _auth_store_lock(lock_timeout, target_path=target):
+                auth_store = _load_auth_store(target)
+                disk_entry = next((row for row in _codex_pool_dicts(_pool_entries(auth_store, "openai-codex"))
+                                   if row.get("id") == entry.get("id")), None)
+                if disk_entry is None:
+                    return None
+                disk_grant = (_stripped(disk_entry.get("access_token")),
+                              _stripped(disk_entry.get("refresh_token")))
+                if disk_grant != grant:
+                    return disk_grant[0] or None  # a peer rotated it: newer than ours, and spent
+                fresh = _refresh_expired_codex_probe_token(*grant)
+                if fresh:
+                    disk_entry.update(fresh)
+                    _save_auth_store(auth_store, target_path=target)
+    except Exception:
+        logger.debug("Failed to rotate the expired Codex pool row", exc_info=True)
+    return fresh["access_token"] if fresh else None
+
+
 def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bool]:
     """``_probe_codex_quota_restored`` for a persisted pool entry, refreshing an expired token first."""
-    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
     token = _stripped(entry.get("access_token"))
-    grant = (token, _stripped(entry.get("refresh_token")))
-    fresh = _refresh_expired_codex_probe_token(token, entry.get("refresh_token"))
-    if fresh:
-        token = fresh["access_token"]
-        try:
-            # The row may live in root's store (a profile borrowing its pool): the rotated
-            # single-use pair must land there, or the row keeps a dead refresh token.
-            target = _codex_pool_owner_store()
-            with _auth_store_lock(target_path=target):
-                auth_store = _load_auth_store(target)
-                for disk_entry in _codex_pool_dicts(_pool_entries(auth_store, "openai-codex")):
-                    if disk_entry.get("id") != entry.get("id"):
-                        continue
-                    disk_grant = (_stripped(disk_entry.get("access_token")),
-                                  _stripped(disk_entry.get("refresh_token")))
-                    if disk_grant == grant:
-                        disk_entry.update(fresh)
-                        _save_auth_store(auth_store, target_path=target)
-                    else:
-                        # Another process rotated this row during the refresh call: its grant
-                        # is newer than the one this probe started from, so it wins.
-                        token = disk_grant[0]
-                    break
-        except Exception:
-            logger.debug("Failed to persist refreshed Codex pool tokens", exc_info=True)
+    rotated = _rotate_expired_codex_pool_entry(entry)
+    if rotated:
         # Keep the caller's metadata in sync with the persisted row: the scoped cooldown clear
         # below must match the row's current token, not the stale one that entered here.
-        entry["access_token"] = token
+        token = entry["access_token"] = rotated
     if not token:
         return None
     # The row keeps the canonical URL; a gateway key belongs to its route host (#121486).

@@ -16,6 +16,62 @@ def _has_provider_env_config(content: str) -> bool:
     return any(key in content for key in _PROVIDER_ENV_HINTS)
 
 
+def _config_declared_key_envs() -> set[str]:
+    """Env var names declared as ``key_env`` by config.yaml providers (v12 ``providers:`` and the legacy list)."""
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config() or {}
+    except Exception:
+        return set()
+    entries: list = []
+    legacy = cfg.get("custom_providers")
+    if isinstance(legacy, list):
+        entries.extend(legacy)
+    providers = cfg.get("providers")
+    if isinstance(providers, dict):
+        entries.extend(providers.values())
+    names: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("key_env"), str) and entry["key_env"].strip():
+            names.add(entry["key_env"].strip())
+    return names
+
+
+def _oauth_login_configured() -> bool:
+    """True when at least one OAuth provider is logged in (Nous Portal, xAI, Codex, MiniMax).
+
+    Read-only by contract, exactly like the Auth Providers rows: status snapshots never refresh or persist.
+    """
+    from hermes_cli import auth
+    for attr in ("get_nous_auth_status_local", "get_xai_oauth_auth_status", "get_codex_auth_status",
+                 "get_minimax_oauth_auth_status"):
+        check = getattr(auth, attr, None)
+        if check is None:
+            continue
+        try:
+            status = check() or {}
+        except Exception:
+            continue
+        if isinstance(status, dict) and status.get("logged_in"):
+            return True
+    return False
+
+
+def _provider_auth_configured(content: str) -> bool:
+    """Whether this install can authenticate a provider at all — not merely whether .env names a hint-listed key.
+
+    ``_PROVIDER_ENV_HINTS`` only covers well-known API-key variables. Two setups authenticate without one:
+    a custom endpoint whose ``key_env`` is declared in config.yaml, and a logged-in OAuth provider
+    (Nous Portal / xAI). Both work in practice, so neither may be reported as "no API key found".
+    """
+    if _has_provider_env_config(content):
+        return True
+    for key_env in _config_declared_key_envs():
+        if f"{key_env}=" in content:
+            return True
+    return _oauth_login_configured()
+
+
 # Legacy config keys still read for back-compat: warn-only with the modern replacement, never auto-migrated
 # (migrations live in config.py). (section, key, replacement)
 _DEPRECATED_CONFIG_KEYS: tuple[tuple[str, str, str], ...] = (
@@ -180,7 +236,11 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
             content = env_path.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:
             content = env_path.read_text(encoding="latin-1")
-        if not check_bool(_has_provider_env_config(content), "API key or custom endpoint configured", f"No API key found in {_DHH}/.env"):
+        configured = _provider_auth_configured(content)
+        ok_label = "API key or custom endpoint configured"
+        if configured and not _has_provider_env_config(content):
+            ok_label = "Provider auth configured (OAuth login or config-declared key_env)"
+        if not check_bool(configured, ok_label, f"No API key found in {_DHH}/.env"):
             f.issues.append("Run 'hermes setup' to configure API keys")
     elif (PROJECT_ROOT / '.env').exists():  # project root as fallback
         check_ok(".env file exists (in project directory)")

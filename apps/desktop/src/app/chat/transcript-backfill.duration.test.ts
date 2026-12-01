@@ -18,6 +18,9 @@ const rows: SessionMessage[] = [
   { id: 2, role: 'assistant', content: 'hello there', timestamp: at(2) } as SessionMessage
 ]
 
+const chatText = (message: ChatMessage): string =>
+  message.parts.flatMap(part => (part.type === 'text' ? [part.text] : [])).join(' ')
+
 const liveWithDuration = (durationS: number): ChatMessage[] => {
   const messages = toChatMessages(rows)
 
@@ -52,5 +55,42 @@ describe('graftRefreshedTailOntoBackfill — turn duration', () => {
     const grafted = graftRefreshedTailOntoBackfill(refreshed, liveWithDuration(12))
 
     expect(grafted.filter(message => message.role === 'assistant')[0].durationS).toBe(30)
+  })
+
+  it('keeps the live reply when the page is read before its row is durable', () => {
+    // The durable insert lands in the same second as the refresh, so the page
+    // comes back one row short. The live copy is the only one with a duration.
+    const refreshed = toChatMessages(rows.slice(0, 1))
+    const grafted = graftRefreshedTailOntoBackfill(refreshed, liveWithDuration(13))
+
+    const assistant = grafted.filter(message => message.role === 'assistant')
+
+    expect(assistant).toHaveLength(1)
+    expect(assistant[0].durationS).toBe(13)
+  })
+
+  it('carries the duration onto a durable copy that has no row id yet', () => {
+    const refreshed = toChatMessages(rows).map(message =>
+      message.role === 'assistant' ? { ...message, rowId: undefined } : message
+    )
+
+    const grafted = graftRefreshedTailOntoBackfill(refreshed, liveWithDuration(13))
+    const assistant = grafted.filter(message => message.role === 'assistant')
+
+    expect(assistant).toHaveLength(1)
+    expect(assistant[0].durationS).toBe(13)
+  })
+
+  it('does not resurrect the live reply over a page that already moved on', () => {
+    const ahead: SessionMessage[] = [
+      ...rows.slice(0, 1),
+      { id: 3, role: 'assistant', content: 'a newer reply', timestamp: at(3) } as SessionMessage
+    ]
+
+    const grafted = graftRefreshedTailOntoBackfill(toChatMessages(ahead), liveWithDuration(13))
+
+    expect(grafted.map(message => (message.role === 'assistant' ? chatText(message) : ''))).not.toContain(
+      'hello there'
+    )
   })
 })

@@ -233,12 +233,35 @@ function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage
   }
 
   const previousFinal = previous[previousFinalIndex]
+  const previousText = chatMessageText(previousFinal).trim()
 
-  const finalIndex = messages.findIndex(
+  // The post-turn read races the durable insert — the row can land in the same
+  // second as the refresh — so the page may carry the finished reply without
+  // the live row id. Match the durable copy by text then instead of treating
+  // the whole page as stale.
+  let finalIndex = messages.findIndex(
     message => message.role === 'assistant' && message.rowId === previousFinal.rowId
   )
 
-  if (finalIndex < 0 || chatMessageText(messages[finalIndex]).trim() !== chatMessageText(previousFinal).trim()) {
+  if (finalIndex < 0) {
+    finalIndex = messages.findLastIndex(
+      message => message.role === 'assistant' && chatMessageText(message).trim() === previousText
+    )
+  }
+
+  // The page predates the reply entirely. Keep the live copy as the tail: it is
+  // the only copy that carries `durationS`, and the next refresh finds it by row
+  // id and grafts the durable row over it. Dropping it here is what made the
+  // turn-duration badge blink out ~1s after the reply landed.
+  if (finalIndex < 0) {
+    const pageIsBehind =
+      previousFinal.rowId !== undefined &&
+      messages.every(message => message.rowId === undefined || message.rowId < previousFinal.rowId)
+
+    return pageIsBehind ? [...messages, previousFinal] : messages
+  }
+
+  if (chatMessageText(messages[finalIndex]).trim() !== previousText) {
     return messages
   }
 

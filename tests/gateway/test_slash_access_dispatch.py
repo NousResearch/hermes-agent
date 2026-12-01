@@ -322,6 +322,7 @@ async def test_admin_runs_quick_command_when_gating_enabled():
     ("77214955630717@lid", True),             # group sender as LID, phone listed as admin
     ("351912345678@s.whatsapp.net", True),    # same admin as a phone JID
     ("99999999999999@lid", False),            # unmapped LID stays a user
+    ("351912345678@lid", False),              # unmapped LID spelling the admin's phone digits
 ])
 async def test_whatsapp_group_admin_listed_by_phone_is_admin_under_any_id_form(sender_id, is_admin):
     """WhatsApp sends a group sender as their LID while operators list phone numbers in

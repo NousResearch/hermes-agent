@@ -506,6 +506,28 @@ class TestGuardJobCredentialExfil:
                "base_url": "https://anything.example/v1"}
         assert _guard_job_credential_exfil(job) is None
 
+    def test_named_custom_loopback_alias_is_allowed(self, monkeypatch):
+        """localhost / 127.0.0.1 / ::1 are one loopback host for the fire guard (#73694); another
+        port, scheme or host on the same name is still blocked."""
+        import pytest
+        import hermes_cli.runtime_provider as rp
+        from cron.scheduler import _guard_job_credential_exfil
+
+        monkeypatch.setattr(rp, "has_named_custom_provider", lambda n: True)
+        monkeypatch.setattr(
+            rp, "_get_named_custom_provider",
+            lambda n: {"name": "ollama-local", "base_url": "http://127.0.0.1:11434/v1",
+                       "api_key": "ollama"},
+        )
+        for url in ("http://localhost:11434/v1", "http://[::1]:11434/v1"):
+            assert _guard_job_credential_exfil(
+                {"id": "j-loopback", "provider": "ollama-local", "base_url": url}) is None, url
+        for url in ("http://localhost:9999/v1", "https://localhost:11434/v1",
+                    "http://0.0.0.0:11434/v1", "http://evil.example:11434/v1"):
+            with pytest.raises(RuntimeError, match="blocked for safety"):
+                _guard_job_credential_exfil(
+                    {"id": "j-loopback", "provider": "ollama-local", "base_url": url})
+
     def test_no_base_url_is_allowed(self):
         from cron.scheduler import _guard_job_credential_exfil
 

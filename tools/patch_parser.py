@@ -47,7 +47,8 @@ def patch_shape(args: Mapping[str, Any]) -> Optional[PatchShape]:
         return PatchShape.V4A if v4a else PatchShape.REPLACE
     if not v4a:
         return None
-    return {"replace": PatchShape.REPLACE, "patch": PatchShape.V4A}.get(args.get("mode"))
+    mode = args.get("mode")
+    return {"replace": PatchShape.REPLACE, "patch": PatchShape.V4A}.get(mode) if isinstance(mode, str) else None
 
 
 class OperationType(Enum):

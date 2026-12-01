@@ -30,7 +30,9 @@ GITHUB_TOKEN_ENV_VARS = ("GITHUB_TOKEN", "GH_TOKEN")
 _GH_CLI_TIMEOUT_SECONDS = 3
 # Prefixed tokens (ghp_/gho_/ghu_/ghs_/ghr_), fine-grained PATs (github_pat_) and the
 # 40-hex tokens issued before the prefixes. Anything else in a gh capture is wrapper output.
-_GITHUB_TOKEN_SHAPE = re.compile(r"gh[a-z]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[0-9a-f]{40}")
+# Past the prefix the body is opaque (stateless ``ghs_APPID_JWT`` installation tokens carry
+# ``.``/``-``/``_`` and run ~520 chars), so only header-safe printable ASCII is required.
+_GITHUB_TOKEN_SHAPE = re.compile(r"(?:gh[a-z]|github_pat)_[\x21-\x7e]{20,}|[0-9a-f]{40}")
 _gh_cli_cache: Optional[str] = None
 _gh_cli_probed = False
 

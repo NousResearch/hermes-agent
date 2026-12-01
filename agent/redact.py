@@ -257,14 +257,14 @@ _CLI_LOGIN_P_RE = re.compile(
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
 # The same flags as quoted argument-list items (``['cmd','-token','x']``, ``["docker", "login", "-p", "x"]``),
-# where neither rule above sees a separator. The value is one word that is not the next flag:
-# ``arg("--token", "Token to store")`` is help text and ``["--token", "-c"]`` passes no value.
+# where neither rule above sees a separator. The value is one word that is not the next flag (``"-c"``), a dict
+# key (``{"api_key": "--api-key", "base_url": …}``) or a word/metavar (``@click.option("--token", "token")``).
 _ARGV_ITEM_VALUE = r"\"(?!-)(?:\\.|[^\"\\\s]){1,512}+\"|'(?!-)(?:\\.|[^'\\\s]){1,512}+'"
 _CLI_SECRET_ARGV_RE = re.compile(
     rf"(?P<flag>(?P<q>['\"])(?:--?{_CLI_SECRET_FLAG_NAMES}"
     r"|(?:docker|podman|nerdctl)(?P=q)\s*,\s*(?P=q)login(?P=q)[^\n\])]*?(?P=q)-p)(?P=q))"
     r"(?P<sep>\s*,\s*)"
-    rf"(?P<value>{_ARGV_ITEM_VALUE})",
+    rf"(?P<value>{_ARGV_ITEM_VALUE})(?!\s*:)",
     re.IGNORECASE,
 )
 
@@ -962,7 +962,8 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
     if stripped.isdigit():
         return match.group(0)  # ``--token 60`` is a timeout, not a credential
     if match.re is _CLI_SECRET_FLAG_RE or match.re is _CLI_SECRET_ARGV_RE:
-        if "=" not in match.group("sep") and _is_flag_placeholder(value):
+        word = stripped if match.re is _CLI_SECRET_ARGV_RE else value
+        if "=" not in match.group("sep") and _is_flag_placeholder(word):
             return match.group(0)
         if _is_flag_path_reference(match.group("flag"), stripped):
             return match.group(0)

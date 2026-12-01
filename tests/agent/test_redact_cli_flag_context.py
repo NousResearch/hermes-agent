@@ -24,6 +24,10 @@ def _ensure_redaction_enabled(monkeypatch):
         "template `${n}-token budget`",
         'arg("--token", "Service-account token to store in .env")',
         '("python", ["--token", "-c", "print(1)"])',
+        '@click.option("--token", "token")',
+        'SENSITIVE_FLAGS = ["--password", "passwd", "--token", "secret"]',
+        # hermes_cli/main_tui_launch.py's flag table, keyed so only the argv rule could fire
+        '_FLAG_FOR = {"api": "--api-key", "base_url": "--base-url", "reasoning": "--reasoning"}',
     ],
 )
 def test_a_dash_prefixed_credential_word_in_source_or_prose_is_not_a_flag(text):

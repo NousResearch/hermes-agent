@@ -83,7 +83,7 @@ def set_current_session_id(session_id: Optional[str]) -> None:
 
 
 def get_current_session_id() -> Optional[str]:
-    """The session bound on this thread (``tools.thread_context`` carries it to tool workers)."""
+    """The session bound on this thread (``tools.context`` carries it to tool workers)."""
     return getattr(_current_session_tls, "sid", None)
 
 
@@ -249,7 +249,7 @@ def can_prompt_here(prompt: Optional[Callable] = None) -> bool:
     """False in contexts where no human can answer (cron, webhook, api_server, -q). ``prompt`` is the
     callback the caller is about to use (default: the unlock prompt): a chat surface installs only the
     one-time-code prompt, and keying off the unlock prompt would report that nobody can answer."""
-    from tools.approval_context import _no_user_can_answer
+    from approval.context import _no_user_can_answer
     if _no_user_can_answer():
         return False
     return (prompt if prompt is not None else get_unlock_prompt_callback()) is not None

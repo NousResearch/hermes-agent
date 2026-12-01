@@ -146,6 +146,14 @@ def test_multifile_v4a_patch_checks_every_real_path_not_the_joined_display_strin
     assert should_auto_approve_edit(proposal, "workspace_session", str(tmp_path))
 
 
+def test_v4a_without_mode_is_permissioned_per_header_path(tmp_path):
+    """A V4A call that omits ``mode`` (#156764) is still a V4A proposal, checked per header path."""
+    hidden_env = "*** Update File: .env\n@@\n+SECRET=x\n*** Update File: src/ok.py\n@@\n+ok\n"
+    proposal = build_edit_proposal("patch", {"patch": hidden_env, "path": "", "old_string": ""})
+    assert [Path(p).name for p in proposal.paths] == [".env", "ok.py"]
+    assert not should_auto_approve_edit(proposal, "session", str(tmp_path))
+
+
 def test_multifile_v4a_env_write_reaches_permission_prompt_e2e(tmp_path):
     """Pre-fix, ``session`` policy auto-approved the ``.env`` hidden in the join."""
     env_target = tmp_path / ".env"

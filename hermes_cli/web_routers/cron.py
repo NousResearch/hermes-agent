@@ -27,7 +27,8 @@ from hermes_cli.web_server_cron import (
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
 from hermes_time import get_timezone as _get_timezone
-from hermes_state_keys import legacy_cron_run_job
+from persistence.authority.bindings import legacy_cron_run_job
+from persistence.conversation.sessions import SessionWindow
 from hermes_constants import (
     get_hermes_home as _get_hermes_home,
     reset_hermes_home_override as _reset_hermes_home_override,
@@ -101,7 +102,7 @@ def _normalize_dashboard_cron_updates(updates: dict[str, Any], profile_home: Pat
         normalized["base_url"] = _cron_optional_text(normalized["base_url"], strip_trailing_slash=True)
     # The tool path's canonicalizer: a JSON list joins to "a,b" instead of a
     # Python list repr that the bot-chat guard and the scheduler cannot parse.
-    from tools.cronjob_job_args import _normalize_deliver_param
+    from cron.job_args import _normalize_deliver_param
     if "deliver" in normalized:
         normalized["deliver"] = _normalize_deliver_param(normalized["deliver"]) or "local"
     if "failure_deliver" in normalized:
@@ -558,11 +559,12 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
         limit_n = 20
 
     with _owner_home_scope(selected):
-        db = _open_session_db_for_profile(selected, read_only=True)
+        store = _open_session_db_for_profile(selected, read_only=True)
         try:
-            session_runs = db.list_cron_job_runs(canonical, limit=limit_n, offset=0)
+            session_runs = [run.as_cron_row() for run in
+                            store.sessions.list_cron_job_runs(canonical, SessionWindow(limit=limit_n))]
         finally:
-            db.close()
+            store.close()
 
         now = time.time()
         inflight = _live_inflight_execution(canonical)
@@ -856,9 +858,10 @@ async def cron_fire_webhook(request: Request):
     Gated by the NAS-minted JWT (path is in ``PUBLIC_API_PATHS``), not the
     dashboard cookie. Execution belongs to the GATEWAY process (it owns the live
     platform adapters relay-fronted and E2EE targets need), so the fire is
-    forwarded to the gateway api_server's own ``/api/cron/fire`` on loopback
-    and its response passed through (the gateway re-verifies the JWT). Gateway
-    unreachable -> 503 so NAS retries; deliberately NO local-execution fallback.
+    handed to the gateway's ``cron-fire`` control-socket verb (never the API
+    server channel) and its answer passed through (the gateway re-verifies the
+    JWT). Gateway unreachable -> 503 so NAS retries; deliberately NO
+    local-execution fallback.
     """
     from plugins.cron_providers.chronos.verify import get_fire_verifier
 
@@ -888,7 +891,9 @@ async def cron_fire_webhook(request: Request):
     if not profile:  # job is gone (cancelled / completed): 200 so NAS does not retry
         return JSONResponse({"status": "gone", "job_id": job_id}, status_code=200)
 
-    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth)
+    # The slot NAS armed this fire for: the gateway refuses a redelivery of a slot a run already took.
+    fire_at = body.get("fire_at") if isinstance(body.get("fire_at"), str) else None
+    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth, **({"fire_at": fire_at} if fire_at else {}))
     if forwarded is None:
         # Stamp the miss on the job record (last_fire_error) so the dead hop is
         # visible in `cronjob list` / the dashboard. Best-effort: visibility
@@ -899,10 +904,9 @@ async def cron_fire_webhook(request: Request):
                 profile,
                 "note_fire_forward_failure",
                 job_id,
-                "scheduled fire could not be forwarded to the gateway "
-                "api_server (127.0.0.1 loopback unreachable); the gateway "
-                "process may be down or its api_server adapter not bound "
-                "(missing API_SERVER_KEY)",
+                "scheduled fire could not be handed to the gateway (its "
+                "control socket did not answer); the gateway process may be "
+                "down, restarting or still starting",
             )
         except Exception:
             _log.debug("could not stamp last_fire_error for %s", job_id, exc_info=True)

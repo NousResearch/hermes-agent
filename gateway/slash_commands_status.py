@@ -60,6 +60,16 @@ def _transcript_estimate(history) -> tuple[int, int]:
     return estimate_messages_tokens_rough(msgs), len(msgs)
 
 
+def _lookup_failure_reply(result) -> str | None:
+    """The one /billing verdict for a billing lookup (credits view or subscription state): an outage →
+    retry, a refused/missing credential → sign in again, else None (render the result). ``None`` is a
+    crash inside the lookup, which is not a logout."""
+    from hermes_cli.nous_billing import BillingLookupFailure
+    if result is None or result.failure is BillingLookupFailure.RETRYABLE:
+        return t("gateway.topup.billing_unreachable")
+    return None if result.logged_in else t("gateway.credits.not_logged_in")
+
+
 async def _quiet(call, default=None):
     """Await ``call()`` fail-open: any exception (sync or in the awaitable) yields *default*."""
     try:
@@ -79,20 +89,24 @@ def history_unreadable() -> str:
     return t("gateway.shared.history_unreadable")
 
 
-def _configured_provider() -> str:
-    """``model.provider`` from the gateway config ("" when unset)."""
-    from gateway.run import _load_gateway_config
-    user_config = _load_gateway_config()
-    model_cfg = user_config.get("model", {}) if isinstance(user_config, dict) else {}
-    return _clean_str(model_cfg.get("provider")) if isinstance(model_cfg, dict) else ""
-
-
 def _quiet_sync(call, default=None):
     """Sync twin of ``_quiet``."""
     try:
         return call()
     except Exception:
         return default
+
+
+# The session-row fields /status reads: the route fallback, the token total and the title.
+_STATUS_ROW_FIELDS = ("model", "billing_provider", "title", "input_tokens", "output_tokens", "cache_read_tokens",
+                      "cache_write_tokens", "reasoning_tokens")
+
+
+def _route_usage_row(usage) -> dict:
+    """A ``RouteUsage`` as the persisted-route dict /status and /usage read."""
+    return {"model": usage.route.model, "billing_provider": usage.route.billing_provider,
+            "billing_base_url": usage.route.billing_base_url, "billing_mode": usage.route.billing_mode,
+            "api_call_count": usage.api_call_count}
 
 
 def _status_model_route(
@@ -260,6 +274,10 @@ def _usage_agent_stats_lines(agent) -> list[str]:
                        total=_fmt(ctx.context_length), pct=f"{mark}{pct:.0f}") + agent_context_suffix(agent))
     if ctx.compression_count:
         lines.append(t("gateway.usage.label_compressions", count=ctx.compression_count))
+    from agent.prompt_cache_clock import render_prompt_cache_state
+    from gateway.session_usage import safe_warm_until
+    if state := render_prompt_cache_state(safe_warm_until(agent)):
+        lines.append(t("gateway.usage.label_prompt_cache", state=state))
     return lines
 
 
@@ -277,9 +295,12 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
-        """Handle /status command."""
+        """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
+        egress proxy status (what /egress showed), never the session's status."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         source = event.source
+        if self._check_slash_access(source, "status") and not self._check_slash_access(source, "status-egress"):
+            return await asyncio.to_thread(self._egress_status_text, source)
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
         # Keep the sentinel distinct: a starting/pending run is not a usable agent for
@@ -360,7 +381,29 @@ class GatewayStatusCommandsMixin:
                   session_key=self._redact_matrix_session_key(session_key)),
             ]
         lines += ["", t("gateway.status.platforms", platforms=', '.join(p.value for p in self.adapters))]
+        lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
+
+    def _status_egress_lines(self, source) -> list[str]:
+        """What /egress shows, under the owning profile (slash dispatch does not bind it on a
+        multiplexed runner); empty when that profile never set the egress proxy up or the caller
+        lacks the ``status-egress`` permission."""
+        from hermes_cli.status_report import egress_status_lines
+        if self._check_slash_access(source, "status-egress"):
+            return []
+        try:
+            with self._profile_scope_for_source(source):
+                return egress_status_lines()
+        except Exception:
+            logger.debug("/status egress section failed", exc_info=True)
+            return []
+
+    def _egress_status_text(self, source) -> str:
+        """The egress proxy status under the owning profile: /status's answer to a caller admitted by
+        ``status-egress`` alone (what /egress showed)."""
+        from hermes_cli.proxy_cli import format_status_text
+        with self._profile_scope_for_source(source):
+            return format_status_text()
 
     def _status_next_turn_route(self, source, session_key) -> tuple[str, str]:
         """``(model, provider)`` the next turn resolves for this session, from the turn's own resolver
@@ -385,18 +428,18 @@ class GatewayStatusCommandsMixin:
         Token totals come from the SQLite session DB, not SessionStore: run_agent.py persists per-turn
         token deltas into sessions_db, never into SessionEntry (its total_tokens is always 0).
         """
-        db = self._session_db
-        if not db:
+        store = self.persistence
+        if store is None:
             return None, {}, 0, {}
-        title = await _quiet(lambda: db.get_session_title(session_id))
-        row = await _quiet(lambda: db.get_session(session_id))
-        session_row = row if isinstance(row, dict) else {}
+        title = await _quiet(lambda: store.aio.sessions.get_title(session_id))
+        row = await _quiet(lambda: store.aio.sessions.get(session_id))
+        session_row = {field: getattr(row, field) for field in _STATUS_ROW_FIELDS} if row is not None else {}
         db_total_tokens = sum(
             _int_value(session_row.get(k))
             for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
         )
-        route = await _quiet(lambda: db.get_recent_session_model_route(session_id))
-        return title, session_row, db_total_tokens, route if isinstance(route, dict) else {}
+        route = await _quiet(lambda: store.aio.usage.recent_route(session_id))
+        return title, session_row, db_total_tokens, _route_usage_row(route) if route is not None else {}
 
     @staticmethod
     def _redact_matrix_session_key(session_key: str) -> str:
@@ -466,9 +509,9 @@ class GatewayStatusCommandsMixin:
         context_length = _n(ctx, "context_length")
         suffix = agent_context_suffix(agent) if context_length else ""
         model_name = _clean_str(getattr(agent, "model", "")) if agent is not None else ""
-        if not model_name and self._session_db:
-            row = await _quiet(lambda: self._session_db.get_session(session_entry.session_id))
-            model_name = _clean_str(row.get("model", "")) if isinstance(row, dict) else ""
+        if not model_name and (store := self.persistence) is not None:
+            row = await _quiet(lambda: store.aio.sessions.get(session_entry.session_id))
+            model_name = _clean_str(row.model or "") if row is not None else ""
         if not context_length:
             resolved = await self._resolve_route_context(source, model_name)
             if resolved is not None:
@@ -498,7 +541,7 @@ class GatewayStatusCommandsMixin:
     async def _handle_agents_command(self, event: MessageEvent) -> str:
         """Handle /agents command - list active agents and running tasks."""
         from gateway.run import _AGENT_PENDING_SENTINEL
-        from tools.process_registry import format_uptime_short, process_registry
+        from terminal_backends.process_registry import format_uptime_short, process_registry
         now = time.time()
         current_session_key = self._session_key_for_source(event.source)
         agent_rows: list[dict] = []
@@ -521,7 +564,7 @@ class GatewayStatusCommandsMixin:
         # Background (async) delegations — delegate_task(background=true).
         # Live per-child activity comes from the registry's progress sampler (#51690): api calls, current
         # tool, seconds since last activity.
-        from tools.async_delegation import list_async_delegations
+        from agent.subagents.background import list_async_delegations
         delegations = [d for d in _quiet_sync(list_async_delegations, [])
                        if d.get("status") in ("running", "stalling", "finalizing")]
 
@@ -553,10 +596,10 @@ class GatewayStatusCommandsMixin:
     async def _handle_topup_command(self, event: MessageEvent) -> str:
         """Handle /topup -- show the Nous balance and hand off to the portal. Does NOT charge, confirm,
         or track payment (that happens in the browser; the next /topup shows the new balance)."""
-        from agent.account_usage import build_credits_view
+        from agent.account_usage_nous import build_credits_view
         view = await _quiet(lambda: asyncio.to_thread(build_credits_view, markdown=True))
-        if view is None or not view.logged_in:
-            return t("gateway.credits.not_logged_in")
+        if (reply := _lookup_failure_reply(view)) is not None:
+            return reply
         # Drop the helper's 📈 header; we print our own.
         lines = [t("gateway.topup.header")] + [ln for ln in view.balance_lines if not ln.lstrip().startswith("📈")]
         if view.identity_line:
@@ -564,6 +607,26 @@ class GatewayStatusCommandsMixin:
         if view.topup_url:
             lines += ["", t("gateway.topup.portal_link", url=view.topup_url), t("gateway.topup.hint")]
         return "\n".join(lines)
+
+    async def _handle_billing_command(self, event: MessageEvent) -> str:
+        """Handle /billing: bare and ``topup`` are /topup; ``upgrade`` links the plan page (a chat has no plan screen)."""
+        sub = (event.get_command_args() or "").strip().lower()
+        routes = {"": self._handle_topup_command, "topup": self._handle_topup_command,
+                  "upgrade": self._billing_upgrade_reply}
+        route = routes.get(sub)
+        return t("gateway.topup.billing_usage") if route is None else await route(event)
+
+    async def _billing_upgrade_reply(self, event: MessageEvent) -> str:
+        from agent.subscription_view import build_subscription_state, subscription_manage_url
+        state = await _quiet(lambda: asyncio.to_thread(build_subscription_state))
+        if (reply := _lookup_failure_reply(state)) is not None:
+            return reply
+        if state.context == "team":  # team plans belong to the org; there is no personal plan to change
+            org = state.org_name or t("cli.subscription.a_team_org")
+            return "\n".join((t("cli.subscription.team_header"), t("gateway.topup.team_account", org=org),
+                              t("cli.subscription.personal_note")))
+        url = subscription_manage_url(state)
+        return t("gateway.topup.upgrade_link", url=url) if url else t("gateway.credits.not_logged_in")
 
     def _context_breakdown_block(self, agent, source, expanded: bool) -> list[str]:
         """/context per-category block (plain text, chars/4 estimate, same engine as /usage).
@@ -641,13 +704,16 @@ class GatewayStatusCommandsMixin:
         provider, base_url, api_key = (
             getattr(agent, k, None) if agent else None for k in ("provider", "base_url", "api_key")
         )
-        if not provider and getattr(self, "_session_db", None) is not None:
+        if not provider and getattr(self, "persistence", None) is not None:
             provider, base_url = await self._persisted_billing_route(source)
         if not provider:
-            # Fresh or evicted session with no persisted route (e.g. /usage right after login):
-            # fall back to the configured provider, as /status does, so account limits such as
-            # Codex subscription windows still render from on-disk credentials (#15167).
-            provider = await _quiet(lambda: asyncio.to_thread(_configured_provider)) or None
+            # Fresh or evicted session with no persisted route (e.g. /usage right after login): the
+            # route its first turn resolves (``provider: auto`` is the saved login), so account limits
+            # such as Codex subscription windows render from on-disk credentials (#15167).
+            _model, route = await _quiet(lambda: asyncio.to_thread(
+                self._resolve_session_agent_runtime, source=source, session_key=session_key, fallback=False,
+            ), (None, {}))
+            provider, base_url, api_key = (route.get(k) or None for k in ("provider", "base_url", "api_key"))
         if wants_reset:
             if str(provider or "").strip().lower() != "openai-codex":
                 return t("gateway.usage.reset_wrong_provider")
@@ -666,15 +732,14 @@ class GatewayStatusCommandsMixin:
             render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []
         )
 
-        # Nous credits + monthly-grant gauge (shared with CLI/TUI). Gates on "a Nous account is
-        # logged in" — NOT the inference provider — so a Nous user inferring elsewhere still sees
-        # a balance. Fail-open: never break /usage.
-        from agent.account_usage import nous_credits_lines
+        # The Nous section (shared with CLI/TUI) after the provider's block, whenever Nous is signed in;
+        # its top-up lines only on a Nous route. Fail-open: never break /usage.
+        from agent.account_usage_nous import nous_usage_lines
+        from agent.billing_links import is_nous_inference_route
         credits_state = getattr(agent, "_credits_state", None) if agent else None
-        credits_lines = await _quiet(
-            lambda: asyncio.to_thread(nous_credits_lines, markdown=True, credits_state=credits_state),
-            [],
-        )
+        nous_route = is_nous_inference_route(provider or "", base_url or "")
+        credits_lines = await _quiet(lambda: asyncio.to_thread(
+            nous_usage_lines, nous_route=nous_route, markdown=True, credits_state=credits_state), [])
         # Window plans: a chat's /topup has no Keep going control, so point the setting at the Portal.
         from agent.plan_limits import portal_wording
         credits_lines = [portal_wording(line) for line in credits_lines]
@@ -718,12 +783,12 @@ class GatewayStatusCommandsMixin:
         """``(provider, base_url)`` from the SessionDB row / most recent route when no agent is resident."""
         async def _rows():
             entry = await self.async_session_store.get_or_create_session(source)
-            persisted = await self._session_db.get_session(entry.session_id) or {}
-            route = await self._session_db.get_recent_session_model_route(entry.session_id)
-            return persisted, route if isinstance(route, dict) else {}
-        persisted, recent = await _quiet(_rows, ({}, {}))
-        row = recent if recent.get("billing_provider") else persisted
-        return row.get("billing_provider"), row.get("billing_base_url")
+            store = self.persistence
+            return await store.aio.sessions.get(entry.session_id), await store.aio.usage.recent_route(entry.session_id)
+        persisted, recent = await _quiet(_rows, (None, None))
+        if recent is not None and recent.route.billing_provider:
+            return recent.route.billing_provider, recent.route.billing_base_url
+        return (persisted.billing_provider, persisted.billing_base_url) if persisted is not None else (None, None)
 
     async def _handle_insights_command(self, event: MessageEvent) -> str:
         """Handle /insights [N | --days N] [--source S] -- usage insights and analytics."""
@@ -746,19 +811,18 @@ class GatewayStatusCommandsMixin:
                 days = int(flag) if flag.isdigit() else days
                 i += 1
         try:
-            from hermes_state_registry import acquire
             from agent.insights import InsightsEngine
 
             def _run_insights():
-                db = acquire()
+                from persistence_assembly import open_persistence, profile_scope
+                store = open_persistence(profile_scope(), eager=True)
                 try:
-                    engine = InsightsEngine(db)
+                    engine = InsightsEngine(store, persistence=store)
                     return engine.format_gateway(engine.generate(days=days, source=source))
                 finally:
-                    from hermes_state_registry import release_or_close
-                    release_or_close(db)
+                    store.close()
 
-            # Not a bare hop: ``SessionDB()`` resolves ``get_hermes_home()`` at call time, a
+            # Not a bare hop: ``profile_scope()`` resolves ``get_hermes_home()`` at call time, a
             # contextvar set by ``_profile_runtime_scope``; a default-executor hop starts with an
             # EMPTY context and would read the DEFAULT profile's state.db.
             return await self._run_in_executor_with_context(_run_insights)

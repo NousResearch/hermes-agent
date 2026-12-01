@@ -89,6 +89,17 @@ _ENV_RECREATED_NOTE = (
 )
 
 
+def _cwd_fallback_note(fallback: Any) -> str | None:
+    """Model-facing notice that the working directory was gone and the command ran elsewhere."""
+    if not isinstance(fallback, dict) or not fallback.get("used"):
+        return None
+    return (
+        f"Working directory {fallback.get('requested')} no longer exists or is not accessible; "
+        f"this command ran in {fallback['used']} instead, so relative paths resolved there. "
+        "Check where you are before anything destructive and `cd` to the intended directory explicitly."
+    )
+
+
 def _interpret_exit_code(command: str, exit_code: int) -> str | None:
     """Note for a non-zero exit code that is informational rather than an
     error (grep=1 "no matches", diff=1 "files differ", signal deaths), so the
@@ -116,7 +127,7 @@ def _interpret_exit_code(command: str, exit_code: int) -> str | None:
 def _sudo_annotations(command: str, output: str, env_type: str) -> tuple[str, bool, bool]:
     """Sudo failure handling -> (output, auth_failed, cache_cleared)."""
     import tools.terminal_tool as tt
-    from tools.terminal_tool_sudo import (
+    from terminal_backends.sudo import (
         _handle_sudo_failure, _invalidate_cached_sudo_on_auth_failure, _no_sudo_user,
         _sudo_wrong_password_failure,
     )
@@ -138,7 +149,7 @@ def _apply_output_transform_hook(command, output, returncode, task_id, env_type)
     Replacements are still subject to the output limit applied afterwards."""
     with _quiet("transform_terminal_output hook"):
         from hermes_cli.lifecycle import invoke_hook
-        from tools.approval_context import _approval_tool_call_id
+        from approval.context import _approval_tool_call_id
         # Concurrent terminal calls in one turn must gate per call, not collapse into one;
         # an empty id is treated as "no identity" by the hook gate.
         results = invoke_hook("transform_terminal_output", command=command, output=output,
@@ -149,8 +160,8 @@ def _apply_output_transform_hook(command, output, returncode, task_id, env_type)
 
 
 def _truncate_head_tail(output: str) -> str:
-    from tools.tool_output_limits import get_max_bytes
-    from tools.tool_output_truncate import truncate_head_tail
+    from tools.results import get_max_bytes
+    from tools.results import truncate_head_tail
     return truncate_head_tail(output, get_max_bytes())
 
 
@@ -176,7 +187,7 @@ def _redact_spill_file(path, total_chars, command) -> list[tuple[str, Any]]:
     try:
         from agent.redact import redact_terminal_output
         from tools.ansi_strip import strip_ansi
-        from tools.spill_safety import write_text_exclusive
+        from utils.spill_safety import write_text_exclusive
         raw_spill = Path(path).read_text(encoding="utf-8-sig", errors="replace")
         # lstat-checked unlink + exclusive create: the redacted copy can't
         # be diverted through a symlink planted since the collector's write.
@@ -262,6 +273,7 @@ def finalize_foreground_result(
     optional_fields: list[tuple[str, Any]] = [
         ("cwd", changed_cwd),
         ("environment_recreated", _ENV_RECREATED_NOTE if result.get("environment_recreated") else None),
+        ("cwd_fallback", _cwd_fallback_note(result.get("cwd_fallback"))),
         *_redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), command),
         ("verification_evidence", _verification_evidence(
             command, command_cwd, session_id or task_id or effective_task_id or "default",

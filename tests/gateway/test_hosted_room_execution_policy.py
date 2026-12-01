@@ -22,7 +22,7 @@ from gateway.hosted_room_peer import (
     issue_room_grant,
     verify_room_grant,
 )
-from tools import approval_context
+from approval import context as approval_context
 from tui_gateway.hosted_room_peer_http import PeerRunsHTTPError
 from tui_gateway.hosted_room_service import _RouteStatusPeerClient
 
@@ -207,7 +207,7 @@ def test_room_agent_uses_target_policy_toolsets_and_turn_limit(monkeypatch):
         lambda *_: {"terminal", "file", "web"},
     )
     adapter = APIServerAdapter(PlatformConfig(enabled=True))
-    monkeypatch.setattr(adapter, "_ensure_session_db", lambda: None)
+    monkeypatch.setattr(adapter, "_ensure_store", lambda: None)
 
     adapter._create_agent(
         session_id="room-session",

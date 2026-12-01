@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shutil
@@ -333,6 +334,37 @@ def _safe_directory_cache_key(env: Mapping[str, str]) -> tuple:
 _safe_directory_cache: dict[tuple, list[str]] = {}
 
 
+def _git_resolver():
+    """Import ``hermes_platform.resolver.git`` lazily; returns None during cold bootstrap
+    when ``hermes_platform`` is not yet on ``sys.path``."""
+    try:
+        from hermes_platform.resolver import git as git_resolver
+        return git_resolver
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.split(".", 1)[0] == "hermes_platform":
+            return None
+        raise
+
+
+def _git_usable(env: Mapping[str, str] | None = None) -> bool:
+    resolver = _git_resolver()
+    return True if resolver is None else resolver.resolve_usable_git(env) is not None
+
+
+def _git_argv0_unusable(
+    argv: Sequence[str],
+    env: Mapping[str, str] | None = None,
+    *,
+    cwd: str | os.PathLike[str] | None = None,
+) -> bool:
+    if not argv:
+        return False
+    resolver = _git_resolver()
+    if resolver is None:
+        return False
+    return resolver.is_git_command(argv[0], cwd=cwd) and not resolver.is_usable_git_command(argv[0], env, cwd=cwd)
+
+
 def _user_safe_directories(base_env: Mapping[str, str]) -> list[str]:
     """The user's configured ``safe.directory`` values, in git's own effective order.
 
@@ -352,6 +384,8 @@ def _user_safe_directories(base_env: Mapping[str, str]) -> list[str]:
     marker, either of which would resurrect a revoked wildcard and widen trust. ``-z`` keeps a
     value containing whitespace or a newline as the single entry git reads it as.
     """
+    if not _git_usable(base_env):
+        return []
     cache_key = _safe_directory_cache_key(base_env)
     cached = _safe_directory_cache.get(cache_key)
     if cached is not None:
@@ -532,6 +566,8 @@ def noninteractive_repo_git_env(
     bounded and fail-closed: if filter discovery cannot be trusted, callers skip the
     automatic git operation instead of running with only partial hardening.
     """
+    if not _git_usable(base):
+        return None
     env = noninteractive_git_env(base)
     # bounded_probe_run, not subprocess.run: Windows' post-timeout communicate() can deadlock and
     # a bare spawn flashes a console. (Not bounded_git_probe: rc 1 = "no filters" is a verdict.)
@@ -682,6 +718,17 @@ def pid_exists_stdlib(pid: int) -> bool:
     except OSError:  # ProcessLookupError included
         return False
     return True
+
+
+def process_start_time_stdlib(pid: int) -> int | None:
+    """``/proc/<pid>/stat`` field 22 (start time in clock ticks since boot), stdlib only; None
+    without /proc (macOS, Windows) or when the process is gone. ``gateway.status``'s start-time
+    fingerprint reads the same field first, so the two agree on Linux."""
+    try:
+        # Field 22 counted after comm's last ")": comm may hold spaces or non-UTF-8 bytes.
+        return int(Path(f"/proc/{int(pid)}/stat").read_bytes().rsplit(b")", 1)[1].split()[19])
+    except (IndexError, ValueError, OSError):
+        return None
 
 
 def _process_start_time(pid: int) -> int | None:
@@ -835,11 +882,15 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
 def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
-    raise_on_spawn_failure: bool = False, input: str | None = None,
+    raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False,
 ) -> subprocess.CompletedProcess[str] | None:
     """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)`` for fail-open probes.
 
     ``input`` is written to the child's stdin (closed afterwards); without it stdin is ``DEVNULL``.
+
+    ``owned=True`` (POSIX) hands the probe's process group to the owner-death supervisor until it
+    finishes, so a probe still running when this process exits (one started from a daemon thread,
+    abandoned by a ``/exit``) dies with it instead of reparenting to init with its helpers.
 
     Returns a ``CompletedProcess`` when the child finished within *timeout* (any exit code), or
     ``None`` on spawn failure or timeout. With ``raise_on_spawn_failure=True`` the ``Popen``
@@ -853,6 +904,10 @@ def bounded_probe_run(
     ``Get-CimInstance Win32_Process`` gateway scan hit exactly this during ``hermes update`` on slow-WMI
     machines (#87134); the git probes hit it first (#68609 / #66037).
     """
+    if _git_argv0_unusable(argv, env, cwd=cwd):
+        if raise_on_spawn_failure:
+            raise FileNotFoundError(errno.ENOENT, "git is unavailable", os.fspath(argv[0]))
+        return None
     # detached-spawn: ok — awaited probe; a timeout or failure tree-kills its group (kill_and_drain)
     _popen_kwargs: dict = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {"process_group": 0}
     job = None
@@ -872,6 +927,11 @@ def bounded_probe_run(
         if raise_on_spawn_failure:
             raise
         return None
+    owned = owned and not IS_WINDOWS
+    if owned:
+        from hermes_cli.process_identity import own_process_groups, release_process_group_once_empty
+
+        own_process_groups([proc.pid])
     try:
         stdout, stderr = proc.communicate(input=input, timeout=timeout)
     except Exception:
@@ -879,9 +939,14 @@ def bounded_probe_run(
         # drain bounded — leaving it running would leak the suspended-descendant class this guards.
         _close_job(job)
         kill_and_drain(proc, 1)
+        if owned:
+            release_process_group_once_empty(proc.pid, proc=proc)
         return None
     # The probe exited on its own; anything it left behind (`&` jobs) goes with the job.
     _close_job(job)
+    if owned:
+        # A member it left running keeps the group covered, so it still dies with us.
+        release_process_group_once_empty(proc.pid, proc=proc, timeout=0)
     return subprocess.CompletedProcess(list(argv), proc.returncode, stdout, stderr)
 
 
@@ -933,6 +998,8 @@ def bounded_git_probe(argv: Sequence[str], *, timeout: float, env: Mapping[str, 
     openai/codex#36793). ``process_group`` only changes which group the child belongs to; it does not detach
     the terminal or alter the fast path.
     """
+    if _git_argv0_unusable(argv, env):
+        return ""
     result = bounded_probe_run(argv, timeout=timeout, env={**(env or noninteractive_git_env()), **NO_LAZY_FETCH_ENV})
     if result is None or result.returncode != 0:
         return ""

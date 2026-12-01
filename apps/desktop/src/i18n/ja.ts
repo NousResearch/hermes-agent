@@ -3,6 +3,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introJa } from './intro-ja'
+import { jaApproval } from './ja_approval'
 import { jaBoot } from './ja_boot'
 import { jaCatalog, jaSkillDeepLink } from './ja_catalog'
 import { jaClarify } from './ja_clarify'
@@ -12,6 +13,7 @@ import { jaErrorCodes } from './ja_error_codes'
 import { jaErrorLayers } from './ja_error_layers'
 import { jaFirstRun } from './ja_first_run'
 import { jaGatewayHost } from './ja_gateway_host'
+import { jaInbox } from './ja_inbox'
 import { jaLocalModels } from './ja_local_models'
 import { jaMemoryLayers } from './ja_memory_layers'
 import { jaModelMenu } from './ja_model_menu'
@@ -43,6 +45,7 @@ export const jaOverrides = {
     close: '閉じる'
   },
   sharedMetrics: jaSharedMetrics,
+  inbox: jaInbox,
   firstRun: jaFirstRun,
   intro: introJa,
   sessionImport: jaConnectors.sessionImport,
@@ -187,6 +190,14 @@ export const jaOverrides = {
       approvalTitleNamed: session => `承認が必要です — ${session}`,
       approveAction: '承認',
       rejectAction: '拒否',
+      accessTitle: 'フォルダーアクセスが必要です',
+      accessTitleNamed: session => `フォルダーアクセスが必要です — ${session}`,
+      accessReadBody: folder => `読み取り専用: ${folder}`,
+      accessReadWriteBody: folder => `読み取り/書き込み: ${folder}`,
+      networkTitle: 'サイトへのアクセスが必要です',
+      networkTitleNamed: session => `サイトへのアクセスが必要です — ${session}`,
+      allowAction: '許可',
+      denyAction: '拒否',
       inputTitle: '入力が必要です',
       inputTitleNamed: session => `入力が必要です — ${session}`,
       inputBody: 'Hermes が応答を待っています。',
@@ -389,6 +400,8 @@ export const jaOverrides = {
       mcp: 'MCP',
       archivedChats: 'アーカイブ済みチャット',
       sessions: 'セッション',
+      backup: 'バックアップと移行',
+      backupOnly: 'バックアップ',
       about: '情報',
       billing: '請求',
       notifications: '通知',
@@ -1340,10 +1353,7 @@ export const jaOverrides = {
       searching: '検索中…',
       noResults: '一致するスキルがハブにありません。',
       installed: 'インストール済み',
-      installStarted: name => `「${name}」をインストール中…`,
-      pickerBrowse: 'ハブ全体を見る',
-      pickerHide: 'ハブのブラウザーを隠す',
-      pickerHint: 'スキルの「+ Add to this Agent」を押すと、インストールされて上の一覧に表示されます。'
+      installStarted: name => `「${name}」をインストール中…`
     },
     tabSkills: 'スキル',
     tabToolsets: 'ツールセット',
@@ -1606,6 +1616,20 @@ export const jaOverrides = {
   },
 
   messaging: {
+    catalog: {
+      sectionTitle: 'インストール可能',
+      badges: { official: '公式', verified: '検証済み' },
+      notInstalled: '未インストール',
+      intro: (name: string) => `${name} は Hermes カタログのプラグインです。インストールすると有効になり、ここで認証情報を入力できます。`,
+      disclosure: '開示:',
+      install: 'インストール',
+      installing: 'インストール中…',
+      installed: (name: string) => `${name} をインストールしました`,
+      installedDetail: '認証情報を入力して接続してください。',
+      installFailed: (name: string) => `${name} をインストールできませんでした`,
+      lazyOff: 'プラグインの自動インストールがオフ (security.allow_lazy_installs) のため、ここからはインストールしません。',
+      runCommand: 'ターミナルでインストール:',
+    },
     search: 'メッセージングを検索...',
     statusFilter: {
       all: 'すべて',
@@ -1853,6 +1877,8 @@ export const jaOverrides = {
     remoteOverride: {
       menuItem: 'リモートホストに接続…',
       badge: (host: string) => `${host} で実行中`,
+      runHere: 'このコンピューターで実行…',
+      sandboxed: 'サンドボックス化',
       title: (profile: string) => `${profile} をリモートホストに接続`,
       description: 'このプロファイルのセッションは、このパソコンではなく指定したリモートの Hermes で実行されます。',
       urlLabel: 'リモートアドレス',
@@ -2213,7 +2239,8 @@ export const jaOverrides = {
       capabilities: 'スキルとツール',
       messaging: 'メッセージング',
       artifacts: 'アーティファクト',
-      cron: 'スケジュール済みジョブ'
+      cron: 'スケジュール済みジョブ',
+      inbox: '受信トレイ'
     },
     searchAria: 'セッションを検索',
     searchPlaceholder: 'セッションを検索…',
@@ -2303,7 +2330,10 @@ export const jaOverrides = {
 
   composer: {
     message: 'メッセージ',
-    wakingProfile: profile => `${profile} を起動中…`,
+    switchingProfile: profile => `${profile} に切り替え中…`,
+    switchingProfileSlow: 'まだ接続中です。今送信したメッセージは接続を待ってからこのエージェントに届きます。',
+    switchProfileFailed: profile => `${profile} に切り替えられませんでした`,
+    willSendTo: profile => `${profile} に送信します`,
     placeholderStarting: 'Hermes を起動中...',
     placeholderReconnecting: 'Hermes に再接続中…',
     placeholderFollowUp: 'フォローアップを送信',
@@ -2390,24 +2420,18 @@ export const jaOverrides = {
       '/queue': '次のターンのプロンプトを追加、一覧、編集、削除、移動、全消去',
       '/steer': '現在の実行を誘導',
       '/goal': 'このセッションの継続目標を管理',
-      '/heartbeat': 'アイドル時にこのセッションで繰り返すプロンプトを設定',
       '/refine': 'この会話を見直し、学びをメモリやスキルに保存',
       '/review': '独立したサブエージェントに作業のレビューを依頼',
       '/loop': 'このセッションで一定間隔でプロンプトを繰り返す',
       '/plan': '実行せずに .hermes/plans/ に Markdown の実装計画を作成',
       '/moa': 'Mixture of Agents のプリセットで実行し、元のモデルに戻す',
-      '/subgoal': '進行中の目標の追加条件を管理',
       '/status': '現在のセッション状態を表示',
-      '/egress': 'Docker の送信プロキシの状態を表示',
       '/context': 'コンテキスト使用量、内訳、圧縮統計、処理速度を表示',
       '/whoami': 'スラッシュコマンドのアクセス権を表示',
       '/profile': 'アクティブな Hermes プロファイルを切り替え',
-      '/codex-runtime': 'OpenAI/Codex モデルの Codex app-server ランタイムを切り替え',
       '/personality': 'このセッションの人格を切り替え',
-      '/battery': 'ステータスバーのバッテリー表示を切り替え',
       '/timestamps': 'メッセージと /history の時刻表示を切り替え',
       '/diff': '作業ディレクトリの Git 変更を表示',
-      '/focus': 'プロンプトと最終回答のみを表示するフォーカス表示を切り替え',
       '/yolo': 'YOLO を切り替え — 危険なコマンドを自動承認',
       '/approvals': '危険なコマンドの承認モードを表示または設定',
       '/reasoning': '推論の強度と表示を管理',
@@ -2425,8 +2449,6 @@ export const jaOverrides = {
       '/browser': 'エージェントのブラウザーを管理 [connect|disconnect|status]',
       '/palette': 'コマンドパレットを開く',
       '/usage': 'このセッションのトークン使用量を表示',
-      '/subscription': 'Nous のプランを確認し、ブラウザーで変更',
-      '/topup': 'Nous の残高を表示し、請求を管理',
       '/platform': '問題のあるゲートウェイプラットフォームを一時停止、再開、一覧表示',
       '/version': 'Hermes Agent のバージョンを表示',
       '/debug': 'デバッグレポート（バージョン、設定キー名、エラー件数。ログ本文なし）: まずプライバシー通知を表示し、/debug upload でリンクを共有',
@@ -2990,6 +3012,8 @@ export const jaOverrides = {
       messagingPlatforms: 'メッセージングプラットフォーム'
     },
     approvalMode: {
+      perProfile: 'プロファイルごと',
+      perProfileDescription: '承認モードはプロファイルごとに設定されます。変更するには、対象のボットまたはプロファイルを開いてください。',
       title: '承認モード',
       ariaLabel: mode => `承認モード: ${mode}`,
       manual: '手動',
@@ -3020,6 +3044,12 @@ export const jaOverrides = {
       closeCommandCenter: 'コマンドセンターを閉じる',
       openCommandCenter: 'コマンドセンターを開く',
       showTerminal: 'ターミナルを表示',
+      promptCacheLive: 'キャッシュ有効',
+      promptCacheCold: 'キャッシュ切れ',
+      promptCacheLiveTitle: until =>
+        `プロンプトキャッシュは ${until} まで有効です — 次のメッセージで再利用され、安く速く始まります`,
+      promptCacheColdTitle: 'プロンプトキャッシュは期限切れです — 次のメッセージはプロンプト全体を通常料金で再処理します',
+      togglePromptCache: 'プロンプトキャッシュ',
       hideTerminal: 'ターミナルを非表示',
       gateway: 'ゲートウェイ',
       backend: 'バックエンド',
@@ -3409,7 +3439,7 @@ export const jaOverrides = {
         },
         usage_window: {
           title: '含まれる利用量を使い切りました',
-          body: 'プランに含まれる利用量はリセットまで使い切りました。続けるには /topup でクレジットを追加してください。'
+          body: 'プランに含まれる利用量はリセットまで使い切りました。続けるには /billing topup でクレジットを追加してください。'
         }
       },
       errorAuthKinds: {
@@ -3474,21 +3504,7 @@ export const jaOverrides = {
       sendEdited: '編集済みメッセージを送信',
       attachingFile: '添付中…'
     },
-    approval: {
-      gatewayDisconnected: 'Hermes ゲートウェイが接続されていません',
-      sendFailed: '承認応答を送信できませんでした',
-      run: '実行',
-      command: 'コマンド',
-      moreOptions: 'その他の承認オプション',
-      allowSession: 'このセッションで許可',
-      alwaysAllowMenu: '常に許可…',
-      jumpToApproval: '承認が必要',
-      reject: '拒否',
-      alwaysTitle: 'このコマンドを常に許可しますか？',
-      alwaysDescription: pattern =>
-        `これにより "${pattern}" パターンが永続的な許可リスト (~/.hermes/config.yaml) に追加されます。Hermes はこのセッションや将来のセッションで、このようなコマンドについて再度尋ねません。`,
-      alwaysAllow: '常に許可'
-    },
+    approval: jaApproval,
     clarify: jaClarify,
     themePicker: jaThemePicker,
     tool: {

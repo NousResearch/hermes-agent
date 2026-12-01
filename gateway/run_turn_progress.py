@@ -265,7 +265,7 @@ class GatewayTurnProgressMixin:
         from gateway.warning_notifications import render_notification
         status = kwargs.get("status")
         try:
-            from tools.delegate_tool import SUBAGENT_FAILURE_STATUSES, format_subagent_failure_line
+            from agent.subagents.spawn import SUBAGENT_FAILURE_STATUSES, format_subagent_failure_line
             if status in SUBAGENT_FAILURE_STATUSES and ctx._run_still_current():
                 line = format_subagent_failure_line(
                     kwargs.get("goal"), status, error=kwargs.get("summary") or preview,
@@ -1127,10 +1127,11 @@ class GatewayTurnProgressMixin:
             "ttl_ms": notice.ttl_ms, "key": notice.key, "id": notice.id}),
             platform=ctx.source.platform, user_config=ctx.user_config, diagnostic=is_diagnostic_notice(notice))
 
-    def _local_notice_clear_callback_sync(self, key) -> None:
-        """Recovery -> ``notification.clear`` for local viewers (main's TUI payload)."""
+    def _local_notice_clear_callback_sync(self, key, scope=None) -> None:
+        """Recovery -> ``notification.clear`` for local viewers (main's TUI payload); ``scope`` per
+        ``NotificationClearPayload``."""
         if key and self._status_live():
-            self._publish_execution("notification.clear", {"key": str(key)})
+            self._publish_execution("notification.clear", {"key": str(key), **({"scope": scope} if scope else {})})
 
     def _status_live(self) -> bool:
         """Status adapter present and this run is still the current generation."""
@@ -1159,13 +1160,16 @@ class GatewayTurnProgressMixin:
                 # Main's CLI repainted its status-bar title when the auto-title landed.
                 authority, canonical_id, _generation = self._approval_owner
 
-                def republish(title, title_source):
+                async def publish():
                     from gateway.session_contract import SessionRef
-                    from gateway.session_local import local_session_info
-                    ref = SessionRef(getattr(authority, "profile_id", ""), canonical_id)
-                    authority.sessions[canonical_id].event_stream.publish(
-                        canonical_id, local_session_info(authority, ref), event_type="session.info")
-                agent._on_session_title = republish
+                    from gateway.session_local import publish_local_session_info
+                    publish_local_session_info(authority, SessionRef(getattr(authority, "profile_id", ""), canonical_id))
+
+                # Read and publish on the owner loop, like every other session.info publisher: read on
+                # the title thread, a snapshot from before a model pick could be stamped after it and
+                # land last, and viewers accept it (it names the current generation).
+                agent._on_session_title = lambda title, title_source: self._schedule(
+                    publish(), "Local session title republish failed to schedule")
                 return
             runner = self._runner
             source = runner._recover_discord_auto_thread_source(ctx.source, ctx.session_key)

@@ -17,7 +17,6 @@ from agent.interrupt_control import InterruptControlMixin
 from tools import context as interrupt_mod
 from tools.process_registry import process_registry
 from tools.terminal_tool import terminal_tool
-from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -89,18 +88,27 @@ def test_yielded_output_gets_the_completed_result_processing(tmp_path, monkeypat
     in a completed result: the early return used to hand back the raw capture (#160036)."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    from tools.environments import base_output
+
     secret = "sk-proj-" + "Zq8xR2vT9mW4nB7kL1pS6dF3hJ0cY5gA"
-    printed = tmp_path / "printed"
+    captured = threading.Event()
+    real_append = base_output._BoundedOutputCollector.append
+
+    def append(self, text):  # the real collector, plus a signal once the secret is in its buffer
+        real_append(self, text)
+        if secret in text:
+            captured.set()
+
+    monkeypatch.setattr(base_output._BoundedOutputCollector, "append", append)
     res = {}
 
     def worker():
         res["result"] = json.loads(terminal_tool(
-            f"printf '\\033[31mkey {secret}\\033[0m\\n'; touch {printed}; sleep 60",
-            task_id="yield-redact", timeout=90))
+            f"printf '\\033[31mkey {secret}\\033[0m\\n'; sleep 60", task_id="yield-redact", timeout=90))
 
     t = threading.Thread(target=worker, daemon=True)
     t.start()
-    wait_until(printed.exists, timeout=15, what="the command printed its secret")
+    assert captured.wait(timeout=15), "the output collector never received the secret"
     interrupt_mod.request_yield(t.ident)
     t.join(timeout=15)
     assert not t.is_alive(), "terminal tool still blocked on the command after the yield request"

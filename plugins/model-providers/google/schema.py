@@ -72,9 +72,12 @@ def sanitize_gemini_schema(schema: Any) -> dict[str, Any]:
     if not isinstance(schema, dict):
         return {}
     cleaned: dict[str, Any] = {}
-    if "oneOf" in schema and "anyOf" not in schema:
-        # The Schema subset has no oneOf; dropping it lost the branch-only ``items``. On a
-        # tool-argument schema, anyOf is the faithful relaxation (the handler still validates).
+    raw_type = schema.get("type")
+    is_array = raw_type == "array" or (isinstance(raw_type, list) and "array" in raw_type)
+    if "oneOf" in schema and "anyOf" not in schema and is_array and "items" not in schema:
+        # The Schema subset has no oneOf; dropping it lost this array's only ``items``. Read it as
+        # anyOf (a faithful relaxation; the handler still validates) for that shape alone: any other
+        # oneOf keeps being dropped, since its branches may hold bare arrays Gemini also rejects.
         schema = {("anyOf" if key == "oneOf" else key): value for key, value in schema.items()}
     for key, value in schema.items():
         if key not in _GEMINI_SCHEMA_ALLOWED_KEYS:

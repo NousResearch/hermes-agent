@@ -76,3 +76,12 @@ def test_array_with_items_only_in_union_branches_ships_items_on_every_array(unio
     assert [b["items"]["type"] for b in out["anyOf"]] == ["string", "integer"]
     assert out["description"] == "ids" and "type" not in out
     assert all("items" in node for node in _array_nodes(out))
+
+
+def test_other_oneof_unions_keep_their_previous_wire_shape():
+    """A oneOf that is not an items-less array's item union is still dropped, as on main: its
+    branches can hold a bare array, which Gemini rejects (Greptile on #162136)."""
+    value = {"description": "path or paths", "oneOf": [{"type": "string"}, {"type": "array"}]}
+    tools = [{"type": "function", "function": {"name": "probe", "parameters": {"type": "object", "properties": {"v": value}}}}]
+    out = _translate_tools_to_gemini(tools)[0]["functionDeclarations"][0]["parameters"]["properties"]["v"]
+    assert out == {"description": "path or paths"}

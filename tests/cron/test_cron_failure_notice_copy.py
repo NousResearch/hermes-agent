@@ -130,6 +130,19 @@ def test_source_shapes_stay_local_while_real_provider_failures_keep_their_notice
         JOB, "RuntimeError: HTTP 401: User not found.")
 
 
+def test_script_output_quoting_the_preflight_marker_is_still_a_script_failure(monkeypatch, tmp_path):
+    """Only the preflight puts ``[blocked_config]`` at the head of the error; captured script output
+    that merely contains it must not take the preflight notice, which echoes the error text."""
+    _no_chain(monkeypatch)
+    monkeypatch.setattr(scheduler, "_upsert_incident_for_failure", lambda *a, **kw: (False, None))
+    monkeypatch.setattr(scheduler, "_failure_streak_nudge", lambda job: "")
+    error = "Script exited with code 1\nstderr:\n[blocked_config] curl -u user:secret-token failed"
+    text, blocked, *_ = _compose_run_delivery(
+        JOB, success=False, error=error, final_response="", output_file=tmp_path / "o.md")
+    assert blocked is False and "No model was invoked" in text, text
+    assert "secret-token" not in text, text
+
+
 def test_blocked_config_notice_says_it_did_not_run_and_will_self_heal():
     text, blocked, *_ = _compose_run_delivery(
         JOB, success=False, error="[blocked_config] provider credential missing: no key",

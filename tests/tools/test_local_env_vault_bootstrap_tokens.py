@@ -148,7 +148,8 @@ class _RenamableVaultSource(_PluginVaultSource):
 def test_profile_scoped_and_renamed_tokens_never_reach_other_children(monkeypatch, tmp_path):
     """Another profile's plugin source (registered under that profile's scope) and a token the
     profile's ``secrets:`` config renames are bootstrap tokens too: no credentialed child of an
-    unrelated process gets them, while the home's own credentialed child keeps the renamed one."""
+    unrelated process gets them, while the home's own credentialed child keeps the renamed one.
+    The scrub never calls into the other profile's source, so its exited plugin host cannot fail it."""
     import agent.secret_sources.registry as reg
     from hermes_constants import get_hermes_home, hermes_home_key
 
@@ -158,6 +159,10 @@ def test_profile_scoped_and_renamed_tokens_never_reach_other_children(monkeypatc
     scoped.name, scoped.scheme, scoped.default_token_env = "othervault", "othervault://", "OTHER_PROFILE_TOKEN"
     assert reg.register_source(scoped, scope=hermes_home_key(other))
     assert reg.register_source(_RenamableVaultSource())
+
+    def host_gone(_cfg):  # what a plugin-host proxy raises once that profile's host has exited
+        raise RuntimeError("plugin host exited")
+    scoped.token_env = host_gone  # the scrub reads the declaration recorded at registration
     (get_hermes_home() / "config.yaml").write_text(
         '{"secrets": {"renamevault": {"access_token_env": "MY_VAULT_TOKEN"}}}\n', encoding="utf-8")
     for name in ("OTHER_PROFILE_TOKEN", "MY_VAULT_TOKEN"):

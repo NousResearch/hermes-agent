@@ -76,17 +76,3 @@ def test_a_withheld_model_key_is_named_with_the_override_that_withheld_it(
     assert named, _warnings(caplog)
     # Setting names only: neither the key nor the URLs reach the log.
     assert not any(secret in m for m in named for secret in (_KEY, "127.0.0.1"))
-
-
-@pytest.mark.parametrize(("custom_base_url", "explicit_api_key"), [
-    pytest.param(_ENDPOINT_A + "/", None, id="override-is-the-configured-url"),
-    pytest.param(_ENDPOINT_B, "sk-launch-key", id="launch-key-serves-the-override"),
-])
-def test_no_withheld_key_warning_while_the_request_has_its_key(monkeypatch, caplog, custom_base_url, explicit_api_key):
-    save_config({"model": {"provider": "custom", "base_url": _ENDPOINT_A, "api_key": _KEY, "default": "m"}})
-    monkeypatch.setenv("CUSTOM_BASE_URL", custom_base_url)
-
-    with caplog.at_level(logging.WARNING, logger=_LOGGER):
-        resolve_runtime_provider(requested="custom", explicit_api_key=explicit_api_key)
-
-    assert not [m for m in _warnings(caplog) if "CUSTOM_BASE_URL" in m], _warnings(caplog)

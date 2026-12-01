@@ -1340,6 +1340,15 @@ def _permission_refusal_403(c: _Ctx) -> bool:
     return not any(p in str(err.get("message") or "").lower() for p in _403_404_WALL_PATTERNS)
 
 
+def _region_403(c: _Ctx) -> Optional[Verdict]:
+    return _V_REGION_BLOCKED if c.code in _REGION_BLOCKED_CODES or any(p in c.msg for p in _REGION_BLOCKED_PATTERNS) else None
+
+
+def _reasoning_403(c: _Ctx) -> Optional[Verdict]:
+    rejected = is_workspace_reasoning_rejection(c.code) or is_workspace_reasoning_rejection(c.msg)
+    return _V_REASONING_CONFIGURATION if rejected else None
+
+
 def _status_403(c: _Ctx) -> Verdict:
     # Billing and WAF verdicts stay decisive even when the body also carries a
     # transient-looking code: a "Budget limit exceeded" or a CDN block page
@@ -1349,23 +1358,25 @@ def _status_403(c: _Ctx) -> Verdict:
     # A provider's own structured spending-limit code outranks its type label; anything else that
     # calls itself a permission refusal is an access-control block — a different provider or a key
     # with the right allowance can serve it, the credential in hand never did anything wrong.
+    # A permission type is generic: a region or workspace-reasoning code on the same body names the
+    # specific cause, and a reasoning refusal must stop rather than fall back.
     if not xai_spend and _permission_refusal_403(c):
-        return _V_POLICY_BLOCKED
+        return _region_403(c) or _reasoning_403(c) or _V_POLICY_BLOCKED
     billing = xai_spend or any(p in c.msg for p in _403_404_WALL_PATTERNS)
     if billing:
         return _V_BILLING
     # The provider itself refuses the request by region/territory (#148727): the key reached it and
     # was accepted, so this is not auth and rotation is wrong. Checked before the WAF markers so a
     # provider body that mentions both still reads as a region refusal.
-    if c.code in _REGION_BLOCKED_CODES or any(p in c.msg for p in _REGION_BLOCKED_PATTERNS):
-        return _V_REGION_BLOCKED
+    if region := _region_403(c):
+        return region
     # A WAF/CDN in front of the provider answered, not the provider: the credential never
     # reached it, so key guidance and credential rotation are wrong (#53099, #70566). Gated on
     # 403 and on established block/challenge markers; any other 403 stays auth.
     if any(p in c.msg for p in _UPSTREAM_BLOCKED_PATTERNS):
         return _V_UPSTREAM_BLOCKED
-    if is_workspace_reasoning_rejection(c.code) or is_workspace_reasoning_rejection(c.msg):
-        return _V_REASONING_CONFIGURATION
+    if reasoning := _reasoning_403(c):
+        return reasoning
     # A proxy soft throttle names its reset window in the 403 body ("HTTP 403 (reset after
     # 2m)", #42167): the key is fine and the window reopens, so it is the 429 rate limit. Only
     # the message grammar counts: a structured ``retry_after`` on a permission refusal (Nous

@@ -95,3 +95,16 @@ def test_403_bodies_that_are_not_bare_permission_refusals_keep_their_verdict(bod
     result = classify_api_error(_APIError(403, body), provider=provider)
 
     assert result.reason == reason
+
+
+@pytest.mark.parametrize("code, reason, should_fallback", [
+    ("reasoning_effort_not_allowed", FailoverReason.reasoning_configuration, False),
+    ("unsupported_country_region_territory", FailoverReason.region_blocked, True),
+])
+def test_permission_type_does_not_hide_a_specific_403_cause(code, reason, should_fallback):
+    """A generic permission type on a body whose code names the region or the workspace's reasoning
+    policy reports that cause; a reasoning refusal stops instead of silently falling back."""
+    body = {"error": {"message": "Request not permitted", "type": "permission_denied", "code": code}}
+    result = classify_api_error(_sdk_error(403, body), provider="openai", model="gpt-5.4")
+
+    assert (result.reason, result.should_fallback) == (reason, should_fallback)

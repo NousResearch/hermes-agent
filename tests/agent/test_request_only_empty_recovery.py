@@ -175,7 +175,7 @@ def test_recovery_is_request_only(tmp_path, monkeypatch, after_tool, parts, stre
 
 
 def test_reasoning_only_plain_retry_changes_custom_endpoint_request(tmp_path, monkeypatch):
-    """The final retry must change the prompt when reasoning-off is not on the wire."""
+    """The final retry must change the prompt: recovery never changes reasoning settings."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "config.yaml").write_text(
         "model:\n  supports_vision: true\n  context_length: 128000\n"

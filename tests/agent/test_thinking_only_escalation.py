@@ -65,7 +65,7 @@ def _rung(agent, messages):
     )
 
 
-def test_second_reminder_differs_and_turns_reasoning_off():
+def test_second_reminder_differs_and_keeps_reasoning_settings():
     agent = _FakeAgent()
     messages = [{"role": "user", "content": "Say hello"}]
 
@@ -77,11 +77,11 @@ def test_second_reminder_differs_and_turns_reasoning_off():
     assert _rung(agent, messages).action == "continue"
     assert agent._empty_response_retry_hint == _THINKING_ONLY_FINAL_NUDGE
     assert _THINKING_ONLY_FINAL_NUDGE != _CODEX_INCOMPLETE_NUDGE
-    assert agent._ephemeral_reasoning_off is True
+    assert agent._ephemeral_reasoning_off is False
     assert messages == [{"role": "user", "content": "Say hello"}]  # still request-local
 
 
-def test_reasoning_only_plain_retry_capped_and_sent_without_thinking(monkeypatch):
+def test_reasoning_only_plain_retry_capped_with_a_distinct_hint(monkeypatch):
     agent = _FakeAgent()
     agent._thinking_prefill_retries = 2
     monkeypatch.setattr("agent.turn_empty_response.interruptible_backoff_sleep", lambda *a, **k: None)
@@ -91,9 +91,9 @@ def test_reasoning_only_plain_retry_capped_and_sent_without_thinking(monkeypatch
         api_call_count=3, observed_generation=True,
     )
     assert action == "continue"
-    assert agent._ephemeral_reasoning_off is True
+    assert agent._ephemeral_reasoning_off is False
+    assert "Earlier attempts produced internal reasoning" in agent._empty_response_retry_hint
 
-    agent._ephemeral_reasoning_off = False
     action, _, _ = _retry_empty(
         agent, SimpleNamespace(usage=None), "stop", True, messages=[], conversation_history=None,
         api_call_count=4, observed_generation=True,
@@ -130,14 +130,6 @@ def test_reduced_budget_note_names_only_the_cost_cap(monkeypatch, observed, high
         api_call_count=3, observed_generation=observed,
     )
     assert ("high-cost request" in agent.statuses[-1]) is noted
-
-
-def test_reasoning_off_override_is_one_shot_on_the_wire():
-    from agent.chat_completion_helpers import _reasoning_config_for_wire
-
-    agent = SimpleNamespace(reasoning_config={"enabled": True, "effort": "medium"}, _ephemeral_reasoning_off=True)
-    assert _reasoning_config_for_wire(agent) == {"enabled": False, "effort": "none"}
-    assert _reasoning_config_for_wire(agent) == {"enabled": True, "effort": "medium"}
 
 
 def test_post_tool_reminder_is_its_own_block_on_anthropic_messages():
@@ -177,12 +169,3 @@ def test_post_tool_reminder_stays_on_the_tail_for_chat_completions():
     assert [m["role"] for m in sent] == ["user", "tool"]
     assert sent[-1]["content"].endswith(_CODEX_INCOMPLETE_NUDGE)
 
-
-def test_reasoning_off_reaches_request_on_reasoning_capable_route():
-    from agent.transports.chat_completions import ChatCompletionsTransport
-
-    kwargs = ChatCompletionsTransport().build_kwargs(
-        "some/reasoning-model", [{"role": "user", "content": "hi"}], None,
-        reasoning_config={"enabled": False, "effort": "none"}, supports_reasoning=True,
-    )
-    assert kwargs["extra_body"]["reasoning"] == {"enabled": False, "effort": "none"}

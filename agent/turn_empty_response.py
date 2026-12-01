@@ -128,7 +128,10 @@ def _retry_empty(
         if empty_candidate else _empty_guard.DEFAULT_EMPTY_RETRY_BUDGET
     )
     budget = cost_budget
-    if empty_candidate and observed_generation:
+    # Past both reminders even a blank reply belongs to the ladder: a plain retry without the
+    # hint would re-send the turn's original request.
+    in_ladder = observed_generation or getattr(agent, "_thinking_prefill_retries", 0) >= 2
+    if empty_candidate and in_ladder:
         budget = min(budget, _empty_guard.REASONING_ONLY_RETRY_BUDGET)
     deterministic = empty_candidate and _empty_guard.deterministic_empty(agent)
     if not (empty_candidate and agent._empty_content_retries < budget and not deterministic):
@@ -161,14 +164,13 @@ def _retry_empty(
     )
     if _interrupted is not None:
         return "return", _interrupted, deterministic
-    if observed_generation:
-        # Generic custom endpoints cannot disable reasoning on the wire. Give the final
-        # attempt a distinct request-local prompt as well as the one-shot override.
+    if in_ladder:
+        # A plain retry would re-send an earlier request. Give the final attempt a distinct
+        # request-local prompt; reasoning settings stay as configured (no wire override).
         agent._empty_response_retry_hint = (
             "[System: Earlier attempts produced internal reasoning but no visible answer. "
             "Reply now with the user-visible answer or the next tool call, without further analysis.]"
         )
-        agent._ephemeral_reasoning_off = True
     return "continue", None, deterministic
 
 
@@ -360,22 +362,21 @@ def recover_empty_response(
         or getattr(assistant_message, "reasoning_details", None)
         or _has_inline_thinking
     )
-    if _has_structured and agent._thinking_prefill_retries < 2:
+    # A blank reply to the first reminder is still part of this recovery: dropping back to a
+    # plain empty retry would re-send the original request.
+    if agent._thinking_prefill_retries < 2 and (_has_structured or agent._thinking_prefill_retries == 1):
         agent._thinking_prefill_retries += 1
         logger.info(
-            "Thinking-only response (no visible content) — requesting completion (%d/2)",
+            "No visible response — requesting completion (%d/2)",
             agent._thinking_prefill_retries,
         )
         agent._buffer_diagnostic_status(
-            f"↻ Thinking-only response — requesting completion ({agent._thinking_prefill_retries}/2)"
+            f"↻ No visible response — requesting completion ({agent._thinking_prefill_retries}/2)"
         )
         if agent._thinking_prefill_retries >= 2:
-            # Escalate instead of re-sending the same reminder (a byte-identical retry makes
-            # the model re-derive the same reasoning), and answer this one request without
-            # thinking. The override is one-shot and degrades to the route default when the
-            # route rejects disabling reasoning.
+            # Escalate with different words: re-sending the same reminder would make this
+            # retry byte-identical, and the model would re-derive the same reasoning.
             agent._empty_response_retry_hint = _THINKING_ONLY_FINAL_NUDGE
-            agent._ephemeral_reasoning_off = True
         else:
             agent._empty_response_retry_hint = _CODEX_INCOMPLETE_NUDGE
         final_response = None
@@ -414,6 +415,7 @@ def recover_empty_response(
         if agent._try_activate_fallback():
             active_system_prompt = _sync_failover_system_message(agent, api_messages, active_system_prompt)
             agent._empty_content_retries = 0
+            agent._thinking_prefill_retries = 0  # the fallback model gets both reminders too
             agent._buffer_diagnostic_status(f"↻ Switched to fallback: {agent.model} " f"({agent.provider})")
             logger.info(
                 "Fallback activated after empty responses: now using %s on %s",

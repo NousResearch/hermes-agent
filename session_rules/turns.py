@@ -138,10 +138,9 @@ _CODEX_INCOMPLETE_NUDGE = (
 )
 
 # Second thinking-only completion reminder: re-sending _CODEX_INCOMPLETE_NUDGE would make
-# the second retry byte-identical to the first, so the escalation uses different words
-# (and the caller also turns reasoning off for that one request).
+# the second retry byte-identical to the first, so the escalation uses different words.
 _THINKING_ONLY_FINAL_NUDGE = (
-    "[System: That is a second reply in a row with only internal reasoning. Stop analysing "
+    "[System: That is a second reply in a row without a visible answer. Stop analysing "
     "and respond now: either the final answer as plain text or the next tool call.]"
 )
 

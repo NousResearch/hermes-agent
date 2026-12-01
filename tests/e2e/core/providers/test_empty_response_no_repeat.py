@@ -7,11 +7,12 @@ identical request makes a reasoning model re-derive the same reasoning in new wo
 "paraphrased reasoning" loop. Checked on each route family, because what makes a retry
 different depends on the route:
 
-* ``custom``: a generic chat-completions endpoint gets no reasoning controls, so only the
-  request-local hints can change the request;
+* ``custom``: a generic chat-completions endpoint with no reasoning controls;
 * a reasoning-capable chat-completions route (Nous Portal, reached by vendor-host
-  impersonation): reasoning-off goes out as ``extra_body.reasoning``;
-* native Anthropic Messages: reasoning-off goes out as ``thinking``.
+  impersonation): its reasoning controls must stay exactly as configured on every retry;
+* native Anthropic Messages.
+
+Only the request-local hints change a retry; recovery never touches reasoning settings.
 
 Real ``hermes -z`` processes; only the vendor HTTP boundary is faked.
 """
@@ -110,9 +111,9 @@ def test_chat_completions_recovery_never_repeats_a_request(tmp_path, route: str,
     bodies = [r["body"] for r in records]
     if route == "nous-portal":
         assert {r["host"] for r in records} == {"inference-api.nousresearch.com"}, "precondition: impersonated route"
-        # Precondition: this route really carries reasoning controls, so reasoning-off is on the wire.
-        assert any(b.get("reasoning_effort") == "none" or (b.get("reasoning") or {}).get("enabled") is False
-                   for b in bodies), [{k: v for k, v in b.items() if k not in ("messages", "tools")} for b in bodies]
+        # Recovery never changes the wire settings: every request carries the first one's.
+        settings = [{k: v for k, v in b.items() if k not in ("messages", "tools")} for b in bodies]
+        assert all(s == settings[0] for s in settings), settings
     _assert_ladder_never_repeats(bodies, after_tool, describe)
 
 

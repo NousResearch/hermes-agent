@@ -316,7 +316,7 @@ def test_resolve_xai_runtime_credentials_skips_dead_pool_rows(tmp_path, monkeypa
 
 
 def test_xai_url_rejection_never_echoes_userinfo(caplog):
-    """A rejected URL whose authority carries userinfo must not put that credential in the
+    """A rejected URL carrying userinfo, parseable or not, must not put that credential in the
     AuthError or the warning log."""
     import logging
 
@@ -324,7 +324,9 @@ def test_xai_url_rejection_never_echoes_userinfo(caplog):
 
     secret = "s3cr3t-pass"
     urls = (f"https://user:{secret}@api.x.ai/v1", f"https://user:{secret}@evil.example/v1",
-            f"http://user:{secret}@api.x.ai/v1", f"https://{secret}\\@api.x.ai/v1")
+            f"http://user:{secret}@api.x.ai/v1", f"https://{secret}\\@api.x.ai/v1",
+            # Unparseable or authority-less: urlparse sees no netloc userinfo, or raises.
+            f"https://user:{secret}@[::1/v1", f"user:{secret}@evil.example", f"https:user:{secret}@evil.example")
     with caplog.at_level(logging.WARNING, logger="hermes_cli.auth"):
         for url in urls:
             assert _xai_validate_inference_base_url(url, fallback="https://api.x.ai/v1") == "https://api.x.ai/v1"

@@ -50,6 +50,11 @@ function isCookieVariant(name: unknown, variants: string[]): boolean {
   return typeof name === 'string' && (variants.includes(name) || variants.includes(name.replace(GATEWAY_COOKIE_SUFFIX, '')))
 }
 
+/** A session access- or refresh-token cookie name: any prefix variant, with or without the gateway suffix. */
+function isSessionTokenCookieName(name: unknown): boolean {
+  return isCookieVariant(name, AT_COOKIE_VARIANTS) || isCookieVariant(name, RT_COOKIE_VARIANTS)
+}
+
 // Keep this aligned with hermes_cli.profiles.validate_profile_name(). `default`
 // is the built-in root alias; these names cannot be created as profiles.
 const RESERVED_REMOTE_PROFILES = new Set(['hermes', 'test', 'tmp', 'root', 'sudo'])
@@ -1274,6 +1279,7 @@ export {
   gatewayWsUrlIpcResult,
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
+  isSessionTokenCookieName,
   localProfileEntry,
   modeIsRemoteLike,
   normalizeLauncherUrl,

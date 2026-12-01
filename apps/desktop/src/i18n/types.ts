@@ -23,6 +23,7 @@ import type { GatewayGroupOpenCopy, SkillDeepLinkCopy } from './types_deep_links
 import type { ExternalOpenFailedCopy } from './types_external_open'
 import type { FirstRunCopy } from './types_first_run'
 import type { GatewayHostTranslations } from './types_gateway_host'
+import type { InboxCopy } from './types_inbox'
 import type { MemoryLayersTranslations } from './types_memory_layers'
 import type { ModelMenuTranslations } from './types_model_menu'
 import type { ModelSettingsTranslations } from './types_model_settings'
@@ -100,6 +101,7 @@ export interface Translations extends NoticeTranslations {
   /** A profile a plugin runs in a sandbox: its planned start, restart and stop. */
   sandbox: SandboxCopy
   appTour: AppTourTranslations
+  inbox: InboxCopy
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
   intro: {
@@ -2296,6 +2298,20 @@ export interface Translations extends NoticeTranslations {
   }
 
   messaging: {
+    catalog: {
+      sectionTitle: string
+      badges: { official: string; verified: string }
+      notInstalled: string
+      intro: (name: string) => string
+      disclosure: string
+      install: string
+      installing: string
+      installed: (name: string) => string
+      installedDetail: string
+      installFailed: (name: string) => string
+      lazyOff: string
+      runCommand: string
+    }
     search: string
     statusFilter: Record<'all' | 'bad' | 'good' | 'muted' | 'warn', string>
     loading: string
@@ -3606,6 +3622,8 @@ export interface Translations extends NoticeTranslations {
       messagingPlatforms: string
     }
     approvalMode: {
+      perProfile: string
+      perProfileDescription: string
       title: string
       ariaLabel: (mode: string) => string
       manual: string
@@ -3656,6 +3674,11 @@ export interface Translations extends NoticeTranslations {
       toggleApprovalMode: string
       toggleBackendVersion: string
       toggleCacheHitRate: string
+      promptCacheLive: string
+      promptCacheCold: string
+      promptCacheLiveTitle: (until: string) => string
+      promptCacheColdTitle: string
+      togglePromptCache: string
       toggleCommandCenter: string
       toggleContextUsage: string
       toggleRunningTimer: string

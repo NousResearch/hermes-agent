@@ -77,7 +77,7 @@ def test_partial_read_cannot_refresh_a_changed_full_baseline(tmp_path):
             clear_file_ops_cache(task)
 
     # A page that hides part of a line never supplies whole-file knowledge.
-    from tools.tool_output_limits import get_max_line_length
+    from tools.results import get_max_line_length
 
     path = tmp_path / "clamped.txt"
     path.write_text("x" * (get_max_line_length() + 10) + "\nlast\n", encoding="utf-8")

@@ -12,6 +12,7 @@ import { zhErrorCodes } from './zh_error_codes'
 import { zhErrorLayers } from './zh_error_layers'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
+import { zhInbox } from './zh_inbox'
 import { zhLocalModels } from './zh_local_models'
 import { zhMemoryLayers } from './zh_memory_layers'
 import { zhModelMenu } from './zh_model_menu'
@@ -42,6 +43,7 @@ export const zhOverrides = {
     close: '关闭'
   },
   sharedMetrics: zhSharedMetrics,
+  inbox: zhInbox,
   firstRun: zhFirstRun,
   intro: introZh,
   connectors: zhConnectorCard,
@@ -2454,6 +2456,20 @@ export const zhOverrides = {
   },
 
   messaging: {
+    catalog: {
+      sectionTitle: '可安装',
+      badges: { official: '官方', verified: '已验证' },
+      notInstalled: '未安装',
+      intro: (name: string) => `${name} 是 Hermes 目录中的插件。安装后即启用，然后可在此填写凭据。`,
+      disclosure: '披露：',
+      install: '安装',
+      installing: '正在安装…',
+      installed: (name: string) => `已安装 ${name}`,
+      installedDetail: '填写凭据以完成连接。',
+      installFailed: (name: string) => `无法安装 ${name}`,
+      lazyOff: '插件自动安装已关闭（security.allow_lazy_installs），因此 Hermes 不会在此安装。',
+      runCommand: '在终端中安装：',
+    },
     search: '搜索消息平台…',
     statusFilter: {
       all: '全部',
@@ -3142,7 +3158,8 @@ export const zhOverrides = {
       capabilities: '技能与工具',
       messaging: '消息平台',
       artifacts: '产物',
-      cron: '定时任务'
+      cron: '定时任务',
+      inbox: '收件箱'
     },
     searchAria: '搜索会话',
     searchPlaceholder: '搜索会话…',
@@ -3336,24 +3353,18 @@ export const zhOverrides = {
       '/queue': '排队、查看、编辑、移除、移动或清空下一轮提示词',
       '/steer': '在下一次工具调用后插入消息，不会中断当前工作',
       '/goal': '设置持续目标，让 Hermes 跨回合工作直到完成',
-      '/heartbeat': '设置周期性提示词，在空闲时重新进入此会话',
       '/refine': '立即检查此对话，并将心得保存到记忆或技能',
       '/review': '生成独立子代理，审查刚才讨论的工作（PR、代码、文档）',
       '/loop': '在此会话中以固定间隔重新运行提示词',
       '/plan': '将 Markdown 实施计划写入 .hermes/plans/，不执行任何操作',
       '/moa': '使用默认的 Mixture of Agents 组合运行提示词，完成后还原模型',
-      '/subgoal': '添加或管理活跃目标的额外条件',
       '/status': '显示当前会话状态',
-      '/egress': '显示 Docker 对外连接代理状态',
       '/context': '显示详细的上下文窗口，包括用量、分类明细、压缩统计与吞吐量',
       '/whoami': '显示你的斜线命令访问权限（admin / user）',
       '/profile': '切换活跃的 Hermes 配置档案',
-      '/codex-runtime': '切换 OpenAI/Codex 模型使用的 Codex app-server runtime',
       '/personality': '设置预定义人格',
-      '/battery': '切换状态栏中的彩色电池指示器',
       '/timestamps': '切换消息与 /history 上的 [HH:MM] 时间戳',
       '/diff': '显示工作目录中的 Git 更改',
-      '/focus': '切换专注视图 — 只显示你的提示词与最终回复',
       '/yolo': '切换 YOLO — 自动批准危险命令',
       '/approvals': '显示或设置持久化的危险命令批准模式',
       '/reasoning': '管理推理强度和显示方式',
@@ -3371,8 +3382,6 @@ export const zhOverrides = {
       '/browser': '管理智能体浏览器 [connect|disconnect|status]',
       '/palette': '打开模糊搜索命令面板（也可使用 Ctrl+P）',
       '/usage': '显示 Token 用量与速率限制；`reset` 可兑换保留的 Codex 限额重置',
-      '/subscription': '查看你的 Nous 方案，并在浏览器中更改',
-      '/topup': '显示你的 Nous 余额，并在 Portal 管理账务',
       '/platform': '暂停、恢复或列出故障的网关平台',
       '/version': '显示 Hermes Agent 版本',
       '/debug': '调试报告（版本、配置键名、错误计数；不含日志文本）：先显示隐私声明；/debug upload 分享链接',
@@ -3993,6 +4002,8 @@ export const zhOverrides = {
       messagingPlatforms: '消息平台'
     },
     approvalMode: {
+      perProfile: '按配置档案设置',
+      perProfileDescription: '审批模式按配置档案单独设置。打开对应的机器人或配置档案以更改其模式。',
       title: '审批模式',
       ariaLabel: mode => `审批模式：${mode}`,
       manual: '手动',
@@ -4024,6 +4035,12 @@ export const zhOverrides = {
       closeCommandCenter: '关闭命令中心',
       openCommandCenter: '打开命令中心',
       showTerminal: '显示终端',
+      promptCacheLive: '缓存有效',
+      promptCacheCold: '缓存失效',
+      promptCacheLiveTitle: until =>
+        `提示缓存有效至 ${until} — 下一条消息会复用它，更便宜也更快开始`,
+      promptCacheColdTitle: '提示缓存已失效 — 下一条消息会按全价重新处理完整提示',
+      togglePromptCache: '提示缓存',
       hideTerminal: '隐藏终端',
       gateway: '网关',
       backend: '后端',
@@ -4399,7 +4416,7 @@ export const zhOverrides = {
         },
         usage_window: {
           title: '包含用量已用完',
-          body: '你的方案包含的用量已用完，将在重置后恢复。在 /topup 中添加额度即可继续。'
+          body: '你的方案包含的用量已用完，将在重置后恢复。在 /billing topup 中添加额度即可继续。'
         }
       },
       errorAuthKinds: {

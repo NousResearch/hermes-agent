@@ -94,7 +94,7 @@ def _mcp_servers(policy, config, live, toolsets, secrets, replaced):
     off as build_policy does (a managed worker binds this config, so it connects exactly these), and their
     names into the returned toolsets. An editor-MCP session keeps its frozen servers."""
     from gateway.session_policy import _extract_config_secrets, _resolve_toolsets
-    from hermes_cli.tools_config import enabled_mcp_server_names
+    from tools.toolsets import enabled_mcp_server_names
     from persistence.core.errors import AuthorityRefusal
     if policy.editor_mcp_json is not None:
         return toolsets
@@ -140,7 +140,7 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
     from gateway.session_local import load_profile_config
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import SURFACES, restore_policy
-    from tools.terminal_scope import build_profile_terminal_scope
+    from terminal_backends.terminal_scope import build_profile_terminal_scope
     store = authority_persistence(authority)
     generation = store.sessions.get(session_id).runtime_generation
     stored = store.bindings.receipt(session_id).policy
@@ -270,7 +270,7 @@ def drop_session_terminal(authority, ref):
     from gateway.session_authorities import owner_scope
     from gateway.session_persistence import authority_persistence
     from tools.terminal_tool import _qualify_task_key, clear_session_cwd
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.lifecycle import cleanup_vm
     ids = {ref.session_id, authority_persistence(authority).bindings.receipt(ref.session_id).current_target}
     route = authority.sessions[ref.session_id].route
     from gateway.session_policy import unbind_turn_workspace
@@ -287,7 +287,7 @@ def drop_session_terminal(authority, ref):
 
 
 async def _publish(authority, ref, moved=False):
-    from gateway.session_local import local_session_info, publish_local_policy
+    from gateway.session_local import publish_local_policy, publish_local_session_info
     if moved:  # before the drain can run a turn on the new binding with the old environment
         try:
             await asyncio.to_thread(drop_session_terminal, authority, ref)
@@ -302,5 +302,4 @@ async def _publish(authority, ref, moved=False):
     # Every viewer already attached adopts the new generation (its next fenced edit would otherwise be
     # refused as stale) and repaints from the refreshed policy, as a reasoning/workspace edit publishes.
     authority._publish_pending(ref)
-    authority.sessions[ref.session_id].event_stream.publish(
-        ref.session_id, local_session_info(authority, ref), event_type='session.info')
+    publish_local_session_info(authority, ref)

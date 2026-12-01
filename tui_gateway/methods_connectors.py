@@ -112,13 +112,13 @@ def _connector_params(rid, params, model):
 
 
 def _session_connector_gate(rid, session, action):
-    import model_tools
+    from tools import toolsets
     from tools.connectors import connectors_available
 
     agent = session.get("agent")
     enabled = agent.enabled_toolsets if agent is not None else _load_enabled_toolsets(_resolve_agent_platform(_session_source(session)))
     disabled = agent.disabled_toolsets if agent is not None else None
-    if "manage_connections" not in model_tools._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
+    if "manage_connections" not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
         if action == "status":
             return enabled, disabled, _ok(rid, {"available": False, "connectors": []})
         return enabled, disabled, _connector_rpc_error(

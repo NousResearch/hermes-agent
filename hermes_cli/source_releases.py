@@ -114,6 +114,15 @@ def _probe(git_cmd, cwd, *args):
         return None
 
 
+def _commit_is_local(git_cmd, cwd, commit: str) -> bool:
+    from hermes_cli.update_downgrade_guard import local_presence
+
+    def read(args: list[str]) -> str | None:
+        result = _probe(git_cmd, cwd, *args)
+        return result.stdout if result is not None and result.returncode == 0 else None
+    return local_presence(read, commit, ()) != "absent"
+
+
 def _head_containing(git_cmd, cwd, commit: str, repository: str) -> str | None:
     """HEAD's sha unless HEAD is PROVEN not to contain ``commit``, then None.
 
@@ -128,8 +137,10 @@ def _head_containing(git_cmd, cwd, commit: str, repository: str) -> str | None:
     ).stdout.strip()
     if not _SHA.fullmatch(head):
         return None
-    # An unanswered probe falls through to the comparison API, as a shallow checkout's does.
-    ancestry = _probe(git_cmd, cwd, "merge-base", "--is-ancestor", commit, head)
+    # An unanswered probe falls through to the comparison API, as a shallow checkout's does. So
+    # does a commit this clone lacks: looking it up walks every promisor pack first (#148759).
+    ancestry = _probe(git_cmd, cwd, "merge-base", "--is-ancestor", commit, head) if _commit_is_local(
+        git_cmd, cwd, commit) else None
     if ancestry is not None and ancestry.returncode == 0:
         return head
     # A shallow boundary makes exit 1 a guess; full history makes it proof.

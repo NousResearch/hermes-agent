@@ -428,7 +428,7 @@ def _validate_cron_script_path(script: Optional[str]) -> Optional[str]:
             f"Got absolute or home-relative path: {raw!r}. "
             f"Place scripts in {scripts_dir}/ and use just the filename.")
 
-    from tools.path_security import validate_within_dir
+    from utils.path_safety import validate_within_dir
     scripts_dir.mkdir(parents=True, exist_ok=True)
     resolved_script = scripts_dir / raw
     if validate_within_dir(resolved_script, scripts_dir):

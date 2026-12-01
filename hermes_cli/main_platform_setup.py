@@ -209,8 +209,12 @@ def cmd_whatsapp(args):
     _whatsapp_allowed_users(wa_mode, get_env_value, save_env_value)
     _whatsapp_warn_customer_facing(wa_mode, get_env_value)
 
-    from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
-    bridge_dir = resolve_whatsapp_bridge_dir()
+    from gateway.platforms.whatsapp_common import WhatsAppBridgeUnavailable, resolve_whatsapp_bridge_dir
+    try:
+        bridge_dir = resolve_whatsapp_bridge_dir()
+    except WhatsAppBridgeUnavailable as exc:
+        print(f"\n✗ {exc}")
+        return
     bridge_script = bridge_dir / "bridge.js"
     if not bridge_script.exists():
         print(f"\n✗ Bridge script not found at {bridge_script}")
@@ -261,7 +265,7 @@ def cmd_whatsapp(args):
     pair_command = [node, str(bridge_script), "--pair-only", "--session", str(session_dir)]
     if getattr(args, "passkey_browser", None):
         pair_command.extend(["--passkey-browser", args.passkey_browser])
-    from tools.environments.local import hermes_subprocess_env
+    from terminal_backends.local import hermes_subprocess_env
     # Pair-only bridge.js reads no Hermes env; its npm deps must not see Hermes' credentials.
     pair_env = with_hermes_node_path(hermes_subprocess_env())
     pair_result = None

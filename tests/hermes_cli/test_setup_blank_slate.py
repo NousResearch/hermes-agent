@@ -20,7 +20,7 @@ class TestBlankSlateMinimalToolsets:
         share a tool with a kept toolset — it would silently strip that tool
         from the blank-slate agent (#57315, #58281).
         """
-        from toolsets import resolve_toolset
+        from tools.toolsets import resolve_toolset
         cfg = {}
         _blank_slate_minimal_toolsets(cfg)
         kept_tools = set()
@@ -52,11 +52,11 @@ class TestBlankSlateMinimalToolsets:
         # assemble with the legacy everything-eager override so the expected
         # list stays deferral-independent (#97979 defers process_manage by
         # default, which would swap it for the three bridge tools here).
-        from tools.tool_search import ToolSearchConfig
+        from tools.deferral import ToolSearchConfig
         _legacy = ToolSearchConfig.from_raw({"enabled": "on", "defer": []})
-        monkeypatch.setattr("tools.tool_search.load_config", lambda: _legacy)
-        monkeypatch.setattr("tools.tool_search.load_config_readonly", lambda: _legacy)
-        from hermes_cli.tools_config import _get_platform_tools
+        monkeypatch.setattr("tools.deferral.load_config", lambda: _legacy)
+        monkeypatch.setattr("tools.deferral.load_config_readonly", lambda: _legacy)
+        from tools.toolsets import _get_platform_tools
         cfg = {}
         _blank_slate_minimal_toolsets(cfg)
         _blank_slate_minimize_config(cfg)

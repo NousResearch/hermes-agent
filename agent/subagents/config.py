@@ -9,6 +9,8 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.fallback_config import scoped_fallback_chain
+from hermes_cli.route_identity import normalize_route_base_url
+from hermes_cli.runtime_provider import canonical_custom_identity, resolve_runtime_provider
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -491,8 +493,6 @@ def _recovered_custom_route_matches_parent(
     runtime: dict, identity: str, parent_agent, *, target_model: str,
 ) -> bool:
     """Allow live overrides only when recovery preserves the active route."""
-    from hermes_cli.route_identity import normalize_route_base_url
-
     parent_base_url = normalize_route_base_url(parent_agent.base_url)
     if not parent_base_url or parent_base_url != normalize_route_base_url(runtime.get("base_url")):
         return False
@@ -508,7 +508,6 @@ def _recovered_custom_route_matches_parent(
         return identity == parent_provider
     if target_model == parent_agent.model:
         return True
-    from hermes_cli.runtime_provider import canonical_custom_identity
     return identity == canonical_custom_identity(
         base_url=parent_base_url, config_provider=parent_provider, model=parent_agent.model,
     )
@@ -555,11 +554,6 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
         has_named_identity = isinstance(requested, str) and requested.strip().lower() not in {"", "custom", "auto"}
         if parent_provider.lower().startswith("custom") and not has_named_identity:
             try:
-                from hermes_cli.runtime_provider import (
-                    canonical_custom_identity,
-                    resolve_runtime_provider,
-                )
-
                 custom_identity = canonical_custom_identity(
                     base_url=parent_base_url,
                     config_provider=parent_provider,

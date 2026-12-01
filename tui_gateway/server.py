@@ -1880,24 +1880,6 @@ def _start_usage_ticker(sid: str, agent, interval: float = 1.0) -> tuple[threadi
 # ── Methods: tools & system ──────────────────────────────────────────
 
 
-def _session_processes(session: dict) -> list:
-    """Background processes owned by this session (registry session_key in its compression lineage)."""
-    # Ownership filter (#42674, #35652): a turn finishing in session B must not consume an event that belongs to
-    # session A. A rotating compression re-anchors session_key on the continuation, while a process keeps the id
-    # it was spawned under, so the key set is the session's lineage (what the owner's process.list follows).
-    from gateway.session_ancillary import _compression_lineage
-    from tools.process_registry import process_registry
-    live, key = _live_session_agent_db(session), str(session.get("session_key") or "")
-    keys = _compression_lineage(live[2] if live else None, key) | {key}
-    owned = []
-    for entry in process_registry.list_sessions():
-        proc = process_registry.get(entry["session_id"])
-        if proc is not None and str(getattr(proc, "session_key", "") or "") in keys:
-            entry["output_tail"] = (proc.output_buffer or "")[-4000:]  # the 200-char list preview is too thin for the viewer
-            owned.append(entry)
-    return owned
-
-
 # Serialize reload.mcp (runs on the pool): overlapping shutdown+discover pairs would leave the registry half-built.
 _mcp_reload_lock = threading.Lock()
 # Bumped per SUCCESSFUL reload; a follower skips only if it advanced while it waited (a leader that threw
@@ -1994,6 +1976,7 @@ from . import (
     methods_config_set as _methods_config_set, methods_images as _methods_images,
     methods_profiles as _methods_profiles, methods_prompt as _methods_prompt, methods_session as _methods_session,
     methods_tools as _methods_tools, methods_tools_plugin_servers as _methods_tools_plugin_servers,
+    methods_tools_processes as _methods_tools_processes,
     methods_projects as _methods_projects, methods_session_foreign as _methods_session_foreign,
     methods_session_control as _methods_session_control, methods_subagents as _methods_subagents,
     methods_vault as _methods_vault, methods_free_tier as _methods_free_tier,
@@ -2009,7 +1992,8 @@ for _m in (
     _prompt_attachments, _session_history, _agent_callbacks, _session_auto_continue, _plugin_inject, _rpc_dispatch,
     _methods_complete_helpers, _methods_slash, _methods_voice, _methods_browser,
     _methods_session, _methods_prompt, _methods_config,
-    _methods_config_set, _methods_complete, _methods_tools, _methods_tools_plugin_servers, _methods_profiles, _methods_images,
+    _methods_config_set, _methods_complete, _methods_tools, _methods_tools_plugin_servers, _methods_tools_processes,
+    _methods_profiles, _methods_images,
     _methods_bot_relay, _prompt_turn, _billing_view, _methods_projects, _methods_session_foreign,
     _methods_session_control, _methods_subagents, _methods_vault, _methods_free_tier, _methods_connectors,
     _methods_connectors_account, _methods_display, _methods_display_watch, _methods_onboarding,

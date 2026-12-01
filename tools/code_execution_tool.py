@@ -166,6 +166,15 @@ def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
 # these as the top execute_code failure classes: hermes_tools import misuse, missing helper
 # imports, treating tool results as strings, importing third-party packages absent from the sandbox.
 _FAILURE_HINT_RULES = (
+    # browser_exec is its own tool, not a module: its Python runs in the browser harness, where the
+    # helpers, the browser/page alias and hermes_tools' local tools are all available.
+    (r"cannot import name '(browser_exec|browser|page|goto_url|new_tab|capture_screenshot|js|cdp)' "
+     r"from 'hermes_tools'|No module named '(?:browser_exec|browser_harness|playwright|selenium)'|"
+     r"NameError: name '(?:browser_exec|browser|page|goto_url|new_tab|capture_screenshot)' is not defined",
+     lambda m, _: "The browser is not reachable from execute_code. Call the browser_exec tool instead, passing "
+                  "the Python as its `code`: the browser helpers (new_tab, goto_url, js, cdp, "
+                  "capture_screenshot), the `browser`/`page` alias and `from hermes_tools import read_file, "
+                  "write_file, terminal` all work there."),
     (r"cannot import name '(\w+)' from 'hermes_tools'", _missing_hermes_tools_import_hint),
     (r"NameError: name '(json_parse|shell_quote|retry)' is not defined",
      lambda m, _: f"Import {m.group(1)} before calling it: "

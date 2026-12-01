@@ -1103,3 +1103,14 @@ class TestRpcTokenAuthorization(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+@pytest.mark.parametrize("stderr", [
+    "ImportError: cannot import name 'browser_exec' from 'hermes_tools' (/tmp/x/hermes_tools.py)",
+    "ModuleNotFoundError: No module named 'browser_harness'",
+    "NameError: name 'browser_exec' is not defined",
+])
+def test_browser_calls_from_execute_code_point_to_browser_exec(stderr):
+    hint = _sandbox_failure_hint(stderr, enabled_tools=[])
+    assert hint and "browser_exec tool" in hint, hint

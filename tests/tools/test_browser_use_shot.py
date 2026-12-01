@@ -197,3 +197,128 @@ def test_js_call_keeps_one_the_agent_workspace_already_defines():
     assert helpers.js_call("(a) => a", [1, "x"], target_id=None) == '((a) => a)([1, "x"])'
     with pytest.raises(TypeError):
         helpers.js_call("  ")
+
+
+def test_browser_and_page_aliases_exist_in_the_real_harness_namespace(run_exec):
+    # Models trained on Playwright/Selenium write browser.goto(...) / page.evaluate(...): seen live on TARS as
+    # "NameError: name 'browser' is not defined".
+    code = ('print(type(browser).__name__, page is browser, driver is browser)\n'
+            'print(page.evaluate("(s) => s", "#q"))')
+    result, _, calls = run_exec(True, code=code)
+
+    assert result.get("success") is True, result.get("stderr") or result
+    assert "BrowserFacade True True" in result["output"], result
+    evals = [c["expression"] for c in calls if c["method"] == "Runtime.evaluate"]
+    assert evals == ['((s) => s)("#q")'], evals
+
+
+def test_traceback_quotes_the_agents_own_line_not_the_launchers(run_exec):
+    result, _, _ = run_exec(True, code="x = 1\ny = 2\nprint(valor_de_outra_chamada)\n")
+
+    assert result.get("success") is False
+    stderr = result.get("stderr", "")
+    assert 'line 3, in <module>\n    print(valor_de_outra_chamada)' in stderr, stderr
+    assert "importlib" not in stderr.split("<module>")[-1], stderr
+    assert "do NOT survive between browser_exec calls" in result.get("hint", ""), result
+
+
+class _FakeHelpers(SimpleNamespace):
+    """The helpers module as the facade sees it; every call is logged."""
+
+    def __init__(self, tab_url="https://example.com/", js_value=None):
+        log = []
+        rec = lambda name, ret=None: (lambda *a, **k: (log.append((name, a, k)), ret)[1])
+        super().__init__(
+            log=log, current_tab=lambda: {"targetId": "T1", "url": tab_url}, new_tab=rec("new_tab", "T2"),
+            goto_url=rec("goto_url"), wait_for_load=rec("wait_for_load", True),
+            wait_for_network_idle=rec("wait_for_network_idle", True), page_info=rec("page_info", {"url": "u"}),
+            js=rec("js", js_value), js_call=rec("js_call", js_value), cdp=rec("cdp", {"cookies": [{"name": "s"}]}),
+            click_at_xy=rec("click_at_xy"), fill_input=rec("fill_input"), press_key=rec("press_key"),
+            wait_for_element=rec("wait_for_element", False), capture_screenshot=rec("capture_screenshot", "/s.png"),
+            wait=rec("wait"))
+
+
+@pytest.mark.parametrize("tab_url, helper", [("https://example.com/", "goto_url"), ("chrome://newtab/", "new_tab")])
+def test_facade_goto_navigates_and_waits(tab_url, helper):
+    from tools.browser_use_shot import BrowserFacade
+
+    h = _FakeHelpers(tab_url)
+    assert BrowserFacade(h).goto("https://alvo.test/") == {"url": "u"}
+    assert [c[0] for c in h.log] == [helper, "wait_for_load", "page_info"], h.log
+
+
+def test_facade_playwright_and_selenium_spellings():
+    from tools.browser_use_shot import BrowserFacade
+
+    h = _FakeHelpers(js_value="Titulo")
+    page = BrowserFacade(h)
+    assert page.title() == "Titulo" and page.title == "Titulo"  # Playwright method and Selenium property
+    page.evaluate("document.title")
+    page.evaluate("el => el.id", "#x")
+    page.fill("#q", 42)
+    page.set_extra_http_headers({"X-Test": 1})
+    assert page.cookies() == [{"name": "s"}]
+    page.close()  # the session outlives the call: no CDP traffic
+    assert [c[0] for c in h.log] == ["js", "js", "js", "js_call", "fill_input", "cdp", "cdp", "cdp"], h.log
+    assert h.log[3][1] == ("el => el.id", "#x") and h.log[4][1] == ("#q", "42")
+    assert h.log[6][1] == ("Network.setExtraHTTPHeaders",) and h.log[6][2] == {"headers": {"X-Test": "1"}}
+    with pytest.raises(TimeoutError):
+        page.wait_for_selector("#nunca", timeout=500)
+    assert h.log[-1] == ("wait_for_element", ("#nunca",), {"timeout": 0.5, "visible": False})
+    assert page.page_info() == {"url": "u"}  # any helper is reachable as an attribute
+    with pytest.raises(AttributeError, match="Playwright-style aliases"):
+        page.find_element("id", "q")
+
+
+def test_facade_click_uses_a_real_mouse_click_and_reports_a_missing_element():
+    from tools.browser_use_shot import BrowserFacade
+
+    h = _FakeHelpers(js_value={"x": 10, "y": 20})
+    BrowserFacade(h).click("#ok")
+    assert h.log[-1] == ("click_at_xy", (10, 20), {})
+    with pytest.raises(RuntimeError, match="element not found"):
+        BrowserFacade(_FakeHelpers(js_value=None)).click("#nada")
+
+
+def test_facade_names_never_replace_the_agents_own():
+    from tools import browser_use_shot
+
+    mine = object()
+    helpers = SimpleNamespace(browser=mine, js=lambda e, target_id=None: e, cdp=None, current_tab=None,
+                              capture_screenshot=None, new_tab=None)
+    browser_use_shot.install(helpers)
+    assert helpers.browser is mine
+    assert isinstance(helpers.page, browser_use_shot.BrowserFacade) and helpers.page is helpers.driver
+
+
+def test_hermes_tools_imports_work_inside_browser_exec(run_exec, tmp_path):
+    # Seen live on TARS: an execute_code-style script in browser_exec died with
+    # "ModuleNotFoundError: No module named 'hermes_tools'".
+    target = tmp_path / "ws" / "a.txt"
+    code = (f"from hermes_tools import read_file, write_file, terminal, search_files, json_parse, page\n"
+            f"print(write_file({str(target)!r}, 'um\\ndois\\n')['status'])\n"
+            f"print(read_file({str(target)!r}, offset=2)['content'].strip())\n"
+            f"print(terminal('echo oi; exit 3'))\n"
+            f"print(len(search_files('dois', path={str(target.parent)!r})['matches']))\n"
+            f"print(json_parse('[1]'), type(page).__name__)\n")
+    result, _, _ = run_exec(True, code=code)
+
+    assert result.get("success") is True, result.get("stderr") or result
+    assert result["output"].splitlines() == ["ok", "dois", "{'output': 'oi\\n', 'exit_code': 3}", "1",
+                                             "[1] BrowserFacade"], result["output"]
+
+
+def test_hermes_tools_names_the_agent_side_tools_it_cannot_run(run_exec):
+    result, _, _ = run_exec(True, code="from hermes_tools import web_search\n")
+
+    assert result.get("success") is False
+    assert "Call that tool directly outside browser_exec" in result.get("hint", ""), result
+
+
+def test_hermes_tools_module_getattr_explains_what_to_use():
+    from tools.browser_use_shot import make_hermes_tools_module
+
+    mod = make_hermes_tools_module(SimpleNamespace(page_info=lambda: {"url": "u"}))
+    assert mod.page_info() == {"url": "u"}
+    with pytest.raises(AttributeError, match="http_get"):
+        mod.web_extract

@@ -555,10 +555,15 @@ spend-neutral and cannot duplicate any side effect. Re-runs also do not count
 toward a job's `repeat` limit: the occurrence they repeat already counted once.
 
 The same protection covers a narrower storage outage: if a turn fails closed
-because the session store stayed locked **before any tool call or tool result
-in that turn**, it re-runs after **1 and 5 minutes**. A locked-store failure
-after a tool may have run is never re-run automatically, because repeating it
-could duplicate that tool's effects.
+because the session store stayed locked **before any tool ran in that turn**,
+it re-runs after **1 and 5 minutes**. A locked-store failure after a tool may
+have run is never re-run automatically, because repeating it could duplicate
+that tool's effects.
+
+Jobs with a pre-run `script` are never re-run this way: the script already ran
+before the failure and may have consumed its trigger (for example deleted a
+readiness file), so a re-run could see `wakeAgent: false` and report a silent
+success that did none of the work. Their failure alerts as usual.
 
 While a re-run is pending, the interim failure notice is suppressed — you get
 the real result when a re-run succeeds, or a normal failure alert once the

@@ -147,6 +147,8 @@ def test_sudo_wrong_password_failure_matches_all_rejection_forms():
         "sudo-rs: Authentication failed, try again.",
         "sudo-rs: Incorrect authentication attempt",
         "sudo-rs: Maximum 3 incorrect authentication attempts",
+        "[sudo] password for alice: Sorry, try again.",  # sudo's own prompt, no newline after it
+        "[sudo: authenticate] Password: sudo-rs: Authentication failed, try again.",
     ):
         assert terminal_tool_sudo._sudo_wrong_password_failure(output), output
     for output in (

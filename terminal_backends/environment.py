@@ -34,7 +34,6 @@ from terminal_backends.environment_session_env import (
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
-from terminal_backends.sudo import _sudo_wrong_password_failure
 from terminal_backends.sudo_askpass import fill_timeout_token, sudo_askpass_supported_once
 from utils import atomic_json_write, env_var_enabled, file_signature, read_json_or_empty
 
@@ -934,32 +933,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             _transform_macos_open_command(command),
             sudo_nopasswd_check=self._sudo_nopasswd_works,
             askpass_supported=self._sudo_askpass_supported,
-            sudo_password_rejected=self._sudo_password_rejected,
         )
         note_sudo_password_sent(self, prepared[1])  # once per non-local backend class
         return prepared
 
     _sudo_askpass_supported = sudo_askpass_supported_once
     _SUDO_PROBE_TIMEOUT_S = 3
-
-    # Covers sudo's ~2 s delay after a rejected password.
-    _SUDO_VALIDATE_TIMEOUT_S = 10
-
-    def _sudo_password_rejected(self, password: str) -> bool:
-        """True only when sudo inside THIS backend rejected *password*: ``sudo -k -v`` checks it
-        without running any program, so its C locale reaches sudo's own messages alone and the
-        English matcher can read them. Any other outcome (error, timeout, sudoers refusal) is
-        False, which keeps the password exactly as before."""
-        if not self._passwordless_sudo_probe_supported:
-            return False
-        try:
-            proc = self._run_bash("LC_ALL=C sudo -S -k -p '' -v", timeout=self._SUDO_VALIDATE_TIMEOUT_S,
-                                  stdin_data=password + "\n")
-            result = self._wait_for_process(proc, timeout=self._SUDO_VALIDATE_TIMEOUT_S)
-        except Exception:  # any backend failure: the check is advisory, fall back to the old path
-            logger.debug("sudo password check failed in the backend", exc_info=True)
-            return False
-        return result.get("returncode") != 0 and _sudo_wrong_password_failure(result.get("output") or "")
 
     def _sudo_nopasswd_works(self) -> bool:
         """``sudo -n true`` inside THIS backend (host sudo state must not leak into a sandbox).

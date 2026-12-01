@@ -3,6 +3,10 @@ in a specific context (local, Docker, SSH, Modal direct/Nous-managed, Daytona, V
 plugin backends register through ``agent.terminal_env_registry``). ``terminal_tool._create_environment``
 selects the backend from TERMINAL_ENV."""
 
+from hermes_agent.compat.loaded_modules import rebind_loaded_modules
+
+rebind_loaded_modules(__name__)
+
 from terminal_backends.environment import BaseEnvironment
 
 __all__ = ["BaseEnvironment"]

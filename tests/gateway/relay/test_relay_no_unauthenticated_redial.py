@@ -282,6 +282,80 @@ async def test_established_uncredentialed_transport_still_reconnects_after_url_i
         await server.wait_closed()
 
 
+_SLACK_DESCRIPTOR = (
+    '{"type":"descriptor","descriptor":{"contract_version":1,"platform":"slack",'
+    '"label":"Slack","max_message_length":4000,"supports_draft_streaming":false,'
+    '"supports_edit":true,"supports_threads":true,"markdown_dialect":"slack_mrkdwn",'
+    '"len_unit":"chars","supported_ops":["send"]}}\n'
+)
+
+
+@contextlib.asynccontextmanager
+async def _first_socket_drops_during_handshake(monkeypatch, redial):
+    """A fresh relay adapter whose first uncredentialed socket drops (1011, not 4401) while
+    handshake() waits for its descriptor; ``redial(ws)`` serves the supervisor's re-dials.
+    Yields ``(adapter, dials)``."""
+    handshake_waiting = asyncio.Event()
+    dials: list = []
+
+    async def connector(ws):
+        dials.append(ws)
+        if len(dials) > 1:
+            await redial(ws)
+            return
+        async for _hello in ws:
+            await handshake_waiting.wait()
+            await ws.close(code=1011, reason="blip")
+            return
+
+    server = await websockets.serve(connector, "127.0.0.1", 0)
+    port = next(iter(server.sockets)).getsockname()[1]
+    monkeypatch.setenv("GATEWAY_RELAY_URL", f"ws://127.0.0.1:{port}/relay")
+    assert relay.register_relay_adapter()
+    adapter = _build_adapter()
+    real_handshake = adapter._transport.handshake
+
+    async def handshake():
+        handshake_waiting.set()  # the connector acts only once the real handshake() below waits
+        return await real_handshake()
+
+    monkeypatch.setattr(adapter._transport, "handshake", handshake)
+    try:
+        yield adapter, dials
+    finally:
+        await adapter.disconnect()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_on_the_redial_reaches_the_handshake_still_waiting(monkeypatch):
+    """The supervisor's re-dial, not the first socket, gets the 4401. connect() must report
+    relay_credentials_missing from it, not wait out the handshake timeout on the first
+    dial's descriptor future and report a generic failure."""
+    async def refuse(ws):
+        await ws.close(code=4401, reason="unauthorized")
+
+    async with _first_socket_drops_during_handshake(monkeypatch, refuse) as (adapter, dials):
+        assert await adapter.connect() is False
+        assert adapter.fatal_error_code == "relay_credentials_missing"
+        assert adapter.fatal_error_retryable is True
+    assert len(dials) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_descriptor_on_the_redial_completes_the_handshake_still_waiting(monkeypatch):
+    """The same re-dial accepted: its descriptor completes the waiting handshake."""
+    async def accept(ws):
+        async for _hello in ws:
+            await ws.send(_SLACK_DESCRIPTOR)
+
+    async with _first_socket_drops_during_handshake(monkeypatch, accept) as (adapter, dials):
+        assert await adapter.connect() is True
+        assert adapter.descriptor.markdown_dialect == "slack_mrkdwn"
+    assert len(dials) == 2
+
+
 @pytest.mark.asyncio
 async def test_non_refusal_provision_error_uses_generic_label_and_replaces_stale_refusal(
     connector, monkeypatch

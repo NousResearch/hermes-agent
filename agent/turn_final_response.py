@@ -9,18 +9,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 
 from agent.message_metadata import append_message
 from agent.reasoning_promotion import answer_in_reasoning_capability
 from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
-from agent.stream_delivery import publish_held_final_row
+from agent.stream_delivery import publish_held_final_row, settle_handoff_hold
 from agent.turn_failure_copy import stamp_failure
 from agent.turn_empty_response import (
     housekeeping_reply_line, recover_empty_response, take_housekeeping_reply_line,
 )
 from agent.turn_stop_gates import apply_stop_gates
 from agent.turn_truncation import partial_result, repetition_copy
+from session_rules.turns import classify_summary_content
 
 _REPETITION_STOPPED = repetition_copy(
     "before delivery",
@@ -28,6 +29,12 @@ _REPETITION_STOPPED = repetition_copy(
     "; refusing to return a",
 )
 logger = logging.getLogger("agent.conversation_loop")
+
+# Request-tail hint (never stored) when the model answers with the compaction handoff itself.
+_HANDOFF_ECHO_RETRY_HINT = (
+    "[System: Your previous reply repeated the context-compaction handoff instead of answering. "
+    "That summary is reference only. Reply to the latest user message now.]"
+)
 
 # Ephemeral retry scaffolding rows popped before the final answer becomes durable.
 _EPHEMERAL_SCAFFOLDING_FLAGS = (
@@ -89,6 +96,70 @@ def _recover_marker_reply(
     return result
 
 
+def _promoted_reasoning_answer(agent: Any, assistant_message: Any, finish_reason: Any, messages: Any,
+                               api_call_count: Any) -> Optional[str]:
+    """Reasoning-only clean stop on a trusted route (elsewhere reasoning is private and takes the
+    ladder): some parsers (vLLM nemotron_v3 past ~500K prompt tokens) file the whole answer as reasoning
+    when the closing delimiter is missing; ``stop`` means generation is complete, so promote it BEFORE
+    the ladder. ``length`` (cut off mid-thought) stays on the continuation path. The promoted text is
+    RETURNED as the answer but never written into the assistant row's ``content``: chain-of-thought
+    stored as ordinary content is indistinguishable from a real reply on every history surface
+    (#111761). The row keeps ``content`` empty with the text in its reasoning fields and carries the
+    promoted text as the ``api_content`` sidecar, so the next turn still replays it byte-identically.
+    Anthropic thinking (signed ``thinking`` block, or a plugin's ``*.native_assistant`` carrier of
+    native Claude turns) is a summary written by a separate model, never the answer: it takes the
+    empty-response continuation instead."""
+    _content = assistant_message.content
+    if not (
+        finish_reason == "stop"
+        and not assistant_message.tool_calls
+        and (_content is None or (isinstance(_content, str) and not _content.strip()))
+        and not any(
+            isinstance(d, dict) and (
+                (d.get("type") in ("thinking", "redacted_thinking") and (d.get("signature") or d.get("data")))
+                or str(d.get("type") or "").endswith(".native_assistant")
+            )
+            for d in getattr(assistant_message, "reasoning_details", None) or ()
+        )
+        and answer_in_reasoning_capability(agent)
+    ):
+        return None
+    _promoted = agent._extract_reasoning(assistant_message) or None
+    if _promoted:
+        # WARNING, not INFO: a model that keeps ending turns this way is stalled
+        # (planning monologue, zero tool calls) while the turn reports "complete".
+        logger.warning(
+            "Reasoning-only clean stop (%d chars) — returning the reasoning as the final "
+            "response (model=%s provider=%s api_calls=%d tool_turns=%d)",
+            len(_promoted), agent.model, agent.provider, api_call_count,
+            sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls")),
+        )
+    return _promoted
+
+
+def _handoff_echo_action(agent: Any, final_response: Any) -> Literal["keep", "retry", "empty"]:
+    """Never publish a compaction handoff the model echoed as its answer (#132934): the replay and
+    display filters hide that row, so the live path must not show it either. ``retry``: the first
+    echo asks again with a request-tail hint (never stored). ``empty``: a repeat is handled as a
+    reply with no visible answer. ``keep``: not a handoff."""
+    visible = agent._strip_think_blocks(final_response or "").strip()
+    # A text-only finished assistant reply: the paraphrased fallback's eligibility rule.
+    if classify_summary_content(visible, paraphrased=True) != "standalone":
+        settle_handoff_hold(agent, deliver=True)
+        return "keep"
+    # The stream hold kept the echo off the display; partial-stream recovery must not resurrect it.
+    settle_handoff_hold(agent, deliver=False)
+    agent._current_streamed_assistant_text = ""
+    if getattr(agent, "_handoff_echo_retried", False):
+        logger.warning("Model repeated the compaction handoff again; treating the reply as empty")
+        return "empty"
+    agent._handoff_echo_retried = True
+    logger.warning("Model answered with the compaction handoff (%d chars); asking it to reply", len(visible))
+    agent._buffer_diagnostic_status("↻ Model repeated its compaction summary — asking it to answer")
+    agent._empty_response_retry_hint = _HANDOFF_ECHO_RETRY_HINT
+    return "retry"
+
+
 def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: Any) -> tuple[Any, bool]:
     """Stitch length-continuation fragments in front of the closing piece; True when there were
     any. The continuation recovered, so the fragment rows stay in the transcript, unflagged."""
@@ -134,47 +205,16 @@ def finish_text_response(
             result=result,
         )
 
-    # Reasoning-only clean stop on a trusted route (elsewhere reasoning is private and takes the
-    # ladder): some parsers (vLLM nemotron_v3 past ~500K prompt tokens) file the whole answer as
-    # reasoning when the closing delimiter is missing; ``stop`` means generation is complete, so
-    # promote it BEFORE the ladder. ``length`` (cut off mid-thought) stays on the continuation path.
-    # The promoted text is RETURNED as the answer but never written into the assistant
-    # row's ``content``: chain-of-thought stored as ordinary content is indistinguishable
-    # from a real reply on every history surface (#111761). The row keeps ``content``
-    # empty with the text in its reasoning fields and carries the promoted text as the
-    # ``api_content`` sidecar, so the next turn still replays it byte-identically.
-    # Anthropic thinking (signed ``thinking`` block, or a plugin's ``*.native_assistant`` carrier
-    # of native Claude turns) is a summary written by a separate model, never the answer: it
-    # takes the empty-response continuation below instead.
-    _content = assistant_message.content
-    _promoted = None
-    if (
-        finish_reason == "stop"
-        and not assistant_message.tool_calls
-        and (_content is None or (isinstance(_content, str) and not _content.strip()))
-        and not any(
-            isinstance(d, dict) and (
-                (d.get("type") in ("thinking", "redacted_thinking") and (d.get("signature") or d.get("data")))
-                or str(d.get("type") or "").endswith(".native_assistant")
-            )
-            for d in getattr(assistant_message, "reasoning_details", None) or ()
-        )
-        and answer_in_reasoning_capability(agent)
-    ):
-        _promoted = agent._extract_reasoning(assistant_message) or None
-        if _promoted:
-            # WARNING, not INFO: a model that keeps ending turns this way is stalled
-            # (planning monologue, zero tool calls) while the turn reports "complete".
-            logger.warning(
-                "Reasoning-only clean stop (%d chars) — returning the reasoning as the final "
-                "response (model=%s provider=%s api_calls=%d tool_turns=%d)",
-                len(_promoted), agent.model, agent.provider, api_call_count,
-                sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls")),
-            )
+    _promoted = _promoted_reasoning_answer(agent, assistant_message, finish_reason, messages, api_call_count)
     final_response = _promoted or assistant_message.content or ""
     # Unmute: _mute_post_response from a housekeeping tool turn must not silence
     # empty-response warnings on the final response path.
     agent._mute_post_response = False
+    if (_echo := _handoff_echo_action(agent, final_response)) == "retry":
+        final_response = None
+        return _verdict("continue")
+    if _echo == "empty":
+        final_response = ""
 
     # Think-block-only / empty content: recovery path.
     if not agent._has_content_after_think_block(final_response):

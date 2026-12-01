@@ -759,9 +759,24 @@ async def _start_gateway_listener_and_runner(
     )
     from gateway.run_common import abort_startup_if_shutdown_requested, startup_should_abort
     from gateway.run_runtime_listener import WEBAPP_ADDRESS_WAIT_SECONDS, start_gateway_runtime_api
-    # A client's own idle-exit gateway (TUI, chat -q) has that client waiting on a hard start budget
-    # (Ink's is 30 s), and the boot race the address wait covers is a supervised unit's.
-    await start_gateway_runtime_api(runner, address_wait=0.0 if idle_exit else WEBAPP_ADDRESS_WAIT_SECONDS)
+    from hermes_cli.web_server_boundary import DashboardAuthRefusal
+    try:
+        # A client's own idle-exit gateway (TUI, chat -q) has that client waiting on a hard start budget
+        # (Ink's is 30 s), and the boot race the address wait covers is a supervised unit's.
+        await start_gateway_runtime_api(runner, address_wait=0.0 if idle_exit else WEBAPP_ADDRESS_WAIT_SECONDS)
+    except DashboardAuthRefusal as refusal:
+        # Fatal only here: a Webapp listener the gate refuses falls back to the private one. A refusal
+        # the configuration decided exits EX_CONFIG, which the generated units park on; its message as
+        # the exit code would be status 1, retried forever (#142281). A retryable one (a plugin that
+        # could register a provider failed to load, or plugin loading had not finished) keeps status 1. The gateway leaves through
+        # os._exit, which never prints a SystemExit, so print the message where a service manager
+        # records it (journal, launchd's log file) even under --quiet.
+        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+        code = 1 if refusal.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
+        message = str(refusal.code)
+        logger.error("Gateway exiting %d: %s", code, message.strip().splitlines()[0])
+        print(message, file=sys.stderr, flush=True)
+        raise SystemExit(code) from None
     if startup_should_abort(runner):
         try:
             await abort_startup_if_shutdown_requested(runner, check=False)

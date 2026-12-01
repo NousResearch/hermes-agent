@@ -1,5 +1,6 @@
 """Terminal bookkeeping phases shared by scheduler execution paths."""
 
+import threading
 from typing import Optional
 
 EMPTY_RESPONSE_ERROR = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
@@ -130,19 +131,57 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     return True
 
 
+class _FinalizationLatch:
+    """State shared by every proxy over one run's store: the timeout latch, the calls still in
+    flight, and the finish queued behind a call that timed out."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.disabled = False
+        self.in_flight = 0
+        self.after_settle: list = []
+
+
 class _BoundedCronSessionDB:
     """Proxy store cleanup calls through the cron cleanup timeout; after the first failure or
     timeout all later calls fail immediately (a damaged connection leaks at most one worker).
     Proxies made with ``beside`` share that latch."""
 
-    def __init__(self, session_db, job_id: str, disabled: Optional[list] = None):
+    def __init__(self, session_db, job_id: str, latch: Optional[_FinalizationLatch] = None):
         self._session_db = session_db
         self._job_id = job_id
-        self._disabled = disabled if disabled is not None else [False]
+        self._latch = latch if latch is not None else _FinalizationLatch()
 
     def beside(self, target):
         """A proxy over ``target`` under the same timeout and latch."""
-        return _BoundedCronSessionDB(target, self._job_id, self._disabled)
+        return _BoundedCronSessionDB(target, self._job_id, self._latch)
+
+    def defer_until_settled(self, finish) -> bool:
+        """After a timeout, run ``finish`` once the abandoned call returns, off the caller's thread.
+
+        A second writer started while the timed-out one still holds the store would race it (the
+        agent's own ``agent_close`` end landed first, #138160 review). False when nothing timed out.
+        """
+        latch = self._latch
+        with latch.lock:
+            if not latch.disabled:
+                return False
+            if latch.in_flight:
+                latch.after_settle.append(finish)
+                return True
+        from agent.memory_provider import spawn_context_thread
+
+        spawn_context_thread(finish, name=f"cron-finalize-{self._job_id}").start()
+        return True
+
+    def _settle(self) -> None:
+        latch = self._latch
+        with latch.lock:
+            latch.in_flight -= 1
+            ready = latch.disabled and not latch.in_flight
+            pending, latch.after_settle = (latch.after_settle, []) if ready else ([], latch.after_settle)
+        for finish in pending:
+            finish()
 
     def __getattr__(self, name):
         target = getattr(self._session_db, name)
@@ -150,8 +189,12 @@ class _BoundedCronSessionDB:
             return target
 
         def _bounded(*args, **kwargs):
-            if self._disabled[0]:
-                raise RuntimeError("session finalization disabled after prior cleanup failure")
+            latch = self._latch
+            with latch.lock:
+                if latch.disabled:
+                    raise RuntimeError("session finalization disabled after prior cleanup failure")
+                # Counted on the caller's thread, so a timeout before the worker starts still waits.
+                latch.in_flight += 1
 
             result = {}
 
@@ -161,6 +204,8 @@ class _BoundedCronSessionDB:
                 except BaseException as exc:
                     result["error"] = exc
                     raise
+                finally:
+                    self._settle()
 
             from cron import scheduler
             ok = scheduler._run_cron_cleanup_with_timeout(
@@ -170,8 +215,51 @@ class _BoundedCronSessionDB:
                 if error is not None:
                     raise error
                 # No error yet not complete == timeout: disable so later steps fail fast.
-                self._disabled[0] = True
+                with latch.lock:
+                    latch.disabled = True
                 raise TimeoutError(f"session finalization method {name} timed out")
             return result.get("value")
 
         return _bounded
+
+
+def end_and_release_cron_session(sessions, store, agent, job_id, session_id, workdir) -> None:
+    """Classify, stamp, end and close one finalized cron session row (the scheduler is its owner)."""
+    from cron import scheduler
+    logger = scheduler.logger
+    # Book cron_complete only when the last row is a real assistant reply ([SILENT] counts). Only a
+    # POSITIVELY recognized bad status downgrades (keep tuple in sync with
+    # lifecycle_statuses); unknown values / probe failures fail OPEN (#93820).
+    end_reason = "cron_complete"
+    try:
+        status = sessions.lifecycle_statuses([session_id]).get(session_id)
+        lifecycle = status.value if status is not None else None
+        if lifecycle in ("interrupted", "error", "empty"):
+            end_reason = "cron_incomplete_no_output"
+            logger.warning(
+                "Job '%s': session ended without a final assistant "
+                "message (lifecycle=%s) — booking run as %s",
+                job_id, lifecycle, end_reason)
+    except (Exception, KeyboardInterrupt) as e:
+        logger.debug("Job '%s': session lifecycle classification failed: %s", job_id, e, exc_info=True)
+    # Stamp the job's workdir on the row BEFORE end_session (title-write ordering, #50536): the
+    # sidebar groups by cwd prefix and nothing else writes a cron row's cwd (#108205).
+    if workdir:
+        try:
+            sessions.update_cwd(session_id, workdir)
+        except (Exception, KeyboardInterrupt) as e:
+            logger.debug("Job '%s': failed to stamp workdir on session row: %s", job_id, e, exc_info=True)
+    try:
+        sessions.end(session_id, end_reason)
+        # The scheduler owns cron-session finalization. AIAgent.close() also finalizes owned session rows by
+        # default; once the run's handle is closed, that second end would reach the just-closed
+        # store (#94736). The reason is durably booked, so disarm only the agent's
+        # redundant row-finalization; its resource teardown still runs in _teardown_cron_agent.
+        if agent is not None:
+            agent._end_session_on_close = False
+    except (Exception, KeyboardInterrupt) as e:
+        logger.debug("Job '%s': failed to end session: %s", job_id, e, exc_info=True)
+    try:
+        store.close()
+    except (Exception, KeyboardInterrupt) as e:
+        logger.debug("Job '%s': failed to close SQLite session store: %s", job_id, e, exc_info=True)

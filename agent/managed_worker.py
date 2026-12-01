@@ -242,8 +242,9 @@ def _die_with_owner():
 
 
 class WorkerControls:
-    def __init__(self, channel, route):
+    def __init__(self, channel, route, stream=None):
         self.channel, self.route = channel, route
+        self.stream = stream if stream is not None else sys.stdin.buffer
         self.agent = None
         self.stopped = threading.Event()
         self.finish = threading.Event()
@@ -266,7 +267,7 @@ class WorkerControls:
         from tools.approval import resolve_gateway_approval
         try:
             while True:
-                frame = read_frame(sys.stdin.buffer)
+                frame = read_frame(self.stream)
                 if frame == {'type': 'stop'}:
                     self.stop()
                     continue
@@ -398,7 +399,7 @@ def tool_frame(call_id, name, args, *result):
     return json.loads(json.dumps(frame, default=str))
 
 
-def execute(frame, channel):
+def execute(frame, channel, controls_in=None):
     # The owner RPC below imports gateway/config modules (hermes_cli.config, providers,
     # hermes_cli.plugins) transitively; the policy must already be frozen when they load.
     bind_worker_policy(frame)
@@ -432,7 +433,7 @@ def execute(frame, channel):
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
     from gateway.session_worker_construct import checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
-    controls = WorkerControls(channel, frame['route'])
+    controls = WorkerControls(channel, frame['route'], controls_in)
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity
@@ -533,6 +534,35 @@ def hello():
     return {'pid': me.pid, 'birth': worker_birth(me), 'ancestors': [p.pid for p in me.parents()[:3]]}
 
 
+def _claim_stdin_control():
+    """Control frames come from a private, non-inheritable dup of stdin; fd 0 is left on NUL.
+
+    The owner keeps the control pipe's write end open for the whole run, so anything else holding
+    the pipe blocks on it instead of seeing EOF. A child started without ``stdin=`` gets fd 0 (and
+    on Windows a duplicate of ``STD_INPUT_HANDLE``): ``git rev-parse`` from the version probe never
+    returned and the worker hung before its first model call (#152551, #146955). On Windows a
+    blocking read on fd 0 also holds the UCRT per-fd lock, so a native DLL init that probes stdin
+    (libgfortran inside numpy, reached from ``mem0 -> qdrant_client``) waits on it forever (#142271).
+
+    The returned stream is this process's for its whole life: the reader may still be parked in it
+    when the process ends, so nothing closes it (a close would hand its fd number to the next open).
+    """
+    stream = os.fdopen(os.dup(sys.stdin.fileno()), 'rb')  # windows-footgun: ok — binary control frames; os.dup is non-inheritable
+    try:
+        null_fd = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null_fd, sys.stdin.fileno())
+        os.close(null_fd)
+    except BaseException:
+        stream.close()  # fd 0 still on the control pipe: give the dup back instead of leaking it while raising
+        raise
+    if sys.platform == 'win32':
+        import ctypes
+        import msvcrt
+        # Popen hands a child without stdin= GetStdHandle(STD_INPUT_HANDLE), not fd 0.
+        ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))  # type: ignore[attr-defined]  # STD_INPUT_HANDLE
+    return stream
+
+
 def main():
     channel = WorkerChannel(os.fdopen(os.dup(sys.stdout.fileno()), 'wb', buffering=0))  # windows-footgun: ok — binary frames
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
@@ -544,8 +574,11 @@ def main():
     logger.propagate = False
     try:
         channel.send('hello', **hello())
-        frame = validate_bootstrap(read_frame(sys.stdin.buffer))
-        execute(frame, channel)
+        # Claimed inside the try so a failure still reaches the owner as an error frame instead of a
+        # silent death; nothing reads stdin before this point, so the deadlock window is unchanged.
+        controls_in = _claim_stdin_control()
+        frame = validate_bootstrap(read_frame(controls_in))
+        execute(frame, channel, controls_in)
     except Exception:
         # Runtime exceptions can contain credentials; the owner gets no raw traceback.
         logger.exception('managed worker failed')

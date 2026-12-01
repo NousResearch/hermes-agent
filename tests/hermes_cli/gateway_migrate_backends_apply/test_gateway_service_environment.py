@@ -76,6 +76,7 @@ def _installed(home) -> str:
 
 def test_a_gateway_unit_not_installed_yet_starts_with_the_manager_and_what_install_writes(home, monkeypatch,
                                                                                          no_gateway_unit):
+    monkeypatch.setattr(SystemHost, "gateway_kind", lambda self: "systemd")  # a Mac would read a LaunchAgent
     monkeypatch.setattr(backends_host, "_systemctl", FakeSystemctl("SOMEVAR=same\nPATH=/usr/bin\n"))
 
     env, why = SystemHost(home).gateway_environment()
@@ -138,6 +139,7 @@ def test_an_installed_gateway_unit_is_still_read_from_systemd(home, monkeypatch,
     unit = tmp_path / "gw.service"
     unit.write_text("[Service]\n", encoding="utf-8")
     monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+    monkeypatch.setattr(SystemHost, "gateway_kind", lambda self: "systemd")
     fake = FakeSystemctl("SOMEVAR=same\n", {gw.get_service_name(): "Environment=X=1\nEnvironmentFiles=\n"})
     monkeypatch.setattr(backends_host, "_systemctl", fake)
 

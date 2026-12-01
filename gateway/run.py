@@ -1373,9 +1373,6 @@ def _last_transcript_timestamp(history: Optional[list[dict[str, Any]]]) -> Any:
     return None
 
 
-# Tool output may hold literal MEDIA: examples (docs, logs); only deliberate media producers may auto-append.
-_AUTO_APPEND_MEDIA_TOOL_NAMES = {"text_to_speech", "text_to_speech_tool", "image_generate"}
-
 # Replay-history canonicalization lives in agent/replay_cleanup.py so every resume
 # surface and the send path share one implementation.
 from agent.replay_cleanup import canonicalize_replay_history
@@ -1402,125 +1399,6 @@ def _strip_auto_continue_noise(content: Any) -> Any:
             return ""
         text = text[end + 1 :].lstrip()
     return text
-
-# Tools whose deliverable is a JSON payload with a local-file path field rather than a literal ``MEDIA:`` tag.
-_JSON_MEDIA_TOOL_PATH_FIELDS = ("host_image", "image", "agent_visible_image")
-
-
-# Extension-anchored MEDIA: matcher (mirrors the dispatch site); a bare ``MEDIA:`` in prose never auto-appends.
-_TOOL_MEDIA_RE = re.compile(
-    r'MEDIA:((?:[A-Za-z]:[/\\]|/|~\/)\S+\.(?:png|jpe?g|gif|webp|'
-    r'mp4|mov|avi|mkv|webm|ogg|opus|mp3|wav|m4a|'
-    r'flac|epub|pdf|zip|rar|7z|docx?|xlsx?|pptx?|'
-    r'txt|csv|apk|ipa))',
-    re.IGNORECASE)
-
-
-# Shared with cron delivery and gateway background tasks; canonical names live in gateway.media_repair.
-from gateway.media_repair import tool_name_by_call_id as _tool_name_by_call_id
-
-
-def _collect_auto_append_media_tags(
-    messages: list[dict[str, Any]], history_offset: int = 0,
-    history_media_paths: Optional[set] = None) -> tuple[list[str], bool]:
-    """Collect real media tags from current-turn producer-tool results only.
-
-    Producer allowlist: docs/logs/search results contain example MEDIA: strings that must never become
-    attachments. If mid-run compression shrank the list below the history length the slice is
-    untrustworthy, so scan every message (dedup via history_media_paths).
-
-    1. Producer-tool allowlist: only tools that intentionally emit deliverable artifacts (TTS) are eligible.
-    (Fixes the original report behind #16721.) 2. Current-turn isolation: only messages produced this turn
-    are scanned, so a tool result from an earlier turn (still present in the full message list) cannot leak
-    onto a later text-only reply (#34608).
-    When that happens the slice boundary is no longer trustworthy, so fall back to scanning every message
-    and rely on ``history_media_paths`` for dedup, preserving the compression-safe behaviour of #160. The
-    producer-tool allowlist still applies on the fallback path.
-    """
-    history_media_paths = history_media_paths or set()
-    new_messages = (messages[history_offset:]
-                    if history_offset and len(messages) >= history_offset else messages)
-
-    tool_name_by_call_id = _tool_name_by_call_id(new_messages)
-
-    media_tags: list[str] = []
-    has_voice_directive = False
-    for msg in new_messages:
-        if msg.get("role") not in ("tool", "function"):
-            continue
-        call_id = str(msg.get("tool_call_id") or msg.get("call_id") or "")
-        if tool_name_by_call_id.get(call_id) not in _AUTO_APPEND_MEDIA_TOOL_NAMES:
-            continue
-        content = str(msg.get("content") or "")
-        tool_name = tool_name_by_call_id.get(call_id)
-        # image_generate emits a JSON path field, not a MEDIA: tag; extract it: deterministic delivery.
-        if tool_name == "image_generate" and "MEDIA:" not in content:
-            try:
-                payload = json.loads(content)
-            except Exception:
-                payload = None
-            if isinstance(payload, dict) and payload.get("success"):
-                for field in _JSON_MEDIA_TOOL_PATH_FIELDS:
-                    path = payload.get(field)
-                    if (isinstance(path, str)
-                            and _TOOL_MEDIA_RE.fullmatch(f"MEDIA:{path}")
-                            and path not in history_media_paths):
-                        media_tags.append(f"MEDIA:{path}")
-                        break
-            continue
-        if "MEDIA:" not in content:
-            continue
-        for match in _TOOL_MEDIA_RE.finditer(content):
-            path = match.group(1).strip().rstrip('",}')
-            if path and path not in history_media_paths:
-                media_tags.append(f"MEDIA:{path}")
-        if "[[audio_as_voice]]" in content:
-            has_voice_directive = True
-
-    return media_tags, has_voice_directive
-
-
-def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
-    """Dedup set of media paths already delivered (JSON-payload and assistant-message shapes alike).
-
-    Missing the JSON-payload shape caused #46627; missing the assistant-message shape caused repeated
-    delivery when the model echoed a previous MEDIA tag.
-    """
-    paths: set = set()
-    tool_name_by_call_id = _tool_name_by_call_id(agent_history)
-
-    def _add_text_media_paths(content: str) -> None:
-        for match in _TOOL_MEDIA_RE.finditer(content):
-            path = match.group(1).strip().rstrip('",}')
-            if path:
-                paths.add(path)
-        # The regex misses quoted/spaced paths extract_media accepts; use the same extractor to dedup.
-        media_files, _ = BasePlatformAdapter.extract_media(content)
-        paths.update(path for path, _is_voice in media_files)
-
-    for msg in agent_history:
-        role = msg.get("role")
-        if role not in ("assistant", "tool", "function"):
-            continue
-        content = str(msg.get("content", "") or "")
-        if "MEDIA:" in content:
-            _add_text_media_paths(content)
-            continue
-        if role == "assistant":
-            continue
-        cid = str(msg.get("tool_call_id") or msg.get("call_id") or "")
-        if tool_name_by_call_id.get(cid) == "image_generate":
-            try:
-                payload = json.loads(content)
-            except Exception:
-                payload = None
-            if isinstance(payload, dict) and payload.get("success"):
-                for field in _JSON_MEDIA_TOOL_PATH_FIELDS:
-                    jp = payload.get(field)
-                    if isinstance(jp, str) and jp:
-                        paths.add(jp)
-                        break
-    return paths
 
 def _home_target_env_var(platform_name: str) -> str:
     """Home-target env var: the plugin's ``cron_deliver_env_var``, then
@@ -3152,22 +3030,22 @@ def _preserve_queued_followup_history_offset(
 async def _dispose_unused_adapter(adapter: BasePlatformAdapter | None) -> None:
     """Best-effort dispose for an adapter that never made it onto ``self.adapters`` (may be ``None``).
     Nothing else calls ``disconnect()`` on it, so ``__init__`` resources (e.g. SQLite fds) would leak
-    until GC (not prompt for asyncio-bound objects) and exhaust the fd ulimit over a long retry loop.
+    until GC and exhaust the fd ulimit over a long reconnect-watcher retry loop (#37011).
 
-    The reconnect watcher in ``GatewayRunner._platform_reconnect_watcher`` constructs a fresh adapter on
-    every retry attempt. When the connect call fails — for any of the three reasons (non-retryable error,
-    retryable error, exception during connect) — the adapter is dropped without ever being installed, so
-    nothing else will call its ``disconnect()``. ``APIServerAdapter`` opens a SQLite ``ResponseStore`` that
-    holds 2 fds — the db file and its WAL sidecar) stay open until garbage collection sweeps the unreachable
-    object, which Python's cyclic GC does not do promptly for asyncio-bound objects with native handles. The
-    cumulative leak is 2 fds × every retry at the 300s backoff cap ≈ 12 fds/hour, and the default 2560-fd
-    ulimit is exhausted in ~12h of continuous failure, after which every open() call on the gateway raises
-    ``OSError: [Errno 24] Too many open files`` and the gateway becomes a zombie (#37011).
+    Bounded like shutdown teardown: the reconnect watcher awaits this for EVERY queued platform, so one
+    adapter whose ``disconnect()`` hangs (a client task that swallows cancellation) would otherwise stop
+    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached.
     """
     if adapter is None:
         return
+    lifecycle = GatewayAdapterLifecycleMixin
     try:
-        await adapter.disconnect()
+        timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
+        if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
+            logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
+                           getattr(adapter, "name", type(adapter).__name__))
+            return
+        await task
     except Exception:
         # Half-constructed adapters may raise; must not abort the watcher (CancelledError propagates).
         logger.debug(

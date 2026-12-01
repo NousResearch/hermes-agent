@@ -208,7 +208,7 @@ function normalizeListing(raw: unknown, index: number): Listing | null {
  * empty array on anything unparseable so the caller can fall back to the
  * plain code block.
  */
-export function parseListings(code: string): Listing[] {
+function listingEntries(code: string): unknown[] {
   let data: unknown
 
   try {
@@ -217,12 +217,21 @@ export function parseListings(code: string): Listing[] {
     return []
   }
 
-  const entries = Array.isArray(data)
+  return Array.isArray(data)
     ? data
     : typeof data === 'object' && data !== null && Array.isArray((data as { listings?: unknown }).listings)
       ? (data as { listings: unknown[] }).listings
       : [data]
+}
 
+/**
+ * The renderable cards plus the fence's total entry count, from ONE parse.
+ * `total` counts every entry in the fence (including ones past the display cap
+ * or dropped for having no address), so a card can say "23 / 25" instead of
+ * silently reading as if the agent found fewer.
+ */
+export function parseListingSet(code: string): { listings: Listing[]; total: number } {
+  const entries = listingEntries(code)
   const listings: Listing[] = []
 
   for (const [index, entry] of entries.slice(0, MAX_LISTINGS).entries()) {
@@ -233,7 +242,11 @@ export function parseListings(code: string): Listing[] {
     }
   }
 
-  return listings
+  return { listings, total: entries.length }
+}
+
+export function parseListings(code: string): Listing[] {
+  return parseListingSet(code).listings
 }
 
 /** The metadata line under the address: "3 bd · 2.5 ba · 2,136 sqft". */

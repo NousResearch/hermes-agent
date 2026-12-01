@@ -157,11 +157,15 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
     A token GitHub rejects drops this request to anonymous rather than failing the
     check on a stale credential: 401, or a 403 that is not a spent rate limit (a
     suspended or restricted account's token, still printed by ``gh auth token``, #134335).
-    So does a token that cannot form a valid header at all.
+    A token that cannot form a header at all is not sent.
     """
     from hermes_cli.github_api import github_token
 
     token = github_token()
+    if token is not None and not _sendable_token(token):
+        # http.client would refuse the header with a ValueError that quotes it (#138444).
+        logger.debug("The configured token cannot be sent as a header; requesting anonymously")
+        token = None
     try:
         return _request_with(url, accept, token)
     except urllib.error.HTTPError as exc:
@@ -170,20 +174,16 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
             exc.hermes_authenticated = token is not None  # which quota a 403/429 spent
             raise
         logger.debug("GitHub rejected the configured token; retrying anonymously")
-    except ValueError:
-        # A malformed token (e.g. one carrying gh-wrapper output) makes
-        # http.client reject the Authorization header before any bytes are
-        # sent, and the ValueError's message quotes that header — so it must
-        # not propagate to the user. Like a 401, drop the request to
-        # anonymous (#138444).
-        if token is None:
-            raise
-        logger.debug("The configured token cannot be sent as a header; retrying anonymously")
     try:
         return _request_with(url, accept, None)
     except urllib.error.HTTPError as exc:
         exc.hermes_authenticated = False
         raise
+
+
+def _sendable_token(token: str) -> bool:
+    """True when *token* can travel as a Bearer header: printable ASCII, no whitespace."""
+    return token.isascii() and token.isprintable() and not any(ch.isspace() for ch in token)
 
 
 def _request_with(url: str, accept: str, token: str | None) -> str:

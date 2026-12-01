@@ -21,7 +21,8 @@ from .._backend import translated
 from .._holder import StoreHolder
 from .._schema import (
     _FTS_TRASH_PREFIX, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _drop_fts_triggers,
-    _ensure_fts_schema, _fts_external_index_empty_with_messages, _has_fts_trash, _meta_row, _present_fts_tables,
+    _ensure_fts_schema, _fts_external_index_empty_with_messages, _fts_trigram_opted_out, _has_fts_trash,
+    _meta_row, _present_fts_tables,
 )
 from .._schema_ddl import (
     FTS_SQL, FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_SQL, SCHEMA_VERSION, fts_layout_current,
@@ -444,8 +445,12 @@ class _FtsStorageOptimizer:
         holder = self._holder
         with holder._lock:
             base_ok = _ensure_fts_schema(holder, holder._conn, "messages_fts", FTS_SQL)
-            trigram_ok = _ensure_fts_schema(holder, holder._conn, "messages_fts_trigram", FTS_TRIGRAM_SQL)
-            holder._trigram_available = bool(trigram_ok)
+            if _fts_trigram_opted_out():
+                trigram_ok = False
+                holder._trigram_available = False
+            else:
+                trigram_ok = _ensure_fts_schema(holder, holder._conn, "messages_fts_trigram", FTS_TRIGRAM_SQL)
+                holder._trigram_available = bool(trigram_ok)
             if not base_ok:
                 raise sqlite3.OperationalError(failure_message)
             holder._conn.commit()

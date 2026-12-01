@@ -14,16 +14,11 @@ def _reset_registry():
     video_gen_registry._reset_for_tests()
 
 
-@pytest.mark.asyncio
-async def test_video_input_from_public_url_uses_url_field():
+def test_video_input_from_public_url_uses_url_field():
     from plugins.video_gen.xai import _video_input_from_public_url
 
     url = "https://files-cdn.x.ai/kRQVP6PRQlioVAUNC3GAdg/file_1faca9c3-9411-46ad-bb41-b9b8527789e6.mp4"
-    result = await _video_input_from_public_url(
-        url,
-        api_key="test-key",
-        base_url="https://api.x.ai/v1",
-    )
+    result = _video_input_from_public_url(url)
     assert result == {"url": url}
 
 

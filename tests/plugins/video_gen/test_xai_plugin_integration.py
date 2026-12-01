@@ -3,13 +3,13 @@
 xAI exposes only text-to-video and image-to-video through the unified
 ``video_generate`` tool. We assert the endpoint hit and the payload shape
 because routing is the part most likely to break silently.
+Regression for #162456 covers synchronous generation from a running event loop.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 import pytest
 
@@ -38,21 +38,27 @@ class _FakeResponse:
         return self._payload
 
 
-class _FakeAsyncClient:
+class _FakeClient:
     def __init__(self):
         self.posts: list[dict[str, Any]] = []
+        self.get_urls: list[str] = []
+        self.pending = False
 
-    async def __aenter__(self):
+    def __enter__(self):
         return self
 
-    async def __aexit__(self, *args):
+    def __exit__(self, *args):
         return None
 
-    async def post(self, url, headers=None, json=None, timeout=None):
+    def post(self, url, headers=None, json=None, timeout=None):
         self.posts.append({"url": url, "json": json})
         return _FakeResponse(200, {"request_id": "req-123"})
 
-    async def get(self, url, headers=None, timeout=None):
+    def get(self, url, headers=None, timeout=None):
+        self.get_urls.append(url)
+        if self.pending:
+            self.pending = False
+            return _FakeResponse(200, {"status": "pending"})
         return _FakeResponse(200, {
             "status": "done",
             "video": {"url": "https://xai-cdn/out.mp4", "duration": 8},
@@ -66,18 +72,8 @@ def xai_provider(monkeypatch):
 
     import plugins.video_gen.xai as xai_plugin
 
-    captured: dict[str, _FakeAsyncClient] = {}
-
-    def _client_factory():
-        captured["client"] = _FakeAsyncClient()
-        return captured["client"]
-
-    monkeypatch.setattr(xai_plugin.httpx, "AsyncClient", _client_factory)
-
-    async def _no_sleep(*a, **k):
-        return None
-
-    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    captured = {"client": _FakeClient()}
+    monkeypatch.setattr(xai_plugin.httpx, "Client", lambda: captured["client"])
 
     provider = xai_plugin.XAIVideoGenProvider()
     return provider, captured
@@ -96,6 +92,22 @@ class TestXAIEndpoint:
         assert result["success"] is True
         assert _last_post(captured)["url"].endswith("/videos/generations")
         assert result["modality"] == "text"
+
+    @pytest.mark.asyncio
+    async def test_text_to_video_from_running_event_loop(self, xai_provider, monkeypatch):
+        import plugins.video_gen.xai as xai_plugin
+
+        provider, captured = xai_provider
+        client = captured["client"]
+        client.pending = True
+        monkeypatch.setattr(xai_plugin, "DEFAULT_POLL_INTERVAL_SECONDS", 0)
+        result = provider.generate("a dog on a skateboard")
+
+        assert result["success"] is True, result
+        assert result["video"] == "https://xai-cdn/out.mp4"
+        assert len(client.posts) == 1
+        status_url = client.posts[0]["url"].removesuffix("/generations") + "/req-123"
+        assert client.get_urls == [status_url, status_url]
 
     def test_image_to_video_hits_generations(self, xai_provider):
         provider, captured = xai_provider
@@ -144,7 +156,7 @@ class TestXAIValidation:
         assert result["success"] is False
         assert result["error_type"] == "missing_prompt"
         # Never hit the network
-        assert "client" not in captured or not captured["client"].posts
+        assert not captured["client"].posts
 
 
     def test_too_many_references_rejects(self, xai_provider):

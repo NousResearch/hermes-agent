@@ -658,7 +658,7 @@ def _profile_account_row(d) -> Optional[dict[str, Any]]:
         "flow": "device_code" if device else ("pkce" if pkce else card.get("flow") or "external"),
         "cli_command": card.get("cli_command") or f"hermes auth add {d.slug}",
         "docs_url": card.get("docs_url") or d.signup_url or "",
-        "status_fn": getattr(prof, "account_status", None),
+        "status_fn": getattr(prof, "account_status", None), "card_extras": oauth_pkce.account_card_extras(card),
     }
 
 
@@ -676,7 +676,7 @@ async def list_oauth_providers(profile: Optional[str] = None):
                 "cli_command": _external_process_cli_command(p["id"], p["cli_command"]),
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
                 "disconnect_command": _oauth_provider_disconnect_command(p),
-                "disconnectable": disconnect_hint is None, "status": status,
+                "disconnectable": disconnect_hint is None, "status": status, **p.get("card_extras", {}),
             })
         return {"providers": providers}
 
@@ -870,8 +870,7 @@ async def submit_oauth_code(
             raise HTTPException(status_code=400, detail="OAuth session profile mismatch")
         if sess.get("flow") != "pkce" or sess.get("_pkce_session") is None:
             raise HTTPException(status_code=400, detail=f"submit not supported for {provider_id}")
-        if sess.get("cancelled") or sess.get("status") != "pending":
-            raise HTTPException(status_code=409, detail="OAuth session is no longer pending")
+    # A settled or claimed session reports its verdict as {ok, status, ...} (approved -> ok True).
     return await oauth_pkce.submit(sess, body.code)
 
 

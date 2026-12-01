@@ -179,7 +179,7 @@ Hermes 支持[多个 profile](../reference/profile-commands.md)——独立的 `
 - 一个专用的 s6 服务槽位 `/run/hermes-service/gateway-<name>/`，运行时动态注册，无需重建镜像。
 - 崩溃后的自动重启，由 `s6-supervise` 管理退避。
 - 每个 profile 独立的轮转日志：`${HERMES_HOME}/logs/gateways/<name>/current`。
-- 跨容器重启的状态持久化：启动协调器会读取该 profile 的 `gateway_state.json`，仅在上次记录状态为 `running` 时自动拉起。
+- 跨容器重启的状态持久化：启动协调器会读取该 profile 的 `gateway_state.json`，仅在记录的运行意图为 `running` 时自动拉起（`desired_state`，由 `hermes gateway start`/`stop` 写入；旧卷上为遗留的 `gateway_state`，启动时会为其拉起的槽位将其记录为 `desired_state`，使启动中途的重启不会抹掉它）。非 standalone profile 的槽位保持关闭：其意图会拉起复用它的根 gateway。
 
 容器内生命周期命令与宿主机上一致：
 
@@ -323,7 +323,7 @@ hermes profile delete coder            # 拆除 s6 槽
 
 - Gateway 崩溃后由 `s6-supervise` 在约 1 秒退避后自动重启。
 - Dashboard 崩溃后自动重启（设置 `HERMES_DASHBOARD=1` 以启动）。
-- `docker restart` 保留运行中的 gateway：cont-init 协调器读取 `$HERMES_HOME/profiles/<name>/gateway_state.json`，若上次记录状态为 `running` 则恢复该槽。已停止的 gateway 保持停止状态。
+- `docker restart` 保留运行中的 gateway：cont-init 协调器读取 `$HERMES_HOME/profiles/<name>/gateway_state.json`，若记录的运行意图为 `running` 则恢复该槽。已停止的 gateway 保持停止状态。
 - 各 profile 的 gateway 日志持久化于 `$HERMES_HOME/logs/gateways/<profile>/current`（由 `s6-log` 轮转），协调器的操作记录在每次启动时追加到 `$HERMES_HOME/logs/container-boot.log`。
 
 在容器内执行 `hermes status` 会显示 `Manager: s6 (container supervisor)`。使用 `/command/s6-svstat /run/hermes-service/gateway-<name>` 查看原始 supervisor 状态（注意 `/command/` 仅在监管树进程的 PATH 中；从 `docker exec` 调用时请传入绝对路径）。

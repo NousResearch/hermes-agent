@@ -51,14 +51,19 @@ class _FakePage:
         self.href, self.controls, self.writes = href, controls, []
 
     def focus_page(self, origin: str, accept=None) -> dict:
-        return {"ok": bool(origin) and normalize_origin(self.href) == origin, "url": self.href}
+        return {"ok": bool(origin) and normalize_origin(self.href) == origin, "url": self.href, "session_id": "S1"}
 
-    def evaluate_runtime(self, expression: str) -> dict:
+    def current_page_session(self) -> str:
+        return "S1"
+
+    def evaluate_runtime(self, expression: str, *, session_id=None, **kwargs) -> dict:
         if expression.strip() == "window.location.href":
             return {"ok": True, "result": self.href}
-        if "expectedOrigin" in expression:  # the fill script (build_fill_js)
+        if "let filled = 0" in expression:  # the fill script (build_fill_js)
             self.writes.append(expression)
             return {"ok": True, "result": json.dumps({"filled": 1})}
+        if '"landed"' in expression:  # the read-back (build_fill_verify_js): the page kept the value
+            return {"ok": True, "result": json.dumps({"landed": 1, "reverted": 0, "missing": []})}
         return {"ok": True, "result": json.dumps(self.controls)}  # input inspection
 
 
@@ -175,7 +180,7 @@ class TestFill:
         meta = store.add_item(kind="payment", label="Card", origin="https://shop.example", secret=_CARD)
         page = _FakePage("https://elsewhere.example/checkout", _CARD_CONTROLS)
         with _on_page(page), \
-             patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+             patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
             out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
         _refused_before_resolution(out, backend, page)
         consent.assert_not_called()

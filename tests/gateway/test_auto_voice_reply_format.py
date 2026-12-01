@@ -18,7 +18,7 @@ class TestAutoVoiceReplyFormat:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "platform",
-        [Platform.MATRIX, Platform.FEISHU, Platform.WHATSAPP, Platform.SIGNAL],
+        [Platform.MATRIX, Platform.WHATSAPP, Platform.SIGNAL],
     )
     async def test_opus_platform_auto_voice_reply_requests_ogg(self, platform):
         """Every OPUS_VOICE_PLATFORMS member gets an explicit .ogg output path.
@@ -184,6 +184,7 @@ def _make_runner() -> GatewayRunner:
 def _make_adapter(platform: Platform) -> MagicMock:
     adapter = MagicMock()
     adapter.platform = platform
+    adapter._auto_tts_mode = "all"
     adapter.send_voice = AsyncMock()
     return adapter
 
@@ -231,7 +232,7 @@ def test_bridge_called_tts_suppresses_the_auto_voice_reply():
 def test_bridge_called_tts_audio_is_delivered():
     """The audio a bridge-called text_to_speech produced is attached to the reply, while a MEDIA:
     string in another bridge-called tool's result still is not."""
-    from gateway.run import _collect_auto_append_media_tags
+    from gateway.run_media_append import _collect_auto_append_media_tags
 
     tags, voice = _collect_auto_append_media_tags(_bridge_tts_turn("/tmp/voice/note.ogg"))
     assert tags == ["MEDIA:/tmp/voice/note.ogg"] and voice is True

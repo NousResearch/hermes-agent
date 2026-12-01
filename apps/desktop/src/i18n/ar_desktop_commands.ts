@@ -28,6 +28,7 @@ export const arDesktopCommands = {
   historyYou: 'أنت',
   historyHermes: 'Hermes',
   saveUsage: 'الاستخدام: /save [json|md|html] [filename] [redact]',
+  backupUsage: 'الاستخدام: /backup export [profile] | /backup import — يعمل /backup snapshot في الطرفية',
   saveLegacyRefused:
     'لم يتم الحفظ: لا تستطيع هذه البوابة تصدير نسخة منقّحة أو باسم محدد أو بغير JSON. حدّث البوابة، أو شغّل /save دون خيارات لكتابة JSON خام على مضيف البوابة.',
   savedOnHost: (path: string) => `تم الحفظ على مضيف البوابة: ${path}`,

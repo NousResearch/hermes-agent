@@ -147,10 +147,9 @@ def _live_cookie_count(cdp_url: str) -> Optional[int]:
 
 
 def _purged_copy_error(browser_name: str, copy_dir: str, copied: int, live: int) -> str:
-    """Stop the copy-browser whose cookies Chromium deleted and drop the snapshot's done marker, so a later
-    locked-profile launch can't reuse that signed-out copy as if it held the user's logins."""
+    """Drop the snapshot's done marker of a copy whose cookies Chromium deleted, so a later locked-profile
+    launch can't reuse that signed-out copy as if it held the user's logins; the launcher stops the browser."""
     from hermes_cli.browser_connect import _SNAPSHOT_DONE_MARKER
-    terminate_real_profile_browser()
     with contextlib.suppress(OSError):
         os.unlink(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER))
     return (f"{_RP}{browser_name} deleted the copied cookies when it started on the copy ({live} of {copied} "
@@ -169,6 +168,7 @@ def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
         return None, f"{_RP}the real browser binary for '{browser_name}' could not be found. Reinstall it or turn the toggle off."
     snapshot_failure: list[str] = []
     copied_cookies: list[int] = []
+    copy_dir = real_profile_copy_dir(browser_name)
 
     def overlay() -> Optional[str]:
         # The snapshot overlay rewrites Cookies / Login Data, so it runs inside the launcher's cross-process
@@ -181,20 +181,25 @@ def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
         copied_cookies.append(_snapshot_cookie_rows(copied))
         return None
 
+    def jar_survived(launched) -> Optional[str]:
+        # Inside the launcher's step too: another process must not attach to a copy that lost its cookies.
+        if not copied_cookies or not copied_cookies[0]:
+            return None
+        live = _live_cookie_count(launched.cdp_url)
+        if live is None or live >= copied_cookies[0] * _MIN_SURVIVING_COOKIE_SHARE:
+            return None
+        logger.warning("real-profile: %s deleted the snapshot's cookies at startup (%d of %d left)",
+                       browser_name, live, copied_cookies[0])
+        snapshot_failure.append(_purged_copy_error(browser_name, copy_dir, copied_cookies[0], live))
+        return snapshot_failure[0]
+
     ensure_screen_for_headed_chromium()
-    copy_dir = real_profile_copy_dir(browser_name)
     launched, err = launch_chromium(real_profile_key(), executable=real_binary,
                                     user_data_dir=copy_dir, ephemeral=False,
                                     extra_args=_REAL_PROFILE_EXTRA_FLAGS, timeout=30.0, sandbox_bypass=False,
-                                    prepare=overlay)
+                                    prepare=overlay, verify=jar_survived)
     if launched is None:
         return None, snapshot_failure[0] if snapshot_failure else f"{_RP}the real-profile browser failed to start: {err}"
-    if copied_cookies and copied_cookies[0]:  # only a launch that just wrote the snapshot can be checked
-        live = _live_cookie_count(launched.cdp_url)
-        if live is not None and live < copied_cookies[0] * _MIN_SURVIVING_COOKIE_SHARE:
-            logger.warning("real-profile: %s deleted the snapshot's cookies at startup (%d of %d left)",
-                           browser_name, live, copied_cookies[0])
-            return None, _purged_copy_error(browser_name, copy_dir, copied_cookies[0], live)
     logger.info("real-profile browser ready for %s at %s (%s)", browser_name, launched.http_url, launched.user_data_dir)
     return launched.cdp_url, None
 

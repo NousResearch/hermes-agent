@@ -81,6 +81,30 @@ describe('graftRefreshedTailOntoBackfill — turn duration', () => {
     expect(assistant[0].durationS).toBe(13)
   })
 
+  it('keeps an earlier reply wall-clock time across a later turn refresh', () => {
+    const twoTurns: SessionMessage[] = [
+      ...rows,
+      { id: 3, role: 'user', content: 'again', timestamp: at(3) } as SessionMessage,
+      { id: 4, role: 'assistant', content: 'second reply', timestamp: at(4) } as SessionMessage
+    ]
+
+    const previous = toChatMessages(twoTurns).map(message => {
+      if (message.rowId === 2) {
+        return { ...message, durationS: 12 }
+      }
+
+      return message.rowId === 4 ? { ...message, durationS: 5 } : message
+    })
+
+    const grafted = graftRefreshedTailOntoBackfill(toChatMessages(twoTurns), previous)
+    const durations = new Map(
+      grafted.filter(message => message.role === 'assistant').map(message => [message.rowId, message.durationS])
+    )
+
+    expect(durations.get(2)).toBe(12)
+    expect(durations.get(4)).toBe(5)
+  })
+
   it('does not resurrect the live reply over a page that already moved on', () => {
     const ahead: SessionMessage[] = [
       ...rows.slice(0, 1),

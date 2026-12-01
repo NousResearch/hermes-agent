@@ -459,7 +459,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   return [...stored, ...refreshedTrailing, ...previousTrailing, ...unplaced]
 }
 
-export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+function graftTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   if (refreshedTail.length === 0 || previous.length === 0) {
     return refreshedTail
   }
@@ -515,6 +515,44 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
   }
 
   return retainCompletedTurnTools(mergeOverlappingTail(previous, refreshedTail), previous)
+}
+
+/**
+ * Re-attach every turn duration the window already knows onto its durable copy.
+ *
+ * `durationS` is stamped in memory when a turn completes (see the completion
+ * frame in use-message-stream) and persisted rows never carry it, so a page
+ * replacement silently drops the wall-clock time of every reply it re-emits.
+ * The badge then only ever described the newest reply: the moment the next turn
+ * refreshed the transcript, the previous reply's time was gone. Copy each known
+ * duration across by durable row id, which is stable across refreshes.
+ */
+function carryTurnDurations(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  const durations = new Map<number, number>()
+
+  for (const message of previous) {
+    if (message.role === 'assistant' && message.rowId !== undefined && message.durationS !== undefined) {
+      durations.set(message.rowId, message.durationS)
+    }
+  }
+
+  if (durations.size === 0) {
+    return messages
+  }
+
+  return messages.map(message => {
+    if (message.role !== 'assistant' || message.durationS !== undefined || message.rowId === undefined) {
+      return message
+    }
+
+    const durationS = durations.get(message.rowId)
+
+    return durationS === undefined ? message : { ...message, durationS }
+  })
+}
+
+export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  return carryTurnDurations(graftTailOntoBackfill(refreshedTail, previous), previous)
 }
 
 const REFRESH_OVERLAP_PAGE_LIMIT = 4

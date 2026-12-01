@@ -44,6 +44,9 @@ def test_a_dash_prefixed_credential_word_in_source_or_prose_is_not_a_flag(text):
         ('" -token abc123"', "abc123"),
         ("EXTRA_ARGS=--password=hunter2Secret9", "hunter2Secret9"),
         ("args=(--password hunter2Secret9)", "hunter2Secret9"),
+        ("2|--password hunter2Secret9", "hunter2Secret9"),
+        ("run.sh:3:--password hunter2Secret9", "hunter2Secret9"),
+        ("tool \\--password hunter2Secret9", "hunter2Secret9"),
         ("tool\n--api-key abc123def456", "abc123def456"),
     ],
 )

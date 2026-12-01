@@ -11,7 +11,7 @@ import { $secretRequest, $sudoRequest, clearAllPrompts, setSecretRequest, setSud
 import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $activeSessionId } from '@/store/session'
 
-import { PromptOverlays } from './prompt-overlays'
+import { AppPromptOverlays, PromptOverlays } from './prompt-overlays'
 
 vi.mock('@/lib/haptics', () => ({ triggerHaptic: vi.fn() }))
 vi.mock('@/store/notifications', () => ({ notifyError: vi.fn() }))
@@ -38,6 +38,50 @@ afterEach(() => {
 })
 
 describe('PromptOverlays', () => {
+  it('answers a Bot Screen install sudo card once from the app shell while a chat is mounted', async () => {
+    const respond = vi.fn()
+
+    const deps: ServerRequestContext['deps'] = {
+      activeSessionIdRef: { current: 's1' },
+      sessionInterrupted: () => false,
+      sessionStateByRuntimeIdRef: { current: new Map() },
+      updateSessionState: (_sid, update) => update(createClientSessionState('s1')),
+      upsertToolCall: () => undefined
+    }
+
+    $activeSessionId.set('s1')
+    $gateway.set({ request: vi.fn() } as never)
+    expect(
+      handleServerRequest(
+        {
+          fail: vi.fn(),
+          id: 'bot-screen-install',
+          method: 'display.install.sudo',
+          params: {},
+          profile: 'default',
+          respond
+        },
+        deps,
+        null
+      )
+    ).toBe(true)
+
+    // The window shell's sessionless overlay beside a live chat's own overlay.
+    render(
+      <I18nProvider configClient={null}>
+        <AppPromptOverlays />
+        <PromptOverlays sessionId="s1" />
+      </I18nProvider>
+    )
+
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    fireEvent.change(screen.getByPlaceholderText('sudo password'), { target: { value: 'pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith({ value: 'pw' }))
+    expect(hasOpenServerRequest('bot-screen-install')).toBe(false)
+  })
+
   it('shows the full command from the sudo request before accepting a password', () => {
     const command = `sudo install -m 755 '${'/tmp/path segment/'.repeat(24)}helper' /usr/local/bin/helper\n&& sudo /usr/local/bin/helper --version`
     const respond = vi.fn()

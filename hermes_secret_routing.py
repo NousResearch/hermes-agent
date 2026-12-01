@@ -195,8 +195,9 @@ def stays_local(provider: SecretStoreProvider, name: str) -> bool:
     """Whether env *name* stays in the profile's local ``.env`` under *provider* and is never sent
     to it: the store's bootstrap names, and every name Hermes treats as process-global (deployment
     settings, not profile secrets: ``agent.secret_scope._is_global_env``) or as a per-process
-    credential a parent injects."""
-    if name in provider.bootstrap_env_names() or name.upper() in LAUNCH_ONLY_ENV_NAMES:
+    credential a parent injects. The selector itself (in any letter case: Windows env names) is every
+    store's bootstrap name."""
+    if name.upper() == SECRET_STORE_ENV or name in provider.bootstrap_env_names() or name.upper() in LAUNCH_ONLY_ENV_NAMES:
         return True
     from agent.secret_scope import _is_global_env
     from hermes_cli.env_loader import _SPAWN_CREDENTIAL_KEYS

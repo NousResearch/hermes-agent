@@ -14,7 +14,7 @@ from collections import deque
 from pathlib import Path
 from typing import IO, Callable, Protocol
 
-from agent.redact_exact_stream import ExactValueStreamScrubber
+from agent.redaction.exact_stream import ExactValueStreamScrubber
 from hermes_constants import get_hermes_home
 from terminal_backends.fd_wait import open_fd_waiter
 from tools.results import head_tail_split, truncation_notice

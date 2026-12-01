@@ -118,10 +118,13 @@ def test_plugin_loading_that_never_finished_keeps_the_restartable_exit(
 
 
 @pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("key", ["locked_signin", "auth/locked_signin"])
 def test_a_plugin_directory_discovery_could_not_read_keeps_the_restartable_exit(
-        monkeypatch, capsys, gated_without_provider):
+        monkeypatch, capsys, gated_without_provider, key):
     """Discovery skips an unreadable plugin directory and still finishes: the provider it may hold
-    was never seen, so the refusal is not the configuration's verdict (#162096)."""
+    was never seen, so the refusal is not the configuration's verdict (#162096). A category leaf
+    (``auth/locked_signin``) sits at the depth cap, where a manifest probe that reads "missing"
+    would drop it without a word."""
     import os
 
     from hermes_cli.plugins import discover_plugins
@@ -130,10 +133,12 @@ def test_a_plugin_directory_discovery_could_not_read_keeps_the_restartable_exit(
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         pytest.skip("root bypasses directory permission checks")
     home = get_hermes_home()
-    _write_plugin(home, "locked_signin", "def register(ctx):\n    pass\n")
+    locked = home / "plugins" / key
+    locked.mkdir(parents=True)
+    (locked / "plugin.yaml").write_text("name: locked_signin\nversion: 0.1.0\n", encoding="utf-8")
+    (locked / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
     with (home / "config.yaml").open("a", encoding="utf-8") as config:
-        config.write("plugins:\n  enabled: [locked_signin]\n")
-    locked = home / "plugins" / "locked_signin"
+        config.write(f"plugins:\n  enabled: [{key}]\n")
     locked.chmod(0o000)
     try:
         discover_plugins(force=True)

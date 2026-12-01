@@ -170,9 +170,9 @@ def scan_directory(
         try:
             if not child.is_dir() or (depth == 0 and skip_names and child.name in skip_names):
                 continue
-            manifest_file = next((f for f in (child / "plugin.yaml", child / "plugin.yml") if f.exists()), None)
+            manifest_file = next((f for f in (child / "plugin.yaml", child / "plugin.yml") if _present(f)), None)
             portable_file = child / "plugin.json"
-            has_portable = portable_file.exists() or portable_file.is_symlink()
+            has_portable = _present(portable_file) or portable_file.is_symlink()
         except OSError as exc:
             # stat() raises (not "False") on an unsearchable directory — Windows ACLs (WinError 5) or a
             # mode-000 dir; one such plugin must not abort discovery for every other plugin (#111804).
@@ -196,6 +196,16 @@ def scan_directory(
             sub_prefix = f"{prefix}/{child.name}" if prefix else child.name
             manifests.extend(scan_directory(child, source, prefix=sub_prefix, depth=depth + 1))
     return manifests
+
+
+def _present(path: Path) -> bool:
+    """Whether *path* exists. Unlike ``Path.exists()`` an unsearchable parent raises instead of reading as
+    missing: at the depth cap a "missing" manifest drops the plugin with no read error recorded."""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:

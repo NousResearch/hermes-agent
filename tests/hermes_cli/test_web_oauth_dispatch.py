@@ -164,34 +164,38 @@ def test_minimax_start_route_honors_poller_mock_on_owning_module(tmp_path, monke
     _web_server_oauth._oauth_sessions.pop(resp.json()["session_id"], None)
 
 
-def test_anthropic_status_reads_pool_only_oauth(tmp_path, monkeypatch):
+def _write_anthropic_pool(home, rows):
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"anthropic": rows}}), encoding="utf-8")
+
+
+def _anthropic_card():
+    resp = client.get("/api/providers/oauth", headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    return {p["id"]: p for p in resp.json()["providers"]}["anthropic"]
+
+
+def test_anthropic_card_connected_by_pool_only_login(tmp_path, monkeypatch):
+    """`hermes auth add anthropic` writes only the pool: the card must read Connected (#130480),
+    even between refreshes when the stored access token has lapsed but a refresh token remains.
+    A Claude Code adoption row ahead of it belongs to the claude-code card, not this one."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / "auth.json").write_text(json.dumps({
-        "credential_pool": {
-            "anthropic": [{
-                "id": "oauth-1",
-                "label": "anthropic-oauth-1",
-                "auth_type": "oauth",
-                "priority": 0,
-                "source": "manual:hermes_pkce",
-                "access_token": "pool-token",
-                "refresh_token": "pool-refresh",
-                "expires_at_ms": int(time.time() * 1000) + 60_000,
-                "expires_at": "2026-10-01T22:00:00+00:00",
-            }]
-        }
-    }), encoding="utf-8")
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    _write_anthropic_pool(tmp_path, [{
+        "id": "29621e", "label": "claude_code", "auth_type": "oauth", "priority": 0, "source": "claude_code",
+        "access_token": "sk-ant-oat01-cc", "refresh_token": "r", "expires_at_ms": int(time.time() * 1000) + 3_600_000,
+    }, {
+        "id": "f80eb6", "label": "anthropic-oauth-1", "auth_type": "oauth", "priority": 1,
+        "source": "manual:hermes_pkce", "access_token": "sk-ant-oat01-pool-token",
+        "refresh_token": "sk-ant-ort01-refresh", "expires_at_ms": int(time.time() * 1000) - 60_000,
+    }])
 
-    status = _web_server_oauth._anthropic_oauth_status()
+    card = _anthropic_card()
 
-    assert status["logged_in"] is True
-    assert status["source"] == "credential_pool"
-    assert status["source_label"] == "anthropic-oauth-1 (pooled, 1 credentials)"
-    assert status["has_refresh_token"] is True
-    assert status["token_preview"].endswith("token")
+    assert card["status"]["logged_in"] is True
+    assert card["status"]["source"] == "credential_pool"
+    assert card["status"]["source_label"] == "Credential pool (anthropic-oauth-1)"
+    assert card["disconnectable"] is True
 
 
 def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):

@@ -42,6 +42,46 @@ def _token_status(source: str, source_label: str, creds: dict[str, Any]) -> dict
     }
 
 
+def _is_hermes_owned_anthropic_login(row: Any) -> bool:
+    """A pooled sign-in this card owns: an OAuth row Hermes minted (``hermes auth add anthropic``).
+
+    ``claude_code`` rows belong to the claude-code card and ``env:*`` rows to the env-var leg
+    below (which keeps their "remove it under Keys" hint); a row marked dead or whose access
+    token has expired with nothing to refresh it is not a usable login."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_DEAD
+
+    if not isinstance(row, dict) or not row.get("access_token") or row.get("auth_type") != AUTH_TYPE_OAUTH:
+        return False
+    source = str(row.get("source") or "")
+    if source == "claude_code" or source.startswith("env:") or row.get("last_status") == STATUS_DEAD:
+        return False
+    expires_at_ms = row.get("expires_at_ms")
+    expired = isinstance(expires_at_ms, (int, float)) and expires_at_ms <= time.time() * 1000
+    return bool(row.get("refresh_token")) or not expired
+
+
+def _anthropic_pool_status() -> Optional[dict[str, Any]]:
+    """Status of the first Hermes-owned Anthropic sign-in in the credential pool, or None.
+
+    ``hermes auth add anthropic`` writes ONLY the pool (never ``.anthropic_oauth.json``), so
+    without this leg the card reads "Not connected" while that login serves every request (#130480).
+    Raw read (``read_credential_pool``): no seeding or persist from a status poll."""
+    try:
+        from hermes_cli.auth import read_credential_pool
+        rows = [row for row in read_credential_pool("anthropic") if _is_hermes_owned_anthropic_login(row)]
+    except Exception:
+        return None
+    if not rows:
+        return None
+    row = min(rows, key=lambda item: item.get("priority") if isinstance(item.get("priority"), int) else 0)
+    label = str(row.get("label") or row.get("id") or "").strip()
+    return _token_status(
+        "credential_pool", f"Credential pool ({label})" if label else "Credential pool",
+        {"accessToken": row.get("access_token"), "refreshToken": row.get("refresh_token"),
+         "expiresAt": row.get("expires_at_ms")},
+    )
+
+
 def _anthropic_oauth_status() -> dict[str, Any]:
     """Status for the "Anthropic Account" card: Hermes-managed PKCE credentials first,
     then the credential pool and registry-ordered env vars.
@@ -57,31 +97,9 @@ def _anthropic_oauth_status() -> dict[str, Any]:
     if hermes_creds and hermes_creds.get("accessToken"):
         return _token_status("hermes_pkce", f"Hermes PKCE ({_get_hermes_oauth_file()})", hermes_creds)
 
-    try:
-        from hermes_cli.auth import _load_auth_store
-        pool_entries = (_load_auth_store().get("credential_pool") or {}).get("anthropic") or []
-        now_ms = time.time() * 1000
-        valid_entries = [entry for entry in pool_entries if isinstance(entry, dict)]
-        for entry in sorted(valid_entries, key=lambda item: item.get("priority", 0)):
-            if not entry.get("access_token"):
-                continue
-            if entry.get("auth_type") != "oauth" and entry.get("source") != "manual:hermes_pkce":
-                continue
-            expires_at_ms = entry.get("expires_at_ms")
-            if expires_at_ms and expires_at_ms <= now_ms:
-                continue
-            return _token_status(
-                "credential_pool",
-                f"{entry.get('label') or entry.get('id') or 'Anthropic OAuth'} "
-                f"(pooled, {len(pool_entries)} credentials)",
-                {
-                    "accessToken": entry.get("access_token"),
-                    "refreshToken": entry.get("refresh_token"),
-                    "expiresAt": entry.get("expires_at"),
-                },
-            )
-    except Exception:
-        pass
+    pool_status = _anthropic_pool_status()
+    if pool_status is not None:
+        return pool_status
 
     env_var_order: tuple = ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
     try:

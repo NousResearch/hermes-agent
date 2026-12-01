@@ -551,11 +551,13 @@ def test_microsoft_store_stamp_reports_its_own_install_method(tmp_path, monkeypa
 
 def test_termux_reports_android_not_linux(monkeypatch):
     """Termux's Python says ``Linux``; without this the fleet cannot tell phones from Linux servers."""
+    import platform
+
     from hermes_cli.observability.shared_metrics_install import client_os_name
 
     monkeypatch.delenv("TERMUX_VERSION", raising=False)
     monkeypatch.setenv("PREFIX", "/usr")
-    assert client_os_family(client_os_name()) != "android"
+    assert client_os_name() == platform.system()
 
     monkeypatch.setenv("PREFIX", "/data/data/com.termux/files/usr")
     resource = client_resource("1.0.0", os_name=client_os_name(), architecture="aarch64", install_method="apt")

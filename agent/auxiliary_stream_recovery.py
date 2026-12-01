@@ -1,22 +1,19 @@
 """Credential recovery for an auxiliary stream that fails before its first chunk.
 
 ``call_llm(stream=True)`` (the MoA aggregator) hands the caller a raw stream, so the recovery
-ladder that rotates a pooled credential for complete-response calls never runs there, and the
-caller's own retry loop is bound to the virtual ``moa`` provider's empty pool. Opening the
-stream is the one point where nothing has been delivered yet: a refusal there is recovered the
-way the ladder's credential rungs recover it (same-key wait for a plain rate limit, then
-refresh-or-rotate in the provider's own pool and one re-send on the rebuilt client).
-Only a call whose key the auxiliary layer selected itself is rotated: a caller-pinned key is
-the caller's account decision, and a rebuilt client would carry the same key anyway.
+ladder that refreshes or rotates a pooled credential for complete-response calls never ran there,
+and the caller's own retry loop is bound to the virtual ``moa`` provider's empty pool. Opening the
+stream is the one point where nothing has been delivered yet, so a refusal there runs the ladder's
+own credential rungs (OAuth refresh of the failed key, same-key wait for a plain rate limit, pool
+rotation, one re-send on the rebuilt client) with a stream opener as the performer. Parameter
+strips and the provider-fallback chain stay out: they assume a complete response. Only a call
+whose key the auxiliary layer selected itself is recovered: a caller-pinned key is the caller's
+account decision, and a rebuilt client would carry the same key anyway.
 """
 
 from __future__ import annotations
 
-import logging
-import time
 from typing import Any
-
-logger = logging.getLogger(__name__)
 
 
 def _open(aux: Any, client: Any, kwargs: dict[str, Any], req: Any, task: str | None) -> Any:
@@ -27,52 +24,45 @@ def _open(aux: Any, client: Any, kwargs: dict[str, Any], req: Any, task: str | N
     return aux._relay_sync_stream(client, kwargs, provider=req.request_provider, api_mode=req.resolved_api_mode)
 
 
-def _same_key_retry(aux: Any, failure: Any, req: Any, task: str | None) -> tuple[Any, Any]:
-    """One bounded same-credential re-send for a plain per-key rate limit, as the ladder does."""
-    from agent import auxiliary_error_policy as aux_errors
-    from agent.auxiliary_rate_limit_backoff import rate_limit_wait
+def _performer(aux: Any, req: Any, retry_kwargs: dict[str, Any], task: str | None):
+    """Ladder step → stream open: a ``call`` re-sends on its client, a ``retry`` on the rebuilt one."""
+    def perform(step: Any) -> Any:
+        kind, args, kw = aux._ladder_step_call(step, req, retry_kwargs, {})
+        if kind == "call":
+            return _open(aux, args[0], args[1], req, task)
+        if kind != "retry":
+            raise RuntimeError(f"auxiliary stream recovery cannot perform a {kind!r} step")
+        client, kwargs = aux._prepare_same_provider_retry(async_mode=False, **kw)
+        kwargs.update({key: req.kwargs[key] for key in ("stream", "stream_options") if key in req.kwargs})
+        try:
+            return _open(aux, client, kwargs, req, task)
+        except Exception as exc:  # health: allow BLE001 -- classified on the rebuilt client and handed back to the rung
+            raise aux._ClassifiedAttempt(aux._classify_failure(exc, kw["resolved_provider"], client, kwargs.get("model"))) from exc
+    return perform
 
-    wait = rate_limit_wait(failure.error, 1) if aux_errors.same_key_retry(failure.verdict) else None
-    if wait is None:
-        return None, failure
-    time.sleep(wait)
-    try:
-        return _open(aux, req.client, req.kwargs, req, task), None
-    except Exception as exc:  # health: allow BLE001 -- classified and either recovered or re-raised by the caller
-        return None, aux._primary_failure(req, exc)
+
+def _credential_ladder(aux: Any, failure: Any, route: Any, kwargs: dict[str, Any]):
+    client_is_nous = (route.resolved_provider == "nous"
+                      or aux.base_url_host_matches(route.base_info, "inference-api.nousresearch.com"))
+    resp, failure = yield from aux._ladder_credential_rungs(failure, route, kwargs, client_is_nous)
+    if failure is None:
+        return resp
+    raise failure.error
 
 
 def open_stream_with_pool_recovery(req: Any, retry_kwargs: dict[str, Any], *, task: str | None) -> Any:
-    """Open ``req``'s stream; on a credential refusal rotate the provider pool and re-open once."""
+    """Open ``req``'s stream; a credential refusal before delivery runs the ladder's credential rungs."""
     from agent import auxiliary_client as aux
 
     try:
         return _open(aux, req.client, req.kwargs, req, task)
-    except Exception as exc:  # health: allow BLE001 -- classified below, re-raised unless a rotated key re-opens it
+    except Exception as exc:  # health: allow BLE001 -- classified below, re-raised unless a credential rung re-opens it
         failure = aux._primary_failure(req, exc)
-    pool_provider = None if req.resolved_api_key else aux._recoverable_pool_provider(
-        req.resolved_provider, req.client, main_runtime=retry_kwargs["main_runtime"])
-    if not pool_provider or not failure.verdict.should_rotate_credential:
+    if req.resolved_api_key:
         raise failure.error
-    stream, failure = _same_key_retry(aux, failure, req, task)
-    if failure is None:
-        return stream
-    failed_key = str(getattr(req.client, "api_key", "") or "")
-    if not (failure.verdict.should_rotate_credential and aux._recover_provider_pool(
-            pool_provider, failure.error, failed_api_key=failed_key, verdict=failure.verdict,
-            base_url=str(getattr(req.client, "base_url", "") or ""))):
-        raise failure.error
-    logger.info("Auxiliary %s: recovered %s via credential-pool rotation after %s; re-opening the stream",
-                task or "call", pool_provider, type(failure.error).__name__)
-    client, kwargs = aux._prepare_same_provider_retry(
-        resolved_provider=req.resolved_provider, resolved_model=req.resolved_model, async_mode=False, **retry_kwargs)
-    kwargs.update({key: req.kwargs[key] for key in ("stream", "stream_options") if key in req.kwargs})
-    try:
-        return _open(aux, client, kwargs, req, task)
-    except Exception as retry_exc:  # health: allow BLE001 -- re-raised after benching the rotated key too
-        retry_failure = aux._classify_failure(retry_exc, req.resolved_provider, client, kwargs.get("model"))
-        if retry_failure.verdict.should_rotate_credential:
-            # The rotated key also hit a wall: mark it now so the next call skips it.
-            aux._recover_provider_pool(pool_provider, retry_exc, failed_api_key=str(getattr(client, "api_key", "") or ""),
-                                       verdict=retry_failure.verdict, base_url=str(getattr(client, "base_url", "") or ""))
-        raise
+    route = aux._LadderRoute(
+        req.client, task, "", False, req.base_info, req.resolved_provider, req.resolved_model,
+        req.resolved_base_url, req.resolved_api_key, req.resolved_api_mode, req.final_model,
+        retry_kwargs["main_runtime"], None, req.kwargs.get("timeout"))
+    return aux._drive_ladder(_credential_ladder(aux, failure, route, req.kwargs),
+                             _performer(aux, req, retry_kwargs, task))

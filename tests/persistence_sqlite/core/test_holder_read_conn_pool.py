@@ -521,7 +521,7 @@ def test_peak_is_bounded_across_many_database_files(tmp_path):
     finally:
         for d in dbs:
             d.close()
-        assert readpool_module._process_read_permits.acquire(blocking=False), (
+        assert readpool_module._process_read_permits.try_acquire(), (
             "close() stranded a process permit"
         )
         readpool_module._process_read_permits.release()

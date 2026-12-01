@@ -254,6 +254,26 @@ def test_bedrock_versioned_inference_profile_resolves_to_bare_pricing():
         assert scoped.cache_write_cost_per_million == bare.cache_write_cost_per_million
 
 
+@pytest.mark.parametrize(("bedrock_id", "rates", "threshold", "input_above"), [
+    # AWS bills GPT-5.6 below OpenAI's own row, so borrowing the native row would overcharge.
+    ("us.openai.gpt-5.6-sol", ("4.00", "20.00", "0.40", "5.00"), 272_000, "8.00"),
+    ("global.openai.gpt-6.1-terra", ("1.00", "5.00", "0.05", "1.25"), 272_000, "2.00"),
+    ("global.anthropic.claude-haiku-5-5", ("0.10", "0.50", "0.01", "0.125"), 100_000, "0.50"),
+    ("global.anthropic.claude-sonnet-5-5", ("2.00", "10.00", "0.10", "2.50"), None, None),
+    ("us.anthropic.claude-fable-5", ("10.00", "50.00", "1.00", "12.50"), None, None),
+])
+def test_bedrock_ids_bill_at_the_aws_price_list_rate(bedrock_id, rates, threshold, input_above):
+    """Ids with no native row, or a native row AWS does not bill, price at the AWS Price List rate."""
+    from decimal import Decimal
+
+    entry = get_pricing_entry(bedrock_id, provider="bedrock")
+    assert entry is not None, bedrock_id
+    assert (entry.input_cost_per_million, entry.output_cost_per_million,
+            entry.cache_read_cost_per_million, entry.cache_write_cost_per_million) == tuple(map(Decimal, rates))
+    assert entry.tier_threshold_tokens == threshold
+    assert entry.input_cost_per_million_above == (Decimal(input_above) if input_above else None)
+
+
 def test_bedrock_current_models_reuse_native_rates_without_clobbering_bedrock_rows():
     """Region-scoped Bedrock ids for models that only have a native row must
     price at that row. A Bedrock-specific snapshot (sonnet-5 at the post-intro
@@ -274,7 +294,7 @@ def test_bedrock_current_models_reuse_native_rates_without_clobbering_bedrock_ro
         assert entry.cache_write_cost_per_million == opus.cache_write_cost_per_million
 
     for native, bedrock_id in (
-        ("gpt-5.6-sol", "us.openai.gpt-5.6-sol"),
+        ("gpt-6.2-sol", "global.openai.gpt-6.2-sol"),
         ("gpt-6-sol", "global.openai.gpt-6-sol"),
         ("gpt-6-luna", "global.openai.gpt-6-luna"),
     ):

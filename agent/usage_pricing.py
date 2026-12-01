@@ -259,6 +259,11 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
     ("bedrock", _BEDROCK_URL, "anthropic-list-2026-11", {
         "anthropic.claude-fable-5-2": _FABLE_5_2,
     }),
+    # AWS Price List API, global cross-Region on-demand SKUs (eu-central-1 = us-east-1 = us-west-2).
+    ("bedrock", _BEDROCK_URL, "bedrock-pricing-2026-12", {
+        "anthropic.claude-sonnet-5-5": ("2.00", "10.00", "0.10", "2.50"),
+        "anthropic.claude-fable-5": ("10.00", "50.00", "1.00", "12.50"),
+    }),
     ("bedrock", _BEDROCK_URL, "bedrock-pricing-2026-06", {"anthropic.claude-sonnet-5": _SONNET}),
     ("bedrock", _BEDROCK_URL, "bedrock-pricing-2026-04", {
         ("anthropic.claude-sonnet-4-6", "anthropic.claude-sonnet-4-5"): _SONNET,
@@ -342,6 +347,29 @@ for _slug, (_inp, _out, _read, _write) in {
     )
 del _slug, _inp, _out, _read, _write
 
+# Bedrock ids that AWS bills below the native row (GPT-5.6: Sol is 4/20 on Bedrock, 5/30 on OpenAI) or
+# that have no native row (GPT-6.1 Terra, Claude Haiku 5.5). AWS Price List API, global cross-Region
+# on-demand SKUs, identical in eu-central-1, us-east-1 and us-west-2 on 2026-12-01; the OpenAI cache
+# write is the 30-minute SKU. Above the threshold the long-context rates bill the whole request: 272K
+# for OpenAI, 100K for Haiku 5.5 (Anthropic's threshold; AWS lists the SKUs without it). The native-row
+# borrowing below never replaces these.
+for _model, _threshold, _inp, _out, _read, _write, _inp_above, _out_above, _read_above, _write_above in (
+    ("openai.gpt-5.6-sol", 272_000, "4.00", "20.00", "0.40", "5.00", "8.00", "30.00", "0.80", "10.00"),
+    ("openai.gpt-5.6-terra", 272_000, "2.00", "12.00", "0.20", "2.50", "4.00", "18.00", "0.40", "5.00"),
+    ("openai.gpt-5.6-luna", 272_000, "0.20", "1.20", "0.02", "0.25", "0.40", "1.80", "0.04", "0.50"),
+    ("openai.gpt-6.1-terra", 272_000, "1.00", "5.00", "0.05", "1.25", "2.00", "7.50", "0.10", "2.50"),
+    ("anthropic.claude-haiku-5-5", 100_000, "0.10", "0.50", "0.01", "0.125", "0.50", "2.50", "0.05", "0.625"),
+):
+    _OFFICIAL_DOCS_PRICING[("bedrock", _model)] = _snap(
+        _inp, _out, _read, _write, url=_BEDROCK_URL, version="bedrock-pricing-2026-12",
+        tier_threshold_tokens=_threshold,
+        input_cost_per_million_above=Decimal(_inp_above),
+        output_cost_per_million_above=Decimal(_out_above),
+        cache_read_cost_per_million_above=Decimal(_read_above),
+        cache_write_cost_per_million_above=Decimal(_write_above),
+    )
+del _model, _threshold, _inp, _out, _read, _write, _inp_above, _out_above, _read_above, _write_above
+
 # OpenAI Ultrafast (``service_tier: "ultrafast"``): 6x Standard on every bucket, same 272K
 # whole-request tier. Selected by the tier the response reports it was SERVED at (a request asking
 # for Ultrafast can be served at ``default``, and is then billed at Standard).
@@ -408,8 +436,8 @@ for _provider, _alias, _canonical in (
     _OFFICIAL_DOCS_PRICING[(_provider, _alias)] = _OFFICIAL_DOCS_PRICING[(_provider, _canonical)]
 del _provider, _alias, _canonical
 
-# Bedrock on-demand uses the native provider's per-token rates. Ids that are
-# not already in the bedrock snapshot borrow that row, vendor prefix included
+# Bedrock on-demand mostly bills the native provider's per-token rates. Ids that are
+# not already in the bedrock rows above borrow that row, vendor prefix included
 # (``anthropic.claude-opus-5-5``, ``openai.gpt-6-sol``). setdefault leaves a
 # bedrock-specific row alone — sonnet-5 stays at the post-intro price, not the
 # cheaper native introductory rate.

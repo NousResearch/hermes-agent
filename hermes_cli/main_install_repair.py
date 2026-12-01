@@ -262,7 +262,7 @@ def _configured_features_missing_deps() -> list[tuple[str, str, str]]:
     try:
         from gateway.config import load_gateway_config
         from gateway.platform_registry import platform_registry
-        from pm.extras import available
+        from pm.extras import available, install_hint
 
         config = load_gateway_config()
         for platform in config.get_connected_platforms():
@@ -270,11 +270,12 @@ def _configured_features_missing_deps() -> list[tuple[str, str, str]]:
             if entry is None:
                 continue
             if entry.extra_names_fn is not None:
-                names = [name for name in entry.extra_names_fn(config.platforms[platform]) if not available(name)]
-            else:
-                names = [] if entry.check_fn() else [entry.name]
-            hint = entry.install_hint or "Run `hermes setup` to install support."
-            missing.extend((entry.label, hint, name) for name in names)
+                # Each row names the extra it is for: [matrix-e2ee] missing is not fixed by [matrix].
+                missing.extend((entry.label, install_hint(name), name)
+                               for name in entry.extra_names_fn(config.platforms[platform]) if not available(name))
+            elif not entry.check_fn():
+                missing.append((entry.label, entry.install_hint or "Run `hermes setup` to install support.",
+                                entry.name))
     except Exception as exc:
         logger.debug("configured-platform dependency check skipped: %s", exc)
     try:

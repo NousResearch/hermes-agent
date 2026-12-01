@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 import { firstRunIntro } from '@/components/onboarding/first-run/kickoff'
 import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import { hasBrowserHostBootstrap, isBrowserHostedDesktop } from '@/lib/platform'
-import { $connectionsRegistry, hasRegistryTopology } from '@/store/connection-registry-state'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { activeGatewayRoute, dialedGatewayModeFor, isActivePrimary, useGatewayActivationEpoch } from '@/store/gateway'
 import { $primaryGatewayRoute, type PrimaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewaySwitching } from '@/store/gateway-switch'
@@ -48,14 +48,15 @@ function modeForConnection(
 
 // onboarding.state goes to this owner (the session RPC dispatcher), so the primary's mode never stands in
 // for it. The owner's dialed socket outranks the registry's connection kind: a per-profile remote override
-// on the local entry dials a remote backend. The registry lists every connection, the local one included:
-// wait while it loads, and an owner it can't name is not this install's gateway. Waiting on that owner
-// instead would hold the boot overlay with no Continue, which only decideOnboarding arms.
+// on the local entry dials a remote backend. Until the window's gateway opens, the registry or a socket may
+// still name an unknown owner; once it is open, an owner still unknown skips the check. Waiting longer would
+// hold the boot overlay with no Continue (only decideOnboarding arms it), for good if the registry read
+// never lands.
 function ownerRouteMode(
   owner: SessionOwnerRoute,
   connection: Pick<HermesConnection, 'connectionId' | 'mode'> | null,
   primaryRoute: PrimaryGatewayRoute,
-  registry: DesktopConnectionsRegistry | null
+  gatewayOpen: boolean
 ): 'local' | 'remote' | null {
   const mode =
     owner.mode ??
@@ -63,24 +64,21 @@ function ownerRouteMode(
     ownerConnectionMode(owner) ??
     modeForConnection(owner.connectionId, owner.profile, connection, primaryRoute)
 
-  if (mode) {
-    return mode
-  }
-
-  return registry === null && hasRegistryTopology() ? null : 'remote'
+  return mode ?? (gatewayOpen ? 'remote' : null)
 }
 
 function resolveOnboardingTargetMode(
   connection: Pick<HermesConnection, 'connectionId' | 'mode'> | null,
   primaryRoute: PrimaryGatewayRoute,
   focusedStoredSessionId: null | string,
-  registry: DesktopConnectionsRegistry | null,
+  gatewayOpen: boolean,
+  _registry: DesktopConnectionsRegistry | null,
   _activationEpoch: number
 ): 'local' | 'remote' | null {
   const owner = sessionRpcOwner(focusedStoredSessionId)
 
   if (isSessionOwnerRoute(owner)) {
-    return ownerRouteMode(owner, connection, primaryRoute, registry)
+    return ownerRouteMode(owner, connection, primaryRoute, gatewayOpen)
   }
 
   if (typeof owner === 'string' && owner.trim()) {
@@ -106,6 +104,7 @@ export function useFirstRunOnboarding(request: OnboardingRequest, open: Onboardi
   const primaryRoute = useStore($primaryGatewayRoute)
   const focusedStoredSessionId = useStore($focusedStoredSessionId)
   const gatewaySwitching = useStore($gatewaySwitching)
+  // Re-resolves when the registry lands, so an owner it names stops waiting.
   const registry = useStore($connectionsRegistry)
   const activationEpoch = useGatewayActivationEpoch()
   const skipByHost = !isMainWindow() || hasBrowserHostBootstrap() || isBrowserHostedDesktop()
@@ -113,7 +112,14 @@ export function useFirstRunOnboarding(request: OnboardingRequest, open: Onboardi
   const targetMode =
     skipByHost || gatewaySwitching
       ? null
-      : resolveOnboardingTargetMode(connection, primaryRoute, focusedStoredSessionId, registry, activationEpoch)
+      : resolveOnboardingTargetMode(
+          connection,
+          primaryRoute,
+          focusedStoredSessionId,
+          gatewayOpen,
+          registry,
+          activationEpoch
+        )
 
   useEffect(() => {
     if (skipByHost) {

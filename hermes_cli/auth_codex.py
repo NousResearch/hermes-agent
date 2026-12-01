@@ -1031,7 +1031,9 @@ def _pool_codex_credential(exclude_access_token: str = "") -> tuple[str, str]:
             # raw reads as far-future here and as elapsed there, hiding a usable entry (#103349).
             reset_at = _parse_absolute_timestamp(entry.get("last_error_reset_at"))
             in_cooldown = reset_at is not None and reset_at > time.time()
-            if _nonempty_str(token) and not in_cooldown:
+            # A revoked (DEAD) row never serves a request: resolving it made model pickers list
+            # fallback models while a healthy row sat behind it (#140838).
+            if _nonempty_str(token) and not in_cooldown and entry.get("last_status") != "dead":
                 if exclude_access_token and token.strip() == exclude_access_token:
                     continue
                 return token.strip(), _stripped(entry.get("base_url"))

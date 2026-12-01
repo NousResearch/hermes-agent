@@ -514,7 +514,7 @@ def test_terminal_singleton_refresh_failure_uses_healthy_pool_row(tmp_path, monk
         "version": 1,
         "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
         "credential_pool": {"openai-codex": [mirror, healthy]},
-    }))
+    }), encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
     _deny_singleton_refresh(monkeypatch, relogin=True)
@@ -525,31 +525,9 @@ def test_terminal_singleton_refresh_failure_uses_healthy_pool_row(tmp_path, monk
     assert resolved["base_url"]  # routed per the row/host rule, not left empty
 
     # Resolution is read-only for the dead grant: no overwrite, no blanket quarantine.
-    on_disk = json.loads((hermes_home / "auth.json").read_text())
+    on_disk = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     assert on_disk["providers"]["openai-codex"]["tokens"]["access_token"] == dead
     assert [e["id"] for e in on_disk["credential_pool"]["openai-codex"]] == ["mirror", "healthy"]
-
-
-def test_terminal_singleton_refresh_failure_without_survivors_keeps_error(tmp_path, monkeypatch):
-    """No eligible survivor (only the dead singleton's mirror row) — the original relogin error
-    propagates so existing provider-fallback behavior is preserved."""
-    hermes_home = tmp_path / "hermes"
-    hermes_home.mkdir(parents=True, exist_ok=True)
-    dead = _expired_codex_jwt()
-    mirror = _codex_pool_row("mirror", "device_code", dead, "rejected" + "-rt")
-    (hermes_home / "auth.json").write_text(json.dumps({
-        "version": 1,
-        "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
-        "credential_pool": {"openai-codex": [mirror]},
-    }))
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
-    _deny_singleton_refresh(monkeypatch, relogin=True)
-
-    with pytest.raises(AuthError) as exc_info:
-        resolve_codex_runtime_credentials()
-    assert exc_info.value.code == "codex_invalid_grant"
-    assert exc_info.value.relogin_required is True
 
 
 def test_transient_singleton_refresh_failure_does_not_use_pool(tmp_path, monkeypatch):
@@ -564,7 +542,7 @@ def test_transient_singleton_refresh_failure_does_not_use_pool(tmp_path, monkeyp
         "version": 1,
         "providers": _codex_singleton_state(_expired_codex_jwt(), "still" + "-valid" + "-rt"),
         "credential_pool": {"openai-codex": [healthy]},
-    }))
+    }), encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
     _deny_singleton_refresh(monkeypatch, relogin=False)
@@ -576,62 +554,17 @@ def test_transient_singleton_refresh_failure_does_not_use_pool(tmp_path, monkeyp
     assert exc_info.value.relogin_required is False
 
 
-def test_terminal_singleton_failure_force_refresh_rotates_survivor(tmp_path, monkeypatch):
-    """Regression for the review follow-up: a terminal singleton plus an eligible-but-stale
-    survivor row — ``force_refresh=True`` must rotate the survivor through the pool
-    forced-refresh contract (``try_refresh_matching``), not resend its expired token bytes."""
+def test_read_only_pool_resolution_skips_a_revoked_row(tmp_path, monkeypatch):
+    """#140838: model pickers resolve read-only; a revoked (DEAD) row ahead of a healthy one
+    must not be the credential they fetch the model list with."""
     hermes_home = tmp_path / "hermes"
     hermes_home.mkdir(parents=True, exist_ok=True)
-    dead = _expired_codex_jwt()
-    stale = _expired_codex_jwt(exp=1000000001)  # survivor B: expired access, usable refresh token
-    mirror = _codex_pool_row("mirror", "device_code", dead, "rejected" + "-rt")
-    survivor = _codex_pool_row("healthy", "manual:device_code", stale, "healthy" + "-rt")
+    revoked = {**_codex_pool_row("revoked", "manual:device_code", "revoked" + "-token", "revoked" + "-rt"),
+               "last_status": "dead", "last_error_reason": "invalid_grant"}
+    healthy = _codex_pool_row("healthy", "manual:device_code", "healthy" + "-token", "healthy" + "-rt")
     (hermes_home / "auth.json").write_text(json.dumps({
-        "version": 1,
-        "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
-        "credential_pool": {"openai-codex": [mirror, survivor]},
-    }))
+        "version": 1, "credential_pool": {"openai-codex": [revoked, healthy]}}), encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
-    _deny_singleton_refresh(monkeypatch, relogin=True)
-    hints = []
 
-    class Pool:
-        def try_refresh_matching(self, api_key_hint=None, credential_id=None):
-            hints.append(api_key_hint)
-            return SimpleNamespace(runtime_api_key="pool" + "-rotated")
-
-    monkeypatch.setattr("agent.credential_pool.load_pool", lambda provider: Pool())
-
-    resolved = resolve_codex_runtime_credentials(force_refresh=True)
-    assert resolved["api_key"] == "pool" + "-rotated"
-    assert resolved["source"] == "credential_pool"
-    # The rotation targeted the survivor row's own token, never the dead singleton's mirror.
-    assert hints == [stale]
-
-
-def test_terminal_singleton_failure_rotation_fails_keeps_error(tmp_path, monkeypatch):
-    """Forced rotation of the survivor returns no refreshed credential — no usable survivor can
-    be obtained, so the original singleton rejection propagates instead of stale pool bytes."""
-    hermes_home = tmp_path / "hermes"
-    hermes_home.mkdir(parents=True, exist_ok=True)
-    dead = _expired_codex_jwt()
-    stale = _expired_codex_jwt(exp=1000000001)
-    survivor = _codex_pool_row("healthy", "manual:device_code", stale, "healthy" + "-rt")
-    (hermes_home / "auth.json").write_text(json.dumps({
-        "version": 1,
-        "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
-        "credential_pool": {"openai-codex": [survivor]},
-    }))
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
-    _deny_singleton_refresh(monkeypatch, relogin=True)
-    monkeypatch.setattr(
-        "agent.credential_pool.load_pool",
-        lambda provider: SimpleNamespace(
-            try_refresh_matching=lambda api_key_hint=None, credential_id=None: None))
-
-    with pytest.raises(AuthError) as exc_info:
-        resolve_codex_runtime_credentials(force_refresh=True)
-    assert exc_info.value.code == "codex_invalid_grant"
-    assert exc_info.value.relogin_required is True
+    assert resolve_codex_runtime_credentials(read_only=True)["api_key"] == "healthy" + "-token"

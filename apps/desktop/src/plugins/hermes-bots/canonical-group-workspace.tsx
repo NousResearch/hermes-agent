@@ -9,6 +9,7 @@ import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
+import { hasLocalGroupMembers, loadCanonicalGroupNames, projectCanonicalGroupMembers } from './canonical-group-names'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
 import { forgetCanonicalGroup, registerCanonicalGroup } from './canonical-group-registry'
 import { CanonicalGroupRoomSettings } from './canonical-group-room-settings'
@@ -112,6 +113,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const labels = useCanonicalGroupLabels()
   const methods = useGroupMethods(binding, visible)
   const [state, setState] = useState<RoomState | null>(null)
+  const [profileNames, setProfileNames] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const readingNames = useRef(false)
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
@@ -285,6 +288,14 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       applied.current = { epoch, log }
       changeEvents.current = snapshot.change_events === true
       setState(snapshot)
+
+      // Names are optional and must never hold up the room's log or the next push-driven read.
+      if (!readingNames.current && hasLocalGroupMembers(snapshot.room?.members ?? NO_MEMBERS)) {
+        readingNames.current = true
+        void loadCanonicalGroupNames(binding).then(names => {
+          if (alive.current) {setProfileNames(names)}
+        }).finally(() => { readingNames.current = false })
+      }
 
       // The stop notice tells people to use Retry or Discard on kept turns: it stays while any wait.
       if (snapshot.driver_status && !snapshot.driver_status.working && !snapshot.driver_status.counts?.stopping &&
@@ -633,7 +644,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   const composerLocked = !restored || busy || !!pending
   const driver = state?.driver_status
-  const members = useSameValue(state?.room.members ?? NO_MEMBERS)
+  const members = useSameValue(projectCanonicalGroupMembers(state?.room.members ?? NO_MEMBERS, profileNames))
   const { cycle, statuses, working } = useCanonicalRoomLive(events, driver, members, reply?.thread)
   const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
   const memberById = new Map(members.map(member => [member.member_id, member]))
@@ -680,7 +691,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         canStop={!!driver && offersGroupSafetyMethod(methods, 'groups.stop')} detailsOpen={detailsOpen} driver={driver} methods={methods} onBack={onBack}
         onChanged={() => void refreshAfterChange().catch(e => setReadError(readFailure(e)))} onDetails={() => setDetailsOpen(open => !open)}
         onDisband={end} onRename={rename} onReplaced={onReplaced} onStop={() => void stop()}
-        room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} statuses={statuses} stopping={stopping} working={working || !!sending.current || stopping} />
+        room={state ? { ...state.room, members: markRoomLead(members, state.context) } : undefined} statuses={statuses} stopping={stopping} working={working || !!sending.current || stopping} />
       <CanonicalGroupNotices error={error} journalError={journalError} labels={labels}
         notice={notice ? labels[notice] : ''} onJournalReload={() => setJournalAttempt(value => value + 1)} onRefresh={() => void refresh().catch(e => setReadError(readFailure(e)))}
         readError={readError} unavailable={Boolean(state && !driver)} />
@@ -728,8 +739,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       </RoomComposer>
       </div>
     </div>
-    {detailsOpen && state?.room && <CanonicalGroupDetails avatarFor={avatarFor} labels={labels} onClose={() => setDetailsOpen(false)} room={state.room} statuses={statuses}>
-      <CanonicalGroupRoomSettings autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} disabled={busy} members={state.room.members} onSaved={refreshAfterChange} />
+    {detailsOpen && state?.room && <CanonicalGroupDetails avatarFor={avatarFor} labels={labels} onClose={() => setDetailsOpen(false)} room={{ ...state.room, members }} statuses={statuses}>
+      <CanonicalGroupRoomSettings autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} disabled={busy} members={members} onSaved={refreshAfterChange} />
     </CanonicalGroupDetails>}
   </section>
 }

@@ -258,6 +258,9 @@ class ProjectIntelligenceEngine:
 
         # Check pyproject.toml for entry points
         if (root_path / "pyproject.toml").exists():
+            # tomllib is stdlib since 3.11 and requires-python is >=3.11:
+            # the old tomli fallback branch was dead code in every supported
+            # configuration (and a dependency the package never had).
             try:
                 import tomllib
 
@@ -265,14 +268,7 @@ class ProjectIntelligenceEngine:
                 if "project" in data and "scripts" in data["project"]:
                     entry_points.extend(list(data["project"]["scripts"].keys()))
             except Exception:
-                try:
-                    import tomli
-
-                    data = tomli.loads((root_path / "pyproject.toml").read_text())
-                    if "project" in data and "scripts" in data["project"]:
-                        entry_points.extend(list(data["project"]["scripts"].keys()))
-                except Exception:
-                    pass
+                pass
 
         # Node.js entry points
         if (root_path / "package.json").exists():
@@ -371,6 +367,8 @@ class ProjectIntelligenceEngine:
 
         # Rust dependencies
         if (root_path / "Cargo.toml").exists():
+            # tomllib only: the tomli fallback was dead on every supported
+            # Python (requires-python >= 3.11).
             try:
                 import tomllib
 
@@ -378,31 +376,20 @@ class ProjectIntelligenceEngine:
                 if "dependencies" in data:
                     deps.direct.extend(list(data["dependencies"].keys()))
             except Exception:
-                try:
-                    import tomli
-
-                    data = tomli.loads((root_path / "Cargo.toml").read_text())
-                    if "dependencies" in data:
-                        deps.direct.extend(list(data["dependencies"].keys()))
-                except Exception:
-                    pass
+                pass
 
         # Python pyproject.toml — the modern standard dependency file (PEP 621).
         # Absent handling here left every pyproject-only project with an empty
         # dependency graph (_analyze_dependencies was TOCTOU-free but blind).
         pyproject = root_path / "pyproject.toml"
         if pyproject.exists():
+            # tomllib only (stdlib since 3.11; requires-python >= 3.11).
             try:
                 import tomllib
 
                 data = tomllib.loads(pyproject.read_text())
             except Exception:
-                try:
-                    import tomli
-
-                    data = tomli.loads(pyproject.read_text())
-                except Exception:
-                    data = None
+                data = None
             if data is not None:
                 project_table = data.get("project") or {}
                 for dep in project_table.get("dependencies") or []:

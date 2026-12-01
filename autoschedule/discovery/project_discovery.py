@@ -179,7 +179,8 @@ class ProjectDiscoveryEngine:
             except Exception:
                 pass
 
-        # Try pyproject.toml
+        # Try pyproject.toml (tomllib only: stdlib since 3.11, and
+        # requires-python is >= 3.11 — the tomli fallback was dead code)
         pyproject = root_path / "pyproject.toml"
         if pyproject.exists():
             try:
@@ -195,20 +196,7 @@ class ProjectDiscoveryEngine:
                 ):
                     return data["tool"]["poetry"]["name"]
             except Exception:
-                try:
-                    import tomli
-
-                    data = tomli.loads(pyproject.read_text())
-                    if "project" in data and "name" in data["project"]:
-                        return data["project"]["name"]
-                    if (
-                        "tool" in data
-                        and "poetry" in data["tool"]
-                        and "name" in data["tool"]["poetry"]
-                    ):
-                        return data["tool"]["poetry"]["name"]
-                except Exception:
-                    pass
+                pass
 
         # Try go.mod
         go_mod = root_path / "go.mod"

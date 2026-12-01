@@ -7,9 +7,13 @@ gone, and scanning every ``*_ws_*`` directory would serve another session's file
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import re
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 _WORKSPACE_KEY_RE = re.compile(r"^[0-9a-f]{16}$")
 
@@ -22,7 +26,7 @@ def _scope():
 
 def _cwd_mount_enabled() -> bool:
     """The terminal's own predicate, so the file panel agrees with what the container mounted."""
-    from tools.terminal_tool_config import _tenv_bool
+    from terminal_backends.config import _tenv_bool
 
     return _tenv_bool("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "false")
 
@@ -40,8 +44,8 @@ def _docker_sandbox_dir_candidates(session_key: str = "", workspace_key: str = "
     """
     tenv, _persistent = _scope()
     try:
-        from tools.environments.path_utils import sanitize_task_id_for_path
-        from tools.terminal_tool_config import home_profile_name, profile_container_key
+        from terminal_backends.path_utils import sanitize_task_id_for_path
+        from terminal_backends.config import home_profile_name, profile_container_key
         base = profile_container_key(home_profile_name())
     except Exception:  # health: allow BLE001 -- path translation fails closed; a miss is a 404, not a 500
         return ["default"]
@@ -72,7 +76,7 @@ def _docker_persistent_sandbox_roots(
     if not persistent():
         return []
     try:
-        from tools.environments.base import get_sandbox_dir
+        from terminal_backends.environment import get_sandbox_dir
         base = get_sandbox_dir() / "docker"
         return [cand for name in _docker_sandbox_dir_candidates(session_key, workspace_key)
                 if (cand := (base / name / leaf).resolve(strict=False)).is_dir()]
@@ -158,3 +162,23 @@ def _default_docker_workspace_host_roots(
         if root not in roots:
             roots.append(root)
     return roots
+
+
+async def hand_back_unreadable_media(paths: list[str]) -> None:
+    """Validated MEDIA files a root Docker sandbox restricted (``chmod 600``) are unreadable to the
+    gateway while the container lives (teardown hands files back only on removal): give each one
+    to the host user through the container itself; the sandbox keeps ``no-new-privileges``. Docker
+    CLI calls block, so they run off the event loop (``to_thread`` carries the profile scope)."""
+    from gateway.platforms.base import _docker_env_active
+    if not (unreadable := [p for p in paths if not os.access(p, os.R_OK)]) or not _docker_env_active():
+        return
+    await asyncio.to_thread(_hand_back_files, unreadable)
+
+
+def _hand_back_files(paths: list[str]) -> None:
+    from terminal_backends.docker import find_docker
+    from terminal_backends.docker_ownership import hand_back_media_file
+    docker_exe = find_docker()
+    for path in paths if docker_exe else []:
+        if hand_back_media_file(docker_exe, path):
+            logger.info("Handed Docker sandbox MEDIA file %s back to the gateway user", Path(path).name)

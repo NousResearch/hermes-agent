@@ -10,6 +10,8 @@ from plugins.dashboard_auth import basic
 _SHELL_MANGLED = "scrypt6384==="
 # Well-formed, but n=2**15, r=8 needs more memory than the verifier's scrypt cap allows.
 _OVER_MEMORY_CAP = "scrypt$32768$8$1$c2FsdHNhbHRzYWx0c2FsdA==$" + "A" * 43 + "="
+# r past a C unsigned long: hashlib.scrypt raises OverflowError, not ValueError.
+_OUT_OF_RANGE = "scrypt$16384$18446744073709551616$1$c2FsdHNhbHRzYWx0c2FsdA==$" + "A" * 43 + "="
 
 
 class _Ctx:
@@ -36,6 +38,7 @@ def _write_config(home, section):
     ("dashboard.basic_auth.password_hash", _SHELL_MANGLED),
     ("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", _SHELL_MANGLED),
     ("dashboard.basic_auth.password_hash", _OVER_MEMORY_CAP),
+    ("dashboard.basic_auth.password_hash", _OUT_OF_RANGE),
 ])
 def test_unverifiable_hash_declines_the_provider_and_names_its_source(home, monkeypatch, source, encoded):
     section = {"username": "admin", "password": "config-plaintext", "secret": "s" * 40}

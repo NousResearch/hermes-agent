@@ -493,25 +493,13 @@ def browse_skills(page: int = 1, page_size: int = 20, source: str = "all") -> di
         "page": page, "total_pages": total_pages, "total": len(deduped)}
 
 
-def _installed_skill(identifier: str) -> Optional[dict]:
-    """Inspect record for an installed skill, resolved through the runtime catalog.
-
-    ``inspect`` answered from hub registries only, so a skill ``hermes skills list`` shows and the
-    runtime loads came back as "No skill named ... found in any source" (#25087). Explicit hub
-    identifiers (``owner/repo/...``) never reach this: they keep the registry path.
-    """
+def _installed_skill(row: dict) -> Optional[dict]:
+    """Build an inspect record from the selected runtime catalog entry."""
     from agent.skill_utils import (
-        TIER_CREATE_DIR, TIER_EXTERNAL, TIER_PROJECT, get_disabled_skill_names)
+        TIER_CREATE_DIR, TIER_EXTERNAL, TIER_PROJECT, get_disabled_skill_names, is_disabled_entry)
     from tools.skills_sync import _read_manifest
-    from tools.skills_tool import _parse_tags, _read_skill_text, _safe_frontmatter, _skill_catalog
-    if "/" in identifier:
-        return None
-    key = identifier.strip().lower()
-    rows = [s for s in _skill_catalog(skip_disabled=True) if s.get("load_name")]
-    row = (next((s for s in rows if str(s["load_name"]).lower() == key), None)
-           or next((s for s in rows if str(s["name"]).lower() == key), None))
-    if row is None:
-        return None
+    from tools.skills_tool import _parse_tags, _read_skill_text, _safe_frontmatter
+
     try:
         content = _read_skill_text(Path(row["path"]))
     except OSError:  # the cached catalog row outlived its file
@@ -525,7 +513,7 @@ def _installed_skill(identifier: str) -> Optional[dict]:
     return {
         "name": row["name"], "description": row["description"], "source": source,
         "identifier": row["load_name"], "trust": _trust_cell(source, source),
-        "status": "disabled" if row["name"] in get_disabled_skill_names() else "enabled",
+        "status": "disabled" if is_disabled_entry(row, get_disabled_skill_names()) else "enabled",
         "tags": _parse_tags(hermes_meta.get("tags") or frontmatter.get("tags", "")),
         "extra_lines": [], "install_hint": None,
         "skill_md_preview": _preview_text(content)}
@@ -546,11 +534,41 @@ def _hub_skill(identifier: str, c: Console) -> Optional[dict]:
             "skill_md_preview": _skill_md_preview(bundle)}
 
 
+def _inspect_record(identifier: str, c: Console) -> Optional[dict]:
+    """Resolve the preview using catalog load names and the hub identifier syntax."""
+    from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX
+    from tools.skills_tool import _skill_catalog
+
+    key = identifier.strip()
+    qualified = "/" in key
+    if key.startswith("@") or ((qualified or ":" in key) and _registry_from_identifier(key) != "unresolved"):
+        return _hub_skill(identifier, c)
+
+    rows = _skill_catalog(skip_disabled=True)
+    if qualified:
+        row = next((s for s in rows if s["load_name"] == key), None)
+    else:
+        key = key.lower()
+        ambiguous = [s for s in rows if s["status"] == "ambiguous" and s["name"].lower() == key]
+        if ambiguous:
+            paths = sorted({s["load_name"] for s in ambiguous if s["load_name"] and "/" in s["load_name"]})
+            hint = f"Use one of {', '.join(paths)}." if paths else "Rename a copy to give it a unique name."
+            _print_error(c, f"{AMBIGUOUS_SKILL_PREFIX}'{identifier}': {hint}")
+            return None
+        row = next((s for s in rows if (s["load_name"] or "").lower() == key), None)
+
+    if row is not None and (installed := _installed_skill(row)) is not None:
+        # A nested catalog path can also name a GitHub skill. Keep a valid hub preview first.
+        if key.count("/") > 1:
+            return _hub_skill(identifier, Console(quiet=True)) or installed
+        return installed
+    return _hub_skill(identifier, c)
+
+
 def do_inspect(identifier: str, console: Optional[Console] = None) -> Optional[bool]:
-    """Preview a skill's SKILL.md: an installed skill first (what the runtime loads), then the hub
-    registries. False when neither has it, so `hermes skills inspect` exits non-zero."""
+    """Preview an installed or hub skill's SKILL.md. False on ambiguity or a miss."""
     c = console or _console
-    record = _installed_skill(identifier) or _hub_skill(identifier, c)
+    record = _inspect_record(identifier, c)
     if record is None:
         return False
     c.print()
@@ -575,7 +593,7 @@ def do_inspect(identifier: str, console: Optional[Console] = None) -> Optional[b
 
 def inspect_skill(identifier: str) -> Optional[dict]:
     """Skill metadata (+ SKILL.md preview) for programmatic callers."""
-    record = _installed_skill(identifier) or _hub_skill(identifier, Console(quiet=True))
+    record = _inspect_record(identifier, Console(quiet=True))
     if record is None:
         return None
     out = {field: record[field] for field in ("name", "description", "source", "identifier")}

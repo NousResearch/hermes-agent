@@ -8,6 +8,8 @@ was the one place the bare class was never healed to the named identity — the
 route-key and runtime-metadata seams already heal it.
 """
 
+import json
+
 import pytest
 
 from hermes_cli.auth_constants import AuthError
@@ -46,3 +48,17 @@ def test_bare_custom_never_rides_an_entry_for_its_url_alone(monkeypatch):
 
     with pytest.raises(AuthError, match="resolved without credentials"):
         resolve_runtime_provider(requested="custom", target_model="staged-local-model")
+
+
+def test_bare_custom_resolves_through_the_entry_serving_its_model(monkeypatch):
+    """The issue's shape end to end: a real config.yaml in the profile, ``model.provider: custom``
+    with no URL or key, and a ``providers:`` entry declaring the model and its ``key_env``."""
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(PROVIDER_CONFIG))
+    monkeypatch.setenv("HERMES_TEST_MYPROVIDER_KEY", "test-key-123")
+
+    runtime = resolve_runtime_provider(requested="custom", target_model="zai-org/GLM-5.3-Flash")
+
+    assert runtime["base_url"] == "https://api.console.example.test/v1"
+    assert runtime["api_key"] == "test-key-123"

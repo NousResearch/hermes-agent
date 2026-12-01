@@ -23,4 +23,4 @@ def refused_turn_error(result: dict, final_response: str) -> Optional[str]:
         return None
     logging.getLogger(__name__).info("Cron turn refused tools: %s", result.get("tool_calls_refused_names") or [])
     return ("Every tool call in this run was refused before it ran "
-            "(by a plugin, guardrail, scope, middleware or approval policy); no work was done.")
+            "(by a plugin, guardrail, scope, terminal guard or approval policy); no work was done.")

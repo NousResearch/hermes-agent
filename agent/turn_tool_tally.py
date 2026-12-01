@@ -26,13 +26,15 @@ def _guard_refused(name, result):
         body = json.loads(result)
     except ValueError:
         return False
-    return (isinstance(body, dict) and body.get("output") == "" and body.get("exit_code") == -1
+    # exit_code -1: the approval / workdir envelope; 1: the terminal guards' ``_blocked_json``.
+    return (isinstance(body, dict) and body.get("output") == "" and body.get("exit_code") in (-1, 1)
             and "error" in body and (body.get("status") in ("blocked", "pending_approval")
                                      or body.get("approval_pending") is True))
 
 
 def track_attempt(run):
-    """Exceptions or unfinished calls are attempts, never positive refusals."""
+    """Exceptions, unfinished calls and middleware short-circuits are attempts, never positive
+    refusals: execution middleware may replace a call with a real result (cache, Relay handoff)."""
     @wraps(run)
     def tracked(agent, **kwargs):
         with _lock:
@@ -40,7 +42,7 @@ def track_attempt(run):
             if tally is not None:
                 tally["attempted"] += 1
         state = run(agent, **kwargs)
-        if tally is not None and (state.blocked or not state.dispatched or _guard_refused(kwargs["function_name"], state.result)):
+        if tally is not None and (state.blocked or _guard_refused(kwargs["function_name"], state.result)):
             with _lock:
                 tally["refused"] += 1
                 name = kwargs["function_name"]

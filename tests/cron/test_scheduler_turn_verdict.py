@@ -9,6 +9,8 @@ from cron import scheduler as s
 
 _TERMINAL_DENIED = json.dumps({"output": "", "exit_code": -1, "status": "blocked",
                                "error": "BLOCKED: Command flagged as dangerous"})
+_TERMINAL_GUARD = json.dumps({"output": "", "exit_code": 1, "status": "blocked",
+                              "error": "Blocked: skill 'x' is locked"})
 
 
 def _tally(*outcomes):
@@ -26,6 +28,8 @@ def _tally(*outcomes):
 @pytest.mark.parametrize("outcomes, answer, refused", [
     ([("terminal", True, False, "policy says no")], "done", True),
     ([("terminal", False, True, _TERMINAL_DENIED)], "done", True),
+    ([("terminal", False, True, _TERMINAL_GUARD)], "done", True),
+    ([("terminal", False, False, "cached result")], "done", False),
     ([("terminal", True, False, "no"), ("read_file", False, True, "ok")], "done", False),
     ([("terminal", False, True, json.dumps({"output": "", "exit_code": 1, "error": None}))], "done", False),
     ([("kanban_block", False, True, json.dumps({"status": "blocked", "ok": True}))], "done", False),

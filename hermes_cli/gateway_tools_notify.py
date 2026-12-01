@@ -219,11 +219,12 @@ def take_admitted_turn(agent, text):
 
 @dataclass(frozen=True)
 class ViewerTurnEvent:
-    """What this viewer shows of a turn another surface sent: its start (the sent text and the sender's
-    client label), one finished tool call, or its reply. ``relabel``: this terminal printed its own
-    prompt since the turn's start was shown, so the line naming the sender is repeated first."""
+    """What this viewer shows of a turn another surface sent: its start (the sent text, empty for a hidden
+    one, and the sender's client label), one finished tool call, or a reply segment (interim commentary
+    or the final reply). ``relabel``: this terminal printed its own prompt since the turn's start was
+    shown, so the line naming the sender is repeated first."""
 
-    kind: Literal["start", "tool", "complete"]
+    kind: Literal["start", "tool", "reply"]
     client: dict | None = None
     text: str = ""
     tool: dict = field(default_factory=dict)
@@ -235,6 +236,8 @@ class _ViewerTurn:
     client: dict | None
     labeled_behind_own: bool  # the sender's line was shown after this terminal's own prompt line
     tool_starts: dict = field(default_factory=dict)
+    shown: set = field(default_factory=set)  # reply segments already painted (an interim the final repeats)
+    last_tool: str | None = None  # ``tool_progress: new`` shows a run of the same tool once
 
     def relabel(self, behind_own):
         relabel = behind_own and not self.labeled_behind_own
@@ -246,8 +249,8 @@ def viewer_turn_event(state, params, *, behind_own=False):
     """The ``ViewerTurnEvent`` a frame makes of another surface's turn, else None. A turn is another
     surface's when the owner listed its row (``SessionState.admission_rows``) as neither this viewer's
     submission nor an automation; only a turn whose start this viewer saw is shown, so a turn already
-    running at attach (its prompt is in the replayed history) is never half-painted. ``behind_own``: the
-    frame is read inside this terminal's own turn, after its prompt line was printed."""
+    running at attach is never half-painted. ``behind_own``: the frame is read inside this terminal's own
+    turn, after its prompt line was printed."""
     admission, kind = params.get("admission_id"), params.get("type")
     payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
     if not admission:
@@ -258,7 +261,8 @@ def viewer_turn_event(state, params, *, behind_own=False):
                 or admission in state.queued_inputs or admission in state.adopted or _card(params) is not None):
             return None
         state.viewer_turns[admission] = _ViewerTurn(row.get("client"), behind_own)
-        return ViewerTurnEvent("start", row.get("client"), str(row.get("text") or ""))
+        text = "" if row.get("display_kind") == "hidden" else str(row.get("text") or "")
+        return ViewerTurnEvent("start", row.get("client"), text)
     turn = state.viewer_turns.get(admission)
     if turn is None:
         return None
@@ -269,11 +273,18 @@ def viewer_turn_event(state, params, *, behind_own=False):
         duration = payload.get("duration_s")
         if duration is None:
             duration = time.monotonic() - started if started is not None else 0.0
-        return ViewerTurnEvent("tool", turn.client, tool={**payload, "duration_s": duration},
+        repeat, turn.last_tool = payload.get("name") == turn.last_tool, payload.get("name")
+        return ViewerTurnEvent("tool", turn.client, tool={**payload, "duration_s": duration, "repeat": repeat},
                                relabel=turn.relabel(behind_own))
-    elif kind == "message.complete":
-        state.viewer_turns.pop(admission, None)
-        return ViewerTurnEvent("complete", turn.client, str(payload.get("text") or ""), relabel=turn.relabel(behind_own))
+    elif kind in ("message.interim", "message.complete"):
+        if kind == "message.complete":
+            state.viewer_turns.pop(admission, None)
+        # The final can repeat the interim it sealed, or arrive empty after it (Codex's app-server).
+        text = str(payload.get("text") or "")
+        if not text.strip() or text.strip() in turn.shown:
+            return None
+        turn.shown.add(text.strip())
+        return ViewerTurnEvent("reply", turn.client, text, relabel=turn.relabel(behind_own))
     return None
 
 
@@ -300,8 +311,13 @@ def _paint_start(cli, event):
 
 
 def _paint_tool(cli, event):
+    """The finished call's scrollback row, where this terminal's own tool rows would show (its
+    ``tool_progress`` mode; the focus view hides them)."""
     from hermes_cli.cli_modern_layout import completed_tool_line
-    tool = event.tool
+    mode, tool = getattr(cli, "tool_progress_mode", "all"), event.tool
+    if mode not in {"new", "all", "verbose"} or getattr(cli, "_focus_view_enabled", False) or (
+            mode == "new" and tool.get("repeat")):
+        return
     args = tool.get("args") if isinstance(tool.get("args"), dict) else {}
     cli._agent_status_print(completed_tool_line(cli, tool.get("name") or "tool", args, tool["duration_s"],
                                                 tool.get("result"), bool(tool.get("is_error"))))
@@ -309,11 +325,10 @@ def _paint_tool(cli, event):
 
 def _paint_reply(cli, event):
     from hermes_cli.cli_chat_turn_mixin import print_reply_box
-    if event.text.strip():
-        print_reply_box(cli, event.text)
+    print_reply_box(cli, event.text)
 
 
-_PAINTERS = {"start": _paint_start, "tool": _paint_tool, "complete": _paint_reply}
+_PAINTERS = {"start": _paint_start, "tool": _paint_tool, "reply": _paint_reply}
 
 
 def paint_viewer_turn(cli, event) -> None:

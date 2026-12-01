@@ -74,6 +74,8 @@ class PendingAdmission(AdmissionReceipt):
     # the gateway admitted it for an automation (a background-process result, a plugin or bot wake).
     client: dict | None = None
     automation: bool = False
+    # ``hidden`` for model-facing text no client may show as a user bubble (``session_display``).
+    display_kind: str | None = None
 
 
 @dataclass(frozen=True)

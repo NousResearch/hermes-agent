@@ -102,6 +102,19 @@ _DISCONTINUED_LOGIN_ACTION = (
 _DEFAULT_FAILURE_ACTION = "Run it again with `hermes cron run {job_id}`, or edit it with `hermes cron edit {job_id}`."
 
 
+def _inherited_discontinued_login() -> str:
+    """The cron/main default provider an unpinned job ran on, when its sign-in is discontinued (its
+    remedy applies to this job too); "" otherwise, so every other default keeps the placeholder."""
+    from agent.turn_failure_copy import discontinued_login_remedy
+    from cron.scheduler_preflight import cron_default_provider
+    from hermes_cli.config import load_config_readonly
+
+    cfg = load_config_readonly() or {}
+    model = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+    slug = cron_default_provider(cfg) or str(model.get("provider") or "").strip()
+    return slug if discontinued_login_remedy(slug) else ""
+
+
 def provider_failure_notice(
     job_name: str, job_id: str, reason: str, *, backup_provider_phrase: str, provider: Any = None,
 ) -> Optional[str]:
@@ -121,7 +134,8 @@ def provider_failure_notice(
         if "{relogin}" in template:  # only the auth copy names a command; skip the lookup otherwise
             from agent.turn_failure_copy import discontinued_login_remedy, relogin_command_hint
 
-            relogin, remedy = relogin_command_hint(provider), discontinued_login_remedy(provider)
+            relogin = relogin_command_hint(provider)
+            remedy = discontinued_login_remedy(provider or _inherited_discontinued_login())
         action = template.format(job_id=job_id, relogin=relogin)
         if remedy:  # a discontinued sign-in: switching providers is the fix, not signing in again
             action = _DISCONTINUED_LOGIN_ACTION.format(remedy=remedy, job_id=job_id)

@@ -739,31 +739,30 @@ describe('OAuth onboarding', () => {
     expect(state.flow.status === 'error' ? state.flow.message : '').toContain('Confirm this expensive model.')
     expect(requestGatewayMock).not.toHaveBeenCalledWith('setup.runtime_check', expect.anything())
   })
-  it('a `hermes model` external card keeps the provider the user switched to (#161244)', async () => {
+
+  it('a saved_model card confirms the provider its command saved, never its own (#161244)', async () => {
     const { recheckExternalSignin } = await import('./onboarding')
     const assigned: unknown[] = []
     const checked: unknown[] = []
 
     installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
       if (path.startsWith('/api/model/options')) {
-        // `hermes model` already saved the API-key Qwen provider the user picked.
+        // `hermes model` already saved a named endpoint; its catalog row spells the slug differently.
         return {
           model: 'qwen3-coder-plus',
-          provider: 'alibaba-token-plan',
+          provider: 'custom:qwen-proxy',
           providers: [
             { models: ['coder-model'], name: 'Qwen OAuth (Portal)', slug: 'qwen-oauth' },
-            { models: ['qwen3-coder-plus'], name: 'Alibaba Cloud (Token Plan)', slug: 'alibaba-token-plan' }
+            { models: ['qwen3-coder-plus'], name: 'qwen-proxy', slug: 'qwen-proxy' }
           ]
         }
       }
 
       if (path === '/api/model/set') {
         assigned.push(body)
-
-        return { ok: true, provider: 'alibaba-token-plan', model: 'qwen3-coder-plus', gateway_tools: [] }
       }
 
-      return path.startsWith('/api/model/recommended-default') ? { model: 'qwen3-coder-plus' } : { ok: true }
+      return path.startsWith('/api/model/recommended-default') ? { model: 'coder-model' } : { ok: true }
     })
 
     const requestGateway: OnboardingContext['requestGateway'] = async (method, params) => {
@@ -778,6 +777,7 @@ describe('OAuth onboarding', () => {
     const qwen: OAuthProvider = {
       ...makeOAuthProvider('qwen-oauth', 'Qwen (legacy Qwen CLI login, discontinued)'),
       cli_command: 'hermes model',
+      completion: 'saved_model',
       flow: 'external'
     }
 
@@ -785,9 +785,13 @@ describe('OAuth onboarding', () => {
 
     await recheckExternalSignin(onboardingContext(requestGateway))
 
-    expect(assigned).toEqual([expect.objectContaining({ provider: 'alibaba-token-plan', model: 'qwen3-coder-plus' })])
+    expect(assigned).toEqual([])
     expect(JSON.stringify(checked)).not.toContain('qwen-oauth')
-    expect($desktopOnboarding.get().flow.status).toBe('confirming_model')
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      currentModel: 'qwen3-coder-plus',
+      providerSlug: 'custom:qwen-proxy',
+      status: 'confirming_model'
+    })
   })
 })
 

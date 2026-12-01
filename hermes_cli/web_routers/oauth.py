@@ -627,7 +627,7 @@ def _build_oauth_catalog() -> list[dict[str, Any]]:
     for entry in _OAUTH_PROVIDER_CATALOG:
         if entry["id"] not in seen:
             seen.add(entry["id"])
-            rows.append(dict(entry))
+            rows.append(_scoped_card(entry))
     try:
         from hermes_cli.provider_catalog import provider_catalog
         for d in provider_catalog():
@@ -640,6 +640,17 @@ def _build_oauth_catalog() -> list[dict[str, Any]]:
     except Exception:
         pass
     return rows
+
+
+def _scoped_card(entry: dict[str, Any]) -> dict[str, Any]:
+    """A curated card in the request's profile scope: a discontinued login's command is its remedy,
+    ``hermes [-p <profile> ]model``, which must change THIS profile's model, not the sticky one."""
+    from agent.turn_failure_copy import discontinued_login_remedy, oauth_relogin_command
+
+    card = dict(entry)
+    if discontinued_login_remedy(card["id"]):
+        card["cli_command"] = oauth_relogin_command(card["id"])
+    return card
 
 
 def _profile_account_row(d) -> Optional[dict[str, Any]]:
@@ -674,6 +685,7 @@ async def list_oauth_providers(profile: Optional[str] = None):
             providers.append({
                 "id": p["id"], "name": p["name"], "flow": p["flow"],
                 "cli_command": _external_process_cli_command(p["id"], p["cli_command"]),
+                "completion": p.get("completion", "provider"),
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
                 "disconnect_command": _oauth_provider_disconnect_command(p),
                 "disconnectable": disconnect_hint is None, "status": status, **p.get("card_extras", {}),

@@ -103,6 +103,10 @@ export interface OAuthProviderLink {
 
 export interface OAuthProvider {
   cli_command: string
+  /** What "I've signed in" confirms: `provider` (default) makes this card's provider the default;
+   *  `saved_model` keeps the provider/model `cli_command` saved itself (`hermes model` picks a
+   *  replacement for a discontinued login). */
+  completion?: 'provider' | 'saved_model'
   connections_label?: string
   connections_url?: string
   disconnect_confirm?: string

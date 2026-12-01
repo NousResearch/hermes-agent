@@ -392,6 +392,25 @@ function notifyGatewayTools(tools: string[] | undefined) {
   })
 }
 
+/** Where the model-confirm step takes its provider/model: the first of these provider slugs the
+ *  catalog lists, or {@link SAVED_MODEL}, the pair the config already names. */
+type DefaultsSource = string[] | typeof SAVED_MODEL
+
+const SAVED_MODEL = 'saved_model'
+
+/** The provider/model the config names now, verbatim (a `hermes model` run just saved it), or null. */
+async function fetchSavedModel(profile?: ProfileScope): Promise<null | { providerSlug: string; defaultModel: string }> {
+  try {
+    const options = await getGlobalModelOptions({ includeUnconfigured: true, explicitOnly: false }, profile)
+    const providerSlug = String(options?.provider ?? '').trim()
+    const defaultModel = String(options?.model ?? '').trim()
+
+    return providerSlug && defaultModel ? { providerSlug, defaultModel } : null
+  } catch {
+    return null
+  }
+}
+
 // After credentials are persisted, ask the backend which provider+models
 // are now authenticated. Pick the first curated model for the matching
 // provider as a sensible default, persist it via /api/model/set, and
@@ -422,10 +441,7 @@ async function fetchProviderDefaultModel(
   // Try each preferred slug (lowercased), fall back to the first provider
   // returned (model.options orders by recency / authenticated state, so
   // the just-authenticated provider is usually first anyway).
-  // No preference: the provider the config already names (a `hermes model` run just saved it).
-  const lower = (preferredSlugs.length > 0 ? preferredSlugs : [String(options?.provider ?? '')]).map(s =>
-    s.toLowerCase()
-  )
+  const lower = preferredSlugs.map(s => s.toLowerCase())
 
   const matched =
     providers.find((p: ModelOptionProvider) => lower.includes(String(p.slug).toLowerCase())) ?? providers[0]
@@ -486,7 +502,7 @@ async function fetchProviderDefaultModel(
 async function completeWithModelConfirm(
   ctx: OnboardingContext,
   providerLabel: string,
-  preferredSlugs: string[],
+  defaultsFrom: DefaultsSource,
   onFail: (reason: null | string) => void,
   // When true, a failing runtime check no longer blocks progression — the
   // user is allowed through onboarding regardless. Used by the API-key path,
@@ -509,7 +525,12 @@ async function completeWithModelConfirm(
     return
   }
 
-  const defaults = await fetchProviderDefaultModel(preferredSlugs, ctx.scope)
+  const preferredSlugs = defaultsFrom === SAVED_MODEL ? [] : defaultsFrom
+
+  const defaults =
+    defaultsFrom === SAVED_MODEL
+      ? await fetchSavedModel(ctx.scope)
+      : await fetchProviderDefaultModel(preferredSlugs, ctx.scope)
 
   if (generation !== flowGeneration) {
     return
@@ -523,7 +544,8 @@ async function completeWithModelConfirm(
   // confirmOnboardingModel persists on Begin instead.
   const manual = $desktopOnboarding.get().manual
 
-  if (defaults && !manual) {
+  // A saved model is already the config's own pair: writing it back could only lose detail.
+  if (defaults && !manual && defaultsFrom !== SAVED_MODEL) {
     // First-run only: persist the chosen provider/model before the runtime
     // gate so a stale config provider (e.g. anthropic from a prior failed
     // setup) cannot make setup.runtime_check validate the wrong backend
@@ -1253,8 +1275,6 @@ export async function copyExternalCommand() {
   await copyAndFlash(flow.provider.cli_command, f => f.status === 'external_pending' && f.provider.id === id)
 }
 
-const SAVES_OWN_DEFAULT = /^hermes(?: (?:-p|--profile) \S+)? model$/
-
 export async function recheckExternalSignin(ctx: OnboardingContext) {
   ctx = captureContext(ctx)
   flowScope = ctx.scope
@@ -1265,10 +1285,10 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
   }
 
   const { provider } = flow
-  // `hermes model` saves the provider the user picked there (for a discontinued login, a different
-  // one): confirm that choice instead of writing this card's provider back as the default (#161244).
-  const slugs = SAVES_OWN_DEFAULT.test(provider.cli_command.trim()) ? [] : [provider.id]
-  await completeWithModelConfirm(ctx, provider.name, slugs, reason =>
+  // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):
+  // confirm that choice instead of writing this card's provider back as the default (#161244).
+  const target: DefaultsSource = provider.completion === 'saved_model' ? SAVED_MODEL : [provider.id]
+  await completeWithModelConfirm(ctx, provider.name, target, reason =>
     setFlow({
       status: 'error',
       provider,

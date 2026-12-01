@@ -362,10 +362,17 @@ def publish(snapshot, *, home, consumer=None, loader=None, **kwargs):
                 if name not in new and os.environ.get(name) == value:
                     os.environ.pop(name, None)
             result = loader(**kwargs)
-            values = {k: v for k, v in new.items() if not stays_local(provider, k)}
+            values = {k: _as_published(k, v) for k, v in new.items() if not stays_local(provider, k)}
             _PUBLICATIONS[key] = (snapshot.version, values)
             _PUBLISHED_NAMES.setdefault(key, set()).update(values)
             return result
+
+
+def _as_published(name: str, value: str) -> str:
+    """*value* as the loader left it in ``os.environ``: its credential sanitizer strips non-ASCII,
+    and a revocation compares against what the environment holds."""
+    live = os.environ.get(name)
+    return live if live is not None and live == value.encode("ascii", "ignore").decode("ascii") else value
 
 
 def route_env_write(env_path: Path, key: str, value: Optional[str]) -> Optional[bool]:

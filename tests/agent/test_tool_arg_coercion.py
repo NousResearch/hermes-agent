@@ -394,3 +394,48 @@ class TestCoerceToolArgsNested:
         args = {"todos": [_json.dumps({"id": "1", "content": "x", "status": "pending"})]}
         result = coerce_tool_args("todo_list", args)
         assert result["todos"][0] == {"id": "1", "content": "x", "status": "pending"}
+
+
+# ── Container-shaped unparseable strings are not wrapped (#132942) ─────────
+
+class TestUnparseableContainerStringNotWrapped:
+    """A string that looks like a JSON container but fails to parse is a malformed
+    emission, not a scalar — wrapping it as [value] hands the tool a valid one-element
+    list and smuggles the payload past the tool's own guards (#132942)."""
+
+    def _todos_schema(self):
+        return {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "properties": {"todos": {"type": "array", "items": {"type": "object"}}},
+            },
+        }
+
+    def test_unparseable_array_shaped_string_kept_as_is(self):
+        # Missing opening quote on the first value — the observed GLM emission.
+        raw = '[{"content":Read config and pins","id":"1","status":"completed"}]'
+        with patch("tools.arg_coercion.registry.get_schema", return_value=self._todos_schema()):
+            result = coerce_tool_args("test_tool", {"todos": raw})
+        assert result["todos"] is raw
+
+    def test_bare_scalar_string_still_wrapped(self):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=self._todos_schema()):
+            result = coerce_tool_args("test_tool", {"todos": "single task"})
+        assert result["todos"] == ["single task"]
+
+    def test_broken_json_container_refused_with_parse_position(self):
+        """A built-in tool handed broken JSON text for an array argument is refused before it
+        runs, naming the parse error instead of a downstream "needs an 'action'" (qwen-code#18481).
+        A schema that also accepts a string is never refused."""
+        import json as _json
+        import tools.skill_manager_tool
+        from tools.arg_coercion import broken_json_arg_error
+        raw = '[{"action":"create","name":"probe-x","content":"---\\nname: probe-x'
+        out = _json.loads(model_tools.handle_function_call("skill_manage", {"operations": raw}))
+        assert "operations must be a JSON array" in out["error"]
+        assert "Unterminated string" in out["error"] and "NOT invoked" in out["error"]
+        assert "probe-x" not in out["error"]
+        union = {"properties": {"x": {"type": ["string", "array"]}}}
+        assert broken_json_arg_error(union, {"x": "[oops"}) is None

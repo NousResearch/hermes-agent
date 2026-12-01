@@ -15,6 +15,7 @@ import json
 import logging
 from typing import Any, Callable, Optional
 
+from tools.arg_coercion import broken_json_arg_error
 from tools.registry import ToolEntry, registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -103,6 +104,8 @@ def check_tool_args(entry: Optional[ToolEntry], args: Any) -> tuple[Optional[str
     *valid* the declared ones."""
     if (refusal := _closed_schema_refusal(entry, args)) is not None:
         return refusal, [], ""
+    if entry is not None and (broken := broken_json_arg_error(entry.schema.get("parameters"), args)):
+        return tool_error(f"{broken} The tool was NOT invoked."), [], ""
     params = _closed_parameters(entry)
     if params is None or not isinstance(args, dict):
         return None, [], ""

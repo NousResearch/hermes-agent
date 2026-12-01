@@ -785,6 +785,7 @@ from pathlib import Path
 import pm.environments
 pm.environments.activate_dependencies = lambda root: None
 import hermes_cli._early_recovery as early_recovery
+import hermes_cli.update_lock as update_lock
 import hermes_cli.venv_sync as venv_sync
 
 payload, ack, record, marker = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
@@ -805,7 +806,7 @@ def relaunch(*args):
 
 os.execv = relaunch
 subprocess.call = relaunch
-venv_sync.call_relaunched = relaunch  # the bootstrap's Windows relaunch
+update_lock.call_relaunched = relaunch  # the bootstrap's Windows relaunch
 sys.argv = ["cron.scheduler", "--external-worker-file", str(payload), "--ack-file", str(ack)]
 runpy.run_module("cron.scheduler", run_name="__main__", alter_sys=True)
 """

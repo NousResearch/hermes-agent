@@ -1346,10 +1346,11 @@ def relaunch_after_restore() -> None:
     sys.stderr.flush()
     if sys.platform == "win32":
         # os.execv on Windows spawns and exits, detaching the console's wait on us. The child must
-        # keep the launcher's job like the bootstrap relaunch does (see call_relaunched). The restored
-        # tree can predate that helper, and then a plain call is all that tree ever did.
+        # keep the launcher's job like the bootstrap relaunch does (see call_relaunched): imported from
+        # update_lock, which the recovery closure carries (RECOVERY_CLOSURE). A closure from a tree that
+        # predates the helper has none, and then a plain call is all that tree ever did.
         try:
-            from hermes_cli.venv_sync import call_relaunched
+            from hermes_cli.update_lock import call_relaunched
         except ImportError:
             sys.exit(subprocess.call(argv))  # windows-footgun: ok — interactive child keeps our console
         sys.exit(call_relaunched(argv))

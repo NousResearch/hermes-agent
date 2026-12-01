@@ -774,38 +774,6 @@ def relaunch_command(
     return [str(python), *options, "-I", "-c", prefix + body]
 
 
-def call_relaunched(command: list[str]) -> int:
-    """Windows: ``subprocess.call(command)`` for the relaunch, in a job like the one hermes.exe gave us.
-
-    The launcher runs this interpreter in a KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK job, so a plain
-    child silently breaks away into the nearest enclosing job that forbids silent breakaway (an IDE or
-    agent host, the Multica daemon, the logon session). A process whose own job lacks breakaway cannot
-    spawn with CREATE_BREAKAWAY_FROM_JOB, so a relaunched client's detached gateway start failed with
-    WinError 5 (``windows_breakaway_unavailable``) where an un-relaunched one succeeds: every
-    per-task home a borrowing launch syncs is relaunched. An identical job restores what the launcher
-    gives an un-relaunched interpreter (detached spawns work, plain children still escape) and its
-    lifetime: the handle is never closed, so the child ends with this process. If the job cannot be
-    made, the child runs unbound, exactly as ``subprocess.call`` runs it.
-    """
-    from hermes_cli.update_lock import CREATE_SUSPENDED, assign_to_job, new_kill_on_close_job, resume_suspended_child
-
-    try:
-        job = new_kill_on_close_job(0x1000)  # JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, as the launcher sets
-    except OSError:
-        job = None
-    with subprocess.Popen(command, creationflags=CREATE_SUSPENDED if job else 0) as proc:
-        try:
-            if job:
-                with suppress(OSError):  # a refusal leaves it unbound, as subprocess.call runs it
-                    assign_to_job(job, proc)
-                resume_suspended_child(proc)
-            # health: allow HX006 -- unbounded by design: the child is this launch's client, as under subprocess.call
-            return proc.wait()
-        except BaseException:
-            proc.kill()
-            raise
-
-
 def main(argv: list | None = None) -> int:
     parser = argparse.ArgumentParser(prog="hermes_cli.venv_sync")
     parser.add_argument("--project-root", default=None)

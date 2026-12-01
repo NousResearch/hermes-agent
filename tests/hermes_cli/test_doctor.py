@@ -1756,10 +1756,12 @@ _INLINE_KEY_CONFIG = (
         ('{"model": {"provider": "custom", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
         ('{"model": {"provider": "ollama", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
         ('{"model": {"provider": "lmstudio", "base_url": "http://127.0.0.1:1234/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "openai", "default": "gpt-5"}}', "OPENAI_API_KEY=sk-test-x\n", False, True),
+        ('{"model": {"provider": "openai", "default": "gpt-5"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
     ],
     ids=["commented-template-and-base-url-only", "inline-config-key", "oauth-login", "env-key",
          "registry-key-outside-the-old-name-list", "another-providers-key", "pool-only-key", "keyless-local-endpoint",
-         "keyless-local-server-alias", "keyless-lmstudio"],
+         "keyless-local-server-alias", "keyless-lmstudio", "direct-openai-alias", "direct-openai-alias-other-key"],
 )
 def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
     monkeypatch, tmp_path, config_text, env_text, nous_logged_in, configured,
@@ -1781,8 +1783,11 @@ def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
              "access_token": "sk-or-v1-" + "a" * 40}]}}), encoding="utf-8")
         configured = True
     monkeypatch.setenv("HERMES_HOME", str(home))
-    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.delenv(name, raising=False)
+    for line in env_text.splitlines():  # `hermes doctor` loads the .env into the process at import
+        if line and not line.startswith("#"):
+            monkeypatch.setenv(*line.split("=", 1))
     monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
     for getter in ("get_codex_auth_status", "get_minimax_oauth_auth_status", "get_xai_oauth_auth_status"):
         monkeypatch.setattr(auth_mod, getter, dict)

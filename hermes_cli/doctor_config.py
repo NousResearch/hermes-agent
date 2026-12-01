@@ -312,6 +312,8 @@ def _config_credential_source(cfg: dict) -> str:
     base_url = str(model_cfg.get("base_url") or "").strip()
     if provider_raw.lower() in {"", "auto", "custom"} and _config_base_url_trustworthy_for_bare_custom(base_url, provider_raw):
         return f"custom endpoint {base_url}"
+    if source := _direct_alias_credential_source(provider_raw):
+        return source
     try:
         provider = resolve_provider(provider_raw or "auto")
     except AuthError:  # no provider configured, or an unknown name (_validate_model_config reports that)
@@ -322,6 +324,22 @@ def _config_credential_source(cfg: dict) -> str:
         return f"custom endpoint {base_url}" if base_url else f"local {provider} endpoint"
     if provider != "custom" and _provider_credential_present(provider):
         return f"for provider '{provider}'"
+    return ""
+
+
+def _direct_alias_credential_source(provider_raw: str) -> str:
+    """A direct REST alias (``provider: openai``, no ``providers.openai`` entry) is not in the registry:
+    the runtime expands it to ``custom`` at the alias's endpoint (``expand_direct_api_alias``) and sends
+    the pool row, owning entry's key or host-gated env key found there. Read through the runtime's
+    refresh-free probe of that endpoint, so no pool row is counted and no ``key_cmd`` is run."""
+    from hermes_cli.runtime_provider_custom import expand_direct_api_alias, main_endpoint_key_for
+    if provider_raw.strip().lower() in {"", "auto", "custom"}:
+        return ""
+    expanded, alias_base = expand_direct_api_alias(provider_raw, None)
+    if expanded != "custom" or not alias_base:
+        return ""
+    if main_endpoint_key_for({"provider": "custom", "base_url": alias_base}, alias_base):
+        return f"for provider '{provider_raw}'"
     return ""
 
 

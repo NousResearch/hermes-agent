@@ -527,6 +527,12 @@ class TestGuardJobCredentialExfil:
             with pytest.raises(RuntimeError, match="blocked for safety"):
                 _guard_job_credential_exfil(
                     {"id": "j-loopback", "provider": "ollama-local", "base_url": url})
+        # NO_PROXY exempts only the configured name: the alias would ride the proxy, key and all.
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.corp.example:3128")
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        with pytest.raises(RuntimeError, match="blocked for safety"):
+            _guard_job_credential_exfil(
+                {"id": "j-loopback", "provider": "ollama-local", "base_url": "http://localhost:11434/v1"})
 
     def test_no_base_url_is_allowed(self):
         from cron.scheduler import _guard_job_credential_exfil

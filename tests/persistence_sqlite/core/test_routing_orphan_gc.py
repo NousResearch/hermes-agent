@@ -14,12 +14,14 @@ the suite the pass ships with.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from types import SimpleNamespace
 
 import pytest
 
+from persistence.sqlite.gateway._routes import route_fence_key
 from persistence_assembly import open_persistence, profile_scope
 from tests.helpers.routing import conn, entry_json, read_rows, seed, sessions
 
@@ -133,6 +135,73 @@ def test_gc_validates_its_age_and_batch_arguments(store):
         store.routing.gc_orphan_routing_entries(horizon_s=-1)
     with pytest.raises(ValueError, match="batch_rows"):
         store.routing.gc_orphan_routing_entries(horizon_s=0, batch_rows=0)
+
+
+class _ChunkTimeout(Exception):
+    """The writer-mutex timeout of the convoy repro, raised at the chunk boundary."""
+
+
+class _InterruptedChunks:
+    """Dies inside the Nth GC chunk transaction. ``_execute_write`` owns the commit, so a chunk
+    that never began leaves neither its delete nor its marker behind."""
+
+    def __init__(self, store, fail_nth: int) -> None:
+        self._holder = store.routing._store.holder()
+        self._real = self._holder._execute_write
+        self._fail_nth = fail_nth
+        self.chunks = 0
+
+    def __enter__(self):
+        def _counting(fn, **kwargs):
+            self.chunks += 1
+            if self.chunks == self._fail_nth:
+                raise _ChunkTimeout(f"chunk {self.chunks} died")
+            return self._real(fn, **kwargs)
+        self._holder._execute_write = _counting
+        return self
+
+    def __exit__(self, *_exc):
+        self._holder._execute_write = self._real
+        return False
+
+
+def test_interrupted_gc_pass_cannot_be_re_minted_by_the_next_rewrite(store):
+    """An interrupted pass whose deletes left no marker is undone by the caller's own memory: chunk
+    1 commits, chunk 2 dies, and the snapshot rewrite that follows still lists both ghosts, so the
+    un-marked row comes back young and the age gate protects it for a whole horizon. The expiring
+    fence written in the delete's own transaction refuses it — no ordering of the pass carries the
+    durability (promoted from the wave-3 probe's T1/T2)."""
+    seed(store, [("one", "agent:one:local:dm:g1", entry_json("ghost-1"), TS_OLD),
+                 ("one", "agent:one:local:dm:g2", entry_json("ghost-2"), TS_OLD)])
+
+    with _InterruptedChunks(store, fail_nth=2) as interrupted:
+        with pytest.raises(_ChunkTimeout):
+            store.routing.gc_orphan_routing_entries(horizon_s=3600, batch_rows=1)
+    assert interrupted.chunks == 2
+
+    assert [key for _s, key, _t, _ts in read_rows(store)] == ["agent:one:local:dm:g2"]
+    # the chunk that died wrote nothing at all: the marker lives inside the delete's transaction,
+    # so it rolled back with the delete rather than surviving as a fence over a live row
+    assert store.routing.route_retired("agent:one:local:dm:g2", entry_json("ghost-2")) is False
+
+    retired = store.routing.replace_routing_entries(
+        {"agent:one:local:dm:g1": entry_json("ghost-1"),
+         "agent:one:local:dm:g2": entry_json("ghost-2")}, routing_scope="one")
+
+    assert retired == {"agent:one:local:dm:g1"}
+    assert [key for _s, key, _t, _ts in read_rows(store)] == ["agent:one:local:dm:g2"]
+
+    out = store.routing.gc_orphan_routing_entries(horizon_s=3600, batch_rows=10)
+    assert (out.deleted, out.kept_recent) == (1, 0)
+    assert read_rows(store) == []
+    # the marker is the sweep's expiring form: the accepted cost is one horizon of un-routable,
+    # not a permanent fence over an id the store may one day hold again
+    with conn(store) as db:
+        db.execute(
+            "UPDATE state_meta SET value = ? WHERE key = ?",
+            (json.dumps({"retired_at": TS_OLD, "expires": True}),
+             route_fence_key("one", "ghost-1")))
+    assert not store.routing.route_retired("agent:one:local:dm:g1", entry_json("ghost-1"))
 
 
 def test_existing_session_ids_chunks_past_the_parameter_limit(store):

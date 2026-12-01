@@ -196,9 +196,10 @@ class SessionPersistenceMixin:
         tombstones age at the same constant, so no second copy of the week decides anything.
         Candidates older than *horizon_s* (and every row under a route fence, which proves the
         retirement and whose id is never reused) drop in delete transactions of at most
-        *batch_rows* pairs, each far below the writer-mutex patience. The in-memory entries and
-        the sessions.json mirror of every dropped route go in the same pass, or the next snapshot
-        rewrite or legacy import resurrects them.
+        *batch_rows* pairs, each far below the writer-mutex patience. Each of those transactions
+        marks the pairs it deletes, so the marker — not this pass's ordering — is what keeps a
+        dropped route out of the next snapshot rewrite or legacy import: the in-memory eviction and
+        mirror strip below are cleanup, and a pass interrupted between chunks re-mints nothing.
         Returns the rows deleted."""
         store = self._routing_persistence
         if store is None:
@@ -244,29 +245,11 @@ class SessionPersistenceMixin:
                 outcome.kept_recent, outcome.kept_namespace, outcome.chunks, outcome.slowest_chunk_s)
         if not outcome.deleted:
             return 0
-        keys = {key for _scope, key in outcome.deleted_routes}
         with self._lock:
-            for key in keys:
+            for _scope, key in outcome.deleted_routes:
                 self._entries.pop(key, None)
-        self._strip_mirror_route_keys(keys)
+        self.strip_retired_mirror_routes()
         return outcome.deleted
-
-    def _strip_mirror_route_keys(self, keys) -> None:
-        """Drop exactly *keys* from an existing sessions.json mirror (nothing is created). GC'd
-        routes are usually un-fenced, so ``strip_retired_mirror_routes`` keeps them and the next
-        start's legacy import would restore them without this."""
-        sessions_file = self.sessions_dir / "sessions.json"
-        if not sessions_file.exists():
-            return
-        targets = set(keys)
-        with self._lazy("_save_lock", threading.Lock):  # never interleaves with a full save's write
-            with open(sessions_file, "r", encoding="utf-8-sig") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                return
-            kept = {k: v for k, v in data.items() if k.startswith("_") or k not in targets}
-            if len(kept) < len(data):
-                atomic_json_write(sessions_file, kept, mode=0o600)
 
     def _open_persistence_for_active_scope(self, home: Optional[Path] = None):
         """Storage interface handle for the active profile scope's store. ``home`` pins the profile;

@@ -10,6 +10,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from typing import Any, Optional
 
 from persistence.sqlite._state.errors import StateDbReplacedError
@@ -30,7 +31,8 @@ from ._routes import (
     _COMPRESSION_LINEAGE_CTE, _ORPHAN_CONTIGUITY_DONORS_SQL, _ORPHAN_LINEAGE_DONOR_SQL, _ORPHANS_SQL,
     _PEER_BY_KEY_SQL, _PEER_BY_TUPLE_SQL, ORPHAN_ROUTE_CANDIDATES_SQL, ROUTE_RETIRED_MANY_SQL,
     ROUTE_RETIRED_SQL, ROUTE_SAVE_DELETE_SQL, ROUTE_SAVE_UPSERT_SQL, apply_telegram_topic_migration,
-    fence_shared_routes, route_retired_many_params, route_retired_params, route_save_batches,
+    fence_doomed_routes, fence_shared_routes, route_retired_many_params, route_retired_params,
+    route_save_batches,
 )
 
 __all__ = ["SQLiteRoutingRepository"]
@@ -315,13 +317,18 @@ class SQLiteRoutingRepository:
         *live_session_ids* names its id — callable-only, called once with the scan's candidate id
         set and answering the subset that lives in stores this repository cannot see (a sibling
         profile's ``state.db`` on the shared volume); ``None`` (the default) declares no other
-        store holds any of these ids. A scan with no candidates short-circuits: the probe is never
-        called, so the healthy store never pays for the sibling sweep. Rows naming no session id
-        (malformed or session-id-less entries) are never GC'd; sweeps and rewrites own them.
-        Candidates read in one transaction; the delete is chunked so every write transaction stays
-        far below the store's write patience. ``horizon_s < 0`` or ``batch_rows < 1`` raises
-        ``ValueError``. Returns the counts, the delete-transaction count, the slowest chunk's wall
-        time and the dropped ``(routing_scope, session_key)`` pairs."""
+        store holds any of these ids. Each delete transaction writes that marker for the pairs it
+        drops (the retire path's expiring fence, aging out at the horizon), so a dropped route
+        stays dropped however the pass was interrupted: later saves refuse it on the durable
+        marker, not on the caller's ordering. A scan with no candidates short-circuits: the probe
+        is never called, so the healthy store never pays for the sibling sweep. Rows naming no
+        session id (malformed or session-id-less entries) are never GC'd; sweeps and rewrites own
+        them. Candidates read in one transaction; each chunk marks its doomed pairs and deletes
+        them in the same write, so a pass interrupted between chunks leaves nothing
+        deleted-but-unmarked, and every write transaction stays far below the store's write
+        patience. ``horizon_s < 0`` or ``batch_rows < 1`` raises ``ValueError``. Returns the
+        counts, the delete-transaction count, the slowest chunk's wall time and the dropped
+        ``(routing_scope, session_key)`` pairs."""
         if horizon_s < 0:
             raise ValueError(
                 f"horizon_s must be >= 0, got {horizon_s!r}: a negative horizon builds a future "
@@ -353,34 +360,32 @@ class SQLiteRoutingRepository:
                 if live_session_ids is not None else set())
         skip = {str(namespace) for namespace in skip_namespaces}
         kept_live = kept_recent = kept_namespace = 0
-        doomed: list[tuple[str, str]] = []
+        doomed: list[tuple[str, str, str, str]] = []
         for row, retired in zip(candidates, fenced):
             sid = str(row["sid"])
+            ns = route_namespace(row["session_key"])
             if sid in live:
                 kept_live += 1
-            elif route_namespace(row["session_key"]) in skip:
+            elif ns in skip:
                 kept_namespace += 1
-            elif retired:
-                doomed.append((row["scope"], row["session_key"]))
-            elif row["updated_at"] is None or row["updated_at"] >= cutoff:
-                # No stamp or a young stamp: a session row written after this route in the same
-                # sequence would leave exactly this shape; the horizon covers it, the fence does
-                # not exist to disprove it.
-                kept_recent += 1
+            elif retired or (row["updated_at"] is not None and row["updated_at"] < cutoff):
+                # A fence proves the retirement, so the age gate cannot protect the row. A missing
+                # or young stamp is kept instead: a session row written after this route in the same
+                # sequence would leave exactly that shape, and the horizon covers it.
+                doomed.append((row["scope"], row["session_key"], ns, sid))
             else:
-                doomed.append((row["scope"], row["session_key"]))
+                kept_recent += 1
         slowest = 0.0
         chunks = 0
         for start in range(0, len(doomed), batch_rows):
             batch = doomed[start:start + batch_rows]
             started = time.monotonic()
             with translated():
-                self._store.holder()._write_sql(
-                    "DELETE FROM gateway_routing WHERE scope = ? AND session_key = ?", batch, many=True)
+                self._store.holder()._execute_write(partial(fence_doomed_routes, batch=batch))
             slowest = max(slowest, time.monotonic() - started)
             chunks += 1
         return RoutingOrphanGc(len(candidates), len(doomed), kept_live, kept_recent, kept_namespace,
-                               chunks, slowest, tuple(doomed))
+                               chunks, slowest, tuple(route[:2] for route in doomed))
 
     def prepare_topic_storage(self) -> None:
         with translated():

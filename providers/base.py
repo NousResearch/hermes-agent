@@ -698,7 +698,7 @@ class ProviderProfile:
         return None
 
     def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str | None:
-        """Runtime base URL derived from the credential (e.g. an account endpoint); None = env or default."""
+        """Credential-derived endpoint; None defers to bundled, then generic."""
         return None
 
     def prepare_pool_entry(self, entry: Any, api_key: str) -> str:

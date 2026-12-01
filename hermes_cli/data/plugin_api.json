@@ -22,6 +22,7 @@
         "agent.delegation_provider",
         "hermes_cli.auth_model_picker:prompt_model_selection",
         "hermes_cli.auth:resolve_external_process_provider_credentials",
+        "hermes_cli.auth_zai_kimi:detect_cached_zai_base_url",
         "hermes_cli.model_setup",
         "agent.image_gen_provider",
         "agent.memory_manager",

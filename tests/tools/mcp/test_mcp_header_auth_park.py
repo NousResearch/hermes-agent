@@ -60,16 +60,9 @@ async def app(scope, receive, send):
 
 sock = socket.socket()
 sock.bind(("127.0.0.1", 0))
-uv = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
-
-async def main():
-    task = asyncio.create_task(uv.serve(sockets=[sock]))
-    while not uv.started:
-        await asyncio.sleep(0.01)
-    open(port_path, "w", encoding="utf-8").write(str(sock.getsockname()[1]))
-    await task
-
-asyncio.run(main())
+sock.listen(128)  # connections queue in the backlog until uvicorn accepts: the port is usable now
+open(port_path, "w", encoding="utf-8").write(str(sock.getsockname()[1]))
+asyncio.run(uvicorn.Server(uvicorn.Config(app, log_level="warning")).serve(sockets=[sock]))
 """
 
 _EXPIRED = "tok-expired-1"

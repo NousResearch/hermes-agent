@@ -12,7 +12,9 @@ import logging
 from typing import Any
 
 from agent.error_classifier import CONTEXT_PRESSURE_REASON_VALUES, FailoverReason, classify_api_error
-from agent.model_metadata import estimate_messages_tokens_rough, is_output_cap_error
+from agent.model_metadata import (
+    estimate_messages_tokens_rough, is_output_cap_error, parse_available_output_tokens_from_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,8 @@ _CONTEXT_OVERFLOW_ERROR_PHRASES = (
     "request entity too large", "prompt is too long",
     "payload too large", "input is too long",
 )
+# Said outright, these mean the input itself is too big, whatever output budget the text also quotes.
+_EXPLICIT_INPUT_OVERFLOW_PHRASES = ("prompt is too long", "input is too long")
 # Reasons that do not say what was wrong with the request: an explicit size phrase still means overflow.
 _GENERIC_REASONS = frozenset({FailoverReason.format_error.value, FailoverReason.unknown.value})
 
@@ -56,16 +60,19 @@ def is_context_overflow_failure_result(agent_result: dict, history_len: int) -> 
 def is_context_overflow_exception(error: Exception, history: list, last_prompt_tokens: Any = 0) -> bool:
     """True when a provider exception that escaped the agent turn is a context overflow.
 
-    A rejection of the output cap alone (``is_output_cap_error``: no oversized-input wording) is
-    not one, so the turn is kept, as in the agent's own recovery. Runs inside the error reply, so a
-    classification failure falls back to the unstamped-result guess instead of raising."""
+    An output-cap rejection is not one, so the turn is kept: the same two detectors the agent's own
+    recovery uses (``agent/turn_overflow.py``), unless the text also says the prompt or input is too
+    long. Runs inside the error reply, so a classification failure falls back to the
+    unstamped-result guess instead of raising."""
     text = ""
     try:
         text = str(error or "")
-        if is_output_cap_error(text):
+        output_cap = is_output_cap_error(text) or parse_available_output_tokens_from_error(text) is not None
+        if output_cap and not any(p in text.lower() for p in _EXPLICIT_INPUT_OVERFLOW_PHRASES):
             return False
         # A malformed stored count must not cost the classification; estimate instead.
-        known = last_prompt_tokens if isinstance(last_prompt_tokens, int) and last_prompt_tokens > 0 else 0
+        valid = isinstance(last_prompt_tokens, int) and not isinstance(last_prompt_tokens, bool)
+        known = last_prompt_tokens if valid and last_prompt_tokens > 0 else 0
         approx_tokens = known or estimate_messages_tokens_rough(history)
         reason = classify_api_error(error, approx_tokens=approx_tokens, num_messages=len(history)).reason.value
     except Exception:

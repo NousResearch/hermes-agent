@@ -440,9 +440,9 @@ def auth_store_from_records(records: Mapping[str, Mapping[str, Any]]) -> dict[st
 
 
 class _AuthImage(dict):
-    """An ``auth.json`` store a load returned for a profile home under a non-local store. It carries
-    where it was read, so its save goes there or nowhere: ``loaded_from`` is (home key, ``id`` of the
-    store it read or None for the file, the store records it returned: the save's diff base)."""
+    """An ``auth.json`` store a load returned for a profile home, under any store. It carries where it
+    was read, so its save goes there or nowhere: ``loaded_from`` is (home key, ``id`` of the store it
+    read or None for the file, the store records it returned: the save's diff base)."""
     __slots__ = ("loaded_from",)
 
 
@@ -487,12 +487,13 @@ def routed_auth_loader(load):
 
 def load_auth_store(auth_file: Path, local_store: dict[str, Any]) -> dict[str, Any]:
     """The auth store ``_load_auth_store`` returns: *local_store* (the file as today's loader read
-    it) unchanged with the local store; with any other store, the file's bootstrap records plus the
-    store's view, every other local record ignored."""
+    it) with the local store or for a home the store does not serve; with any other store, the
+    file's bootstrap records plus the store's view, every other local record ignored. Either way a
+    profile ``auth.json`` comes back as an image of where it was read, so a selector change between
+    the load and its save (a reload publishing another store) refuses the save instead of moving it."""
     provider, home = _routed_auth_home(auth_file)
     if provider is None:
-        home = _profile_home_of(auth_file, AUTH_FILENAME) if routed_provider() is not None else None
-        # A home the store does not serve: its file, and the image's save stays on it.
+        home = _profile_home_of(auth_file, AUTH_FILENAME)
         return local_store if home is None else _auth_image(local_store, home, None, None)
     import copy
     keep = provider.bootstrap_auth_records()
@@ -562,6 +563,20 @@ def auth_save_routed(auth_store: Any) -> bool:
     is then refused there (nothing written) rather than putting the store's records on disk."""
     loaded = getattr(auth_store, "loaded_from", None)
     return routed_provider() is not None or (loaded is not None and loaded[1] is not None)
+
+
+def auth_json_for_update(auth_file: Path) -> Any:
+    """A profile ``auth.json`` for a writer that saves it itself under the local store (Photon):
+    :func:`read_auth_json`'s store, or ``{}`` for an absent file, as an image of where it was read,
+    so its save is refused rather than moved if the route changes first (:func:`auth_save_routed`)."""
+    path = Path(auth_file)
+    if _routed_auth_home(path)[0] is not None:
+        from hermes_cli.auth import _load_auth_store
+        return _load_auth_store(path)
+    import json
+    raw = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    home = _profile_home_of(path, AUTH_FILENAME)
+    return _auth_image(raw, home, None, None) if isinstance(raw, dict) and home is not None else raw
 
 
 def read_auth_json(auth_file: Path) -> Any:

@@ -33,3 +33,35 @@ def test_a_store_image_saved_after_the_selection_went_local_is_refused(tmp_path,
         assert "store-" not in on_disk
     finally:
         routing.reset_for_tests()
+
+
+@pytest.mark.parametrize("file_exists", [True, False], ids=["existing-file", "absent-file"])
+def test_a_local_image_saved_after_a_store_was_selected_is_refused(tmp_path, monkeypatch, file_exists):
+    """Photon writes the file itself under the local store. An image it loaded there (or the empty one
+    for an absent file), saved after a reload selected a store, must not be diffed against the store's
+    view: that deletes every record the store holds and Photon's image does not."""
+    import json
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_SECRET_STORE", raising=False)
+    provider = MemoryViewProvider()
+    routing.reset_for_tests()
+    monkeypatch.setitem(routing._PROVIDERS, "memview", provider)
+    provider.write_view(home, auth={"anthropic": {"api_key": "store-only"}})
+    if file_exists:
+        (home / "auth.json").write_text(json.dumps({"providers": {}}), encoding="utf-8")
+    try:
+        from plugins.platforms.photon import auth as photon_auth
+        data = photon_auth._load_auth()
+        monkeypatch.setenv("HERMES_SECRET_STORE", "memview")
+        data.setdefault("providers", {})["photon"] = {"access_token": "local-begun-photon"}
+        refused = None
+        try:
+            photon_auth._save_auth(data)
+        except Exception as exc:  # the refusal under test
+            refused = exc
+        assert provider.remote[provider._key(home)]["auth"] == {"anthropic": {"api_key": "store-only"}}
+        assert isinstance(refused, routing.AuthRouteChanged)
+    finally:
+        routing.reset_for_tests()

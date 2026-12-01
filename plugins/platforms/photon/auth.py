@@ -57,15 +57,14 @@ def _auth_json_path() -> Path:
 
 
 def _load_auth() -> dict[str, Any]:
-    from hermes_secret_routing import auth_json_exists, read_auth_json  # the selected secret store's view
+    from hermes_secret_routing import auth_json_for_update  # the selected secret store's view, or the file
     path = _auth_json_path()
-    if not auth_json_exists(path):
-        return {}
     try:
-        return read_auth_json(path) or {}
+        data = auth_json_for_update(path)
     except (OSError, json.JSONDecodeError) as e:
         logger.warning("photon: could not read %s: %s", path, e)
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _save_auth(data: dict[str, Any]) -> None:

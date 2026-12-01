@@ -118,3 +118,74 @@ def test_an_unchanged_route_saves_through_the_store_against_its_own_load(profile
     assert _store_auth(provider, home)["openrouter"] == {"api_key": "store-rotated"}
     assert "anthropic" not in _store_auth(provider, home)
     assert "store-" not in _on_disk(home)
+
+
+@pytest.fixture
+def local_profile(tmp_path, monkeypatch):
+    """The local store selected; a store is registered (and holds records) but not yet selected."""
+    root = tmp_path / ".hermes"
+    home = root / "profiles" / "ops"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.delenv("HERMES_SECRET_STORE", raising=False)
+    provider = MemoryViewProvider()
+    routing.reset_for_tests()
+    monkeypatch.setitem(routing._PROVIDERS, "memview", provider)
+    provider.write_view(home, auth={"anthropic": {"api_key": "store-only"}})
+    provider.writes.clear()
+    (home / "auth.json").write_text(
+        json.dumps({"version": 1, "providers": {"openrouter": {"api_key": "file-held"}}}), encoding="utf-8")
+    yield provider, home
+    routing.reset_for_tests()
+
+
+def test_a_local_load_saved_after_a_store_was_selected_is_refused(local_profile, monkeypatch):
+    """A reload publishes HERMES_SECRET_STORE mid-update: the file's image must not be diffed against
+    the store's view, which deletes the store's own records and writes the file's into it."""
+    provider, home = local_profile
+    from hermes_cli import auth
+    loaded = auth._load_auth_store(home / "auth.json")
+    monkeypatch.setenv("HERMES_SECRET_STORE", "memview")
+    loaded["providers"]["openrouter"] = {"api_key": "file-rotated"}
+    refused = None
+    try:
+        auth._save_auth_store(loaded, target_path=home / "auth.json")
+    except Exception as exc:  # the refusal under test
+        refused = exc
+    assert _store_auth(provider, home) == {"anthropic": {"api_key": "store-only"}}
+    assert provider.writes == []
+    assert "file-rotated" not in _on_disk(home)
+    assert isinstance(refused, routing.AuthRouteChanged)
+
+
+def test_a_local_load_saved_under_the_local_store_still_writes_the_file(local_profile):
+    provider, home = local_profile
+    from hermes_cli import auth
+    loaded = auth._load_auth_store(home / "auth.json")
+    loaded["providers"]["openrouter"] = {"api_key": "file-rotated"}
+    auth._save_auth_store(loaded, target_path=home / "auth.json")
+    assert json.loads(_on_disk(home))["providers"]["openrouter"] == {"api_key": "file-rotated"}
+    assert provider.writes == []
+
+
+def test_a_constructed_store_saves_through_the_selected_store(local_profile, monkeypatch):
+    """A restore or merge builds its own dict (no load behind it): it takes the current route."""
+    provider, home = local_profile
+    monkeypatch.setenv("HERMES_SECRET_STORE", "memview")
+    from hermes_cli import auth
+    auth._save_auth_store({"version": 1, "providers": {"openrouter": {"api_key": "restored"}}},
+                          target_path=home / "auth.json")
+    assert _store_auth(provider, home)["openrouter"] == {"api_key": "restored"}
+
+
+def test_a_loaded_image_copies_pickles_and_serializes_like_the_store(local_profile):
+    import copy
+    import pickle
+    _provider, home = local_profile
+    from hermes_cli import auth
+    loaded = auth._load_auth_store(home / "auth.json")
+    for clone in (copy.copy(loaded), copy.deepcopy(loaded), pickle.loads(pickle.dumps(loaded))):
+        assert clone == loaded and clone.loaded_from == loaded.loaded_from
+    assert json.loads(json.dumps(loaded)) == dict(loaded)

@@ -54,6 +54,8 @@ class Pruner:
     def reclaim(self) -> None:
         """Full ``git gc`` — tens of seconds on a GB store, so only the periodic prune calls it.
         A ref rewrite that ran without it leaves a marker so the next prune reclaims."""
+        # Keep a retry pending if reflog expiry or GC fails after refs have changed.
+        self._mark_gc_pending()
         self._git(["reflog", "expire", "--expire=now", "--all"])
         self._git(["gc", "--prune=now", "--quiet"], timeout=self.timeout * 3)
         # Bare stores must remain usable when gc packs all refs.

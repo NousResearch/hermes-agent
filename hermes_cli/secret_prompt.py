@@ -98,20 +98,27 @@ def _posix_key_reader(read: Callable[[], str]) -> Callable[[], str]:
     def take() -> str:
         return pending.pop() if pending else read()
 
+    def end_on_non_sequence(ch: str) -> bool:
+        # Ctrl-C, Enter, EOF or text after a truncated sequence ends it and is still read as itself.
+        if " " <= ch <= "~":
+            return False
+        pending.append(ch)
+        return True
+
     def read_key() -> str:
         if (ch := take()) != "\x1b":
             return ch
         follow = take()
         if follow == "[":
-            # Parameter/intermediate bytes run until a final byte in @..~ (or the stream ends);
+            # Parameter/intermediate bytes (0x20-0x3F) run until a final byte in @..~;
             # the Linux console sends F1-F5 as ESC [ [ A..E, so a second "[" opens the same key.
             tail = take()
             if tail == "[":
                 tail = take()
-            while tail and not "@" <= tail <= "~":
+            while not end_on_non_sequence(tail) and not "@" <= tail <= "~":
                 tail = take()
         elif follow == "O":
-            take()
+            end_on_non_sequence(take())
         else:
             # A lone Escape press: whatever was typed next (another ESC included) is still input.
             pending.append(follow)

@@ -635,9 +635,12 @@ class SessionManager:
         # those rows then restore onto the endpoint they used instead of failing closed.
         requested = requested_provider or config_provider
         if requested == "custom" and base_url:
-            from hermes_cli.runtime_provider_custom import find_custom_provider_identity
+            from hermes_cli.runtime_provider_custom import find_custom_provider_identity, routed_custom_identity
             try:
-                requested = find_custom_provider_identity(base_url) or requested
+                # Entries sharing one relay URL differ by key and model: the one serving the row's
+                # model owns it, not the first on the URL (#143568).
+                if owner := find_custom_provider_identity(base_url):
+                    requested = routed_custom_identity(base_url, model or default_model) or owner
             except Exception:
                 logger.debug("ACP session could not map its recorded base_url back to a "
                              "named custom provider", exc_info=True)

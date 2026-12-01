@@ -114,6 +114,12 @@ export interface KeybindActionMeta {
    *  so a text key stays typing-safe (#71627). `never`: no combo fires while an
    *  editable target has focus, not even a primary-modifier chord. */
   editableTargetPolicy?: 'modified' | 'never'
+  /** `claim`: a combo carrying a non-Shift modifier also fires while a
+   *  terminal has focus, including the arrow / Home / End / Page chords that
+   *  `actionAllowedInInput` keeps for text editing, and the terminal then
+   *  keeps the keystroke off the shell. For terminal-scoped actions whose
+   *  chords would otherwise never fire from the surface they serve. */
+  terminalFocusPolicy?: 'claim'
 }
 
 // Positional switch slots for *named* profiles: ⌘1…⌘9 for profiles 1-9, then
@@ -283,8 +289,10 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // Same Ctrl(+Shift) terminal family: arrows walk the (vertical) tab rail, W
   // kills the active one. ⌘W is taken (close preview tab) and ⌘⇧[ ] are profiles,
   // so these stay on `ctrl` — distinct on macOS, folding to Ctrl elsewhere.
-  { id: 'view.nextTerminal', category: 'view', defaults: ['ctrl+shift+down'] },
-  { id: 'view.prevTerminal', category: 'view', defaults: ['ctrl+shift+up'] },
+  // The arrows are text-navigation keys, so the walk claims them from a
+  // focused terminal (`terminalFocusPolicy`); the composer keeps them.
+  { id: 'view.nextTerminal', category: 'view', defaults: ['ctrl+shift+down'], terminalFocusPolicy: 'claim' },
+  { id: 'view.prevTerminal', category: 'view', defaults: ['ctrl+shift+up'], terminalFocusPolicy: 'claim' },
   hostAction('view.closeTerminal', 'view', ['ctrl+shift+w'], { other: 'alt+shift+w' }),
   // ⌘\ — the backslash reads like a mirror line flipping the layout.
   { id: 'view.flipPanes', category: 'view', defaults: ['mod+\\'] },
@@ -466,6 +474,20 @@ export function keybindActionAllowedInEditableTarget(id: string, combo: string):
 /** True when the action never fires while an editable target has focus. */
 export function keybindActionYieldsToEditableTarget(id: string): boolean {
   return keybindAction(id)?.editableTargetPolicy === 'never'
+}
+
+/** Whether an action takes its chords from a focused terminal
+ *  (`terminalFocusPolicy`): it may fire there, and the shell does not also
+ *  receive the keystroke. */
+export function keybindActionClaimsTerminalChords(id: string): boolean {
+  return keybindAction(id)?.terminalFocusPolicy === 'claim'
+}
+
+/** Whether `combo` may run the action from a focused terminal under its
+ *  `terminalFocusPolicy`. Bare and Shift-only combos never qualify, so a
+ *  rebind onto a plain or shifted arrow stays the shell's. */
+export function keybindActionAllowedInTerminal(id: string, combo: string): boolean {
+  return keybindActionClaimsTerminalChords(id) && comboHasNonShiftModifier(combo)
 }
 
 /** The contributed handler for an action id (built-ins wire theirs in use-keybinds). */

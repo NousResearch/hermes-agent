@@ -2,7 +2,7 @@ import type { Terminal } from '@xterm/xterm'
 
 import { writeClipboardText } from '@/lib/clipboard'
 import { triggerHaptic } from '@/lib/haptics'
-import { keybindHandled } from '@/lib/keybinds/handled-keys'
+import { keybindClaimedFromTerminal, keybindHandled } from '@/lib/keybinds/handled-keys'
 
 import { terminalClipboardIntent } from './clipboard'
 import { isMacPlatform } from './selection'
@@ -87,9 +87,14 @@ export function bindTerminalClipboard(
   term.attachCustomKeyEventHandler(event => {
     // The window keybind dispatcher runs in capture, before xterm. A plain Alt
     // chord it ran as a Hermes action (a browser tab's Alt+T, Alt+[) must not
-    // also reach the shell as its Meta key (ESC t, ESC [). Ctrl chords stay
-    // shared, as natively: Ctrl+D is still EOF and Ctrl+B a tmux prefix.
-    if (keybindHandled(event) && event.altKey && !event.ctrlKey && !event.metaKey) {
+    // also reach the shell as its Meta key (ESC t, ESC [), and neither may a
+    // chord a terminal-scoped action claimed (Ctrl+Shift+↓ walking the tab
+    // rail would also send ESC [1;6B). Other Ctrl chords stay shared, as
+    // natively: Ctrl+D is still EOF and Ctrl+B a tmux prefix.
+    if (
+      keybindClaimedFromTerminal(event) ||
+      (keybindHandled(event) && event.altKey && !event.ctrlKey && !event.metaKey)
+    ) {
       return false
     }
 

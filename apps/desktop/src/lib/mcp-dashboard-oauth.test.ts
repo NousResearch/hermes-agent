@@ -166,11 +166,39 @@ describe('Desktop MCP client callback lifecycle', () => {
       return { ok: true }
     })
 
-    await expect(completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} }))
-      .resolves.toMatchObject({ status: 'approved', tools })
+    await expect(completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} })).resolves.toMatchObject({
+      status: 'approved',
+      tools
+    })
 
     expect(openExternal).toHaveBeenCalledOnce()
     expect(bridge.wait).not.toHaveBeenCalled()
     expect(bridge.cancel).toHaveBeenCalledWith('listener-1')
+  })
+
+  it('names the backend-host login for a pinned callback on a remote backend instead of asking for an update', async () => {
+    const { bridge, openExternal, rpc } = harness()
+    setApiRequestConnection('remote-gateway')
+    setApiRequestProfile('origin-profile')
+    rpc.mockImplementation(async (_connection, _profile, method) => {
+      if (method.endsWith('.start')) {
+        return { ...started, auth_url: 'https://idp.example/authorize?redirect_uri=http://localhost:8765/callback' }
+      }
+
+      return { ok: true }
+    })
+
+    const action = completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} })
+
+    await expect(action).rejects.toThrow('Run `hermes mcp login reports` on that machine')
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(bridge.cancel).toHaveBeenCalledWith('listener-1')
+    expect(rpc).toHaveBeenCalledWith(
+      'remote-gateway',
+      'origin-profile',
+      'mcp.servers.oauth.cancel',
+      { name: 'reports', session_id: 'flow-1' },
+      60_000
+    )
   })
 })

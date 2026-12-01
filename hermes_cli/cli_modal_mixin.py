@@ -16,6 +16,7 @@ import webbrowser
 
 from agent.i18n import t
 from hermes_cli.callbacks import prompt_for_secret
+from hermes_cli.cli_approval_panel import print_full_approval_text
 from typing import Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
@@ -1211,6 +1212,7 @@ class CLIModalMixin:
             return
         chosen = choices[selected]
         if chosen == "view":
+            print_full_approval_text(state["command"], state.get("description") or "")
             state["show_full"] = True
             state["choices"] = [choice for choice in choices if choice != "view"]
             if state["selected"] >= len(state["choices"]):

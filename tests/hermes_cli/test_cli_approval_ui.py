@@ -177,6 +177,33 @@ class TestCliApprovalUi:
         assert cli._approval_state["selected"] == 3
         assert cli._approval_state["response_queue"].empty()
 
+    def test_view_prints_full_command_and_description_above_panel(self):
+        """"Show full command" must reveal text the panel's row budget cuts (#77764)."""
+        cli = _make_cli_stub()
+        command = "gh pr create --body '" + " ".join(f"para{i}" for i in range(600)) + "' \x1b[8mHIDDEN"
+        description = "\n".join(f"desc line {i}" for i in range(40))
+        cli._approval_state = {
+            "command": command,
+            "description": description,
+            "choices": cli._approval_choices(command),
+            "selected": 4,
+            "response_queue": queue.Queue(),
+        }
+        printed = []
+        import shutil as _shutil
+
+        with patch.object(cli_module, "_cprint", side_effect=lambda text, **_kw: printed.append(text)), \
+                patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((80, 24))):
+            cli._handle_approval_selection()
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+
+        scrollback = "\n".join(printed)
+        assert command.replace("\x1b", "\\x1b") in scrollback
+        assert description in scrollback
+        assert "\x1b[8m" not in scrollback
+        assert t("cli.tui.approval_command_truncated") in rendered
+        assert t("cli.tui.approval_deny") in rendered
+
 
 
 

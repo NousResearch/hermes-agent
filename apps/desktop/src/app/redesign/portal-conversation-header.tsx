@@ -35,9 +35,14 @@ import {
   PortalPanelMoreMenu,
   PortalTabOverflowChip
 } from './portal-tab-overflow'
-/** Chat panes AND group/bot chat tabs (HADESK-228) share the conversation header contract. */
+/** Chat panes AND group/bot chat tabs (HADESK-228) share the conversation header contract:
+ *  no tab strip in Simple mode (floating toggle only), unified 48px chat bar in Engineer mode. */
 function isConversationPane(paneId: string): boolean {
-  return isSessionStripPane(paneId) || paneId.startsWith('hermes-bots:')
+  return (
+    isSessionStripPane(paneId) ||
+    paneId.startsWith('plugin-workspace:hermes-bots:group:') ||
+    paneId.startsWith('hermes-bots:')
+  )
 }
 
 export function usePortalConversation(paneId: string) {

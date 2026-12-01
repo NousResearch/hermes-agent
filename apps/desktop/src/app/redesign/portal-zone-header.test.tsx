@@ -121,3 +121,36 @@ it('switches between Simple and Engineer bar controls without remounting the zon
     dispose()
   }
 })
+
+it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and restores the 48px chat bar in Engineer mode', () => {
+  const groupPaneId = 'plugin-workspace:hermes-bots:group:design-team'
+  const dispose = panes()
+  const disposeGroup = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: groupPaneId,
+    render: () => <div data-testid="group-room" />,
+    title: 'Design Team'
+  })
+  $shellChoice.set(true)
+
+  try {
+    act(() => setInterfaceMode('simple'))
+    const { container, rerender } = renderZone(group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' }))
+    expect(header(container)).toBeNull()
+    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+
+    act(() => setInterfaceMode('advanced'))
+    rerender(
+      <MemoryRouter>
+        <TreeGroup node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })} parentAxis="column" topEdge />
+      </MemoryRouter>
+    )
+    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+  } finally {
+    disposeGroup()
+    dispose()
+  }
+})

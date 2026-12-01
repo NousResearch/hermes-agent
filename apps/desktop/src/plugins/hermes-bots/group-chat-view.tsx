@@ -1658,12 +1658,12 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
         members={members}
       />
       {activityPanel}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4" data-room-transcript="">
         {/* minmax(0,1fr): an implicit grid track is min-content sized, so one */}
         {/* unbreakable code line widened every entry to its own width and the */}
         {/* log scrolled sideways as a whole instead of the code block (#91878). */}
         {/* mt-auto anchors a short room on the composer, like a chat thread. */}
-        <div className="mx-auto mt-auto grid w-full max-w-3xl grid-cols-[minmax(0,1fr)] gap-0.5 py-4">
+        <div className="mx-auto mt-auto grid w-full max-w-[var(--portal-conversation-column,48rem)] grid-cols-[minmax(0,1fr)] gap-1.5 py-5">
           {room.log.length
             ? logChildren
             : [
@@ -1699,7 +1699,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
         above={attachmentRow(null)}
         attach={<div className={ROOM_COMPOSER_AREAS.button}>{attachButton(null)}</div>}
         canSend={Boolean(draft.trim() || imagesFor(null).length)}
-        className="mx-auto w-full max-w-3xl"
+        className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)]"
         onSubmit={submit}
         sendLabel={b.group.newThread}>
         <GroupMentionInput

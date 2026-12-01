@@ -1274,8 +1274,10 @@ _403_TRANSIENT_CODES = frozenset({"upstream_unavailable"})
 # wrapper this was verified on (OpenCode stamping "Upstream request failed:
 # [...]" when the upstream answer was unparseable, #117869): the code alone is
 # not proof, because ``error.code`` falls back to ``error.type`` and several
-# providers reuse the same word for plain permission refusals.
-_403_SERVER_ERROR_WRAPPER_MARKERS = ("upstream request failed",)
+# providers reuse the same word for plain permission refusals. The bracketed inner
+# code must say ``server_error`` too: the relay reuses the same wrapper for a missing
+# subscription and for region refusals, which retrying cannot fix.
+_403_SERVER_ERROR_WRAPPER_MARKERS = ("upstream request failed: [server_error]",)
 
 
 def _explicit_error_code_field(body: Any) -> str:
@@ -1306,6 +1308,11 @@ def _status_403(c: _Ctx) -> Verdict:
     # 403 and on established block/challenge markers; any other 403 stays auth.
     if any(p in c.msg for p in _UPSTREAM_BLOCKED_PATTERNS):
         return _V_UPSTREAM_BLOCKED
+    # A proxy soft throttle names its reset window in the 403 body ("HTTP 403 (reset after
+    # 2m)", #42167): the key is fine and the window reopens, so it is the 429 rate limit.
+    reset = _rate_limit_reset_seconds(c.msg, c.body, c.headers)
+    if reset:
+        return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
     if c.code in _403_TRANSIENT_CODES:
         return _V_OVERLOADED
     if _explicit_error_code_field(c.body) == "server_error" and any(

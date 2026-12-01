@@ -559,6 +559,10 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             if not lock.acquired and read_live_update(install_root=root) is not None:
                 if current:
                     return None
+                if dependency_sync_failed(root):
+                    # The update's own sync of these inputs failed: a gateway it resumes now would
+                    # repeat it before serving, inside the resume's readiness window (#145470).
+                    raise RuntimeError("the update's dependency sync for this code failed")
                 # A process the update spawns before its dependencies are current (a restarted
                 # gateway) would boot on a tree built for another interpreter. Sync — never the
                 # tail, which is the updater's — then relaunch below into a current install.

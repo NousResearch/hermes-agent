@@ -87,7 +87,11 @@ tree's dependency inputs, as a launch's failed sync is (`venv_sync.record_failed
 sync commits nothing, so the previous dependency generation stays selected, and the gateways the
 update paused restart on it instead of waiting for a later launch whose retry may fail the same
 way (`update_pause_record._deps_hold_resume`); the resume says they run on the previous
-dependencies, and to run `hermes update` again and then `hermes gateway restart`. Nothing restarts
+dependencies, and to run `hermes update` again and then `hermes gateway restart`. A gateway the
+update resumes this way boots on that generation without syncing again under the update's claim
+(`venv_sync.prepare_launch`). The record also counts toward the launch retry budget
+(`completion_retry_state`): the next launch still retries at once, and one more failed sync or tail
+starts the backoff. Nothing restarts
 them when a later sync succeeds: the fleet restart's skip compares code commits only
 (`update_cmd_fleet._fleet_restart_skip_reason`), and a launch that finishes the sync restarts no
 gateway. A Ctrl-C after the commit point closes the run as `interrupted` (exit 130, never

@@ -912,6 +912,15 @@ def test_a_failed_dependency_sync_does_not_keep_paused_gateways_stopped(tmp_path
     out = capsys.readouterr().out
     assert "left stopped" not in out
     assert "run on the previous dependencies" in out and "`hermes gateway restart`" in out
+
+    def partial(token):  # one gateway restarted, another did not
+        print("  ▶ Restarted paused gateway(s): hermes-gateway.service")
+        raise RuntimeError("Could not restart every paused gateway: gateway PID 7")
+    monkeypatch.setattr(update_cmd_windows, "_resume_paused_set", partial)
+    with pytest.raises(RuntimeError, match="Could not restart"):
+        update_cmd_windows._resume_unless_torn(dict(token))
+    assert "run on the previous dependencies" in capsys.readouterr().out
+    monkeypatch.setattr(update_cmd_windows, "_resume_paused_set", lambda token: token.update(resume_needed=False))
     # The next update's sync succeeded and the tail has not cleared the record yet: no notice.
     monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
     update_cmd_windows._resume_unless_torn(dict(token))

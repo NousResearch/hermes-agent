@@ -29,7 +29,7 @@ from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import (
     STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
 )
-from agent.custom_entry_pool import pool_matches_runtime
+from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
 from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
 from agent.provider_error_resets import (
@@ -967,7 +967,7 @@ def restore_primary_runtime(agent) -> bool:
     primary_runtime_base_url = str((rt or {}).get("base_url") or "")
 
     def _matches_primary(candidate) -> bool:
-        return pool_matches_runtime(candidate, primary_provider, (rt or {}).get("requested_provider"), primary_runtime_base_url)
+        return snapshot_pool_matches(candidate, rt)
 
     def _load_primary_pool():
         """The primary's pool (entry-scoped for a custom entry); None when absent or provider-mismatched."""

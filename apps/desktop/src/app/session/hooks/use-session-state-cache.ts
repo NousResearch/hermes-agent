@@ -283,8 +283,10 @@ export function useSessionStateCache({
             // (duplicate/differently-titled tabs). Mirrors handleTransition's
             // rekey, which this path can skip when the state updater is a no-op.
             if (storedSessionId) {
-              rekeySessionTile(existing.storedSessionId, storedSessionId, sessionId)
+              // Tabs first, as in handleTransition: re-keying the tile first
+              // leaves its previews owned by no chat on screen for a moment.
               rekeyPreviewTabsSession(existing.storedSessionId, storedSessionId)
+              rekeySessionTile(existing.storedSessionId, storedSessionId, sessionId)
             }
 
             // A rotation event needs a real next id — a null/cleared stored id

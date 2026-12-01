@@ -304,6 +304,11 @@ create/update a cron job
     one-shot
 ```
 
+On hosted instances that callback lands on the dashboard, which hands it to the
+gateway over the gateway's local control socket (`cron-fire` verb,
+`gateway/cron_fire.py`), so scheduled jobs keep firing with the API server
+channel switched off.
+
 Config (all non-secret; on hosted agents Nous sets these at provision time):
 
 | key | meaning |

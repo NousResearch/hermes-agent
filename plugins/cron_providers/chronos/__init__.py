@@ -60,6 +60,16 @@ class ChronosCronScheduler(CronScheduler):
         except Exception:
             return False
 
+    def verify_fire(self, token: str) -> dict[str, Any] | None:
+        """The NAS-minted fire JWT checked against this agent's ``cron.chronos`` settings: the same
+        verifier and inputs the dashboard and api_server fire routes use."""
+        from .verify import get_fire_verifier
+        return get_fire_verifier()(
+            token=token,
+            expected_audience=_cfg("cron", "chronos", "expected_audience", default=""),
+            jwks_or_key=_cfg("cron", "chronos", "nas_jwks_url", default="") or None,
+            issuer=_cfg("cron", "chronos", "portal_url", default="") or None)
+
     def _get_client(self):
         if self._client is None:
             from ._nas_client import NasCronClient

@@ -197,20 +197,24 @@ _BWS_ERROR_RULES = (
 
 
 class BwsCommandError(RuntimeError):
-    """A failed ``bws`` run. ``kind`` is classified from the WHOLE error summary;
-    the message carries only a display-length excerpt of it."""
+    """A failed ``bws`` run. The message carries a display-length excerpt; ``detail``
+    keeps the WHOLE error summary, which classification and the retry hint read."""
 
-    def __init__(self, message: str, kind: ErrorKind) -> None:
+    def __init__(self, message: str, detail: str) -> None:
         super().__init__(message)
-        self.kind = kind
+        self.detail = detail
 
 
 def _classify_bws_error(message: str) -> ErrorKind:
     return classify_cli_error(message, _BWS_ERROR_RULES)
 
 
+def _bws_error_detail(exc: BaseException) -> str:
+    return exc.detail if isinstance(exc, BwsCommandError) else str(exc)
+
+
 def _bws_error_kind(exc: BaseException) -> ErrorKind:
-    return exc.kind if isinstance(exc, BwsCommandError) else _classify_bws_error(str(exc))
+    return _classify_bws_error(_bws_error_detail(exc))
 
 
 # --- Binary discovery + lazy install ----------------------------------------
@@ -332,7 +336,7 @@ def _fetch_with_rate_limit_retry(
             if (attempt >= _BWS_RATE_LIMIT_RETRIES
                     or _bws_error_kind(exc) != ErrorKind.RATE_LIMITED):
                 raise
-            match = _RETRY_AFTER_RE.search(str(exc))
+            match = _RETRY_AFTER_RE.search(_bws_error_detail(exc))
             delay = min(float(match.group(1)) + 0.5, _BWS_RETRY_MAX_DELAY) if match else 1.0
             logger.warning("bws rate-limited (attempt %d/%d), retrying in %.1fs",
                            attempt + 1, _BWS_RATE_LIMIT_RETRIES + 1, delay)
@@ -462,7 +466,7 @@ def _run_bws_list(bws: Path, access_token: str, project_id: str, server_url: str
 
     if proc.returncode != 0:
         err = _summarize_bws_stderr(proc.stderr or proc.stdout or "")
-        raise BwsCommandError(f"bws exited {proc.returncode}: {err[:200]}", _classify_bws_error(err))
+        raise BwsCommandError(f"bws exited {proc.returncode}: {err[:200]}", err)
 
     raw = proc.stdout.strip()
     if not raw:

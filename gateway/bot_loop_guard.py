@@ -10,21 +10,26 @@ text inside one chain is one hop, not a new ask; and with ``bot_replies_expect_r
 default) a bot answering the reply this bot delivered to it is not answered again (#137027).
 
 After a turn there fails on billing or authentication (``hold``), no bot message starts a turn in that
-conversation until a human message arrives: every such turn would fail the same way (#143940).
+conversation until a human message arrives or a turn succeeds: every such turn would fail the same way (#143940).
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Deque, Dict, Hashable, Tuple
 
+logger = logging.getLogger(__name__)
+
 __all__ = ["BotLoopGuard", "BotLoopGuardSettings", "configured_bot_user", "load_settings", "settings_from_config"]
 
 _TRUTHY = frozenset({"true", "1", "yes", "on"})
+# Turn failures no retry fixes until someone fixes the account (agent.error_classifier.FailoverReason).
+_HOLDING_FAILURE_REASONS = frozenset({"billing", "billing_unverified", "auth", "auth_permanent"})
 _FALSY = frozenset({"false", "0", "no", "off"})
 
 
@@ -189,16 +194,38 @@ class BotLoopGuard:
             chain.asks.add(ask)
             return True, "ok"
 
+    def settle_turn(self, conversation: Hashable, result) -> None:
+        """A finished turn's result (``failed`` / ``failure_reason`` / ``failure_retryable``): a billing or
+        authentication failure no retry fixes holds the conversation, a success releases it, anything
+        else leaves it alone."""
+        result = result if isinstance(result, dict) else {}
+        if not self._settings().enabled:
+            return
+        if not result.get("failed"):
+            self.release(conversation)
+        elif result.get("failure_reason") in _HOLDING_FAILURE_REASONS and result.get("failure_retryable") is not True:
+            self.hold(conversation)
+            logger.info("Bot loop guard is holding %r after a %s failure: bot messages start no turn until a "
+                        "human message arrives.", conversation, result.get("failure_reason"))
+
     def hold(self, conversation: Hashable) -> None:
         """A turn in ``conversation`` failed on billing or authentication: bot messages start no turn
-        there until a human message ends the hold. It never times out; a retry cannot succeed until
-        someone fixes the account, and that person's next message lifts it."""
+        there until a human message or a succeeding turn (``release``) ends the hold. It never times
+        out: a retry cannot succeed until someone fixes the account."""
         if not self._settings().enabled:
             return
         with self._lock:
             chain = self._chains.setdefault(conversation, _Chain())
             chain.held = True
             chain.updated = self._clock()
+
+    def release(self, conversation: Hashable) -> None:
+        """A turn in ``conversation`` succeeded, so the account works again: end any hold. A human
+        message admitted while a failing turn still ran reset the chain before that failure held it."""
+        with self._lock:
+            chain = self._chains.get(conversation)
+            if chain is not None and chain.held:
+                del self._chains[conversation]
 
     def note_reply(self, conversation: Hashable, recipient: str) -> None:
         """Record that this bot's reply to bot ``recipient`` went out. Only a delivered reply makes the

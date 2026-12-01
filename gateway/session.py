@@ -783,9 +783,9 @@ class _RouteChecks:
     canonical_id: Optional[str]  # compression tip (may equal session_id)
     is_stale: bool  # row already ended in state.db
     reset_reason: Optional[str]
-    # The row of the chat session a stale delegate-child route was taken from, proven by
-    # ``_poisoned_route_owner``; recovery reopens it instead of minting a fresh session.
-    delegate_owner: Optional[dict[str, Any]] = None
+    # The chat session a stale delegate-child route was taken from, proven by
+    # ``_poisoned_route_owner``; the route goes back to it instead of a fresh session.
+    delegate_owner: Optional[str] = None
 
 
 @dataclass
@@ -802,8 +802,10 @@ class _RouteDecision:
     reset_reason: Optional[str] = None
     reset_had_activity: bool = False
     prev_session_id: Optional[str] = None
-    # A proven chat owner's row to hand a delegate-captured route back to (see _RouteChecks).
-    restore_row: Optional[dict[str, Any]] = None
+    # A proven chat owner's entry to hand a delegate-captured route back to (see _RouteChecks),
+    # and the captured entry it replaces once the owner row is reopened.
+    restore_entry: Optional[SessionEntry] = None
+    restore_replaces: Optional[SessionEntry] = None
 
     def schedule_reset(self, reason: str, ended: SessionEntry, had_activity: bool) -> None:
         """Record that *ended* is auto-reset for *reason* (ends its row, seeds the successor)."""
@@ -1011,16 +1013,20 @@ class SessionStore(
             tip = self._compression_tip_for_session_id(sid)
             stale = (self._is_session_ended_in_db(sid) and self._local_receipt_target(observed) is None
                      and not self._api_bound(observed))
+            reset_reason = self._route_reset_reason(observed)
             checks = _RouteChecks(
-                sid, tip, stale, self._route_reset_reason(observed),
+                sid, tip, stale, reset_reason,
                 # Read before any mutation: a failed read raises with the route untouched, so the
                 # next message retries the proof instead of forking the chat into a fresh session.
-                delegate_owner=self._poisoned_route_owner(session_key, sid) if stale else None,
+                delegate_owner=(self._poisoned_route_owner(session_key, sid)
+                                if stale and not reset_reason else None),
             )
         # Phase 2 (lock): apply the decisions to _entries.
         decision = self._apply_route_checks(session_key, checks, force_new, touch_activity, now, source)
 
         # Phase 3 (no lock): recovery + create + save + DB ops.
+        if decision.restore_entry is not None:
+            self._route_restore(decision, session_key)
         if decision.needs_recover and decision.prev_session_id is None:
             self._route_recover(decision, session_key, source, now)
         create_kwargs = None
@@ -1070,6 +1076,14 @@ class SessionStore(
             checked = entry.session_id == snapshot_sid
             stale_hit = checked and checks.is_stale
             reset_reason = checks.reset_reason if checked else None
+            if stale_hit and checks and checks.delegate_owner and not reset_reason:
+                # A route a delegate child took over goes back to the chat it was taken from: the
+                # same entry (model override, yolo, name), retargeted. It stays in place until
+                # _route_restore has reopened the owner row, so a failed reopen leaves it for a retry.
+                from dataclasses import replace
+                decision.restore_entry = replace(entry, session_id=checks.delegate_owner)
+                decision.restore_replaces = entry
+                return decision
             if stale_hit:
                 # Stale routing self-heal: drop the entry and fall through to recovery (reopens
                 # agent_close / ws_orphan_reap rows, fresh session for other end_reasons).
@@ -1083,8 +1097,6 @@ class SessionStore(
                 # Honour an explicit suspension/reset decision instead of silently reopening via recovery.
                 if reset_reason:
                     decision.schedule_reset(reset_reason, entry, entry.last_prompt_tokens > 0)
-                elif stale_hit and checks is not None:
-                    decision.restore_row = checks.delegate_owner
                 self._drop_routes_locked([session_key])
                 decision.needs_recover = True
             else:
@@ -1110,17 +1122,28 @@ class SessionStore(
         self, decision: _RouteDecision, session_key: str, source: SessionSource, now: datetime
     ) -> None:
         """Adopt a recoverable state.db row, or schedule its reset (no lock held on entry)."""
-        if decision.restore_row is not None:
-            recovered = self._create_entry_from_recovered_row(
-                row=decision.restore_row, session_key=session_key, source=source, now=now)
-        else:
-            recovered = self._query_recoverable_session(session_key=session_key, source=source, now=now)
+        recovered = self._query_recoverable_session(session_key=session_key, source=source, now=now)
         if recovered is None:
             return
         self._reopen_session_row(session_key, recovered.session_id)
         with self._lock:
             decision.entry = self._entries.setdefault(session_key, recovered)
         decision.needs_save = True
+
+    def _route_restore(self, decision: _RouteDecision, session_key: str) -> None:
+        """Hand a delegate-captured route back to its proven chat session. The owner row is reopened
+        first, so a store failure raises with the route still on the child; the entry is swapped only
+        if nothing replaced it meanwhile (a concurrent /new or /resume wins)."""
+        restored = decision.restore_entry
+        self._persistence_for_key(session_key).sessions.reopen(restored.session_id)
+        with self._lock:
+            if self._entries.get(session_key) is decision.restore_replaces:
+                self._entries[session_key] = restored
+            decision.entry = self._entries.get(session_key)
+        decision.needs_save = True
+        logger.warning("gateway.session: route %r was taken over by delegate session %s; handed back to "
+                       "its chat session %s", session_key, decision.restore_replaces.session_id,
+                       restored.session_id)
 
     def _route_create(
         self, decision: _RouteDecision, session_key: str, source: SessionSource, now: datetime,

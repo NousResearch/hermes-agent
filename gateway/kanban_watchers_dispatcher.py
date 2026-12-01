@@ -149,12 +149,19 @@ _LIVE_CAP_PARSERS = {
 
 def _live_caps(load_config) -> dict:
     """The three caps from a fresh config read; raises ``_UntrustedCapRead`` instead of guessing."""
-    from hermes_cli.config import read_raw_config
+    from hermes_cli.config import get_config_path, read_raw_config
+    from hermes_cli.config_backend import config_cache_version_or_none
     from hermes_cli.config_read_errors import FailedConfigRead
+    path = get_config_path()
     try:
-        cfg, raw = load_config(), read_raw_config()
+        before = config_cache_version_or_none(path)
+        raw, cfg = read_raw_config(), load_config()
+        after = config_cache_version_or_none(path)
     except Exception as exc:  # health: allow BLE001 -- load_config can raise OSError/YAML/decode mid-write; the last good caps must keep serving
         raise _UntrustedCapRead(f"cannot load config: {exc}") from exc
+    # Two reads: a save landing between them pairs one file's checks with another file's caps.
+    if before != after:
+        raise _UntrustedCapRead("config.yaml changed during the read")
     if isinstance(cfg, FailedConfigRead) or isinstance(raw, FailedConfigRead):
         raise _UntrustedCapRead("config.yaml could not be read")
     if not raw:

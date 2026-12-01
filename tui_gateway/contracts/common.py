@@ -52,6 +52,8 @@ class Usage(OpenModel):
     cost_usd: float | None = None
     cost_status: str | None = None
     plan_gauge: PlanGauge | None = None
+    # When the prompt cache goes cold, epoch seconds (a past value, 0 included: cold now); absent = unknown.
+    cache_warm_until: float | None = None
 
 
 class ProjectRef(Result):
@@ -187,7 +189,7 @@ class TranscriptMessage(OpenModel):
 
 
 class SubagentStatus(WireEnum):
-    """Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` /
+    """Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` /
     ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal."""
 
     queued = "queued"

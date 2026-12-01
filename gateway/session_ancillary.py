@@ -53,7 +53,7 @@ async def subagent_control(connection, ref, params, *, steer):
         from agent.interrupt_compat import request_hard_interrupt
         return {'found': child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})')),
                 'subagent_id': sub}
-    from tools import delegate_tool_registry as registry
+    from agent.subagents import registry
     with registry._active_subagents_lock:  # linearized with the child's final steer drain
         record = registry._active_subagents.get(sub)
         queued = bool(child is not None and record and record.get('agent') is child and record.get('accepting_steer')
@@ -106,7 +106,7 @@ async def show_tools(connection, ref, params):
 
 
 async def reload_skills(connection, ref, params):
-    """``/reload-skills`` (and the CLI's ``/skills install``): rescan the skill dirs in the owner,
+    """``/reload skills`` (and the CLI's ``/skills install``): rescan the skill dirs in the owner,
     whose skill-command map serves this session's skill and bundle invocations. The CLI renders
     main's lines from ``result`` and queues main's next-turn note itself."""
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
@@ -320,11 +320,15 @@ async def reload_mcp(connection, ref, params):
         raise AuthorityRefusal('permission_denied')
     if params.get('confirm') is not True:
         return {'status': 'confirm_required', 'message': 'Reloading MCP refreshes every chat of this profile.'}
-    from tools.mcp_oauth import suppress_interactive_oauth
-    from tools import mcp_tool_discovery as discovery
+    from tools.mcp.oauth import suppress_interactive_oauth
+    from tools.mcp import discovery
 
     def reconcile():
         with suppress_interactive_oauth():
+            # A ``rev`` call is the TUI config watcher, which re-polls a refusal on its own timer:
+            # only a user's reload skips the connect backoff, or the watcher would bypass it.
+            if 'rev' not in params:
+                discovery.retry_mcp_connections_now()
             return (discovery.reconcile_mcp_servers_with_config(), discovery.mcp_servers_not_connected(),
                     discovery.mcp_servers_ready())
     result, failed, ready = await asyncio.to_thread(reconcile)
@@ -428,7 +432,7 @@ async def stop_processes(connection, ref, params):
 def _interrupt_delegations(authority, ref):
     """Main's ``/stop`` also interrupted the background (async) delegations; here only the ones this
     session dispatched (its route or its durable id), never another chat's."""
-    module = sys.modules.get('tools.async_delegation')
+    module = sys.modules.get('agent.subagents.background')
     if module is None:
         return 0
     return module.interrupt_for_session(session_key=authority.sessions[ref.session_id].route,
@@ -530,7 +534,7 @@ def _has_fallback_evicted_ancestor(agent, target_sids, expected_db, route, regis
 
 
 def subagent_records(parent, session_id=None, *, session_db=None, route=None, include_fallback_evicted=True):
-    registry = sys.modules.get('tools.delegate_tool_registry')
+    registry = sys.modules.get('agent.subagents.registry')
     target_sid = (session_id or getattr(parent, 'session_id', None)) if include_fallback_evicted else None
     if registry is None or (parent is None and not target_sid):
         return []

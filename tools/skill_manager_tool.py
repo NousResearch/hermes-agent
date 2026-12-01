@@ -915,7 +915,7 @@ SKILL_MANAGE_SCHEMA = {
                     _op_schema("patch", {
                         "old_string": _OLD_STRING, "new_string": _NEW_STRING,
                         "replace_all": {"type": "boolean",
-                                        "description": "Replace all occurrences (default false)."},
+                                        "description": "Replace all occurrences.", "default": False},
                         "file_path": {"type": "string",
                                       "description": "Optional supporting file (write_file's shape); default SKILL.md."},
                     }, ("old_string", "new_string")),

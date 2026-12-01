@@ -210,6 +210,21 @@ def mark_inflight_restatement(msg: MutableMapping[str, Any]) -> None:
     _set_display_metadata_key(msg, INFLIGHT_TASK_RESTATEMENT, True)
 
 
+# Set by the compressor on a tool row whose body it replaced with a head/tail excerpt because the model had not
+# read it yet. A later prune pass must not excerpt the excerpt; the flag, not the row's text, says so: a tool can
+# return any text, including the excerpt's own framing lines.
+UNREAD_EXCERPT = "unread_excerpt"
+
+
+def mark_unread_excerpt(msg: MutableMapping[str, Any]) -> None:
+    _set_display_metadata_key(msg, UNREAD_EXCERPT, True)
+
+
+def is_unread_excerpt(msg: Mapping[str, Any]) -> bool:
+    metadata = msg.get("display_metadata")
+    return isinstance(metadata, Mapping) and metadata.get(UNREAD_EXCERPT) is True
+
+
 def scaffolding_replay_fields(msg: Mapping[str, Any]) -> dict:
     """The compaction-provenance fields replay keeps (summary flag, restatement flag), else ``{}``. A proactive
     prune re-persists the replayed view, so a dropped flag would get the row stamped on the next replay."""

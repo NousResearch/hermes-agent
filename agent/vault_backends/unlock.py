@@ -83,7 +83,7 @@ def set_current_session_id(session_id: Optional[str]) -> None:
 
 
 def get_current_session_id() -> Optional[str]:
-    """The session bound on this thread (``tools.thread_context`` carries it to tool workers)."""
+    """The session bound on this thread (``tools.context`` carries it to tool workers)."""
     return getattr(_current_session_tls, "sid", None)
 
 

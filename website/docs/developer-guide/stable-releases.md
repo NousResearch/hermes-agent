@@ -153,7 +153,7 @@ lists every lane.
 | `windows-store` | on | the unsigned Microsoft Store bundle, submitted to Partner Center (needs no Azure signing) |
 | `macos-arm64` | on | macOS Apple Silicon DMG and ZIP |
 | `termux` | off | Termux (Android aarch64) APT package |
-| `linux` | off | diagnostic Linux x64 + arm64 AppImage builds (non-gating; on for canaries) |
+| `linux` | off | diagnostic Linux x64 + arm64 AppImage builds, install/chat smoke, and updater feeds (non-gating; on for canaries, opt-in on stable) |
 | `ci`, `nix`, `docker-tests`, `pm-bundle`, `windows-live`, `install-e2e`, `bootstrap-version` | on | the standalone suites |
 | `termux-checks` | on | Termux verification; runs only with `termux` |
 | `smoke` | on | native install and chat smoke of each built desktop package |
@@ -280,6 +280,15 @@ Immutable uploads accept an existing object only when its bytes match. If an
 archive object, final-tag digest, versioned Docker tag, or read-back differs, stop
 recovery rather than replacing the accepted candidate.
 
+Candidate assembly downloads only metadata, never the multi-GB bundles. So the
+Windows bundle job inspects the signed per-arch `.msixbundle` files it just
+built and stages what each one embeds (its `uap13:AutoUpdate` App Installer
+descriptor) as `windows-autoupdate.json` in the `windows-universal` receipt,
+keyed by each bundle's SHA256. Assembly records `windowsAutoUpdate` only when
+those digests are the receipt's own and both architectures point at this
+release's channel feed and bundle URL; a commit claim, which feeds no channel,
+records none.
+
 The candidate manifest binds the admitted claim epoch. Admission recomputes the
 stable Windows quad from that epoch and rejects a merely well-formed but incorrect
 MSIX, executable VERSIONINFO, or App Installer version. Native admission also
@@ -331,10 +340,16 @@ retain no downloadable job artifacts.
 
 The desktop workflow takes a `jobs` input with the groups `darwin-arm64`,
 `win32-arm64`, `win32-x64`, `win32-bundle`, `linux-x64`, `linux-arm64`, and
-`termux`. Stable calls it once per group, except the linux groups, whose
-diagnostic AppImage builds no lane selects yet, and the `termux` and any other
-group whose lane the
-claim leaves out, which it does not call. The Mac arch and the Windows bundle
+`termux`. Stable calls it once per group whose lane the claim selects (leaving
+out `termux`, `linux`, and any other disabled lane). The `linux` lane runs
+`candidates-linux-x64` and `candidates-linux-arm64` strictly outside
+`candidate-manifest` and `acceptance`: on canaries `publish-linux-updater`
+publishes `releases/linux/canary/canary-linux{,-arm64}.yml` one-way after
+`publish-canary` when both arches stage and pass smoke; on opt-in `--with linux`
+stable claims `stage-linux-evidence` records `releases/tag/<archive>/linux-evidence.json`
+under the same condition, and `scripts/releases/sequencer.py` reconciles
+`releases/linux/stable/` from it only after publication succeeds (a release with
+no evidence receipt leaves the stable feeds unchanged). The Mac arch and the Windows bundle
 stage a receipt, and each install arm starts from its own receipt as soon as
 its own bytes are staged. `acceptance` is the one join that blocks publication.
 
@@ -620,9 +635,9 @@ See [the bundled update contract](https://github.com/NousResearch/hermes-agent/b
   All applicable source CI jobs still run, regardless of changed paths.
 - OSV vulnerability findings retain their existing advisory policy. Required
   scanner execution failures are failures, not advisory findings.
-- Linux desktop AppImages, diagnostic canary builds, are not claimed as
-  shipped. Native Linux
-  PM bundles, Docker, Nix and install/update checks remain required.
+- Linux desktop AppImages (canary and opt-in `--with linux` stable builds)
+  remain diagnostic and non-gating until promoted out of `DIAGNOSTIC_LANES`.
+  Native Linux PM bundles, Docker, Nix and install/update checks remain required.
 - Housekeeping, autofix, comment and skills-index/deploy workflows are not
   release acceptance suites.
 

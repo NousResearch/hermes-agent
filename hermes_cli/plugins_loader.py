@@ -405,6 +405,10 @@ class PluginLoaderMixin:
             self._register_deferred_platform(failed)
             return True
 
+    def failed_loads(self) -> list[LoadedPlugin]:
+        """The plugins whose import or ``register()`` raised or overran its deadline in the last sweep."""
+        return [p for p in list(self._plugins.values()) if p.load_failed]
+
     @_serialized_replacement
     def _lease_deferred_platform(self, manifest: PluginManifest, lookup_key: str) -> bool:
         """Publish the deferred loader as a ledger-owned lease; False when the registry refused it."""
@@ -664,6 +668,7 @@ class PluginLoaderMixin:
             self._dispose_registrations(owned)
             self._forget_registrations(owned)
             loaded.error = _load_error_text(exc)
+            loaded.load_failed = True
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)

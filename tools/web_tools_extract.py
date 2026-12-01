@@ -14,7 +14,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from tools.tool_backend_helpers import selection_error, selection_exists
-from tools.url_safety import normalize_url_for_request
+from utils.url_safety import normalize_url_for_request
 from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
 
 logger = logging.getLogger("tools.web_tools")
@@ -194,7 +194,7 @@ async def _final_url_refusal(fetched: dict) -> Optional[dict]:
     """Refusal entry when a page's reported (post-redirect) URL fails the website policy or SSRF gate,
     in the shape Firecrawl's own redirect re-check returns; None when it passes. A policy check that
     raises refuses (fail closed): the requested URL passed, but nothing vouches for this one."""
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     from tools.website_policy import check_website_access
     final_url, title = fetched["url"], fetched.get("title", "")
     refusal = {"url": final_url, "title": title, "content": "", "raw_content": ""}
@@ -260,7 +260,7 @@ async def _cached_final_url_allowed(hit: dict, requested: str) -> bool:
     final_url = hit.pop("final_url", requested)
     if final_url == requested:  # the requested URL already passed both gates
         return True
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     from tools.website_policy import check_website_access
     try:
         if check_website_access(final_url) is not None:

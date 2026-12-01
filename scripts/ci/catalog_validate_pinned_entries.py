@@ -9,7 +9,11 @@ The supply-chain half of the plugin-catalog admission gate. For every entry path
 * a repo that does not clone, or a pin that is not a reachable commit object;
 * a subdir or any symlink in the clone that resolves outside the pinned clone;
 * a subdir with no ``plugin.yaml``/``plugin.yml``/``plugin.json``;
-* a failing ``hermes plugins validate --install-deps``;
+* a failing ``hermes plugins validate --install-deps``. When the entry's own ``requires_hermes``
+  excludes the core it is validated against (an entry capped below this core loads on the older
+  Hermes it names, not on this one), only the capability probe, the one check that imports the
+  pin on this core, may fail; every other admission check must pass, and the PASS line names the
+  reason;
 * an ``attested_binaries`` path that is not a regular file, or has no build-provenance attestation
   from the entry's repo at the pinned sha (README rule 17);
 * an unscannable payload: compiled binary, bytecode or archive hiding either (README rule 17);
@@ -102,7 +106,7 @@ def _substituted(output: bytes) -> str:
     return os.fsdecode(output.replace(b"\0", b"")).rstrip("\n")
 
 
-_FIELDS = ("REPO", "SHA", "SUBDIR", "ATTESTED", "DEFAULT", "PLATFORMS", "BAD")
+_FIELDS = ("REPO", "SHA", "SUBDIR", "ATTESTED", "DEFAULT", "PLATFORMS", "REQUIRES_HERMES", "BAD")
 # Flip to True (or pass --fail-on-default-rebuild) to make default: true venv rebuilds a hard CI error.
 _FAIL_ON_DEFAULT_PLUGIN_REBUILD = False
 
@@ -253,6 +257,67 @@ def _workspace_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def _import_from_workspace() -> None:
+    root = _workspace_root()
+    ci_dir = str(Path(__file__).resolve().parent)
+    for path_entry in (str(root), ci_dir):
+        if path_entry not in sys.path:
+            sys.path.append(path_entry)
+
+
+def core_version() -> str:
+    """The release the checked-out Hermes reports, as an install by catalog name compares it."""
+    _import_from_workspace()
+    from hermes_cli.plugins_manifest import running_hermes_version
+
+    return running_hermes_version()
+
+
+# The admission check that imports the pin and runs register() on this core. Every other check in
+# `hermes plugins validate` reads the pinned files (manifest, scanner, core overrides, Desktop SDK use).
+_LOAD_CHECKS = frozenset({"capability probe"})
+
+
+def _report_line(text: object) -> str:
+    # One line, and no "::" anywhere in it, so no part of it can be read as a workflow command.
+    return "  " + str(text).replace("\r", " ").replace("\n", " ").replace("::", ": :")
+
+
+def _validate_without_load(plugin_dir: str) -> None:
+    """``hermes plugins validate`` for a pin capped below this core: only the load may fail."""
+    run = _run(["hermes", "plugins", "validate", "--json", "--install-deps", plugin_dir],
+               timeout=_VALIDATE_SECONDS, stdout=subprocess.PIPE)
+    out = os.fsdecode(run.stdout or b"")
+    # The report is printed last, its "{" alone at column 0; the dependency sync may print first.
+    try:
+        report = json.loads(out[out.rfind("\n{") + 1:])
+        checks, warnings = report["checks"], report.get("warnings") or []
+        failed = [check["name"] for check in checks if not check["ok"]]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise EntryRejected("hermes plugins validate gave no readable report") from None
+    # The report the plain run prints, for the reviewer: caution scan findings pass admission and
+    # are read here. Details are plugin-controlled (_report_line neutralises them).
+    for check in checks:
+        print(_report_line(f"{'✓' if check['ok'] else '✗'} {check['name']} — {check.get('detail') or ''}"))
+    for warning in warnings:
+        print(_report_line(f"⚠ {warning}"))
+    static = [str(name).replace("\n", " ") for name in failed if name not in _LOAD_CHECKS]
+    if static:
+        raise EntryRejected(f"hermes plugins validate failed: {', '.join(static)}")
+    if run.returncode != 0 and not failed:
+        raise EntryRejected("hermes plugins validate failed")
+
+
+def core_excluded(requires_hermes: str, version: str) -> str:
+    """Why the entry's ``requires_hermes`` excludes this core, or ``""`` when it admits it."""
+    _import_from_workspace()
+    from hermes_cli.plugins_manifest import version_satisfies
+
+    if not requires_hermes or version_satisfies(requires_hermes, version):
+        return ""
+    return f"the entry requires hermes {requires_hermes}; this core is {version}"
+
+
 def _escape_gha_property(value: str) -> str:
     """Escape a GitHub Actions workflow-command property value (e.g. ``file=...``)."""
     return (
@@ -278,10 +343,7 @@ def _check_default_venv_rebuild(
 ) -> None:
     """Warn (or fail when *fail_on_rebuild* is set) if a ``default: true`` plugin triggers a PM venv rebuild."""
     root = _workspace_root()
-    ci_dir = str(Path(__file__).resolve().parent)
-    for path_entry in (str(root), ci_dir):
-        if path_entry not in sys.path:
-            sys.path.append(path_entry)
+    _import_from_workspace()
     from catalog_default_plugin_lint import check_default_plugin_venv_rebuild
 
     try:
@@ -315,8 +377,13 @@ def _check_default_venv_rebuild(
     )
 
 
-def validate_entry(entry: str, workroot: str, *, fail_on_default_rebuild: bool = False) -> None:
-    """Run every gate on one entry; raises EntryRejected on the first failure."""
+def validate_entry(entry: str, workroot: str, *, core_version: str,
+                   fail_on_default_rebuild: bool = False) -> str:
+    """Run every gate on one entry; raises EntryRejected on the first failure.
+
+    Returns why the capability probe was not required to pass (the entry's ``requires_hermes``
+    excludes ``core_version``), or ``""`` when it was.
+    """
     # A symlinked or missing entry file is not a catalog entry.
     if os.path.islink(entry) or not os.path.isfile(entry):
         raise EntryRejected("catalog entry must be a regular file")
@@ -336,9 +403,14 @@ def validate_entry(entry: str, workroot: str, *, fail_on_default_rebuild: bool =
     # when both exist).
     if not any(os.path.isfile(f"{plugin_dir}/{name}") for name in _MANIFESTS):
         raise EntryRejected(f"no plugin.yaml or plugin.json at subdir '{subdir}' of {repo}@{sha}")
-    # Manifest schema + declared-vs-registered capability check.
-    validate = ["hermes", "plugins", "validate", "--install-deps", plugin_dir]
-    if _run(validate, timeout=_VALIDATE_SECONDS).returncode != 0:
+    # Manifest schema + declared-vs-registered capability check, on this core. An entry capped
+    # below it (pinned code that needs core modules this release dropped) is installed only by the
+    # older Hermes it names, so its import here may fail; every check that reads files still gates.
+    skipped = core_excluded(fields["REQUIRES_HERMES"], core_version)
+    if skipped:
+        _validate_without_load(plugin_dir)
+    elif _run(["hermes", "plugins", "validate", "--install-deps", plugin_dir],
+              timeout=_VALIDATE_SECONDS).returncode != 0:
         raise EntryRejected("hermes plugins validate failed")
     _check_self_updater(plugin_dir, repo, sha)
     _check_attested(fields["ATTESTED"], plugin_dir, repo, sha)
@@ -351,6 +423,7 @@ def validate_entry(entry: str, workroot: str, *, fail_on_default_rebuild: bool =
             platforms=platforms,
             fail_on_rebuild=fail_on_default_rebuild,
         )
+    return skipped
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -366,11 +439,18 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(line_buffering=True, errors="surrogateescape")  # type: ignore[attr-defined]
     failed = False
     workroot = os.path.realpath(tempfile.mkdtemp(prefix="tmp."))
+    version = core_version()
     for entry in filter(None, os.environ["CHANGED_FILES"].split("\n")):
         print(f"::group::validate {entry}")
         try:
-            validate_entry(entry, workroot, fail_on_default_rebuild=args.fail_on_default_rebuild)
-            print(f"✅ PASS: {entry}")
+            skipped = validate_entry(entry, workroot, core_version=version,
+                                     fail_on_default_rebuild=args.fail_on_default_rebuild)
+            if skipped:
+                print(f"::notice file={_escape_gha_property(entry)}::capability probe not required on this "
+                      f"core: {_escape_gha_data(skipped)}")
+                print(f"✅ PASS: {entry} (capability probe not required: {skipped})")
+            else:
+                print(f"✅ PASS: {entry}")
         except EntryRejected as rejected:
             print(f"::error file={entry}::{rejected}")
             failed = True

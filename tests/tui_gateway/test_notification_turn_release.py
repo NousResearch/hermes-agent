@@ -44,7 +44,7 @@ def test_a_lost_delivery_claim_hands_the_turn_back(monkeypatch, claim):
             raise claim
         return claim
 
-    monkeypatch.setattr("tools.async_delegation.claim_event_delivery", _claim)
+    monkeypatch.setattr("agent.subagents.background.claim_event_delivery", _claim)
     started = _no_turn(monkeypatch)
     session = _claimed_session()
 
@@ -68,10 +68,10 @@ def test_a_completion_batch_that_cannot_be_prepared_hands_the_turn_back(monkeypa
             raise value
         return value
 
-    monkeypatch.setattr("tools.async_delegation.claim_event_delivery", _claim)
-    monkeypatch.setattr("tools.async_delegation.release_event_delivery", lambda evt, c: released.append(c))
+    monkeypatch.setattr("agent.subagents.background.claim_event_delivery", _claim)
+    monkeypatch.setattr("agent.subagents.background.release_event_delivery", lambda evt, c: released.append(c))
     if fail_at == "render":
-        monkeypatch.setattr("tools.process_registry_notifications.ProcessNotificationBatch.render",
+        monkeypatch.setattr("agent.completion_notices.rendering.ProcessNotificationBatch.render",
                             lambda self, registry: (_ for _ in ()).throw(ValueError("bad payload")))
     started = _no_turn(monkeypatch)
     session = {"history_lock": threading.RLock(), "running": False, "history": []}

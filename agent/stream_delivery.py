@@ -9,7 +9,7 @@ import threading
 from typing import Any, Dict, List
 
 from agent.memory_context import fence_recalled_context
-from session_rules.turns import sanitize_context, flatten_message_text
+from session_rules.turns import _HANDOFF_MARKER_PREFIX, flatten_message_text, sanitize_context
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -48,6 +48,61 @@ def publish_held_final_row(agent: Any, final_msg: dict[str, Any], final_response
     if joined and final_msg.get("content") and final_msg["content"] != final_response:
         final_msg.setdefault("api_content", final_msg["content"])  # the model keeps the piece it wrote
         final_msg["content"] = final_response
+
+
+class HandoffStreamHold:
+    """Hold a response's visible text while it may be a compaction handoff the model echoed (#132934).
+
+    Text is held only while the response so far is a prefix of the handoff marker or opens with it;
+    anything else passes straight through. The held text waits for the completed reply's
+    classification (``release`` delivers it, ``reset`` drops it). One hold per model response."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._held = ""
+        self._passing = False
+
+    def feed(self, text: str) -> str:
+        if self._passing:
+            return text
+        self._held += text
+        head = self._held.lstrip()
+        if not head or _HANDOFF_MARKER_PREFIX.startswith(head) or head.startswith(_HANDOFF_MARKER_PREFIX):
+            return ""
+        return self.release()
+
+    def release(self) -> str:
+        """The held text; everything after it in this response passes through."""
+        held, self._held, self._passing = self._held, "", True
+        return held
+
+
+def _handoff_hold(agent: Any) -> HandoffStreamHold | None:
+    """The agent's hold, made on first use (per-response state like the stream scrubbers)."""
+    hold = getattr(agent, "_stream_handoff_hold", None)
+    if hold is None:
+        hold = agent._stream_handoff_hold = HandoffStreamHold()
+    return hold if isinstance(hold, HandoffStreamHold) else None
+
+
+def _feed_handoff_hold(agent: Any, text: str) -> str:
+    hold = _handoff_hold(agent)
+    return hold.feed(text) if hold is not None and text else text
+
+
+def settle_handoff_hold(agent: Any, *, deliver: bool) -> None:
+    """Deliver (a real reply) or drop (an echoed handoff) the text the hold kept back."""
+    hold = _handoff_hold(agent)
+    text = hold.release() if hold is not None else ""
+    if not (deliver and text) or agent._stream_writer_superseded():
+        return
+    if not getattr(agent, "_streamed_assistant_text_parts", None):
+        text = text.lstrip("\n")
+    if agent._deliver_to_stream_callbacks(text):
+        agent._record_streamed_assistant_text(text)
+    agent._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
 
 
 def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
@@ -118,7 +173,8 @@ class StreamDeliveryMixin:
 
         def deliver(tail: str) -> None:
             # Recorded only once shown (as ``_fire_stream_delta``): a held tail must not become an
-            # interrupted turn's untransformed partial final.
+            # interrupted turn's untransformed partial final. A still-held handoff head keeps its tail.
+            tail = _feed_handoff_hold(self, tail)
             if tail and self._deliver_to_stream_callbacks(tail):
                 self._record_streamed_assistant_text(tail)
 
@@ -136,6 +192,10 @@ class StreamDeliveryMixin:
             deliver(ctx_scrubber.feed(think_tail) if think_tail and ctx_scrubber is not None else think_tail)
         if ctx_scrubber is not None:
             deliver(ctx_scrubber.flush())
+        # A hold the finished reply never settled (a tool-call response) is dropped: its text reaches
+        # the display as that response's interim message instead.
+        if (hold := _handoff_hold(self)) is not None:
+            hold.reset()
         self._current_streamed_assistant_text = ""
 
     @property
@@ -305,6 +365,9 @@ class StreamDeliveryMixin:
         See #65991.
         """
         self._ensure_stream_writer_state()
+        # A new attempt replaces the old one's response: text the old attempt's hold kept back dies with it.
+        if (hold := _handoff_hold(self)) is not None:
+            hold.reset()
         with self._stream_writer_lock:
             self._stream_writer_token = token = self._stream_writer_token + 1
         self._stream_writer_tls.token = token
@@ -384,7 +447,7 @@ class StreamDeliveryMixin:
             hidden = think_scrubber.last_hidden if think_scrubber is not None else ""
             if hidden and not getattr(self, "_native_reasoning_streamed", False):
                 self._fire_reasoning_delta(hidden, inline=True)
-            text = scrubber.feed(text) if scrubber is not None else sanitize_context(text)
+            text = _feed_handoff_hold(self, scrubber.feed(text) if scrubber is not None else sanitize_context(text))
             # Only strip leading newlines on the first delta — mid-stream "\n" is legitimate markdown.
             # Check the parts list, not the joined property (joining per token copies the whole reply).
             if not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None):

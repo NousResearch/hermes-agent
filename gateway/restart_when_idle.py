@@ -31,7 +31,7 @@ _STATUS_EVERY_S = 30.0
 
 def delegation_units(now: float) -> list[dict]:
     """One unit per live background delegation, with the parent session it reports back to."""
-    from tools.async_delegation import _LIVE_STATES, list_async_delegations
+    from agent.subagents.background import _LIVE_STATES, list_async_delegations
     units = []
     for record in list_async_delegations():
         if record.get("status") not in _LIVE_STATES:

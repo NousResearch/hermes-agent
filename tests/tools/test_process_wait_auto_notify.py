@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from tools import process_manage_tool
 import tools.process_registry as pr
 
 
@@ -19,7 +20,7 @@ def sleeper(tmp_path, monkeypatch):
 
 
 def _wait(sid):
-    return json.loads(pr._handle_process({"action": "wait", "session_id": sid, "timeout": 1}))
+    return json.loads(process_manage_tool._handle_process({"action": "wait", "session_id": sid, "timeout": 1}))
 
 
 def test_second_unchanged_wait_enables_notify_and_tells_model_to_stop(sleeper):
@@ -55,7 +56,7 @@ def test_caller_that_does_not_own_the_completion_keeps_plain_polling(tmp_path, m
     monkeypatch.setenv("HERMES_SESSION_KEY", "caller-b")
     try:
         for _ in range(3):
-            result = json.loads(pr._handle_process(
+            result = json.loads(process_manage_tool._handle_process(
                 {"action": "wait", "session_id": session.id, "timeout": 1}, task_id="owner-a"))
             assert "Poll again later" in result["timeout_note"] and "notify_on_complete" not in result
         assert session.notify_on_complete is False

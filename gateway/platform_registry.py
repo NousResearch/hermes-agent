@@ -134,7 +134,7 @@ class PlatformEntry:
     # already merged into it), for ``GatewayConfig.get_connected_platforms``. Unlike ``is_connected``
     # it never falls back to the env / ``.env`` (the gateway runs from the merged config, setup UIs
     # read the env), and it owns the ``token``/``api_key`` shortcut so a platform that needs more
-    # than a token (Weixin: token AND account_id) can refuse it. None = ``token or api_key``, then
+    # than a token (e.g. token AND account_id) can refuse it. None = ``token or api_key``, then
     # ``is_connected`` / ``validate_config``.
     config_connected_fn: Optional[Callable[[Any], bool]] = None
     # --- authz ---
@@ -159,6 +159,10 @@ class PlatformEntry:
     target_ref_syntax_fn: Optional[Callable[[str], Any]] = None
     # ``gateway.platforms.send_targets.StandaloneSendPolicy`` or None (generic send routing).
     standalone_send: Optional[Any] = None
+    # ``(extra config key, default port)`` for an adapter that binds a host TCP port (WeCom callback):
+    # ``gateway.config.platform_binds_port`` (multiplex shared listener, migration blockers) reads it;
+    # the dashboard reads the port actually bound from runtime status instead. () = binds no port.
+    listen_port: tuple = ()
     # --- dashboard ---
     # Channels-page card metadata (hermes_cli/web_server_messaging.py, Desktop + web dashboard).
     # Every field defaults to "not declared": the card then falls back to ``label`` / ``install_hint``
@@ -182,6 +186,27 @@ class PlatformEntry:
     # Env names whose presence drives that enable, cited by the explicit-disable WARNING and used by
     # ``hermes_cli.profile_channels`` as the platform's credential set; () = none declared.
     env_enable_credentials: tuple = ()
+
+    # --- transport traits core keyed by platform name before the adapter left core ---
+    # ``extra -> bool``: the adapter binds a host TCP port for this config (a webhook mode); None = the
+    # ``listen_port`` declaration above decides.
+    binds_port_fn: Optional[Callable[[dict], bool]] = None
+    # Thread replies and interim/status sends anchor on the triggering message id (reply-in-thread APIs).
+    thread_reply_anchor: bool = False
+    # Native voice bubbles need Ogg/Opus: auto-TTS writes ``.ogg`` and send_voice gets Opus.
+    opus_voice: bool = False
+
+
+def registered_trait(platform, field_name: str, default: Any = None) -> Any:
+    """*field_name* of the loaded entry for *platform* (a ``Platform`` or its value), else *default*.
+
+    For the transport traits (``binds_port_fn``, ``listen_port``, ``thread_reply_anchor``, ``opus_voice``):
+    they describe the adapter's implementation, not a profile, so an entry another profile loaded answers
+    when the current scope has none (a plugin installed only in a secondary; a turn routed to a profile
+    without it). Never imports a deferred adapter: the caller may be on the event loop."""
+    name = str(getattr(platform, "value", platform) or "").strip().lower()
+    entry = platform_registry.loaded_entry_any_scope(name) if name else None
+    return getattr(entry, field_name, default) if entry is not None else default
 
 
 def core_ships_platform(name: str) -> bool:
@@ -422,6 +447,14 @@ class PlatformRegistry:
             unresolved.update(name for (owner, name) in self._failed_loads if owner in (None, scope))
             unresolved.difference_update(entry.name for entry in entries)
         return entries, any(wanted(name) for name in unresolved)
+
+    def loaded_entry_any_scope(self, name: str) -> Optional[PlatformEntry]:
+        """The materialized entry for *name*: the current scope's, else the process-wide one, else the
+        first other profile scope that loaded it. Never imports a deferred adapter."""
+        with self._lock:
+            scoped = self._scoped_entries.get(self.current_scope_key(), {})
+            found = scoped.get(name) or self._entries.get(name)
+            return found or next((entries[name] for entries in self._scoped_entries.values() if name in entries), None)
 
     def loaded_entries(self) -> list[PlatformEntry]:
         """Entries already materialized (never imports a deferred adapter)."""

@@ -22,6 +22,8 @@ def _ensure_redaction_enabled(monkeypatch):
         '{"msg": "done)-token abc"}',
         r"const re = /^x within the (\\d+)-token context/u;",
         "template `${n}-token budget`",
+        'arg("--token", "Service-account token to store in .env")',
+        '("python", ["--token", "-c", "print(1)"])',
     ],
 )
 def test_a_dash_prefixed_credential_word_in_source_or_prose_is_not_a_flag(text):
@@ -50,6 +52,12 @@ def test_a_dash_prefixed_credential_word_in_source_or_prose_is_not_a_flag(text):
         ("tool\n--api-key abc123def456", "abc123def456"),
         ("gcloud x --args=a,--password hunter2Secret9", "hunter2Secret9"),
         ("run(a)--token=hunter2Secret9", "hunter2Secret9"),
+        ("args=a,-token hunter2Secret9", "hunter2Secret9"),
+        ("x;-password=hunter2Secret9", "hunter2Secret9"),
+        ("./bin/-token hunter2Secret9", "hunter2Secret9"),
+        ("subprocess.run(['cmd','-token','hunter2Secret9'])", "hunter2Secret9"),
+        ('["--password", "hunter2Secret9"]', "hunter2Secret9"),
+        ('["docker", "login", "-u", "me", "-p", "hunter2Secret9"]', "hunter2Secret9"),
     ],
 )
 def test_a_command_line_secret_flag_is_still_masked(text, secret):
@@ -60,4 +68,4 @@ def test_a_command_line_secret_flag_is_still_masked(text, secret):
         redact_for_egress(text),
     ):
         assert secret not in out, out
-        assert "-token" in out or "--password" in out or "--api-key" in out
+        assert any(flag in out for flag in ("-token", "-password", "--api-key", '"-p"'))

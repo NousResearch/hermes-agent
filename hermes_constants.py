@@ -636,10 +636,10 @@ def hermes_managed_node_tree_present(home: Path | None = None) -> bool:
 
 
 def find_node_executable(command: str) -> str | None:
-    """Read PM's selected Node/npm/npx, with a packaged Node fallback.
+    """Resolve the selected Node/npm/npx without installing it.
 
-    For Node only, the Nix wrapper's explicit ``HERMES_NODE`` path can supply
-    the executable when PM has no selected binary.
+    For Node only, the Nix wrapper's explicit ``HERMES_NODE`` path takes precedence
+    over PM, matching the TUI launcher.
     Never falls back to the user's PATH copy (callers ``pm.ensure`` on ``None``):
     mixing toolchains breaks native-addon ABIs and npm caches. Explicit
     executable paths remain caller-owned. Discovery never installs, probes,
@@ -653,21 +653,21 @@ def find_node_executable(command: str) -> str | None:
     base = command.lower()
     for suffix in (".cmd", ".exe", ".ps1"):
         base = base.removesuffix(suffix)
+    if base == "node":
+        bundled_node = os.environ.get("HERMES_NODE")
+        if (
+            bundled_node
+            and Path(bundled_node).is_absolute()
+            and os.path.isfile(bundled_node)
+            and os.access(bundled_node, os.X_OK)
+        ):
+            return bundled_node
     package_name = {"node": "node", "npm": "npm", "npx": "npm"}.get(base)
     if package_name is not None:
         from pm import installed_package
 
         installed = installed_package(package_name)
         if installed is None or installed.binary is None:
-            if base == "node":
-                bundled_node = os.environ.get("HERMES_NODE")
-                if (
-                    bundled_node
-                    and Path(bundled_node).is_absolute()
-                    and os.path.isfile(bundled_node)
-                    and os.access(bundled_node, os.X_OK)
-                ):
-                    return bundled_node
             return None
         if base != "npx":
             return str(installed.binary)

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -177,6 +178,19 @@ def test_find_node_executable_falls_back_to_packaged_node(tmp_path, monkeypatch)
 
     monkeypatch.delenv("HERMES_NODE")
     assert find_node_executable("node") is None
+
+
+def test_find_node_executable_prefers_packaged_node_over_pm(tmp_path, monkeypatch):
+    import pm
+
+    bundled = tmp_path / "bundled"
+    bundled.touch(mode=0o700)
+    managed = tmp_path / "managed"
+    monkeypatch.setenv("HERMES_NODE", str(bundled))
+    monkeypatch.setattr(pm, "installed_package", lambda name: SimpleNamespace(binary=managed))
+
+    assert find_node_executable("node") == str(bundled)
+    assert find_node_executable("npm") == str(managed)
 
 
 @pytest.mark.parametrize("invalid_node", ["missing", "directory", "relative"])

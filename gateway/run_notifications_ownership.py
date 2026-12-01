@@ -136,6 +136,8 @@ class GatewayNotificationOwnershipMixin:
         # The stale worker row the route names, once the walk climbs past it. Admission checks the route as
         # saved, before the turn heals it, so a deliverable completion names that row instead of the owner.
         saved_route: Optional[tuple[str, Any]] = None
+        # The route row the turn's heal proves an owner from ("" = one it can prove none from).
+        proof_route = ""
 
         def deliver(owner_id, owner_row):
             return ("deliver", *saved_route) if saved_route else ("deliver", owner_id, owner_row)
@@ -158,19 +160,8 @@ class GatewayNotificationOwnershipMixin:
             # User closure is a boundary at EVERY hop, including execution rows.
             # Ordinary delegate completion may still follow provenance to its owner.
             if row.ended_at and row.end_reason in _USER_BOUNDARY_END_REASONS:
-                # A chat a stale worker route took over ended session_switch at the takeover; it is the
-                # owner only when the turn's route heal will hand the route back to it.
-                if not (saved_route and row.end_reason == "session_switch"):
-                    return "terminal", session_id, row
-                try:
-                    restored = await cast(Any, self).async_session_store._poisoned_route_owner(
-                        session_key, saved_route[0])
-                except Exception:
-                    logger.debug("Completion takeover proof failed for %s", saved_route[0], exc_info=True)
-                    return "retry", session_id, None
-                if restored != session_id:
-                    return "terminal", session_id, row
-                return deliver(session_id, row)
+                verdict = await self._taken_over_chat_verdict(session_key, proof_route, session_id, row)
+                return deliver(session_id, row) if verdict[0] == "deliver" else verdict
             config = row.model_config
             if session_id == current_session_id:
                 if not is_delegate_child_row({"model_config": config, "created_source": row.created_source}):
@@ -181,7 +172,7 @@ class GatewayNotificationOwnershipMixin:
                 parent = _delegate_parent(config)
                 if not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
                     return "terminal", session_id, row
-                saved_route = (session_id, row)
+                saved_route, proof_route = (session_id, row), session_id
                 current_session_id, session_id = "", parent
                 continue
             # A hop compressed into the current route is its conversation (a resumed delegate run), as
@@ -194,7 +185,13 @@ class GatewayNotificationOwnershipMixin:
                         if tip is None or not is_delegate_child_row(
                                 {"model_config": tip.model_config, "created_source": tip.created_source}):
                             return deliver(session_id, row)
-                        session_id = current_session_id
+                        parent = _delegate_parent(config)
+                        if _delegate_parent(tip.model_config) or not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
+                            session_id = current_session_id
+                            continue
+                        # A tip that lost this row's marker proves no owner, so the turn heals off it to the chat
+                        # recovery picks, and resolves this row by its own marker: climb it, admitting this row.
+                        saved_route, current_session_id, session_id = (session_id, row), "", parent
                         continue
                 except Exception:
                     logger.debug("Completion compression lookup failed for %s", session_id, exc_info=True)
@@ -208,6 +205,23 @@ class GatewayNotificationOwnershipMixin:
                 return "terminal", session_id, None
             session_id = parent
         return "terminal", session_id, None
+
+    async def _taken_over_chat_verdict(self, session_key: str, proof_route: str, session_id: str, row):
+        """The completion walk's verdict on *row*, a chat closed at a user boundary. A chat a stale worker
+        route took over ended session_switch at the takeover; it is the owner (``"deliver"``) only when the
+        turn's route heal will hand the route back to it, proved from the route row *proof_route* names."""
+        session_store = cast(Any, self).session_store
+        route = session_store._entries.get(session_key) if session_key else None
+        # The turn resets a suspended route to a fresh session instead of handing it back.
+        if not (proof_route and row.end_reason == "session_switch") or (
+                route is not None and session_store._route_reset_reason(route)):
+            return "terminal", session_id, row
+        try:
+            restored = await cast(Any, self).async_session_store._poisoned_route_owner(session_key, proof_route)
+        except Exception:
+            logger.debug("Completion takeover proof failed for %s", proof_route, exc_info=True)
+            return "retry", session_id, None
+        return ("deliver" if restored == session_id else "terminal"), session_id, row
 
     async def _watch_pin_gone(self, evt: dict, refusal: str, *, log: bool = True) -> bool:
         """True (logged once with ``log``) when a refused notice is pinned to a permanently-gone session.

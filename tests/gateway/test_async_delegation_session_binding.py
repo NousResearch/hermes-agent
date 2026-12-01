@@ -587,10 +587,12 @@ async def test_delegate_completion_preserves_real_route_ownership(
     ({}, None), ({"_delegate_from": ""}, None), ({"_delegate_from": "gone-parent"}, None),
     ({"_chat_adopted": True}, "worker"), ("marked", "parent"), ("over_hop_limit", None), ("taken_over", "parent"),
     ("taken_over_newer_chat", None), ("taken_over_other_key", None), ("taken_over_keyless_worker", "parent"),
-    ("taken_over_adopted_owner", "parent"), ("compressed_tip", None),
+    ("taken_over_adopted_owner", "parent"), ("compressed_tip", None), ("compressed_tip_marked_worker", "parent"),
+    ("compressed_tip_marked_worker_taken_over", None), ("taken_over_suspended", None),
 ], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit", "taken_over",
         "taken_over_newer_chat", "taken_over_other_key", "taken_over_keyless_worker", "taken_over_adopted_owner",
-        "compressed_tip"])
+        "compressed_tip", "compressed_tip_marked_worker", "compressed_tip_marked_worker_taken_over",
+        "taken_over_suspended"])
 async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
     tmp_path, request, private_db_probe_cleanup, config, delivered_to,
 ):
@@ -615,10 +617,11 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         db = store.persistence
         parent = entry.session_id
         seed_messages(db, parent, {"role": "user", "content": "host apps on the cluster"})
-        taken_over = isinstance(config, str) and config.startswith("taken_over")
+        taken_over = isinstance(config, str) and "taken_over" in config
+        compressed = isinstance(config, str) and config.startswith("compressed_tip")
         model_config = {"_delegate_from": parent} if config == "marked" or taken_over else config
-        if config == "compressed_tip":
-            model_config = {}
+        if compressed:  # the tip carries no marker; only the _marked_worker legs mark the worker itself
+            model_config = {"_delegate_from": parent} if "marked_worker" in config else {}
         if config == "over_hop_limit":  # worker -> link-1 .. link-16 -> parent: one climb past the walk's budget
             from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS as limit
             links = [f"link-{i}" for i in range(1, limit + 1)]
@@ -643,7 +646,7 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
                 "UPDATE sessions SET model_config = ? WHERE id = ?",
                 ('{"_delegate_from": "older", "_chat_adopted": true}', parent)))
         route_id = "worker"
-        if config == "compressed_tip":  # the route already names the markerless worker's compression tip
+        if compressed:  # the route already names the worker's compression tip, which carries no marker
             assert db.coordination.try_acquire_compression_lock(session_id="worker", holder="h", ttl_seconds=60)
             route_id = "worker-c1"
             db.lineage.publish_compression_child(
@@ -653,7 +656,9 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
             raw_holder(db)._execute_write(lambda conn: conn.execute(
                 "UPDATE sessions SET session_key = 'agent:main:telegram:dm:elsewhere' WHERE id = ?", (parent,)))
         with store._lock:  # the capture: the route names the worker, written without switch_session
-            store._entries[entry.session_key] = replace(entry, session_id=route_id)
+            # A suspended route: the turn resets it to a fresh session instead of handing it back.
+            store._entries[entry.session_key] = replace(entry, session_id=route_id,
+                                                        suspended=config == "taken_over_suspended")
             store._save()
         resolved, admitted = [], []
 

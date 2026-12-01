@@ -111,6 +111,31 @@ import { useZoneHeaderLayout } from './zone-header-layout'
  *  tab's menu, so every tab in a strip answers a right-click the same way —
  *  a pane with no domain menu of its own (the file tree, a terminal, the main
  *  tab on a fresh draft) falls through to this one. */
+type ZoneChevron = 'chevron-down' | 'chevron-left' | 'chevron-right' | 'chevron-up'
+
+/** Which way a zone's minimize/restore chevron points. The contract is
+ *  "points where the zone will GO", so a zone that folds SIDEWAYS (a row
+ *  split) answers with a side chevron: the left half pushes right to restore
+ *  and folds left, the right half mirrors it. A stacked zone keeps the
+ *  up/down pair that always meant "opens upward". */
+function zoneChevron({
+  minimized,
+  railSide,
+  rowRail
+}: {
+  minimized?: boolean
+  railSide?: 'left' | 'right'
+  rowRail?: boolean
+}): ZoneChevron {
+  if (!rowRail) {
+    return minimized ? 'chevron-up' : 'chevron-down'
+  }
+
+  const atRight = railSide === 'right'
+
+  return atRight ? (minimized ? 'chevron-left' : 'chevron-right') : minimized ? 'chevron-right' : 'chevron-left'
+}
+
 function ZoneMenu({
   allowOpen,
   children,
@@ -120,6 +145,8 @@ function ZoneMenu({
   minimizeLabel,
   minimized,
   nodeId,
+  railSide,
+  rowRail,
   stripVisible,
   tabMenuPrefix,
   targetPane
@@ -136,6 +163,11 @@ function ZoneMenu({
   minimizeLabel?: string
   minimized?: boolean
   nodeId: string
+  /** Which half of a row split the zone sits in — the side a sideways
+   *  chevron has to point away from. */
+  railSide?: 'left' | 'right'
+  /** The zone folds sideways (row split), so its chevrons are side arrows. */
+  rowRail?: boolean
   /** Whether the strip is on screen — the Hide/Show row toggles against what
    *  the user can see, not against the stored mode (a zone on auto has none). */
   stripVisible?: boolean
@@ -230,8 +262,9 @@ function ZoneMenu({
         {minimizable &&
           renderActionItem(kit, {
             // Same action-direction contract as the strip button below: the
-            // icon points where the zone will GO (restore opens upward).
-            icon: minimized ? 'chevron-up' : 'chevron-down',
+            // icon points where the zone will GO (restore opens upward, or
+            // sideways when the zone folds along a row).
+            icon: zoneChevron({ minimized, railSide, rowRail }),
             label: minimized ? t.zones.restore : (minimizeLabel ?? t.zones.minimize),
             onSelect: () => setTreeGroupMinimized(nodeId, !minimized)
           })}
@@ -360,11 +393,14 @@ function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, tab
 interface CollapsedZoneRailProps {
   activeId: string
   children: ReactNode
+  /** The rail hosts the uncloseable workspace: it is the only place the chat
+   *  lives, so it gets its own chevron handle beside the tab chip. */
+  mainRail?: boolean
   menu: Omit<ComponentProps<typeof ZoneMenu>, 'children'>
   railSide: 'left' | 'right'
 }
 
-function CollapsedZoneRail({ activeId, children, menu, railSide }: CollapsedZoneRailProps) {
+function CollapsedZoneRail({ activeId, children, mainRail, menu, railSide }: CollapsedZoneRailProps) {
   const { t } = useI18n()
 
   return (
@@ -378,6 +414,20 @@ function CollapsedZoneRail({ activeId, children, menu, railSide }: CollapsedZone
         onClick={() => restoreTreePane(activeId)}
         title={t.zones.restore}
       >
+        {mainRail && (
+          <button
+            aria-label={t.zones.restore}
+            className="grid h-7 w-7 shrink-0 place-items-center [-webkit-app-region:no-drag] text-(--ui-text-tertiary) hover:bg-(--ui-control-hover-background) hover:text-foreground"
+            data-rail-restore=""
+            onClick={e => {
+              e.stopPropagation()
+              restoreTreePane(activeId)
+            }}
+            type="button"
+          >
+            <Codicon name={zoneChevron({ minimized: true, railSide, rowRail: true })} size="0.75rem" />
+          </button>
+        )}
         <div
           aria-orientation="vertical"
           className="flex min-h-0 flex-col overflow-y-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -391,11 +441,16 @@ function CollapsedZoneRail({ activeId, children, menu, railSide }: CollapsedZone
 }
 
 export function TreeGroup({
+  hasShownSibling = false,
   node,
   parentAxis,
   railSide = 'left',
   topEdge = false
 }: {
+  /** The parent split has another zone that is neither collapsed, minimized
+   *  nor narrow-unmounted — somewhere for this zone's space to go. Only then
+   *  may the zone that hosts the uncloseable workspace fold at all. */
+  hasShownSibling?: boolean
   node: GroupNode
   parentAxis?: 'column' | 'row'
   railSide?: 'left' | 'right'
@@ -601,9 +656,19 @@ export function TreeGroup({
     return chrome.uncloseable || chrome.hideOnly ? undefined : paneId
   }
 
-  // The zone hosting the uncloseable workspace never minimizes — collapsing
-  // MAIN strands the whole app behind a strip.
-  const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
+  // The zone hosting the uncloseable workspace never minimizes on its own:
+  // collapsing MAIN alone strands the whole app behind a strip. It MAY fold to
+  // its restore rail while another zone is on screen to take the space — the
+  // chat to a 28px rail, a page full width, and the rail's tab (plus the
+  // chevron) as the way back. `hasShownSibling` is the parent split's answer to
+  // "is there anything beside this zone right now", so a lone chat still never
+  // folds and the floor holds.
+  const hostsMain = shown.some(id => paneChrome(paneFor(id)).uncloseable)
+  const minimizable = !hostsMain || hasShownSibling
+
+  // A row zone folds sideways, so its chevron is a side arrow instead of the
+  // stacked pair.
+  const rowRail = parentAxis === 'row'
 
   // Middle-click / ⌘-click on a tab: one routing for every tab kind, the same
   // one the zone menu's Close and ⌘W use.
@@ -649,6 +714,8 @@ export function TreeGroup({
     minimizeLabel,
     minimized: node.minimized,
     nodeId: node.id,
+    railSide,
+    rowRail,
     stripVisible,
     tabMenuPrefix: (kit: MenuKit) => paneChrome(paneFor(targetPane())).tabMenuPrefix?.(kit),
     targetPane
@@ -691,7 +758,7 @@ export function TreeGroup({
           the horizontal strip, just `vertical`. Click a tab to restore +
           activate; click anywhere else on the rail to restore. */}
       {verticalCollapse && (
-        <CollapsedZoneRail activeId={activeId} menu={zoneMenu} railSide={railSide}>
+        <CollapsedZoneRail activeId={activeId} mainRail={hostsMain} menu={zoneMenu} railSide={railSide}>
           {shown.map(paneId => {
             const closeable = closeableTab(paneId)
 
@@ -780,11 +847,12 @@ export function TreeGroup({
                       <button
                         aria-label={node.minimized ? t.zones.restore : minimizeLabel}
                         className="mx-1 grid size-5 shrink-0 place-items-center self-center [-webkit-app-region:no-drag] rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"
+                        data-zone-collapse={node.id}
                         onClick={toggleCollapse}
                         onPointerDown={e => e.stopPropagation()}
                         type="button"
                       >
-                        <Codicon name={node.minimized ? 'chevron-up' : 'chevron-down'} size="0.75rem" />
+                        <Codicon name={zoneChevron({ minimized: node.minimized, railSide, rowRail })} size="0.75rem" />
                       </button>
                     )}
                     <StripDropCaret groupId={node.id} stripRef={stripRef} />

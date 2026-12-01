@@ -123,18 +123,20 @@ def _parse(scope) -> Optional[tuple[Optional[str], list[str]]]:
 
 def _upstream(profile: Optional[str]) -> Optional[tuple[str, str]]:
     """``(loopback base URL, API_SERVER_KEY)`` of the gateway api_server serving *profile* (None: the
-    profile this dashboard serves), or None when this host has no such profile. The prefix reads as
-    the api_server reads it: the default profile's handle ``hermes`` is the default profile unless a
-    profile has that name. Reads config and .env files: call it off the event loop."""
+    profile this dashboard serves), or None when this host has no such profile or a plugin's profile
+    access check denies it (``profile_access``). The prefix reads as the api_server reads it: the
+    default profile's handle ``hermes`` is the default profile unless a profile has that name. Reads
+    config and .env files: call it off the event loop."""
     from hermes_cli import profiles
     from hermes_cli import web_server_cron as cron
+    from hermes_cli.dashboard_auth import profile_access
     if profile is None:
         name, home = cron._cron_profile_home(None)
         return cron._gateway_api_target(name, home)
     name = profiles.normalize_profile_name(profile)
     if name == DEFAULT_PROFILE_HANDLE and not profiles.profile_exists(name):
         name = "default"
-    if not profiles.profile_exists(name):
+    if not profiles.profile_exists(name) or not profile_access.is_allowed(name):
         return None
     return cron._gateway_api_target(name, profiles.get_profile_dir(name))
 

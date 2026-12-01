@@ -17,6 +17,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisco
 
 from agent.interrupt_scope import InterruptScope, bind_interrupt_scope
 from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_registry_snapshot
+from hermes_cli.dashboard_auth import profile_access
 from hermes_cli.pty_session import RegistryFull
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_chat import (
@@ -33,6 +34,7 @@ _active_session_file_for_channel = late("_active_session_file_for_channel", "her
 _profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 _resolve_chat_argv_async = late("_resolve_chat_argv_async", "hermes_cli.web_server_chat")
 _resolve_profile_dir = late("_resolve_profile_dir", "hermes_cli.web_server_profiles")
+_require_current_profile_access = late("require_current_profile_access", "hermes_cli.web_server_profiles")
 _DASHBOARD_EMBEDDED_CHAT_ENABLED = LateState("_DASHBOARD_EMBEDDED_CHAT_ENABLED")
 
 
@@ -255,6 +257,8 @@ async def console_ws(ws: WebSocket) -> None:
         engine = HermesConsoleEngine(output_limit=_CONSOLE_OUTPUT_LIMIT)
         if profile and profile.lower() != "current":
             _resolve_profile_dir(profile)
+        else:
+            _require_current_profile_access()
     except HTTPException as exc:
         await out.error(str(exc.detail), prompt="")
         await ws.close(code=4400, reason=_ws_close_reason(str(exc.detail)))
@@ -657,6 +661,9 @@ async def gateway_ws(ws: WebSocket) -> None:
     # First chat client of a standalone dashboard: fire the discovery armed at boot (no-op
     # otherwise). Off-loop: the first act is a config read + the ~350 ms `mcp` SDK import.
     await asyncio.to_thread(start_deferred_mcp_discovery_now)
+
+    # Plugin profile access checks see the authenticated caller for the whole socket.
+    profile_access.bind_identity(profile_access.identity_from_ws_stamp(getattr(ws, "_hermes_auth_identity", None)))
 
     # The authenticated identity (ticket / internal credential) stamped by
     # _ws_auth_reason becomes the identity authority for session ownership and

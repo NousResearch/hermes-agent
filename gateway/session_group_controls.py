@@ -433,6 +433,7 @@ def _profiles(authority, actor, home, params, siblings=()):
     if type(include_sessions) is not bool:
         raise AuthorityRefusal('invalid_params')
     from gateway.session_authorities import served_profile_name
+    from hermes_cli.dashboard_auth import profile_access
     name = served_profile_name(home)
     profile = _profile_info(name, home, is_default=name == 'default')
     row = {'name': name, 'path': str(home), 'is_default': profile.is_default,
@@ -454,7 +455,7 @@ def _profiles(authority, actor, home, params, siblings=()):
     def discovered(configured, target, reach=None):
         # Discovery alone is never a licence to read another owner's state/configuration: only a
         # sibling this connection already routes to (``reach``) adds its session fields.
-        if target.resolve() in seen:
+        if target.resolve() in seen or not profile_access.is_allowed(configured):
             return
         seen.add(target.resolve())
         entry = {'name': configured, 'path': str(target), 'is_default': configured == 'default',

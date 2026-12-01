@@ -20,6 +20,7 @@ from typing import Optional
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from pathlib import Path
 from typing import Optional
+from hermes_cli.dashboard_auth import profile_access
 from hermes_cli.pty_session import PtySessionRegistry
 
 # Same logger the code used before extraction (record parity).
@@ -477,6 +478,9 @@ async def _ws_gate(ws: WebSocket, kind: str) -> Optional[tuple[str, str, str]]:
         _log.warning("%s refused: %s", kind, client_reason)
         await ws.close(code=4408, reason=_ws_close_reason(client_reason))
         return None
+    # Plugin profile access checks see the authenticated caller. The handler task lives as long
+    # as the socket, so the binding needs no reset.
+    profile_access.bind_identity(profile_access.identity_from_ws_stamp(getattr(ws, "_hermes_auth_identity", None)))
     return peer, mode, cred
 
 
@@ -508,7 +512,8 @@ def _resolve_chat_argv(
     passes as the explicit ``cwd`` of ``session.create`` when attached to the
     in-memory gateway, whose own cwd is the dashboard's launch dir).
     """
-    from hermes_cli.web_server_profiles import _config_profile_scope, _resolve_profile_dir
+    from hermes_cli.web_server_profiles import (
+        _config_profile_scope, _resolve_profile_dir, require_current_profile_access)
     from hermes_cli.web_server_sessions import _open_session_db_for_profile, _session_latest_descendant
     from hermes_cli.main import PROJECT_ROOT
     from hermes_cli.main_tui_launch import _apply_tui_python_env, _make_tui_argv
@@ -517,6 +522,8 @@ def _resolve_chat_argv(
     requested = (profile or "").strip()
     if requested and requested.lower() != "current":
         profile_dir = _resolve_profile_dir(requested)
+    else:
+        require_current_profile_access()
 
     argv, cwd = _make_tui_argv(PROJECT_ROOT / "ui-tui", tui_dev=False)
     # Secrets kept — the spawned agent needs provider creds.  An explicit profile

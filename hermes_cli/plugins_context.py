@@ -640,6 +640,29 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return handle
 
     @_serialized_replacement
+    def register_dashboard_profile_access(self, checker: Callable) -> Optional[PluginRegistration]:
+        """Register ``checker(identity, profile) -> True | False | None`` deciding which profiles a
+        dashboard caller may see and drive (``hermes_cli.dashboard_auth.profile_access``). Any
+        ``False`` denies; ``None`` abstains. Process-global and persistent like auth providers, and
+        owned by the launch scope like them."""
+        from hermes_cli.dashboard_auth import profile_access
+        if not callable(checker):
+            _facade().logger.warning("Plugin '%s' registered a non-callable dashboard profile access checker",
+                                     self.manifest.name)
+            return None
+        launch_scope = _facade().hermes_home_key(_facade().get_process_hermes_home())
+        if self._manager.scope_key != launch_scope:
+            _facade().logger.warning(
+                "Plugin '%s' tried to register a dashboard profile access checker from profile scope %s; "
+                "ignoring it because dashboard access is owned by launch scope %s.",
+                self.manifest.name, self._manager.scope_key, launch_scope)
+            return None
+        profile_access.register_checker(checker)
+        _facade().logger.info("Plugin '%s' registered a dashboard profile access checker", self.manifest.name)
+        return self._track("dashboard_profile_access", getattr(checker, "__qualname__", repr(checker)),
+                           lambda: profile_access.unregister_checker(checker), persistent=True)
+
+    @_serialized_replacement
     def register_platform(
         self, name: str, label: str, adapter_factory: Callable, check_fn: Callable,
         validate_config: Callable | None = None, required_env: list | None = None,

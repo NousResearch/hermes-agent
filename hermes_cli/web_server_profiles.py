@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from hermes_cli.config import DEFAULT_CONFIG, get_process_hermes_home
+from hermes_cli.dashboard_auth import profile_access
 from hermes_cli.web_server_gateway import _ACTION_LOG_FILES
 
 # Same logger the code used before extraction (record parity).
@@ -193,7 +194,16 @@ def _resolve_profile_dir(name: str) -> Path:
         raise HTTPException(status_code=400, detail=str(e))
     if not profiles_mod.profile_exists(name):
         raise HTTPException(status_code=404, detail=f"Profile '{name}' does not exist.")
+    profile_access.require(name)
     return profiles_mod.get_profile_dir(name)
+
+
+def require_current_profile_access() -> None:
+    """An unnamed profile is the request's effective home (a task-local override such as a
+    secondary profile's native ticket, else this process's own): it is checked under the name
+    of that home, as ``gateway.session_authorities.served_profile_name`` names a served home."""
+    from hermes_constants import get_hermes_home, profile_name_for_home
+    profile_access.require(profile_name_for_home(get_hermes_home()) or "default")
 
 
 # Skills & Tools endpoints accept an optional ``profile`` query param so the dashboard can
@@ -220,6 +230,17 @@ def _profile_scope(profile: Optional[str]):
 
 @contextmanager
 def _config_profile_scope(profile: Optional[str]):
+    """:func:`_enter_config_profile_scope` for a request: its caller must be allowed the profile by
+    the plugin profile access checks. A named profile is checked by ``_resolve_profile_dir``, an
+    unnamed one here."""
+    if _is_current_profile(profile):
+        require_current_profile_access()
+    with _enter_config_profile_scope(profile) as scoped:
+        yield scoped
+
+
+@contextmanager
+def _enter_config_profile_scope(profile: Optional[str]):
     """Await-safe profile scope: the task-local HERMES_HOME contextvar PLUS the profile's secret
     scope, without the process-wide lock ``_profile_scope`` adds. None/""/"current" = no override.
 

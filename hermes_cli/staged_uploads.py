@@ -30,6 +30,7 @@ from hermes_cli.web_deps import late
 
 _is_current_profile = late("_is_current_profile", "hermes_cli.web_server_profiles")
 _resolve_profile_dir = late("_resolve_profile_dir", "hermes_cli.web_server_profiles")
+_require_current_profile_access = late("require_current_profile_access", "hermes_cli.web_server_profiles")
 _UPLOADS_DIR = "uploads"
 _STAGED_PREFIX = "web-"
 _CHUNK_BYTES = 1024 * 1024
@@ -85,6 +86,7 @@ def resolve_upload_home(profile: str | None) -> Path:
     from hermes_constants import assert_named_profile_home_live, get_hermes_home
 
     if _is_current_profile(profile):
+        _require_current_profile_access()
         home = get_hermes_home()
     else:
         home = _resolve_profile_dir(profile.strip())

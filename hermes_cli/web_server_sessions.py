@@ -403,11 +403,13 @@ def _open_session_db_at_path(db_path: Path, *, read_only: bool):
 def _session_db_path_for_profile(profile: Optional[str]) -> Path:
     """state.db path for ``profile`` (None/empty = this process's own)."""
     from hermes_cli.web_server_cron import _cron_profile_home
+    from hermes_cli.web_server_profiles import require_current_profile_access
     from hermes_constants import get_hermes_home
 
     if profile:
         _name, home = _cron_profile_home(profile)
         return Path(home) / "state.db"
+    require_current_profile_access()
     return get_hermes_home() / "state.db"
 
 

@@ -398,14 +398,23 @@ type DefaultsSource = string[] | typeof SAVED_MODEL
 
 const SAVED_MODEL = 'saved_model'
 
-/** The provider/model the config names now, verbatim (a `hermes model` run just saved it), or null. */
-async function fetchSavedModel(profile?: ProfileScope): Promise<null | { providerSlug: string; defaultModel: string }> {
+/** A provider/model pair for the confirm card; `label` names the provider when it is not the card's own. */
+interface ModelDefaults {
+  providerSlug: string
+  defaultModel: string
+  label?: string
+}
+
+/** The provider/model the config names now, verbatim (a `hermes model` run just saved it), plus the
+ *  saved provider's display name from its `is_current` catalog row, or null. */
+async function fetchSavedModel(profile?: ProfileScope): Promise<ModelDefaults | null> {
   try {
     const options = await getGlobalModelOptions({ includeUnconfigured: true, explicitOnly: false }, profile)
     const providerSlug = String(options?.provider ?? '').trim()
     const defaultModel = String(options?.model ?? '').trim()
+    const label = options?.providers?.find(p => p.is_current)?.name?.trim() || providerSlug
 
-    return providerSlug && defaultModel ? { providerSlug, defaultModel } : null
+    return providerSlug && defaultModel ? { providerSlug, defaultModel, label } : null
   } catch {
     return null
   }
@@ -423,7 +432,7 @@ async function fetchSavedModel(profile?: ProfileScope): Promise<null | { provide
 async function fetchProviderDefaultModel(
   preferredSlugs: string[],
   profile?: ProfileScope
-): Promise<null | { providerSlug: string; defaultModel: string }> {
+): Promise<ModelDefaults | null> {
   let options
 
   try {
@@ -603,7 +612,8 @@ async function completeWithModelConfirm(
     status: 'confirming_model',
     providerSlug: defaults.providerSlug,
     currentModel: defaults.defaultModel,
-    label: providerLabel,
+    // A saved model names its own provider: the card's provider may be the login it replaced.
+    label: defaults.label ?? providerLabel,
     saving: false,
     signedIn
   })

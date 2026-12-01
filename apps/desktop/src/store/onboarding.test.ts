@@ -740,7 +740,7 @@ describe('OAuth onboarding', () => {
     expect(requestGatewayMock).not.toHaveBeenCalledWith('setup.runtime_check', expect.anything())
   })
 
-  it('a saved_model card confirms the provider its command saved, never its own (#161244)', async () => {
+  it('a saved_model card confirms, and names, the provider its command saved, never its own (#161244)', async () => {
     const { recheckExternalSignin } = await import('./onboarding')
     const assigned: unknown[] = []
     const checked: unknown[] = []
@@ -753,7 +753,7 @@ describe('OAuth onboarding', () => {
           provider: 'custom:qwen-proxy',
           providers: [
             { models: ['coder-model'], name: 'Qwen OAuth (Portal)', slug: 'qwen-oauth' },
-            { models: ['qwen3-coder-plus'], name: 'qwen-proxy', slug: 'qwen-proxy' }
+            { is_current: true, models: ['qwen3-coder-plus'], name: 'Qwen Proxy', slug: 'qwen-proxy' }
           ]
         }
       }
@@ -789,6 +789,8 @@ describe('OAuth onboarding', () => {
     expect(JSON.stringify(checked)).not.toContain('qwen-oauth')
     expect($desktopOnboarding.get().flow).toMatchObject({
       currentModel: 'qwen3-coder-plus',
+      // The title names the provider `hermes model` saved, not the discontinued login's card.
+      label: 'Qwen Proxy',
       providerSlug: 'custom:qwen-proxy',
       status: 'confirming_model'
     })

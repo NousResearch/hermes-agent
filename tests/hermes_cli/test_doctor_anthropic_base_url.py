@@ -17,12 +17,14 @@ from hermes_constants import get_hermes_home
 _GW = "https://gw.corp.example"
 
 
-def _record_http(monkeypatch, status: int) -> list:
+def _record_http(monkeypatch, status: int, html: bool = False) -> list:
     calls: list = []
     err = {"type": "error", "error": {"type": "authentication_error", "message": "x"}}
 
     def _post(url, headers=None, params=None, json=None, timeout=None):
         calls.append(("POST", url, headers))
+        if html:  # a fronting proxy's own error page, not the Messages API
+            return httpx.Response(status, text="<html><h1>400 Bad Request</h1>Bad Host</html>")
         return httpx.Response(status, json=err)
 
     def _get(url, headers=None, timeout=None):
@@ -61,8 +63,10 @@ def test_doctor_probes_anthropic_base_url_gateway_not_api_anthropic(monkeypatch,
 
 def test_trusted_config_base_url_wins_and_default_host_keeps_native_probe(monkeypatch, capsys):
     """Runtime order: a trusted ``model.base_url`` beats ANTHROPIC_BASE_URL and is probed with what chat sends
-    there (the owning entry's own key + extra_headers, never ANTHROPIC_TOKEN); no override keeps GET /v1/models."""
-    monkeypatch.setenv("ANTHROPIC_TOKEN", "gw-token")
+    there (the owning entry's own key + extra_headers, even with no ANTHROPIC_* key set); only an
+    Anthropic-shaped 400 proves the route; no override keeps GET /v1/models."""
+    monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://other.example")
     cfg = get_hermes_home() / "config.yaml"
     route = _GW + "/anthropic"
@@ -76,7 +80,12 @@ def test_trusted_config_base_url_wins_and_default_host_keeps_native_probe(monkey
     assert calls[0][2]["x-api-key"] == "owned-key" and calls[0][2]["CF-Access-Client-Id"] == "cf-id"
     assert "\u2713" in row, row
 
+    _record_http(monkeypatch, 400, html=True)
+    row, _ = _doctor_anthropic_row(monkeypatch, capsys)
+    assert "\u2713" not in row and "couldn't verify" in row, row
+
     cfg.unlink()
+    monkeypatch.setenv("ANTHROPIC_TOKEN", "gw-token")
     monkeypatch.delenv("ANTHROPIC_BASE_URL")
     calls = _record_http(monkeypatch, 200)
     row, _ = _doctor_anthropic_row(monkeypatch, capsys)

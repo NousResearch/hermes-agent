@@ -16,6 +16,9 @@ _REFERENCES = "\n".join((
     "x-api-key: {{ secrets.API_KEY }}",
     "x-api-key: {{ secrets['API_KEY'] }}",
     'curl -H "x-api-key: $(cat $HOME/.config/key)" https://api.example.com',
+    'curl -H "x-api-key: $(op read op://vault/item/field)" https://api.example.com',
+    'curl -H "Authorization: Bearer $(gh auth token)" https://api.example.com',
+    "x-api-key: $(vault kv get -field=token secret/svc)",
     'req.Header.Set("Authorization: Bearer %s", tok)',
     r'rf"((?:Proxy-)?Authorization:\s*)([^\s\"\']+)"',
 ))
@@ -58,7 +61,13 @@ def test_substitution_whose_arguments_are_the_value_stays_masked():
                  f'curl -H "x-api-key: $(cat <<<{short})" https://api.example.com',
                  f'curl -H "x-api-key: $(cat <<< {short})" https://api.example.com',
                  # A reader argument whose expansion carries a literal default.
-                 f'curl -H "x-api-key: $(vault login ${{VAULT_TOKEN:-{short}}})" https://example.com'):
+                 f'curl -H "x-api-key: $(vault login ${{VAULT_TOKEN:-{short}}})" https://example.com',
+                 # A secret tool's write/login operation takes the value itself as an argument;
+                 # only a read-by-name operation is a reference.
+                 f'curl -H "x-api-key: $(vault login {short})" https://example.com',
+                 f'curl -H "x-api-key: $(gh auth login --with-token {short})" https://example.com',
+                 f'curl -H "x-api-key: $(security add-generic-password -s svc -w {short})" https://example.com',
+                 f'curl -H "x-api-key: $(vault read auth/token/lookup token={short})" https://example.com'):
         for redacted in (redact_sensitive_text(text, force=True),
                          redact_terminal_output(text, "cat run.sh", force=True)):
             assert short not in redacted, text

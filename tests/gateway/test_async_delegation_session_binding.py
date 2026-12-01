@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import agent.subagents.background as ad
+from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -582,8 +583,8 @@ async def test_delegate_completion_preserves_real_route_ownership(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("config, delivered_to", [
     ({}, None), ({"_delegate_from": ""}, None), ({"_delegate_from": "gone-parent"}, None),
-    ({"_chat_adopted": True}, "worker"), ("marked", "parent"), ("over_hop_limit", None),
-], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit"])
+    ({"_chat_adopted": True}, "worker"), ("marked", "parent"), ("over_hop_limit", None), ("taken_over", "parent"),
+], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked", "over_hop_limit", "taken_over"])
 async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
     tmp_path, request, private_db_probe_cleanup, config, delivered_to,
 ):
@@ -608,7 +609,7 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         db = store.persistence
         parent = entry.session_id
         seed_messages(db, parent, {"role": "user", "content": "host apps on the cluster"})
-        model_config = {"_delegate_from": parent} if config == "marked" else config
+        model_config = {"_delegate_from": parent} if config in ("marked", "taken_over") else config
         if config == "over_hop_limit":  # worker -> link-1 .. link-16 -> parent: one climb past the walk's budget
             from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS as limit
             links = [f"link-{i}" for i in range(1, limit + 1)]
@@ -618,6 +619,10 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         seed_session(db, "worker", "subagent", parent_session_id=parent, model_config=model_config)
         db.routing.record_session_peer("worker", source="telegram", session_key=entry.session_key,
                                        chat_id="owner-chat", chat_type="dm")
+        if config == "taken_over":  # a pre-#136225 completion re-pin: the chat's row ended session_switch
+            assert store.switch_session(entry.session_key, "worker") is not None
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET model_config = json_remove(model_config, '$._chat_adopted') WHERE id = 'worker'"))
         with store._lock:  # the capture: the route names the worker, written without switch_session
             store._entries[entry.session_key] = replace(entry, session_id="worker")
             store._save()

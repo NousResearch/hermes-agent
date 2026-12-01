@@ -474,11 +474,13 @@ def _credential_probe(platform_config) -> SimpleNamespace:
 
 
 def _credential_claims(config) -> dict[tuple, str]:
-    """``(platform, fingerprint)`` for every enabled platform with a discoverable credential."""
+    """``(platform, fingerprint)`` for every enabled platform with a discoverable credential, except
+    the ones the multiplexer never claims (``PlatformEntry.credential_exclusive=False``)."""
+    from gateway.platform_registry import platform_credential_exclusive
     from gateway.run import GatewayRunner
     claims: dict[tuple, str] = {}
     for platform, platform_config in config.platforms.items():
-        if not platform_config.enabled:
+        if not platform_config.enabled or not platform_credential_exclusive(platform):
             continue
         fp = GatewayRunner._adapter_credential_fingerprint(_credential_probe(platform_config))
         if fp is not None:

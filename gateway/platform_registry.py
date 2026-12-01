@@ -191,6 +191,11 @@ class PlatformEntry:
     # Env names whose presence drives that enable, cited by the explicit-disable WARNING and used by
     # ``hermes_cli.profile_channels`` as the platform's credential set; () = none declared.
     env_enable_credentials: tuple = ()
+    # False: the credential is not a single-owner bot identity (a push relay install key: every
+    # profile's adapter delivers with it independently). The multiplexer then takes no credential
+    # claim for it, so nothing is parked, and the migrate preflight, doctor, gateway status and
+    # ``hermes profile list`` report no shared credential for it. True (default) = one owner.
+    credential_exclusive: bool = True
 
     # --- transport traits core keyed by platform name before the adapter left core ---
     # ``extra -> bool``: the adapter binds a host TCP port for this config (a webhook mode); None = the
@@ -212,6 +217,15 @@ def registered_trait(platform, field_name: str, default: Any = None) -> Any:
     name = str(getattr(platform, "value", platform) or "").strip().lower()
     entry = platform_registry.loaded_entry_any_scope(name) if name else None
     return getattr(entry, field_name, default) if entry is not None else default
+
+
+def platform_credential_exclusive(platform) -> bool:
+    """``credential_exclusive`` of *platform* for CLI diagnostics (migrate preflight, doctor, gateway
+    status, ``hermes profile list``): like :func:`registered_trait`, but a deferred entry is imported,
+    since those callers run before any adapter loaded it. Unregistered = True (one owner)."""
+    name = str(getattr(platform, "value", platform) or "").strip().lower()
+    entry = (platform_registry.loaded_entry_any_scope(name) or platform_registry.get(name)) if name else None
+    return bool(getattr(entry, "credential_exclusive", True)) if entry is not None else True
 
 
 def core_ships_platform(name: str) -> bool:

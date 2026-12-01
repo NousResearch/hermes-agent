@@ -440,3 +440,45 @@ def test_a_failed_record_names_the_slots_own_start_command(
     reconcile_profile_gateways(hermes_home=hermes_home, scandir=tmp_path / "svc", container_argv=())
 
     assert f"`hermes -p {profile} gateway start`" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# HERMES_GATEWAY_AUTOSTART=0 — a CLI/helper container sharing HERMES_HOME with the gateway
+# hosts registers every slot but boots none, whatever run intent the volume carries.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", ["0", "false", "No", "off"])
+def test_autostart_off_boots_no_slot_from_any_run_intent(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("HERMES_GATEWAY_AUTOSTART", value)
+    hermes_home = tmp_path / "data"
+    hermes_home.mkdir()
+    scandir = tmp_path / "svc"
+    _seed_default_root(hermes_home, state="running")
+    _make_profile(hermes_home, "coder", state="running")  # would fold into the root slot
+    solo = _make_profile(hermes_home, "solo", state="running")
+    (solo / "config.yaml").write_text("gateway:\n  standalone: true\n")
+
+    actions = reconcile_profile_gateways(
+        hermes_home=hermes_home, scandir=scandir,
+        container_argv=("/init", "/opt/hermes/docker/main-wrapper.sh", "tail", "-f", "/dev/null"))
+
+    assert [(a.profile, a.action) for a in actions] == [
+        ("default", "registered"), ("coder", "registered"), ("solo", "registered")]
+    for slot in ("default", "coder", "solo"):
+        assert (scandir / f"gateway-{slot}" / "down").exists()
+    assert "desired_state" not in _state(hermes_home)
+    assert "desired_state" not in _state(solo)
+
+
+def test_an_unrecognised_autostart_value_keeps_autostart(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HERMES_GATEWAY_AUTOSTART", "nope")
+    hermes_home = tmp_path / "data"
+    hermes_home.mkdir()
+    _seed_default_root(hermes_home, state="running")
+
+    actions = reconcile_profile_gateways(hermes_home=hermes_home, scandir=tmp_path / "svc", container_argv=())
+
+    assert actions[0].action == "started"

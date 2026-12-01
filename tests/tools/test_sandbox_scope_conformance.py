@@ -167,7 +167,7 @@ def test_local_long_lived_process_dies_with_hermes_until_stopped(tmp_path, monke
     env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
     stream = env.start_process("cat", ["cat"])
     pid = stream.poll and env._long_lived()["cat"].pid
-    assert owned == [pid] and released == []
+    assert pid in owned and released == []
     assert env.stop_process("cat") is True
     assert released == [pid]
 

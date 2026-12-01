@@ -36,7 +36,7 @@ _CHILD = textwrap.dedent('''
     import sys, threading
     from hermes_cli import source_releases
 
-    fake_git, cwd, marker = sys.argv[1:4]
+    fake_git, cwd, marker, mode = sys.argv[1:5]
     answers = {
         "https://api.github.com/repos/o/r/releases/latest":
             {"draft": False, "prerelease": False, "tag_name": "v1.2.3"},
@@ -46,23 +46,33 @@ _CHILD = textwrap.dedent('''
 
     threading.Thread(target=source_releases.resolve_source_release, daemon=True,
                      args=("stable", [fake_git], cwd), kwargs={"repository": "o/r", "pointer": False}).start()
-    # Exit as /exit does, once the lookup's git and its helper are both running and the lookup is
-    # waiting on them (its group handed to the owner-death supervisor): the marker lands from the
-    # fake git before the spawning thread registers, so exiting on the marker alone races that.
     import pathlib
     from hermes_cli import process_identity
     from tests.waiting import wait_until
+    if mode == "early":
+        # Hand the group over late, as a loaded host would: the parent's own registration after
+        # Popen lands long after the fake git has started and written its marker.
+        real_own = process_identity.own_process_groups
+        process_identity.own_process_groups = lambda pgids: (__import__("time").sleep(1.0), real_own(pgids))[1]
+    # Exit as /exit does, once the lookup's git and its helper are both running.
     pids = wait_until(lambda: (lambda p: len(p) >= 2 and p)(pathlib.Path(marker).read_text().split()),
                       timeout=30, what="the fake git and its helper to start")
-    wait_until(lambda: int(pids[0]) in process_identity._supervised_pgids, timeout=30,
-               what="the lookup's git group to be handed to the owner-death supervisor")
-    with process_identity._supervisor_lock:  # the register line is written under this lock
-        pass
+    if mode == "registered":
+        # ...and, here, the lookup is waiting on them with its group handed to the owner-death
+        # supervisor by the spawning thread.
+        wait_until(lambda: int(pids[0]) in process_identity._supervised_pgids, timeout=30,
+                   what="the lookup's git group to be handed to the owner-death supervisor")
+        with process_identity._supervisor_lock:  # the register line is written under this lock
+            pass
 ''').replace("@SHA@", SHA)
 
 
 
-def test_exit_during_the_stable_tag_lookup_leaves_no_git_behind(tmp_path):
+@pytest.mark.parametrize("mode", [
+    "registered",  # exits once the spawning thread has handed the group over
+    "early",  # exits the moment the child runs, before the spawning thread can register it
+])
+def test_exit_during_the_stable_tag_lookup_leaves_no_git_behind(tmp_path, mode):
     marker = tmp_path / "pids"
     marker.write_text("")
     fake_git = tmp_path / "git"
@@ -79,7 +89,7 @@ def test_exit_during_the_stable_tag_lookup_leaves_no_git_behind(tmp_path):
     env = {**os.environ, "HERMES_HOME": str(home), "PYTHONPATH": str(REPO)}
     pids: list[int] = []
     try:
-        child = subprocess.run([sys.executable, "-c", _CHILD, str(fake_git), str(tmp_path), str(marker)],
+        child = subprocess.run([sys.executable, "-c", _CHILD, str(fake_git), str(tmp_path), str(marker), mode],
                                cwd=REPO, env=env, capture_output=True, text=True, timeout=60, check=False)
         pids = [int(p) for p in marker.read_text().split()]
         assert child.returncode == 0, child.stderr

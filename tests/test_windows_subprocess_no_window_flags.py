@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -288,7 +289,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
 
     monkeypatch.setattr(lsp_client, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
     # No real child: keep the fake pid away from the owner-death supervisor and the spawn ledger.
-    monkeypatch.setattr(lsp_client, "own_process_groups", lambda pgids: None)
+    monkeypatch.setattr(lsp_client, "registering_spawn", lambda: contextlib.nullcontext({}))
     monkeypatch.setattr(lsp_client, "register_child", lambda pid, purpose: None)
     monkeypatch.setattr(
         lsp_client.asyncio, "create_subprocess_exec", fake_exec

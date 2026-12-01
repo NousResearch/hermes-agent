@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 from urllib.parse import quote, unquote
 
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_cli.process_identity import own_process_groups, register_child, release_process_group_once_empty
+from hermes_cli.process_identity import registering_spawn, register_child, release_process_group_once_empty
 
 from agent.lsp.protocol import (
     ERROR_CONTENT_MODIFIED, ERROR_METHOD_NOT_FOUND, LSPProtocolError, LSPRequestError, classify_message,
@@ -271,20 +271,22 @@ class LSPClient:
             # console-less host (CREATE_NO_WINDOW; 0 on POSIX).
             # Language servers are third-party binaries a write_file can start: they get the
             # scrubbed env (no gateway tokens, no provider keys), plus their own configured env.
-            self._proc = await asyncio.create_subprocess_exec(
-                cmd[0], *cmd[1:], limit=_STREAM_LIMIT,
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                env=delegated_child_subprocess_env({**hermes_subprocess_env(), **(self._env or {})}), cwd=self._cwd,
-                start_new_session=True,  # detached-spawn: ok — the group goes to own_process_groups below
-                creationflags=windows_hide_flags(),
-            )
+            with registering_spawn() as adopt:
+                self._proc = await asyncio.create_subprocess_exec(
+                    cmd[0], *cmd[1:], limit=_STREAM_LIMIT,
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    env=delegated_child_subprocess_env({**hermes_subprocess_env(), **(self._env or {})}),
+                    cwd=self._cwd,
+                    start_new_session=True,  # detached-spawn: ok - the group registers itself via registering_spawn
+                    creationflags=windows_hide_flags(), **adopt,
+                )
         except FileNotFoundError as e:
             raise LSPProtocolError(f"LSP server binary not found: {cmd[0]} ({e})") from e
         # The server itself exits on stdin EOF when we die, but a descendant that does not hold or
         # watch that pipe (a wrapper's background child, a SIGTERM-ignoring worker) outlived a
         # SIGKILLed / OOM-killed Hermes forever. The owner-death supervisor kills the whole group
-        # the moment this process dies, by any cause. No-op on Windows (job object instead).
-        own_process_groups([self._proc.pid])
+        # the moment this process dies, by any cause; the server registered it before its first
+        # instruction (registering_spawn above). No-op on Windows (job object instead).
         # Off the event loop: the ledger write takes a cross-process lock (up to 2 s).
         await asyncio.to_thread(register_child, self._proc.pid, "lsp-server")
         # stderr must be drained or the pipe buffer fills and the server hangs.

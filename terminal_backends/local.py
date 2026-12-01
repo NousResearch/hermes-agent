@@ -22,7 +22,7 @@ from hermes_constants import get_process_hermes_home
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_cli.process_identity import own_process_groups, release_process_groups
+from hermes_cli.process_identity import registering_spawn, release_process_groups
 from gateway import systemd_scope
 from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
@@ -1460,20 +1460,22 @@ class LocalEnvironment(BaseEnvironment):
             if _IS_WINDOWS and len(cmd_string) > 8_000:
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
             args = [bash, *(["-l"] if login else []), "-c", cmd_string]
-            # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
-            # its group to the owner-death supervisor and _wait_for_process releases it.
+            # Not spawn_owned: an awaited command needs no spawn-ledger entry; registering_spawn makes the
+            # command hand its group to the owner-death supervisor before it runs and _wait_for_process
+            # releases it.
             # Foreground parity with the background scope: an OOM/limit breach inside the
             # command must not take the gateway cgroup (and the messaging control plane)
             # down with it. See #70716.
             scoped_args, scope_unit, run_env = _foreground_scope_argv(args, run_env)
-            proc = subprocess.Popen(
-                scoped_args, text=True, env=run_env, encoding="utf-8", errors="replace",
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
-                # detached-spawn: ok — owned via own_process_groups right below
-                start_new_session=True, cwd=self._spawn_cwd(),
-                pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
-                creationflags=windows_hide_flags() if _IS_WINDOWS else 0)
+            with registering_spawn() as adopt:
+                proc = subprocess.Popen(
+                    scoped_args, text=True, env=run_env, encoding="utf-8", errors="replace",
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+                    # detached-spawn: ok - owned via registering_spawn
+                    start_new_session=True, cwd=self._spawn_cwd(),
+                    pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
+                    creationflags=windows_hide_flags() if _IS_WINDOWS else 0, **adopt)
         except BaseException:  # a ValueError/KeyboardInterrupt from Popen strands the file too
             if command_file is not None:
                 with contextlib.suppress(OSError):
@@ -1487,8 +1489,8 @@ class LocalEnvironment(BaseEnvironment):
         proc._hermes_secret_reader = secret_reader
         if not _IS_WINDOWS:
             # The command dies with this process however it dies: a SIGKILLed / OOM-killed host left a
-            # running `npm run dev` or `sleep` on init. Released once the wait returns (see below).
-            own_process_groups([proc.pid])
+            # running `npm run dev` or `sleep` on init. Registered by the command itself before it runs
+            # (registering_spawn above); released once the wait returns (see below).
             # start_new_session: the group is the leader's pid by construction (a getpgid read-back
             # fails on macOS once a fast `cmd &` wrapper has exited, losing the group).
             proc._hermes_owned_pgid = proc._hermes_pgid = proc.pid

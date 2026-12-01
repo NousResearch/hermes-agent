@@ -973,8 +973,8 @@ def _release_when_idle_locked(proc) -> None:
 
 def _close_idle_supervisor_locked(proc) -> None:
     global _supervisor
-    if _supervisor is not proc or _supervised_pgids:
-        return  # replaced, or something registered meanwhile
+    if _supervisor is not proc or _supervised_pgids or _spawns_in_flight:
+        return  # replaced, or something registered (or is being spawned) meanwhile
     with suppress(BrokenPipeError, ValueError, OSError):
         proc.stdin.close()
     _supervisor = None
@@ -1090,11 +1090,107 @@ def stop_owned_group_survivors(pgid: int, *, proc=None, grace: float = 3.0) -> b
     return release_process_group_once_empty(pgid, proc=proc, timeout=0)
 
 
+# A spawn's child registers its own group from inside the fork, so the group is covered before
+# the child runs its first instruction. Registering after ``Popen`` returns left a window: a host
+# that died in it left a child nobody was covering.
+_spawns_in_flight = 0  # guarded by _supervisor_lock; keeps the idle release from closing the pipe mid-spawn
+
+
+def _open_adoption_channel():
+    """The supervisor pipe (a private dup, so a respawn or idle release cannot close it under the
+    forking thread) and a report pipe carrying the child's pgid back; None when unsupervised."""
+    global _spawns_in_flight
+    with _supervisor_lock:
+        proc = _supervisor
+        if proc is None or proc.poll() is not None:
+            proc = _start_supervisor_locked()
+        if proc is None:
+            return None
+        try:
+            wire = os.dup(proc.stdin.fileno())
+        except (ValueError, OSError):
+            return None
+        try:
+            report_r, report_w = os.pipe()
+        except OSError:
+            os.close(wire)
+            return None
+        _cancel_idle_release_locked()
+        _spawns_in_flight += 1
+    return wire, report_r, report_w
+
+
+def _adopt_in_child(wire: int, report: int):
+    """The ``preexec_fn``: write this (already group-leading) child's pgid to the report pipe and
+    ``register`` it on the supervisor pipe. It must never raise: that would fail the spawn."""
+    def adopt() -> None:
+        line = b"%d\n" % os.getpgrp()
+        # subprocess restores SIGPIPE to its default before preexec_fn: a supervisor that just died
+        # must not kill this child, so block the signal around the write and discard what it raised.
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGPIPE})  # windows-footgun: ok - POSIX-only, only built when the supervisor exists
+        try:
+            os.write(report, line)
+            os.write(wire, b"register " + line)
+        except OSError:
+            pass
+        finally:
+            if signal.SIGPIPE in signal.sigpending():  # windows-footgun: ok - POSIX-only
+                signal.sigwait({signal.SIGPIPE})  # windows-footgun: ok - POSIX-only
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+    return adopt
+
+
+def _close_adoption_channel(channel) -> Optional[int]:
+    """Close the channel; return the pgid the child reported, if it got that far."""
+    wire, report_r, report_w = channel
+    os.close(wire)
+    os.close(report_w)  # the child's copy closed at exec (or with it): the read below cannot block
+    try:
+        return int(os.read(report_r, 32).split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    finally:
+        os.close(report_r)
+
+
+@contextmanager
+def registering_spawn() -> Iterator[dict]:
+    """Popen kwargs that make the child hand its own process group to the owner-death supervisor
+    before it ``exec``s. Wrap exactly the spawn call, which must make the child a group leader
+    (``start_new_session=True`` or ``process_group=0``)::
+
+        with registering_spawn() as adopt:
+            proc = subprocess.Popen(argv, start_new_session=True, **adopt, **kwargs)
+
+    A host that dies after the fork but before ``Popen`` returns still takes the child with it. On
+    exit this process records the group as its own (``own_process_groups``); a spawn that failed
+    unregisters whatever the child had registered, so no dead pgid is left to be recycled and
+    killed. No-op (empty kwargs) where there is no supervisor: Windows, or one that cannot start.
+    """
+    channel = _open_adoption_channel() if os.name == "posix" else None
+    if channel is None:
+        yield {}
+        return
+    global _spawns_in_flight
+    spawned = False
+    try:
+        yield {"preexec_fn": _adopt_in_child(channel[0], channel[2])}
+        spawned = True
+    finally:
+        pgid = _close_adoption_channel(channel)
+        if pgid is not None:
+            (own_process_groups if spawned else release_process_groups)([pgid])
+        with _supervisor_lock:
+            _spawns_in_flight -= 1
+            if not _spawns_in_flight and not _supervised_pgids and _supervisor is not None:
+                _release_when_idle_locked(_supervisor)  # an idle release skipped meanwhile still happens
+
+
 def spawn_owned(argv, *, purpose: str, **popen_kwargs) -> subprocess.Popen:
     """Start a long-lived child that dies with this process: the one way to own a child.
 
-    POSIX: the child leads a new session and process group, and that group goes to the owner-death
-    supervisor, so the child and every descendant that stays in its group die the moment this
+    POSIX: the child leads a new session and process group, and registers that group with the
+    owner-death supervisor itself before it execs (``registering_spawn``), so the child and every descendant that stays in its group die the moment this
     process dies by any cause (SIGKILL, OOM, crash). The child is recorded in the spawn ledger under
     ``purpose``. After stopping it yourself, ``release_process_group_once_empty(proc.pid, proc=proc)``.
     Windows: the child is bound to this process's owned-children kill-on-close job before it runs,
@@ -1102,8 +1198,8 @@ def spawn_owned(argv, *, purpose: str, **popen_kwargs) -> subprocess.Popen:
     """
     if os.name != "posix":
         return _spawn_owned_windows(argv, popen_kwargs)
-    proc = subprocess.Popen(argv, start_new_session=True, **popen_kwargs)
-    own_process_groups([proc.pid])
+    with registering_spawn() as adopt:
+        proc = subprocess.Popen(argv, start_new_session=True, **adopt, **popen_kwargs)
     register_child(proc.pid, purpose)
     return proc
 

@@ -136,8 +136,8 @@ def _record_calls(monkeypatch):
     from terminal_backends import local as local_mod
 
     calls = []
+    monkeypatch.setattr(registry_mod, "own_process_groups", lambda pgids: calls.append(("own", list(pgids))))
     for mod in (registry_mod, local_mod):
-        monkeypatch.setattr(mod, "own_process_groups", lambda pgids: calls.append(("own", list(pgids))))
         monkeypatch.setattr(mod, "release_process_groups", lambda pgids: calls.append(("release", list(pgids))))
     monkeypatch.setattr("hermes_cli.process_identity.own_process_groups",
                         lambda pgids: calls.append(("own", list(pgids))))

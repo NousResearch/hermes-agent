@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import re
@@ -935,6 +936,12 @@ def bounded_probe_run(
     # detached-spawn: ok — awaited probe; a timeout or failure tree-kills its group (kill_and_drain)
     _popen_kwargs: dict = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {"process_group": 0}
     job = None
+    owned = owned and not IS_WINDOWS
+    spawn_scope = contextlib.nullcontext({})
+    if owned:
+        from hermes_cli.process_identity import registering_spawn, release_process_group_once_empty
+
+        spawn_scope = registering_spawn()  # the probe registers its own group from inside the fork
     try:
         # Windows: contain the probe in a Job Object. `taskkill /T` walks LIVE parent pids, and a
         # Cygwin/MSYS `exec` lets the forked stub exit once the new image runs, so a Git Bash grandchild
@@ -942,20 +949,16 @@ def bounded_probe_run(
         # on windows-latest). KILL_ON_JOB_CLOSE reaches it regardless of ancestry.
         from hermes_cli.local_runtime.processes import spawn_server
 
-        proc, job = spawn_server(
-            list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
-            text=True, encoding="utf-8", errors=errors,
-            env=dict(env) if env is not None else None, cwd=cwd, **_popen_kwargs)
+        with spawn_scope as adopt:
+            proc, job = spawn_server(
+                list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+                text=True, encoding="utf-8", errors=errors,
+                env=dict(env) if env is not None else None, cwd=cwd, **_popen_kwargs, **adopt)
     except Exception:
         if raise_on_spawn_failure:
             raise
         return None
-    owned = owned and not IS_WINDOWS
-    if owned:
-        from hermes_cli.process_identity import own_process_groups, release_process_group_once_empty
-
-        own_process_groups([proc.pid])
     try:
         stdout, stderr = proc.communicate(input=input, timeout=timeout)
     except Exception:

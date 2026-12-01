@@ -392,6 +392,26 @@ class _FakeSupervisor:
         return self.stdin.getvalue().splitlines()
 
 
+class _PipeSupervisor(_FakeSupervisor):
+    """A fake whose control stream is a real pipe: a forked child can write to it, as it does to the
+    real supervisor."""
+
+    def __init__(self):
+        super().__init__()
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(read_fd, False)
+        self._read_fd = read_fd
+        self.stdin = os.fdopen(write_fd, "w", encoding="utf-8")
+        self._seen = ""
+
+    def lines(self):
+        try:
+            self._seen += os.read(self._read_fd, 65536).decode()
+        except BlockingIOError:
+            pass
+        return self._seen.splitlines()
+
+
 @pytest.fixture(autouse=True)
 def _reset_client_state(monkeypatch):
     # The protocol tests below assert the release itself; the idle grace has its own test.
@@ -416,7 +436,7 @@ def all_groups_alive(monkeypatch):
 @pytest.mark.live_system_guard_bypass
 def test_spawn_owned_starts_a_group_leader_registers_it_and_records_the_ledger(monkeypatch):
     """The one way to own a child: own group, handed to the supervisor, recorded in the ledger."""
-    fake = _FakeSupervisor()
+    fake = _PipeSupervisor()
     ledger = []
     monkeypatch.setattr(process_identity, "_spawn_supervisor", lambda: fake)
     monkeypatch.setattr(process_identity, "register_child", lambda pid, purpose: ledger.append((pid, purpose)))
@@ -431,6 +451,21 @@ def test_spawn_owned_starts_a_group_leader_registers_it_and_records_the_ledger(m
     finally:
         _kill(proc.pid)
         proc.wait(timeout=10)
+
+
+def test_a_spawn_that_fails_to_exec_unregisters_what_its_child_registered(monkeypatch):
+    """The child registers before it execs; when the exec then fails, its dead pgid must not stay
+    registered (it could be recycled and killed when this process exits)."""
+    fake = _PipeSupervisor()
+    monkeypatch.setattr(process_identity, "_spawn_supervisor", lambda: fake)
+    with pytest.raises(FileNotFoundError):
+        process_identity.spawn_owned(["/nonexistent/hermes-test-binary"], purpose="unit-test")
+    lines = fake.lines()
+    registered = [ln.split()[1] for ln in lines if ln.startswith("register ")]
+    assert len(registered) == 1, lines
+    assert f"unregister {registered[0]}" in lines
+    assert int(registered[0]) not in process_identity._supervised_pgids
+    assert process_identity._spawns_in_flight == 0
 
 
 def test_register_starts_the_supervisor_once_and_reuses_it(monkeypatch, all_groups_alive):

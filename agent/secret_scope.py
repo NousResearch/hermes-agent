@@ -568,6 +568,7 @@ class LiveSecretScope(Mapping[str, str]):
         scope.provider = provider
         scope.builder = builder
         scope._cell = (None, {})
+        scope._unserved = None  # the builder's file composition once a plugin marks the home: see refresh
         scope._builds = set()
         scope._condition = threading.Condition()
         scope.refresh()
@@ -597,7 +598,18 @@ class LiveSecretScope(Mapping[str, str]):
                 self._condition.notify_all()
 
     def refresh(self):
-        from hermes_secret_routing import publish, bootstrap_generation
+        from hermes_secret_routing import bootstrap_generation, live_bootstrap_env, publish, store_serves_home
+        if not store_serves_home(self.profile_home):
+            # Marked to run elsewhere since it was built: compose it as a fresh build of the home does
+            # (sources and managed values), never asking the store about a home it does not serve.
+            self._unserved = self.builder(self.profile_home)
+            return
+        if self._unserved is not None:
+            # Served again: the backend that ran the home meanwhile may have rewritten its local bootstrap
+            # credentials with the store unchanged. A new bootstrap generation rebuilds the composed cell
+            # and keeps its version comparable for a concurrent reader.
+            live_bootstrap_env(self.profile_home, self.provider)  # before a reader can see the cell served
+            self._unserved = None
         while True:
             snapshot = self.provider.current_snapshot(self.profile_home)
             publish(snapshot, home=self.profile_home, consumer=self._install_snapshot)
@@ -607,8 +619,12 @@ class LiveSecretScope(Mapping[str, str]):
 
     def _maps(self):
         if self.profile_home is not None:
-            self.refresh()
-            return iter((self.layers[0], self._cell[1]))
+            from hermes_secret_routing import store_serves_home
+            unserved = self._unserved
+            if unserved is None or store_serves_home(self.profile_home):
+                self.refresh()
+                unserved = self._unserved
+            return iter((self.layers[0], self._cell[1] if unserved is None else unserved))
         return (layer() if callable(layer) else layer for layer in self.layers)
 
     def __getitem__(self, name):

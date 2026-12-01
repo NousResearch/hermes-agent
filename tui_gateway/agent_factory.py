@@ -601,8 +601,11 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         resolution.runtime["_fallback_notice"] = pre_agent_fallback_notice(
             primary_provider, model, resolution.runtime.get("provider"), resolution.selected_model)
         return resolution.selected_model, resolution.runtime
-    if resolution.runtime.get("source") == "local-runtime":
-        # Live supervisor beat any persisted loopback URL for this identity.
+    from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
+    if (resolution.runtime.get("source") == "local-runtime"
+            or str(requested_provider or "").strip().lower() in LLAMACPP_ALIASES):
+        # The alias names the server that serves it now: the live supervisor's, or a configured
+        # ``providers.llamacpp`` entry's. A row's loopback URL from an earlier boot never replaces it.
         overrides.pop("base_url", None)
     resolution.runtime.update({k: v for k, v in overrides.items() if v})
     if any(overrides.values()):

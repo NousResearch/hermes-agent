@@ -75,6 +75,34 @@ def test_resume_follows_live_managed_port_not_snapshot(local_route):
     assert restored["api_key"] == route["api_key"]
 
 
+def test_resume_follows_a_configured_llamacpp_entry_not_the_rows_loopback_url(monkeypatch):
+    """A ``providers.llamacpp`` entry serves the alias itself: a llama.cpp server of the user's own, or
+    an address that reaches the managed server from where this backend runs. A chat that stored the
+    managed server's loopback URL in an earlier boot follows the entry when it is resumed."""
+    model, entry_url = "Local.Model-Q4_K_M", "http://llama.internal:18434/v1"
+    cfg = {"model": {"provider": "llamacpp", "default": model},
+           "providers": {"llamacpp": {"base_url": entry_url, "key_env": "LLAMA_ENTRY_KEY"}},
+           "local_runtime": {"enabled": False}}
+    monkeypatch.setenv("LLAMA_ENTRY_KEY", "entry-key")
+    monkeypatch.setattr(rp, "load_config", lambda: cfg)
+    monkeypatch.setattr(rp, "_get_model_config", lambda: cfg["model"])
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
+    monkeypatch.setattr(endpoint, "_state_endpoint", lambda: None)  # no managed server is visible here
+    monkeypatch.setattr(endpoint, "resolve_llamacpp_endpoint", lambda **kw: None)
+    row = {"model": model, "model_config": {"gateway_runtime": {
+        "model": model, "provider": "llamacpp", "base_url": "http://127.0.0.1:18434/v1",
+        "api_mode": "chat_completions"}}}
+
+    overrides = server._stored_session_runtime_overrides(row)
+    restored_model, restored = server._resolve_agent_model_runtime(
+        overrides["model_override"], overrides.get("provider_override"))
+
+    assert restored_model == model
+    assert restored["base_url"] == entry_url
+    assert restored["api_key"] == "entry-key"
+
+
 def test_session_info_recovers_identity_from_the_owning_profile(tmp_path, monkeypatch):
     import json
     from pathlib import Path

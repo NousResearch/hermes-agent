@@ -20,6 +20,7 @@ from collections import namedtuple
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from hermes_cli import config as _hermes_config
 from hermes_dir_acl import make_user_dir
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
@@ -669,12 +670,25 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
         # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images
         # natively; returning the multimodal envelope unconditionally tripped HTTP 404/400 at the provider.
         if not _should_route_through_aux_vision():  # envelope carrying the screenshot (not the elements array, so no truncation note)
+            mime, ext = _capture_image_format(cap)
+            embed_b64, embed_w, embed_h, embed_bytes, scale_note = cap.png_b64, v.width, v.height, cap.png_bytes_len, None
+            max_native_dim = _resolve_native_capture_max_dim()
+            if max(v.width, v.height) > max_native_dim and cap.png_b64:
+                with contextlib.suppress(Exception):
+                    raw_in = base64.b64decode(cap.png_b64, validate=False)
+                    shrunk, scale_note = _shrink_capture_for_vision(raw_in, ext, max_dim=max_native_dim)
+                    if scale_note and shrunk is not raw_in:
+                        embed_b64 = base64.b64encode(shrunk).decode("ascii")
+                        embed_bytes = len(shrunk)
+                        embed_w, embed_h = image_dimensions_from_bytes(shrunk) or (v.width, v.height)
+            native_summary = summary if not scale_note else f"{summary}\n  ({scale_note})"
             return {
                 "_multimodal": True,
-                "content": [{"type": "text", "text": summary},
-                            {"type": "image_url", "image_url": {"url": f"data:{_capture_image_format(cap)[0]};base64,{cap.png_b64}"}}],
-                "text_summary": summary,
-                "meta": {"mode": cap.mode, "width": v.width, "height": v.height, "elements": v.total, "png_bytes": cap.png_bytes_len,
+                "content": [{"type": "text", "text": native_summary},
+                            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{embed_b64}"}}],
+                "text_summary": native_summary,
+                "meta": {"mode": cap.mode, "width": embed_w, "height": embed_h, "elements": v.total, "png_bytes": embed_bytes,
+                         **({"native_width": v.width, "native_height": v.height} if (embed_w, embed_h) != (v.width, v.height) else {}),
                          **_present(screenshot_path=v.screenshot_path, elements_file=v.elements_file, bounds_scale=v.bounds_scale)},
             }
         # Decide whether to hand the screenshot to the auxiliary.vision pipeline (text-only result) or keep
@@ -819,9 +833,23 @@ def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
                              "elements_*.json", _MAX_SPILL_FILES,
                              lambda p: p.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"))
 
-# ── auxiliary.vision routing for captured screenshots ───────────────────────
+# ── auxiliary.vision & native 4K bounding for captured screenshots ──────────
 _MAX_VISION_DIM = 1456  # longest image side handed to the aux vision model: full-resolution desktop captures tokenize heavily
 # and can overflow small local-model context windows; ~1456px keeps SOM badges legible while cutting vision latency.
+_MAX_NATIVE_CAPTURE_DIM = 1920  # <= 2000px multi-image dimension limit (preserving prefix cache and token budgets
+# on HiDPI/4K displays while keeping 1080p captures and UI labels crisp).
+
+def _resolve_native_capture_max_dim() -> int:
+    """Max longest-side pixels for native multimodal captures (default 1920, clamped to 256..2000)."""
+    try:
+        raw = ((_hermes_config.load_config_readonly() or {}).get("computer_use") or {}).get("max_native_capture_dim")
+        if raw is not None and not isinstance(raw, bool):
+            val = int(raw)
+            if val >= 256:
+                return min(val, 2000)
+    except (OSError, ValueError, TypeError):
+        pass
+    return _MAX_NATIVE_CAPTURE_DIM
 
 def _shrink_capture_for_vision(raw: bytes, ext: str, max_dim: int = _MAX_VISION_DIM) -> tuple[bytes, Optional[str]]:
     """Downscale encoded image bytes so the longest side is <= max_dim -> ``(bytes, scale_note)``. note is None when
@@ -834,7 +862,8 @@ def _shrink_capture_for_vision(raw: bytes, ext: str, max_dim: int = _MAX_VISION_
         if max(img.size) <= max_dim:
             return raw, None
         (orig_w, orig_h), out = img.size, BytesIO()
-        img.thumbnail((max_dim, max_dim))
+        resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", None)
+        img.thumbnail((max_dim, max_dim), *([resample] if resample is not None else []))
         new_w, new_h = img.size
         img.save(out, format="JPEG" if ext == ".jpg" else "PNG")
         fx, fy = (orig_w / new_w if new_w else 1.0), (orig_h / new_h if new_h else 1.0)

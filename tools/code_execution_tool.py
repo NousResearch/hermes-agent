@@ -41,6 +41,12 @@ SANDBOX_ALLOWED_TOOLS = frozenset([
     "web_search", "web_extract", "read_file", "write_file", "search_files", "patch", "terminal",
 ])
 
+# Names eligible for the opt-in code_execution.extra_allowed_tools config key: the Tool Search
+# bridge, so a script can look up and call any tool in the session's deferred catalog without
+# round-tripping through the model between steps. Anything else in that config list is dropped
+# with a logged warning (see _configured_extra_allowed_tools).
+_EXTRA_ELIGIBLE_TOOLS = frozenset({"tool_search", "tool_describe", "tool_call"})
+
 # Resource limit defaults (overridable via config.yaml → code_execution.*)
 DEFAULT_TIMEOUT = 300        # 5 minutes
 DEFAULT_MAX_TOOL_CALLS = 50
@@ -145,6 +151,15 @@ _TOOL_STUBS = {
     "terminal": ("command: str, timeout: int = None, workdir: str = None",
         '"""Run a shell command (foreground only). Returns dict with "output" and "exit_code"."""',
         '{"command": command, "timeout": timeout, "workdir": workdir}'),
+    "tool_search": ("queries: list, limit: int = 5",
+        '"""Search the deferred tool catalog by capability keywords (one query per capability, never a question). Returns {"results": [{"query", "matches": [{"name", "description"}]}]}. Call tool_describe before tool_call if the schema is unknown."""',
+        '{"queries": queries, "limit": limit}'),
+    "tool_describe": ("names: list",
+        '"""Load full JSON schemas for tool_search matches (exact names). Returns {name: schema}."""',
+        '{"names": names}'),
+    "tool_call": ("calls: list",
+        '"""Invoke deferred tools. calls = [{"name": str, "arguments": dict}, ...], one entry per call (batched, results in order). Approvals and hooks apply as usual."""',
+        '{"calls": calls}'),
 }
 
 
@@ -593,14 +608,50 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
     return json.dumps(result, ensure_ascii=False)
 
 
+def _configured_extra_allowed_tools() -> frozenset:
+    """``code_execution.extra_allowed_tools`` (opt-in additions to SANDBOX_ALLOWED_TOOLS).
+
+    Reads ``_load_config().get("extra_allowed_tools", [])``. A non-list value is ignored
+    whole (logged via ``logger.warning("Ignoring code_execution.extra_allowed_tools=%r
+    (expected a list of strings)", raw)``), returning ``frozenset()`` — same invalid-value
+    posture as ``_get_execution_mode()``. A list value is coerced to ``set(str(n) for n in
+    raw)``; any entries outside ``_EXTRA_ELIGIBLE_TOOLS`` are dropped with a logged warning
+    naming the dropped entries and the eligible set, and the eligible entries are kept.
+    Returns ``frozenset(names & _EXTRA_ELIGIBLE_TOOLS)``.
+    """
+    raw = _load_config().get("extra_allowed_tools", [])
+    if not isinstance(raw, list):
+        logger.warning(
+            "Ignoring code_execution.extra_allowed_tools=%r (expected a list of strings)", raw)
+        return frozenset()
+    names = {str(n) for n in raw}
+    unknown = names - _EXTRA_ELIGIBLE_TOOLS
+    if unknown:
+        logger.warning(
+            "Ignoring unknown/ineligible code_execution.extra_allowed_tools entries: %s (eligible: %s)",
+            sorted(unknown), sorted(_EXTRA_ELIGIBLE_TOOLS))
+    return frozenset(names & _EXTRA_ELIGIBLE_TOOLS)
+
+
+def _effective_sandbox_allowed_tools() -> frozenset:
+    """``SANDBOX_ALLOWED_TOOLS | _configured_extra_allowed_tools()`` — the union happens
+    BEFORE any per-session ``enabled_tools`` intersection, so ``_sandbox_tools_for``'s
+    fail-closed intersection (SECURITY-CLASS-faf9d60580300e16 / #84271) still applies on
+    top of this unioned set; a name present here but absent from the session's own
+    enabled tools is still denied.
+    """
+    return SANDBOX_ALLOWED_TOOLS | _configured_extra_allowed_tools()
+
+
 def _sandbox_tools_for(enabled_tools: Optional[list[str]]) -> frozenset:
     """Tri-state sandbox tool resolution. None → legacy default (every sandbox tool); an
     explicit list (possibly empty) → exact intersection with SANDBOX_ALLOWED_TOOLS, so an
     empty grant denies all rather than broadening to the default
     (SECURITY-CLASS-faf9d60580300e16 / #84271)."""
+    allowed = _effective_sandbox_allowed_tools()
     if enabled_tools is None:
-        return SANDBOX_ALLOWED_TOOLS
-    return frozenset(SANDBOX_ALLOWED_TOOLS & set(enabled_tools))
+        return allowed
+    return frozenset(allowed & set(enabled_tools))
 
 
 def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
@@ -860,6 +911,16 @@ _TOOL_DOC_LINES = [
      "    Foreground only (no background/pty). Returns {\"output\": \"...\", \"exit_code\": N}"),
 ]
 
+# Opt-in extras (tools.code_execution.extra_allowed_tools); kept apart so the default set stays the 7 base tools.
+_EXTRA_TOOL_DOC_LINES = [
+    ("tool_search", "  tool_search(queries: list[str], limit: int = 5)\n"
+     "    Search the deferred tool catalog by capability keywords (one query per capability, never a question). Returns {\"results\": [{\"query\", \"matches\": [{\"name\", \"description\"}]}]}. Call tool_describe before tool_call if the schema is unknown."),
+    ("tool_describe", "  tool_describe(names: list[str])\n"
+     "    Load full JSON schemas for tool_search matches (exact names). Returns {name: schema}."),
+    ("tool_call", "  tool_call(calls: list[dict])\n"
+     "    Invoke deferred tools. calls = [{\"name\": str, \"arguments\": dict}, ...], one entry per call (batched, results in order). Approvals and hooks apply as usual."),
+]
+
 
 def build_execute_code_schema(enabled_sandbox_tools: set | None = None,
                               mode: str | None = None) -> dict:
@@ -869,7 +930,7 @@ def build_execute_code_schema(enabled_sandbox_tools: set | None = None,
         enabled_sandbox_tools = SANDBOX_ALLOWED_TOOLS
     if mode is None:
         mode = _get_execution_mode()
-    tool_lines = "\n".join(doc for name, doc in _TOOL_DOC_LINES if name in enabled_sandbox_tools)
+    tool_lines = "\n".join(doc for name, doc in (_TOOL_DOC_LINES + _EXTRA_TOOL_DOC_LINES) if name in enabled_sandbox_tools)
     if mode == "strict":
         cwd_note = (
             "Scripts run in their own temp dir, not the session's CWD — pass "

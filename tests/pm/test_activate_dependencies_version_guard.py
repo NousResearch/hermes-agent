@@ -40,6 +40,7 @@ def test_boot_keeps_its_own_packages_and_drops_an_inherited_foreign_tree(tmp_pat
         "import importlib.util, json, os, sys; from pathlib import Path\n"
         "from pm.environments import activate_dependencies\n"
         "activate_dependencies(Path(sys.argv[1]))\n"
+        "activate_dependencies(Path(sys.argv[1]))\n"
         "print(json.dumps([importlib.util.find_spec('foreign_only') is None,\n"
         "                  os.environ.get('PYTHONPATH', '').split(os.pathsep), sys.path]))\n"
     )
@@ -53,7 +54,7 @@ def test_boot_keeps_its_own_packages_and_drops_an_inherited_foreign_tree(tmp_pat
     assert unloadable
     assert pythonpath == [repo, ""]
     assert set(own) <= set(path)
-    assert "keeping this interpreter's own packages" in result.stderr
+    assert result.stderr.count("keeping this interpreter's own packages") == 1
 
 
 def test_store_python_refuses_a_generation_built_for_another_python(tmp_path, monkeypatch):
@@ -67,3 +68,10 @@ def test_store_python_refuses_a_generation_built_for_another_python(tmp_path, mo
     with pytest.raises(environments.NoCommittedEnvironment, match=r"built for Python \d+\.\d+, but this process runs"):
         environments.activate_dependencies(root)
     assert str(site) not in sys.path and unresolvable in sys.path
+
+
+def test_a_pyvenv_cfg_that_is_not_utf8_reads_as_an_unknown_version(tmp_path):
+    from pm.environments import _foreign_python
+
+    (tmp_path / "pyvenv.cfg").write_bytes(b"home = C:\\Users\\J\xf6rg\nversion_info = 3.11.0\n")
+    assert _foreign_python(tmp_path) is None

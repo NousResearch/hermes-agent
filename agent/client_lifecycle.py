@@ -10,6 +10,7 @@ from contextlib import suppress
 from typing import Any, Optional
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
+from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.timeouts import get_provider_request_timeout
 from utils import base_url_host_matches, env_float
 
@@ -36,6 +37,11 @@ def _qwen_portal_headers() -> dict:
     }
 
 
+def xai_default_headers() -> dict:
+    from hermes_cli.version_info import hermes_user_agent
+    return {"User-Agent": hermes_user_agent("Hermes-Agent")}
+
+
 # Route-specific default headers; first host match wins (order preserved from the original chain).
 # Builders resolve their module lazily so run_agent keeps its import-time cost and avoids cycles.
 _ROUTE_DEFAULT_HEADERS = (
@@ -48,7 +54,7 @@ _ROUTE_DEFAULT_HEADERS = (
     ("chatgpt.com", lambda self, url: _lazy_attr("agent.codex_headers", "codex_cloudflare_headers")(
         self._client_kwargs.get("api_key", ""), base_url=url)),
     # Covers provider=xai and provider=xai-oauth (api.x.ai).
-    ("x.ai", lambda self, url: _lazy_attr("tools.xai_http", "hermes_xai_default_headers")()),
+    ("x.ai", lambda self, url: xai_default_headers()),
 )
 
 
@@ -61,6 +67,18 @@ def _reset_slot(cache: dict, *, in_use: bool = False) -> None:
 
 def _valid_credential_pair(api_key: Any, base_url: Any) -> bool:
     return bool(isinstance(api_key, str) and api_key.strip() and isinstance(base_url, str) and base_url.strip())
+
+
+def _same_jwt_subject(token_a: str, token_b: str) -> bool:
+    """True when both JWTs carry the same non-empty ``sub`` (same issuing account); unparseable → False."""
+    sub_a, sub_b = _decode_jwt_claims(token_a).get("sub"), _decode_jwt_claims(token_b).get("sub")
+    return bool(sub_a) and sub_a == sub_b
+
+
+def _jwt_expired(token: str) -> bool:
+    """True when a JWT's ``exp`` is in the past; a token without a readable ``exp`` is not provably dead."""
+    exp = _decode_jwt_claims(token).get("exp")
+    return isinstance(exp, (int, float)) and exp <= time.time()
 
 
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
@@ -76,9 +94,10 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
     credential = key_provider if callable(key_provider) else fb_client.api_key
     if fb_api_mode == "anthropic_messages":
         from agent.anthropic_adapter import build_anthropic_client
-        from agent.anthropic_credentials import resolve_anthropic_token, anthropic_route_is_oauth
+        from agent.anthropic_credentials import native_anthropic_fallback_token, anthropic_route_is_oauth
         is_anthropic = fb_provider == "anthropic"
-        effective_key = credential or (resolve_anthropic_token(model=getattr(agent, "model", None)) if is_anthropic else None) or ""
+        effective_key = credential or (native_anthropic_fallback_token(fb_base_url, model=getattr(agent, "model", None))
+                                       if is_anthropic else None) or ""
         agent.api_key = agent._anthropic_api_key = effective_key
         agent._anthropic_base_url = fb_base_url
         agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout)
@@ -105,7 +124,7 @@ class ClientLifecycleMixin:
         from run_agent import _quietly, cleanup_browser, cleanup_vm
 
         def kill_processes() -> None:
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
             owners = getattr(self, "_process_owner_task_ids", ())
@@ -336,7 +355,8 @@ class ClientLifecycleMixin:
 
         def _contains_image(value: Any) -> bool:
             if isinstance(value, dict):
-                return value.get("type") in {"image_url", "input_image"} or any(
+                _part_type = value.get("type")
+                return (isinstance(_part_type, str) and _part_type in {"image_url", "input_image"}) or any(
                     _contains_image(v) for v in value.values()
                 )
             return isinstance(value, list) and any(_contains_image(v) for v in value)
@@ -567,7 +587,10 @@ class ClientLifecycleMixin:
 
     def _adopt_openai_credentials(self, api_key: str, base_url: str, *, reason: str) -> bool:
         """Apply a fresh key/base_url to the OpenAI-style kwargs and rebuild the shared client."""
+        from agent.route_verdicts import reset_route_verdicts_if_moved
+        prior_base_url = self.base_url
         self.api_key, self.base_url = api_key.strip(), base_url.strip().rstrip("/")
+        reset_route_verdicts_if_moved(self, prior_base_url)
         self._sync_client_kwargs_credentials()
         return self._replace_primary_openai_client(reason=reason)
 
@@ -589,11 +612,21 @@ class ClientLifecycleMixin:
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            logger.debug(
-                "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
-            )
-            return False
+            if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
+                # Same account, newer token: a sibling process rotated the shared grant while this
+                # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
+                # An already-expired singleton falls through to the forced refresh below.
+                if not _jwt_expired(singleton_key):
+                    return self._adopt_openai_credentials(
+                        singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
+                        reason="xai-oauth_same_account_adoption",
+                    )
+            else:
+                logger.debug(
+                    "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
+                    "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
+                )
+                return False
         try:
             creds = resolve(force_refresh=force)
         except Exception as exc:
@@ -642,7 +675,10 @@ class ClientLifecycleMixin:
                 )
                 return False
         if self.api_mode == "anthropic_messages":
+            from agent.route_verdicts import reset_route_verdicts_if_moved
+            prior_base_url = self.base_url
             self.api_key, self.base_url = api_key.strip(), base_url.strip().rstrip("/")
+            reset_route_verdicts_if_moved(self, prior_base_url)
             self._anthropic_api_key, self._anthropic_base_url = self.api_key, self.base_url
             self._rebuild_anthropic_client()
             return True
@@ -773,6 +809,8 @@ class ClientLifecycleMixin:
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(base_url)
         prior_api_key, prior_base_url = self.api_key, self.base_url
         prior_client_kwargs = dict(self._client_kwargs)
+        from agent.route_verdicts import apply_route_verdicts, snapshot_route_verdicts
+        prior_verdicts = snapshot_route_verdicts(self)
         self.api_key, self.base_url = api_key, base_url
         self._sync_client_kwargs_credentials()
         # A base-url change moves the route: recompute TLS material and default headers.
@@ -782,6 +820,7 @@ class ClientLifecycleMixin:
             self.api_key, self.base_url = prior_api_key, prior_base_url
             self._client_kwargs.clear()
             self._client_kwargs.update(prior_client_kwargs)
+            apply_route_verdicts(self, prior_verdicts)
             return False
         # Rebind the pool entry id to the adopted key, or the next 429 quarantines the wrong credential.
         try:
@@ -823,10 +862,27 @@ class ClientLifecycleMixin:
         token, base_url = refreshed
         self.api_key = token
         if base_url:
-            self.base_url = base_url.rstrip("/")
+            from agent.route_verdicts import reset_route_verdicts_if_moved
+            prior_base_url, self.base_url = self.base_url, base_url.rstrip("/")
+            reset_route_verdicts_if_moved(self, prior_base_url)
         self._sync_client_kwargs_credentials()
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
+
+    def _token_is_another_pool_seat(self, token: str) -> bool:
+        """``resolve_anthropic_token`` answers with the pool's FIRST available seat, not the one this
+        agent leases: once a rotated-away seat's 401 bench runs out, adopting it would swap the live key
+        for the revoked one and undo the rotation (#138469). Read the store the resolver just read."""
+        leased = getattr(self, "_credential_pool_entry_id", None)
+        if getattr(self, "_credential_pool", None) is None or not leased:
+            return False
+        try:
+            from agent.credential_pool import load_pool
+            seats = load_pool("anthropic").entries()
+        except Exception:
+            logger.debug("Anthropic pool read for credential refresh failed", exc_info=True)
+            return False
+        return any(seat.id != leased and seat.runtime_api_key == token for seat in seats)
 
     def _try_refresh_anthropic_client_credentials(self) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
@@ -853,7 +909,7 @@ class ClientLifecycleMixin:
             logger.debug("Anthropic credential refresh failed: %s", exc)
             return False
         new_token = new_token.strip() if isinstance(new_token, str) else ""
-        if not new_token or new_token == self._anthropic_api_key:
+        if not new_token or new_token == self._anthropic_api_key or self._token_is_another_pool_seat(new_token):
             return False
         with suppress(Exception):
             self._anthropic_client.close()
@@ -943,6 +999,11 @@ class ClientLifecycleMixin:
         if not route_can_serve_model(getattr(self, "provider", None), stripped_base, getattr(self, "model", None)):
             logger.info("Credential %s skipped: its route cannot serve model %s", getattr(entry, "id", "?"), self.model)
             return False
+        if getattr(self, "provider", None) == "anthropic" and base_url_host_matches(str(stripped_base or ""), "azure.com"):
+            from hermes_cli.runtime_provider import anthropic_foundry_entry_ok
+            if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)
+                logger.info("Credential %s skipped: not a key bound to this Foundry endpoint", getattr(entry, "id", "?"))
+                return False
         if actual_route:
             self.api_mode = "chat_completions"
             if hasattr(self, "_transport_cache"):
@@ -957,6 +1018,9 @@ class ClientLifecycleMixin:
             self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
             self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
             self.api_key, self.base_url = runtime_key, stripped_base
+            if route_changed:
+                from agent.route_verdicts import reset_route_verdicts
+                reset_route_verdicts(self)
             return True
         self.api_key, self.base_url = runtime_key, stripped_base
         # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.
@@ -969,8 +1033,13 @@ class ClientLifecycleMixin:
     def _reapply_route_client_config(self, *, route_changed: bool) -> None:
         """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
 
-        Any rebuild that may have moved ``base_url`` must call this or the new endpoint inherits the old config.
+        Any rebuild that may have moved ``base_url`` must call this, or (for code that assigns a
+        refreshed ``base_url`` directly) ``route_verdicts.reset_route_verdicts_if_moved``; otherwise the
+        new endpoint inherits the old config (including the old endpoint's rejection verdicts).
         """
+        if route_changed:
+            from agent.route_verdicts import reset_route_verdicts
+            reset_route_verdicts(self)
         self._client_kwargs.pop("ssl_verify", None)
         self._client_kwargs.pop("ssl_ca_cert", None)
         try:

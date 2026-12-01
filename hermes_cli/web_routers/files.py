@@ -9,6 +9,7 @@ import base64
 import binascii
 import contextlib
 import hashlib
+import importlib
 import logging
 import mimetypes
 import os
@@ -21,15 +22,20 @@ import sys
 import tempfile
 import urllib.parse
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+from agent.file_safety import (
+    HOME_CREDENTIAL_DIRS, HOME_CREDENTIAL_FILES, deny_key, deny_path_under, get_nt_namespace_error,
+    get_write_denied_error, is_write_approval_required, resolved_home_credential_stores,
+)
 from hermes_cli import web_server_file_tickets as file_tickets
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_cli.home_data_layout import SECRET_CACHE_STORES
+from hermes_platform.resolver.git import resolve_usable_git
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access, offline_tree_access
 from hermes_cli.staged_uploads import (
     ensure_profile_subdir, is_staged_upload, removed_on_failure, resolve_upload_home,
@@ -47,12 +53,18 @@ from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
     ManagedFileUpload,
 )
+from utils import atomic_write_bytes, atomic_write_text
+
+# v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes existed.
+_file_safety = importlib.import_module("agent.file_safety")
+hermes_credential_homes = getattr(_file_safety, "hermes_credential_homes", _file_safety._credential_store_dirs)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
 _profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
+_config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 get_hermes_home = late("get_hermes_home", "hermes_cli.config")
 load_config = late("load_config", "hermes_cli.config")
 load_env = late("load_env", "hermes_cli.config")
@@ -76,35 +88,40 @@ _FS_READDIR_HIDDEN = {
 
 # Basenames the managed-files API must never list, read or download: credential
 # stores that become live secrets in the browsable tree the moment an operator
-# points the managed root at HERMES_HOME. Mirrors the canonical guard
-# (agent.file_safety.get_read_block_error / _CREDENTIAL_FILE_NAMES), and is
-# deliberately stricter: config.yaml, .git-credentials and the Google/Bitwarden
-# caches are denied here too. The second guard this comment used to cite,
-# gateway.platforms.base._ROOT_CREDENTIAL_FILES, no longer exists — it was removed
-# with the platform-adapter decomposition, leaving the reference stale.
+# points the managed root at HERMES_HOME. Mirrors the two canonical guards
+# (agent.file_safety.get_read_block_error, gateway.platforms.base
+# ._ROOT_CREDENTIAL_FILES) so the Files tab never lags behind them.
 # These typically contain credentials (API keys, tokens) and exposing them through the dashboard file
 # browser is a security leak — see issue #57505.
 _SENSITIVE_MANAGED_FILE_BASENAMES = frozenset({
     "auth.json", "auth.lock", "credentials", "config.yaml", ".anthropic_oauth.json",
-    "google_token.json", "google_oauth_pending.json", "google_oauth.json",
-    "webhook_subscriptions.json",
+    "google_token.json", "google_client_secret.json", "google_oauth_pending.json", "google_oauth.json",
+    "webhook_subscriptions.json", *HOME_ENV_FILES, "vault.key", "vault.json.enc",
     *(PurePosixPath(store).name for store in SECRET_CACHE_STORES),  # secret caches, Photon sidecar token
-    ".git-credentials",  # git's credential-store cache (file_safety blocks it too)
+    *HOME_CREDENTIAL_FILES,  # ~/.netrc, ~/.npmrc, ~/.git-credentials, ... (file_safety's write guard)
 })
 
-# Directory names whose whole subtree is credential material. Mirrors
-# ``agent.file_safety._READ_DENIED_DIRS`` (mcp-tokens/, browser-profile/, vault/, webapp/),
-# plus ``pairing/``: the browser can descend into subdirs, so a basename-only guard
-# would still expose ``mcp-tokens/<server>.json``; match on ANY path component so the
-# trees are blocked wherever they sit under the root, no HERMES_HOME resolution.
-#
-# Kept as a literal rather than imported: the dashboard must not read agent internals
-# at import time (profile scope). Drift in either direction is caught by
-# tests/hermes_cli/test_web_server_files.py::test_managed_files_guard_is_never_narrower_than_the_canonical_guard
-# — that test is why vault/ and browser-profile/ were missing here for as long as they
-# were: the hand-listed tests in that file snapshot today's names instead of asserting
-# the relationship.
-_SENSITIVE_MANAGED_DIR_NAMES = frozenset({"mcp-tokens", "pairing", "vault", "browser-profile", "webapp"})
+# Directory names whose whole subtree is credential material (the canonical
+# guards deny these as trees: _ROOT_CREDENTIAL_DIRS and the mcp-tokens/ prefix
+# match). The browser can descend into subdirs, so a basename-only guard would
+# still expose ``mcp-tokens/<server>.json``; match the store's components as a run
+# anywhere in the path so the trees are blocked wherever they sit under the root,
+# no HERMES_HOME resolution (``whatsapp/session``, not every ``session`` dir).
+# vault/ is covered by its file names above: a bare ``vault`` component is too
+# common (an Obsidian vault) to hide wherever it appears. A backend migration's
+# backups (and its record beside them) are refused only directly under a Hermes or
+# profile home (_HOME_ONLY_STORES): a project's own ``backend_migration/`` is not one.
+_HOME_ONLY_STORES = ("backend_migration", "backend_migration.json")
+_SENSITIVE_MANAGED_DIR_PARTS = tuple(
+    tuple(PurePosixPath(store).parts)
+    for store in (*CREDENTIAL_STORE_DIRS, "browser-profile", "webapp")
+    if store not in ("vault", *_HOME_ONLY_STORES)
+)
+
+# OS/CLI credential trees (~/.ssh, ~/.aws, ~/.config/gh, ...) as lowercase component
+# sequences, matched as consecutive path components for the same reason: the default
+# managed root is $HOME, and a home-anchored check would miss them under any other root.
+_SENSITIVE_MANAGED_DIR_SEQUENCES = tuple(tuple(d.lower().split("/")) for d in HOME_CREDENTIAL_DIRS)
 
 
 def _is_sensitive_filename(name: str) -> bool:
@@ -120,45 +137,100 @@ def _is_sensitive_filename(name: str) -> bool:
 
 def _is_sensitive_path(path: Path) -> bool:
     """True when the basename is sensitive OR any path component (case-
-    insensitive) is a credential directory.
-
-    Guards BOTH directions: list/read/download (the #57505 exfil surface) AND
-    write/upload/mkdir/delete. The read side existed first and the write side was
-    documented as "handled by the write-path checks" — but those checks are path
-    SHAPE only (``..``, locked_root, must-be-absolute, regular-file, size caps), so
-    nothing stopped the same token from overwriting ``~/.hermes/.env`` with a hostile
-    ``OPENAI_BASE_URL`` (the real key then ships to a third party on the next provider
-    call) or unlinking it outright. A credential store the Files tab refuses to LIST
-    must not be a channel for MUTATING one either.
-
-    SSH writes check both the request and its cwd/home-expanded target before the effect.
-
-    The config editor is unaffected: it saves through ``/api/config`` →
-    ``atomic_config_write`` (the one-writer path), never through these file endpoints.
+    insensitive) is a credential directory. Guards reads (list/read/download,
+    #57505) and, via :func:`_refuse_sensitive_write`, writes (#85387).
     """
     if _is_sensitive_filename(path.name):
         return True
-    return any(part.lower() in _SENSITIVE_MANAGED_DIR_NAMES for part in path.parts)
+    parts = tuple(part.lower() for part in path.parts)
+    return any(
+        parts[i:i + len(seq)] == seq
+        for seq in (*_SENSITIVE_MANAGED_DIR_PARTS, *_SENSITIVE_MANAGED_DIR_SEQUENCES)
+        for i in range(len(parts) - len(seq) + 1)
+    )
 
 
-def _reject_sensitive_write(target) -> None:
-    """Refuse a write/mkdir/delete aimed at credential material.
+def _local_stores() -> tuple[set[str], list[str], list[str]]:
+    """The resolved home credential stores and, case-folded, the Hermes-home-only store paths
+    (``<home>/backend_migration`` and ``.json``, for the active home, the root and every profile home)."""
+    files, dirs = resolved_home_credential_stores()
+    return files, dirs, [os.path.join(str(home), name).casefold()
+                         for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
 
-    409 rather than 404 on the write side: the path resolved and is inside the allowed
-    root, so a 404 would misreport it as missing and send the UI hunting for a file that
-    is right there. The detail names the sanctioned route so a user who genuinely wants
-    to edit settings is not left guessing.
-    """
-    path = Path(target)
+
+def _is_home_only_store(real: str, anchored: list[str]) -> bool:
+    folded = real.casefold()  # without regard to case, as the name checks: a case-insensitive mount opens either
+    return any(folded == store or folded.startswith(store + os.sep) for store in anchored)
+
+
+def _is_local_sensitive_path(
+    path: Path, stores: Optional[tuple[set[str], list[str], list[str]]] = None, real: Optional[str] = None,
+) -> bool:
+    """:func:`_is_sensitive_path`, or *path* (a path on THIS host) resolves to or under a home
+    credential store: names alone miss ``~/.ssh -> ~/keys`` (both ``~/.ssh/id_rsa`` and
+    ``~/keys/id_rsa`` resolve into the store). *stores* lets a directory scan resolve the
+    store locations once (:func:`_local_stores`), and
+    *real* its entries' resolved paths (:func:`_scan_entry_realpath`)."""
     if _is_sensitive_path(path):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{path.name} holds credentials and is not editable from the file "
-                f"browser. Use the Settings/Config editor, or `hermes config`, for "
-                f"config.yaml; manage secrets with `hermes setup`."
-            ),
-        )
+        return True
+    files, dirs, anchored = stores if stores is not None else _local_stores()
+    try:
+        real = real if real is not None else os.path.realpath(path)
+    except (OSError, ValueError):
+        return True  # fail closed: a path that cannot be resolved cannot be cleared
+    return (deny_key(real) in {deny_key(f) for f in files} or any(deny_path_under(real, d) for d in dirs)
+            or _is_home_only_store(real, anchored))
+
+
+def _scan_entry_realpath(base: str, entry: os.DirEntry) -> Optional[str]:
+    """*entry*'s realpath given its directory's (*base*): only a link needs a walk of its own,
+    so a large listing doesn't lstat every component of every entry. None: resolve it. Windows
+    always resolves: a junction is no symlink to ``DirEntry``, but realpath follows it."""
+    return None if entry.is_symlink() or os.name == "nt" else os.path.join(base, entry.name)
+
+
+_LINK_CHAIN_MAX_HOPS = 40  # the kernel's symlink loop limit
+
+
+def _link_chain(start: Path) -> Optional[list[Path]]:
+    """Every path a leaf symlink chain passes through from *start*, or None past the hop bound.
+
+    *start* is listed with its parent canonicalized, each later hop raw and canonicalized: ``d/srv.json``
+    with ``d -> mcp-tokens`` only names the credential dir once ``d`` is resolved."""
+    hops, current = [Path(os.path.realpath(start.parent), start.name)], start
+    for hop in range(_LINK_CHAIN_MAX_HOPS + 1):  # the extra readlink tells a 40-link chain from a longer one
+        try:
+            link = os.readlink(current)
+        except OSError:
+            return hops
+        if hop == _LINK_CHAIN_MAX_HOPS:
+            return None
+        current = Path(os.path.dirname(current), link)
+        hops += (current, Path(os.path.realpath(current.parent), current.name))
+    return None
+
+
+def _refuse_sensitive_write(target: Path, requested: str, root: Optional[Path] = None) -> None:
+    """403 when a write/delete would land on a credential file the read side hides.
+
+    *target* is the resolver's (symlink-resolved) path and *requested* the client's path as sent:
+    a write through a link replaces the file it points at, and a credential name that is itself a
+    link (``config.yaml -> settings-store``) resolves to an ordinary-looking backing file."""
+    requested = requested.strip()  # both resolvers strip it before the lookup: "config.yaml " is config.yaml
+    if requested.lower().startswith("file:"):
+        # The spot editor accepts file: URLs (its resolver already refused a malformed one);
+        # the managed routes take the text verbatim, so a URL they cannot parse stays as sent.
+        with contextlib.suppress(ValueError):
+            requested = _file_url_path(requested)
+    # A credential name in the MIDDLE of a chain (alias.txt -> config.yaml -> settings-store) is neither
+    # the name sent nor the final target, so walk the chain from where the client's path lands.
+    anchor = Path(requested).expanduser()
+    if not anchor.is_absolute():
+        anchor = root.expanduser() / anchor if root is not None else None
+    hops = _link_chain(anchor) if anchor is not None else []
+    if (hops is None or any(_is_sensitive_path(p) for p in (Path(requested), Path(os.path.realpath(target)), *hops))
+            or _is_local_sensitive_path(target)):
+        raise HTTPException(status_code=403, detail="Writing sensitive files is not allowed")
 
 
 _FS_TEXT_SOURCE_MAX_BYTES = 64 * 1024 * 1024
@@ -191,6 +263,23 @@ def _fs_mime_type(path: Path) -> str:
         return _FS_MIME_TYPES[suffix]
     guessed, _ = mimetypes.guess_type(str(path))
     return guessed or "application/octet-stream"
+
+
+def _fs_preview_type_path(requested: str, target) -> PurePath:
+    """The name a preview takes its MIME type and language from: the path as requested, so a
+    ``report.html`` link to an extensionless cache file previews as HTML. A requested name whose
+    extension names no type (``latest``, ``notes.draft``) falls back to the file it resolves to.
+    A ``file:`` URL counts by the native path it names, decoded as the read decoded it (never
+    resolved). Bytes and checks stay on *target*."""
+    requested = str(requested or "").strip()
+    if requested.lower().startswith("file:"):
+        try:
+            requested = _file_url_path(requested)
+        except ValueError:
+            return PurePath(target)
+    alias = PurePath(requested)
+    known = alias.suffix.lower() in _FS_PREVIEW_LANGUAGE_BY_EXT or _fs_mime_type(alias) != "application/octet-stream"
+    return alias if known else PurePath(target)
 
 
 def _fs_looks_binary(data: bytes) -> bool:
@@ -235,7 +324,7 @@ def _fs_regular_file(path: Path, profile_home: Optional[Path] = None) -> tuple[P
         raise HTTPException(status_code=400, detail="Path points to a directory")
     if not stat.S_ISREG(st.st_mode):
         raise HTTPException(status_code=400, detail="Only regular files can be read")
-    if _is_sensitive_path(target):
+    if _is_local_sensitive_path(target):
         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
     return target, st
 
@@ -314,7 +403,7 @@ def _fs_find_git_root(start: Path) -> str | None:
 def _fs_default_cwd(profile: Optional[str] = None) -> str:
     """The host folder a new session or browser terminal of *profile* starts in: its
     ``terminal.cwd`` when that names a folder, else the home folder."""
-    from tools.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
 
     with _profile_scope(profile) as scoped:
         if scoped is None:
@@ -343,6 +432,8 @@ def _fs_default_cwd(profile: Optional[str] = None) -> str:
 
 
 def _fs_git_branch(cwd: str) -> str:
+    if resolve_usable_git() is None:
+        return ""
     try:
         # git emits UTF-8 (branch names, localized "not a git repository" stderr); the locale codec
         # (cp936 on zh-CN Windows) raised inside communicate()'s reader threads on every poll (#83851).
@@ -367,10 +458,14 @@ def _fs_backend(profile: Optional[str] = None):
     which each route answers on its own.
     """
     from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError, get_ssh_workspace_fs
+    from terminal_backends.config import coerce_ssh_remote_cwd
 
+    _fs_profile_home(profile)  # 409 for a profile a plugin runs elsewhere, before its config names a machine to dial
     with _profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
         profile_env = load_env()
+        # The adapter dials outside this scope; map the profile's own Hermes dirs while its home is bound.
+        terminal["cwd"] = coerce_ssh_remote_cwd(terminal.get("cwd"), "ssh")
     for key, env_name in {
         "ssh_host": "TERMINAL_SSH_HOST",
         "ssh_user": "TERMINAL_SSH_USER",
@@ -514,6 +609,8 @@ _MEDIA_PROXY_ALLOWED_HOSTS = (
     "*.fal.media", "*.fal.run",
 )
 _MEDIA_PROXY_TIMEOUT_S = 20.0
+_MEDIA_PROXY_MAX_REDIRECTS = 3
+_MEDIA_PROXY_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 
 def _media_proxy_host_allowed(host: str) -> bool:
@@ -522,6 +619,27 @@ def _media_proxy_host_allowed(host: str) -> bool:
         host == allowed.lstrip("*.") or (allowed.startswith("*.") and host.endswith(allowed[1:]))
         for allowed in _MEDIA_PROXY_ALLOWED_HOSTS
     )
+
+
+async def _media_proxy_get(url: str):
+    """GET ``url``, following up to ``_MEDIA_PROXY_MAX_REDIRECTS`` redirects only while each hop
+    stays on the allowlist (httpx's ``follow_redirects`` would chase a 30x to any host, e.g. a
+    link-local metadata or RFC1918 address). A redirect still pending after the cap is returned
+    as-is and fails the caller's 200 check."""
+    import httpx
+
+    async with httpx.AsyncClient(timeout=_MEDIA_PROXY_TIMEOUT_S, follow_redirects=False) as client:
+        response = await client.get(url)
+        for _ in range(_MEDIA_PROXY_MAX_REDIRECTS):
+            location = response.headers.get("location")
+            if response.status_code not in _MEDIA_PROXY_REDIRECT_CODES or not location:
+                break
+            url = urllib.parse.urljoin(url, location)
+            hop = urllib.parse.urlparse(url)
+            if hop.scheme not in ("http", "https") or not _media_proxy_host_allowed(hop.hostname or ""):
+                raise HTTPException(status_code=403, detail="Image redirect host not allowed")
+            response = await client.get(url)
+    return response
 
 
 @router.get("/api/media/proxy")
@@ -545,11 +663,10 @@ async def proxy_remote_media(url: str, request: Request):
         if Path(parsed.path).suffix and Path(parsed.path).suffix.lower() not in _MEDIA_CONTENT_TYPES:
             raise HTTPException(status_code=415, detail="Unsupported media type")
 
-    import httpx
-
     try:
-        async with httpx.AsyncClient(timeout=_MEDIA_PROXY_TIMEOUT_S, follow_redirects=True) as client:
-            response = await client.get(url)
+        response = await _media_proxy_get(url)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Image fetch failed: {exc}")
 
@@ -677,11 +794,12 @@ def list_managed_files(request: Request, path: Optional[str] = None):
     if not target.is_dir():
         raise HTTPException(status_code=400, detail="Path is not a directory")
 
+    stores, base = _local_stores(), os.path.realpath(target)
     with _io_errors("Directory is not readable", "Could not read directory"), os.scandir(target) as scan:
         entries = []
         for entry in scan:
             entry_path = Path(entry.path)
-            if _is_sensitive_path(entry_path):
+            if _is_local_sensitive_path(entry_path, stores, _scan_entry_realpath(base, entry)):
                 continue
             metadata = _managed_file_entry(policy, entry_path, skip_missing=True)
             if metadata is not None:
@@ -710,7 +828,7 @@ def _managed_readable_file(
         raise HTTPException(status_code=404, detail="File not found")
     if not target.is_file():
         raise HTTPException(status_code=400, detail="Path is not a file")
-    if _is_sensitive_path(target):
+    if _is_local_sensitive_path(target):
         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
     mime_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
     return policy, target, display_path, _MANAGED_FILE_MAX_BYTES, mime_type
@@ -765,7 +883,7 @@ async def _managed_file_response(
             content_disposition_type=content_disposition_type,
             headers={"X-Content-Type-Options": "nosniff"} if media_only else None,
         )
-    _policy, target, _display_path, max_bytes, mime_type = _managed_readable_file(request, path)
+    _policy, target, _display_path, max_bytes, mime_type = await asyncio.to_thread(_managed_readable_file, request, path)
     if media_only and target.suffix.lower() not in _STREAMABLE_MEDIA_EXTENSIONS:
         raise HTTPException(status_code=415, detail="Unsupported media type")
     if not media_only:
@@ -917,10 +1035,7 @@ async def stream_managed_file(
 
 def _managed_write_target(path: str, request: Request, overwrite: bool):
     policy, target, display_path = _resolve_managed_path(path, request, for_write=True)
-    # One seam for upload / upload-stream, so a new managed-write endpoint inherits the
-    # credential guard instead of re-deciding it. mkdir and delete resolve their own
-    # targets and take it directly.
-    _reject_sensitive_write(target)
+    _refuse_sensitive_write(target, path, policy.locked_root)
     if target.exists() and target.is_dir():
         raise HTTPException(status_code=409, detail="A directory already exists at that path")
     if target.exists() and not overwrite:
@@ -941,11 +1056,14 @@ def _managed_write_result(policy, target: Path, display_path: str) -> dict:
 def upload_managed_file(payload: ManagedFileUpload, request: Request):
     policy, target, display_path = _managed_write_target(payload.path, request, payload.overwrite)
     data, _mime_type = _decode_data_url(payload.data_url)
-
     with _mutate_offline(target):
         with _io_errors("File is not writable", "Could not write file"):
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            owner = target.stat() if os.name == "posix" and target.exists() else None
+            atomic_write_bytes(target, data)
+            if owner is not None:  # os.replace swaps in our uid; keep an overwritten file's owner/group
+                with contextlib.suppress(OSError):
+                    os.chown(target, owner.st_uid, owner.st_gid, follow_symlinks=False)  # a swapped-in link: never chown its target
     return _managed_write_result(policy, target, display_path)
 
 
@@ -1009,7 +1127,7 @@ async def upload_managed_file_stream(
 ):
     """Chunked multipart upload: constant memory and no base64 inflation, unlike
     the JSON data-URL endpoint that trips proxy body-size limits on large archives."""
-    policy, target, display_path = _managed_write_target(path, request, overwrite)
+    policy, target, display_path = await asyncio.to_thread(_managed_write_target, path, request, overwrite)
     with _io_errors("File is not writable", "Could not create parent directory"):
         target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1032,9 +1150,7 @@ async def upload_managed_file_stream(
 @router.post("/api/files/mkdir")
 def create_managed_directory(payload: ManagedDirectoryCreate, request: Request):
     policy, target, display_path = _resolve_managed_path(payload.path, request, for_write=True)
-    # mkdir resolves its own target (no overwrite check to share), so it takes the guard
-    # directly rather than through _managed_write_target.
-    _reject_sensitive_write(target)
+    _refuse_sensitive_write(target, payload.path, policy.locked_root)
     if target.exists() and not target.is_dir():
         raise HTTPException(status_code=409, detail="A file already exists at that path")
     with _io_errors("Directory is not writable", "Could not create directory"):
@@ -1045,7 +1161,7 @@ def create_managed_directory(payload: ManagedDirectoryCreate, request: Request):
 @router.delete("/api/files")
 def delete_managed_file(payload: ManagedFileDelete, request: Request):
     policy, target, display_path = _resolve_managed_path(payload.path, request)
-    _reject_sensitive_write(target)
+    _refuse_sensitive_write(target, payload.path, policy.locked_root)
     if policy.locked_root is not None and target == policy.locked_root:
         raise HTTPException(status_code=400, detail="Cannot delete the managed files root")
     if target.parent == target:
@@ -1054,27 +1170,24 @@ def delete_managed_file(payload: ManagedFileDelete, request: Request):
         raise HTTPException(status_code=404, detail="Path not found")
 
     footprint = _deletion_footprint(target) if target.is_dir() and payload.recursive else [target]
-    for descendant in footprint[1:]:
-        _reject_sensitive_write(descendant)
+    if len(footprint) > 1:
+        stores = _local_stores()
+        for descendant in footprint[1:]:
+            if _is_local_sensitive_path(descendant, stores):
+                raise HTTPException(status_code=403, detail="Deleting sensitive files is not allowed")
 
-    def _delete() -> None:
-        # Admission over the whole footprint + the unlink/rmtree are one lifecycle
-        # operation: the registry is keyed per file, so every descendant a live
-        # connection could own is checked under the lock the opener takes (F1/F2).
-        try:
-            with _mutate_offline(footprint, what="delete"):
-                if target.is_dir():
-                    if payload.recursive:
-                        shutil.rmtree(target)
-                    else:
-                        target.rmdir()
+    try:
+        with _mutate_offline(footprint, what="delete"):
+            if target.is_dir():
+                if payload.recursive:
+                    shutil.rmtree(target)
                 else:
-                    target.unlink()
-        except OSError as exc:
-            status_code = 409 if target.is_dir() and not payload.recursive else 500
-            raise HTTPException(status_code=status_code, detail=f"Could not delete path: {exc}")
-
-    _delete()
+                    target.rmdir()
+            else:
+                target.unlink()
+    except OSError as exc:
+        status_code = 409 if target.is_dir() and not payload.recursive else 500
+        raise HTTPException(status_code=status_code, detail=f"Could not delete path: {exc}") from exc
     return {"ok": True, "path": display_path, **_managed_response_meta(policy)}
 
 
@@ -1103,10 +1216,11 @@ _FS_LIST_ERRNO = (
 
 
 def _fs_list_entries(target: Path) -> list[dict[str, Any]]:
-    entries = []
+    entries, stores, base = [], _local_stores(), os.path.realpath(target)
     with os.scandir(target) as scan:
         for entry in scan:
-            if entry.name in _FS_READDIR_HIDDEN or _is_sensitive_path(Path(entry.path)):
+            real = _scan_entry_realpath(base, entry)
+            if entry.name in _FS_READDIR_HIDDEN or _is_local_sensitive_path(Path(entry.path), stores, real):
                 continue
             entries.append({
                 "name": entry.name,
@@ -1122,11 +1236,14 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
     backend = await asyncio.to_thread(_fs_backend, profile)
     if backend is not None:
         try:
-            return await asyncio.to_thread(backend.list_dir, path, _FS_READDIR_HIDDEN)
+            listing = await asyncio.to_thread(backend.list_dir, path, _FS_READDIR_HIDDEN)
         except Exception as exc:
             _raise_fs_backend_error(exc)
+        # Entry paths are the SSH host's own: hide its credential stores as the local scan does.
+        listing["entries"] = [e for e in listing["entries"] if not _is_sensitive_path(PurePosixPath(e["path"]))]
+        return listing
     target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
-    _hosted_fs_read_guard(target, request)
+    await asyncio.to_thread(_hosted_fs_read_guard, target, request)
     try:
         # The scan stats every entry (a network share answers in seconds): off the event loop.
         return {"entries": await asyncio.to_thread(_fs_list_entries, target)}
@@ -1147,19 +1264,20 @@ async def fs_read_text(
     if backend is not None:
         try:
             data, size, target = await asyncio.to_thread(
-                backend.read_bytes,
+                _remote_read_bytes,
+                backend,
                 path,
                 max_bytes=_FS_TEXT_SOURCE_MAX_BYTES,
                 read_limit=_FS_TEXT_PREVIEW_MAX_BYTES,
             )
         except Exception as exc:
             _raise_fs_backend_error(exc)
-        target_path = Path(target)
+        type_path = _fs_preview_type_path(path, target)
         return {
             "binary": _fs_looks_binary(data[:4096]),
             "byteSize": size,
-            "language": _FS_PREVIEW_LANGUAGE_BY_EXT.get(target_path.suffix.lower(), "text"),
-            "mimeType": _fs_mime_type(target_path),
+            "language": _FS_PREVIEW_LANGUAGE_BY_EXT.get(type_path.suffix.lower(), "text"),
+            "mimeType": _fs_mime_type(type_path),
             "path": target,
             "text": data.decode("utf-8", errors="replace"),
             "truncated": size > _FS_TEXT_PREVIEW_MAX_BYTES,
@@ -1169,18 +1287,20 @@ async def fs_read_text(
     target = await _fs_download_path(path, profile, session_id, session=session)
     # The same staged-file exception read-data-url makes under a locked files root.
     if not await asyncio.to_thread(_is_host_file, str(target), profile):
-        _hosted_fs_read_guard(target, request)
-    target, st = _fs_regular_file(target, profile_home)
+        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+    # Off the loop: the credential-store check resolves every guard home's stores.
+    target, st = await asyncio.to_thread(_fs_regular_file, target, profile_home)
     if st.st_size > _FS_TEXT_SOURCE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
     data = await asyncio.to_thread(
         _fs_read_bytes, target, min(st.st_size, _FS_TEXT_PREVIEW_MAX_BYTES),
     )
+    type_path = _fs_preview_type_path(path, target)
     return {
         "binary": _fs_looks_binary(data[:4096]),
         "byteSize": st.st_size,
-        "language": _FS_PREVIEW_LANGUAGE_BY_EXT.get(target.suffix.lower(), "text"),
-        "mimeType": _fs_mime_type(target),
+        "language": _FS_PREVIEW_LANGUAGE_BY_EXT.get(type_path.suffix.lower(), "text"),
+        "mimeType": _fs_mime_type(type_path),
         "path": str(target),
         "text": data.decode("utf-8", errors="replace"),
         "truncated": st.st_size > _FS_TEXT_PREVIEW_MAX_BYTES,
@@ -1197,27 +1317,36 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     temp file and ``os.replace``-d so a crash can't truncate the original.
     Stale-on-disk detection is the client's job (re-read before save). The
     target resolves as ``read-text`` resolves it, ``session_id`` included, so a
-    file saves to the same place it was read from.
+    file saves to the same place it was read from, behind the same guards: the
+    sensitive-file denylist and a locked managed-files root (#95306).
     """
     text = payload.content or ""
+    # Refuse NT namespace paths on raw input: resolving them can initiate SMB auth. Judge the path as
+    # the resolvers read it: stripped, and a file: URL by the path it decodes to.
+    raw = payload.path.strip()
+    if raw.lower().startswith("file:"):
+        with contextlib.suppress(ValueError, OSError):
+            raw = _file_url_path(raw)
+    if get_nt_namespace_error(raw, verb="Write"):
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
     session = await _fs_owned_session(payload.session_id, profile)
     # Save where read-text read: a staged paste or pick on this host, all else on the SSH machine.
     backend = await asyncio.to_thread(_remote_fs_backend, payload.path, profile)
     if backend is not None:
-        # Guard the REQUESTED path and the adapter's EFFECTIVE target: the adapter
-        # resolves and writes in one call, and a relative basename is expanded against
-        # the selected workspace's cwd/home, so the raw request does not name the file
-        # that actually lands (review F3, #134670). ``resolve`` is the same normalization
-        # ``write_text`` performs — validate it before the effect, not the echo after.
-        _reject_sensitive_write(payload.path)
+        # The SSH write replaces the lexical path (mv onto a link swaps the link), so judge that
+        # path exactly as the adapter writes it: stripped, ``~`` and cwd expanded, ``..`` folded.
+        from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
         try:
-            resolve = getattr(backend, "resolve", None)
-            if resolve is not None:
-                effective = await asyncio.to_thread(resolve, payload.path)
-                _reject_sensitive_write(effective)
+            target = backend.normalize(payload.path)
+        except SshWorkspaceFsError as exc:
+            _raise_fs_backend_error(exc)
+        if _is_sensitive_path(Path(target)):
+            raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+        try:
             target, byte_size = await asyncio.to_thread(
                 backend.write_text,
-                payload.path,
+                target,
                 text,
                 max_bytes=_FS_TEXT_WRITE_MAX_BYTES,
             )
@@ -1228,7 +1357,18 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     target = await _fs_download_path(
         payload.path, profile, payload.session_id, session=session, decode_fallback=False, own_sandbox_only=True,
     )
-    _reject_sensitive_write(target)
+    # A relative path resolved against the session's cwd (else the process's), so walk its chain from there.
+    cwd = (session or {}).get("cwd") or "" if payload.session_id is not None else os.getcwd()
+    await asyncio.to_thread(_refuse_sensitive_write, target, payload.path, Path(cwd))
+    # The agent's own write denylist (SSH keys, cloud credential dirs, the runtime's venv) applies here too,
+    # under the requested profile's scope so its own state.db / sessions/ count as protected. A save has
+    # no approval channel, so a path the file tools gate on approval (~/.ssh/config) fails closed.
+    with _config_profile_scope(profile):
+        denied = get_write_denied_error(str(target)) or is_write_approval_required(str(target))
+    if denied:
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    if not await asyncio.to_thread(_is_host_file, str(target), profile):
+        await asyncio.to_thread(_hosted_fs_read_guard, target)
     if len(text.encode("utf-8")) > _FS_TEXT_WRITE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Content too large")
 
@@ -1248,22 +1388,11 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     if not target.parent.is_dir():
         raise HTTPException(status_code=400, detail="Parent directory does not exist")
 
-    def _save() -> None:
-        # Admission + the whole-file replace as one lifecycle operation: no tracked
-        # opener can enter between the live-database check and os.replace (F2).
-        tmp = target.with_name(f".{target.name}.hermes-tmp-{os.getpid()}")
-        try:
-            with _mutate_offline(target):
-                tmp.write_text(text, encoding="utf-8")
-                os.replace(tmp, target)
-        except PermissionError:
-            tmp.unlink(missing_ok=True)
-            raise HTTPException(status_code=403, detail="File is not writable")
-        except OSError as exc:
-            tmp.unlink(missing_ok=True)
-            raise HTTPException(status_code=500, detail=f"Could not write file: {exc}")
+    def save() -> None:
+        with _mutate_offline(target), _io_errors("File is not writable", "Could not write file"):
+            atomic_write_text(target, text, preserve_mode=True)
 
-    await asyncio.to_thread(_save)
+    await asyncio.to_thread(save)
     return {"ok": True, "path": str(target), "byteSize": len(text.encode("utf-8"))}
 
 
@@ -1329,18 +1458,18 @@ async def fs_read_data_url(
     if backend is not None:
         try:
             data, _size, target = await asyncio.to_thread(
-                backend.read_bytes, path, max_bytes=_FS_DATA_URL_MAX_BYTES
+                _remote_read_bytes, backend, path, max_bytes=_FS_DATA_URL_MAX_BYTES
             )
         except Exception as exc:
             _raise_fs_backend_error(exc)
         encoded = base64.b64encode(data).decode("ascii")
-        return {"dataUrl": f"data:{_fs_mime_type(Path(target))};base64,{encoded}"}
+        return {"dataUrl": f"data:{_fs_mime_type(_fs_preview_type_path(path, target))};base64,{encoded}"}
     target = await _fs_download_path(path, profile, session_id, session=session)
     # A browser paste or pick reads back to be sent wherever a locked files root sits: the server
     # wrote it into the profile's own image cache or staged uploads, outside the managed tree.
     if not await asyncio.to_thread(_is_host_file, str(target), profile):
-        _hosted_fs_read_guard(target, request)
-    target, st = _fs_regular_file(target, _fs_profile_home(profile))
+        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+    target, st = await asyncio.to_thread(_fs_regular_file, target, _fs_profile_home(profile))
     if st.st_size > _FS_DATA_URL_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
     # A transcript image is read again on every remount. The browser keeps the body in its own
@@ -1352,7 +1481,8 @@ async def fs_read_data_url(
 
     def _render() -> JSONResponse:
         encoded = base64.b64encode(_fs_read_bytes(target)).decode("ascii")
-        return JSONResponse({"dataUrl": f"data:{_fs_mime_type(target)};base64,{encoded}"}, headers=validators)
+        mime_type = _fs_mime_type(_fs_preview_type_path(path, target))
+        return JSONResponse({"dataUrl": f"data:{mime_type};base64,{encoded}"}, headers=validators)
 
     # Read, encode and render off the event loop: up to 16 MB inline stalls every other request (and /api/ws).
     return await asyncio.to_thread(_render)
@@ -1376,9 +1506,20 @@ def _remote_download_target(backend, path: str) -> tuple[str, int]:
         target, size = backend.inspect_file(path)
     except SshWorkspaceFsError as exc:
         _raise_fs_backend_error(exc)
-    if _is_sensitive_path(Path(target)):
+    # SSH inspect_file realpaths symlinks; guard the requested name too, so
+    # ~/.ssh -> ~/keys cannot make a requested ~/.ssh/id_ed25519 readable.
+    # Judge the spelling inspect_file resolved too: normalize strips whitespace and joins a relative path to the cwd.
+    requested = (PurePosixPath(path), PurePosixPath(backend.normalize(path)))
+    if any(_is_sensitive_path(p) for p in (*requested, PurePosixPath(target))):
         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
     return target, size
+
+
+def _remote_read_bytes(backend, path: str, **limits) -> tuple[bytes, int, str]:
+    """*path* read from the SSH workspace once download's checks pass on the path it resolves to:
+    a link named ``notes.txt`` that points at ``~/.hermes/.env`` is refused before any byte moves."""
+    target, _size = _remote_download_target(backend, path)
+    return backend.read_bytes(target, **limits)
 
 
 def _remote_stream_target(backend, path: str) -> tuple[str, int]:
@@ -1494,8 +1635,8 @@ async def fs_download(
         target, size = await asyncio.to_thread(_remote_download_target, backend, path)
         return _remote_download_response(request, backend, target, size)
     target = await _fs_download_path(path, profile, session_id, session=session)
-    _hosted_fs_read_guard(target, request)
-    target, _st = _fs_regular_file(target, _fs_profile_home(profile))
+    await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+    target, _st = await asyncio.to_thread(_fs_regular_file, target, _fs_profile_home(profile))
     await asyncio.to_thread(_refuse_live_database, target)
     return FileResponse(
         path=str(target),

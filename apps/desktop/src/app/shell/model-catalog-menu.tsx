@@ -1,12 +1,5 @@
 import type { ModelOptionProvider, ModelOptionsResult, ModelPricing } from '@hermes/shared'
-import {
-  DEFAULT_REASONING_EFFORT,
-  planBlocks,
-  sectionAt,
-  splitRecommended,
-  usageLevel,
-  usageTag
-} from '@hermes/shared'
+import { DEFAULT_REASONING_EFFORT, planBlocks, sectionAt, splitRecommended, usageLevel, usageTag } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -75,7 +68,7 @@ import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-c
 import { $defaultReasoningEffort } from '@/store/session'
 import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 
-import { type FastControl, ModelEditSubmenu, resolveFastControl } from './model-edit-submenu'
+import { type DaybreakControl, type FastControl, ModelEditSubmenu, resolveFastControl } from './model-edit-submenu'
 import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-decorations'
 
 // Lets the host dropdown (model-pill, a kanban field trigger, …) hand the panel
@@ -156,18 +149,25 @@ export interface ModelChoice {
 export interface ModelMenuController {
   /** Detached task pickers can edit effort but have no speed write path. */
   allowSpeed?: boolean
+  /** OpenAI Daybreak, one profile-wide switch. Absent on surfaces that can't write it; shown only on
+   *  rows whose `capabilities.daybreak` says this account's catalog lists the model. */
+  daybreak?: DaybreakControl
   /** Restore a model's remembered settings after it is selected. Separate from
    *  `setOptions` because it is one atomic "apply this model's preset" write,
    *  not a user editing one control — surfaces that write through to a session
    *  need to batch it. Values are already capability-gated by the menu. */
   applyPreset: (
     preset: { effort?: string; fast?: boolean; serviceTier?: string },
-    row: { model: string; provider: string }
+    row: { model: string; provider: string },
+    pickToken?: number
   ) => void
+  /** Allocate an ownership token for a model pick so its trailing applyPreset
+   *  can verify no newer pick started on the same surface while it was in flight. */
+  beginSelect?: () => number
   current: ModelChoice
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
-  select: (model: string, provider: string) => Promise<boolean | void> | void
+  select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void> | void
   /** Edit ONE option on a row. `isActive` says whether it's the current model. */
   setOptions: (
     patch: { effort?: string; fast?: boolean; serviceTier?: string },
@@ -438,8 +438,9 @@ export function ModelCatalogMenu({
     // is applied through setOptions below instead.
     const variantFast = !(caps?.fast ?? false) && !!family.fastId
     const targetId = variantFast && preset.fast === true ? family.fastId! : family.id
+    const pickToken = controller.beginSelect?.()
 
-    if ((await controller.select(targetId, provider.slug)) === false) {
+    if ((await controller.select(targetId, provider.slug, pickToken)) === false) {
       return false
     }
 
@@ -459,7 +460,8 @@ export function ModelCatalogMenu({
         effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
         ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
       },
-      { model: family.id, provider: provider.slug }
+      { model: family.id, provider: provider.slug },
+      pickToken
     )
 
     return true
@@ -802,7 +804,7 @@ export function ModelCatalogMenu({
                 <DropdownMenuItem
                   className={cn(
                     catalogGroupLabel,
-                    'group/label flex w-full cursor-pointer items-center gap-1 !bg-transparent focus:!bg-transparent'
+                    'group/label flex w-full cursor-pointer items-center gap-1 !bg-transparent focus:!bg-transparent focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:-outline-offset-2'
                   )}
                   onSelect={event => {
                     event.preventDefault()
@@ -1008,6 +1010,31 @@ interface ModelFamilyRowProps {
   search: string
 }
 
+function rowSpeedSetting(
+  fastControl: FastControl,
+  tier: string | undefined,
+  ultrafastSupported: boolean,
+  labels: { fast: string; ultrafast: string }
+): string | null {
+  if (fastControl.kind === 'none' || !fastControl.on) {
+    return null
+  }
+
+  if (fastControl.kind === 'variant') {
+    return labels.fast
+  }
+
+  if (fastControl.canEnable === false) {
+    return null
+  }
+
+  if (tier === 'ultrafast') {
+    return ultrafastSupported ? labels.ultrafast : null
+  }
+
+  return labels.fast
+}
+
 /** One model family row: the favorite star, the trigger that commits the
  *  model, plus the hover-revealed options submenu. Shared by the Favorites
  *  section and the provider groups, so the two can never paint a model
@@ -1073,6 +1100,8 @@ function ModelFamilyRow({
       ? { kind: 'none' }
       : resolveFastControl(activeId ?? family.id, provider.models ?? [], caps?.fast ?? false, effFast)
 
+  const daybreak = caps?.daybreak ? controller.daybreak : undefined
+
   // Identity on the left, settings on the right. The name and its variant tag
   // (`…-flash`, `…-preview`: WHICH model) lead; fast and effort are how this
   // row is SET, so they sit by the caret that edits them instead of queueing
@@ -1081,11 +1110,11 @@ function ModelFamilyRow({
   // be the same chip on every row, so it shows only on the active model and
   // on a row whose remembered preset chose one.
   const settings = [
-    fastControl.kind !== 'none' && fastControl.on && !(fastControl.kind === 'param' && fastControl.canEnable === false)
-      ? effTier === 'ultrafast'
-        ? t.shell.modelOptions.ultrafast
-        : copy.fast
-      : null,
+    rowSpeedSetting(fastControl, effTier, Boolean(caps?.ultrafast), {
+      fast: copy.fast,
+      ultrafast: t.shell.modelOptions.ultrafast
+    }),
+    daybreak?.on ? t.shell.modelOptions.daybreak : null,
     (caps?.reasoning ?? true) && (isCurrent ? !current.effortPending : Boolean(effEffort))
       ? reasoningEffortLabel(effEffort || defaultEffort, isCurrent ? current.effortWire : undefined)
       : null
@@ -1195,6 +1224,7 @@ function ModelFamilyRow({
       </DropdownMenuSubTrigger>
       <ModelEditSubmenu
         canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
+        daybreak={daybreak}
         defaultEffort={defaultEffort}
         effort={effEffort}
         effortWire={isCurrent ? current.effortWire : undefined}
@@ -1361,12 +1391,10 @@ function groupModels(
   for (const provider of providers) {
     let allFamilies = collapseModelFamilies(provider.models ?? [])
 
-    // The catalog row is a hint, not the authority: an OpenRouter current
-    // model the returned catalog omits must still render and stay selectable,
-    // or the picker has no active-model row at all (#57534). The backend
-    // injects current_model into the row when it can, but the renderer cannot
-    // rely on that — the row may arrive from a cache that predates the switch.
+    // Keep the OpenRouter/custom fallback (#57534), but don't synthesize
+    // Codex choices the backend omitted. The composer still shows the current model.
     if (
+      (provider.slug !== 'openai-codex' || provider.is_user_defined) &&
       catalogProviderMatches(provider, current.provider) &&
       current.model &&
       !allFamilies.some(family => family.id === current.model || family.fastId === current.model)
@@ -1451,7 +1479,10 @@ function nousPricingPoll(data: ModelOptionsResult | undefined, updates: number):
 // current-model pin above, so a pinned custom model lands under "Other models" instead of taking the
 // first pick's "Recommended" heading.
 function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]): ModelFamily[] {
-  const split = splitRecommended(provider, families.map(family => family.id))
+  const split = splitRecommended(
+    provider,
+    families.map(family => family.id)
+  )
 
   if (!split) {
     return families

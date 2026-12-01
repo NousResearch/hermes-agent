@@ -1,8 +1,8 @@
+import type { CommandsCatalogResponse } from '@hermes/shared/gateway-types'
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useEffect } from 'react'
 
-import type { CommandsCatalogResponse } from '../gatewayTypes.js'
 import { t } from '../i18n/runtime.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import type { SlashCatalog } from '../types.js'
@@ -24,7 +24,9 @@ export const loadSlashCatalog = (rpc: GatewayRpc, sid: null | string, setCatalog
       setCatalog({
         canon: r.canon ?? {},
         categories: r.categories ?? [],
+        commands: r.commands ?? {},
         pairs: r.pairs,
+        retired: r.retired ?? {},
         skillCount: r.skill_count ?? 0,
         sub: r.sub ?? {}
       })

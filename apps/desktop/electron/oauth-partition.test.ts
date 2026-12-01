@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { LEGACY_OAUTH_PARTITION, resolveOauthPartition } from './oauth-partition'
+import {
+  connectionOauthPartition,
+  LEGACY_OAUTH_PARTITION,
+  legacyJarHostShared,
+  oauthJarsToClearOnRemoval,
+  resolveOauthPartition
+} from './oauth-partition'
 
 // #92183 — two basic-auth (cookie-flow) gateways registered in the v2
 // connections registry must not share one cookie jar. Chromium cookie jars
@@ -362,4 +368,90 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
     expect(got.startsWith('persist:')).toBe(true)
     expect(got).not.toMatch(/[\s/€]/)
   })
+})
+
+// #98242 — re-adding a removed remote gateway read the old sign-in as live. A
+// connection rides its own jar while secondary and the shared legacy jar while
+// primary, so removal must name both, and touch only its host in the shared one.
+describe('oauthJarsToClearOnRemoval (#98242 stale auth state on re-add)', () => {
+  const own = connectionOauthPartition('conn-a')
+  const legacyHost = { partition: LEGACY_OAUTH_PARTITION, url: 'https://gw.example.com', scope: 'host' }
+  const ownAll = { partition: own, url: 'https://gw.example.com', scope: 'all' }
+
+  it('names its own jar and its host in the legacy jar, primary or secondary alike', () => {
+    for (const primary of ['local', 'conn-a']) {
+      const before = registry(primary, [{ id: 'local', kind: 'local' }, remote('conn-a', 'https://gw.example.com')])
+      const after = registry('local', [{ id: 'local', kind: 'local' }])
+
+      expect(oauthJarsToClearOnRemoval('conn-a', before, after)).toEqual([ownAll, legacyHost])
+    }
+  })
+
+  it('leaves the legacy jar alone when a remaining gateway, Cloud or the Portal on that host rides it', () => {
+    const before = registry('conn-b', [
+      remote('conn-a', 'https://gw.example.com:9119'),
+      remote('conn-b', 'https://gw.example.com:9220')
+    ])
+
+    const after = registry('conn-b', [remote('conn-b', 'https://gw.example.com:9220')])
+    const alone = registry('local', [remote('conn-a', 'https://gw.example.com')])
+    const cloud = registry('local', [{ id: 'cloud-1', kind: 'cloud', url: 'https://gw.example.com/agent' }])
+
+    expect(oauthJarsToClearOnRemoval('conn-a', before, after)).toEqual([
+      { ...ownAll, url: 'https://gw.example.com:9119' }
+    ])
+    expect(oauthJarsToClearOnRemoval('conn-a', alone, cloud)).toEqual([ownAll])
+    expect(
+      oauthJarsToClearOnRemoval('conn-a', alone, registry('local', []), {
+        sharedUrls: ['https://gw.example.com/portal']
+      })
+    ).toEqual([ownAll])
+    // A non-primary oauth gateway on that host has its own jar: the legacy share is still ours.
+    const secondary = registry('local', [remote('conn-c', 'https://gw.example.com:9220')])
+    expect(oauthJarsToClearOnRemoval('conn-a', alone, secondary)).toEqual([ownAll, legacyHost])
+  })
+
+  it('returns nothing for connections that never rode a cookie jar', () => {
+    const reg = registry('local', [
+      remote('tok-1', 'https://gw-t.example.com', { authMode: 'token' }),
+      { id: 'ssh-1', kind: 'ssh', host: 'gw.example.com' },
+      { id: 'cloud-1', kind: 'cloud', url: 'https://agent.nousresearch.com', authMode: 'oauth' },
+      { id: 'local', kind: 'local' },
+      remote('bad', '')
+    ])
+
+    for (const id of ['tok-1', 'ssh-1', 'cloud-1', 'local', 'bad', 'missing']) {
+      expect(oauthJarsToClearOnRemoval(id, reg, reg)).toEqual([])
+    }
+
+    expect(oauthJarsToClearOnRemoval('conn-a', null, null)).toEqual([])
+  })
+})
+
+// A refused request names only its URL: the saved address it is under is that gateway itself,
+// and any other owner of that host's cookies in the legacy jar makes the host shared.
+it('legacyJarHostShared: a request counts every other legacy-jar owner on its host, never its own address', () => {
+  const ticket = 'http://10.0.0.7:9220/api/auth/ws-ticket'
+  const primary = registry('conn-b', [remote('conn-b', 'http://10.0.0.7:9220')])
+
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9220'] })).toBe(false)
+  // A saved v1 remote on another port of that host rides the same jar.
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119'] })).toBe(true)
+  // Seen from the v1 remote, the list's primary on that host is the other owner.
+  expect(legacyJarHostShared('http://10.0.0.7:9119/api/status', primary)).toBe(true)
+  // A gateway with its own jar and an address on another host own nothing here.
+  const others = registry('conn-b', [...primary.connections, remote('conn-c', 'http://10.0.0.7:9300')])
+
+  expect(legacyJarHostShared(ticket, others, { sharedUrls: ['https://portal.example.test'] })).toBe(false)
+})
+
+// Two saved gateways can sit on one host and port, one under a path of the other. A request
+// under the inner one is under both addresses, so "its own address" does not name one gateway.
+it('legacyJarHostShared: a request under two different saved addresses is on a shared host', () => {
+  const ticket = 'http://10.0.0.7:9119/team/api/auth/ws-ticket'
+  const primary = registry('conn-a', [remote('conn-a', 'http://10.0.0.7:9119')])
+
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119/team'] })).toBe(true)
+  // The same gateway saved twice (the list's primary and the v1 remote) is still one owner.
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119/'] })).toBe(false)
 })

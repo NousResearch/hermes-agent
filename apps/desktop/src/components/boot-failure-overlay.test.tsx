@@ -493,4 +493,87 @@ describe('BootFailureOverlay', () => {
       $notifications.set([])
     }
   })
+
+  it('hides Gateway settings and Use local gateway on browser-hosted Webapp remote failures', async () => {
+    const restore = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin })
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      await waitFor(() => expect(screen.queryByRole('button', { name: /repair/i })).toBeNull())
+      expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /gateway settings/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+      expect(screen.queryByText(en.boot.failure.remoteFailureHint)).toBeNull()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restore()
+    }
+  })
+
+  it('hides Gateway settings and Use local gateway on browser-hosted Webapp reauth and cloud-down failures', async () => {
+    const restore = stubDesktop({
+      ...remoteToken,
+      remoteAuthMode: 'oauth',
+      remoteOauthConnected: false,
+      remoteTokenSet: false,
+      remoteUrl: window.location.origin
+    })
+
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      expect(await screen.findByRole('button', { name: /sign out & sign in/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /gateway settings/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+    } finally {
+      cleanup()
+      restore()
+    }
+
+    const restoreCloud = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin })
+    $desktopBoot.set({
+      ...$desktopBoot.get(),
+      error: 'Nous Cloud agent is down (HTTP 503).',
+      isCloudBackendDown: true,
+      statusCode: 503
+    })
+
+    try {
+      render(<BootFailureOverlay />)
+      expect(await screen.findByRole('heading', { name: /Nous Cloud agent is down/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /retry/i })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /gateway settings/i })).toBeNull()
+      expect(screen.queryByRole('button', { name: /use local gateway/i })).toBeNull()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restoreCloud()
+    }
+  })
+
+  it('falls back to window.location.reload() on Webapp Retry when no in-place boot handler is registered', async () => {
+    const reload = vi.fn()
+    const resetBootstrap = vi.fn(async () => ({ ok: true }))
+    const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...window.location, reload }
+    })
+
+    const restore = stubDesktop({ ...remoteToken, remoteUrl: window.location.origin }, { resetBootstrap })
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<BootFailureOverlay />)
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+      expect(resetBootstrap).not.toHaveBeenCalled()
+    } finally {
+      globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+      Object.defineProperty(window, 'location', originalLocation)
+      restore()
+    }
+  })
 })

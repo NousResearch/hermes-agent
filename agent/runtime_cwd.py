@@ -13,6 +13,8 @@ from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any
 
+from hermes_cli._startup_fast import project_root_str
+
 logger = logging.getLogger(__name__)
 
 _UNSET: Any = object()
@@ -22,7 +24,7 @@ _SESSION_CWD: ContextVar = ContextVar("HERMES_SESSION_CWD", default=_UNSET)
 # The package/source root (<root>/agent/runtime_cwd.py). A backend launched from or
 # self-spawned into this tree (desktop default) must never let an os.getcwd() fallback
 # inject this repo's contributor AGENTS.md as project context.
-_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+_PACKAGE_ROOT = Path(project_root_str())
 
 
 def _is_install_tree(p: Path) -> bool:
@@ -67,7 +69,7 @@ def scope_terminal_cwd() -> str:
     active refusal scope must raise, not silently resolve the launch profile's cwd.
     """
     try:
-        from tools.terminal_scope import terminal_env
+        from terminal_backends.terminal_scope import terminal_env
     except ImportError:
         return os.environ.get("TERMINAL_CWD", "")
     return terminal_env("TERMINAL_CWD", "")

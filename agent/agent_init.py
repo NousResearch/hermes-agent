@@ -753,8 +753,8 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
     rung: the facade or native client is already bound and there is no OpenAI client to construct.
     """
     from agent.auxiliary_client import resolve_provider_client
-    _routed_client, _ = resolve_provider_client(
-        agent.provider or "auto", model=agent.model, raw_codex=True)
+    _routed_client, _ = resolve_provider_client(  # the resolved endpoint, else the pool row's wins (#149695)
+        agent.provider or "auto", model=agent.model, raw_codex=True, explicit_base_url=agent.base_url or None)
     if _routed_client is not None:
         from hermes_cli.providers import is_actual_route, normalize_provider
         effective_provider = getattr(_routed_client, "_hermes_aux_effective_provider", "")

@@ -145,12 +145,20 @@ REQUIRED_NAMES: dict[str, str] = {
     # A process that outlives the update reaches these lazily: the Bot Desktop on its next tool call or
     # prompt build, the roster on its next session, the rest on its first message_agent call (the old
     # tools/bot_mode_dm.py imports its siblings inside functions) or the hourly gateway housekeeping.
+    # A process that loaded tools.bot_desktop before the update looks its other children up in the old
+    # folder (its finder has no key for them): status, start, thumbnail, install and the viewer route.
     "tools.bot_delivery_status": "module",  # v0.23.3..v0.23.5: gateway/session_teammate_waits.py:24@v0.23.5
     "tools.bot_desktop": "package",  # v0.21.6..v0.23.5: hermes_cli/profiles.py:1639@v0.23.5
+    "tools.bot_desktop.browser": "module",  # v0.21.6..v0.23.5: tools/bot_desktop/runtime.py:618@v0.23.5
+    "tools.bot_desktop.idle_watch": "module",  # v0.22.6..v0.23.5: tools/bot_desktop/runtime.py:791@v0.23.5
+    "tools.bot_desktop.install": "module",  # v0.21.6..v0.23.5: tui_gateway/methods_display.py:196@v0.23.5
     "tools.bot_desktop.lease": "module",  # v0.21.6..v0.23.5: hermes_cli/subcommands/computer_use_screen.py:13@v0.23.5
     "tools.bot_desktop.placement": "module",  # v0.21.6..v0.23.5: tools/computer_use/cua_backend.py:166@v0.23.5
+    "tools.bot_desktop.resources": "module",  # v0.21.6..v0.23.5: tools/bot_desktop/runtime.py:753@v0.23.5
+    "tools.bot_desktop.rfb_filter": "module",  # v0.21.6..v0.23.5: hermes_cli/web_routers/display.py:146@v0.23.5
     "tools.bot_desktop.runtime": "module",  # v0.21.6..v0.23.5: tools/environments/local.py:905@v0.23.5
     "tools.bot_desktop.sandbox_host": "module",  # v0.21.6..v0.23.5: tools/bot_desktop/runtime.py:338@v0.23.5
+    "tools.bot_desktop.thumbnail": "module",  # v0.21.6..v0.23.5: tui_gateway/methods_display.py:72@v0.23.5
     "tools.bot_failure_reasons": "module",  # v0.21.6..v0.23.5: gateway/hosted_room_discussion.py:221@v0.23.5
     "tools.bot_live_delivery": "module",  # v0.21.6..v0.23.5: tools/bot_mode_dm.py:568@v0.23.5
     "tools.bot_mode_dm_chain": "module",  # v0.23.0..v0.23.5: tools/bot_mode_dm.py:303@v0.23.5
@@ -198,6 +206,10 @@ REQUIRED_NAMES: dict[str, str] = {
     "hermes_cli/update_finish.py": "by-path",  # v0.22.7..v0.23.0: hermes_cli/_update_takeover.py:190@v0.23.0
     "hermes_cli/update_serve_resume.py": "by-path",  # v0.22.7..v0.23.0: hermes_cli/_update_takeover.py:153@v0.23.0
     "scripts/docker_config_migrate.py": "by-path",  # v0.21.6..v0.23.0: docker/stage2-hook.sh:660@v0.23.0
+    # The Bot Desktop runtime loaded before the update runs bash on the launcher path it computed then, and
+    # the launcher takes the wallpaper from its own folder.
+    "tools/bot_desktop/launcher.sh": "copy",  # v0.21.6..v0.23.5: tools/bot_desktop/runtime.py:37,825@v0.23.5
+    "tools/bot_desktop/wallpaper.png": "copy",  # v0.21.6..v0.23.5: tools/bot_desktop/launcher.sh:64@v0.23.5
     "tools/bot_mode_dm.py": "by-path",  # v0.21.6..v0.23.5: the DM runner started by path, tools/bot_relay.py:474@v0.23.5; imported as tools.bot_mode_dm, gateway/run_housekeeping_disk.py:27@v0.23.5
     "tools/skills_sync.py": "by-path",  # v0.21.6..v0.23.0: docker/stage2-hook.sh:767
     # A release takes plugins/platforms/<name>/ for a bundled platform only when the folder holds __init__.py

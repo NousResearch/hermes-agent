@@ -557,11 +557,16 @@ class SecretPinningConformance:
         for kept in caplog.records:
             # Every field a structured collector keeps — the message, its arguments, any ``extra``.
             fields = {name: held for name, held in vars(kept).items() if name != "exc_info"}
-            for text in [kept.getMessage(), *_rendered_texts(fields)]:
+            texts = [kept.getMessage(), *_rendered_texts(fields)]
+            logged, seen = (kept.exc_info[1] if kept.exc_info else None), set()
+            while logged is not None and id(logged) not in seen:  # the logged exception, each chained one:
+                seen.add(id(logged))
+                texts += _rendered_texts({"args": logged.args, **vars(logged)})  # its payload,
+                assert_no_frame_holds(logged, marker)  # and its frames
+                logged = logged.__cause__ or logged.__context__
+            for text in texts:
                 leaked = next((form for form in _plaintext_forms(marker) if form in text), None)
                 assert leaked is None, f"a kept log record holds the value: {text!r}"
-            if kept.exc_info and kept.exc_info[1] is not None:
-                assert_no_frame_holds(kept.exc_info[1], marker)
 
     def test_a_failed_write_from_an_error_handler_leaves_the_callers_bindings_untouched(self, backend):
         """The caller-retry shape: a caller holds the value in its own frame and calls the

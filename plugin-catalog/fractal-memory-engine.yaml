@@ -1,7 +1,7 @@
 name: fractal-memory-engine
 repo: https://github.com/pCwOrM/hermes-fractal-memory
-sha: cb005a5a132c196856d4171d626e273e2c38b1ef
-version: "1.0.3"
+sha: e922eb9bfe30982bb52a3b3f474361c09b34d726
+version: "1.1.0"
 description: >-
   Hierarchical vectorless episodic memory, procedural attractor clustering,
   and O(1) complex coordinate anchoring for Hermes Agent. Eliminates external

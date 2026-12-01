@@ -1409,12 +1409,9 @@ def _stepfun_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]
 
 
 def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
-    model_cfg = _get_model_config_dict()
-    cfg_base_url = cfg_api_key = ""
-    if normalize_provider(str(model_cfg.get("provider", "") or "")) == "anthropic":
-        cfg_base_url = str(model_cfg.get("base_url", "") or "").strip()
-        cfg_api_key = str(model_cfg.get("api_key", "") or "").strip()
-    live = _fetch_anthropic_models(base_url=cfg_base_url or None, api_key=cfg_api_key or None)
+    from hermes_cli.runtime_provider import anthropic_catalog_route
+    route = anthropic_catalog_route(_get_model_config_dict())
+    live = _fetch_anthropic_models(**route)
     curated = list(_PROVIDER_MODELS.get("anthropic", []))
     if not live:
         # A placeholder for the outage, not this account/proxy's catalog: the disk cache must
@@ -1422,7 +1419,7 @@ def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
         return CuratedFallbackModels(curated)
     # The live /v1/models dump lags newly-routed curated aliases (reachable before enumerated):
     # curated first, then live-only extras, so a fresh curated model never disappears.
-    return live if cfg_base_url else _merge_unique(curated, live)
+    return live if route["base_url"] else _merge_unique(curated, live)
 
 
 def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
@@ -1890,6 +1887,9 @@ def _credential_fingerprint(provider: str) -> str:
         except Exception:
             pass
 
+    if provider == "anthropic":  # route extra_headers (anthropic-workspace-id) pick the workspace's catalog
+        from hermes_cli.runtime_provider import anthropic_catalog_headers_identity
+        parts.append(anthropic_catalog_headers_identity(_get_model_config_dict()))
     if provider == "ollama":
         provider_cfg = _get_provider_config_dict("ollama")
         key_env = provider_cfg.get("key_env") or provider_cfg.get("api_key_env") or ""

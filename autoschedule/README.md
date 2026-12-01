@@ -30,6 +30,7 @@ resolves all state through the ACTIVE Hermes home (`autoschedule/paths.py`,
     python -m autoschedule.run_cycle               # one cycle; enqueue + report
     python -m autoschedule.run_cycle --status      # read-only queue overview
     python -m autoschedule.run_cycle --jobs [--limit N]  # read-only job rows + errors
+    python -m autoschedule.run_cycle --health            # the quality gates, one verdict
     python -m autoschedule.run_cycle --install     # create the PAUSED cron job
 
 Example `--status` output (real queue of a home with pending work):
@@ -52,6 +53,11 @@ recent rows (all statuses, priority first) with the job's durable error
 collapsed to one line. On this home the six blocked jobs read
 `No available agents with required skills` — the capacity condition, not a
 data defect.
+
+`--health` runs the repo's own gates over THIS package (ruff check, ruff
+format, the `ty` type-gate) and returns one verdict; a red gate exits non-zero,
+which is the cron-monitor contract. Runner failures (timeout, missing tool)
+fail that gate only — the rest of the verdict stays valid.
 
 ## Gates (all fail-closed by default)
 

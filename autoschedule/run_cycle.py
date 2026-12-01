@@ -214,12 +214,26 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="read-only: list recent jobs (all statuses) with their error, then exit",
     )
     parser.add_argument(
+        "--health",
+        action="store_true",
+        help="run the quality gates (ruff check + format, ty) over the package and report",
+    )
+    parser.add_argument(
         "--limit",
         type=int,
         default=20,
         help="cap for --jobs (default 20)",
     )
     args = parser.parse_args(argv)
+
+    if args.health:
+        from autoschedule.health import format_health, run_health
+
+        report = run_health(sys.executable)
+        print(format_health(report))
+        # The exit code is the monitor's contract, same as a failed cycle:
+        # a red gate must be able to fail the scheduled run.
+        return 0 if report.ok else 1
 
     if args.status:
         from autoschedule.scheduling.job_queue import get_job_queue

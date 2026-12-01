@@ -76,6 +76,15 @@ def test_workspace_header_reaches_every_catalog_page(workspace_server, entry_poi
     assert all(row.get("x-api-key") == "sk-ant-api-fixture" for row in seen)
 
 
+def test_workspace_switch_invalidates_cached_catalog():
+    """Same key and endpoint, another workspace: the cached catalog must not be served."""
+    route = dict(provider="anthropic", base_url="https://api.anthropic.com", api_key="sk-ant-api-fixture")
+    _write_config("https://api.anthropic.com", WORKSPACE, **route)
+    first = models._credential_fingerprint("anthropic")
+    _write_config("https://api.anthropic.com", {"anthropic-workspace-id": "workspace-other"}, **route)
+    assert models._credential_fingerprint("anthropic") != first
+
+
 def test_oauth_long_context_retry_keeps_configured_headers(monkeypatch):
     from agent.anthropic_adapter import _CONTEXT_1M_BETA
 

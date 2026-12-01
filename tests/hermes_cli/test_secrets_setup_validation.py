@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
 from pathlib import Path
 
 from hermes_cli import onepassword_secrets_cli as op_cli
@@ -104,3 +105,21 @@ def test_onepassword_setup_rejected_token_does_not_replace_working_token(
     assert op_cli.cmd_setup(_op_args()) == 1
     assert events == ["whoami"]
     assert op_cli.os.environ["OP_SERVICE_ACCOUNT_TOKEN"] == "working-token"
+
+
+def test_onepassword_candidate_token_probe_runs_without_connect_credentials(monkeypatch):
+    """op prefers OP_CONNECT_* over OP_SERVICE_ACCOUNT_TOKEN: the candidate's whoami child
+    must carry only the candidate, or a working Connect server vouches for a bad token."""
+    monkeypatch.setenv("OP_CONNECT_HOST", "https://connect.invalid")
+    monkeypatch.setenv("OP_CONNECT_TOKEN", "connect-token")
+    seen: dict = {}
+
+    def fake_run(cmd, env=None, **kw):
+        seen.update(env or {})
+        return subprocess.CompletedProcess(cmd, 0, stdout="sa@example\n", stderr="")
+
+    monkeypatch.setattr(op_cli.subprocess, "run", fake_run)
+
+    assert op_cli._op_whoami(Path("op"), "", token_value="candidate") is not None
+    assert seen.get("OP_SERVICE_ACCOUNT_TOKEN") == "candidate"
+    assert not {"OP_CONNECT_HOST", "OP_CONNECT_TOKEN"} & set(seen)

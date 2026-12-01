@@ -393,6 +393,11 @@ def _op_whoami(binary: Path, account: str, *, token_value: str = "") -> Optional
         cmd += ["--account", account]
     # Same allowlist as the fetch path; op itself reads OP_SERVICE_ACCOUNT_TOKEN.
     env = op_src._op_child_env(token_value or os.environ.get(op_src._DEFAULT_TOKEN_ENV, ""))
+    if token_value:
+        # op prefers OP_CONNECT_HOST/OP_CONNECT_TOKEN over a service-account token, so a
+        # candidate probe that kept them would vouch for the Connect server instead.
+        for key in ("OP_CONNECT_HOST", "OP_CONNECT_TOKEN"):
+            env.pop(key, None)
     try:
         res = subprocess.run(
             cmd, env=env, capture_output=True, text=True,

@@ -369,6 +369,12 @@ you instead of acting as if it were signed in. That happens when:
   channel), or the pinned profile doesn't exist.
 - **The cookie database is unreadable or corrupt**: the message names it and the
   SQLite error.
+- **Your browser deletes the copied cookies when it starts on the copy**: it can't
+  decrypt them because the copy's encryption key differs from your own profile's
+  (Chrome's app-bound cookie encryption on Windows does this). Hermes checks the
+  started copy's cookie jar against the snapshot, stops a copy that lost them and
+  says so. To browse signed in there, start your browser with a debugging port and
+  attach it with `/browser connect`.
 
 On macOS and Linux a running Chrome holds `Login Data`, `Login Data For Account`
 and `Web Data` (saved passwords and autofill) with a write lock, but `Cookies`

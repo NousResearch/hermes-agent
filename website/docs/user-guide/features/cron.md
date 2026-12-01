@@ -1012,6 +1012,8 @@ A run in which every tool call was refused before it ran (by a plugin `pre_tool_
 guardrail or scope, or a terminal command the approval policy or a terminal guard refused) is recorded
 as failed automatically. A run where at least one tool ran, or a text-only run, is unchanged; so is a
 call that execution middleware answered without running the tool, since that may be a real result.
+A call whose arguments were not valid JSON is not a refusal either. The failed run's line in
+`cron/usage_audit.jsonl` still records the tokens the model used.
 
 ## Script timeout
 

@@ -128,16 +128,23 @@ def _managed_oauth_env_host(provider: str) -> str:
 
 
 def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
-    """Only official Codex/xAI routes borrow the profile's current OAuth credential.
+    """Only official Codex/xAI/Anthropic OAuth routes borrow the profile's current OAuth credential.
 
     A direct alias can retain the provider label but owns its endpoint/key. Never refresh a
     custom host's credential from the official provider's store (or the reverse).
     """
+    from agent.anthropic_credentials import _is_oauth_token, is_native_anthropic_host
     from hermes_cli.auth import PROVIDER_REGISTRY
 
     if not override or override.get("owns_credentials"):
         return False
     provider = str(override.get("provider") or "")
+    if provider == "anthropic":
+        # A refresh replaces the OAuth access token and revokes the old one; a Console API key
+        # never rotates, so it keeps the keyed fast path.
+        base_url = override.get("base_url") or ""
+        return bool(base_url) and is_native_anthropic_host(base_url) and _is_oauth_token(
+            str(override.get("api_key") or ""))
     if provider not in ("openai-codex", "xai-oauth"):
         return False
     # The managed host is the registry default OR its documented override (HERMES_CODEX_BASE_URL /

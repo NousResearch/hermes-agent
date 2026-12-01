@@ -19,7 +19,8 @@ def requests_sent(tmp_path, monkeypatch):
     monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "launch-bearer")
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     credentials = tmp_path / "credentials"
-    credentials.write_text("[target]\naws_access_key_id=target-key\naws_secret_access_key=target-secret\n", encoding="utf-8")
+    credentials.write_text("".join(f"[{name}]\naws_access_key_id={name}-key\naws_secret_access_key={name}-secret\n"
+                                   for name in ("first", "second")), encoding="utf-8")
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
     monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
     sent = []
@@ -59,9 +60,9 @@ def _request():
 
 @pytest.mark.parametrize(("profile_env", "expected"), [
     ("AWS_BEARER_TOKEN_BEDROCK={name}-bearer\n", "Bearer {name}-bearer"),
-    ("AWS_BEARER_TOKEN_BEDROCK={name}-bearer\nAWS_PROFILE=target\n", "Bearer {name}-bearer"),
-    ("AWS_PROFILE=target\n", "AWS4-HMAC-SHA256 Credential=target-key/"),
-    ("AWS_ACCESS_KEY_ID=target-key\nAWS_SECRET_ACCESS_KEY=target-secret\n", "AWS4-HMAC-SHA256 Credential=target-key/"),
+    ("AWS_BEARER_TOKEN_BEDROCK={name}-bearer\nAWS_PROFILE={name}\n", "Bearer {name}-bearer"),
+    ("AWS_PROFILE={name}\n", "AWS4-HMAC-SHA256 Credential={name}-key/"),
+    ("AWS_ACCESS_KEY_ID={name}-key\nAWS_SECRET_ACCESS_KEY={name}-secret\n", "AWS4-HMAC-SHA256 Credential={name}-key/"),
 ], ids=["bearer-only", "bearer-and-profile", "named-profile", "key-pair"])
 def test_native_client_signs_with_the_served_profiles_own_credential(tmp_path, requests_sent, profile_env, expected):
     """Each served profile builds AnthropicBedrock from its own scope (#146546): its bearer wins over

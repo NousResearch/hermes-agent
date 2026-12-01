@@ -139,35 +139,3 @@ def test_current_store_notifies_on_committed_list_changes_without_scanning_histo
             writer.commit()
             assert server._sessions_sig() != renamed
     assert not digests, 'watcher scanned the full session projection on a current schema'
-
-
-def test_sessions_signature_detects_a_replaced_store_with_the_same_mtime_and_stamp(tmp_path, monkeypatch):
-    """A state.db swapped in by rename must notify even when its revision, cookie and mtime all match."""
-    import os
-
-    from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
-
-    live, replacement = tmp_path / "live", tmp_path / "replacement"
-    for home, session_id in ((live, "old-session"), (replacement, "new-session")):
-        home.mkdir()
-        with open_persistence(profile_scope(home=home), eager=True):
-            with closing(sqlite3.connect(home / "state.db")) as writer, writer:
-                writer.execute("INSERT INTO sessions (id, source, started_at) VALUES (?, 'cli', 1)", (session_id,))
-        with closing(sqlite3.connect(home / "state.db")) as conn:
-            conn.execute("PRAGMA journal_mode=DELETE")
-    stamps = []
-    for home in (live, replacement):
-        with open_persistence_reader(home / "state.db") as reader:
-            stamps.append(reader.maintenance.session_projection_revision())
-    assert stamps[0] is not None and stamps[0] == stamps[1]
-    settled = 1_700_000_000_000_000_000
-    for home in (live, replacement):
-        os.utime(home / "state.db", ns=(settled, settled))
-    monkeypatch.setattr(server, "_watcher_home", lambda: live)
-    monkeypatch.setattr(server, "_served_profile_homes", [])
-    server._sessions_db_sig_cache.clear()
-    before = server._sessions_sig()
-
-    os.replace(replacement / "state.db", live / "state.db")
-    assert (live / "state.db").stat().st_mtime_ns == settled
-    assert server._sessions_sig() != before

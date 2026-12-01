@@ -2112,7 +2112,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
         return entry
 
-    def mark_exhausted_and_rotate(
+    def mark_exhausted_and_rotate(self, **failure: Any) -> Optional[PooledCredential]:
+        """Mark the entry that failed (``_mark_failed_entry``) and rotate to the next usable one; the replacement's
+        token refresh runs outside the pool lock."""
+        with self._lock:
+            plan = self._mark_failed_entry(**failure)
+        return None if plan is None else self._rotate_to(*plan)
+
+    def _mark_failed_entry(
         self,
         *,
         status_code: Optional[int],
@@ -2121,65 +2128,62 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         credential_id: Optional[str] = None,
         failure_reason: Optional[str] = None,
         model: Optional[str] = None, bench: bool = False,
-    ) -> Optional[PooledCredential]:
-        with self._lock:
-            identity_supplied = bool(credential_id or api_key_hint)
-            entry = self._identify_failed_entry(credential_id, api_key_hint)
-            if entry is None and identity_supplied:
-                return self._rotate_unmatched()
-            # A real entry was identified — any prior unmatched streak is stale.
-            self._unmatched_rotation_streak = 0
-            if entry is None:
-                entry = self._current_unlocked() or self._select_unlocked(refresh=False)[0]
-            if entry is None:
-                return None
-            _label = entry.label or entry.id[:8]
-            if self._is_model_scoped_failure(status_code, model, failure_reason, error_context):
-                # A generic Anthropic 429 (per-model rate limit) or a Codex account model
-                # entitlement rejection: bench this model only, the credential stays
-                # available for its siblings.
-                self._cool_down_model(entry, model, error_context, failure_reason=failure_reason)
-                logger.info("credential pool: %s unavailable for model %s; other models stay available", _label, model)
-                self._current_id = None
-                return self._rotation_target(model=model)
-            self._mark_exhausted(entry, status_code, error_context, failure_reason=failure_reason, bench=bench)
-            # A 402/429/401 is a key-level failure, and the same key can back
-            # several entries (an explicit entry plus a ``model_config`` row
-            # auto-seeded from ``model.api_key``). Marking only the first
-            # leaves siblings OK, ``_select_unlocked()`` keeps handing back
-            # the depleted key, and rotation never converges (~2.5 min hang).
-            # Mark every entry sharing the failed key.
-            failed_runtime_key = entry.runtime_api_key
-            siblings: list[PooledCredential] = []
-            if identity_supplied and failed_runtime_key:
-                siblings = [
-                    s for s in self._entries if s.id != entry.id and s.runtime_api_key == failed_runtime_key
-                ]
-                for sibling in siblings:
-                    self._mark_exhausted(
-                        sibling, status_code, error_context, persist=False, failure_reason=failure_reason, bench=bench,
-                    )
-                if siblings:
-                    self._persist()
-            # Re-read the updated entry to log the correct terminal state.
-            updated_entry = self._find(lambda e: e.id == entry.id) or entry
-            if updated_entry.last_status == STATUS_DEAD:
-                logger.warning(
-                    "credential pool: marking %s DEAD (status=%s, reason=%s) — "
-                    "permanently failed, will NOT re-enter rotation until re-auth",
-                    _label, status_code, updated_entry.last_error_reason or "unknown",
-                )
-            else:
-                logger.info("credential pool: marking %s exhausted (status=%s), rotating", _label, status_code)
-                if self.provider == "openai-codex":  # a live 429 outranks a cached early-reopen verdict (#134327)
-                    _record_codex_quota_exhausted(updated_entry)
+    ) -> Optional[tuple[frozenset, Optional[str]]]:
+        """``(entry ids the rotation must skip, model)``, or None when there is nothing to rotate to."""
+        identity_supplied = bool(credential_id or api_key_hint)
+        entry = self._identify_failed_entry(credential_id, api_key_hint)
+        if entry is None and identity_supplied:
+            return self._rotate_unmatched()
+        # A real entry was identified — any prior unmatched streak is stale.
+        self._unmatched_rotation_streak = 0
+        if entry is None:
+            entry = self._current_unlocked() or self._select_unlocked(refresh=False)[0]
+        if entry is None:
+            return None
+        _label = entry.label or entry.id[:8]
+        if self._is_model_scoped_failure(status_code, model, failure_reason, error_context):
+            # A generic Anthropic 429 (per-model rate limit) or a Codex account model
+            # entitlement rejection: bench this model only, the credential stays
+            # available for its siblings.
+            self._cool_down_model(entry, model, error_context, failure_reason=failure_reason)
+            logger.info("credential pool: %s unavailable for model %s; other models stay available", _label, model)
             self._current_id = None
-            # Never re-admit the just-marked entries (#97315): a token sync or a stale quota probe can lift their
-            # bench mid-selection; returning one retries the same failure, giving up strands a healthy sibling.
-            next_entry = self._rotation_target(exclude_ids=frozenset({entry.id, *(s.id for s in siblings)}))
-            if next_entry:
-                logger.info("credential pool: rotated to %s", next_entry.label or next_entry.id[:8])
-            return next_entry
+            return frozenset(), model
+        self._mark_exhausted(entry, status_code, error_context, failure_reason=failure_reason, bench=bench)
+        # A 402/429/401 is a key-level failure, and the same key can back
+        # several entries (an explicit entry plus a ``model_config`` row
+        # auto-seeded from ``model.api_key``). Marking only the first
+        # leaves siblings OK, ``_select_unlocked()`` keeps handing back
+        # the depleted key, and rotation never converges (~2.5 min hang).
+        # Mark every entry sharing the failed key.
+        failed_runtime_key = entry.runtime_api_key
+        siblings: list[PooledCredential] = []
+        if identity_supplied and failed_runtime_key:
+            siblings = [
+                s for s in self._entries if s.id != entry.id and s.runtime_api_key == failed_runtime_key
+            ]
+            for sibling in siblings:
+                self._mark_exhausted(
+                    sibling, status_code, error_context, persist=False, failure_reason=failure_reason, bench=bench,
+                )
+            if siblings:
+                self._persist()
+        # Re-read the updated entry to log the correct terminal state.
+        updated_entry = self._find(lambda e: e.id == entry.id) or entry
+        if updated_entry.last_status == STATUS_DEAD:
+            logger.warning(
+                "credential pool: marking %s DEAD (status=%s, reason=%s) — "
+                "permanently failed, will NOT re-enter rotation until re-auth",
+                _label, status_code, updated_entry.last_error_reason or "unknown",
+            )
+        else:
+            logger.info("credential pool: marking %s exhausted (status=%s), rotating", _label, status_code)
+            if self.provider == "openai-codex":  # a live 429 outranks a cached early-reopen verdict (#134327)
+                _record_codex_quota_exhausted(updated_entry)
+        self._current_id = None
+        # Never re-admit the just-marked entries (#97315): a token sync or a stale quota probe can lift their
+        # bench mid-selection; returning one retries the same failure, giving up strands a healthy sibling.
+        return frozenset({entry.id, *(s.id for s in siblings)}), None
 
     # ---- leases ------------------------------------------------------------
 

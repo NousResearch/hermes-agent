@@ -4,13 +4,14 @@
 multi-entry pool whose other login was cooling. #134327: a stale cached "quota restored" verdict lifted
 the bench a 429 had just written, the no-recovery guard saw the failed entry come back and gave up instead
 of trying the next account. #142473: rotation selected with token refresh deferred, so an expired Codex
-access token was handed out and the retry 401'd again.
+access token was handed out and the retry 401'd again (the refresh now runs outside the pool lock).
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import threading
 import time
 
 import pytest
@@ -83,10 +84,24 @@ def test_429_rotates_past_a_stale_restored_probe_and_stays_rotated(load):
 
 
 def test_unmatched_401_rotation_refreshes_an_expired_codex_token(load, monkeypatch):
-    posts = []
+    posts, lock_free = [], []
+
+    def other_thread_can_take_the_pool_lock() -> bool:
+        got = []
+
+        def take_and_release():
+            got.append(pool._lock.acquire(timeout=5))
+            if got[-1]:
+                pool._lock.release()
+
+        probe = threading.Thread(target=take_and_release)
+        probe.start()
+        probe.join()
+        return got == [True]
 
     def fake_refresh(access_token, refresh_token, **_kw):
         posts.append(refresh_token)
+        lock_free.append(other_thread_can_take_the_pool_lock())  # the POST must not stall every pool consumer
         return {"access_token": _jwt("same", 7200), "refresh_token": refresh_token + "-next"}
 
     monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", fake_refresh)
@@ -95,5 +110,5 @@ def test_unmatched_401_rotation_refreshes_an_expired_codex_token(load, monkeypat
     nxt = pool.mark_exhausted_and_rotate(
         status_code=401, error_context={"reason": "unauthorized"}, api_key_hint="expired-bearer")
 
-    assert nxt is not None and len(posts) == 1
+    assert nxt is not None and len(posts) == 1 and lock_free == [True]
     assert not auth_codex._codex_access_token_is_expiring(nxt.access_token, 0)

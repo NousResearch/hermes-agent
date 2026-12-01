@@ -44,6 +44,7 @@ def _main_model_pin() -> tuple[Optional[str], Optional[str]]:
                 provider = canonical_custom_identity(
                     base_url=str(runtime.get("base_url") or ""),
                     config_provider=str(runtime.get("requested_provider") or ""),
+                    requested=str(runtime.get("requested_provider") or ""),
                 ) or provider
             # No configured entry owns the endpoint (a detected llama-server, an ``ollama``/``vllm``
             # alias): the name the resolver was asked for replays the same route; bare ``custom``

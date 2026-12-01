@@ -251,9 +251,11 @@ class TestPinnedCustomRouteReplays:
         return saved["provider"], runtime
 
     def test_named_custom_entry_pin_replays_its_endpoint_and_key(self, monkeypatch):
+        """Two entries share one URL with different keys: the pin keeps the selected one."""
         provider, runtime = self._pin_and_resolve(monkeypatch, {
             "model": {"default": "local-model", "provider": "custom:omniroute"},
-            "custom_providers": [{"name": "omniroute", "base_url": self.URL, "api_key": "entry-key"}],
+            "custom_providers": [{"name": "other", "base_url": self.URL, "api_key": "other-key"},
+                                 {"name": "omniroute", "base_url": self.URL, "api_key": "entry-key"}],
         })
         assert provider == "custom:omniroute"
         assert (runtime["base_url"], runtime["api_key"]) == (self.URL, "entry-key")

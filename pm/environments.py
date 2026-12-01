@@ -497,8 +497,9 @@ def running_from_selected_environment(project_root: Path) -> bool:
     this process keeps running unchanged while every process booted afterwards swaps onto a
     generation that lacks whatever the foreign interpreter carried.
 
-    activate_dependencies puts the selection's site-packages on sys.path without changing
-    sys.prefix, so sys.path is the signal (the same one ensure_import reads after a sync).
+    activate_dependencies puts the selection's site-packages on sys.path (unless it is built for
+    another Python) without changing sys.prefix, so sys.path is the signal (the same one
+    ensure_import reads after a sync).
     """
     import sys
 
@@ -510,8 +511,8 @@ def running_from_selected_environment(project_root: Path) -> bool:
 
 
 class NoCommittedEnvironment(RuntimeError):
-    """PM's store Python with no committed generation it can load (none, or one built for another
-    Python): it cannot run until the install's selection changes (`hermes pm repair`)."""
+    """PM's store Python found no dependency environment it can load: none is committed, or the
+    selected one is built for another Python. Its callers point at `hermes pm repair`."""
 
 
 def _require_own_dependencies(project_root: Path,
@@ -545,13 +546,17 @@ def _names_path(entry: str, target: Path) -> bool:
         return False
 
 
+_skipped_environments: set[Path] = set()
+
+
 def _skip_foreign_environment(project_root: Path, environment: Path, built: tuple[int, int]) -> None:
     """Keep this interpreter's own packages instead of *environment*, built for another Python.
 
-    Its compiled modules do not load here (a cp314 ``pydantic_core`` under 3.11). A copy of its
-    tree inherited through ``PYTHONPATH`` (a parent on the environment's own Python) is dropped
-    too, or this process and its children would still import it. PM's store Python owns no
-    packages to keep, so it refuses instead.
+    Its compiled modules are built for that Python (a cp314 ``pydantic_core`` does not load under
+    3.11). Its site-packages inherited through ``PYTHONPATH`` (a parent on the environment's own
+    Python) is dropped too, or this process and its children would still import it. PM's store
+    Python owns no packages to keep, so it refuses instead. The warning is logged once per
+    environment per process: a cron worker activates twice.
     """
     import sys
 
@@ -565,6 +570,9 @@ def _skip_foreign_environment(project_root: Path, environment: Path, built: tupl
     mismatch = (f"the dependency environment is built for Python {built[0]}.{built[1]}, "
                 f"but this process runs Python {running[0]}.{running[1]}")
     _require_own_dependencies(project_root, mismatch)
+    if environment in _skipped_environments:
+        return
+    _skipped_environments.add(environment)
     import logging
 
     logging.getLogger(__name__).warning(

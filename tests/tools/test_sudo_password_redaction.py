@@ -103,8 +103,9 @@ def test_a_password_inside_the_new_directory_name_does_not_lose_the_session_cwd(
     _cached_sudo_with_typed_password(tmp_path, monkeypatch)
     tts._set_cached_sudo_password("sudo")
     project = tmp_path / "sudo-project"
-    monkeypatch.setattr("tools.results.get_max_bytes", lambda: 2000)
-    deep = project.joinpath(*["sudo-" + "d" * 200] * 7)  # its cwd line is longer than the capped tail
+    monkeypatch.setattr("tools.results.get_max_bytes", lambda: 1000)
+    # Its cwd line is longer than the capped tail (600 chars), its path under macOS's 1024 PATH_MAX.
+    deep = project.joinpath(*["sudo-" + "d" * 200] * 3)
     deep.mkdir(parents=True)
 
     for target, noise in ((project, ""), (deep, "head -c 3000 /dev/zero | tr '\\0' x; ")):

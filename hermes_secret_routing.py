@@ -317,13 +317,14 @@ def boot_secret_store(home: Path) -> None:
 
 def load_profile_dotenv(loader, **kwargs):
     """Serialize the ordinary loader against snapshot publication, not a second loader."""
-    from hermes_constants import get_process_hermes_home, get_hermes_home, get_hermes_home_override
+    from hermes_constants import (
+        get_hermes_home, get_hermes_home_override, get_process_hermes_home, get_routing_process_hermes_home)
     from agent.secret_scope import is_multiplex_active
     from agent.safe_worker_policy import worker_config_snapshot
     home = Path(kwargs.get("hermes_home") or get_process_hermes_home())
     if worker_config_snapshot() is not None:
         return loader(**kwargs)
-    launch = get_process_hermes_home().resolve()
+    launch = get_routing_process_hermes_home().resolve()  # the loader's own guard: a host mirroring HERMES_HOME pins it
     if (is_multiplex_active() and get_hermes_home_override() is not None
             and (home.resolve() != launch or get_hermes_home().resolve() != launch)):
         return loader(**kwargs)

@@ -7092,7 +7092,7 @@ function openOauthLoginWindow(
 function fetchJsonViaOauthSession(url, options: any = {}) {
   const partition = resolveOauthPartitionForUrl(url)
 
-  const attempt = (): Promise<unknown> =>
+  const attempt = (noteSent: (cookieHeader: string, jar: Electron.Cookies) => void): Promise<unknown> =>
     new Promise((resolve, reject) => {
       const sess = getOauthSessionForUrl(url)
 
@@ -7137,9 +7137,14 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
       // Cookie header still wins, and the mirror never clobbers intent.
       const mirroredCookies = remoteSessionCookies.cookieHeaderFor(partition, url)
 
-      if (mirroredCookies && headerBag.Cookie === undefined && headerBag.cookie === undefined) {
-        headerBag.Cookie = mirroredCookies
+      const explicit = headerBag.Cookie === undefined && headerBag.cookie === undefined ? mirroredCookies || '' : ''
+
+      if (explicit) {
+        headerBag.Cookie = explicit
       }
+
+      // The recovery deletes from and seeds from the jar this attempt used.
+      noteSent(explicit, sess.cookies)
 
       for (const [name, value] of Object.entries(headerBag)) {
         request.setHeader(name, String(value))

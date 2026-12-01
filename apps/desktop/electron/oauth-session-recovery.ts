@@ -2,25 +2,144 @@
  * oauth-session-recovery.ts
  *
  * One cookie-authed request with its recovery: a gate 401 earns one silent
- * re-login and one retry (retryCookie401WithLogin).
+ * re-login and one retry (retryCookie401WithLogin), and session cookies the
+ * gateway provably does not read are deleted instead of counted as a session.
+ *
+ * Why the deletion exists: a gateway's Webapp reads only the cookie names that
+ * carry its own gateway suffix, while an older backend on the same address set
+ * the bare names. After the address moves to the gateway, the old cookies still
+ * look like a session to Desktop, so every sign-in window closed at once and
+ * every request was refused again.
+ *
+ * Proof, not a guess: the request carried an explicit `Cookie` header built by
+ * Desktop from its own mirror, that header named a session access- or
+ * refresh-token cookie, and the gate still answered its own 401
+ * `unauthenticated` / `no_cookie`. A cookie Desktop cannot show it sent (the
+ * network stack may simply not have attached it) proves nothing.
+ *
+ * The deletion is destructive, so a proven name is removed only when all of
+ * these also hold, and anything ambiguous is kept:
+ *   - the jar cookie's `Path` is the refusing gate's own cookie path, read from
+ *     the `login_url` of its 401 (`<mount>/login`): a cookie another mount on
+ *     the same host set is sent here too, and still works there;
+ *   - the jar cookie's value is still the value that was refused: a sign-in
+ *     that finished while the request was pending has replaced it;
+ *   - the jar is the one the refused request itself used, never one looked up
+ *     again when the refusal arrives;
+ *   - no sign-in for this jar is running.
+ * The mirror entry goes only with its jar cookie (or when the jar holds no
+ * such cookie) and only while it still holds the refused value.
  *
  * Kept free of `electron` imports: main.ts injects the request, the mirror and
- * the login window.
+ * the login window; each attempt reports the jar it used.
  */
 
+import { readJsonErrorBody, readStatusCode } from './api-transport'
+import { isSessionTokenCookieName } from './connection-config'
 import { retryCookie401WithLogin } from './oauth-rest-request'
 import { originKeyFor, type RemoteSessionCookieStore } from './remote-session-cookies'
 
+interface JarCookie {
+  domain?: string
+  name: string
+  path?: string
+  secure?: boolean
+  value?: string
+}
+
+export interface SessionCookieJar {
+  get(filter: { url: string }): Promise<JarCookie[]>
+  remove(url: string, name: string): Promise<void>
+}
+
 export interface SessionCookieRecoveryDeps<T> {
-  /** One network attempt. */
-  attempt: () => Promise<T>
+  /**
+   * One network attempt. It reports the jar of the session it used, with the
+   * `Cookie` header it attached from the mirror ('' when the caller supplied
+   * its own or none was sent).
+   */
+  attempt: (noteSent: (cookieHeader: string, jar: SessionCookieJar) => void) => Promise<T>
   log: (message: string) => void
   /** The silent re-login for a refused request; rejects when it did not sign in. */
   login: (origin: string) => Promise<unknown>
   /** True while a sign-in for this jar and origin is in flight. */
   loginRunning: (origin: string) => boolean
-  mirror: Pick<RemoteSessionCookieStore, 'clear'>
+  mirror: Pick<RemoteSessionCookieStore, 'clear' | 'forget' | 'recordFromJar'>
   partition: string
+}
+
+/** The session-token cookies in a `Cookie` header Desktop built, name to value. */
+function sessionCookiesIn(cookieHeader: string): Map<string, string> {
+  const sent = new Map<string, string>()
+
+  for (const pair of cookieHeader.split(';')) {
+    const eq = pair.indexOf('=')
+    const name = (eq < 0 ? pair : pair.slice(0, eq)).trim()
+
+    if (eq > 0 && isSessionTokenCookieName(name)) {
+      sent.set(name, pair.slice(eq + 1).trim())
+    }
+  }
+
+  return sent
+}
+
+/**
+ * The session cookies this refusal proves the gateway does not read: the ones
+ * Desktop sent explicitly on a request the gate answered with its own 401
+ * `unauthenticated` / `no_cookie`.
+ */
+export function unreadSessionCookieNames(error: unknown, sentCookieHeader: string): string[] {
+  const body = readStatusCode(error) === 401 ? readJsonErrorBody(error) : null
+
+  if (!sentCookieHeader || body?.error !== 'unauthenticated' || body.reason !== 'no_cookie') {
+    return []
+  }
+
+  return [...sessionCookiesIn(sentCookieHeader).keys()]
+}
+
+/**
+ * The `Path` the refusing gate gives its own cookies, from the `login_url` of
+ * its 401 (`<mount>/login`, optionally `?next=...`): the mount, or `/` at the
+ * root. Null when the body does not have that shape.
+ */
+function gateCookiePath(error: unknown): null | string {
+  const loginUrl = readJsonErrorBody(error)?.login_url
+  const mount = typeof loginUrl === 'string' ? /^((?:\/[^/?#]+)*)\/login(?:\?.*)?$/.exec(loginUrl) : null
+
+  return mount ? mount[1] || '/' : null
+}
+
+/** Removes the refused cookies from the jar that sent them; returns how many jar cookies went. */
+async function removeUnread(
+  jar: SessionCookieJar,
+  url: string,
+  sent: Map<string, string>,
+  gatePath: string,
+  forget: (name: string, value: string) => void
+): Promise<number> {
+  const held = (await jar.get({ url })).filter(cookie => sent.has(cookie.name))
+  let removed = 0
+
+  for (const [name, value] of sent) {
+    const sameName = held.filter(cookie => cookie.name === name)
+    const doomed = sameName.filter(cookie => (cookie.path || '/') === gatePath && cookie.value === value)
+
+    for (const cookie of doomed) {
+      const host = String(cookie.domain || new URL(url).hostname).replace(/^\./, '')
+
+      await jar.remove(`${cookie.secure ? 'https' : 'http'}://${host}${cookie.path || '/'}`, name)
+      removed += 1
+    }
+
+    // The mirror stays in step with the jar: a cookie that was kept stays mirrored.
+    if (doomed.length || !sameName.length) {
+      forget(name, value)
+    }
+  }
+
+  return removed
 }
 
 export function requestWithSessionCookieRecovery<T>(
@@ -30,8 +149,41 @@ export function requestWithSessionCookieRecovery<T>(
 ): Promise<T> {
   const origin = originKeyFor(url) ?? url
   const { mirror, partition } = deps
+  // The jar the latest attempt sent from; the post-login seed reads the same one.
+  let usedJar: SessionCookieJar | undefined
 
-  return deps.attempt().catch(error =>
+  const attempt = async (): Promise<T> => {
+    let sentCookieHeader = ''
+    let sentFrom: SessionCookieJar | undefined
+
+    try {
+      return await deps.attempt((header, jar) => {
+        sentCookieHeader = header
+        sentFrom = usedJar = jar
+      })
+    } catch (error) {
+      const gatePath = unreadSessionCookieNames(error, sentCookieHeader).length ? gateCookiePath(error) : null
+
+      // A request that joins a running sign-in must not delete cookies under it.
+      if (gatePath && sentFrom && !deps.loginRunning(origin)) {
+        try {
+          const removed = await removeUnread(sentFrom, url, sessionCookiesIn(sentCookieHeader), gatePath, (name, value) =>
+            mirror.forget(partition, url, name, value)
+          )
+
+          if (removed) {
+            deps.log(`Removed ${removed} session cookie(s) the gateway at ${new URL(url).host} does not read.`)
+          }
+        } catch (removeError) {
+          deps.log(`Removing unread session cookies failed: ${(removeError as Error)?.message || removeError}`)
+        }
+      }
+
+      throw error
+    }
+  }
+
+  return attempt().catch(error =>
     retryCookie401WithLogin(error, options, {
       // One burst shares one clear: a joiner must not wipe the mirror the
       // running window is about to fill.
@@ -50,8 +202,16 @@ export function requestWithSessionCookieRecovery<T>(
 
           throw reloginError
         }
+
+        // The retry must carry what the sign-in left in the jar: a valid cookie
+        // then recovers, and one the gateway does not read is proven unread.
+        try {
+          mirror.recordFromJar(partition, origin, await usedJar?.get({ url: origin }))
+        } catch (seedError) {
+          deps.log(`Remote session cookie mirror capture failed: ${(seedError as Error)?.message || seedError}`)
+        }
       },
-      retry: deps.attempt
+      retry: attempt
     })
   )
 }

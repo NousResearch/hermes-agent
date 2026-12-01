@@ -813,7 +813,7 @@ class TestNormalizeUrlForRequestEdgeCases:
 
     def test_urlsplit_value_error_returns_raw(self):
         """When urlsplit raises ValueError, raw input is returned."""
-        with patch("tools.url_safety.urlsplit", side_effect=ValueError("bad")):
+        with patch("utils.url_safety.urlsplit", side_effect=ValueError("bad")):
             assert normalize_url_for_request("https://example.com") == "https://example.com"
 
     def test_idna_unicode_error_falls_back(self):
@@ -937,7 +937,7 @@ class TestIsAlwaysBlockedUrlEdgeCases:
 
     def test_unexpected_error_returns_false(self):
         """Unexpected exceptions don't claim always-blocked status."""
-        with patch("tools.url_safety.urlparse", side_effect=RuntimeError("boom")):
+        with patch("utils.url_safety.urlparse", side_effect=RuntimeError("boom")):
             assert is_always_blocked_url("http://example.com/") is False
 
     def test_empty_hostname_blocked_as_ambiguous_authority(self):
@@ -962,7 +962,7 @@ class TestIsSafeUrlEdgeCases:
         with patch("socket.getaddrinfo", return_value=[
             (2, 1, 6, "", ("192.168.1.1", 0)),
         ]):
-            with patch("tools.url_safety.logger") as mock_logger:
+            with patch("utils.url_safety.logger") as mock_logger:
                 assert is_safe_url("http://router.local") is True
                 mock_logger.debug.assert_called()
 
@@ -971,7 +971,7 @@ class TestIsSafeUrlEdgeCases:
         with patch("socket.getaddrinfo", return_value=[
             (2, 1, 6, "", ("198.18.0.23", 0)),
         ]):
-            with patch("tools.url_safety.logger") as mock_logger:
+            with patch("utils.url_safety.logger") as mock_logger:
                 assert is_safe_url("https://multimedia.nt.qq.com.cn/download") is True
                 mock_logger.debug.assert_called()
 
@@ -992,7 +992,7 @@ class TestIsSafeUrlEdgeCases:
 
     def test_unsupported_scheme_logs_warning(self):
         """Unsupported scheme logs a warning."""
-        with patch("tools.url_safety.logger") as mock_logger:
+        with patch("utils.url_safety.logger") as mock_logger:
             assert is_safe_url("ftp://example.com/file") is False
             mock_logger.warning.assert_called()
 
@@ -1025,15 +1025,15 @@ class TestAsyncIsSafeUrlExtra:
 class TestAllowsPrivateIpResolution:
     def test_trusted_hostname_https(self):
         """Trusted hostname with HTTPS scheme is allowed."""
-        from tools.url_safety import _allows_private_ip_resolution
+        from utils.url_safety import _allows_private_ip_resolution
         assert _allows_private_ip_resolution("multimedia.nt.qq.com.cn", "https") is True
 
     def test_trusted_hostname_http(self):
         """Trusted hostname with HTTP scheme is NOT allowed."""
-        from tools.url_safety import _allows_private_ip_resolution
+        from utils.url_safety import _allows_private_ip_resolution
         assert _allows_private_ip_resolution("multimedia.nt.qq.com.cn", "http") is False
 
     def test_untrusted_hostname(self):
         """Untrusted hostname is NOT allowed."""
-        from tools.url_safety import _allows_private_ip_resolution
+        from utils.url_safety import _allows_private_ip_resolution
         assert _allows_private_ip_resolution("example.com", "https") is False

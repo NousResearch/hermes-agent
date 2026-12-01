@@ -598,7 +598,7 @@ if not _pm_repair:
             )
             if os.name == "nt":
                 # Not a bare subprocess.call: the child must keep the launcher's job (see helper).
-                from hermes_cli.venv_sync import call_relaunched
+                from hermes_cli.update_lock import call_relaunched
 
                 raise RelaunchExit(call_relaunched(_command))
             os.execv(str(_launch_python), _command)

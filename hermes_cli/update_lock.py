@@ -1407,6 +1407,38 @@ def new_kill_on_close_job(limit_flags: int) -> int:
     return job
 
 
+def call_relaunched(command: list[str]) -> int:
+    """Windows: ``subprocess.call(command)`` for a relaunch, in a job like the one hermes.exe gave us.
+
+    The launcher runs this interpreter in a KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK job, so a plain
+    child silently breaks away into the nearest enclosing job that forbids silent breakaway (an IDE or
+    agent host, the Multica daemon, the logon session). A process whose own job lacks breakaway cannot
+    spawn with CREATE_BREAKAWAY_FROM_JOB, so a relaunched client's detached gateway start failed with
+    WinError 5 (``windows_breakaway_unavailable``) where an un-relaunched one succeeds. An identical job
+    restores what the launcher gives an un-relaunched interpreter (detached spawns work, plain children
+    still escape) and its lifetime: the handle is never closed, so the child ends with this process. If
+    the job cannot be made, the child runs unbound, exactly as ``subprocess.call`` runs it.
+
+    Here, not in ``venv_sync``: the post-restore relaunch (``_early_recovery.relaunch_after_restore``)
+    runs from the recovery closure, which carries this module and not ``venv_sync``.
+    """
+    try:
+        job = new_kill_on_close_job(0x1000)  # JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, as the launcher sets
+    except OSError:
+        job = None
+    with subprocess.Popen(command, creationflags=CREATE_SUSPENDED if job else 0) as proc:
+        try:
+            if job:
+                with suppress(OSError):  # a refusal leaves it unbound, as subprocess.call runs it
+                    assign_to_job(job, proc)
+                resume_suspended_child(proc)
+            # health: allow HX006 -- unbounded by design: the child is this launch's client, as under subprocess.call
+            return proc.wait()
+        except BaseException:
+            proc.kill()
+            raise
+
+
 def holds_checkout_lock(install_root: Path | str | None = None) -> bool:
     """True when this process holds (or joined) the checkout lock: it IS the running update."""
     return _HELD is not None and os.path.realpath(_HELD["path"]) == os.path.realpath(checkout_lock_path(install_root))

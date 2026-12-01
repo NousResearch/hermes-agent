@@ -18,15 +18,21 @@ import re
 # template's backtick, the enclosing literal's ``)``/``}``) carries no secret.
 _NAME_PATH = r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*"
 # ``$(…)`` counts only when it runs a command that fetches the secret from elsewhere: the
-# arguments of ``$(printf ab-cd-ef)`` / ``$(echo …)`` ARE the value.
+# arguments of ``$(printf ab-cd-ef)`` / ``$(echo …)`` ARE the value. A reader's arguments name
+# a path or item only: a redirect, pipe, separator or nested substitution
+# (``$(cat <<<ab-cd-ef)``, ``$(cat <(echo …))``) can feed it a literal, so those mask.
 _SECRET_READER = r"(?:cat|op|pass|gopass|gcloud|gh|vault|security|secret-tool|printenv)(?![\w.-])"
+_READER_ARGS = r"[^()<>|&;$`\r\n]{0,120}"
+# A template expression is a reference only when its body is a variable path (Helm's
+# ``.Values.key``, filters ``| b64enc``); a quoted literal ``{{ 'ab-cd-ef' }}`` is the value.
+_TEMPLATE_BODY = rf"\s*\.?{_NAME_PATH}(?:\s*\|\s*{_NAME_PATH})*\s*"
 _REFERENCE_VALUE_RE = re.compile(
     rf"(?:(?P<name>\\?\$\{{(?:env:)?{_NAME_PATH}\}}"  # ${VAR}, ${env:VAR}, ${opts.key}, n8n ${$env.KEY}
     r"|\$[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*"  # $API_KEY, PowerShell $env:KEY
     r"|\{[A-Za-z_][\w.]*\}|%(?:\([A-Za-z_]\w*\))?s|%[A-Z_][A-Z0-9_]*%"  # f-string {token}, %s, %API_KEY%
     r"|(?:\$env|process\.env|import\.meta\.env)\.[A-Za-z_]\w*)"
-    rf"|\$\({_SECRET_READER}(?:[ \t][^()\r\n]{{0,120}})?\)|\$\({_SECRET_READER}"  # $(cat key.txt); bare ``$(cat``
-    r"|\{\{(?:[^{}\r\n]{1,128}\}\}|[\w.$-]{0,64})|<[A-Za-z][\w.-]*>"  # {{ secrets.KEY }}, <token>
+    rf"|\$\({_SECRET_READER}(?:[ \t]{_READER_ARGS})?\)|\$\({_SECRET_READER}"  # $(cat key.txt); bare ``$(cat``
+    rf"|\{{\{{(?:{_TEMPLATE_BODY}\}}\}}|\.?(?:{_NAME_PATH})?)|<[A-Za-z][\w.-]*>"  # {{ secrets.KEY }}, <token>
     r")[`)\]},;]*"
 )
 _ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{8,}")

@@ -498,8 +498,16 @@ export interface VoiceToggleResponse {
 }
 
 export interface VoiceRecordResponse {
+  call?: string
   status?: 'busy' | 'recording' | 'stopped'
   text?: string
+}
+
+export interface VoiceCallResponse {
+  active?: boolean
+  holder?: string
+  status?: 'active' | 'busy' | 'ended' | 'idle'
+  stop_phrases?: string[]
 }
 
 // ── Wake word ────────────────────────────────────────────────────────

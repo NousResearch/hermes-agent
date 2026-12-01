@@ -3161,8 +3161,23 @@ export type VoiceRecordAction = 'start' | 'stop'
 export interface VoiceRecordResult {
   status: VoiceRecordStatus
   reason?: string | null
+  call?: string | null
 }
 export type VoiceRecordStatus = 'recording' | 'stopped' | 'busy'
+export interface VoiceCallParams {
+  action?: VoiceCallAction
+  session_id?: string | null
+  profile?: string | null
+}
+export type VoiceCallAction = 'on' | 'off' | 'status'
+/** ``on``/``off`` answer ``status``; ``status`` answers ``active`` + ``holder``. */
+export interface VoiceCallResult {
+  status?: VoiceCallStatus | null
+  holder?: string | null
+  active?: boolean | null
+  stop_phrases?: string[] | null
+}
+export type VoiceCallStatus = 'active' | 'busy' | 'ended' | 'idle'
 export interface VoiceTtsParams {
   text: string
   profile?: string | null
@@ -6413,6 +6428,7 @@ export interface VoiceTranscriptPayload {
   stop_phrase?: boolean | null
   typed?: boolean | null
   no_speech_limit?: boolean | null
+  call?: boolean | null
 }
 /** ``methods_voice`` wake detector ``_on_detect``. */
 export interface WakeDetectedPayload {
@@ -6970,6 +6986,8 @@ export interface RpcMethods {
   'vault.unlock': { params: VaultUnlockParams; result: VaultUnlockResult }
   /** Best known verification evidence for a cwd/session; read-only, never runs checks. */
   'verification.status': { params: VerificationStatusParams; result: VerificationStatusResult }
+  /** /call: hands-free voice chat for one session at a time (machine-wide lock). */
+  'voice.call': { params: VoiceCallParams; result: VoiceCallResult }
   /** VAD-bounded push-to-talk; the transcript arrives as a voice.transcript event. */
   'voice.record': { params: VoiceRecordParams; result: VoiceRecordResult }
   /** /voice parity: report, flip voice mode on/off, or toggle speech output. */
@@ -7247,6 +7265,7 @@ export const RPC_METHODS = [
   'vault.sources',
   'vault.unlock',
   'verification.status',
+  'voice.call',
   'voice.record',
   'voice.toggle',
   'voice.tts',

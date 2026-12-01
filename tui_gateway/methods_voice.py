@@ -78,9 +78,26 @@ def _set_session_voice_off(session_id) -> bool:
         return False
 
 
+def _release_call(session_id=None) -> None:
+    """Hang up the call (``/call``) held by *session_id* (any when ``None``); no-op without one."""
+    with contextlib.suppress(Exception):
+        from hermes_cli import voice_call
+        voice_call.release(session_id)
+
+
+def _call_flag(payload: dict, session_id=None) -> dict:
+    """Mark a transcript payload as spoken in a call so the client sends it without a draft step."""
+    with contextlib.suppress(Exception):
+        from hermes_cli import voice_call
+        if "text" in payload and not payload.get("stop_phrase") and voice_call.is_active(session_id or None):
+            return {**payload, "call": True}
+    return payload
+
+
 def _stop_session_voice_capture(session_id) -> None:
     """End *session_id*'s live capture (not another session's) and drop its late text callbacks."""
     global _voice_capture_gen
+    _release_call(session_id)
     with _voice_sid_lock:
         if not session_id or session_id != _voice_capture_sid:
             return
@@ -131,6 +148,7 @@ def _end_voice_chat(*, stop_loop: bool, stop_tts: bool) -> None:
 def _end_session_voice_chat(session_id, *, stop_loop: bool, stop_tts: bool) -> None:
     """A stop phrase (spoken, typed or full-duplex) ends *session_id*'s voice chat: a shared-owner
     session through its own mode (which ends only its capture); else the sidecar's env flags."""
+    _release_call(session_id)
     if not _set_session_voice_off(session_id):
         _end_voice_chat(stop_loop=stop_loop, stop_tts=stop_tts)
     elif stop_tts:
@@ -329,16 +347,21 @@ def _fd_trip(phase: str) -> None:
 def _deliver_fd_transcript(text: str) -> None:
     """Emit the captured interjection; a bare stop phrase also ends the voice chat. The stop
     check must never break delivery (stubbed voice_mode in tests, partial installs)."""
+    with _voice_sid_lock:
+        sid_for_call = _voice_event_sid
     try:
         from speech.voice_mode_transcript import is_voice_stop_phrase
         is_stop = is_voice_stop_phrase(text)
+        if not is_stop:
+            from hermes_cli import voice_call
+            is_stop = voice_call.is_active(sid_for_call) and is_voice_stop_phrase(
+                text, voice_call.CALL_STOP_PHRASES)
     except Exception:
         is_stop = False
     if is_stop:  # turn already interrupted / TTS cut at trip time; now end the chat
-        with _voice_sid_lock:
-            sid = _voice_event_sid
-        _end_session_voice_chat(sid, stop_loop=True, stop_tts=False)
-    _voice_emit("voice.transcript", {"stop_phrase": True, "text": text} if is_stop else {"text": text})
+        _end_session_voice_chat(sid_for_call, stop_loop=True, stop_tts=False)
+    _voice_emit("voice.transcript", {"stop_phrase": True, "text": text} if is_stop
+                else _call_flag({"text": text}, sid_for_call))
 
 
 def _speak_text_with_barge(text: str) -> None:
@@ -760,6 +783,7 @@ def _voice_toggle_mode(rid, params: dict) -> dict:
         if _voice_tts_enabled():
             _tts_lease_async("tui:voice-tts", True)
     else:
+        _release_call()
         # The continuous loop holds the microphone; tear it down with the mode.
         try:
             from hermes_cli.voice import stop_continuous
@@ -807,6 +831,9 @@ def _(rid, params: dict) -> dict:
 # voice.record callbacks: each terminal capture event resumes the wake detector so wake-triggered
 # and manual captures coexist.
 def _vr_transcript(payload: dict) -> None:
+    payload = _call_flag(payload, _voice_capture_sid)
+    if payload.get("call"):
+        _call_keeper_expect_turn()
     _voice_emit("voice.transcript", payload)
     _resume_voice_wake()
 
@@ -832,8 +859,24 @@ def _vr_on_status(state):
 @method("voice.record")
 def _(rid, params: dict) -> dict:
     """VAD-bounded push-to-talk. ``start`` emits ``voice.transcript`` when silence stops the
-    capture; ``stop`` forces transcription. Three silent captures emit ``no_speech_limit``."""
+    capture; ``stop`` forces transcription. Three silent captures emit ``no_speech_limit``.
+    During a call (``voice.call``) the record key hangs up instead."""
+    return _voice_record(rid, params)
+
+
+def _voice_record(rid, params: dict, *, from_call: bool = False) -> dict:
     action = params.get("action", "start")
+    call_sid = str(params.get("session_id") or "")
+    in_call = False
+    with contextlib.suppress(Exception):
+        from hermes_cli import voice_call
+        in_call = bool(call_sid) and voice_call.is_active(call_sid)
+    if in_call and not from_call:
+        # The record key during a call hangs up (the keeper would otherwise re-arm the mic).
+        _release_call(call_sid or None)
+        in_call = False
+        if action == "start":
+            return _ok(rid, {"status": "stopped", "call": "ended"})
     wake_paused = False
     if action not in {"start", "stop"}:
         return _err(rid, 4019, f"unknown voice action: {action}")
@@ -890,7 +933,9 @@ def _(rid, params: dict) -> dict:
             silence_duration=_voice_cfg_number(voice_cfg.get("silence_duration"), 3.0),
             auto_restart=False, max_recording_seconds=max_rec if max_rec > 0 else 0.0,
             on_stop_phrase=live(_vr_on_stop_phrase),
-            on_partial=live(lambda t: _voice_emit("voice.partial", {"text": t})))
+            on_partial=live(lambda t: _voice_emit("voice.partial", {"text": t})),
+            **({"no_speech_limit": 0, "quiet": True,
+                "extra_stop_phrases": _call_stop_phrases()} if in_call else {}))
         if started is False:
             _resume_voice_wake()
         else:
@@ -903,6 +948,136 @@ def _(rid, params: dict) -> dict:
         if isinstance(e, ImportError):
             return _err(rid, 5025, "voice module not available — install audio dependencies")
         return _err(rid, 5025, str(e))
+
+
+# ── Call mode (``/call``): hands-free voice chat for ONE session at a time (the mic is one). The
+# lock in hermes_cli.voice_call says who holds it; the keeper thread below re-arms the mic whenever
+# the session goes quiet: no turn running, no TTS pending, no barge-in listener, speaker tail gone.
+
+_CALL_REARM_GAP = 0.6       # seconds of silence from every audio user before listening again
+_CALL_TURN_GRACE = 10.0     # seconds to wait for a submitted transcript to start a turn
+_call_keeper_lock = threading.Lock()
+_call_keeper_sid = ""
+_call_expect_turn_since = 0.0
+
+
+def _call_stop_phrases() -> tuple:
+    from hermes_cli.voice_call import CALL_STOP_PHRASES
+    return CALL_STOP_PHRASES
+
+
+def _call_keeper_expect_turn() -> None:
+    """A call transcript was just delivered: its turn starts once the client submits it."""
+    global _call_expect_turn_since
+    import time
+    with _call_keeper_lock:
+        _call_expect_turn_since = time.monotonic()
+
+
+def _call_audio_busy() -> bool:
+    """Something other than the call's own capture is using mic or speaker."""
+    if _capture_live() or _fd_listener_active or _fd_tts_pending():
+        return True
+    with contextlib.suppress(Exception):
+        from hermes_cli.voice import _tts_playing
+        if not _tts_playing.is_set():
+            return True
+    return bool(_running_sessions())
+
+
+def _call_keeper(sid: str) -> None:
+    import time
+    global _call_expect_turn_since, _call_keeper_sid
+    from hermes_cli import voice_call
+    idle_since = time.monotonic()
+    try:
+        while voice_call.is_active(sid):
+            time.sleep(0.25)
+            now = time.monotonic()
+            with _call_keeper_lock:
+                since = _call_expect_turn_since
+            if since:
+                if _running_sessions() or now - since > _CALL_TURN_GRACE:
+                    with _call_keeper_lock:
+                        _call_expect_turn_since = 0.0
+                idle_since = now
+                continue
+            if _call_audio_busy():
+                idle_since = now
+                continue
+            if now - idle_since < _CALL_REARM_GAP:
+                continue
+            try:
+                r = _voice_record(None, {"action": "start", "session_id": sid}, from_call=True)
+            except Exception as e:
+                logger.debug("call keeper: re-arm failed: %s", e)
+                r = None
+            if not (r and r.get("result", {}).get("status") == "recording"):
+                idle_since = now
+    finally:
+        with _call_keeper_lock:
+            if _call_keeper_sid == sid:
+                _call_keeper_sid = ""
+                _call_expect_turn_since = 0.0
+
+
+@method("voice.call")
+def _(rid, params: dict) -> dict:
+    """``on``: take the machine-wide call for ``session_id``, turn voice (and speech, where this
+    process speaks) on and start listening. ``off``: hang up. ``status``: who holds the call.
+    A busy call answers ``{"status": "busy", "holder": <session id>}`` and changes nothing."""
+    global _call_keeper_sid
+    action = params.get("action", "status")
+    sid = str(params.get("session_id") or "")
+    try:
+        from hermes_cli import voice_call
+    except ImportError:
+        return _err(rid, 5025, "voice module not available")
+    if action == "status":
+        return _ok(rid, {"active": voice_call.is_active(sid) if sid else False,
+                         "holder": voice_call.holder()})
+    if action == "off":
+        released = voice_call.release(sid or None)
+        _stop_session_voice_capture(sid)
+        with contextlib.suppress(Exception):
+            from hermes_cli.voice import stop_continuous
+            stop_continuous()
+        return _ok(rid, {"status": "ended" if released else "idle"})
+    if action != "on":
+        return _err(rid, 4019, f"unknown call action: {action}")
+    if not sid:
+        return _err(rid, 4001, "session_id required")
+    ok, holder = voice_call.acquire(sid)
+    if not ok:
+        return _ok(rid, {"status": "busy", "holder": holder})
+    try:
+        if not _session_voice_enabled(sid):
+            _voice_toggle_mode(rid, {"action": "on"})
+        try:
+            from gateway.session_config import local_voice_enabled
+            owner_held = local_voice_enabled(sid) is not None
+        except ImportError:
+            owner_held = False
+        if not owner_held and not _voice_tts_enabled():
+            _set_voice_tts(True)
+        if not _session_voice_enabled(sid):
+            voice_call.release(sid)
+            return _err(rid, 4015, "voice mode is off — enable with /voice on")
+        r = _voice_record(rid, {"action": "start", "session_id": sid}, from_call=True)
+        status = (r.get("result") or {}).get("status")
+        if r.get("error") or status not in ("recording", "busy"):
+            voice_call.release(sid)
+            return r
+    except Exception:
+        voice_call.release(sid)
+        raise
+    with _call_keeper_lock:
+        start_keeper = _call_keeper_sid != sid
+        _call_keeper_sid = sid
+    if start_keeper:
+        from agent.memory_provider import spawn_context_thread
+        spawn_context_thread(_call_keeper, name="voice-call-keeper", args=(sid,)).start()
+    return _ok(rid, {"status": "active", "stop_phrases": list(_call_stop_phrases())})
 
 
 @method("voice.tts")

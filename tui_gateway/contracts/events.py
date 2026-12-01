@@ -826,6 +826,7 @@ class VoiceTranscriptPayload(Payload):
     stop_phrase: bool | None = None
     typed: bool | None = None
     no_speech_limit: bool | None = None
+    call: bool | None = None  # spoken in a /call: the client sends it without a draft step
 
 
 class WakeDetectedPayload(Payload):

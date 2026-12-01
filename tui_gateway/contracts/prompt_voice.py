@@ -401,10 +401,43 @@ class VoiceRecordStatus(WireEnum):
 class VoiceRecordResult(Result):
     status: VoiceRecordStatus
     reason: str | None = None  # "wake_owned" when another surface holds the mic
+    call: str | None = None  # "ended" when the record key hung up a running call
 
 
 method("voice.record", params=VoiceRecordParams, result=VoiceRecordResult,
        doc="VAD-bounded push-to-talk; the transcript arrives as a voice.transcript event.")
+
+
+class VoiceCallAction(WireEnum):
+    on = "on"
+    off = "off"
+    status = "status"
+
+
+class VoiceCallParams(Params):
+    action: VoiceCallAction = VoiceCallAction.status
+    session_id: str | None = None
+    profile: str | None = None
+
+
+class VoiceCallStatus(WireEnum):
+    active = "active"
+    busy = "busy"  # another session holds the call: ``holder`` names it
+    ended = "ended"
+    idle = "idle"
+
+
+class VoiceCallResult(Result):
+    """``on``/``off`` answer ``status``; ``status`` answers ``active`` + ``holder``."""
+
+    status: VoiceCallStatus | None = None
+    holder: str | None = None
+    active: bool | None = None
+    stop_phrases: list[str] | None = None
+
+
+method("voice.call", params=VoiceCallParams, result=VoiceCallResult,
+       doc="/call: hands-free voice chat for one session at a time (machine-wide lock).")
 
 
 class VoiceTtsParams(Params):

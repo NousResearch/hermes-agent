@@ -533,7 +533,8 @@ function handleVoiceTranscript(
 
     const submitMode = normalizeVoiceSubmitMode(cfg?.config?.voice?.submit_mode)
 
-    if (submitMode === 'draft') {
+    // A /call sends what you say straight away, whatever voice.submit_mode says.
+    if (submitMode === 'draft' && !payload?.call) {
       setInput(current => (current.trim() ? `${current.trimEnd()} ${text}` : text))
 
       return

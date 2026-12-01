@@ -1872,6 +1872,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         else:
             _cp(_t("voice.unknown_subcommand", subcommand=subcommand), _t("voice.usage"))
 
+    def _handle_call_command(self, command: str):
+        """/call is the TUI's hands-free voice call (the TUI owns the mic loop and the machine-wide
+        call lock); this CLI only points there. For hands-free here use /voice on + the record key."""
+        _cp(_dim("/call runs in the TUI (hermes --tui). Here, use /voice on and the record key."))
+
     def _handle_wake_command(self, command: str):
         """Handle /wake [on|off|status] — the 'Hey Hermes' hotword listener. The toggle IS the
         config: on/off also writes ``wake_word.enabled`` so the choice persists; startup

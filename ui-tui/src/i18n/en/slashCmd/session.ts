@@ -106,6 +106,14 @@ export const slashCmdSessionEn = {
     verbose: {
       current: (value: string) => `verbose: ${value}`
     },
+    call: {
+      active: 'Call: active in this session.',
+      busy: (holder: string) => `A call is already active in session ${holder}. Hang up there first (/call off).`,
+      ended: 'Call ended. Voice mode stays on (/voice off to turn it off).',
+      idle: 'No call in this session.',
+      started: (stopWord: string) => `Call started: just talk, no key needed. Say "${stopWord}" or press the record key to hang up.`,
+      usage: 'usage: /call [on|off|status]'
+    },
     voice: {
       disabled: 'Voice mode disabled.',
       enabled: 'Voice mode enabled',

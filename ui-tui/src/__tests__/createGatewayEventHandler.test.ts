@@ -1181,6 +1181,20 @@ describe('createGatewayEventHandler', () => {
     expect(ctx.submission.submitRef.current).not.toHaveBeenCalled()
   })
 
+  it('sends a /call transcript straight away even when voice.submit_mode is draft', async () => {
+    const ctx = buildCtx([])
+
+    ctx.gateway.rpc = vi.fn(async (method: string) =>
+      method === 'config.get' ? { config: { voice: { submit_mode: 'draft' } } } : null
+    )
+    const onEvent = createGatewayEventHandler(ctx)
+
+    onEvent({ payload: { call: true, text: 'hola desde la llamada' }, type: 'voice.transcript' } as any)
+
+    await vi.waitFor(() => expect(ctx.submission.submitRef.current).toHaveBeenCalledWith('hola desde la llamada'))
+    expect(ctx.composer.setInput).toHaveBeenCalledWith('')
+  })
+
   it('falls back to direct submit for an invalid voice.submit_mode', async () => {
     const ctx = buildCtx([])
 

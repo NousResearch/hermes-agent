@@ -144,7 +144,7 @@ def _beeps_enabled() -> bool:
 def _play_beep(frequency: int, count: int = 1) -> None:
     """Audible cue matching cli.py's beeps (880 Hz once on start, 660 Hz twice on stop).
     Best-effort — a missing speaker must never break the voice loop."""
-    if not _beeps_enabled():
+    if _continuous_quiet or not _beeps_enabled():
         return
     try:
         from speech.voice.mode import play_beep
@@ -250,6 +250,20 @@ _NO_CALLBACKS: tuple = (None, None, None, None)
 _continuous_callbacks: tuple = _NO_CALLBACKS
 _continuous_no_speech_count = 0
 _CONTINUOUS_NO_SPEECH_LIMIT = 3
+# Call mode (hermes_cli.voice_call): the loop never gives up on silence (0 = no limit) and the
+# extra hang-up words below end it besides ``voice.stop_phrases``. Reset on every start.
+_continuous_no_speech_limit = _CONTINUOUS_NO_SPEECH_LIMIT
+_continuous_extra_stop_phrases: tuple = ()
+_continuous_quiet = False  # call mode: no start/stop beeps (a silent capture would beep every ~15 s)
+
+
+def _is_stop_phrase(transcript: str) -> bool:
+    """``voice.stop_phrases`` plus, during a call, the call's hang-up words."""
+    if is_voice_stop_phrase(transcript):
+        return True
+    return bool(_continuous_extra_stop_phrases) and is_voice_stop_phrase(
+        transcript, _continuous_extra_stop_phrases
+    )
 
 
 def _turn_transcript(
@@ -261,7 +275,7 @@ def _turn_transcript(
     to the agent, so the deliverable text becomes None. ``trace`` adds transcription breadcrumbs.
     """
     transcript = _transcribe_wav(wav_path, fail_msg, where if trace else None) if wav_path else None
-    if not (transcript and is_voice_stop_phrase(transcript)):
+    if not (transcript and _is_stop_phrase(transcript)):
         return transcript, False, ""
     _debug(f"{where}: stop phrase {transcript!r} — {tail}")
     return None, True, transcript
@@ -288,7 +302,7 @@ def _tally_silence(spoke: bool, held: bool, where: str) -> tuple[bool, int]:
         return False, _continuous_no_speech_count
     _continuous_no_speech_count += 1
     count = _continuous_no_speech_count
-    if count >= _CONTINUOUS_NO_SPEECH_LIMIT:
+    if _continuous_no_speech_limit > 0 and count >= _continuous_no_speech_limit:
         _continuous_no_speech_count = 0
         return True, count
     return False, count
@@ -333,8 +347,15 @@ def start_continuous(
     max_recording_seconds: float = 0.0,
     on_stop_phrase: Optional[Callable[[str], None]] = None,
     on_partial: Optional[Callable[[str], None]] = None,
+    no_speech_limit: Optional[int] = None,
+    extra_stop_phrases: tuple = (),
+    quiet: bool = False,
 ) -> bool:
     """Start a VAD-driven continuous recording loop.
+
+    ``no_speech_limit`` is how many silent captures in a row end the loop (default 3; ``0``
+    never ends it — call mode). ``extra_stop_phrases`` are hang-up words on top of
+    ``voice.stop_phrases``. ``quiet`` mutes the start/stop beeps of this loop.
 
     ``max_recording_seconds`` caps a single recording (``voice.max_recording_seconds``);
     non-positive / non-numeric disables the cap. ``on_stop_phrase`` receives the stripped
@@ -343,7 +364,8 @@ def start_continuous(
     ``on_partial`` receives live STT text while the user speaks (``stt.streaming``).
     """
     global _continuous_active, _continuous_recorder, _continuous_auto_restart, _continuous_no_speech_count
-    global _continuous_callbacks
+    global _continuous_callbacks, _continuous_no_speech_limit, _continuous_extra_stop_phrases
+    global _continuous_quiet
 
     with _continuous_lock:
         if _continuous_active:
@@ -355,6 +377,10 @@ def start_continuous(
         _continuous_active = True
         _continuous_auto_restart = auto_restart
         _continuous_callbacks = (on_transcript, on_status, on_silent_limit, on_stop_phrase)
+        limit_ok = isinstance(no_speech_limit, int) and not isinstance(no_speech_limit, bool)
+        _continuous_no_speech_limit = no_speech_limit if limit_ok and no_speech_limit >= 0 else _CONTINUOUS_NO_SPEECH_LIMIT
+        _continuous_quiet = bool(quiet)
+        _continuous_extra_stop_phrases = tuple(str(p).strip().lower() for p in extra_stop_phrases if str(p).strip())
         if auto_restart:
             _continuous_no_speech_count = 0
 

@@ -4615,6 +4615,24 @@
       }
     },
     {
+      "name": "voice.call",
+      "summary": "/call: hands-free voice chat for one session at a time (machine-wide lock).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/VoiceCallParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/VoiceCallResult"
+        }
+      }
+    },
+    {
       "name": "voice.record",
       "summary": "VAD-bounded push-to-talk; the transcript arrives as a voice.transcript event.",
       "params": [
@@ -49759,6 +49777,118 @@
         "title": "VerificationStatusResult",
         "type": "object"
       },
+      "VoiceCallAction": {
+        "enum": [
+          "on",
+          "off",
+          "status"
+        ],
+        "title": "VoiceCallAction",
+        "type": "string"
+      },
+      "VoiceCallParams": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/VoiceCallAction",
+            "default": "status"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "VoiceCallParams",
+        "type": "object"
+      },
+      "VoiceCallResult": {
+        "additionalProperties": false,
+        "description": "``on``/``off`` answer ``status``; ``status`` answers ``active`` + ``holder``.",
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceCallStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Holder"
+          },
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Active"
+          },
+          "stop_phrases": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stop Phrases"
+          }
+        },
+        "title": "VoiceCallResult",
+        "type": "object"
+      },
+      "VoiceCallStatus": {
+        "enum": [
+          "active",
+          "busy",
+          "ended",
+          "idle"
+        ],
+        "title": "VoiceCallStatus",
+        "type": "string"
+      },
       "VoicePartialPayload": {
         "additionalProperties": false,
         "description": "``methods_voice`` voice.record ``on_partial`` \u2014 live STT text so far (``stt.streaming``).",
@@ -49834,6 +49964,18 @@
             ],
             "default": null,
             "title": "Reason"
+          },
+          "call": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Call"
           }
         },
         "required": [
@@ -50035,6 +50177,18 @@
             ],
             "default": null,
             "title": "No Speech Limit"
+          },
+          "call": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Call"
           }
         },
         "title": "VoiceTranscriptPayload",

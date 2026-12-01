@@ -175,13 +175,44 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
+# Keys other function-calling formats use for the argument object (Gemini ``args``, MCP / Anthropic-style
+# ``input``, JSON-schema-minded ``parameters``). Local models trained on those formats put the arguments
+# there; dropping them reached the tool as ``{}`` and looped on "missing required argument(s)".
+ARGUMENTS_KEY_ALIASES = ("args", "parameters", "input")
+
+
+def _object_or_none(value: Any) -> Optional[dict[str, Any]]:
+    """``value`` as a dict when it is one or a JSON string holding one, else ``None``."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def _entry_arguments(raw: dict[str, Any]) -> Any:
+    """The entry's ``arguments``, or the first alias holding an argument object when ``arguments`` is
+    absent/empty. An alias whose value isn't an object is ignored (as before), so a stray
+    ``"input": "x"`` next to a parameterless tool still runs it with ``{}``."""
+    value = raw.get("arguments")
+    if value is not None and not (isinstance(value, str) and not value.strip()):
+        return value
+    for alias in ARGUMENTS_KEY_ALIASES:
+        alt = _object_or_none(raw.get(alias))
+        if alt is not None:
+            return alt
+    return value
+
+
 def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
     Accepts the advertised batch shape ``{"calls": [{"name", "arguments"}, ...]}``
     and, tolerantly, the legacy single shape ``{"name": ..., "arguments": ...}``
     (a single call is a batch of one). Each entry's ``arguments`` is coerced to
-    a dict (JSON strings parsed, ``None`` → ``{}``). Returns ``(entries, None)``
+    a dict (JSON strings parsed, ``None`` → ``{}``); when ``arguments`` is absent,
+    ``args`` / ``parameters`` / ``input`` are read instead. Returns ``(entries, None)``
     or ``([], error_message)``.
     """
     raw_calls = args.get("calls")
@@ -189,7 +220,7 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         # Legacy single shape.
         if not str(args.get("name") or "").strip():
             return [], "tool_call requires 'calls' (an array of {name, arguments})"
-        raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
+        raw_calls = [{"name": args.get("name"), "arguments": _entry_arguments(args)}]
     if isinstance(raw_calls, str):
         # Tolerate the model emitting the batch envelope as a JSON string —
         # mirror the per-entry `arguments` handling below (#114484).
@@ -211,7 +242,7 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             return [], f"tool_call calls[{position}] requires a 'name'"
         if name in BRIDGE_TOOL_NAMES:
             return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
-        raw_args = raw.get("arguments")
+        raw_args = _entry_arguments(raw)
         if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
             # "" / whitespace is how some OpenAI-compatible gateways spell "no arguments" for a
             # parameterless tool (#83937); the loop already treats an empty outer arguments string

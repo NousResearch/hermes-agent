@@ -136,6 +136,45 @@ def test_normalize_parses_string_envelope_single_dict():
     assert entries == [{"name": "session_search", "arguments": {"query": "x"}}]
 
 
+@pytest.mark.parametrize("key", ["args", "parameters", "input"])
+def test_normalize_reads_argument_key_aliases(key):
+    """Local models trained on other call formats (Gemini ``args``, ``input``, ``parameters``) put the
+    arguments under another key; they reached the tool as {} and looped on "missing required argument(s)"."""
+    want = {"resource": "document", "id": "abc"}
+    entries, err = normalize_tool_call_entries({"calls": [{"name": "mcp__outline__fetch", key: want}]})
+    assert err is None
+    assert entries == [{"name": "mcp__outline__fetch", "arguments": want}]
+    # the legacy single shape and a JSON-string value work the same way
+    entries, err = normalize_tool_call_entries({"name": "mcp__outline__fetch", key: json.dumps(want)})
+    assert err is None
+    assert entries == [{"name": "mcp__outline__fetch", "arguments": want}]
+
+
+def test_normalize_prefers_arguments_over_aliases():
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"name": "x", "arguments": {"a": 1}, "args": {"b": 2}}]}
+    )
+    assert err is None
+    assert entries == [{"name": "x", "arguments": {"a": 1}}]
+    # an empty "arguments" (some gateways' spelling of "none") still yields to a filled alias
+    entries, err = normalize_tool_call_entries({"calls": [{"name": "x", "arguments": "", "args": {"b": 2}}]})
+    assert entries == [{"name": "x", "arguments": {"b": 2}}]
+
+
+@pytest.mark.parametrize("stray", ["all", "42", 7, ["a"], "not json {"])
+def test_normalize_ignores_an_alias_that_is_not_an_object(stray):
+    """A non-object value under an alias key is not an argument object: the call behaves as before."""
+    entries, err = normalize_tool_call_entries({"calls": [{"name": "list_pages", "input": stray}]})
+    assert err is None
+    assert entries == [{"name": "list_pages", "arguments": {}}]
+
+
+def test_normalize_without_any_arguments_key_is_still_empty():
+    entries, err = normalize_tool_call_entries({"calls": [{"name": "x"}]})
+    assert err is None
+    assert entries == [{"name": "x", "arguments": {}}]
+
+
 @pytest.mark.parametrize(
     "bad,expected_fragment",
     [

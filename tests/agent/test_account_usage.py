@@ -421,9 +421,7 @@ def _usage_api_accepting(accept, seen):
     return fake_get_json
 
 
-def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path, monkeypatch):
-    """An idle profile's stored pool login answers 401; the usage read renews THAT entry through the
-    pool's locked refresh, persists it, and the retried read succeeds."""
+def _seed_anthropic_pool(tmp_path, monkeypatch, **entry):
     import json
     import time
 
@@ -436,9 +434,8 @@ def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path
     for var in ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     (home / "auth.json").write_text(json.dumps({"credential_pool": {"anthropic": [{
-        "id": "owned", "source": "manual:hermes_pkce", "auth_type": "oauth",
-        "access_token": "sk-ant-oat01-stale", "refresh_token": "refresh-1",
-        "expires_at": int(time.time() * 1000) + 3600000, "priority": 0,
+        "id": "owned", "source": "manual:hermes_pkce", "auth_type": "oauth", "access_token": "sk-ant-oat01-stale",
+        "expires_at": int(time.time() * 1000) + 3600000, "priority": 0, **entry,
     }]}}), encoding="utf-8")
     posts = []
 
@@ -447,6 +444,19 @@ def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path
         return {"access_token": "sk-ant-oat01-fresh", "refresh_token": "refresh-2", "expires_in": 3600}
 
     monkeypatch.setattr(anthropic_credentials, "_post_oauth_token", fake_post)
+    return home / "auth.json", posts
+
+
+def _stored_anthropic_entry(auth_path):
+    import json
+
+    return json.loads(auth_path.read_text(encoding="utf-8-sig"))["credential_pool"]["anthropic"][0]
+
+
+def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path, monkeypatch):
+    """An idle profile's stored pool login answers 401; the usage read renews THAT entry through the
+    pool's locked refresh, persists it, and the retried read succeeds."""
+    auth_path, posts = _seed_anthropic_pool(tmp_path, monkeypatch, refresh_token="refresh-1")
     seen = []
     monkeypatch.setattr(account_usage, "_get_json", _usage_api_accepting("sk-ant-oat01-fresh", seen))
 
@@ -455,22 +465,21 @@ def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path
     assert snapshot is not None and [w.label for w in snapshot.windows][:2] == ["Current session", "Current week"]
     assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-fresh"]
     assert posts == ["refresh"]
-    stored = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))["credential_pool"]["anthropic"][0]
-    assert stored["access_token"] == "sk-ant-oat01-fresh"
+    assert _stored_anthropic_entry(auth_path)["access_token"] == "sk-ant-oat01-fresh"
 
 
-def test_anthropic_usage_explicit_key_is_never_refreshed_here(monkeypatch):
-    # A live agent's or the picker's per-credential (read_only) key is owned by its own refresh path:
-    # a usage read must report the 401, never rotate that credential.
-    hints = []
-    pool = SimpleNamespace(try_refresh_matching=lambda **kw: hints.append(kw) or SimpleNamespace(
-        runtime_api_key="sk-ant-oat01-fresh", access_token="sk-ant-oat01-fresh"))
+def test_anthropic_usage_never_disables_a_credential_it_cannot_refresh(tmp_path, monkeypatch):
+    """A usage 401 must not mutate what it does not own: a pool login with no refresh token is not
+    force-refreshed (the pool would bench it), and an explicit key (a live agent's, or the picker's
+    read-only per-credential read) is reported, never rotated."""
+    auth_path, posts = _seed_anthropic_pool(tmp_path, monkeypatch)
+    before = _stored_anthropic_entry(auth_path)
     seen = []
-    monkeypatch.setattr(account_usage, "resolve_anthropic_token", lambda **_: "unused")
     monkeypatch.setattr(account_usage, "_get_json", _usage_api_accepting("never", seen))
-    monkeypatch.setattr(account_usage, "_load_anthropic_pool", lambda: pool)
 
+    assert account_usage.fetch_account_usage("anthropic") is None
     assert account_usage.fetch_account_usage(
         "anthropic", api_key="sk-ant-oat01-explicit", read_only=True, identity_id="cred-1") is None
-    assert seen == ["sk-ant-oat01-explicit"]
-    assert hints == []
+    assert seen == ["sk-ant-oat01-stale", "sk-ant-oat01-explicit"]
+    assert posts == []
+    assert _stored_anthropic_entry(auth_path) == before

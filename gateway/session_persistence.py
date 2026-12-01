@@ -629,9 +629,7 @@ class SessionPersistenceMixin:
             owner = self._poisoned_route_owner(key, entry.session_id)
             if owner is not None:
                 self._persistence_for_key(key).sessions.reopen(owner)
-                import copy
-                restored = copy.copy(entry)
-                restored.session_id = owner
+                restored = self._owner_route_entry(entry, owner)
                 logger.warning("gateway.session: route %r was taken over by delegate session %s; handed "
                                "back to its chat session %s", key, entry.session_id, owner)
                 return restored

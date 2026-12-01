@@ -6,8 +6,10 @@ from unittest.mock import MagicMock, patch
 
 import cli as cli_module
 from agent.i18n import t
+from agent.redact_approval_display import sanitize_command_for_display
 from cli import HermesCLI
 from hermes_cli.cli_modal_mixin import ClarifyLine
+from hermes_cli.cli_render import _cells
 
 
 class _FakeBuffer:
@@ -198,11 +200,16 @@ class TestCliApprovalUi:
             rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
 
         scrollback = "\n".join(printed)
-        assert command.replace("\x1b", "\\x1b").replace("\u202e", "\\u202e") in scrollback
+        assert sanitize_command_for_display(command) in scrollback
         assert description in scrollback
         assert "\x1b[8m" not in scrollback and "\u202e" not in scrollback
         assert t("cli.tui.approval_command_truncated") in rendered
         assert t("cli.tui.approval_deny") in rendered
+
+        # A narrow panel wraps the markers inside its border instead of overflowing it.
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((50, 24))):
+            rows = "".join(text for _style, text in cli._get_approval_display_fragments()).splitlines()
+        assert len({_cells(row) for row in rows}) == 1
 
 
 

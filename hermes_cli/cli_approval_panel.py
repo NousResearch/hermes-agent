@@ -8,35 +8,30 @@ markers point there.
 
 from __future__ import annotations
 
-import unicodedata
-
 from agent.i18n import t
-
-# Invisible and combining characters (Unicode Cc/Cf/Mn/Me and U+FFFC; newline and tab kept) are
-# shown as escapes: the scrollback parses ANSI, and an escape sequence, bidi override or stacked
-# mark in the command could recolour, reorder or hide the very text the user is reviewing.
-_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Mn", "Me"})
-
-
-def _escape_char(char: str) -> str:
-    if char in "\n\t" or (char != "\ufffc" and unicodedata.category(char) not in _INVISIBLE_CATEGORIES):
-        return char
-    code = ord(char)
-    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
-
-
-def _visible(text: str) -> str:
-    return "".join(_escape_char(char) for char in text)
+from agent.redact_approval_display import sanitize_command_for_display
 
 
 def print_full_approval_text(command: str, description: str) -> None:
     """Print the complete command and description above the app for review."""
     from cli import _BOLD, _RST, _cprint
 
-    parts = [f"\n{_BOLD}{t('cli.tui.approval_title')}{_RST}", _visible(command)]
+    # The same display sanitizer as every approval surface: the scrollback parses ANSI, so a raw
+    # escape, bidi override or invisible character could recolour, reorder or hide the text.
+    parts = [f"\n{_BOLD}{t('cli.tui.approval_title')}{_RST}", sanitize_command_for_display(command)]
     if description:
-        parts.extend(["", _visible(description)])
+        parts.extend(["", sanitize_command_for_display(description)])
     _cprint("\n".join(parts))
+
+
+def fit_rows(lines: list, budget: int, marker: str, wrap, width: int, *, keep_one: bool) -> list:
+    """Cut wrapped *lines* to *budget* rows ending with the wrapped *marker*, whose real row count
+    is reserved. ``keep_one`` (the command) always keeps a content row even past the budget."""
+    if len(lines) <= budget:
+        return lines
+    marker_rows = wrap(marker, width)
+    rows = lines[:max(int(keep_one), budget - len(marker_rows))] + marker_rows
+    return rows if keep_one else rows[:max(0, budget)]
 
 
 def command_overflow_marker(state: dict) -> str:

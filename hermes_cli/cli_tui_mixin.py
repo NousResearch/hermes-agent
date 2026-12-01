@@ -17,7 +17,7 @@ import time
 
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
-from hermes_cli.cli_approval_panel import command_overflow_marker, description_overflow_marker
+from hermes_cli.cli_approval_panel import command_overflow_marker, description_overflow_marker, fit_rows
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
 from pathlib import Path
 from prompt_toolkit.filters import Condition
@@ -197,9 +197,8 @@ class CLITuiMixin:
         # A command too long to leave room for the choices is truncated so approve/deny still
         # render (keep at least 1 row); "view" printed the full text above (cli_approval_panel).
         max_cmd_rows = max(1, available - chrome_rows - len(choice_wrapped))
-        if len(cmd_wrapped) > max_cmd_rows:
-            keep = max(1, max_cmd_rows - 1) if max_cmd_rows > 1 else 1
-            cmd_wrapped = cmd_wrapped[:keep] + wrap(command_overflow_marker(state), inner_text_width)
+        cmd_wrapped = fit_rows(cmd_wrapped, max_cmd_rows, command_overflow_marker(state), wrap,
+                               inner_text_width, keep_one=True)
 
         # Remaining rows go to the description (minus the blank separator in full mode), capped
         # at 10 so the panel stays compact even on huge terminals.
@@ -207,10 +206,8 @@ class CLITuiMixin:
         available_for_desc = available - mandatory_no_desc - (0 if use_compact_chrome else 1)
         available_for_desc = max(0, min(available_for_desc, 10))
         desc_wrapped = wrap(description, inner_text_width) if description else []
-        if available_for_desc < 1 or not desc_wrapped:
-            desc_wrapped = []
-        elif len(desc_wrapped) > available_for_desc:
-            desc_wrapped = desc_wrapped[:max(1, available_for_desc - 1)] + [description_overflow_marker(state)]
+        desc_wrapped = fit_rows(desc_wrapped, available_for_desc, description_overflow_marker(state), wrap,
+                                inner_text_width, keep_one=False)
 
         # Render title → command → choices → description; description last so any overflow
         # clips the least-critical content, never the command or choices.

@@ -6,6 +6,7 @@ import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { isSideTaskSlashCommand } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
@@ -137,6 +138,9 @@ export function useComposerSubmit({
   const { t } = useI18n()
   const copy = t.desktop
   const replyPaused = useReplyPaused(activeQueueSessionKey, sessionId)
+
+  const exceedsImageLimit = () =>
+    warnIfTooManyPromptImages(attachments, serverOwnsComposerQueue(activeQueueSessionKey ?? sessionId))
 
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
   // === false) or throws, re-stash the draft so the words survive. Repaint it
@@ -359,6 +363,9 @@ export function useComposerSubmit({
   // nothing is queued across the change (queueDraft). A slash command still runs.
   const staysInComposer = (text: string, payloadPresent: boolean) =>
     changesBackend(backendTransition) && payloadPresent && (attachments.length > 0 || !isSlashCommandText(text))
+
+  const canSubmitDraft = (text: string, payloadPresent: boolean, hold: boolean) =>
+    !refusedDuringSetup(text) && !staysInComposer(text, payloadPresent) && (!disabled || hold) && !exceedsImageLimit()
 
   // The profile's backend restarts (the same backend and sessions come back): a message waits in the
   // chat's LOCAL queue, also with the connection down, and drains once the backend is back
@@ -590,13 +597,9 @@ export function useComposerSubmit({
     const text = pathifyRefs(draftRef.current)
     const payloadPresent = text.trim().length > 0 || attachments.length > 0
 
-    if (refusedDuringSetup(text) || staysInComposer(text, payloadPresent)) {
-      return
-    }
-
     const hold = holdsForContinuation(text, payloadPresent)
 
-    if (disabled && !hold) {
+    if (!canSubmitDraft(text, payloadPresent, hold)) {
       return
     }
 
@@ -735,7 +738,7 @@ export function useComposerSubmit({
     }
 
     // Nothing is queued across a backend change either (staysInComposer).
-    if (changesBackend(backendTransition)) {
+    if (changesBackend(backendTransition) || exceedsImageLimit()) {
       return
     }
 

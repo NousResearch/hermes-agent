@@ -376,7 +376,7 @@ def test_a_process_the_update_resumes_after_its_failed_sync_boots_without_syncin
     monkeypatch.setattr(update_lock, "read_live_update", lambda **kw: object())
     monkeypatch.setattr(venv_sync, "_sync_source_dependencies",
                         lambda *a, **kw: pytest.fail("synced the failed inputs again"))
-    with pytest.raises(RuntimeError, match="dependency sync for this code failed"):
+    with pytest.raises(RuntimeError, match="dependency sync for these inputs already failed"):
         venv_sync.prepare_launch(root, ["gateway", "run"])
 
 

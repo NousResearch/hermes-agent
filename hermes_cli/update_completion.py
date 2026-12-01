@@ -360,8 +360,8 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
                              evict_incompatible_plugins=True)
             except Exception:
                 # As a launch's failed sync does: the previous generation stays selected, and the
-                # paused gateways resume on it instead of waiting for a retry (#145470). Only the
-                # sync counts: a collector failure after it leaves the venv current.
+                # paused gateways may resume on it instead of waiting for a retry (#145470). Only
+                # this dependency step counts: a collector failure after it leaves the venv current.
                 record_failed_sync(root)
                 raise
             collect_superseded_generations(root)

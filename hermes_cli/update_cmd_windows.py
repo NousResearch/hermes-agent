@@ -1601,7 +1601,7 @@ def _resume_unless_torn(token: dict) -> None:
             return
     if pause_record.runs_on_previous_dependencies():
         # Before the resume: a partial failure raises, and the gateways it did start still need this.
-        print("  ⚠ The dependency sync for this code failed, so the paused gateway(s) run on the previous dependencies.\n"
+        print("  ⚠ The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies.\n"
               "    Run `hermes update` again to finish it, then `hermes gateway restart` to load them.")
     try:
         _resume_paused_set(token)

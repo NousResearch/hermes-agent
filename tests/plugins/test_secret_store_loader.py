@@ -99,6 +99,30 @@ def test_a_user_provider_plugins_disabled_lists_is_refused_before_its_code_runs(
     assert not (plugin / "imported").exists()
 
 
+@pytest.mark.parametrize("allowed_at_install", [False, True])
+def test_a_user_provider_the_catalog_recalled_is_refused_before_its_code_runs(tmp_path, monkeypatch,
+                                                                              allowed_at_install):
+    """A provider recalled after it was installed stops loading, as the general loader's gate does;
+    an install made with ``--allow-removed`` (its record says so) keeps loading."""
+    import json
+    from hermes_cli import plugins_cmd_catalog
+    from hermes_cli.plugin_catalog import RemovedEntry
+    home = tmp_path / "home"
+    plugin = _install(home, "R", name="recalledprobe")
+    record = {"source": "https://github.com/example/recalledprobe", "allow_removed": allowed_at_install}
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({"recalledprobe": record}),
+                                                             encoding="utf-8")
+    monkeypatch.setattr(plugins_cmd_catalog, "cached_removed_entries", lambda: [RemovedEntry(
+        name="another-name", repo="https://github.com/example/recalledprobe", reason="backdoor")])
+    with bind_profile_scope(home, hydrate_secrets=False):
+        if allowed_at_install:
+            assert resolve_secret_store("recalledprobe").name == "R"
+        else:
+            with pytest.raises(LookupError, match="removed from the Hermes plugin catalog: backdoor"):
+                resolve_secret_store("recalledprobe")
+    assert (plugin / "imported").exists() is allowed_at_install
+
+
 def test_under_host_isolation_a_user_provider_is_refused_with_the_reason(tmp_path):
     home = tmp_path / "hosted"
     plugin = _install(home, "HOST", name="hostprobe", isolation="host")

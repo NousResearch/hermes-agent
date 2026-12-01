@@ -62,8 +62,8 @@ def find_provider_dir(name: str) -> Optional[Path]:
 
 def load_secret_store(name: str) -> Optional[SecretStoreProvider]:
     """Load a provider instance by name; ``None`` if not found or it fails to load. Raises
-    :class:`SecretStoreRefused` for a user provider ``plugins.disabled`` lists or under
-    ``plugins.isolation: host``, before any of its code runs."""
+    :class:`SecretStoreRefused` for a user provider ``plugins.disabled`` lists, the plugin catalog
+    has recalled, or under ``plugins.isolation: host``, before any of its code runs."""
     provider_dir = find_provider_dir(name)
     if not provider_dir:
         logger.debug("Secret store provider '%s' not found in bundled or user plugins", name)
@@ -72,6 +72,15 @@ def load_secret_store(name: str) -> Optional[SecretStoreProvider]:
                                    kind="Secret store provider", logger=logger):
         raise SecretStoreRefused(f"secret store provider {name!r} is turned off: plugins.disabled lists it")
     if not _is_bundled(provider_dir):
+        # A provider recalled after it was installed stops loading here as in the general loader
+        # (gate_manifest): the same offline check, honouring an install made with --allow-removed.
+        from hermes_cli.plugins_cmd_catalog import installed_plugin_removal
+        removed = installed_plugin_removal(name, provider_dir)
+        if removed is not None:
+            error = f"removed from the Hermes plugin catalog: {removed.reason or 'no reason recorded'}"
+            logger.warning("Refusing to load secret store provider '%s' — %s; run `hermes plugins remove`",
+                           name, error)
+            raise SecretStoreRefused(f"secret store provider {name!r} is {error}")
         from hermes_cli.plugin_isolation import in_process_import_refusal
         refusal = in_process_import_refusal(f"secret store provider {name!r}")
         if refusal:

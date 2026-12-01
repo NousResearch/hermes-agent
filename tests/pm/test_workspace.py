@@ -406,6 +406,36 @@ def test_classify_network_failure_stays_generic():
     assert not isinstance(err, ResolutionConflict)
 
 
+def test_duplicate_buildable_member_names_refused_before_staging(layout):
+    """Two homes each carrying their own clone of a buildable plugin put one declared
+    [project].name into the workspace twice; uv's "Two workspace members are both named"
+    failed every sync from inside `uv lock`, and the update's eviction retried and re-added,
+    minting a fresh dependency generation per apply (the 56-generation storm). Refuse as a
+    resolver verdict before staging — naming both trees and the copy that stays — so one
+    apply reaches one eviction verdict with zero churn."""
+    from pm.workspace import ResolutionConflict
+
+    tmp, core, _, _ = layout
+    trees = {}
+    for home in ("main", "bones"):
+        tree = tmp / home / "custodian"
+        tree.mkdir(parents=True)
+        (tree / "pyproject.toml").write_text(
+            '[project]\nname="hermes-custodian-plugin"\nversion="1"\nrequires-python=">=3.11"\n'
+            '[build-system]\nrequires=[]\nbuild-backend="local_backend"\nbackend-path=["."]\n',
+            encoding="utf-8")
+        trees[home] = tree
+    root = tmp / "workspace"
+    with pytest.raises(ResolutionConflict) as refused:
+        ws._generate_pyproject([trees["main"], trees["bones"]], root, source=core,
+                               python=Path(sys.executable))
+    message = str(refused.value)
+    assert "hermes-custodian-plugin" in message
+    assert str(trees["main"].resolve()) in message and str(trees["bones"].resolve()) in message
+    assert "precedence" in message
+    assert not (root / "plugin-sources").exists() and not (root / "pyproject.toml").exists()
+
+
 def test_core_only_generation_carries_no_release_age_cutoff(layout):
     """A core-only install (hermes update) is a frozen sync: the cutoff there only gates the build
     tools uv fetches, and a mirror without upload times rejects every one of them (#135589)."""

@@ -16,7 +16,7 @@ from typing import Optional
 from pm import paths
 from pm.downloader import DownloadPaused, ProgressFn
 from pm.environments import remember_inherited_path
-from pm.filesystem import native, remove_tree, retry_held
+from pm.filesystem import long_root, native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
 from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
 from pm.package import InstallError, Package, Runner, StatePackage, compose_env
@@ -887,6 +887,7 @@ def _commit_selection(package, facts: Facts, change, *, enabled: list[str], stam
     from pm import receipt
     from hermes_cli.runtime_state import finish_publication, recover_publication
 
+    result: dict = {}
     try:
         result = {} if current else (package.apply(enabled, explicit=explicit,
                                                    skip_invalid_secondary=skip_invalid_secondary, **inputs) or {})
@@ -899,11 +900,15 @@ def _commit_selection(package, facts: Facts, change, *, enabled: list[str], stam
                 from pm.environments import flush_before_selecting
                 flush_before_selecting()
             facts.record_state("venv", stamp, enabled, **result)
+            result = {}  # selected now: the collector's to retire, never this unwind's
         if change is not None:
             finish_publication(paths.repo_root())
         receipt.record_venv_rebuild(not current, "already in sync" if current else "")
     except BaseException:
         recover_publication(paths.repo_root())
+        if result.get("environment") is not None:
+            # Built but never selected: nothing can be reading it, so it goes now, not in a day.
+            shutil.rmtree(long_root(Path(result["environment"]).parent), ignore_errors=True)
         raise
 
 

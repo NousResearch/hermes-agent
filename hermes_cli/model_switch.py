@@ -24,6 +24,7 @@ from utils import base_url_host_matches, base_url_hostname, base_url_origin
 from hermes_cli.model_switch_providers import (
     _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
     list_authenticated_providers, user_alias_table)
+from hermes_cli.model_switch_alias_route import alias_endpoint_owner
 
 
 logger = logging.getLogger(__name__)
@@ -1280,12 +1281,11 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         return st.fail(_ambiguous_alias_message(err), target_provider=st.target_provider)
     if alias_result is not None:
         alias_provider, st.new_model, alias_name = alias_result
-        # Adopt the alias (and with it its base_url and key) only when it belongs to the provider
-        # the user named: a reverse model-id match may land on another provider's alias, and
-        # honouring it would send the turn to that provider's endpoint under this one's identity.
+        # Adopt the alias (its url/key) only if it is the named provider's, else it borrows this identity.
         if (_provider_identity(alias_provider, st.user_providers, st.custom_providers)
                 == _provider_identity(st.target_provider, st.user_providers, st.custom_providers)):
             st.resolved_alias = alias_name
+            st.target_provider = alias_endpoint_owner(st, DIRECT_ALIASES.get(alias_name))
     return None
 
 
@@ -1397,6 +1397,7 @@ def _route_from_model_input(st: _Switch) -> Optional[ModelSwitchResult]:
             return st.fail(_ambiguous_alias_message(err))
         if alias_result is not None:
             st.target_provider, st.new_model, st.resolved_alias = alias_result
+            st.target_provider = alias_endpoint_owner(st, DIRECT_ALIASES.get(st.resolved_alias))
             logger.debug("Alias '%s' resolved to %s on %s", st.resolved_alias, st.new_model, st.target_provider)
         elif raw_input.strip().lower() in MODEL_ALIASES:
             fail = _route_alias_fallback(st, raw_input.strip().lower())

@@ -16,9 +16,10 @@ from agent.error_classifier import classify_api_error
 from agent.primary_auth_fallback import primary_auth_failure_from_exc, primary_auth_lead
 from agent.turn_failure_copy import nonretryable_copy
 from agent.turn_recovery import _print_nonretryable_auth_guidance
-from cron.scheduler_failure_copy import provider_failure_notice
+from cron.scheduler import _summarize_cron_failure_for_delivery
+from hermes_constants import get_hermes_home
 from hermes_cli import auth_qwen
-from hermes_cli.web_server_oauth import _OAUTH_PROVIDER_CATALOG
+from hermes_cli.web_routers.oauth import _build_oauth_catalog
 
 REMEDY = "switch to an API-key Qwen provider with `hermes model`"
 
@@ -40,18 +41,19 @@ def _rendered_surfaces() -> dict[str, str]:
     return {
         "chat": nonretryable_copy(classified, provider="qwen-oauth", model="qwen3-coder-plus", summary="expired"),
         "cli": "\n".join(lines),
-        "cron": provider_failure_notice("daily", "job1", classified.reason.value, backup_provider_phrase="",
-                                        provider="qwen-oauth"),
+        # A job with no provider pin inherits the default the config names: the remedy follows it.
+        "cron": _summarize_cron_failure_for_delivery({"id": "job1", "name": "daily"}, str(error)),
     }
 
 
 def test_every_qwen_oauth_auth_surface_names_the_switch_provider_remedy():
+    (get_hermes_home() / "config.yaml").write_text("model:\n  provider: qwen-oauth\n  default: qwen3-coder-plus\n")
     surfaces = _rendered_surfaces()
     for surface, text in surfaces.items():
         assert REMEDY in " ".join(text.split()), (surface, text)
         assert "auth add qwen-oauth" not in text and "sign in again:" not in text.lower(), (surface, text)
     # The dashboard / Desktop card's copy-paste command is the one the chat remedy names.
-    card = next(row for row in _OAUTH_PROVIDER_CATALOG if row["id"] == "qwen-oauth")
+    card = next(row for row in _build_oauth_catalog() if row["id"] == "qwen-oauth")
     assert f"`{card['cli_command']}`" in surfaces["chat"]
 
 

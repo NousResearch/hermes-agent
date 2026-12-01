@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from tests.tools.test_delegate import _make_mock_parent
-from tools.delegate_tool_config import _resolve_delegation_credentials
+from agent.subagents.config import _resolve_delegation_credentials
 
 
 @pytest.fixture

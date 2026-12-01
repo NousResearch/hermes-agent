@@ -51,8 +51,9 @@ def _taken_over_chat(tmp_path, request, *, resumed: str = ""):
     return runner, source, chat.session_id, child
 
 
-@pytest.mark.parametrize("case", ["live", "restart_child_ended", "resumed_newer", "resumed_older", "suspended"])
-def test_taken_over_route_returns_to_its_chat_session(tmp_path, request, case, caplog):
+@pytest.mark.parametrize("case", ["live", "restart_child_ended", "setting_during_reopen", "resumed_newer",
+                                  "resumed_older", "suspended"])
+def test_taken_over_route_returns_to_its_chat_session(tmp_path, request, case, caplog, monkeypatch):
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner, _profile_runtime_scope
 
@@ -67,6 +68,16 @@ def test_taken_over_route_returns_to_its_chat_session(tmp_path, request, case, c
         if case == "suspended":
             assert store.suspend_session(key)
         db = store.persistence
+        if case == "setting_during_reopen":
+            # A /model the user saves while the owner row is being reopened must survive the hand-back.
+            override = {"model": "newer/model", "provider": "openrouter"}
+            real_reopen = db.sessions.reopen
+
+            def reopen_racing_a_model_change(session_id):
+                store.set_model_override(key, override)
+                real_reopen(session_id)
+
+            monkeypatch.setattr(db.sessions, "reopen", reopen_racing_a_model_change)
         chat_end = db.sessions.get(chat).ended_at
         if case == "restart_child_ended":
             db.sessions.end(child, "agent_close")

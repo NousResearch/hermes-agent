@@ -802,10 +802,10 @@ class _RouteDecision:
     reset_reason: Optional[str] = None
     reset_had_activity: bool = False
     prev_session_id: Optional[str] = None
-    # A proven chat owner's entry to hand a delegate-captured route back to (see _RouteChecks),
-    # and the captured entry it replaces once the owner row is reopened.
-    restore_entry: Optional[SessionEntry] = None
-    restore_replaces: Optional[SessionEntry] = None
+    # A proven chat owner to hand a delegate-captured route back to (see _RouteChecks), and the
+    # captured session the route must still name when the swap happens.
+    restore_owner: Optional[str] = None
+    restore_from: Optional[str] = None
 
     def schedule_reset(self, reason: str, ended: SessionEntry, had_activity: bool) -> None:
         """Record that *ended* is auto-reset for *reason* (ends its row, seeds the successor)."""
@@ -1025,7 +1025,7 @@ class SessionStore(
         decision = self._apply_route_checks(session_key, checks, force_new, touch_activity, now, source)
 
         # Phase 3 (no lock): recovery + create + save + DB ops.
-        if decision.restore_entry is not None:
+        if decision.restore_owner is not None:
             self._route_restore(decision, session_key)
         if decision.needs_recover and decision.prev_session_id is None:
             self._route_recover(decision, session_key, source, now)
@@ -1077,12 +1077,10 @@ class SessionStore(
             stale_hit = checked and checks.is_stale
             reset_reason = checks.reset_reason if checked else None
             if stale_hit and checks and checks.delegate_owner and not reset_reason:
-                # A route a delegate child took over goes back to the chat it was taken from: the
-                # same entry (model override, yolo, name), retargeted. It stays in place until
-                # _route_restore has reopened the owner row, so a failed reopen leaves it for a retry.
-                from dataclasses import replace
-                decision.restore_entry = replace(entry, session_id=checks.delegate_owner)
-                decision.restore_replaces = entry
+                # A route a delegate child took over goes back to the chat it was taken from. It stays
+                # in place until _route_restore has reopened the owner row, so a failed reopen leaves
+                # it for a retry.
+                decision.restore_owner, decision.restore_from = checks.delegate_owner, entry.session_id
                 return decision
             if stale_hit:
                 # Stale routing self-heal: drop the entry and fall through to recovery (reopens
@@ -1131,19 +1129,24 @@ class SessionStore(
         decision.needs_save = True
 
     def _route_restore(self, decision: _RouteDecision, session_key: str) -> None:
-        """Hand a delegate-captured route back to its proven chat session. The owner row is reopened
-        first, so a store failure raises with the route still on the child; the entry is swapped only
-        if nothing replaced it meanwhile (a concurrent /new or /resume wins)."""
-        restored = decision.restore_entry
-        self._persistence_for_key(session_key).sessions.reopen(restored.session_id)
+        """Hand a delegate-captured route back to its proven chat session: the route's own entry
+        (model override, yolo, name), retargeted. The owner row is reopened first, so a store failure
+        raises with the route still on the child. The entry is read under the lock after the reopen,
+        so a setting saved meanwhile survives, and is swapped only while it still names the child (a
+        concurrent /new or /resume wins)."""
+        from dataclasses import replace
+        owner, child = decision.restore_owner, decision.restore_from
+        self._persistence_for_key(session_key).sessions.reopen(owner)
         with self._lock:
-            if self._entries.get(session_key) is decision.restore_replaces:
-                self._entries[session_key] = restored
-            decision.entry = self._entries.get(session_key)
+            current = self._entries.get(session_key)
+            restored = current is not None and current.session_id == child
+            if restored:
+                self._entries[session_key] = current = replace(current, session_id=owner)
+            decision.entry = current
         decision.needs_save = True
-        logger.warning("gateway.session: route %r was taken over by delegate session %s; handed back to "
-                       "its chat session %s", session_key, decision.restore_replaces.session_id,
-                       restored.session_id)
+        if restored:
+            logger.warning("gateway.session: route %r was taken over by delegate session %s; handed back "
+                           "to its chat session %s", session_key, child, owner)
 
     def _route_create(
         self, decision: _RouteDecision, session_key: str, source: SessionSource, now: datetime,

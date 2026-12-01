@@ -301,7 +301,7 @@ def cmd_token(args: argparse.Namespace) -> int:
         console.print("Verifying against Bitwarden…")
         projects = _list_projects(binary, token, console, server_url=server_url)
         if projects is None:
-            console.print("[red]✗ New token was rejected — nothing was changed.[/red]")
+            console.print("[red]✗ Token verification failed (see above) — nothing was changed.[/red]")
             return False
         console.print(f"[green]✓ Token accepted[/green] "
                       f"({len(projects)} project{'s' if len(projects) != 1 else ''} visible).")

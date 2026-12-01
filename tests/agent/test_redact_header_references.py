@@ -56,7 +56,9 @@ def test_substitution_whose_arguments_are_the_value_stays_masked():
                  f"x-api-key: $(printf %s {short})",
                  # A reader fed a literal through a redirect.
                  f'curl -H "x-api-key: $(cat <<<{short})" https://api.example.com',
-                 f'curl -H "x-api-key: $(cat <<< {short})" https://api.example.com'):
+                 f'curl -H "x-api-key: $(cat <<< {short})" https://api.example.com',
+                 # A reader argument whose expansion carries a literal default.
+                 f'curl -H "x-api-key: $(vault login ${{VAULT_TOKEN:-{short}}})" https://example.com'):
         for redacted in (redact_sensitive_text(text, force=True),
                          redact_terminal_output(text, "cat run.sh", force=True)):
             assert short not in redacted, text

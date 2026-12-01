@@ -21,8 +21,9 @@ _NAME_PATH = r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*"
 # arguments of ``$(printf ab-cd-ef)`` / ``$(echo …)`` ARE the value. A reader's arguments name
 # a path or item only (``$HOME``/``${DIR}`` may spell it): a redirect, pipe, separator or nested
 # substitution (``$(cat <<<ab-cd-ef)``, ``$(cat <(echo …))``) can feed it a literal, so those mask.
+# Only ``$NAME`` / ``${NAME}`` expand there: ``${X:-ab-cd-ef}`` carries a literal default.
 _SECRET_READER = r"(?:cat|op|pass|gopass|gcloud|gh|vault|security|secret-tool|printenv)(?![\w.-])"
-_READER_ARGS = r"(?:[^()<>|&;$`\r\n]|\$(?=[{A-Za-z_])){0,120}"
+_READER_ARGS = r"(?:[^()<>|&;$`\r\n]|\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)){0,120}"
 # A template expression is a reference only when its body is a variable path (Helm's
 # ``.Values.key``, ``secrets['KEY']``, filters ``| b64enc``); a bare quoted literal
 # ``{{ 'ab-cd-ef' }}`` is the value. A quoted key only counts as a lookup on a name.

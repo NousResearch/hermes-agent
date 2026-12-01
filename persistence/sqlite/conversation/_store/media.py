@@ -17,7 +17,8 @@ def retire_media(conn, payload, request_id='', *, media_root):
     references = [*admission_media_references(payload), *hosted,
                   *payload.get('api_turn_v1', {}).get('media', [])]
     for reference in references:
-        key = PREFIX + hashlib.sha256(reference['path'].encode()).hexdigest()
+        # A stored payload can name a path with a lone surrogate; a strict encode would abort the delete.
+        key = PREFIX + hashlib.sha256(reference['path'].encode('utf-8', 'surrogatepass')).hexdigest()
         conn.execute('INSERT OR IGNORE INTO state_meta(key,value) VALUES(?,?)',
                      (key, json.dumps(reference)))
 

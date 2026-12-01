@@ -24,7 +24,7 @@ import json, os, sys, threading, time
 from pathlib import Path
 root, role = Path(sys.argv[1]), sys.argv[2]
 from tools.process_registry import process_registry
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 if role.startswith("recovering"):
     process_registry.recover_from_checkpoint()
 ids = {}
@@ -133,7 +133,7 @@ def test_a_checkpoint_recovering_hosts_jobs_outlive_its_crash(tmp_path):
 
 def _record_calls(monkeypatch):
     from tools import process_registry_ownership as registry_mod
-    from tools.environments import local as local_mod
+    from terminal_backends import local as local_mod
 
     calls = []
     for mod in (registry_mod, local_mod):
@@ -146,7 +146,7 @@ def _record_calls(monkeypatch):
 
 
 def test_a_finished_job_and_a_returned_command_release_their_group(monkeypatch, tmp_path):
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
     from tools.process_registry import ProcessRegistry
 
     calls = _record_calls(monkeypatch)
@@ -166,8 +166,8 @@ def test_a_finished_job_and_a_returned_command_release_their_group(monkeypatch, 
 def test_a_command_yielded_to_background_keeps_its_group_until_the_job_ends(monkeypatch, tmp_path):
     import threading
 
-    from tools.environments.local import LocalEnvironment
-    from tools.interrupt import request_yield
+    from terminal_backends.local import LocalEnvironment
+    from tools.context import request_yield
     from tools.process_registry import ProcessRegistry
 
     calls = _record_calls(monkeypatch)

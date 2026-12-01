@@ -15,7 +15,7 @@ from agent.runtime_scope import bind_state
 from tests.tools.test_sandbox_scope_conformance import A
 from tests.tools.test_sandbox_scope_conformance import host_dir as _conformance_host_dir
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
+from terminal_backends import conformance as c
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 host_dir = _conformance_host_dir
@@ -26,9 +26,9 @@ host_dir = _conformance_host_dir
 
 
 def _remote_execute_code(provider, monkeypatch, payload):
-    from tools import approval
+    from approval import gate as approval
     import tools.code_kernel_remote as remote
-    import tools.process_registry as processes
+    from gateway import systemd_scope
     from tools.registry import registry
 
     original = c.RecordingSandboxEnvironment.execute
@@ -38,7 +38,7 @@ def _remote_execute_code(provider, monkeypatch, payload):
         return {"returncode": 0, "output": "OK"} if "command -v python3" in command else result
 
     monkeypatch.setattr(c.RecordingSandboxEnvironment, "execute", execute)
-    monkeypatch.setattr(processes, "_is_supervised_gateway_process", lambda: False)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: False)
     monkeypatch.setattr(approval, "check_execute_code_guard", lambda *a, **k: {"approved": True})
     seen = []
 
@@ -285,8 +285,8 @@ def test_local_process_checkpoint_and_receipt_unchanged():
 
 
 def test_terminal_output_spill_and_blocked_scripts_stay_off_host():
-    from tools.approval_floors import _save_blocked_payload
-    from tools.environments.base_output import _new_output_collector
+    from approval.floors import _save_blocked_payload
+    from terminal_backends.environment_output import _new_output_collector
     with bind_state(A):
         assert _new_output_collector(SimpleNamespace(), True)._spill_path is None
         assert _save_blocked_payload("echo TENANT-BLOCKED") is None

@@ -367,9 +367,8 @@ _ONE_OFF_COPY: dict[str, str] = {
         "your settings (compression.enabled). Run /compress to shrink it now, /new to start "
         "fresh, or pick a model with a bigger context window."
     ),
-    # Wording deliberately avoids the overflow phrases gateway/run_turn.py matches on
-    # (``_CONTEXT_OVERFLOW_ERROR_PHRASES``): this failure is transient, so the user's
-    # message must stay in the transcript and the session must not be auto-reset.
+    # Transient: stamped ``server_error`` (agent/turn_overflow.py), so the gateway keeps the user's
+    # message in the transcript and does not auto-reset the session.
     "server_context_rejection": (
         "The model server rejected this request as too large, but this conversation is only "
         "about {tokens:,} tokens — well under the {window:,}-token window Hermes knows for "
@@ -514,21 +513,26 @@ def _login_owned_by_external_cli(slug: str) -> bool:
     return getattr(plugin_profile(slug), "auth_type", "") == "external_process" and plugin_auth_handler(slug) is None
 
 
+def auth_add_command(slug: str, *, auth_type: Optional[str] = None) -> str:
+    """``hermes [-p <profile> ]auth add <slug>[ --type <auth_type>]`` for the active profile's store."""
+    from hermes_constants import profile_cli_selector
+
+    return f"hermes {profile_cli_selector()}auth add {slug}" + (f" --type {auth_type}" if auth_type else "")
+
+
 def relogin_command_hint(provider: Any) -> str:
     """Re-sign-in command for a rejected credential on surfaces that may not know the provider:
     the exact OAuth command for a known OAuth slug, ``hermes auth add <slug>`` for a known API-key
     slug, and the ``<provider>`` placeholder when the slug is unknown — always carrying the
     ``-p <profile>`` selector so a profile user never re-signs the ROOT store (#114012)."""
-    from hermes_constants import profile_cli_selector
-
     slug = str(provider or "").strip().lower()
     if not slug:
-        return f"hermes {profile_cli_selector()}auth add <provider>"
+        return auth_add_command("<provider>")
     from agent.error_surface import auth_kind
 
     if _login_owned_by_external_cli(slug) or auth_kind(slug) == "oauth":
         return oauth_relogin_command(slug)
-    return f"hermes {profile_cli_selector()}auth add {slug}"
+    return auth_add_command(slug)
 
 
 def nonretryable_copy(

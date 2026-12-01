@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from hermes_cli.left_core_migration import _GOOGLE_PROVIDERS, google_in_use
+from hermes_cli.left_core_migration import google_in_use
+from hermes_cli.left_core_migration.provider_use import _GOOGLE_PROVIDERS
 
 
 @pytest.mark.parametrize("alias", _GOOGLE_PROVIDERS)

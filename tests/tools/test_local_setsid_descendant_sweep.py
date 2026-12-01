@@ -21,7 +21,7 @@ import pytest
 
 pytestmark = pytest.mark.platforms("linux")
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 @pytest.fixture(autouse=True)

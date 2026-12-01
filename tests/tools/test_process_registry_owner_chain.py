@@ -52,6 +52,20 @@ def test_snapshot_running_ids_matches_raw_owner():
     assert reg.snapshot_running_ids("sa-9-unrelated") == frozenset()
 
 
+def test_snapshot_running_ids_does_not_wait_for_a_registry_lock_holder():
+    """The gateway takes this turn-start marker on its event loop, while the prune path holds
+    ``_lock`` across pipe closes that can block: the snapshot must not queue behind it (#153063)."""
+    import threading
+    reg = ProcessRegistry()
+    reg._running["proc_own1"] = _owned_session()
+    got = []
+    with reg._lock:
+        reader = threading.Thread(target=lambda: got.append(reg.snapshot_running_ids("sa-1-abc123")), daemon=True)
+        reader.start()
+        reader.join(2.0)
+        assert got == [frozenset({"proc_own1"})], "the snapshot waited on the registry lock"
+
+
 def test_kill_all_targets_owner_spawned_process():
     reg = ProcessRegistry()
     reg._running["proc_own1"] = _owned_session()

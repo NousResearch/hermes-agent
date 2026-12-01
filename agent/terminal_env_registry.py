@@ -21,7 +21,7 @@ from agent.terminal_env_provider import TerminalEnvironmentProvider
 logger = logging.getLogger(__name__)
 
 
-#: Names owned by in-tree backends in tools/environments/ — never
+#: Names owned by in-tree backends in terminal_backends/ — never
 #: registrable by plugins. Includes internal-mode aliases (managed_modal).
 BUILTIN_BACKEND_NAMES = frozenset({
     "local", "docker", "modal", "managed_modal",

@@ -2,7 +2,7 @@
 
 Registered onto the assembled backend as the ``maintenance`` attribute. Session rows are the sessions reference's row dicts and records (its ``_record`` builds the ``SessionRecord`` every read here starts from, usage and transcript counters included); transcripts are the messages reference's stored rows, read back through ``read_transcript``; deletes run through the sessions reference's ledger check and retirement on one staged authority transaction. Heartbeat rows live under the ``"gateway_heartbeats"`` key (one dict per ``backend_id``, epoch floats). Every public method runs under the backend lock, so each verb is one atomic step.
 
-Reference limits: imported usage columns (tokens, cost, billing) are not stored (the usage reference owns them); imported rows keep ``SessionLineageKind.NONE``; shadowed-checkpoint pruning on import is not modelled; ``tool_names`` in ``export_all`` is the resolved text (the reference has no prompt-store hash); ``session_projection_digest`` hashes the reference's own values, so only digest equality within one backend is meaningful.
+Reference limits: imported usage columns (tokens, cost, billing) are not stored (the usage reference owns them); imported rows keep ``SessionLineageKind.NONE``; shadowed-checkpoint pruning on import is not modelled; ``tool_names`` in ``export_all`` is the resolved text (the reference has no prompt-store hash); ``session_projection_digest`` hashes the reference's own values, so only digest equality within one backend is meaningful. It keeps no list revision (``session_projection_revision`` is None).
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ from persistence.housekeeping.maintenance import (
     GHOST_SESSION_SOURCE,
     IMPORT_MAX_SESSIONS,
     ORPHAN_REAP_END_REASON,
+    STALE_OPEN_EMPTY_MIN_AGE,
+    STALE_OPEN_EMPTY_SOURCES,
     SESSION_PROJECTION_FIELDS,
     ForeignImportResult,
     ForeignOrigin,
@@ -395,6 +397,34 @@ class InMemoryMaintenance:
             sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
         return tuple(SessionId(sid) for sid in ghosts)
 
+    def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        sessions = self._backend.sessions
+        transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
+        tail = self._pinned_tail()
+        with authority_state(self._backend, self._scope).transaction() as staged:
+            candidates = [
+                sid for sid, row in staged.scope.get("sessions", {}).items()
+                if row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES
+                and row["title"] is None and not (row.get("pinned") or sid in tail)
+                and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff
+                and not (sid in transcripts and transcripts[sid].rows)
+                and not self._guarded(sid)
+            ]
+            # As SQLite's ``retire_prunable``: a local reset/compression conversation is swept only
+            # whole, and only while none of its ids holds ledger work.
+            chosen = set(candidates)
+            doomed = [
+                sid for sid in candidates
+                if chosen.issuperset(whole := sessions._local_conversation_ids(self._scope, sid))
+                and all(sessions._ledger_idle(staged.authority, x) for x in whole)
+            ]
+            sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
+            for row in staged.scope.get("sessions", {}).values():
+                if row["parent_session_id"] in doomed:
+                    row["parent_session_id"] = None
+        return tuple(SessionId(sid) for sid in doomed)
+
     # ── orphan sweep ──────────────────────────────────────────────────────
 
     def _guarded(self, session_id: str) -> bool:
@@ -645,6 +675,9 @@ class InMemoryMaintenance:
             digest.update(repr(tuple(values[field] for field in SESSION_PROJECTION_FIELDS)).encode("utf-8", "backslashreplace"))
             digest.update(b"\0")
         return SESSION_PROJECTION_FIELDS, digest.digest()
+
+    def session_projection_revision(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[int, int]]:
+        return None  # no list revision kept: callers use session_projection_digest
 
     def _inside(self, worktree_path: str) -> list[Mapping[str, Any]]:
         inside = _inside_tree(worktree_path)

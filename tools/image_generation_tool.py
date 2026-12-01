@@ -28,6 +28,7 @@ def _load_fal_client() -> Any:
     return fal_client
 
 
+from tools.context import run_async
 from tools.debug_helpers import DebugSession
 from tools.fal_common import (
     _ManagedFalSyncClient, _extract_http_status, _managed_fal_billing_error, direct_fal_client,
@@ -99,7 +100,7 @@ def _wait_fal_result(handler, *, poll_seconds: float = 0.5):
     The get runs on a daemon worker; the interrupt bit is polled between join slices and on
     interrupt the worker is abandoned (remote job keeps running).
     """
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
     result_box: list = []
     error_box: list = []
     def _get():
@@ -388,10 +389,9 @@ _FAL_INLINE_BUDGET = 3_500_000
 def _inline_local_sources(sources: list) -> list:
     """Local paths become ``data:`` URLs through the guarded resolver (credential-read guard,
     image sniff) on every terminal backend; URLs and ``data:`` URLs pass through untouched."""
-    from model_tools import _run_async
     from tools.image_source import ImageResolutionError, resolve_local_source_to_data_url
     try:
-        return [_run_async(resolve_local_source_to_data_url(s, None)) for s in sources]
+        return [run_async(resolve_local_source_to_data_url(s, None)) for s in sources]
     except ImageResolutionError as exc:
         raise ValueError(f"Could not read source image: {exc}") from exc
 
@@ -812,11 +812,10 @@ def _confine_source_images(image_url, reference_image_urls, task_id, *, permitte
         if isinstance(reference_image_urls, (list, tuple)):
             reference_image_urls = [local_source_spelling(r) for r in reference_image_urls]
         return local_source_spelling(image_url), reference_image_urls, None
-    from model_tools import _run_async
     from tools.image_source import ImageResolutionError, resolve_local_source_to_data_url
 
     def resolve(ref):
-        return _run_async(resolve_local_source_to_data_url(ref, task_id, permitted=permitted))
+        return run_async(resolve_local_source_to_data_url(ref, task_id, permitted=permitted))
     try:
         if isinstance(image_url, str) and image_url.strip():
             image_url = resolve(image_url)
@@ -1030,14 +1029,14 @@ def _build_dynamic_image_schema() -> dict[str, Any]:
             edit_clause = "Pass style references in image_url. "
             properties["prompt"] = _STYLE_PROMPT_PARAM
             properties["image_url"] = _STYLE_IMAGE_URL_PARAM
-            refs_desc = f"Up to {max_refs} more style references. URLs or absolute local paths."
+            refs_desc = "More style references. URLs or absolute local paths."
         else:
             lead = ("Generate or edit images (with reference images) using the configured model."
                     if max_refs > 1 else "Generate or edit images using the configured image model.")
             edit_clause = "Pass image_url to edit / transform an existing image. "
             properties["image_url"] = _IMAGE_URL_PARAM
             refs_desc = (
-                f"Up to {max_refs} additional reference images (style, "
+                "Additional reference images (style, "
                 "character, or composition) guiding an edit. URLs or "
                 "absolute local paths."
             )

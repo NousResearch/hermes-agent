@@ -9,6 +9,8 @@ the current lock still needs (unlike ``uv cache prune --ci``).
 """
 from __future__ import annotations
 
+import ast
+from email.parser import HeaderParser
 import os
 import re
 import shutil
@@ -16,10 +18,33 @@ from pathlib import Path
 
 from pm.filesystem import long_root
 
+_DIST_INFO_RE = re.compile(r"([A-Za-z0-9_.]+?)-(\d[^-]*)\.dist-info")
+_REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
+_REQ_EXTRAS_RE = re.compile(r"^\s*[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*\[([^\]]+)\]")
+_REQ_PIN_RE = re.compile(r"^\s*[A-Za-z0-9][A-Za-z0-9._-]*\s*(?:\[[^\]]*\])?\s*\(?\s*==\s*([A-Za-z0-9_.!+-]+)\s*\)?\s*$")
+
 
 def _normalized(name: str) -> str:
     """PEP 503 name: a ``ruamel.yaml-*.dist-info`` bucket is the lock's ``ruamel-yaml``."""
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _parse_requirement_name(spec: str) -> str | None:
+    match = _REQ_NAME_RE.match(spec)
+    return _normalized(match.group(1)) if match else None
+
+
+def _parse_requirement_extras(spec: str) -> set[str]:
+    match = _REQ_EXTRAS_RE.match(spec)
+    if not match:
+        return set()
+    return {_normalized(item.strip()) for item in match.group(1).split(",") if item.strip()}
+
+
+def _parse_requirement_pin(spec: str) -> str | None:
+    """The version a lone ``==`` specifier names; None for a range, a wildcard or no specifier."""
+    match = _REQ_PIN_RE.match(spec)
+    return match.group(1) if match else None
 
 
 def lock_package_names(source_repo: Path) -> set[str]:
@@ -28,6 +53,117 @@ def lock_package_names(source_repo: Path) -> set[str]:
 
     data = tomllib.loads((source_repo / "uv.lock").read_text(encoding="utf-8"))
     return {_normalized(entry["name"]) for entry in data["package"]}
+
+
+def _build_system_requirements(source_repo: Path) -> dict[tuple[str, str | None], set[str]]:
+    """``[build-system].requires`` keyed by name and exact pin, with the extras each asks for.
+
+    Editable project syncs (``uv sync --frozen --offline``) resolve build
+    backends from ``build-system.requires`` even when those packages are not
+    runtime dependencies in ``uv.lock`` (for example, ``wheel``).
+    """
+    pyproject = source_repo / "pyproject.toml"
+    if not pyproject.is_file():
+        return {}
+    import tomllib
+
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8-sig"))
+    raw_requires = data.get("build-system", {}).get("requires", ())
+    if not isinstance(raw_requires, list):
+        return {}
+    reqs: dict[tuple[str, str | None], set[str]] = {}
+    for item in raw_requires:
+        if not isinstance(item, str):
+            continue
+        req_part = item.partition(";")[0]
+        name = _parse_requirement_name(req_part)
+        if name is not None:
+            reqs.setdefault((name, _parse_requirement_pin(req_part)), set()).update(_parse_requirement_extras(req_part))
+    return reqs
+
+
+def _marker_may_hold(marker: str, active_extras: set[str]) -> bool:
+    """Whether a ``Requires-Dist`` marker can hold with no extra or with one of *active_extras*.
+
+    The CI prune runs from PM's empty command venv, where ``packaging`` is not importable, so the
+    marker is read as the Python expression its grammar is a subset of. ``extra == "..."`` is
+    decided; every other comparison is unknown, since the cache can serve another target. Only a
+    marker that is false for every extra is dropped: anything unparseable keeps its dependency.
+    """
+    try:
+        tree = ast.parse(marker.strip(), mode="eval").body
+    except (SyntaxError, ValueError):  # 3.11 raises ValueError for a NUL byte
+        return True
+    return any(_marker_value(tree, extra) is not False for extra in {"", *active_extras})
+
+
+def _marker_value(node: ast.expr, extra: str) -> bool | None:
+    """Three-valued marker result for one ``extra`` value: None when the environment decides."""
+    if isinstance(node, ast.BoolOp):
+        values = [_marker_value(value, extra) for value in node.values]
+        decisive = isinstance(node.op, ast.Or)  # True decides an ``or``, False an ``and``
+        if decisive in values:
+            return decisive
+        return None if None in values else not decisive
+    if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq)):
+        return None
+    sides = (node.left, node.comparators[0])
+    names = [side.id for side in sides if isinstance(side, ast.Name)]
+    literals = [side.value for side in sides if isinstance(side, ast.Constant) and isinstance(side.value, str)]
+    if names != ["extra"] or len(literals) != 1:
+        return None
+    return _normalized(literals[0]) == extra
+
+
+def _metadata_requires(metadata_path: Path, active_extras: set[str]) -> dict[tuple[str, str | None], set[str]]:
+    """Return non-optional (plus requested-extra) ``Requires-Dist`` targets from METADATA."""
+    try:
+        headers = HeaderParser().parsestr(metadata_path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return {}
+    deps: dict[tuple[str, str | None], set[str]] = {}
+    for spec in headers.get_all("Requires-Dist") or ():
+        req_part, _, marker = spec.partition(";")
+        if marker and not _marker_may_hold(marker, active_extras):
+            continue
+        name = _parse_requirement_name(req_part)
+        if name is not None:
+            deps.setdefault((name, _parse_requirement_pin(req_part)), set()).update(_parse_requirement_extras(req_part))
+    return deps
+
+
+def _expand_build_requires(
+    dist_info_by_name: dict[str, list[tuple[str, Path]]],
+    roots: dict[tuple[str, str | None], set[str]],
+) -> set[str]:
+    """Expand ``[build-system].requires`` through cached ``METADATA`` ``Requires-Dist``.
+
+    An exact ``==`` pin whose version is cached reads only that version and its local builds
+    (``==2.0`` admits ``2.0+vendor``), so an older backend's dependencies don't outlive a bump.
+    A range, or a pin whose exact version string isn't cached (``==2.0`` also admits ``2.0.0``),
+    reads every cached version: without ``packaging`` there is no PEP 440 matching here, and
+    the prune fails open.
+    """
+    seen: dict[tuple[str, str | None], set[str]] = {}
+    queue = [(req, set(extras)) for req, extras in roots.items()]
+    while queue:
+        req, extras = queue.pop()
+        prev = seen.get(req)
+        if prev is not None and extras <= prev:
+            continue
+        merged = extras if prev is None else (prev | extras)
+        seen[req] = merged
+        name, pin = req
+        cached = dist_info_by_name.get(name, [])
+        literal = any(version == pin for version, _dist_info in cached)
+        for version, dist_info in cached:
+            if literal and not (version == pin or version.startswith(f"{pin}+")):
+                continue
+            meta = dist_info / "METADATA"
+            if not meta.is_file():
+                continue
+            queue.extend(_metadata_requires(meta, merged).items())
+    return {name for name, _pin in seen}
 
 
 def _drop_dangling_links(cache: Path) -> int:
@@ -51,32 +187,39 @@ def _drop_dangling_links(cache: Path) -> int:
 
 
 def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
-    """Delete cache entries for dists the lock cannot resolve.
+    """Delete cache entries for dists neither the lock nor build-system requires can resolve.
 
     Unidentifiable buckets (no dist-info) survive — pruning fails open for
     unknown layouts, never for identifiable stale pins. Links left without a
     target go too. Returns the pruned entry count for the build log.
     """
     keep = lock_package_names(source_repo)
-    dist_info = re.compile(r"([A-Za-z0-9_.]+?)-\d[^-]*\.dist-info")
+    build_roots = _build_system_requirements(source_repo)
 
-    def dist_name(bucket: Path) -> str | None:
-        for marker_file in bucket.glob("*.dist-info"):
-            match = dist_info.match(marker_file.name)
-            if match:
-                return _normalized(match.group(1))
-        return None
-
-    pruned = 0
+    buckets: list[tuple[Path, str | None]] = []
+    dist_info_by_name: dict[str, list[tuple[str, Path]]] = {}
     archive = cache / "archive-v0"
     if archive.is_dir():
         for bucket in archive.iterdir():
             if not bucket.is_dir():
                 continue
-            name = dist_name(bucket)
-            if name is not None and name not in keep:
-                shutil.rmtree(long_root(bucket), ignore_errors=True)
-                pruned += 1
+            name: str | None = None
+            for marker_file in bucket.glob("*.dist-info"):
+                match = _DIST_INFO_RE.match(marker_file.name)
+                if match:
+                    name = _normalized(match.group(1))
+                    dist_info_by_name.setdefault(name, []).append((match.group(2), marker_file))
+                    break
+            buckets.append((bucket, name))
+
+    if build_roots:
+        keep |= _expand_build_requires(dist_info_by_name, build_roots)
+
+    pruned = 0
+    for bucket, name in buckets:
+        if name is not None and name not in keep:
+            shutil.rmtree(long_root(bucket), ignore_errors=True)
+            pruned += 1
     for family_dir in (*cache.glob("wheels-v*/pypi"), *cache.glob("sdists-v*/pypi")):
         if not family_dir.is_dir():
             continue

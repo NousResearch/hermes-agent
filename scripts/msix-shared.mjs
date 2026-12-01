@@ -247,6 +247,92 @@ export function nativeManifestTemplate(template, version) {
   return template.replace('${version}', version)
 }
 
+const UAP13_XMLNS = 'http://schemas.microsoft.com/appx/manifest/uap/windows10/13'
+export const EMBEDDED_APPINSTALLER_PATH = 'app\\resources\\Update.appinstaller'
+
+/**
+ * Resolve the authoritative sideload Windows App Installer feed for uap13:AutoUpdate.
+ * Strictly returns null for Store, commit, light, dev/local (no release tag or no HTTPS
+ * R2 base), and unqualified channelRequest builds so only official stable/canary sideload
+ * release packages embed AutoUpdate.
+ *
+ * @param {{ tag?: string, store?: boolean, light?: boolean, channelRequest?: unknown, publicUrl?: string | null, variant?: string }} params
+ * @returns {{ channel: 'stable' | 'canary', publicBase: string } | null}
+ */
+export function sideloadAutoUpdateFeed({ tag, store, light, channelRequest, publicUrl, variant }) {
+  if (store || light || channelRequest || variant !== 'bundled') return null
+  const value = String(tag || '')
+  /** @type {'stable' | 'canary' | null} */
+  let channel = null
+  if (STABLE_TAG_RE.test(value)) channel = 'stable'
+  else if (CANARY_TAG_RE.test(value)) channel = 'canary'
+  else return null
+
+  const base = String(publicUrl || '').trim().replace(/\/+$/, '')
+  if (!/^https:\/\/[^/\s]+/i.test(base)) return null
+  return { channel, publicBase: base }
+}
+
+/** The universal bundle stage-msixbundle.mjs builds and the release archive keys.
+ * @param {string} name
+ * @param {string} version
+ */
+export function msixBundleName(name, version) {
+  return `${name}-${version}-win.msixbundle`
+}
+
+/**
+ * Inject uap13:AutoUpdate into a sideload MSIX manifest template (inside <Properties>)
+ * and declare uap13 in <Package> + IgnorableNamespaces. The closing </Properties> line
+ * that is checked is the one written to, so a template it cannot place the element in
+ * is refused, never shipped without it.
+ *
+ * @param {string} xml
+ */
+export function embedAutoUpdateManifest(xml) {
+  const closing = /^([ \t]*)<\/Properties>/m
+  if (!closing.test(xml)) throw new Error('MSIX manifest has no </Properties> line to insert uap13:AutoUpdate before')
+  if (!/IgnorableNamespaces="[^"]*"/.test(xml)) throw new Error('MSIX manifest missing IgnorableNamespaces')
+  let out = xml
+  if (!out.includes(`xmlns:uap13="${UAP13_XMLNS}"`)) {
+    out = out.replace(
+      /(IgnorableNamespaces="[^"]*")/,
+      `xmlns:uap13="${UAP13_XMLNS}"\n   $1`
+    )
+  }
+  out = out.replace(/IgnorableNamespaces="([^"]*)"/, (_, list) => {
+    const tokens = list.split(/\s+/).filter(Boolean)
+    if (!tokens.includes('uap13')) tokens.push('uap13')
+    return `IgnorableNamespaces="${tokens.join(' ')}"`
+  })
+  return out.replace(closing, (_, indent) =>
+    `${indent}  <uap13:AutoUpdate>\n${indent}    <uap13:AppInstaller File="${EMBEDDED_APPINSTALLER_PATH}" />\n${indent}  </uap13:AutoUpdate>\n${indent}</Properties>`)
+}
+
+/**
+ * Write the Update.appinstaller a sideload MSIX embeds through the one App Installer writer
+ * (scripts.bundles.release_artifacts.write_embedded_appinstaller), which also owns the feed
+ * and bundle URLs promotion publishes. The bundled toolchain supplies Python, as for
+ * channelBuildRequest.
+ *
+ * @param {string} out
+ * @param {{ tag: string, archive: string, bundle: string, identity: string, publisher: string, version: string, publicBase: string }} facts
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function writeEmbeddedAppInstaller(out, { tag, archive, bundle, identity, publisher, version, publicBase }, env = process.env) {
+  const writer = [
+    'import json, sys',
+    'from pathlib import Path',
+    'sys.path.insert(0, sys.argv[1])',
+    'from scripts.bundles.release_artifacts import write_embedded_appinstaller',
+    'write_embedded_appinstaller(Path(sys.argv[2]), **json.loads(sys.stdin.read()))'
+  ].join('; ')
+  const facts = { tag, archive, bundle, identity, publisher, version, public_base: publicBase }
+  execFileSync(env.HERMES_PYTHON || 'python', ['-I', '-S', '-c', writer, path.resolve(import.meta.dirname, '..'), out], {
+    env, input: JSON.stringify(facts), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000
+  })
+}
+
 /** MsixTarget derives its quad from app semver even when shortVersion is set.
  * Bake the admitted quad into the already staged nonstable template instead.
  * @param {string} desktopDir

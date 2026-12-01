@@ -1,6 +1,6 @@
 """Sandbox conformance: a hosted scope's tools address only that agent's sandbox.
 
-The checks live in ``tools/environments/sandbox_conformance.py`` so a hosted backend plugin runs the
+The checks live in ``terminal_backends/conformance.py`` so a hosted backend plugin runs the
 same ones against its own provider; here they run against the recording stub, through the real tool
 registry, with hosted scopes bound by ``agent.runtime_scope.bind_state``. Local behaviour is covered
 by the existing terminal/file/process suites, which run with no hosted scope bound.
@@ -14,8 +14,8 @@ import pytest
 
 from agent import terminal_env_registry as reg
 from hermes_scope import Principal, Scope
-from tools.environments import sandbox_conformance as conformance
-from tools.environments.sandbox_scope import (
+from terminal_backends import conformance
+from terminal_backends.hosted_scope import (
     CrossAgentHandleRefused, HostedSandboxRequired, SandboxIdentity, ScopedEnvironment, sandbox_identity,
 )
 
@@ -100,7 +100,7 @@ def test_an_environment_with_no_scope_bound_is_refused(provider):
 
 
 def test_local_long_lived_process_round_trip(tmp_path):
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
     stream = env.start_process("echo", ["cat"])
@@ -157,7 +157,7 @@ def test_local_long_lived_process_dies_with_hermes_until_stopped(tmp_path, monke
     """A long-lived local process is owned (its group is covered by the owner-death supervisor, so a
     SIGKILLed Hermes takes it down) from start until ``stop_process`` releases it."""
     from hermes_cli import process_identity
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     owned, released = [], []
     monkeypatch.setattr(process_identity, "own_process_groups", lambda pgids: owned.extend(pgids))
@@ -175,7 +175,7 @@ def test_every_hosted_operation_receives_the_bound_scope():
     """A backend whose operations take ``**kwargs`` still receives the scope; one that cannot take it
     at all is refused when its sandbox is created, never silently handed no authority."""
     from agent.runtime_scope import bind_state
-    from tools.environments.sandbox_scope import require_hosted_interface
+    from terminal_backends.hosted_scope import require_hosted_interface
 
     class KwargsBackend:
         def execute(self, command, **kwargs):
@@ -228,7 +228,7 @@ def test_an_idle_sandbox_is_suspended_under_its_owners_scope(provider):
 
 
 def test_cleanup_stops_every_long_lived_process(tmp_path):
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
     env.start_process("one", ["cat"])
@@ -251,7 +251,7 @@ def test_stopping_an_exited_leader_still_stops_its_descendants(tmp_path, monkeyp
     psutil = pytest.importorskip("psutil")
     from hermes_cli import process_identity
     from tests.waiting import wait_until
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     pid_file = tmp_path / "child.pid"
     real_spawn_owned = process_identity.spawn_owned
@@ -389,7 +389,8 @@ def test_local_scopes_build_byte_identical_environments(monkeypatch):
     from contextlib import nullcontext
     from agent.runtime_scope import bind_state
     from tools import terminal_tool_backends as backends
-    from tools.environments import local, sandbox_scope
+    from terminal_backends import hosted_scope as sandbox_scope
+    from terminal_backends import local
 
     attrs = {"local": "_LocalEnvironment", "docker": "_DockerEnvironment", "ssh": "_SSHEnvironment"}
 
@@ -423,7 +424,7 @@ def test_an_acquired_stream_is_refused_under_another_scope():
     stay A's, whoever holds the object (round-2 finding 16)."""
     import io
     from agent.runtime_scope import bind_state
-    from tools.environments.sandbox_scope import ProcessRef, ProcessStream
+    from terminal_backends.hosted_scope import ProcessRef, ProcessStream
 
     class Backend:
         def start_process(self, *args, **kwargs):
@@ -448,7 +449,7 @@ def test_an_acquired_stream_is_refused_under_another_scope():
 
 def _buffered_stream_env():
     import io
-    from tools.environments.sandbox_scope import ProcessRef, ProcessStream
+    from terminal_backends.hosted_scope import ProcessRef, ProcessStream
 
     class Backend:
         def start_process(self, *a, **k):

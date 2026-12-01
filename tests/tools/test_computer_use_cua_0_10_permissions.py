@@ -24,7 +24,7 @@ def test_normal_hermes_session_maps_to_standard_mode():
     from tools.computer_use import tool as computer_use
 
     with patch(
-        "tools.approval.is_approval_bypass_active_for_session",
+        "approval.gate.is_approval_bypass_active_for_session",
         return_value=False,
     ):
         assert computer_use._cua_permission_mode("session-a") == "standard"
@@ -34,7 +34,7 @@ def test_any_explicit_hermes_bypass_maps_to_unrestricted_mode():
     from tools.computer_use import tool as computer_use
 
     with patch(
-        "tools.approval.is_approval_bypass_active_for_session",
+        "approval.gate.is_approval_bypass_active_for_session",
         return_value=True,
     ):
         assert computer_use._cua_permission_mode("session-a") == "unrestricted"
@@ -44,8 +44,8 @@ def test_gateway_session_key_yolo_maps_to_unrestricted_mode():
     """Gateway /yolo keys bypass off the gateway session_key contextvar,
     not the DB session_id the tool path passes. Mode resolution must consult
     both namespaces or /yolo is silently dead on messaging platforms."""
-    from tools import approval
-    from tools import approval_context
+    from approval import gate as approval
+    from approval import context as approval_context
     from tools.computer_use import tool as computer_use
 
     gateway_key = "agent:main:telegram:private:12345"
@@ -83,7 +83,7 @@ def test_mode_change_replaces_only_that_sessions_backend():
 
     yolo = False
     with patch(
-        "tools.approval.is_approval_bypass_active_for_session",
+        "approval.gate.is_approval_bypass_active_for_session",
         side_effect=lambda sid: yolo,
     ), patch(
         "tools.computer_use.cua_backend.CuaDriverBackend", _Backend
@@ -120,7 +120,7 @@ def test_mode_change_is_rechecked_after_stale_backend_stops():
             yolo = False
 
     with patch(
-        "tools.approval.is_approval_bypass_active_for_session",
+        "approval.gate.is_approval_bypass_active_for_session",
         side_effect=lambda sid: yolo,
     ), patch("tools.computer_use.cua_backend.CuaDriverBackend", _Backend):
         original = computer_use._get_backend("session-a")
@@ -272,7 +272,7 @@ def test_bypass_escalation_is_warned_once_per_session(caplog):
 
     computer_use._escalation_warned.clear()
     with patch(
-        "tools.approval.is_approval_bypass_active_for_session",
+        "approval.gate.is_approval_bypass_active_for_session",
         return_value=True,
     ):
         with caplog.at_level(logging.WARNING, logger=computer_use.logger.name):
@@ -295,7 +295,7 @@ def test_no_escalation_warning_without_a_bypass(caplog):
 
     computer_use._escalation_warned.clear()
     with patch(
-        "tools.approval.is_approval_bypass_active_for_session",
+        "approval.gate.is_approval_bypass_active_for_session",
         return_value=False,
     ):
         with caplog.at_level(logging.WARNING, logger=computer_use.logger.name):

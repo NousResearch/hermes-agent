@@ -81,7 +81,8 @@ class HomeScopedRegistry(dict):
         if not self._sync_pending or getattr(_SYNCING, "active", False):
             return
         import providers
-        if getattr(providers, "_discovering", False):
+        discovery_active = getattr(providers, "_discovery_active", None)
+        if discovery_active is not None and discovery_active():
             return
         _SYNCING.active = True  # the sync reads the registry
         try:
@@ -321,6 +322,12 @@ def registry_lookup(provider_id: str) -> Optional[Any]:
         sync_plugin_provider_registry()
         pconfig = PROVIDER_REGISTRY.get(provider_id)
     return pconfig
+
+
+def pool_is_per_profile(provider_id: str) -> bool:
+    """An agent CLI's logins (``external_process``) belong to one profile: a named profile never reads them through
+    the root ``auth.json`` fallback, or the root's login would beat the profile's own (and its isolation setting)."""
+    return getattr(registry_lookup(provider_id), "auth_type", "") == "external_process"
 
 
 def plugin_profile(provider: str) -> Optional[Any]:

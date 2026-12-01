@@ -178,8 +178,12 @@ class TaskDiscoveryEngine:
         """Parse a planning file for tasks."""
         tasks = []
 
-        # Markdown task list pattern: - [ ] Task description
-        task_pattern = re.compile(r"^\s*[-*+]\s*\[([ xX])\]\s*(.+)$", re.MULTILINE)
+        # Markdown task list pattern: - [ ] Task description.
+        # The whitespace runs are HORIZONTAL-only ([^\S\n]*): a bare \s*
+        # crosses newlines, which let an EMPTY checkbox steal the next line's
+        # description (the same task discovered twice) and shifted every
+        # line-number after a blank line by one.
+        task_pattern = re.compile(r"^[^\S\n]*[-*+][^\S\n]*\[([ xX])\][^\S\n]*(.+)$", re.MULTILINE)
 
         for match in task_pattern.finditer(content):
             status_char = match.group(1)

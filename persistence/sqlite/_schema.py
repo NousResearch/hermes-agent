@@ -1289,7 +1289,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
         # is not adopted while a continuation still exists: recovery would reopen it and clear the
         # ``end_reason`` that links the two. ``json_valid``: one malformed model_config would make
         # json_set raise and drop the whole UPDATE.
-        with _best_effort_backfill(34):
+        with _best_effort_backfill(34, stamps=fts5_available):
             cursor.execute(
                 "UPDATE sessions SET model_config = json_set("
                 "COALESCE(model_config, '{}'), '$._chat_adopted', json('true')) "

@@ -409,6 +409,26 @@ def test_resolver_refreshes_expired_token_before_probe(tmp_path, monkeypatch):
     assert entry["last_status"] is None
 
 
+def test_borrowed_pool_probe_refresh_lands_in_root_and_releases_the_row(tmp_path, monkeypatch):
+    """A profile with no Codex rows borrows root's pool: the pre-probe refresh must rotate
+    ROOT's row (single-use refresh token) so the scoped cooldown clear finds it by token."""
+    now = time.time()
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    root, profile = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "coder"
+    _write_auth_store(root, _expired_jwt_pool_store(now))
+    _write_auth_store(profile, {"version": 1, "providers": {}, "credential_pool": {"openai-codex": []}})
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    fresh = _jwt({"exp": now + 3600})
+    _fake_refresh(monkeypatch, fresh, [])
+    _patch_expiry_aware_httpx(monkeypatch, _StubResponse(200, _usage_payload(0.0, 0.0)))
+
+    assert resolve_codex_runtime_credentials()["api_key"] == fresh
+
+    entry = json.loads((root / "auth.json").read_text(encoding="utf-8-sig"))["credential_pool"]["openai-codex"][0]
+    assert entry["refresh_token"] == "rf-new"
+    assert entry["last_status"] is None
+
+
 def test_pool_selection_refreshes_expired_token_before_probe(tmp_path, monkeypatch):
     """Control at the pool's hot selection path: refresh succeeds, live probe still says 100%
     -> cooldown stays, the rotated (single-use) pair is what the probe used and it is persisted

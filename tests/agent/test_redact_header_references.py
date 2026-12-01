@@ -14,6 +14,8 @@ _REFERENCES = "\n".join((
     "x-api-key: $(cat key.txt)",
     "x-api-key: <token>",
     "x-api-key: {{ secrets.API_KEY }}",
+    "x-api-key: {{ secrets['API_KEY'] }}",
+    'curl -H "x-api-key: $(cat $HOME/.config/key)" https://api.example.com',
     'req.Header.Set("Authorization: Bearer %s", tok)',
     r'rf"((?:Proxy-)?Authorization:\s*)([^\s\"\']+)"',
 ))

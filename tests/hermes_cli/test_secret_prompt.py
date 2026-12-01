@@ -54,3 +54,30 @@ def test_masked_secret_prompt_falls_back_to_getpass_for_non_tty(monkeypatch):
     monkeypatch.setattr("getpass.getpass", lambda prompt: f"value from {prompt}")
 
     assert masked_secret_prompt("API key: ") == "value from API key: "
+
+
+@pytest.mark.platforms("posix")  # a raw pty is the terminal the POSIX prompt reads
+def test_masked_prompt_on_a_terminal_keeps_key_sequences_out_of_the_secret(monkeypatch):
+    """Arrow, Home and Delete keys pressed mid-secret are not typed into it (#64134)."""
+    import os
+    import tty
+
+    master, slave = os.openpty()
+    real_setraw = tty.setraw
+
+    def setraw_then_type(fd, *args):
+        real_setraw(fd, *args)  # flushes pending input, so keys go in once the prompt is raw
+        # Up arrow (CSI), Home (SS3), Delete (CSI with a parameter), a lone Escape press.
+        os.write(master, b"ab\x1b[Acd\x1bOHef\x1b[3~g\x1bh\r")
+
+    monkeypatch.setattr(tty, "setraw", setraw_then_type)
+    # newline="\n" as POSIX sys.stdin has it: the default would hold a final "\r" back.
+    term_in = os.fdopen(slave, "r", closefd=False, newline="\n", encoding="utf-8")  # windows-footgun: ok (a pty, posix-only)
+    with term_in, os.fdopen(slave, "w", closefd=False, encoding="utf-8") as term_out:
+        monkeypatch.setattr("sys.stdin", term_in)
+        monkeypatch.setattr("sys.stdout", term_out)
+        try:
+            assert masked_secret_prompt("API key: ") == "abcdefgh"
+        finally:
+            os.close(master)
+            os.close(slave)

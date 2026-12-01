@@ -65,6 +65,19 @@ def route_namespace(session_key: Optional[str]) -> str:
     return parts[1] if len(parts) > 2 and parts[0] == "agent" and parts[1] else "main"
 
 
+def probe_verdict(verdict: Iterable[str] | tuple[Iterable[str], Iterable[str]] | None,
+                  ) -> tuple[set[str], set[str]]:
+    """A liveness probe's answer as ``(live session ids, unresolved namespaces)``, string-normalised:
+    the pair the GC verb documents, a bare live-id iterable read as a pair with nothing unresolved,
+    ``None`` as both empty. Every caller of the GC verb routes the probe through this, so no seam
+    can disagree about what an unreadable sibling store keeps."""
+    if verdict is None:
+        return set(), set()
+    live_value, unresolved_value = verdict if isinstance(verdict, tuple) else (verdict, ())
+    return ({str(value) for value in live_value},
+            {str(namespace) for namespace in unresolved_value})
+
+
 def normalize_topic_profile_name(profile_name: Optional[str] = None) -> str:
     """The stripped profile name of a topic row; empty or missing reads ``default``."""
     name = str(profile_name or "").strip()

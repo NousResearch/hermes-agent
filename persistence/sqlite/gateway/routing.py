@@ -18,7 +18,8 @@ from persistence import JsonValue, SessionId, SessionRowMissing
 from persistence.core.artifacts import SessionArtifacts
 from persistence.gateway.routing import (
     ORPHAN_ADOPTION_MAX_GAP_S, NeverActivePrune, NeverActiveSession, OrphanReport, RecoveredPeerSession,
-    RoutingOrphanGc, TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name, route_namespace,
+    RoutingOrphanGc, TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name, probe_verdict,
+    route_namespace,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
@@ -303,7 +304,8 @@ class SQLiteRoutingRepository:
 
     def gc_orphan_routing_entries(self, *, horizon_s: float,
                                   live_session_ids: Optional[
-                                      Callable[[frozenset[str]], Iterable[str]]] = None,
+                                      Callable[[frozenset[str]],
+                                               Iterable[str] | tuple[Iterable[str], Iterable[str]]]] = None,
                                   skip_namespaces: Iterable[str] = (),
                                   batch_rows: int = 500,
                                   routing_scope: Optional[str] = None) -> RoutingOrphanGc:
@@ -314,12 +316,17 @@ class SQLiteRoutingRepository:
         or retirement marker drop at any age (the marker proves the session is gone and an id is
         never reused); an unmarked candidate is kept while young (``updated_at`` within
         *horizon_s*, which covers a session row created after the route by the same writer's
-        sequence), while its key's namespace is in *skip_namespaces*, and while the probe
-        *live_session_ids* names its id — callable-only, called once with the scan's candidate id
-        set and answering the subset that lives in stores this repository cannot see (a sibling
-        profile's ``state.db`` on the shared volume); ``None`` (the default) declares no other
-        store holds any of these ids. Each delete transaction writes that marker for the pairs it
-        drops (the retire path's expiring fence, aging out at the horizon), so a dropped route
+        sequence), while its key's namespace is in *skip_namespaces* or in the unresolved half of
+        the probe's answer, and while the probe *live_session_ids* names its id. Callable-only,
+        called once with the scan's candidate id set, answering for stores this repository cannot
+        see (sibling profiles' ``state.db`` files on the shared volume): a ``(live_ids,
+        unresolved_namespaces)`` pair, or a bare live-id iterable declaring nothing unresolved. A
+        namespace the probe could not resolve keeps routes exactly like a caller-declared one — a
+        sibling the pass could not read keeps its routes — and *skip_namespaces* stays pure input:
+        no read ordering on a shared mutable is part of the contract. ``None`` (the default)
+        declares no other store holds any of these ids. Each delete transaction writes that marker
+        for the pairs it drops (the retire path's expiring fence, aging out at the horizon), so a
+        dropped route
         stays dropped however the pass was interrupted: later saves refuse it on the durable
         marker, not on the caller's ordering. A scan with no candidates short-circuits: the probe
         is never called, so the healthy store never pays for the sibling sweep. Rows naming no
@@ -361,12 +368,14 @@ class SQLiteRoutingRepository:
                                             route_retired_params(row["session_key"],
                                                                  row["entry_json"], now)).fetchone()[0])
                           for row in candidates]
-        # The probe runs once, eagerly, with every candidate id — and BEFORE the skip set is read:
-        # a gateway probe collects the namespaces it could not resolve into the very set it was
-        # handed, so those routes are kept without the caller pre-enumerating failures.
-        live = ({str(value) for value in live_session_ids(frozenset(row["sid"] for row in candidates))}
-                if live_session_ids is not None else set())
-        skip = {str(namespace) for namespace in skip_namespaces}
+        # One probe call answers for every store this repository cannot see: its unresolved
+        # namespaces join the caller's skip set here, at the keep arm, so an unreadable sibling
+        # keeps its routes without the caller pre-enumerating failures — and without any read
+        # ordering on a shared mutable carrying the fail-safe.
+        live, unresolved = probe_verdict(
+            live_session_ids(frozenset(row["sid"] for row in candidates))
+            if live_session_ids is not None else None)
+        skip = {str(namespace) for namespace in skip_namespaces} | unresolved
         kept_live = kept_recent = kept_namespace = 0
         doomed: list[tuple[str, str, str, str]] = []
         for row, retired in zip(candidates, fenced):

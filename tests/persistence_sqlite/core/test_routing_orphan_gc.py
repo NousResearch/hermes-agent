@@ -21,6 +21,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from persistence import SessionId
+from persistence.conversation.sessions import NewSession
 from persistence.sqlite.gateway._routes import route_fence_key
 from persistence_assembly import open_persistence, profile_scope
 from tests.helpers.routing import conn, entry_json, read_rows, seed, sessions
@@ -89,6 +91,27 @@ def test_gc_respects_the_probe_answer_and_skip_namespaces(store):
     assert outcome.kept_live == 1 and outcome.kept_namespace == 1
     assert set(store.routing.load_routing_entries()) == {
         "agent:zap:local:dm:a", "agent:clankville:local:dm:a"}
+
+
+def test_gc_pair_probe_adds_its_unresolved_namespaces_to_the_skip_set(store):
+    """The probe answers ``(live_ids, unresolved_namespaces)`` and the repository unions them
+    at the keep arm (w1-05): a caller-declared and a probe-discovered namespace protect alike,
+    a pair-resolved id keeps its route, and only what neither answer covers drops. The ordering
+    contract on a shared mutable dies with this shape — ``skip_namespaces`` is pure input.
+    """
+    store.routing.upsert_routing_entry("agent:zap:local:dm:a", entry_json("s-zap"))
+    store.routing.upsert_routing_entry("agent:zap2:local:dm:a", entry_json("s-zap2"))
+    store.routing.upsert_routing_entry("agent:clank:local:dm:a", entry_json("s-live"))
+    store.routing.upsert_routing_entry("agent:main:local:dm:a", entry_json("s-dead"))
+
+    outcome = store.routing.gc_orphan_routing_entries(
+        horizon_s=0, skip_namespaces={"zap"},
+        live_session_ids=lambda _ids: ({"s-live"}, {"zap2"}))
+
+    assert (outcome.kept_live, outcome.kept_namespace) == (1, 2)
+    assert outcome.deleted_routes == (("", "agent:main:local:dm:a"),)
+    assert set(store.routing.load_routing_entries()) == {
+        "agent:zap:local:dm:a", "agent:zap2:local:dm:a", "agent:clank:local:dm:a"}
 
 
 def test_gc_live_probe_sees_every_candidate_id_and_keeps_cross_profile_rows(store, store_b):
@@ -295,6 +318,123 @@ def test_gc_liveness_parameter_is_callable_only(store):
     with pytest.raises(TypeError):
         store.routing.gc_orphan_routing_entries(horizon_s=0, live_session_ids={"gone"})
     assert store.routing.load_routing_entries() == {"k-orphan": entry_json("gone")}
+
+
+# ── gateway wrapper pass ─────────────────────────────────────────────────────
+# ``SessionStore.gc_orphan_routes`` is the GC pass as the gateway runs it: the sibling sweep is
+# its probe, and the fail-safe for an unreadable sibling is the pass's own durability claim —
+# it rides here, the suite the pass ships with.
+
+
+def _wrapper_store(tmp_path, monkeypatch):
+    """A ``SessionStore`` over the test's launch root, the shape the gateway e2e uses."""
+    import hermes_constants
+
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: tmp_path)
+    return SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+
+
+def test_gc_corrupt_sibling_keeps_its_namespace_via_the_pair_probe(store, tmp_path):
+    """Corrupt-sibling e2e in the vocabulary the keep arm reads (w1-05 + w3-08): a sibling
+    profile store whose bytes are garbage cannot answer for its routes, so the probe hands back
+    that folder's NAMESPACE SLOT — translated at the add site, because a profile literally named
+    ``main`` namespaces to ``main~`` while the bare folder name ``main`` is the DEFAULT profile's
+    slot. Routes under the unresolved namespace survive; an id the pair resolves as live
+    survives; a route neither answer covers drops. The sibling stores the probe opens are
+    production sqlite stores.
+    """
+    from gateway.session_persistence import _profile_namespace_slot
+
+    profiles = tmp_path / "profiles"
+    for name in ("main", "work"):
+        (profiles / name).mkdir(parents=True)
+    (profiles / "main" / "state.db").write_bytes(
+        b"SQLite format 3\x00" + bytes((i * 37 + 11) % 251 for i in range(8000)))
+    with open_persistence(profile_scope(home=profiles / "work")) as work:
+        work.sessions.create(NewSession(session_id=SessionId("in-work"), source="telegram"))
+    store.routing.upsert_routing_entry("agent:main~:local:dm:1", entry_json("gone"))
+    store.routing.upsert_routing_entry("agent:work:local:dm:1", entry_json("in-work"))
+    store.routing.upsert_routing_entry("agent:main:local:dm:2", entry_json("gone-2"))
+
+    def probe(candidate_ids):
+        live: set = set()
+        unresolved: set = set()
+        for home in sorted(profiles.iterdir()):
+            try:
+                handle = open_persistence(profile_scope(home=home))
+            except Exception:
+                unresolved.add(_profile_namespace_slot(home.name))
+                continue
+            try:
+                live |= handle.sessions.existing_session_ids(candidate_ids)
+            except Exception:
+                unresolved.add(_profile_namespace_slot(home.name))
+            finally:
+                handle.close()
+        return live, unresolved
+
+    outcome = store.routing.gc_orphan_routing_entries(horizon_s=0, live_session_ids=probe)
+
+    assert outcome.kept_namespace >= 1  # the fail-safe spoke the keep arm's vocabulary
+    assert outcome.kept_live == 1
+    assert outcome.deleted_routes == (("", "agent:main:local:dm:2"),)
+    assert store.routing.load_routing_entries() == {
+        "agent:main~:local:dm:1": entry_json("gone"),
+        "agent:work:local:dm:1": entry_json("in-work"),
+    }
+
+
+def test_wrapper_gc_keep_for_a_corrupt_sibling_speaks_the_namespace_slot(tmp_path, monkeypatch, caplog):
+    """The gateway pass end to end (w1-05 + w3-08): ``profiles/main`` holds garbage bytes where
+    its ``state.db`` should be, so the pass cannot ask it about liveness — and the fail-safe
+    that keeps its routes must speak the routing key's vocabulary. A profile folder named
+    ``main`` namespaces to the marked ``main~`` slot, while the bare name ``main`` is the
+    DEFAULT profile's slot: adding the folder name keeps the wrong profile's dead route and
+    GC's the unreadable sibling's own. The pass's INFO receipt counts the keep."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+
+    store = _wrapper_store(tmp_path, monkeypatch)
+    source = SessionSource(platform=Platform.LOCAL, chat_id="cli", chat_name="CLI",
+                           chat_type="dm", user_id="u-1")
+    entry = store.get_or_create_session(source)
+    proto = entry.to_dict()
+    store.close_all_db_handles()
+    corrupt = tmp_path / "profiles" / "main"
+    corrupt.mkdir(parents=True)
+    # A header-valid, body-garbage state.db: headerless bytes would be quarantined and replaced
+    # by the store's self-heal, so this is the shape that stays unopenable.
+    (corrupt / "state.db").write_bytes(
+        b"SQLite format 3\x00" + bytes((i * 37 + 11) % 251 for i in range(8000)))
+
+    def seed_route(key: str, session_id: str) -> None:
+        db = store._routing_persistence
+        db.routing.upsert_routing_entry(
+            key, json.dumps({**proto, "session_key": key, "session_id": session_id,
+                             "origin": None}),
+            routing_scope=store._routing_scope())
+        with conn(store) as raw:
+            raw.execute("UPDATE gateway_routing SET updated_at = ? WHERE session_key = ?",
+                        (1.0, key))
+
+    seed_route("agent:main~:local:dm:ghost", "gone")   # the corrupt sibling's own route
+    seed_route("agent:main:local:dm:ghost2", "gone2")  # the default profile's dead route: GC's to take
+    restarted = _wrapper_store(tmp_path, monkeypatch)
+    restarted._ensure_loaded()
+    caplog.set_level(logging.INFO, logger="gateway.session")
+    deleted = restarted.gc_orphan_routes(horizon_s=3600)
+
+    assert deleted == 1
+    durable = restarted._routing_persistence.routing.load_routing_entries(
+        routing_scope=restarted._routing_scope())
+    assert "agent:main~:local:dm:ghost" in durable  # base: GC'd — the skip carried the folder name
+    assert "agent:main:local:dm:ghost2" not in durable  # base: kept on the dead 'main' entry
+    assert any("1 unresolved-namespace" in record.getMessage() for record in caplog.records)
+    restarted.close_all_db_handles()
 
 
 # ── watcher lease ─────────────────────────────────────────────────────────────

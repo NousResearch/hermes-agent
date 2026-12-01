@@ -40,6 +40,19 @@ _ROUTING_FALLBACK_MIN_INTERVAL_S = 30.0
 # dirs that name a profile are probed for route liveness.
 _PROFILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
+
+def _profile_namespace_slot(profile_dir_name: str) -> str:
+    """The routing-key ``<ns>`` slot a profile folder's routes live under — the vocabulary the
+    orphan GC's keep arm matches. The translation is the retire path's own expression (the
+    ``_session_key_namespace`` prefix, everything after ``agent:``): the default folder names
+    ``main`` and a folder literally named ``main`` the marked ``main~``, so the directory name
+    is not the namespace, and adding it to a skip list silently protects nothing.
+    Function-local import: ``gateway/session.py`` imports this module at module top."""
+    from gateway.session import _session_key_namespace
+
+    return _session_key_namespace(profile_dir_name).split(":", 1)[1]
+
+
 # Self-documenting sentinel written first into sessions.json; "_" keys are skipped on load.
 _SESSIONS_JSON_README = (
     "LEGACY MIRROR of the gateway routing index (the primary copy lives in the gateway_routing "
@@ -209,7 +222,6 @@ class SessionPersistenceMixin:
         if store is None:
             return 0
         from hermes_constants import get_default_hermes_root
-        skip: set = set()
         profiles_root = Path(get_default_hermes_root()) / "profiles"
         try:
             siblings = sorted(home for home in profiles_root.iterdir()
@@ -223,26 +235,30 @@ class SessionPersistenceMixin:
             return 0
 
         def probe(candidate_ids):
+            # The pair the Protocol documents: ids live in sibling stores, and the namespace
+            # slots of the stores this pass could not read — translated at the add site, in
+            # the vocabulary the keep arm matches (the directory name is not the slot).
             live: set = set()
+            unresolved: set = set()
             for home in siblings:
                 try:
                     handle = self._open_persistence_for_active_scope(home=home)
                 except Exception as exc:  # health: allow BLE001 -- unreadable sibling keeps its namespace
                     logger.debug("routing orphan GC: cannot open profile store %s: %s", home, exc)
-                    skip.add(home.name)
+                    unresolved.add(_profile_namespace_slot(home.name))
                     continue
                 if handle is None:
-                    skip.add(home.name)
+                    unresolved.add(_profile_namespace_slot(home.name))
                     continue
                 try:
                     live |= handle.sessions.existing_session_ids(candidate_ids)
                 except Exception as exc:  # health: allow BLE001 -- unreadable sibling keeps its namespace
                     logger.debug("routing orphan GC: liveness probe failed for %s: %s", home, exc)
-                    skip.add(home.name)
-            return live
+                    unresolved.add(_profile_namespace_slot(home.name))
+            return live, unresolved
 
         outcome = store.routing.gc_orphan_routing_entries(
-            horizon_s=horizon_s, live_session_ids=probe, skip_namespaces=skip,
+            horizon_s=horizon_s, live_session_ids=probe,
             batch_rows=batch_rows, routing_scope=self._routing_scope())
         if outcome.scanned:
             # One outcome INFO per pass that looked at anything, with the receipt counters:

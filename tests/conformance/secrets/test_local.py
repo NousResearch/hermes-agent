@@ -892,6 +892,7 @@ def test_a_bound_home_spelled_with_a_tilde_is_the_directory_of_that_name(tmp_pat
     cwd.mkdir()
     (user_home / "x" / ".env").write_text("PROBE_KEY=x-value\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))  # what expanduser reads on Windows
     monkeypatch.chdir(cwd)
     store = LocalSecretStoreProvider().open(user_home / "x")
     with bind_state(_owner_scope("~/x")):
@@ -914,6 +915,7 @@ def test_the_default_store_under_a_tilde_bound_home_is_that_directory(tmp_path, 
     (user_home / "x" / ".env").write_text("PROBE_KEY=home-value\n", encoding="utf-8")
     (cwd / "~" / "x" / ".env").write_text("PROBE_KEY=literal-value\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))  # what expanduser reads on Windows
     monkeypatch.chdir(cwd)
     with bind_state(_owner_scope("~/x")):
         store = LocalSecretStoreProvider().open()

@@ -78,7 +78,14 @@ function SudoDialog({ sessionId }: { sessionId: string | null }) {
       setSubmitting(true)
 
       try {
-        respondToServerRequest(request.requestId, { value })
+        const delivered = respondToServerRequest(request.requestId, { value })
+
+        // The request already expired or was answered elsewhere: a typed password went nowhere,
+        // so say so instead of closing as if it had been sent. A cancel needs no answer.
+        if (!delivered && value) {
+          notifyError(new Error(copy.sudoSendFailed), copy.sudoSendFailed)
+        }
+
         triggerHaptic('submit')
         clearSudoRequest(request.sessionId, request.requestId)
       } catch (error) {
@@ -577,8 +584,20 @@ function VaultCodeDialog({ sessionId }: { sessionId: string | null }) {
 
 /** Mid-turn prompt surfaces for ONE session. Mounted by both the primary chat
  *  and each tile with its own session id, so a background/tiled session's
- *  blocking prompt renders instead of silently stalling. */
+ *  blocking prompt renders instead of silently stalling. A chat with no session
+ *  yet renders nothing: the sessionless prompts are `AppPromptOverlays`'. */
 export function PromptOverlays({ sessionId }: { sessionId: string | null }) {
+  return sessionId ? <PromptDialogs sessionId={sessionId} /> : null
+}
+
+/** The window's sessionless prompts (a Bot Screen install's sudo card is raised by the
+ *  connection, not by a turn). Each window shell mounts it once, outside any chat, so the
+ *  Bots view can answer it. */
+export function AppPromptOverlays() {
+  return <PromptDialogs sessionId={null} />
+}
+
+function PromptDialogs({ sessionId }: { sessionId: string | null }) {
   return (
     <>
       <SudoDialog sessionId={sessionId} />

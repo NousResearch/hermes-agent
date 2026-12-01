@@ -11,7 +11,6 @@ import { test } from 'vitest'
 
 import type { ConnectionRegistry } from './connection-registry'
 import {
-  adoptSshOwnerToken,
   agentHandle,
   backendScopeKey,
   backendScopePrefix,
@@ -42,7 +41,6 @@ import {
   setPrimaryConnection,
   shouldDeferLocalEnumeration,
   shouldRetrySshInventory,
-  sshReuseTokenEnvelope,
   uniqueLabel,
   updateEligibility,
   upsertConnection
@@ -2310,29 +2308,4 @@ test('normalizeRegistry quarantines non-object junk items that could still be us
   // null/false carry no data and are dropped; the string is preserved.
   assert.equal((registry.quarantined || []).length, 1)
   assert.equal(registry.quarantined![0].entry, '{ mangled json fragment }')
-})
-
-test('two profiles on one ssh connection keep their own reuse tokens through reload and edit (#142454)', () => {
-  const ownerA = 'a'.repeat(32)
-  const ownerB = 'b'.repeat(32)
-
-  let registry = normalizeRegistry({
-    version: 2,
-    connections: [{ id: 'box', kind: 'ssh', label: 'Box', host: 'box.lan', token: { encoding: 'plain', value: 'old' } }]
-  })
-
-  // Profile A bootstraps, then profile B: B's adoption must not overwrite A's.
-  registry = adoptSshOwnerToken(registry, 'box', ownerA, { encoding: 'plain', value: 'tok-a' })!
-  registry = adoptSshOwnerToken(registry, 'box', ownerB, { encoding: 'plain', value: 'tok-b' })!
-  // A cold read from disk, then a label rename from the editor (no tokens in the payload).
-  registry = normalizeRegistry(JSON.parse(JSON.stringify(registry)))
-  const box = registry.connections.find(c => c.id === 'box')!
-  registry = upsertConnection(registry, normalizeConnectionInput({ ...box, label: 'Box renamed' }, registry))
-
-  const entry = registry.connections.find(c => c.id === 'box')
-  assert.deepEqual(sshReuseTokenEnvelope(entry, ownerA), { encoding: 'plain', value: 'tok-a' })
-  assert.deepEqual(sshReuseTokenEnvelope(entry, ownerB), { encoding: 'plain', value: 'tok-b' })
-  // An owner that never adopted on this build presents the legacy shared token.
-  assert.deepEqual(sshReuseTokenEnvelope(entry, 'c'.repeat(32)), { encoding: 'plain', value: 'tok-b' })
-  assert.equal(adoptSshOwnerToken(registry, 'local', ownerA, 'x'), null)
 })

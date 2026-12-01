@@ -97,6 +97,15 @@ export function normalizeSshOwnerTokens(value: unknown): Record<string, unknown>
   return entries.length > 0 ? Object.fromEntries(entries) : undefined
 }
 
+function sshStoredTokens(entry: { ownerTokens?: unknown; token?: unknown }): Partial<RegistryConnection> {
+  const ownerTokens = normalizeSshOwnerTokens(entry.ownerTokens)
+
+  return {
+    ...(entry.token !== undefined ? { token: entry.token } : {}),
+    ...(ownerTokens ? { ownerTokens } : {})
+  }
+}
+
 /** The reuse-token envelope one SSH owner presents: its own adopted token,
  * else the entry's legacy shared `token`. */
 export function sshReuseTokenEnvelope(
@@ -1430,21 +1439,11 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
         }
 
         const { mode: _mode, ...sshFields } = ssh
-        Object.assign(clean, sshFields)
-
-        // normalizeSshConfig describes only the dial, so the token
+        // normalizeSshConfig describes only the dial, so the tokens
         // persistSshConnectionToken() adopted must be carried explicitly (as the
-        // remote/cloud branch does). Losing it on a cold read fails the
+        // remote/cloud branch does). Losing them on a cold read fails the
         // remote-lifecycle reuse gate and reaps a healthy backend (#103795).
-        if (entry.token !== undefined) {
-          clean.token = entry.token
-        }
-
-        const ownerTokens = normalizeSshOwnerTokens(entry.ownerTokens)
-
-        if (ownerTokens) {
-          clean.ownerTokens = ownerTokens
-        }
+        Object.assign(clean, sshFields, sshStoredTokens(entry))
       }
 
       connections.push(clean)

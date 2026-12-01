@@ -33,6 +33,8 @@ services:
         condition: service_started
       onion-proxy:
         condition: service_started
+      shodan:
+        condition: service_started
     volumes:
       - ${TARS_DATA:?defina TARS_* - use scripts/tars.ps1}:/opt/data
       - ./TOOLS.md:/opt/data/TOOLS.md:ro
@@ -46,8 +48,8 @@ services:
       - HTTPS_PROXY=http://onion-proxy:8118
       - http_proxy=http://onion-proxy:8118
       - https_proxy=http://onion-proxy:8118
-      - NO_PROXY=localhost,127.0.0.1,::1,ollama,searxng,mcp-brasil,tor,onion-proxy,api.telegram.org,openrouter.ai
-      - no_proxy=localhost,127.0.0.1,::1,ollama,searxng,mcp-brasil,tor,onion-proxy,api.telegram.org,openrouter.ai
+      - NO_PROXY=localhost,127.0.0.1,::1,ollama,searxng,mcp-brasil,shodan,tor,onion-proxy,api.telegram.org,openrouter.ai
+      - no_proxy=localhost,127.0.0.1,::1,ollama,searxng,mcp-brasil,shodan,tor,onion-proxy,api.telegram.org,openrouter.ai
     networks:
       - gateway-egress
       - search
@@ -158,6 +160,35 @@ services:
       retries: 3
       start_period: 30s
 
+  # MCP Shodan (stdio upstream) atrás de uma ponte HTTP própria; chave em ${TARS_CONFIG_DIR}/shodan.env.
+  shodan:
+    container_name: tars-shodan
+    build: ./docker/shodan
+    image: tars-shodan:local
+    restart: unless-stopped
+    env_file:
+      - ${TARS_CONFIG_DIR:?defina TARS_* - use scripts/tars.ps1}/shodan.env
+    init: true
+    read_only: true
+    user: "1000:1000"
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - mcp
+      - shodan-egress
+    expose:
+      - "8062"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8062/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
   searxng:
     container_name: tars-searxng
     image: searxng/searxng:2026.11.30-ac80ddb03
@@ -261,9 +292,10 @@ networks:
   search:           # gateway <-> searxng
     internal: true
   search-egress:    # searxng: motores de busca na web aberta
-  mcp:              # gateway <-> mcp-brasil
+  mcp:              # gateway <-> mcp-brasil, shodan
     internal: true
   mcp-egress:       # mcp-brasil: APIs públicas brasileiras
+  shodan-egress:    # shodan: api.shodan.io
   onion:            # gateway, searxng -> onion-proxy / tor
     internal: true
   tor-egress:       # tor: conexão com a rede Tor

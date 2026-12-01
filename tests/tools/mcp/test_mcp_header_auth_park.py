@@ -181,7 +181,7 @@ def test_rejected_header_credentials_park_until_they_change(guarded_server, monk
 
     park_lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
                   and f"credentials rejected (HTTP {status} from POST" in r.getMessage()
-                  and "/reload-mcp" in r.getMessage()]
+                  and "/reload mcp" in r.getMessage()]
     assert len(park_lines) == 1, park_lines
     assert _EXPIRED not in caplog.text
 

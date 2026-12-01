@@ -615,7 +615,9 @@ export function ProvidersSettings({
     const name = providerTitle(provider)
     const copy = t.settings.providers
     const signOut = mode === 'sign_out'
-    const label = signOut ? provider.sign_out_label || copy.signOutLocal : provider.disconnect_label || copy.disconnectAccount
+    const label = signOut
+      ? provider.sign_out_label || copy.signOutLocal
+      : provider.disconnect_label || copy.disconnectAccount
 
     const ok = await confirm(
       mode

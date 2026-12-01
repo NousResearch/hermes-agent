@@ -444,3 +444,14 @@ it('legacyJarHostShared: a request counts every other legacy-jar owner on its ho
 
   expect(legacyJarHostShared(ticket, others, { sharedUrls: ['https://portal.example.test'] })).toBe(false)
 })
+
+// Two saved gateways can sit on one host and port, one under a path of the other. A request
+// under the inner one is under both addresses, so "its own address" does not name one gateway.
+it('legacyJarHostShared: a request under two different saved addresses is on a shared host', () => {
+  const ticket = 'http://10.0.0.7:9119/team/api/auth/ws-ticket'
+  const primary = registry('conn-a', [remote('conn-a', 'http://10.0.0.7:9119')])
+
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119/team'] })).toBe(true)
+  // The same gateway saved twice (the list's primary and the v1 remote) is still one owner.
+  expect(legacyJarHostShared(ticket, primary, { sharedUrls: ['http://10.0.0.7:9119/'] })).toBe(false)
+})

@@ -18,6 +18,7 @@ import threading
 import uuid
 from typing import Any
 
+from agent.error_classifier import CONTEXT_PRESSURE_REASON_VALUES
 from agent.model_metadata import estimate_messages_tokens_rough
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ _TRIGGER_CLASSES = {
 }
 _TRIGGER_CLASS_VALUES = frozenset({"auto", "manual", "overflow", "provider", "unknown"})
 # The error-classifier reasons whose recovery compresses with ``trigger="overflow"``.
-_OVERFLOW_REASONS = frozenset({"context_overflow", "payload_too_large", "long_context_tier"})
+_OVERFLOW_REASONS = CONTEXT_PRESSURE_REASON_VALUES
 _OUTCOMES = frozenset({"committed", "aborted", "failed", "skipped", "blocked"})
 _SPLIT_STATUSES = frozenset({
     "not_applicable", "in_place_committed", "rotated_committed", "failed_not_indexed", "aborted",

@@ -1699,7 +1699,7 @@ it('names the Bot behind each pending action and shows what an approval would al
       request_id: 'r-vague',
       approval: { description: 'Use a tool', choices: ['once', 'deny'] }
     },
-    // A plugin `approve` rule (tools/approval.py request_tool_approval): a tool label and the plugin's words.
+    // A plugin `approve` rule (approval/gate.py request_tool_approval): a tool label and the plugin's words.
     {
       kind: 'approval',
       member_id: 'guard',

@@ -14,7 +14,7 @@ from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from tools import clarify_gateway
+from approval import clarify_gateway
 
 SESSION_KEY = "key"
 CLARIFY_ID = "clarify-145161"

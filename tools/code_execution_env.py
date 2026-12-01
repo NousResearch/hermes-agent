@@ -162,7 +162,7 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     # (PYTHONPATH is in _SAFE_ENV_PREFIXES so it passes the scrub). External project interpreters
     # must not inherit Hermes dependencies (#74817). PM's own interpreter, however, can be a
     # bare bundled Python whose dependencies live in the selected generation, not sys.prefix.
-    from tools.environments.local_pythonpath import (
+    from terminal_backends.local_pythonpath import (
         _strip_hermes_owned_pythonpath, _validated_runtime_venv, _same_path,
     )
     _runtime_path = None

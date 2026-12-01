@@ -129,7 +129,7 @@ def test_idle_release_keeps_the_lease_of_a_record_driving_local_wakeups(resident
     from hermes_cli.heartbeat import HeartbeatManager
     from hermes_cli.loops import LoopManager
     from tools.process_registry import process_registry
-    from tools.process_registry_awaiting import release, take_ready
+    from agent.completion_notices.awaiting import release, take_ready
 
     sid = f"wakeup-{work}"
     resident.add(sid)

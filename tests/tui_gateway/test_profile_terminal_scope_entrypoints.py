@@ -129,7 +129,7 @@ def _launch_turn_policy(launch_home):
             assert get_terminal_scope() is not None
             return tt._get_env_config()
     finally:
-        from tools.approval_context import reset_current_session_key
+        from approval.context import reset_current_session_key
         if st.scopes.profile is not None:
             st.scopes.profile.reset()
         if st.scopes.approval is not None:

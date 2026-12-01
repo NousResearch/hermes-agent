@@ -547,7 +547,7 @@ def test_browser_exec_points_at_vision_analyze_only_when_the_session_has_it(monk
 
     monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: native)
     monkeypatch.setattr("tools.vision_tools.check_vision_requirements", lambda: True)
-    monkeypatch.setattr("tools.browser_lightpanda.lightpanda_engine_status", lambda: (False, ""))
+    monkeypatch.setattr("browser.lightpanda.lightpanda_engine_status", lambda: (False, ""))
     exec_def = {"type": "function", "function": {"name": "browser_exec", **bu_cli._dynamic_schema_overrides()}}
     for names in (("terminal",), ("terminal", "vision_analyze")):
         others = [{"type": "function", "function": {"name": n, "description": n}} for n in names]
@@ -607,3 +607,50 @@ def test_tool_defs_cache_key_sees_config_replacement_with_pinned_mtime(tmp_path)
         shutil.copy2(other, cfg)
         os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns))
         assert _tool_defs_cache_key(None, None, False) != before
+
+
+@pytest.mark.parametrize("bridge_live", [True, False])
+def test_execute_code_script_imports_a_deferred_tool_its_bridge_reaches(tmp_path, monkeypatch, bridge_live):
+    """#161857: the execute_code description lists deferred sandbox tools, so a script must be able
+    to import them whenever the session's tool_call bridge reaches them; without the bridge it can't."""
+    from hermes_constants import get_hermes_home
+    import model_tools
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    (get_hermes_home() / "config.yaml").write_text(
+        "tools:\n  tool_search:\n    enabled: 'on'\n    defer: [read_file]\n", encoding="utf-8")
+    model_tools._clear_tool_defs_cache()
+    target = tmp_path / "note.txt"
+    target.write_text("deferred-ok", encoding="utf-8")
+    direct = ["execute_code", "terminal"] + (["tool_search", "tool_describe", "tool_call"] if bridge_live else [])
+    code = f"from hermes_tools import read_file\nprint(read_file({str(target)!r})['content'])"
+    try:
+        result = json.loads(handle_function_call("execute_code", {"code": code}, task_id="t161857",
+                                                 enabled_tools=direct))
+    finally:
+        model_tools._clear_tool_defs_cache()
+    if bridge_live:
+        assert result["status"] == "success", result
+        assert "deferred-ok" in result["output"]
+    else:
+        assert "cannot import name 'read_file'" in result.get("output", ""), result
+
+
+class TestNamesARunningReleaseImports:
+    """A process that started on a release up to v0.23.5 keeps its loaded modules after `hermes update`
+    and reads this file from the new tree. Its code imports these names from it inside functions."""
+
+    def test_the_registry_of_a_release_can_bridge_an_async_handler(self):
+        from model_tools import _run_async  # tools/registry.py:1096 at v0.23.5
+
+        async def handler():
+            return "ran"
+
+        assert _run_async(handler()) == "ran"
+
+    def test_an_inline_executor_of_a_release_can_build_the_call_ids(self):
+        from model_tools import _CallIds  # agent/inline_tool_executors.py:83 at v0.23.5
+
+        ids = _CallIds(task_id="t", session_id="", tool_call_id="c", turn_id="", api_request_id="", conversation_id="v")
+        assert ids.hook_kwargs() == {"task_id": "t", "session_id": "", "tool_call_id": "c", "turn_id": "",
+                                     "api_request_id": "", "conversation_id": "v"}

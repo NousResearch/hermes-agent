@@ -619,6 +619,19 @@ def _check_xai_retirement(should_fix: bool, f: Finding) -> None:
     f.manual_issues.append(f"Update {len(retired_refs)} retired xAI model reference(s) in config.yaml — see {MIGRATION_GUIDE_URL}")
 
 
+@doctor_check("Retired-model check skipped", "({e})")
+def _check_retired_primary_model(should_fix: bool, f: Finding) -> None:
+    """Report a retired configured primary; the replacement is the user's pick, never auto-applied."""
+    from hermes_cli.config import load_config
+    from hermes_cli.model_retirement import find_retired_primary_model, format_retirement_notice
+    issue = find_retired_primary_model(load_config())
+    if issue is None:
+        check_ok("Configured model is not a retired model")
+        return
+    check_warn(format_retirement_notice(issue))
+    f.manual_issues.append(format_retirement_notice(issue))
+
+
 @doctor_check("Session reset check skipped", "({e})")
 def _check_retired_session_reset(should_fix: bool, f: Finding) -> None:
     from hermes_cli.config_effective import load_user_config_effective

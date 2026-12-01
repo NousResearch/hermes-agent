@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from tools import approval_context, approval_human_wait
+from approval import context as approval_context, human_wait as approval_human_wait
 from tools import terminal_tool
 from tools import terminal_tool_sudo
 

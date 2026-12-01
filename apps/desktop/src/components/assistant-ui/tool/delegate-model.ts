@@ -56,7 +56,7 @@ function resultRows(result: unknown): Record<string, unknown>[] {
 }
 
 // The delegate tool settles result rows with statuses like 'ok', 'error',
-// 'timeout', 'failed'/'failure' (tools/delegate_tool.py). Anything that is
+// 'timeout', 'failed'/'failure' (agent/subagents/progress.py). Anything that is
 // not a success must render as failed — mapping unknown statuses to
 // 'completed' hid timed-out children behind a green check (#73728, #85492).
 function settledRowStatus(status: string): DelegateRowStatus {

@@ -627,7 +627,7 @@ def test_null_stored_prompt_does_not_take_the_stale_probe_path(tmp_path):
         session_id="test-session-id",
     )
     with patch(
-        "tools.bot_mode_probe.stored_prompt_capability_stale", return_value=False
+        "bots.roster_probe.stored_prompt_capability_stale", return_value=False
     ) as probe:
         assert _bot_chat_prompt_stale(agent, None) is False
         probe.assert_not_called()
@@ -639,7 +639,7 @@ def test_null_stored_prompt_does_not_take_the_stale_probe_path(tmp_path):
         restoring = _make_agent(session_db=db, prebuilt_prompt="BUILT")
         restoring.persistence = db
         with patch(
-            "tools.bot_mode_probe.stored_prompt_capability_stale", return_value=False
+            "bots.roster_probe.stored_prompt_capability_stale", return_value=False
         ) as probe:
             _restore_or_build_system_prompt(
                 restoring, None, [{"role": "user", "content": "hi"}]
@@ -704,7 +704,7 @@ class TestRestoreThroughTheWriterHandle:
 
     def test_bot_chat_title_is_read_through_the_handle(self, tmp_path):
         from agent.conversation_loop import _bot_chat_prompt_stale
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
+        from bots.roster_probe import BOT_CHAT_TITLE
 
         handle = SimpleNamespace(read_only=False, sessions=MagicMock(), scope=SimpleNamespace(profile_dir=tmp_path))
         handle.sessions.get_title.return_value = BOT_CHAT_TITLE
@@ -712,8 +712,8 @@ class TestRestoreThroughTheWriterHandle:
             _session_db=MagicMock(), persistence=handle, session_id="sess-1", _session_title_hint="",
             _bot_mode_protocol=True,
         )
-        with patch("tools.bot_mode_probe.stored_prompt_capability_stale", return_value=False), \
-                patch("tools.bot_mode_probe.stored_bot_chat_prompt_needs_upgrade", return_value=True) as needs_upgrade:
+        with patch("bots.roster_probe.stored_prompt_capability_stale", return_value=False), \
+                patch("bots.roster_probe.stored_bot_chat_prompt_needs_upgrade", return_value=True) as needs_upgrade:
             assert _bot_chat_prompt_stale(agent, "STORED") is True
         needs_upgrade.assert_called_once_with("STORED", tmp_path)
         handle.sessions.get_title.assert_called_once_with("sess-1")

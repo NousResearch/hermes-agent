@@ -123,7 +123,7 @@ def test_orphan_reap_rearms_while_process_will_notify(server, registry, detached
 def test_exited_process_keeps_session_until_its_notice_is_routed(server, registry, detached):
     """Exit recorded → completion published → dequeued by a poller → routed: a reaper firing at any point of that
     hand-off must not close the session and lose the follow-up. Protection ends only when routing returns."""
-    from tools.process_registry_awaiting import release, take_ready
+    from agent.completion_notices.awaiting import release, take_ready
 
     sid, session, _ = detached
     proc = _spawn(registry, session["session_key"], notify_on_complete=True)
@@ -342,7 +342,7 @@ def test_foreign_notice_in_another_sessions_post_turn_drain_keeps_its_owner(serv
 
 
 def test_post_turn_drain_routes_its_own_notice_and_releases_every_hold(server, registry, detached, monkeypatch):
-    from tools import process_registry_awaiting as awaiting
+    from agent.completion_notices import awaiting
 
     sid, session, _ = detached
     for owner in (session["session_key"], "someone-else"):
@@ -361,7 +361,7 @@ def test_post_turn_drain_routes_its_own_notice_and_releases_every_hold(server, r
 
 
 def test_post_turn_drain_releases_holds_when_routing_raises(server, registry, detached, monkeypatch):
-    from tools import process_registry_awaiting as awaiting
+    from agent.completion_notices import awaiting
 
     sid, session, _ = detached
     proc = _spawn(registry, session["session_key"], notify_on_complete=True)

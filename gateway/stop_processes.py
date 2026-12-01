@@ -22,7 +22,7 @@ def chat_process_ids(session_keys: Iterable[str], conversation_ids: Iterable[obj
     ``conversation_ids`` are the chat's agent ``session_id``s: ``handoff_process`` re-keys a process a
     subagent hands back to its parent's ``session_id``, not the route key. Those ids are unique per
     conversation, so they reach no other chat."""
-    from tools.environments.sandbox_scope import sandbox_visible
+    from terminal_backends.hosted_scope import sandbox_visible
     from tools.process_registry import process_registry
     keys = {k for k in (*session_keys, *conversation_ids) if isinstance(k, str) and k}
     with process_registry._lock:  # an exited parent whose scope stop failed is retried, as kill_all does

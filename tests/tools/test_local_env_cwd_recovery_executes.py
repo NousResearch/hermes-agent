@@ -13,7 +13,7 @@ import shutil
 
 import pytest
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 def test_dead_cwd_runs_in_fallback_and_reports_it_once(tmp_path):

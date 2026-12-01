@@ -87,8 +87,8 @@ async def probe(mode):
                 authority.sessions[sid] = live
             else:
                 from tools.process_registry import process_registry
-                from tools.delegate_tool_child_run import _register_child
-                from tools.delegate_tool_registry import _unregister_subagent
+                from agent.subagents.child_run import _register_child
+                from agent.subagents.registry import _unregister_subagent
                 class Agent:
                     pass
                 parent, old_parent, other_parent = Agent(), Agent(), Agent()

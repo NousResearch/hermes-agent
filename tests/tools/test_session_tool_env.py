@@ -26,7 +26,7 @@ def _parts(env):
 
 def test_terminal_run_env_starts_from_the_sessions_toolchain(daemon_env):
     from agent.session_client_env import client_env_scope
-    from tools.environments.local import _make_run_env
+    from terminal_backends.local import _make_run_env
     with client_env_scope(CLIENT):
         env = _make_run_env({})
         assert '/client/venv/bin' in _parts(env) and '/daemon/bin' not in _parts(env)
@@ -46,7 +46,7 @@ def test_tool_envs_carry_the_behaviour_values_the_session_uses(daemon_env, monke
     import sys
     from agent.session_client_env import BEHAVIOUR_ENV, client_env_scope
     from tools.code_execution_env import _build_child_env
-    from tools.environments.local import _make_run_env
+    from terminal_backends.local import _make_run_env
     from tools.process_registry import ProcessRegistry
     daemon = {name: f'daemon-{name}' for name in BEHAVIOUR_ENV}
     for name, value in daemon.items():

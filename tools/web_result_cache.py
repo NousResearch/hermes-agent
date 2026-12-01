@@ -236,7 +236,7 @@ def _is_cache_exempt_host(url: str) -> bool:
 def _is_local_dev_url(url: str) -> bool:
     """True for loopback/private/LAN URLs — never cached: they are the user's own fast-changing dev servers.
     Hostname heuristics only, no DNS: this is a freshness decision, not a security boundary (SSRF enforcement
-    lives in tools/url_safety.py, which blocks these by default anyway)."""
+    lives in utils/url_safety.py, which blocks these by default anyway)."""
     try:
         host = (urlparse(url).hostname or "").strip("[]").lower()
         # Unparseable → don't cache; single-label (no "." / ":") == LAN name, not public DNS.

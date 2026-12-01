@@ -11,9 +11,9 @@ from unittest.mock import patch
 import pytest
 
 from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal
-from tools.environments import local
-from tools.environments import local_pythonpath as pp
-from tools.environments.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
+from terminal_backends import local
+from terminal_backends import local_pythonpath as pp
+from terminal_backends.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
 
 
 def _running_venv_site_packages() -> Path:
@@ -248,7 +248,7 @@ def test_a_partial_scan_is_rescanned_on_the_next_spawn(child_env, monkeypatch):
 @pytest.mark.platforms("posix")  # symlinks
 def test_a_symlinked_home_alias_shares_its_profiles_plugin_declarations(child_env, monkeypatch):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.environments import local_env_policy as policy
+    from terminal_backends import local_env_policy as policy
     home = child_env / "profiles" / "a"
     _user_platform_plugin(home, "chatx", "CHATX_SIGNING_SECRET")
     alias = child_env / "a-alias"
@@ -689,7 +689,7 @@ def test_payload_venv_that_is_not_real_is_not_provenance(tmp_path, monkeypatch, 
     monkeypatch.setattr("pm.environments.install_state_dir", lambda repo: tmp_path / "payload/state")
     monkeypatch.setattr("pm.environments.payload_venv", payload_venv)
     monkeypatch.setattr(local, "_hermes_repo_root_aliases", ())
-    from tools.environments.local_pythonpath import _validated_runtime_venv
+    from terminal_backends.local_pythonpath import _validated_runtime_venv
 
     assert _validated_runtime_venv({}) is None
 
@@ -766,7 +766,7 @@ class TestNativeEnvironmentContracts:
         user Windows path is preserved.  Windows-only: POSIX ``Path`` does
         not split on backslashes, so this cannot be meaningfully simulated
         on a POSIX host."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         venv_sp = str(_running_site())
         # Windows form: C:\...\venv\Lib\site-packages (backslashes)
@@ -782,7 +782,7 @@ class TestNativeEnvironmentContracts:
 
     def test_empty_pythonpath_unchanged(self):
         """An empty PYTHONPATH is a no-op (falsy -> early return)."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
         env = {"PYTHONPATH": ""}
         _strip_hermes_owned_pythonpath(env)
         # Empty string is falsy, so the function returns early without
@@ -791,7 +791,7 @@ class TestNativeEnvironmentContracts:
 
     def test_empty_component_preserved(self):
         """An empty component means cwd and must survive unchanged."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         user_pp = os.pathsep.join(["/foo", "", "/bar"])
         env = {"PYTHONPATH": user_pp}
@@ -802,7 +802,7 @@ class TestNativeEnvironmentContracts:
 
     def test_raw_user_spelling_preserved(self):
         """The sanitizer does not trim, normalize, or deduplicate user entries."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         user_pp = os.pathsep.join([
             " /opt/user-lib ",
@@ -826,8 +826,8 @@ class TestNativeEnvironmentContracts:
         runner: sys.prefix represents base Python, while validated VIRTUAL_ENV
         identifies ``<repo>/venv`` as the Hermes runtime producer contract.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         repo_root = tmp_path / "hermes-agent"
         runtime_venv = repo_root / "venv"
@@ -856,8 +856,8 @@ class TestNativeEnvironmentContracts:
 
     def test_unrelated_virtual_env_is_not_runtime_provenance(self, tmp_path, monkeypatch):
         """An arbitrary inherited VIRTUAL_ENV cannot claim PYTHONPATH ownership."""
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         repo_root = tmp_path / "hermes-agent"
         repo_root.mkdir()
@@ -881,7 +881,7 @@ class TestNativeEnvironmentContracts:
 
     def test_no_pythonpath_key(self):
         """Missing PYTHONPATH key is a no-op."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
         env = {"PATH": "/usr/bin"}
         _strip_hermes_owned_pythonpath(env)
         assert "PYTHONPATH" not in env
@@ -896,7 +896,7 @@ class TestNativeEnvironmentContracts:
         """Every subprocess env builder applies the same sanitation contract:
         Hermes venv site-packages is stripped, user entries survive.
         """
-        from tools.environments import local as local_mod
+        from terminal_backends import local as local_mod
 
         venv_sp = str(_running_venv_site_packages())
         seed = {
@@ -923,7 +923,7 @@ class TestNativeEnvironmentContracts:
         while user entries (even for another Python version) are preserved.
         """
         from tools.code_execution_env import _scrub_child_env
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         venv_sp = str(_running_venv_site_packages())
         other_sp = "/opt/other-venv/lib/python3.99/site-packages"
@@ -1055,10 +1055,10 @@ class TestNativeEnvironmentContracts:
         PYTHONPATH entry.  A user path that merely happens to live under
         the repo directory must therefore be preserved.
         """
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
-        local_file = Path(__import__("tools.environments.local", fromlist=["__file__"]).__file__).resolve()
-        real_repo_root = local_file.parents[2]
+        local_file = Path(__import__("terminal_backends.local", fromlist=["__file__"]).__file__).resolve()
+        real_repo_root = local_file.parents[1]
         direct_child = str(real_repo_root / "tools")
 
         env = {
@@ -1072,8 +1072,8 @@ class TestNativeEnvironmentContracts:
 
     def test_configured_home_alias_matches_launcher_output(self, tmp_path, monkeypatch):
         """The real producer spelling is derived and consumed end to end."""
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
         from hermes_cli.gateway_windows import _preserve_hermes_home_path
 
         physical_home = tmp_path / "physical-home"
@@ -1121,8 +1121,8 @@ class TestNativeEnvironmentContracts:
         builder must still recover the lexical root so the inherited lexical
         repo-root entry is stripped.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
         from hermes_cli.profiles import resolve_profile_env
 
         physical_home = tmp_path / "physical-home"
@@ -1166,8 +1166,8 @@ class TestNativeEnvironmentContracts:
         alias builder must recover the lexical spelling via exact-identity
         proof (strict resolve), not a name-based guess.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         configured_home = tmp_path / "configured-home"
@@ -1197,8 +1197,8 @@ class TestNativeEnvironmentContracts:
         is never aliased or stripped.  Exact filesystem identity decides,
         not the name; no ownership provenance means no strip.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         configured_home = tmp_path / "configured-home"
@@ -1226,8 +1226,8 @@ class TestNativeEnvironmentContracts:
         The root spelling must be derived (profiles -> grandparent) and then
         the lexical repo alias recovered from it.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         configured_root = tmp_path / "configured-root"
@@ -1258,8 +1258,8 @@ class TestNativeEnvironmentContracts:
         VIRTUAL_ENV (<lexical repo>/venv) validates and its site-packages is
         stripped together with the repo root, while user entries survive.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         venv_dir = physical_root / "venv"
@@ -1319,7 +1319,7 @@ class TestPythonhomeSanitized:
         builder -- terminal, background/PTY, cron no_agent scripts, and
         execute_code children (#75018).
         """
-        from tools.environments import local as local_mod
+        from terminal_backends import local as local_mod
 
         seed = {
             "PATH": "/usr/bin:/bin",
@@ -1347,7 +1347,7 @@ class TestPythonhomeSanitized:
         secret CLIs) must not have their environment silently altered — this
         test pins that exception as intentional.
         """
-        from tools.environments.local import build_subprocess_env
+        from terminal_backends.local import build_subprocess_env
         base = {
             "PATH": "/usr/bin:/bin",
             "HOME": "/home/user",
@@ -1366,7 +1366,7 @@ class TestProfileScopedPassthrough:
         """Allowlisted values must come from the routed profile, not os.environ."""
         from agent import secret_scope as ss
         from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
-        from tools.environments.local import _make_run_env
+        from terminal_backends.local import _make_run_env
 
         clear_env_passthrough()
         register_env_passthrough(["SERVICE_TOKEN"])
@@ -1386,7 +1386,7 @@ class TestProfileScopedPassthrough:
         """A missing routed secret must not fall back to the default profile."""
         from agent import secret_scope as ss
         from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
-        from tools.environments.local import _make_run_env
+        from terminal_backends.local import _make_run_env
 
         clear_env_passthrough()
         register_env_passthrough(["SERVICE_TOKEN"])
@@ -1550,7 +1550,7 @@ class TestSanePathIncludesHomebrew:
         hermes-install-dir prepend (a separate concern, covered by
         TestHermesBinDirOnPath) so a real ``hermes`` on the test runner's PATH
         doesn't shift the asserted PATH layout."""
-        from tools.environments import local as local_mod
+        from terminal_backends import local as local_mod
         saved = local_mod._HERMES_BIN_DIR
         local_mod._HERMES_BIN_DIR = None  # resolved -> no dir to inject
         yield
@@ -1567,8 +1567,8 @@ class TestSanePathIncludesHomebrew:
         input.  Git Bash dir prepending is neutralised so the merged PATH
         layout is deterministic on every host.
         """
-        from tools.environments import local as local_mod
-        from tools.environments.local import _SANE_PATH, _make_run_env
+        from terminal_backends import local as local_mod
+        from terminal_backends.local import _SANE_PATH, _make_run_env
         monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", list)
         minimal_env = {"PATH": "/some/custom/bin"}
         with patch.dict(os.environ, minimal_env, clear=True):
@@ -1589,7 +1589,7 @@ class TestSanePathIncludesHomebrew:
         macOS-only: the regression is the launchd environment on macOS, and
         the sane-path merge is a documented passthrough on Windows.
         """
-        from tools.environments.local import _make_run_env
+        from terminal_backends.local import _make_run_env
         launchd_env = {"PATH": os.pathsep.join(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])}
         with patch.dict(os.environ, launchd_env, clear=True):
             result = _make_run_env({})
@@ -1609,8 +1609,8 @@ class TestSanePathIncludesHomebrew:
         The Git Bash dir prepend is neutralised so the assertion is about the
         key casing alone (a real Windows box has those dirs).
         """
-        from tools.environments import local as local_mod
-        from tools.environments.local import _make_run_env
+        from terminal_backends import local as local_mod
+        from terminal_backends.local import _make_run_env
         # Keep the real home vars: the adapter-secret lookup resolves the profile home.
         windows_env = {"Path": r"C:\Windows\System32;C:\Program Files\Git\bin",
                        **{k: os.environ[k] for k in ("USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HERMES_HOME")

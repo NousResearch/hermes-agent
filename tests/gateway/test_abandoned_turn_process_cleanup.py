@@ -15,7 +15,7 @@ from gateway.run import (
 from gateway.session_context import set_session_vars
 from gateway.session_state import SessionState
 from model_tools import handle_function_call
-from tools.approval_context import set_current_session_key
+from approval.context import set_current_session_key
 from tools.process_registry import process_registry
 
 
@@ -433,8 +433,8 @@ def test_dump_wedged_turn_stacks_never_raises(monkeypatch):
 @pytest.fixture
 def _plain_spawn(monkeypatch):
     """The systemd-run --user --scope wrapper is irrelevant here and stalls under pytest."""
-    import tools.process_registry as _pr
-    monkeypatch.setattr(_pr, "_SYSTEMD_SCOPE_AVAILABLE", False)
+    from gateway import systemd_scope
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_AVAILABLE", False)
 
 
 def _bind_session(session_key, session_id, platform="telegram"):

@@ -12,7 +12,7 @@ import pytest
 
 from tests.tools.test_sandbox_scope_conformance import A, host_dir as _conformance_host_dir
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
+from terminal_backends import conformance as c
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 host_dir = _conformance_host_dir
@@ -56,7 +56,7 @@ def test_hosted_write_then_read_of_a_tilde_path_address_the_sandbox_home(provide
 
 
 def test_hosted_patch_of_a_tilde_path_addresses_the_sandbox_home(provider, host_home, declared_home):
-    from tools.hosted_tool_policy import HOSTED_TOOL_ALLOWLIST
+    from tools.context import HOSTED_TOOL_ALLOWLIST
     assert "patch" in HOSTED_TOOL_ALLOWLIST
     with c._bind(A):
         patched = c.call_tool("patch", {"path": "~/x", "old_string": "a", "new_string": "b"}, task_id="t")

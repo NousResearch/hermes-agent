@@ -102,7 +102,7 @@ hermes-agent/
 │   ├── web_tools.py          # web_search、web_extract
 │   ├── browser_tool.py       # 10 个浏览器自动化工具
 │   ├── code_execution_tool.py # execute_code 沙箱
-│   ├── delegate_tool.py      # 子 agent 委托
+│   ├── delegate_task_tool.py # delegate_task 工具（运行时位于 agent/subagents/）
 │   ├── mcp/                  # MCP 客户端（包）
 │   ├── credential_files.py   # 基于文件的凭据透传
 │   ├── env_passthrough.py    # 沙箱环境变量透传
@@ -274,4 +274,4 @@ model_tools.py  （导入 tools/registry 并触发工具发现）
 run_agent.py, cli.py, batch_runner.py, environments/
 ```
 
-这条依赖链意味着工具注册发生在导入时，早于任何 agent 实例的创建。任何在顶层调用 `registry.register()` 的 `tools/*.py` 文件都会被自动发现——无需手动维护导入列表。
+这条依赖链意味着工具注册发生在导入时，早于任何 agent 实例的创建。`discover_builtin_tools()` 导入 `tools/registry.py` 中 `_TOOL_MODULES` 列出的工具模块；如果某个注册了工具的文件不在该列表中，`just check` 会失败。

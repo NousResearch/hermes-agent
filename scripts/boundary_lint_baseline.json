@@ -155,12 +155,6 @@
     "plugins/image_gen/xai/__init__.py plugins.image_gen._common.load_image_gen_config": 1,
     "plugins/image_gen/xai/__init__.py plugins.image_gen._common.materialize_image": 1,
     "plugins/image_gen/xai/__init__.py plugins.image_gen._common.post_json": 1,
-    "plugins/image_gen/xai/__init__.py tools.xai_http.build_xai_storage_options": 1,
-    "plugins/image_gen/xai/__init__.py tools.xai_http.hermes_xai_user_agent": 1,
-    "plugins/image_gen/xai/__init__.py tools.xai_http.maybe_mark_xai_storage_notice_seen": 1,
-    "plugins/image_gen/xai/__init__.py tools.xai_http.read_xai_imagine_storage_config": 1,
-    "plugins/image_gen/xai/__init__.py tools.xai_http.resolve_xai_http_credentials": 1,
-    "plugins/image_gen/xai/__init__.py tools.xai_http.xai_storage_notice_text": 1,
     "plugins/kanban/dashboard/plugin_api.py agent.auxiliary_client.call_llm": 1,
     "plugins/kanban/dashboard/plugin_api.py agent.portal_tags.get_affinity_scope": 1,
     "plugins/kanban/dashboard/plugin_api.py agent.portal_tags.reset_affinity_scope": 1,
@@ -314,7 +308,7 @@
     "plugins/platforms/discord/adapter_config_readers.py gateway.slash_access._coerce_id_list": 1,
     "plugins/platforms/discord/adapter_exec_approval_view.py agent.i18n.t": 1,
     "plugins/platforms/discord/adapter_media.py agent.i18n.t": 1,
-    "plugins/platforms/discord/ffmpeg_utils.py tools.transcription_audio._find_ffmpeg_binary": 1,
+    "plugins/platforms/discord/ffmpeg_utils.py speech.transcription.audio._find_ffmpeg_binary": 1,
     "plugins/platforms/discord/gateway_env.py gateway.platform_env.EnvCred": 1,
     "plugins/platforms/discord/gateway_env.py gateway.platform_env.home_step": 1,
     "plugins/platforms/discord/gateway_env.py gateway.platform_env.reply_mode_step": 1,
@@ -385,8 +379,8 @@
     "plugins/platforms/raft/adapter.py tools.environments.local.hermes_subprocess_env": 1,
     "plugins/platforms/signal/adapter.py agent.i18n.t": 1,
     "plugins/platforms/signal/adapter.py gateway.platforms.media_cache.mime_for_ext": 1,
-    "plugins/platforms/signal/adapter.py tools.audio_container.CONTAINER_TO_EXT": 1,
-    "plugins/platforms/signal/adapter.py tools.audio_container.sniff_container": 1,
+    "plugins/platforms/signal/adapter.py speech.audio_container.CONTAINER_TO_EXT": 1,
+    "plugins/platforms/signal/adapter.py speech.audio_container.sniff_container": 1,
     "plugins/platforms/signal/adapter.py utils.TRUTHY_STRINGS": 1,
     "plugins/platforms/signal/gateway_env.py gateway.platform_env.EnvCred": 1,
     "plugins/platforms/signal/gateway_env.py gateway.platform_env.home_step": 1,
@@ -529,10 +523,6 @@
     "plugins/video_gen/fal/__init__.py tools.tool_backend_helpers.read_selection": 1,
     "plugins/video_gen/fal/__init__.py tools.tool_backend_helpers.selection_error": 1,
     "plugins/video_gen/openrouter/__init__.py hermes_cli.runtime_provider.resolve_runtime_provider": 1,
-    "plugins/video_gen/xai/__init__.py tools.xai_http": 1,
-    "plugins/video_gen/xai/__init__.py tools.xai_http.build_xai_storage_options": 1,
-    "plugins/video_gen/xai/__init__.py tools.xai_http.maybe_mark_xai_storage_notice_seen": 1,
-    "plugins/video_gen/xai/__init__.py tools.xai_http.read_xai_imagine_storage_config": 1,
     "plugins/web/brave_free/provider.py plugins.web._common.BaseWebSearchProvider": 1,
     "plugins/web/brave_free/provider.py plugins.web._common.http_get_json": 1,
     "plugins/web/brave_free/provider.py plugins.web._common.provider_env": 1,
@@ -645,10 +635,7 @@
     "plugins/web/xai/provider.py plugins.web._common.search_ok": 1,
     "plugins/web/xai/provider.py plugins.web._common.setup_schema": 1,
     "plugins/web/xai/provider.py plugins.web._common.title_hit": 1,
-    "plugins/web/xai/provider.py tools.interrupt.is_interrupted": 1,
-    "plugins/web/xai/provider.py tools.xai_http.has_xai_credentials": 1,
-    "plugins/web/xai/provider.py tools.xai_http.hermes_xai_user_agent": 1,
-    "plugins/web/xai/provider.py tools.xai_http.resolve_xai_http_credentials": 1
+    "plugins/web/xai/provider.py tools.interrupt.is_interrupted": 1
   },
   "core_to_module": {
     "gateway/outbound/senders.py plugins.platforms.matrix.adapter": 1,
@@ -665,7 +652,6 @@
     "tools/image_generation_managed.py plugins.image_gen.krea": 1,
     "tools/image_generation_tool.py plugins.image_gen.krea": 3,
     "tools/web_tools.py plugins.web.firecrawl.provider": 1,
-    "tools/web_tools_rescue.py plugins.web.firecrawl.provider": 1,
-    "tools/xai_video_tools.py plugins.video_gen.xai": 1
+    "tools/web_tools_rescue.py plugins.web.firecrawl.provider": 1
   }
 }

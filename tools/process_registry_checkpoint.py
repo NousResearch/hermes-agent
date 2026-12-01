@@ -7,6 +7,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from agent.redact import redact_sensitive_text
+from gateway.systemd_scope import _stop_systemd_unit
 
 logger = logging.getLogger("tools.process_registry")
 
@@ -21,7 +22,7 @@ class ProcessCheckpointMixin:
     def _write_checkpoint(self, extra_entries: Optional[list[dict[str, Any]]] = None):
         """Write running process metadata to the checkpoint file atomically."""
         from tools.process_registry import _checkpoint_path, _CHECKPOINT_FIELDS
-        from tools.environments.sandbox_scope import hosted_scope
+        from terminal_backends.hosted_scope import hosted_scope
 
         # A hosted caller only changes its own agent's records, which are never persisted here, so
         # it has no host change to write: it neither takes the lock nor rewrites this host's file.
@@ -87,7 +88,7 @@ class ProcessCheckpointMixin:
         were recovered as detached sessions."""
         from tools.process_registry import (
             ProcessSession, _CHECKPOINT_FIELDS, _checkpoint_path,
-            _CHECKPOINT_DEFAULTS, _WATCHER_ROUTE_KEYS, _stop_systemd_unit,
+            _CHECKPOINT_DEFAULTS, _WATCHER_ROUTE_KEYS,
         )
         from tools.process_registry_output_log import adoptable_log
 

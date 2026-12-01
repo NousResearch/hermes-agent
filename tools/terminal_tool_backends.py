@@ -10,11 +10,11 @@ import subprocess
 from typing import Any, Dict, Optional
 
 from agent.secret_scope import serves_routed_profile
-from tools.environments.docker import DockerEnvironment as _DockerEnvironment
-from tools.environments.local import LocalEnvironment as _LocalEnvironment
-from tools.environments.managed_modal import ManagedModalEnvironment as _ManagedModalEnvironment
-from tools.environments.modal import ModalEnvironment as _ModalEnvironment
-from tools.environments.ssh import SSHEnvironment as _SSHEnvironment
+from terminal_backends.docker import DockerEnvironment as _DockerEnvironment
+from terminal_backends.local import LocalEnvironment as _LocalEnvironment
+from terminal_backends.managed_modal import ManagedModalEnvironment as _ManagedModalEnvironment
+from terminal_backends.modal import ModalEnvironment as _ModalEnvironment
+from terminal_backends.ssh import SSHEnvironment as _SSHEnvironment
 from tools.managed_tool_gateway import is_managed_tool_gateway_ready
 from tools.terminal_tool_config import _get_plugin_env_provider
 from tools.tool_backend_helpers import (has_direct_modal_credentials, managed_nous_tools_enabled,
@@ -186,9 +186,9 @@ def _build_modal_env(*, image, cwd, timeout, cc, task_id, **_):
 # env_type -> (class getter, takes image, extra kwargs from (cc, resource kwargs)). SDK-backed modules
 # (daytona/vercel) are imported lazily so they are only required when that backend is selected.
 _SANDBOX_ROWS = {
-    "daytona": (lambda: importlib.import_module("tools.environments.daytona").DaytonaEnvironment, True,
+    "daytona": (lambda: importlib.import_module("terminal_backends.daytona").DaytonaEnvironment, True,
                 lambda cc, kw: {"cpu": int(kw["cpu"])}),
-    "vercel_sandbox": (lambda: importlib.import_module("tools.environments.vercel_sandbox").VercelSandboxEnvironment,
+    "vercel_sandbox": (lambda: importlib.import_module("terminal_backends.vercel_sandbox").VercelSandboxEnvironment,
                        False, lambda cc, kw: {"runtime": cc.get("vercel_runtime") or None,
                                        "image": cc.get("vercel_image") or None}),
 }
@@ -287,7 +287,7 @@ def _build_hosted_env(*, env_type, image, cwd, timeout, cc, **_):
     """The bound hosted agent's sandbox. Only a plugin backend declaring ``serves_hosted_scopes`` can
     serve it; a built-in backend runs on this host or on a sandbox keyed by task, so it is refused.
     The caller's task id is not passed on: the sandbox is the scope's (``sandbox_scope``)."""
-    from tools.environments.sandbox_scope import create_hosted_environment
+    from terminal_backends.hosted_scope import create_hosted_environment
     provider = None if env_type in _ENV_BUILDERS else _get_plugin_env_provider(env_type)
     if provider is not None:
         _refuse_plugin_host_provider(provider, env_type)
@@ -305,7 +305,7 @@ def _create_environment(env_type: str, image: str, cwd: str, timeout: int,
     the host dir bound into Docker when cwd mounting is enabled. ``probe_only`` asks ssh for a throwaway
     connection with no remote setup/sync (the prompt-time probe). Unknown types fall through to plugin backends.
     Inside a hosted scope the environment is always the bound agent's sandbox (:func:`_build_hosted_env`)."""
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     builder = _ENV_BUILDERS.get(env_type)
     kwargs = dict(image=image, cwd=cwd, timeout=timeout, cc=container_config or {}, task_id=task_id,
                   ssh_config=ssh_config, local_config=local_config, host_cwd=host_cwd, probe_only=probe_only)
@@ -378,7 +378,7 @@ def _daytona_post(config: dict[str, Any]) -> bool:
 
 _BACKEND_SPECS: dict[str, dict[str, Any]] = {
     "local": {},
-    "docker": {"binary": (lambda: importlib.import_module("tools.environments.docker").find_docker(), "version",
+    "docker": {"binary": (lambda: importlib.import_module("terminal_backends.docker").find_docker(), "version",
                           "Docker is not installed — no docker executable in PATH or the usual install locations")},
     "ssh": {"pre": _ssh_pre},
     "modal": {"pre": _modal_pre,

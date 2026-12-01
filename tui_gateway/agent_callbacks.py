@@ -447,7 +447,7 @@ def _side_agent_session_db(parent_db):
     Handing the parent's object across is not enough: the parent releases its reference from
     ``AIAgent.close()`` / a session reset, and when it was the last holder the store closes
     under the still-running background turn (the delegated-child path opens its own reference
-    the same way, ``tools/delegate_tool._open_child_session_db``). Released on exit."""
+    the same way, ``agent/subagents/spawn._open_child_session_db``). Released on exit."""
     if not _is_handle(parent_db):
         yield parent_db
         return

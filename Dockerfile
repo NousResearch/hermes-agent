@@ -82,6 +82,19 @@ RUN apt-get -o Acquire::Retries=3 update && \
     libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 && \
     rm -rf /var/lib/apt/lists/*
 
+# TARS: MySQL/MariaDB command-line client (mysql, mysqldump, mysqladmin) for the agent's
+# terminal. Own layer so upstream changes to the list above merge cleanly. Debian ships the
+# MariaDB client; the mysql* names come from mariadb-client-compat in trixie, and the
+# fallback below links them to the mariadb* binaries if that package ever drops them.
+RUN apt-get -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends default-mysql-client && \
+    rm -rf /var/lib/apt/lists/* && \
+    for pair in mysql:mariadb mysqldump:mariadb-dump mysqladmin:mariadb-admin; do \
+        name="${pair%%:*}"; target="${pair#*:}"; \
+        command -v "$name" >/dev/null || ln -s "$(command -v "$target")" "/usr/local/bin/$name"; \
+    done && \
+    mysql --version && mysqldump --version
+
 # Bot Screen (opt-in): PACKAGES["apt"] from tools/bot_desktop/runtime.py plus apt
 # `chromium` for the restricted-userns sandbox fallback. PM already stages
 # pinned full Chromium for both variants; no separate Playwright install.

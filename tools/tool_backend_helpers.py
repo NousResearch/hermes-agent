@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from agent.secret_scope import UnscopedSecretError, get_secret, is_multiplex_active
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -100,13 +101,8 @@ def resolve_modal_backend_state(modal_mode: object | None, *, has_direct: bool,
 
 
 def _scoped_credential(name: str) -> str:
-    """Read a credential env var under the active profile secret scope; raw env fallback only
-    if ``agent.secret_scope`` cannot import (a packaging edge must never lose the key). An
-    unscoped multiplexed read misses (``""``): the process env is the launch profile's."""
-    try:
-        from agent.secret_scope import UnscopedSecretError, get_secret
-    except ImportError:  # pragma: no cover — secret_scope is in-repo
-        return (os.getenv(name, "") or "").strip()
+    """Read a credential env var under the active profile secret scope. An unscoped multiplexed
+    read misses (``""``) rather than borrowing ``os.environ``, the launch profile's env."""
     try:
         return (get_secret(name, "") or "").strip()
     except UnscopedSecretError:
@@ -120,14 +116,6 @@ def _dotenv_value(env_var: str) -> str:
         return str(get_env_value(env_var) or "").strip()
     except Exception:  # pragma: no cover — config is in-repo
         return ""
-
-
-def _active_store_has_pool_rows(pool_key: str) -> bool:
-    """True when the ACTIVE profile's own auth.json holds pool rows for *pool_key*, not the
-    read-only global-root fallback (another profile's account under multiplexing)."""
-    from agent.credential_pool import _store_owns_pool_provider
-    from hermes_cli.auth import _load_auth_store
-    return _store_owns_pool_provider(_load_auth_store(), pool_key)
 
 
 def _env_source_suppressed(provider_id: str, env_var: str) -> bool:
@@ -162,17 +150,19 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
     env_suppressed = _env_source_suppressed(provider_id, env_var)
     if not env_suppressed and (key := _scoped_credential(env_var)):
         return key
-    from agent.secret_scope import is_multiplex_active
     multiplexed = is_multiplex_active()
     if not env_suppressed and not multiplexed:
         key = str(env_getter(env_var) or "").strip() if env_getter else _dotenv_value(env_var)
     if key or not provider_id:
         return key
     try:
-        from agent.credential_pool import load_pool
-        # config.yaml ``providers.<name>`` entries are pooled under ``custom:<name>``.
+        # health: allow PLC0415 -- credential_pool pulls in hermes_cli.config/auth; tool registration imports this module
+        from agent.credential_pool import _load_auth_store, _store_owns_pool_provider, load_pool
+        # config.yaml ``providers.<name>`` entries are pooled under ``custom:<name>``. Multiplexed:
+        # only rows in the ACTIVE profile's own auth.json, never the global-root fallback (another
+        # profile's account).
         for pool_key in (provider_id, f"custom:{provider_id}"):
-            if multiplexed and not _active_store_has_pool_rows(pool_key):
+            if multiplexed and not _store_owns_pool_provider(_load_auth_store(), pool_key):
                 continue
             pool = load_pool(pool_key)
             entry = pool.peek() if pool is not None and pool.has_credentials() else None

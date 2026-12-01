@@ -245,5 +245,7 @@ class GatewayRuntimeInitMixin:
         # Re-arm cooldown after a wake so we don't go dormant again before the drained backlog updates
         # the clock; and a one-shot latch so the "platform owns the suspend" notice logs once.
         self._scale_to_zero_cooldown_until: float = 0.0
+        # Suspend requests refused in a row; they lengthen that cooldown, up to a cap (next_suspend_wait).
+        self._scale_to_zero_refusals: int = 0
         self._scale_to_zero_no_suspend_logged: bool = False
         self._scale_to_zero_direct_platform_logged: bool = False

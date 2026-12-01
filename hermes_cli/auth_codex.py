@@ -18,7 +18,7 @@ import threading
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError,
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL,
@@ -606,6 +606,26 @@ def _import_codex_cli_tokens() -> Optional[dict[str, str]]:
         return None
 
 
+# SHA-256 of singleton refresh tokens the endpoint rejected terminally in this process. Keyed by the
+# token itself, so it needs no profile scope and a re-login (a new token) is never shadowed.
+_TERMINALLY_REJECTED_CODEX_GRANTS: set[str] = set()
+
+
+def _refresh_grant_fingerprint(refresh_token: Any) -> str:
+    return hashlib.sha256(_stripped(refresh_token).encode("utf-8")).hexdigest()
+
+
+def _resolve_rejected_grant(
+        dead_access: str, pool_fallback: Callable[..., Optional[dict[str, Any]]]) -> Optional[dict[str, Any]]:
+    """What a terminal singleton refresh rejection leads to, without re-sending the rejected token:
+    a fresh Codex CLI login, else a healthy pool row; ``None`` when neither exists."""
+    imported = _recover_codex_tokens_from_cli("refresh_token already rejected", observed_access_token=dead_access)
+    if imported:
+        return _codex_runtime_result(_stripped(imported.get("access_token")), source="hermes-auth-store",
+                                     last_refresh=imported.get("last_refresh"))
+    return pool_fallback(exclude_access_token=dead_access)
+
+
 def resolve_codex_runtime_credentials(
     *, force_refresh: bool = False, refresh_if_expiring: bool = True,
     refresh_skew_seconds: int = CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
@@ -712,18 +732,28 @@ def resolve_codex_runtime_credentials(
             data = _read_codex_tokens(_lock=False)
             tokens = dict(data["tokens"])
             if _should_refresh(_stripped(tokens.get("access_token"))):
+                dead_access = _stripped(tokens.get("access_token"))
+                grant = _refresh_grant_fingerprint(tokens.get("refresh_token"))
+                # This process already saw the endpoint reject this exact refresh token: re-sending it
+                # cannot succeed, so do what a rejection leads to without the POST (Codex CLI adoption,
+                # then a healthy pool row). A new login writes a new refresh token, which misses the
+                # memo; with neither available, retry as before so the rejection still surfaces.
+                if grant in _TERMINALLY_REJECTED_CODEX_GRANTS and (
+                        known := _resolve_rejected_grant(dead_access, _pool_fallback)) is not None:
+                    return known
                 try:
                     tokens = _refresh_codex_auth_tokens(tokens, refresh_timeout_seconds)
                 except AuthError as exc:
                     if not getattr(exc, "relogin_required", False):
                         raise
+                    _TERMINALLY_REJECTED_CODEX_GRANTS.add(grant)
                     # Terminal singleton refresh failure — CLI adoption already failed inside
                     # _refresh_codex_auth_tokens. Before the error propagates and the gateway
                     # swaps providers, try an eligible independent pool credential, skipping the
                     # row mirroring this dead singleton (its token is equally expired). The
                     # singleton itself is left for the next explicit login (#136151).
                     # A survivor whose refresh fails leaves none, so the singleton rejection propagates.
-                    pooled = _pool_fallback(exclude_access_token=_stripped(tokens.get("access_token")))
+                    pooled = _pool_fallback(exclude_access_token=dead_access)
                     if pooled is None:
                         raise
                     logger.warning("Codex singleton token refresh failed (%s) — resolving a healthy "

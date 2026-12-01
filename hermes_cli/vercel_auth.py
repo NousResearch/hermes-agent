@@ -8,7 +8,8 @@ from typing import Optional
 
 from hermes_cli.gateway_multiplex_mode import default_gateway_multiplexes
 from hermes_cli.profiles import profile_is_standalone
-from hermes_constants import get_hermes_home
+from hermes_constants import get_default_hermes_root, get_hermes_home
+from hermes_yaml import YAMLError
 from terminal_backends.vercel_sandbox import RoutedCredentialsMissing, multiplexed_gateway_credentials
 
 _TOKEN_TUPLE_VARS = ("VERCEL_TOKEN", "VERCEL_PROJECT_ID", "VERCEL_TEAM_ID")
@@ -24,12 +25,15 @@ class VercelAuthStatus:
     detail_lines: tuple[str, ...]
     # The multi-profile gateway serves this profile and the backend would refuse its credentials there.
     gateway_refuses: bool = False
+    # Why it cannot be told whether the multi-profile gateway serves this profile ("" when it can).
+    gateway_unknown: str = ""
 
 
 def _gateway_missing_token_vars() -> Optional[tuple[str, ...]]:
     """The triple names the backend's routed create finds unset for this profile when the default profile's
     multi-profile gateway serves it (``()`` when it finds all three), or ``None`` when that gateway does not
-    serve it (single-profile, or ``gateway.standalone: true``) and the session's own resolution applies."""
+    serve it (single-profile, or ``gateway.standalone: true``) and the session's own resolution applies.
+    Raises the default ``config.yaml``'s read or parse error."""
     home = get_hermes_home()
     if profile_is_standalone(home) or not default_gateway_multiplexes():
         return None
@@ -86,7 +90,12 @@ def describe_vercel_auth() -> VercelAuthStatus:
     """Return Vercel auth status without exposing secret values: the session's own resolution, and, when the
     default profile's multi-profile gateway serves this profile, the backend's routed verdict for it."""
     session = _session_auth()
-    gateway_missing = _gateway_missing_token_vars()
+    try:
+        gateway_missing = _gateway_missing_token_vars()
+    except (OSError, UnicodeError, YAMLError) as exc:  # a broken default config.yaml must not abort doctor/status
+        reason = f"{get_default_hermes_root() / 'config.yaml'} cannot be read ({type(exc).__name__})"
+        return replace(session, gateway_unknown=reason, detail_lines=session.detail_lines + (
+            f"warning: cannot tell whether the multi-profile gateway serves this profile: {reason}",))
     if gateway_missing is None:
         return session
     details = session.detail_lines + (_GATEWAY_NOTE,)

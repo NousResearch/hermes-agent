@@ -342,12 +342,16 @@ _MUX = "gateway:\n  multiplex_profiles: true\n"
     # A standalone profile is not served by the multiplexer; its own gateway uses OIDC.
     (_MUX, "gateway:\n  standalone: true\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
      ["OIDC token via VERCEL_OIDC_TOKEN"], ["Vercel auth refused"]),
-], ids=["single", "mux-oidc-only", "mux-oidc+triple", "mux-shell-triple", "mux-blank-token", "standalone"])
+    # An unparseable default config.yaml is reported, not a traceback.
+    ("gateway: [multiplex_profiles: true\n", "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["Vercel auth under the multi-profile gateway unknown", "ParserError"], []),
+], ids=["single", "mux-oidc-only", "mux-oidc+triple", "mux-shell-triple", "mux-blank-token", "standalone",
+        "bad-default-config"])
 def test_doctor_flags_an_oidc_only_profile_the_multi_profile_gateway_refuses(
         monkeypatch, default_cfg, profile_cfg, dotenv, env, expect, absent):
     """Doctor's Vercel verdict is the backend's own routed-credential verdict for this profile: the
     multiplexing gateway reads the profile's own secret scope (stripped) and never OIDC, a standalone
-    profile keeps its own single-profile resolution.
+    profile keeps its own single-profile resolution, and a broken default config is reported.
     ``profile_cfg`` None runs as the default profile, else as named profile ``work``; ``env`` is the
     process env doctor sees (shell exports plus the profile's loaded ``.env``)."""
     monkeypatch.setenv("TERMINAL_ENV", "vercel_sandbox")

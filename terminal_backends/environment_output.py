@@ -56,6 +56,11 @@ class _BoundedOutputCollector:
         self._watch_span = max(map(len, self._watch), default=0)
         self._watch_cues = {case(phrase.split()[0]) for phrase in self._watch for case in (str.lower, str.upper, str.title)}
         self._watch_tail = ""
+        # phrase -> [first, last] start offset in the stored (masked) text, so ``seen`` counts only the
+        # hits inside the head/tail window the model is shown, as a check on the rendered text would.
+        self._watch_hits: dict[str, list[int]] = {}
+        self._raw_chars = 0
+        self._fed_chars = 0
         self.seen: set[str] = set()
         self.control_lines: dict[str, str | None] = {}
         # The ``\n<marker>value<marker>\n`` line the wrapper prints before the command runs (so it
@@ -163,15 +168,29 @@ class _BoundedOutputCollector:
         cut = self._trailer_start(raw)
         self._trail = raw[cut:]
         if cut:
+            self._fed_chars += cut
             self._store_locked(self._scrubber.feed(raw[:cut]))
 
     def _watch_raw(self, text: str) -> None:
         window = self._watch_tail + text
+        start = self._raw_chars - len(self._watch_tail)
+        self._raw_chars += len(text)
         self._watch_tail = window[-self._watch_span:]
         # Lowercase only text carrying a phrase's first word, so a verbose stream stays at memchr speed.
-        if any(cue in window for cue in self._watch_cues):
-            lowered = window.lower()
-            self.seen.update(phrase for phrase in self._watch if phrase in lowered)
+        if not any(cue in window for cue in self._watch_cues):
+            return
+        lowered = window.lower()
+        # Raw text up to what the scrubber still holds is stored; masks only change lengths behind it.
+        stored = start + self._total_chars - (self._fed_chars - len(self._scrubber.held_back()))
+        for phrase in self._watch:
+            if (first := lowered.find(phrase)) != -1:
+                hit = self._watch_hits.setdefault(phrase, [stored + first, stored + first])
+                hit[0], hit[1] = min(hit[0], stored + first), max(hit[1], stored + lowered.rfind(phrase))
+
+    def _settle_seen(self, head_end: int, tail_start: int) -> None:
+        """Keep the watch hits wholly inside stored ``[0, head_end)`` or ``[tail_start, total)``."""
+        self.seen = {phrase for phrase, (first, last) in self._watch_hits.items()
+                     if first + len(phrase) <= head_end or last >= tail_start}
 
     def _next_opener(self, text: str, start: int) -> int:
         found = [at for opener in self._openers if (at := text.find(opener, start)) != -1]
@@ -198,20 +217,29 @@ class _BoundedOutputCollector:
         return len(raw) - held
 
     def _release_trail(self) -> None:
-        """The stream ended: scrub the held text around its control lines, which are cut out."""
-        trail, self._trail = self._trail, ""
-        while trail:
-            at = self._next_opener(trail, 0)
-            marker = next((o[1:] for o in self._openers if at != -1 and trail.startswith(o, at)), "")
-            close = trail.find(marker, at + len(marker) + 1) if marker else -1
-            if close == -1:
-                self._store_locked(self._scrubber.feed(trail))
-                return
-            line_end = trail.find("\n", close + len(marker))
-            end = line_end + 1 if line_end != -1 else len(trail)
-            self._store_locked(self._scrubber.feed(trail[:at]) + self._scrubber.flush())
-            self.control_lines[marker] = trail[at + len(marker) + 1:close] or None  # the last one wins
-            trail = trail[end:]
+        """The stream ended: cut each marker's control line out of the held text, then scrub the
+        rest. As ``_split_cwd_marker`` reads the output, only a marker's last line counts, and only a
+        whole ``\\n<marker>value<marker>`` line: any other marker text is the command's own output."""
+        segments, self._trail = [self._trail], ""
+        for opener in self._openers:
+            segments = self._cut_control_line(segments, opener)
+        for at, segment in enumerate(segments):
+            self._store_locked(self._scrubber.feed(segment) + (self._scrubber.flush() if at < len(segments) - 1 else ""))
+
+    def _cut_control_line(self, segments: list[str], opener: str) -> list[str]:
+        marker = opener[1:]
+        for index in range(len(segments) - 1, -1, -1):
+            text = segments[index]
+            at = text.rfind(opener)
+            while at != -1:
+                line_end = text.find("\n", at + len(opener))
+                line = text[at + len(opener):line_end if line_end != -1 else len(text)]
+                if line.find(marker) == len(line) - len(marker) >= 0:
+                    self.control_lines[marker] = line[:-len(marker)] or None  # a directory name may end in a space
+                    after = text[line_end + 1:] if line_end != -1 else ""
+                    return [*segments[:index], text[:at], after, *segments[index + 1:]]
+                at = text.rfind(opener, 0, at)
+        return segments
 
     def _store_locked(self, text: str) -> None:
         if not text:
@@ -262,12 +290,16 @@ class _BoundedOutputCollector:
                 self._release_trail()
                 self._store_locked(self._scrubber.flush())
             if len(suffix) >= self.max_chars:
+                if final:
+                    self._settle_seen(0, self._total_chars + 1)
                 return suffix[-self.max_chars :]
 
             head = "".join(self._head)
             tail = "".join(self._tail)
             available = self.max_chars - len(suffix)
             if self._total_chars <= available:
+                if final:
+                    self._settle_seen(self._total_chars, 0)
                 return head + tail + suffix
 
             # The notice length depends on the omitted count, which depends on
@@ -283,6 +315,8 @@ class _BoundedOutputCollector:
             content_budget = max(0, available - len(notice))
             head_chars, tail_chars = head_tail_split(content_budget)
             rendered_tail = tail[-tail_chars:] if tail_chars else ""
+            if final:
+                self._settle_seen(head_chars, self._total_chars - len(rendered_tail))
             return head[:head_chars] + notice[:available] + rendered_tail + suffix
 
     def held_back(self) -> str:

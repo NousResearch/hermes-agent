@@ -169,6 +169,20 @@ def test_no_attached_viewer_returns_at_once():
     assert time.monotonic() - started < 2
 
 
+def test_save_login_no_viewer_answered_is_unavailable_not_a_decline():
+    """#135420: with no viewer to show the card nobody declined, so the agent must not be told the user
+    chose not to save (and never to ask again)."""
+    from unittest.mock import patch
+    from gateway.session_events import SessionEvents
+    from gateway.session_vault_prompt import vault_prompt_scope
+    from tools import browser_vault_tool
+    with vault_prompt_scope(_turn(SessionEvents()), SimpleNamespace(_interrupt_requested=False)), \
+            patch.object(browser_vault_tool, '_focus_bound_origin', return_value=None), \
+            patch.object(browser_vault_tool, '_current_page_origin', return_value='https://example.com'):
+        out = json.loads(browser_vault_tool.browser_vault_save_login(task_id='t'))
+    assert (out['success'], out['error_type']) == (False, 'prompt_unavailable')
+
+
 def _enter_code_with_a_fake_page():
     """browser_vault_enter_code against a page with one code field; returns (tool result, filled JS)."""
     from unittest.mock import patch

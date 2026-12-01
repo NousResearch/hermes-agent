@@ -83,7 +83,7 @@ def _ephemeral_child_sql(alias: str = "s") -> str:
 # executescript(SCHEMA_SQL) + _reconcile_columns() every writable open already runs (additive,
 # idempotent). The bump only records that the declared shape changed; a new table or column needs no bump.
 # v33: data-only — re-tag delegate subagent rows that lost ``_delegate_from`` (see _run_data_migrations).
-# v34: data-only — adopt markerless subagent rows a completed handoff moved a chat onto (same place).
+# v34: data-only — adopt markerless subagent rows a user /handoff moved a chat onto (same place).
 SCHEMA_VERSION = 34
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the

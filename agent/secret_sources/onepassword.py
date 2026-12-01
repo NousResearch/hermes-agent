@@ -24,6 +24,7 @@ from agent.secret_sources.base import (
     ErrorKind, FetchResult, SecretSource, classify_cli_error, coerce_float,
     build_minimal_provider_env, get_source_environment, is_valid_env_name, run_cli,
 )
+from agent.secret_sources.registry import overrides_existing
 from hermes_constants import is_launch_only_env_key
 
 logger = logging.getLogger(__name__)
@@ -218,10 +219,12 @@ def apply_onepassword_secrets(
     *, enabled: bool, env: Optional[dict[str, str]] = None, account: str = "",
     service_account_token_env: str = _DEFAULT_TOKEN_ENV, binary_path: str = "",
     override_existing: bool = True, cache_ttl_seconds: float = 300, home_path: Optional[Path] = None,
+    preserve: frozenset = frozenset(),
 ) -> FetchResult:
     """Resolve configured ``op://`` references and set them on ``os.environ``
     (``hermes secrets onepassword sync --apply``). Never raises. Refs already
-    satisfied by the env (when ``override_existing`` is false) and the token var
+    satisfied by the env (``override_existing`` false, or the name in ``preserve``,
+    ``secrets.preserve_existing``) and the token var
     are skipped *before* fetching, so ``op`` never runs for a discarded value."""
     result = FetchResult()
     if not enabled:
@@ -233,7 +236,7 @@ def apply_onepassword_secrets(
     def _guarded(name: str) -> bool:
         """True when ``name`` must not be applied (token var, launch-only key, or env already set)."""
         return (name == service_account_token_env or is_launch_only_env_key(name)
-                or (not override_existing and bool(os.environ.get(name))))
+                or (not overrides_existing(name, override_existing, preserve) and bool(os.environ.get(name))))
 
     result.skipped.extend(n for n in valid if _guarded(n))
     refs_to_fetch = {n: ref for n, ref in valid.items() if not _guarded(n)}

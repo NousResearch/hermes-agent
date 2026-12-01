@@ -18,6 +18,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from agent.secret_sources import onepassword as op_src
+from agent.secret_sources.registry import overrides_existing, preserve_existing_names
 from hermes_cli._secrets_common import (
     arg,
     cfg_str,
@@ -297,7 +298,9 @@ def cmd_token(args: argparse.Namespace) -> int:
 
 def cmd_sync(args: argparse.Namespace) -> int:
     console = Console()
-    op_cfg = _op_cfg()
+    cfg = load_config()
+    op_cfg = section_cfg(cfg, "onepassword")
+    preserve = preserve_existing_names(cfg.get("secrets"))
     if not require_enabled(console, op_cfg, "1Password", "onepassword"):
         return 1
 
@@ -323,6 +326,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
             binary_path=binary_path,
             override_existing=bool(op_cfg.get("override_existing", True)),
             cache_ttl_seconds=0,  # an explicit sync always resolves fresh
+            preserve=preserve,
         )
         if result.error:
             console.print(f"[red]{console_safe(result.error)}[/red]")
@@ -357,7 +361,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
         if name not in secrets:
             return "[red]unresolved (see warnings)[/red]"
         already = bool(os.environ.get(name))
-        if already and not override:
+        if already and not overrides_existing(name, override, preserve):
             return "[dim]skip (already set)[/dim]"
         return "[green]would export[/green]" + (" (overrides)" if already else "")
 

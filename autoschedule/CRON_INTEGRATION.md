@@ -1,8 +1,19 @@
-# AutoSchedule → cron integration — design note (PROPOSED, NOT IMPLEMENTED)
+# AutoSchedule → cron integration — design note (PHASE 1 IMPLEMENTED)
 
-Status: recommendation only. No production cron code was touched in this
-iteration. Grounded in the actual seams below (queried 2026-11-30 against
-`cron/jobs.py` and `cron/job_definition.py` at commit 8fc0374447).
+Status: phase 1 (below) is implemented and test-covered: `run_cycle.py` with
+`--dry-run`/`--install`/`--status`, the PAUSED-job installer
+(`tests/autoschedule/test_cron_install.py`, 5/5), and the cycle→tick execution
+path behind the mode + ExecutionConfig gates. No production cron job is
+ACTIVE — the installed job ships paused until an operator enables it explicitly.
+Design grounded in the seams below (queried 2026-11-30 against `cron/jobs.py`
+and `cron/job_definition.py` at commit 8fc0374447).
+
+## Operator surface (added with phase 1)
+
+- `python -m autoschedule.run_cycle --status` — read-only queue counts (fixed
+  width, diff-able) plus the next runnable job exactly as `get_next_job()` would
+  hand it to the tick. This is what a phase-1 monitor (or a human) reads; it
+  consults no gate and writes nothing.
 
 ## Goal
 
@@ -25,23 +36,24 @@ observability.
    `cron` config. Everything needed for a safe default exists; nothing new is
    required in the cron subsystem.
 
-## Recommended shape (phase 1)
+## Phase 1 (implemented; each bullet verified by tests)
 
-- New module `autoschedule/run_cycle.py`: `python -m autoschedule.run_cycle --dry-run`
-  → discovers, normalizes, prioritizes, plans; prints a compact report
-  (counts, top priorities, blocked-by-missing-skills). `--dry-run` prints and
-  exits; without it, enqueues into the home-relative durable queue
-  (`hermes_subpath`-backed jobs.db) and returns.
-- Small installer helper (CLI or function): creates ONE cron job via
-  `create_job(script=..., no_agent=True, schedule=config.scan_interval, paused=True,
-  enabled_toolsets=[], deliver=<operator home>)`. The job ships PAUSED: turning
-  on AutoSchedule is an explicit operator action (repo policy for new
-  scheduled work).
-- Execution stays behind AutoSchedule's own gates: `ExecutionConfig`
+- `autoschedule/run_cycle.py` — `--dry-run` previews (plan without queue
+  writes); without it the cycle enqueues into the home-relative durable queue
+  (`hermes_subpath`-backed jobs.db) and prints the compact report. A failed
+  cycle exits non-zero so the cron error path sees it.
+- Installer — `python -m autoschedule.run_cycle --install` creates ONE cron job
+  via `create_job(script=..., no_agent=True, schedule=config.scan_interval,
+  paused=True, enabled_toolsets=[], deliver=<operator home>)`. Ships PAUSED:
+  enabling scheduled autonomous work stays an explicit operator action. Covered
+  by `tests/autoschedule/test_cron_install.py` (5/5).
+- Execution stays behind AutoSchedule's own gates: the `mode` switch
+  (`planning_only` executes nothing) plus `ExecutionConfig`
   (`allow_shell`/`allow_git_write`/`allow_deployment`, all default-false),
   verification blocking (a red suite fails the job), budget caps.
-- Config: reuse `AutoScheduleConfig.enabled` + `mode` (already in
-  `autoschedule/config/schema.py`); the cycle script no-ops when disabled.
+- Config: `AutoScheduleConfig.enabled` + `mode`; the cycle script no-ops when
+  disabled. The per-tick execution, verification and recovery path is wired
+  into the scheduler and covered by the autoschedule suite.
 
 ## Phase 2 (later, out of scope here)
 
@@ -58,9 +70,10 @@ observability.
 - A broken cycle script must never spam the chat: script jobs deliver stdout;
   keep stdout short and stable, failures go to the cron error path.
 
-## Why not implement it in this iteration
+## Historical note — why phase 1 started as a recommendation
 
-The cron subsystem is 60+ modules with its own guards (ownership, delivery,
-incidents). Wiring it deserves its own scoped run with the cron test suite in
-the loop; this note fixes the target so that run starts with evidence, not
-exploration.
+The first pass of this note deliberately shipped as a recommendation only: the
+cron subsystem is 60+ modules with its own guards (ownership, delivery,
+incidents), and wiring it deserved its own scoped run with the cron test suite
+in the loop. That run happened afterwards; phase 1 above is its result, kept
+here so the seam evidence (queried 2026-11-30) stays with the implementation.

@@ -1978,6 +1978,7 @@ from persistence.gateway.routing import BARE_BILLING_PROVIDERS as _BARE_BILLING_
 
 from . import (
     session_registry as _session_registry, agent_factory as _agent_factory,
+    resume_contention as _resume_contention,
     slash_worker_client as _slash_worker_client, methods_voice as _methods_voice, methods_browser as _methods_browser, methods_slash as _methods_slash,
     methods_complete_helpers as _methods_complete_helpers, session_auto_continue as _session_auto_continue,
     plugin_inject as _plugin_inject, store_handles as _store_handles,
@@ -2003,7 +2004,7 @@ from . import (
     methods_shared_metrics as _methods_shared_metrics, methods_plugin_catalog as _methods_plugin_catalog)
 
 for _m in (
-    _session_registry, _agent_factory, _slash_worker_client, _store_handles,
+    _session_registry, _resume_contention, _agent_factory, _slash_worker_client, _store_handles,
     _session_transports, _session_reaper, _session_lifecycle, _session_workdir, _compute_host_bridge, _model_switch,
     _session_compression, _change_watcher, _tool_progress, _session_notifications,
     _prompt_attachments, _session_history, _agent_callbacks, _session_auto_continue, _plugin_inject, _rpc_dispatch,

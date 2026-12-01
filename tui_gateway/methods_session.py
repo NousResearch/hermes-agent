@@ -816,11 +816,10 @@ def _resume_lazy(ctx: _Resume) -> dict:
         # Read-only mount (#85303): an ended row stays ended; the first real turn reopens it.
         # But a restart discarded the busy-queue — retire never-drained accept rows (#125577)
         # or the marked row stays active and visible until the next send.
-        ctx.persistence.sessions.retire_undrained_queue_rows(ctx.target)
         # repair_alternation heals a durable ``user;user`` once here.
-        history = ctx.child_history(repair=True)
-    except Exception as e:
-        return _err(ctx.rid, 5000, resume_failed_message(e))
+        history = retry_resume_read(lambda: read_lazy_resume(ctx))
+    except Exception as e:  # health: allow BLE001 -- resume_error maps the failure
+        return resume_error(ctx.rid, e)
     record = ctx.record(source, cwd, history, lazy=True, todo_state=_todo_state_from_history(history))
     if (reused := ctx.claim(sid, record)) is not None:
         return reused
@@ -864,9 +863,9 @@ def _resume_cold(ctx: _Resume) -> dict:
     prompt beats it. Unlike lazy, restores full ancestor history + persisted runtime identity."""
     sid, source, cwd = ctx.mint()
     try:
-        history, display_history, raw_history = ctx.restore()
-    except Exception as e:
-        return _err(ctx.rid, 5000, resume_failed_message(e))
+        history, display_history, raw_history = retry_resume_read(ctx.restore)
+    except Exception as e:  # health: allow BLE001 -- resume_error maps the failure
+        return resume_error(ctx.rid, e)
     with _profile_build_scope(ctx.profile_home):
         overrides = _stored_session_runtime_overrides(ctx.found)
     record = ctx.record(source, cwd, history, overrides, display_history_prefix=ctx.display_prefix(),
@@ -885,19 +884,20 @@ def _resume_eager(ctx: _Resume) -> dict:
     sid, source, _cwd = ctx.mint()
     with _profile_build_scope(ctx.profile_home):
         try:
-            history, display_history, raw_history = ctx.restore()
-            display_history_prefix = ctx.display_prefix()
+            # Transcript read + its sibling reads, retried as one unit on contention; the agent
+            # build below stays outside the retry (rebuilding an agent is not a replayable read).
+            history, display_history, raw_history, display_history_prefix, stored_runtime_overrides = \
+                retry_resume_read(lambda: read_eager_resume_state(ctx))
             # Profile db so turns persist to the right state.db; stored runtime identity so switching chats does
             # not inherit another chat's global model.
-            stored_runtime_overrides = _stored_session_runtime_overrides(ctx.found)
             agent = _make_agent_in_context(
                 sid, ctx.target, session_db=ctx.db, persistence=ctx.persistence,
                 platform_override=source,
                 cwd_override=ctx.profile_resume_cwd or None,
                 context_cwd_is_launch_artifact=(source in _LAUNCH_CWD_NOT_A_WORKSPACE and not ctx.profile_resume_cwd),
                 auth_user_id=_transport_auth_user_id(current_transport()), **stored_runtime_overrides)
-        except Exception as e:
-            return _err(ctx.rid, 5000, resume_failed_message(e))
+        except Exception as e:  # health: allow BLE001 -- resume_error maps the failure
+            return resume_error(ctx.rid, e)
     with _session_resume_lock:
         live = _find_live_session_by_key(ctx.target, ctx.profile_home)
         if live is not None:
@@ -928,13 +928,13 @@ def _resume_eager(ctx: _Resume) -> dict:
                 if ctx.profile_home is not None:
                     session["profile_home"] = str(ctx.profile_home)
                 session.update(display_history_prefix=display_history_prefix, active_session_lease=None)
-        except Exception as e:
+        except Exception as e:  # health: allow BLE001 -- resume_error maps the failure
             # _init_session registers _sessions[sid] BEFORE its first db read; left in place the fast path
             # would serve that dead session forever.
             if ctx.owns_db:
                 with _sessions_lock:
                     _sessions.pop(sid, None)
-            return _err(ctx.rid, 5000, resume_failed_message(e))
+            return resume_error(ctx.rid, e)
         session = _sessions.get(sid) or {}
     return _resume_response(
         ctx, sid, session, info=_session_info(agent, session), display=display_history, count_source=raw_history,

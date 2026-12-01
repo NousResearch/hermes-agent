@@ -592,15 +592,21 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
             if session is None:
                 return
             _emit("session.resume_progress", sid, {"phase": "history", "status": "loading"})
-            with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as handle:
-                # Read-only mount (#85303): hydration is a read; an ended row stays ended —
-                # the first real turn (prompt.submit) reopens it. But a restart discarded the
-                # busy-queue, so retire never-drained accept rows (#125577) before the read —
-                # with #128508 the reopen (and its retire) no longer runs on this path.
-                if handle is not None:
-                    handle.sessions.retire_undrained_queue_rows(stored_id)
-                raw_history, display_history, prefix = _load_resume_transcript(
-                    handle, stored_id, model_history_only=model_history_only)
+
+            def _load():
+                with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as handle:
+                    # Read-only mount (#85303): hydration is a read; an ended row stays ended —
+                    # the first real turn (prompt.submit) reopens it. But a restart discarded the
+                    # busy-queue, so retire never-drained accept rows (#125577) before the read —
+                    # with #128508 the reopen (and its retire) no longer runs on this path.
+                    if handle is not None:
+                        handle.sessions.retire_undrained_queue_rows(stored_id)
+                    return _load_resume_transcript(
+                        handle, stored_id, model_history_only=model_history_only)
+
+            # Contention retries here, not on the JSON-RPC response path: this thread is already
+            # background, so the bounded window cannot stall the gateway (#162062).
+            raw_history, display_history, prefix = retry_resume_read(_load)
             # Display keeps the full transcript; the model-fed history uses the
             # same canonicalization as gateway resume and the send path.
             history = canonicalize_replay_history(raw_history)
@@ -622,7 +628,8 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
         except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- reported as the resume failure
             if _sessions.get(sid) is not session:
                 return
-            message = resume_failed_message(exc)
+            # Contention keeps the retryable copy (no "/new"); anything else keeps the permanent one (#162062).
+            message = resume_contention_message(exc) if is_resume_contention(exc) else resume_failed_message(exc)
             session.update(resume_hydrating=False, resume_history_error=message, agent_error=message)
             session["resume_history_ready"].set()
             session["agent_ready"].set()

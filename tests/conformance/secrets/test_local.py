@@ -322,11 +322,12 @@ def _planted_here(exc: BaseException) -> BaseException:
 
 #: Every writer seam a credential write runs, and the write it belongs to: the attribute today's
 #: writer sits on, monkeypatched by the hostile-writer tests (the delete's writer included: a
-#: delete is a write the same way a set is; the auth write's load and merge as well as its save).
-#: A writer called anywhere but through the write's boundary surfaces its own failure here, in
-#: place of the port's fixed one.
+#: delete is a write the same way a set is, and so is its read of the view it reports on; the
+#: auth write's load and merge as well as its save). A writer called anywhere but through the
+#: write's boundary surfaces its own failure here, in place of the port's fixed one.
 _WRITE_SEAMS = {"set": ("set", "hermes_cli.config.save_env_value"),
                 "delete": ("delete", "hermes_cli.config.remove_env_value"),
+                "delete view": ("delete", "tui_gateway.launch_profile_policy.owner_secret_scope"),
                 "set_auth": ("set_auth", "hermes_cli.auth._save_auth_store"),
                 "set_auth load": ("set_auth", "hermes_cli.auth._load_auth_store"),
                 "set_auth merge": ("set_auth", "hermes_cli.auth._store_provider_state")}
@@ -342,10 +343,10 @@ def test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own(tmp
     reading itself is hostile: an errno too large an int for Python to format, an errno
     property that raises with the value. The write path reads none of it: whatever the
     writer raises, at whichever seam of the write — the env writer behind a set or a delete,
-    the auth write's load, merge or save alike — the error the caller reads is exactly the
-    port's own fixed failure — a message naming only the operation and the key it targeted,
-    no cause, no context, no notes, none of the failing code's text — and no frame the
-    error's traceback passes through holds the value (or record)."""
+    the delete's read of the view, the auth write's load, merge or save alike — the error the
+    caller reads is exactly the port's own fixed failure — a message naming only the operation
+    and the key it targeted, no cause, no context, no notes, none of the failing code's text —
+    and no frame the error's traceback passes through holds the value (or record)."""
     from tests.conformance.secrets.mutants import apply_mutant
     apply_mutant(monkeypatch)  # only under test_mutants.py, which names a broken backend
     backend, _homes, _provider = local_backend(tmp_path, monkeypatch)
@@ -716,3 +717,13 @@ def test_a_store_opened_through_a_symlink_keeps_reading_the_profile_it_was_opene
     link.symlink_to(homes["b"])
     with backend.bind("a"):
         assert store.get("WHERE") == "a"
+
+
+def test_deleting_a_launch_environment_only_name_reports_that_the_view_had_it(monkeypatch):
+    from hermes_constants import get_hermes_home
+    monkeypatch.setenv("ZZ_LAUNCH_ONLY_KEY", "from-the-launch-env")
+    store = LocalSecretStoreProvider().open(get_hermes_home())
+    assert store.get("ZZ_LAUNCH_ONLY_KEY") == "from-the-launch-env"
+    assert store.delete("ZZ_LAUNCH_ONLY_KEY", level="agent") is True
+    assert store.get("ZZ_LAUNCH_ONLY_KEY") is None
+    assert store.delete("ZZ_LAUNCH_ONLY_KEY", level="agent") is False

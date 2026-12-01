@@ -39,7 +39,9 @@ other credential write crosses, so a writer that fails part-way through its
 read-modify-write propagates the stored secrets in its own frames; and
 ``local_loads_the_auth_store_outside_the_boundary``, ``local_copies_the_record_outside_the_boundary``
 and ``local_merges_the_auth_record_outside_the_boundary`` each run one step of the auth write as a
-direct call, so that step's failure surfaces in place of the port's fixed error. Against the
+direct call, so that step's failure surfaces in place of the port's fixed error, as
+``local_delete_reads_the_view_outside_the_boundary`` does with the delete's read of the view it
+reports on. Against the
 leveled reference backend: ``reference_reads_ignore_tenant`` drops the tenant half of the pin,
 ``reference_writes_skip_the_administration_check`` drops the administration check,
 ``reference_owner_wide_resolves_everywhere`` resolves another owner's entries,
@@ -548,6 +550,30 @@ def local_merges_the_auth_record_outside_the_boundary(monkeypatch):
     monkeypatch.setattr(LocalSecretStore, "set_auth", _local_set_auth_with(merge_outside=True))
 
 
+def local_delete_reads_the_view_outside_the_boundary(monkeypatch):
+    """The delete reads the view it reports on with a direct call: a read that fails surfaces
+    its own error, with every resolved secret in its frames, in place of the port's fixed one."""
+    from hermes_secret_port_local import LocalSecretStore
+
+    def delete(self, name, *, level):
+        refusal = None
+        try:
+            self._pin(administering=True)
+            self._require_agent_level(level)
+            from hermes_cli.config import require_env_writable
+            require_env_writable(name, "remove")
+        except BaseException as exc:  # health: allow BLE001 -- re-raised below
+            refusal = exc
+        del level
+        if refusal is not None:
+            raise refusal
+        from hermes_cli.config import remove_env_value
+        had = name in self._resolved()
+        return self._run_writer("delete", name, remove_env_value, name) or had
+
+    monkeypatch.setattr(LocalSecretStore, "delete", delete)
+
+
 def reference_reads_ignore_tenant(monkeypatch):
     """The reference pin keeps the agent half but drops the tenant: another tenant naming the
     agent reads its secrets."""
@@ -748,6 +774,10 @@ MUTANTS = {
         local_merges_the_auth_record_outside_the_boundary,
         "tests/conformance/secrets/test_local.py::"
         "test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own[set_auth merge-message]"),
+    "local_delete_reads_the_view_outside_the_boundary": (
+        local_delete_reads_the_view_outside_the_boundary,
+        "tests/conformance/secrets/test_local.py::"
+        "test_whatever_the_writer_raises_the_failed_writes_error_is_the_ports_own[delete view-message]"),
     "reference_reads_ignore_tenant": (
         reference_reads_ignore_tenant,
         _reference("TestReferencePinning::test_every_read_is_refused_for_any_pin_but_its_agents[get]")),

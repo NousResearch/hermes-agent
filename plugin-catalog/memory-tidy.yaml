@@ -1,7 +1,7 @@
 name: memory-tidy
 title: Memory Tidy
 repo: https://github.com/Santrionlinecom/hermes-memory-tidy
-sha: 0de5cb307f2f4e1f2d1f6d734ec1ed678de1ff83
+sha: 0dc6309438a9062e29ce6ac791b3ba7edca3d046
 description: >-
   Keeps the persistent memory files (MEMORY.md, USER.md) lean: finds entries that duplicate SOUL.md or a
   skill, procedures that belong in a skill and overlapping entries, and applies a reviewed tidy plan with
@@ -23,7 +23,7 @@ tier: community
 category: general
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/Santrionlinecom/hermes-memory-tidy#readme
-version: "0.1.2"
+version: "0.1.3"
 platforms: [linux, macos]
 known_issues:
   - "Similarity is lexical (shingles and token containment), not semantic: a paraphrase of a SOUL.md rule in other words is reported as an overlap to review, not as a duplicate."

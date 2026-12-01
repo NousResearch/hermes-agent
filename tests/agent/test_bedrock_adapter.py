@@ -249,17 +249,19 @@ class TestMantleSigV4SessionReuse:
                 second_entered.set()
             return scoped()
         monkeypatch.setattr(bedrock_adapter, "scoped_aws_session_kwargs", scoped_and_signal)
-        first = threading.Thread(target=post, name="first")
-        first.start()
-        deadline = time.monotonic() + 30
-        while not log.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        second = threading.Thread(target=post, name="second")
-        second.start()
-        assert second_entered.wait(30)
-        log.with_suffix(".go").write_text("", encoding="utf-8")
-        for thread in (first, second):
-            thread.join(timeout=30)
+        threads = [threading.Thread(target=post, name=name, daemon=True) for name in ("first", "second")]
+        try:
+            threads[0].start()
+            deadline = time.monotonic() + 30
+            while not log.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            threads[1].start()
+            assert second_entered.wait(30)
+        finally:  # a failed wait must not leave the held fetch and its threads hanging
+            log.with_suffix(".go").write_text("", encoding="utf-8")
+            for thread in threads:
+                if thread.is_alive():
+                    thread.join(timeout=30)
         post()
         assert log.read_text(encoding="utf-8-sig").split() == ["alpha"]
         log.with_suffix(".fail").write_text("", encoding="utf-8")

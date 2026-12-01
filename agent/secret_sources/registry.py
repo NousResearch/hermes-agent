@@ -177,6 +177,21 @@ def list_plugin_sources() -> list[SecretSource]:
         return list(merged.values())
 
 
+def bootstrap_token_names(secrets_cfg: dict) -> frozenset[str]:
+    """Bootstrap-token env names of every registered source, global and under EVERY profile scope:
+    each source's default name and the one *secrets_cfg* renames it to (``secrets.<source>.<token_env_key>``).
+    For the child-env scrub: no spawned child needs a vault's unlock token, and a token profile A's
+    plugin source reads from the service environment must not reach profile B's children either."""
+    _ensure_builtin_sources()
+    with _REGISTRY_LOCK:
+        sources = [*_SOURCES.values(), *(s for scoped in _SCOPED_SOURCES.values() for s in scoped.values())]
+    cfg = secrets_cfg if isinstance(secrets_cfg, dict) else {}
+    names = {name for source in sources
+             for name in (source.token_env({}), source.token_env(_section(cfg, source.name)))}
+    names.discard("")
+    return frozenset(names)
+
+
 def _ensure_builtin_sources() -> None:
     """Idempotently register the bundled sources (lazy so import stays cheap;
     per-source guarded so one broken source can't block the others)."""

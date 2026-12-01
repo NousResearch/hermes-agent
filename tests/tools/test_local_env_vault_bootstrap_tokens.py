@@ -137,3 +137,32 @@ def test_plugin_source_token_cannot_be_passthrough_registered():
     from terminal_backends.env_passthrough import register_env_passthrough
     refused = register_env_passthrough(["PLUGIN_VAULT_TOKEN", "UNRELATED_PASSTHROUGH_VAR"])
     assert refused == ["PLUGIN_VAULT_TOKEN"]
+
+
+class _RenamableVaultSource(_PluginVaultSource):
+    name, scheme = "renamevault", "renamevault://"
+    token_env_key, default_token_env = "access_token_env", "RENAMEVAULT_TOKEN"
+
+
+@pytest.mark.usefixtures("child_env", "plugin_vault_source")
+def test_profile_scoped_and_renamed_tokens_never_reach_other_children(monkeypatch, tmp_path):
+    """Another profile's plugin source (registered under that profile's scope) and a token the
+    profile's ``secrets:`` config renames are bootstrap tokens too: no credentialed child of an
+    unrelated process gets them, while the home's own credentialed child keeps the renamed one."""
+    import agent.secret_sources.registry as reg
+    from hermes_constants import get_hermes_home, hermes_home_key
+
+    other = tmp_path / "hermes" / "profiles" / "other"
+    other.mkdir(parents=True)
+    scoped = _PluginVaultSource()
+    scoped.name, scoped.scheme, scoped.default_token_env = "othervault", "othervault://", "OTHER_PROFILE_TOKEN"
+    assert reg.register_source(scoped, scope=hermes_home_key(other))
+    assert reg.register_source(_RenamableVaultSource())
+    (get_hermes_home() / "config.yaml").write_text(
+        '{"secrets": {"renamevault": {"access_token_env": "MY_VAULT_TOKEN"}}}\n', encoding="utf-8")
+    for name in ("OTHER_PROFILE_TOKEN", "MY_VAULT_TOKEN"):
+        monkeypatch.setenv(name, "fake-" + name)
+    names = ["OTHER_PROFILE_TOKEN", "MY_VAULT_TOKEN"]
+    assert observe_child(local.hermes_subprocess_env(inherit_credentials=True), names) == dict.fromkeys(names)
+    own = local.served_profile_child_env(target_home=str(get_hermes_home()), inherit_credentials=True)
+    assert observe_child(own, ["MY_VAULT_TOKEN"]) == {"MY_VAULT_TOKEN": "fake-MY_VAULT_TOKEN"}

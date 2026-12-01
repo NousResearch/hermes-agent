@@ -38,7 +38,7 @@ from terminal_backends.local_env_policy import (
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
     _bootstrap_token_env_now, _per_call_secret_env,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
-    DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
+    DASHBOARD_LOGIN_NAME_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -580,16 +580,25 @@ def _carry_bridge_markers(env: dict, source: Mapping[str, str], *, own_profile: 
 def _restore_bootstrap_tokens(env: dict[str, str], source: Mapping[str, str]) -> None:
     """A credentialed child of the launch home (a gateway it starts, a ``key_cmd`` helper such as
     ``op read``) authenticates to the home's vault itself, so it keeps the bootstrap token the Tier-1
-    scrub removed, from the process env (systemd, Docker ``-e``) or ``.env`` (an overlay wins)."""
-    for name in _secret_source_bootstrap_env():
-        if name not in env and source.get(name):
-            env[name] = source[name]
+    scrub removed, from the process env (systemd, Docker ``-e``) or ``.env`` (an overlay wins). The
+    names are the ones the scrub removed (:func:`_bootstrap_token_env_now`), renamed tokens included."""
+    names = _bootstrap_token_env_now()
+    for key, value in source.items():
+        if key.upper() in names and key not in env and value:
+            env[key] = value
 
 
 def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Child env for a gateway this process starts on *target_home*: that profile's environment,
-    with each launch stamp it lacks filled from *base* (``keep_deployment_stamps``)."""
-    return keep_deployment_stamps(_profile_child_env(base, target_home, True), os.environ if base is None else base)
+    with each launch stamp it lacks filled from *base* (``keep_deployment_stamps``). A gateway for
+    the launch profile itself (a restart) also keeps the launch dashboard login's username, which
+    the Tier-1 scrub removes from every other child: its ``password_hash`` may live in config.yaml
+    while the name came only from the process env (systemd ``Environment=``)."""
+    source = os.environ if base is None else base
+    env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
+    if source.get(DASHBOARD_LOGIN_NAME_ENV) and not env.get(DASHBOARD_LOGIN_NAME_ENV) and not _is_routed_home(target_home):
+        env[DASHBOARD_LOGIN_NAME_ENV] = source[DASHBOARD_LOGIN_NAME_ENV]
+    return env
 
 
 def host_gateway_child_env(

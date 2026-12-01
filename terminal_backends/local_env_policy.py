@@ -9,6 +9,7 @@ import re
 import sys
 from typing import Any, Iterable, Optional
 
+from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,11 @@ _AWS_SDK_CREDENTIAL_ENV_VARS = frozenset({"AWS_BEARER_TOKEN_BEDROCK"})
 # tool, credentialed CLIs) and ``served_profile_child_env`` drops them whatever its base; the
 # gateway launch builders (``gateway_child_env``) put them back.
 DEPLOYMENT_STAMP_ENV: frozenset[str] = frozenset({"GATEWAY_STATUS_REPORT_URL", "GATEWAY_RELAY_SLEEP_URL"})
+
+# The dashboard basic-auth login's username: Tier 1 with its password (alone it makes every
+# plugin-loading child warn of a half-configured login), kept only for the launch profile's own
+# gateway restart (``gateway_child_env``).
+DASHBOARD_LOGIN_NAME_ENV = "HERMES_DASHBOARD_BASIC_AUTH_USERNAME"
 
 _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     "OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_API_BASE", "OPENAI_ORG_ID",
@@ -75,21 +81,24 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
 })
 
 
-def _secret_source_bootstrap_env() -> frozenset[str]:
+def _secret_source_bootstrap_env(secrets_cfg: dict | None = None) -> frozenset[str]:
     """Env names holding a secret source's bootstrap credential (``BWS_ACCESS_TOKEN``,
     ``OP_SERVICE_ACCOUNT_TOKEN``, ...): the one token that unlocks every other secret.
     No spawned child needs it; each source hands it to its own CLI explicitly
-    (``_run_bws_list``, ``_op_child_env``), so it is Tier 1 on every spawn path."""
-    from agent.secret_sources.registry import list_sources
-    return frozenset(name for source in list_sources() if (name := source.token_env({})))
+    (``_run_bws_list``, ``_op_child_env``), so it is Tier 1 on every spawn path. Every registered
+    source under every profile scope, by default name and by the name *secrets_cfg* renames it to
+    (:func:`agent.secret_sources.registry.bootstrap_token_names`)."""
+    return bootstrap_token_names(secrets_cfg or {})
 
 
 def _bootstrap_token_env_now() -> frozenset[str]:
-    """:func:`_secret_source_bootstrap_env` read at call time, upper-folded. Built-in sources
-    register while this module imports, so the frozen sets (``_ALWAYS_STRIP_KEYS``,
-    ``_HERMES_PROVIDER_ENV_BLOCKLIST``) carry them; a plugin source registers during plugin
-    discovery, after those sets froze, and its token kept reaching spawned children (#161034)."""
-    return frozenset(name.upper() for name in _secret_source_bootstrap_env())
+    """:func:`_secret_source_bootstrap_env` at call time with the bound profile's ``secrets:`` config,
+    upper-folded. Built-in sources register while this module imports, so the frozen sets
+    (``_ALWAYS_STRIP_KEYS``, ``_HERMES_PROVIDER_ENV_BLOCKLIST``) carry their default names; a plugin source registers during plugin discovery, after those sets
+    froze, and its token kept reaching spawned children (#161034)."""
+    raw = _raw_config_behind_effective()
+    secrets_cfg = raw.get("secrets") if isinstance(raw, dict) else None
+    return frozenset(name.upper() for name in _secret_source_bootstrap_env(secrets_cfg))
 
 
 def _per_call_secret_env() -> frozenset[str]:

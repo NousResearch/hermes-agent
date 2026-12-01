@@ -532,8 +532,8 @@ def test_a_retried_write_over_an_unreadable_auth_store_keeps_no_live_error_in_a_
 def test_the_auth_loaders_diagnostics_never_carry_the_failing_errors_text(tmp_path, monkeypatch, caplog,
                                                                          failure):
     """Today's loader logs an ``auth.json`` it cannot read, one it cannot parse, and a corrupt one
-    it cannot copy aside, with a fixed diagnostic each (an errno name, an error's kind): an error's
-    own text is whatever raised it, so the stored credential in it reaches no log record."""
+    it cannot copy aside, in fixed text each: whatever raised the error supplies its text, its
+    errno and even its class name, so a stored credential in any of them reaches no log record."""
     import pathlib
     import shutil
     backend, homes, _provider = local_backend(tmp_path, monkeypatch)
@@ -543,13 +543,18 @@ def test_the_auth_loaders_diagnostics_never_carry_the_failing_errors_text(tmp_pa
     stored = "zDiagnostic Carried Credential 92af"
     original_read = pathlib.Path.read_text
 
+    def carrying(base):  # an error class named after the credential, carrying it as text too
+        return type(stored, (base,), {})
+
     def read(path, *args, **kwargs):
         if path == auth_file and failure != "uncopyable":
-            raise PermissionError(13, stored) if failure == "unreadable" else ValueError(stored)
+            if failure == "unreadable":
+                raise carrying(PermissionError)(13, stored)
+            raise carrying(ValueError)(stored)
         return original_read(path, *args, **kwargs)
 
     def uncopyable(*args, **kwargs):
-        raise OSError(13, stored)
+        raise carrying(OSError)(13, stored)
 
     monkeypatch.setattr(pathlib.Path, "read_text", read)
     if failure == "uncopyable":

@@ -7,6 +7,11 @@ Outputs:
   website/static/llms-full.txt   — every doc under `website/docs/` concatenated,
                                     with `# <title>` headings and `<!-- source: … -->`
                                     comments separating files.
+  website/static/<slug>.md        — one Markdown twin per indexed page, served next
+                                    to its HTML page (`/docs/<slug>` → `/docs/<slug>.md`),
+                                    so an agent can fetch one page without the HTML
+                                    shell or the whole llms-full.txt. Relative doc
+                                    links inside a twin point at the other twins.
 
 Both are driven by `iter_docs()`, which walks the docs tree. `SECTIONS` below
 curates *order and grouping*, never membership: a page nobody curated still
@@ -194,6 +199,8 @@ TITLE_RE = re.compile(r"^title:\s*(.+?)\s*$", re.MULTILINE)
 H1_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 # MDX pages open with component imports — markup plumbing, not prose.
 MDX_IMPORT_RE = re.compile(r"^(?:import|export)\s.*$\n?", re.MULTILINE)
+# A relative Markdown link target (no scheme, not root-absolute, not a bare #anchor).
+REL_LINK_RE = re.compile(r"\]\((?![a-zA-Z][a-zA-Z0-9+.-]*:|/|#)([^)\s]+?)(#[^)\s]*)?\)")
 
 
 def _unquote(value: str) -> str:
@@ -312,6 +319,11 @@ def emit_llms_index() -> str:
     lines.append("")
     lines.append("Repo: https://github.com/NousResearch/hermes-agent")
     lines.append("")
+    lines.append(
+        "Every page below is also served as plain Markdown: append `.md` to its URL "
+        f"(e.g. {SITE_BASE}/getting-started/quickstart.md)."
+    )
+    lines.append("")
 
     for section, items in SECTIONS:
         lines.append(f"## {section}")
@@ -331,6 +343,59 @@ def emit_llms_index() -> str:
             lines.append(_entry(slug, *resolve_meta(slug)))
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _twin_links(body: str, source: Path, twinned: set[str]) -> str:
+    """Rewrite relative links to other doc pages as absolute URLs: the target's twin when it has
+    one, else its HTML page. Absolute, because a section landing page's twin is served one level
+    above its source file, where the page's own relative links would miss. Other links stay."""
+    docs_root = DOCS.resolve()
+
+    def _doc_file(raw: str) -> Path | None:
+        base = (source.parent / raw).resolve()
+        if not base.is_relative_to(docs_root):
+            return None
+        # `x.md`, or the extensionless `x` / `x/` route form some pages use.
+        candidates = [base] if base.suffix in DOC_EXTS else [
+            *(base.with_name(base.name + ext) for ext in DOC_EXTS), *(base / f"index{ext}" for ext in DOC_EXTS)]
+        return next((c for c in candidates if c.is_file()), None)
+
+    def _swap(m: re.Match) -> str:
+        target = _doc_file(m.group(1))
+        if target is None:
+            return m.group(0)
+        slug = slug_for(DOCS / target.relative_to(docs_root))
+        url = f"{SITE_BASE}/{slug}.md" if slug in twinned else f"{SITE_BASE}/{slug}"
+        return f"]({url.rstrip('/')}{m.group(2) or ''})"
+    return REL_LINK_RE.sub(_swap, body)
+
+
+def page_twin(slug: str, twinned: set[str]) -> str | None:
+    """The Markdown served at ``/docs/<slug>.md``: title, description, the page body."""
+    path = doc_path(slug)
+    if path is None:
+        return None
+    title, desc = resolve_meta(slug)
+    _meta, body = read_frontmatter(path)
+    body = _twin_links(body, path, twinned).strip()
+    # Most pages open with their own H1; only the rest get the resolved title as one.
+    h1, _, rest = body.partition("\n") if body.startswith("# ") else (f"# {title}", "", body)
+    blurb = f"> {desc}\n\n" if desc else ""
+    return f"{h1}\n\n{blurb}<!-- HTML: {SITE_BASE}/{slug} -->\n\n{rest.strip()}\n"
+
+
+def write_page_twins(out_dir: Path) -> int:
+    """Write one ``<slug>.md`` twin per indexed page under *out_dir*; returns the count."""
+    count, twinned = 0, set(iter_docs())
+    for slug in sorted(twinned):
+        text = page_twin(slug, twinned)
+        if text is None:
+            continue
+        dest = out_dir / f"{slug}.md"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+        count += 1
+    return count
 
 
 def emit_llms_full() -> str:
@@ -377,8 +442,10 @@ def main() -> None:
     full = emit_llms_full()
     (STATIC / "llms.txt").write_text(index, encoding="utf-8")
     (STATIC / "llms-full.txt").write_text(full, encoding="utf-8")
+    twins = write_page_twins(STATIC)
     print(f"Wrote {STATIC / 'llms.txt'} ({len(index):,} bytes)")
     print(f"Wrote {STATIC / 'llms-full.txt'} ({len(full):,} bytes)")
+    print(f"Wrote {twins} page twins under {STATIC} (<slug>.md)")
 
 
 if __name__ == "__main__":

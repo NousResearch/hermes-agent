@@ -29,3 +29,41 @@ def test_retired_codex_primary_warns_at_startup_and_in_doctor(provider, model, r
         assert model in startup and "HTTP 400" in startup
         assert "hermes model" in finding.manual_issues[0]
     assert config_path.read_text(encoding="utf-8-sig") == before
+
+
+def test_no_shipped_moa_slot_names_a_retired_model():
+    """Every MoA slot Hermes ships (schema default and the normalizer's fallback) must answer."""
+    from hermes_cli.config import DEFAULT_CONFIG
+    from hermes_cli.model_retirement import model_retirement
+    from hermes_cli.moa_config import normalize_moa_config
+
+    presets = [*DEFAULT_CONFIG["moa"]["presets"].values(), *normalize_moa_config({})["presets"].values()]
+    slots = [slot for preset in presets for slot in (*preset["reference_models"], preset["aggregator"])]
+    assert slots
+    assert [s for s in slots if model_retirement(s["provider"], s["model"])] == []
+
+
+def test_migration_moves_a_saved_retired_moa_codex_advisor_only():
+    """A config.yaml that saved the old gpt-5.5 Codex advisor gets the replacement on migrate;
+    the API-route gpt-5.5 and every other slot are left as the user wrote them."""
+    import hermes_yaml as yaml
+    from hermes_cli.config import migrate_config
+    from hermes_cli.model_retirement import model_retirement
+    from hermes_constants import get_hermes_home
+
+    old = [{"provider": "openai-codex", "model": "gpt-5.5", "enabled": False},
+           {"provider": "openrouter", "model": "openai/gpt-5.5", "enabled": True}]
+    aggregator = {"provider": "openrouter", "model": "anthropic/claude-opus-4.8"}
+    config_path = get_hermes_home() / "config.yaml"
+    config_path.write_text(yaml.safe_dump({"_config_version": 55, "moa": {"presets": {
+        "default": {"reference_models": old, "aggregator": aggregator},
+        "mine": {"reference_models": [{"provider": "chatgpt", "model": "openai/gpt-5.5"}], "aggregator": aggregator},
+    }}}), encoding="utf-8")
+
+    migrate_config(interactive=False, quiet=True)
+
+    presets = yaml.safe_load(config_path.read_text(encoding="utf-8"))["moa"]["presets"]
+    assert presets["default"]["reference_models"] == [
+        {"provider": "openai-codex", "model": "gpt-6.1-sol", "enabled": False}, old[1]]
+    assert presets["mine"]["reference_models"][0]["model"] == "gpt-6.1-sol"
+    assert model_retirement("openai-codex", "gpt-6.1-sol") is None

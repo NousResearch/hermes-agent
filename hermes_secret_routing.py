@@ -57,6 +57,7 @@ class SecretStoreUnavailable(SystemExit):
 
 _PROVIDERS: dict[str, SecretStoreProvider] = {}
 _PROVIDERS_LOCK = threading.Lock()
+_RESOLVING = threading.local()  # .name: the store this thread is resolving now
 
 
 def selected_store_name() -> str:
@@ -68,16 +69,27 @@ def _provider_named(name: str) -> SecretStoreProvider:
     provider = _PROVIDERS.get(name)
     if provider is not None:
         return provider
+    if getattr(_RESOLVING, "name", None) is not None:
+        # Loading a store read a secret (a user plugin's isolation check reading a remote config
+        # backend, whose credential is in auth.json), for this store or the one a bootstrap is
+        # replacing: the lock below is this thread's own.
+        raise SecretStoreUnavailable(
+            f"{SECRET_STORE_ENV}={name!r}: loading the secret store {_RESOLVING.name!r} needs a secret "
+            "a store would serve (a remote config backend's credential?); install it as a bundled "
+            "store or select a file config backend.")
     from hermes_secret_port import resolve_secret_store
     with _PROVIDERS_LOCK:
         provider = _PROVIDERS.get(name)
         if provider is None:
+            _RESOLVING.name = name
             try:
                 provider = resolve_secret_store(name)
             except LookupError as exc:
                 raise SecretStoreUnavailable(
                     f"{SECRET_STORE_ENV}={name!r}: {exc}. Hermes does not start without its selected "
                     "secret store (it never falls back to the local .env / auth.json).") from None
+            finally:
+                _RESOLVING.name = None
             _PROVIDERS[name] = provider
     return provider
 

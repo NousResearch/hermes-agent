@@ -509,13 +509,14 @@ class SecretPinningConformance:
     def test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value(self, backend, kind, caplog):
         """At each failure point the fixture's ``fail_writes`` breaks, every credential write —
         a set, an auth record's write and a delete alike — fails as the port's one fixed error
-        (:func:`hermes_secret_port.write_failure`: a :class:`SecretWriteFailed` whose message
-        names only the operation and the key, with no cause and no context), never as the
-        plain error the backend's writer raised; the delete's failure holds none of the stored
-        values it was rewriting in any frame its traceback passes through; and no log record
-        the write path emitted while it failed — kept by a handler, the way a structured-log
-        collector keeps them — carries the value, in its message or in the frames of the
-        exception it was logged with."""
+        (:func:`hermes_secret_port.write_failure`: exactly a :class:`SecretWriteFailed`, not a
+        subclass, whose message names only the operation and the key, with no cause, no context
+        and no notes), never as the plain error the backend's writer raised; the delete's failure
+        holds none of the stored values it was rewriting in any frame its traceback passes
+        through; and no log record the write path emitted while it failed — kept by a handler,
+        the way a structured-log collector keeps them — carries the value, in its message, any
+        of its fields (its arguments, any ``extra``) or the frames of the exception it was
+        logged with."""
         marker = 'zLogged\nFailed "Write" 3e7d'
         doomed = "DOOMED_KEY"
         store = _seed(backend)
@@ -531,13 +532,20 @@ class SecretPinningConformance:
             for (operation, key), write in writes.items():
                 with pytest.raises(SecretWriteFailed) as failed:
                     write()
+                assert type(failed.value) is SecretWriteFailed, (
+                    f"the failed {operation} raised a subclass of the port's error: {failed.value!r}")
                 assert str(failed.value) == str(write_failure(operation, key)), (
                     f"the failed {operation} is not the port's fixed error: {failed.value!r}")
                 assert failed.value.__cause__ is None and failed.value.__context__ is None
+                assert not getattr(failed.value, "__notes__", None), (
+                    f"the failed {operation}'s error carries notes: {failed.value.__notes__!r}")
                 assert_no_frame_holds(failed.value, marker)
         for kept in caplog.records:
-            for form in _plaintext_forms(marker):
-                assert form not in kept.getMessage(), f"a log line holds the value: {kept.getMessage()!r}"
+            # Every field a structured collector keeps — the message, its arguments, any ``extra``.
+            fields = {name: held for name, held in vars(kept).items() if name != "exc_info"}
+            for text in [kept.getMessage(), *_rendered_texts(fields)]:
+                leaked = next((form for form in _plaintext_forms(marker) if form in text), None)
+                assert leaked is None, f"a kept log record holds the value: {text!r}"
             if kept.exc_info and kept.exc_info[1] is not None:
                 assert_no_frame_holds(kept.exc_info[1], marker)
 

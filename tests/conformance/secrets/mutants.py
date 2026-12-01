@@ -50,8 +50,11 @@ leveled reference backend: ``reference_reads_ignore_tenant`` drops the tenant ha
 ``reference_drops_level_precedence`` reads the tenant-wide value over the agent's own,
 ``reference_get_auth_reads_other_agents_records`` resolves another agent's auth record,
 ``reference_failed_write_is_a_plain_oserror`` fails a write with an error the port did not build,
-``reference_delete_skips_the_writer_boundary`` runs the delete's step around the boundary, and
-``reference_logs_the_failed_write`` logs a failed step with its live exception. Each
+``reference_delete_skips_the_writer_boundary`` runs the delete's step around the boundary,
+``reference_logs_the_failed_write`` logs a failed step with its live exception,
+``reference_failed_write_is_a_subclass`` raises its own subclass of the port's error,
+``reference_failed_write_notes_the_value`` notes the value on the port's error, and
+``reference_logs_the_value_in_a_record_field`` logs the value in a record's ``extra``. Each
 mutant declares, next to how it is applied, the suite test that must kill it; the harness
 (``test_mutants.py``) asserts that test is among the failures. Each mutant is applied by the
 ``backend`` fixtures when ``HERMES_SECRETS_MUTANT`` names it.
@@ -697,25 +700,64 @@ def reference_get_auth_reads_other_agents_records(monkeypatch):
     monkeypatch.setattr(MemorySecretStore, "get_auth", get_auth)
 
 
-def _reference_boundary(*, raise_as, log_failure=False):
+def _reference_boundary(*, raise_as=None, log_failure=False, note_args=False, log_args=False):
     """The reference writer boundary exactly as it is, but raising *raise_as(operation, key)* in
-    place of the port's fixed error, and logging the step's live failure when *log_failure*."""
+    place of the port's fixed error, logging the step's live failure when *log_failure*, noting
+    what the step was handed on the error when *note_args*, and logging it as a record field
+    (``extra``) when *log_args*."""
+    from hermes_secret_port import write_failure
+    raise_as = raise_as or write_failure
+    reference_log = logging.getLogger("tests.conformance.secrets.reference")
+
     def _run_writer(self, operation, key, fn, *args, **kwargs):
         try:
             result = fn(*args, **kwargs)
         except Exception:  # health: allow BLE001 -- the mirrored boundary never reads the failure
             if log_failure:
-                logging.getLogger("tests.conformance.secrets.reference").warning(
-                    "the credential write failed", exc_info=True)
+                reference_log.warning("the credential write failed", exc_info=True)
             result = None
             failed = True
         else:
             failed = False
+        if not failed:
+            return result
+        error = raise_as(operation, key)
+        if note_args:
+            error.add_note(repr(args))
+        if log_args:
+            reference_log.warning("the credential write failed", extra={"write_args": repr(args)})
         del fn, args, kwargs
-        if failed:
-            raise raise_as(operation, key) from None
-        return result
+        raise error from None
     return _run_writer
+
+
+def _subclassed_failure(operation, key):
+    from hermes_secret_port import SecretWriteFailed, write_failure
+
+    class BackendWriteFailed(SecretWriteFailed):
+        pass
+    return BackendWriteFailed(str(write_failure(operation, key)))
+
+
+def reference_failed_write_is_a_subclass(monkeypatch):
+    """The reference boundary raises its own subclass of the port's error, with the port's message:
+    a caller matching the port's type still catches it, but the error is not the port's fixed one."""
+    from tests.conformance.secrets.reference import MemorySecretStore
+    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(raise_as=_subclassed_failure))
+
+
+def reference_failed_write_notes_the_value(monkeypatch):
+    """The reference boundary adds a note naming what the failed step was handed — the value — to
+    the port's fixed error: its message and frames stay clean, its notes do not."""
+    from tests.conformance.secrets.reference import MemorySecretStore
+    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(note_args=True))
+
+
+def reference_logs_the_value_in_a_record_field(monkeypatch):
+    """The reference boundary logs a failed step with what it was handed in an ``extra`` field: the
+    log line reads clean, the record a collector keeps does not."""
+    from tests.conformance.secrets.reference import MemorySecretStore
+    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(log_args=True))
 
 
 def reference_failed_write_is_a_plain_oserror(monkeypatch):
@@ -750,10 +792,8 @@ def reference_logs_the_failed_write(monkeypatch):
     """The reference boundary logs a failed step with its live exception before replacing it: the
     caller reads the port's fixed error, but a log handler keeps the original, whose frames hold
     the value."""
-    from hermes_secret_port import write_failure
     from tests.conformance.secrets.reference import MemorySecretStore
-    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(
-        raise_as=write_failure, log_failure=True))
+    monkeypatch.setattr(MemorySecretStore, "_run_writer", _reference_boundary(log_failure=True))
 
 
 def reference_refusal_keeps_the_value_in_frame_locals(monkeypatch):
@@ -899,6 +939,18 @@ MUTANTS = {
                    "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
     "reference_logs_the_failed_write": (
         reference_logs_the_failed_write,
+        _reference("TestReferencePinning::"
+                   "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
+    "reference_failed_write_is_a_subclass": (
+        reference_failed_write_is_a_subclass,
+        _reference("TestReferencePinning::"
+                   "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
+    "reference_failed_write_notes_the_value": (
+        reference_failed_write_notes_the_value,
+        _reference("TestReferencePinning::"
+                   "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
+    "reference_logs_the_value_in_a_record_field": (
+        reference_logs_the_value_in_a_record_field,
         _reference("TestReferencePinning::"
                    "test_a_failed_write_is_the_ports_fixed_error_and_no_log_record_keeps_the_value[prepare]")),
     "reference_refusal_keeps_the_value_in_frame_locals": (

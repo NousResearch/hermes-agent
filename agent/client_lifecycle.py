@@ -869,21 +869,6 @@ class ClientLifecycleMixin:
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
 
-    def _token_is_another_pool_seat(self, token: str) -> bool:
-        """``resolve_anthropic_token`` answers with the pool's FIRST available seat, not the one this
-        agent leases: once a rotated-away seat's 401 bench runs out, adopting it would swap the live key
-        for the revoked one and undo the rotation (#138469). Read the store the resolver just read."""
-        leased = getattr(self, "_credential_pool_entry_id", None)
-        if getattr(self, "_credential_pool", None) is None or not leased:
-            return False
-        try:
-            from agent.credential_pool import load_pool
-            seats = load_pool("anthropic").entries()
-        except Exception:
-            logger.debug("Anthropic pool read for credential refresh failed", exc_info=True)
-            return False
-        return any(seat.id != leased and seat.runtime_api_key == token for seat in seats)
-
     def _try_refresh_anthropic_client_credentials(self) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
@@ -909,10 +894,9 @@ class ClientLifecycleMixin:
         current_key = str(self._anthropic_api_key or "")
         if not official_host and not (current_key.startswith("sk-ant-") or getattr(self, "_is_anthropic_oauth", False)):
             return False
-        # A pool-bound agent refreshes the entry it is bound to. The global resolver below walks
-        # env vars, Claude Code credentials and the first pool row, so on a pool-bound agent it
-        # reverted every rotation and sent another account's token while errors were still
-        # attributed to the bound entry (#118379).
+        # A pool-bound agent renews only its own row: the global resolver below walks env vars,
+        # Claude Code credentials and the pool's first row, so it would send another account's token
+        # while errors were still attributed to the bound row.
         pool = getattr(self, "_credential_pool", None)
         if pool is not None and getattr(pool, "provider", None) == "anthropic":
             return self._refresh_bound_anthropic_pool_entry(pool)
@@ -923,7 +907,7 @@ class ClientLifecycleMixin:
             logger.debug("Anthropic credential refresh failed: %s", exc)
             return False
         new_token = new_token.strip() if isinstance(new_token, str) else ""
-        if not new_token or new_token == self._anthropic_api_key or self._token_is_another_pool_seat(new_token):
+        if not new_token or new_token == self._anthropic_api_key:
             return False
         with suppress(Exception):
             self._anthropic_client.close()
@@ -961,26 +945,26 @@ class ClientLifecycleMixin:
         rotate_runtime_main_api_key(old_token, new_token)
 
     def _refresh_bound_anthropic_pool_entry(self, pool) -> bool:
-        """Pre-request refresh for a pool-bound agent: renew only the bound entry, never another account.
+        """Credential refresh (pre-request and the one-shot 401 retry) for a pool-bound agent: renew
+        only the bound row, never another account.
 
-        The binding is the key the agent sends (``api_key``), else ``_credential_pool_entry_id``. A
-        healthy token is left alone (``force=False``); a near-expiry one is renewed in place. When the
-        bound entry is gone the agent keeps its key rather than borrowing a global credential, and
-        ``_swap_credential`` moves the wire key, ``api_key`` and the entry id together so a later 429/401
-        is attributed to the credential that actually sent the request.
+        The binding is the key the agent sends (``api_key``), else ``_credential_pool_entry_id`` (a
+        sibling or the Claude Code CLI rotated the row's token). A benched, DEAD or vanished row
+        leaves the agent on its key; reactive recovery owns those. ``_swap_credential`` moves the wire
+        key, ``api_key`` and the entry id together so a later 429/401 is attributed to the credential
+        that actually sent the request.
         """
+        from agent.credential_pool_bound_refresh import refresh_bound_entry
         try:
             key_hint = getattr(self, "api_key", None) or None
             credential_id = (pool.entry_id_for_api_key(key_hint) if key_hint else None) or getattr(
                 self, "_credential_pool_entry_id", None)
-            if not credential_id:
-                return False
-            if not key_hint and not any(e.id == credential_id for e in pool.entries()):
-                # Without a key, an unknown id would fall back to the pool cursor: another account.
-                return False
-            entry = pool.try_refresh_matching(api_key_hint=key_hint, credential_id=credential_id, force=False)
-        except Exception:  # a broken pool must not fail the request; keep the bound key
-            logger.debug("Anthropic pool credential refresh failed", exc_info=True)
+            entry = refresh_bound_entry(pool, credential_id) if credential_id else None
+        except Exception as exc:  # a broken pool must not fail the request; keep the bound key
+            log = logger.debug if getattr(self, "_anthropic_pool_refresh_warned", False) else logger.warning
+            self._anthropic_pool_refresh_warned = True
+            log("Anthropic pool credential refresh failed (%s); keeping the current key. "
+                "Check the anthropic rows with `hermes auth list anthropic`.", exc, exc_info=True)
             return False
         if entry is None or not getattr(entry, "runtime_api_key", None):
             return False

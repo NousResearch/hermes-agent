@@ -93,7 +93,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
     # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
-    agent._explicit_route_api_key = api_key_hint or None
+    from hermes_cli.fallback_config import resolve_entry_api_key
+    agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
     # Clear the per-config context_length override so the new model's own context window is
     # resolved instead of the previous model's stale value (#22387).
     agent._config_context_length = None

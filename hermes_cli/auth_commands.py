@@ -91,11 +91,21 @@ def _normalize_provider(provider: str) -> str:
             or auth_mod._plugin_aliases().get(normalized) or normalized)
 
 
-def _resolve_remove_provider(provider: str) -> str:
-    """Keep an exact stored pool addressable before resolving provider aliases."""
-    raw_provider = (provider or "").strip()
+def _stored_pool_keys() -> list[str]:
+    """Credential-pool keys holding rows in auth.json: the names `auth list` displays."""
     credential_pool = auth_mod._load_auth_store().get("credential_pool")
-    if isinstance(credential_pool, dict) and raw_provider in credential_pool:
+    if not isinstance(credential_pool, dict):
+        return []
+    return [key for key, rows in credential_pool.items() if isinstance(rows, list) and rows]
+
+
+def _resolve_listed_pool(provider: str) -> str:
+    """Keep an exact stored pool addressable before resolving provider aliases.
+
+    Pool edits (remove, reset, priority) act on the pool `auth list` displayed under that name;
+    normalizing first retargets an alias-named pool onto the canonical provider's rows."""
+    raw_provider = (provider or "").strip()
+    if raw_provider in _stored_pool_keys():
         return raw_provider
     return _normalize_provider(raw_provider)
 
@@ -520,7 +530,7 @@ def _report_priority(provider: str, pool, moved, requested: int, verb: str, prep
 
 def auth_priority_command(args) -> None:
     """`hermes auth priority <provider> <target> <priority>`: reorder one pooled credential."""
-    provider = _normalize_provider(getattr(args, "provider", ""))
+    provider = _resolve_listed_pool(getattr(args, "provider", ""))
     pool = load_pool(provider)
     index, matched, error = pool.resolve_target(getattr(args, "target", None))
     if matched is None or index is None:
@@ -598,7 +608,7 @@ def _print_oauth_heal_notices() -> None:
 
 
 def auth_remove_command(args) -> None:
-    provider = _resolve_remove_provider(getattr(args, "provider", ""))
+    provider = _resolve_listed_pool(getattr(args, "provider", ""))
     target = getattr(args, "target", None)
     target = getattr(args, "index", None) if target is None else target
     pool = load_pool(provider)
@@ -627,7 +637,7 @@ def auth_remove_command(args) -> None:
 
 
 def auth_reset_command(args) -> None:
-    provider = _normalize_provider(getattr(args, "provider", ""))
+    provider = _resolve_listed_pool(getattr(args, "provider", ""))
     target = getattr(args, "target", None)
     pool = load_pool(provider)
     if target is None or not str(target).strip():
@@ -900,7 +910,7 @@ def _pick_provider(prompt: str = "Provider", *, prefer_stored_pool: bool = False
     raw = _ask(f"{prompt}: ", line_input)
     if raw is None:
         raise SystemExit()
-    return _resolve_remove_provider(raw) if prefer_stored_pool else _normalize_provider(raw)
+    return _resolve_listed_pool(raw) if prefer_stored_pool else _normalize_provider(raw)
 
 
 def _interactive_add() -> None:
@@ -946,7 +956,7 @@ def _interactive_remove() -> None:
 
 
 def _interactive_reset() -> None:
-    auth_reset_command(SimpleNamespace(provider=_pick_provider("Provider to reset cooldowns for")))
+    auth_reset_command(SimpleNamespace(provider=_pick_provider("Provider to reset cooldowns for", prefer_stored_pool=True)))
 
 
 _STRATEGY_DESCRIPTIONS = {

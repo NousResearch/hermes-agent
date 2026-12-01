@@ -1,7 +1,7 @@
 """A stale route naming a subagent row whose run compressed is healed off the continuation, not onto it.
 
 The route self-heal follows a compressed row to its tip before it acts, so the ownership check must read
-the tip: compression copies ``created_source`` (and a delegate's ``_delegate_from``) onto it, and a route
+the tip: compression copies ``created_source`` onto it (a delegate's ``_delegate_from`` only when passed), and a route
 left on the worker would otherwise land the next message in the worker's transcript. Real
 ``SessionStore`` + the store it opens through the storage interface.
 """

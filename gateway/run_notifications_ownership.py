@@ -124,7 +124,7 @@ class GatewayNotificationOwnershipMixin:
             return ""
         return target
 
-    async def _lookup_completion_owner(self, session_id: str, current_session_id: str = "", session_key: str = ""):
+    async def _lookup_completion_owner(self, session_id: str, current_session_id: str, session_key: str):
         """Nonmutating delegation proof shared by preflight and route resolution.
 
         A current route is an ownership boundary unless it names a subagent row no chat owns: the turn's

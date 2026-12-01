@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from hermes_cli.oneshot import _write_usage_file
+from hermes_cli.oneshot import _auxiliary_report, _write_usage_file
 
 
 def _result(**overrides):
@@ -72,9 +72,11 @@ class TestAuxiliaryLedger:
                                                 estimated_cost_usd=0.5)
             before = _auxiliary_usage(handle, "root", persistence=handle)
             # This run: aux billed to the id the turn started with; compression mints a child id.
-            handle.usage.record_auxiliary_usage("root", "title_generation", model="t",
-                                                tokens=TokenCounts(input_tokens=40, output_tokens=8),
-                                                estimated_cost_usd=0.001)
+            handle.usage.record_auxiliary_usage(
+                "root", "title_generation", model="t",
+                tokens=TokenCounts(input_tokens=40, output_tokens=8, cache_read_tokens=7, cache_write_tokens=3),
+                estimated_cost_usd=0.001,
+            )
             seed_session(handle, "child", "cli", model="main", parent_session_id="root")
             result = _result(session_id="child")
             _attach_auxiliary_usage(result, handle, before, persistence=handle)
@@ -86,12 +88,12 @@ class TestAuxiliaryLedger:
         report = json.loads(path.read_text())
         assert report["api_calls"] == 3 and report["total_tokens"] == 1250  # main loop untouched
         assert report["auxiliary"]["by_task"] == {
-            "title_generation": {"api_calls": 1, "input_tokens": 40, "output_tokens": 8, "cache_read_tokens": 0,
-                                 "cache_write_tokens": 0, "reasoning_tokens": 0, "estimated_cost_usd": 0.001},
+            "title_generation": {"api_calls": 1, "input_tokens": 40, "output_tokens": 8, "cache_read_tokens": 7,
+                                 "cache_write_tokens": 3, "reasoning_tokens": 0, "estimated_cost_usd": 0.001},
         }
-        assert report["auxiliary"]["total_tokens"] == 48
+        assert report["auxiliary"]["total_tokens"] == 58
         assert report["total_including_auxiliary"] == {
-            "api_calls": 4, "total_tokens": 1298, "estimated_cost_usd": pytest.approx(0.1244),
+            "api_calls": 4, "total_tokens": 1308, "estimated_cost_usd": pytest.approx(0.1244),
         }
 
     def test_waits_for_in_flight_title_thread(self, tmp_path):
@@ -121,3 +123,44 @@ class TestAuxiliaryLedger:
         finally:
             handle.close()
         assert result["auxiliary_usage"]["title_generation"]["api_calls"] == 1
+
+
+class TestAuxiliaryReportTokenTotal:
+    """#162412: auxiliary.total_tokens uses the canonical four-bucket sum, not input+output."""
+
+    @pytest.mark.parametrize(
+        ("counters", "expected"),
+        [
+            ({}, 0),
+            ({"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}, 0),
+            ({"output_tokens": 5}, 5),
+            ({"cache_read_tokens": 100}, 100),
+            ({"cache_write_tokens": 20}, 20),
+            ({"input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 100, "cache_write_tokens": 20}, 135),
+            ({"input_tokens": None, "output_tokens": None, "cache_read_tokens": None, "cache_write_tokens": None}, 0),
+            ({"output_tokens": 5, "reasoning_tokens": 7}, 5),
+        ],
+    )
+    def test_total_tokens_uses_all_four_canonical_buckets(self, counters, expected):
+        report = {}
+        _auxiliary_report(report, {"synthetic": counters})
+        assert report["auxiliary"]["total_tokens"] == expected
+        assert report["total_including_auxiliary"]["total_tokens"] == expected
+
+    def test_cache_only_aux_survives_usage_file_round_trip(self, tmp_path):
+        result = _result(input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0,
+                         total_tokens=0, api_calls=0)
+        result["auxiliary_usage"] = {
+            "title_generation": {
+                "api_calls": 1, "input_tokens": 0, "output_tokens": 0,
+                "cache_read_tokens": 100, "cache_write_tokens": 0,
+                "reasoning_tokens": 0, "estimated_cost_usd": 0.001,
+            },
+        }
+        path = tmp_path / "usage.json"
+        _write_usage_file(str(path), result)
+        report = json.loads(path.read_text())
+        assert report["auxiliary"]["total_tokens"] == 100
+        assert report["auxiliary"]["by_task"]["title_generation"]["cache_read_tokens"] == 100
+        assert report["total_including_auxiliary"]["total_tokens"] == 100
+        assert report["total_including_auxiliary"]["estimated_cost_usd"] == pytest.approx(0.1244)

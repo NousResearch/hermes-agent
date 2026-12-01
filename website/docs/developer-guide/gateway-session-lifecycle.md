@@ -149,7 +149,7 @@ behavior on the next access.
 ## 3. SessionStore — Storage and Operations
 
 `SessionStore` is the main storage layer. It maintains an in-memory dict (`_entries`) persisted
-to `sessions.json`, with SQLite (`SessionDB`) as the canonical store for session metadata and
+to `sessions.json`, with SQLite (the storage interface's `sessions` and `messages` repositories) as the canonical store for session metadata and
 message transcripts.
 
 ### Constructor
@@ -182,7 +182,7 @@ SessionStore(sessions_dir: Path, config: GatewayConfig, has_active_processes_fn=
 | `append_to_transcript(session_id, message, skip_db=False)` | Append a message to SQLite transcript. `skip_db=True` prevents duplicate writes when the agent already persisted. |
 | `rewrite_transcript(session_id, messages)` | Full replacement of session transcript (used by `/retry`, `/undo`, `/compress`). |
 | `load_transcript(session_id)` | Load all messages from a session's SQLite transcript. |
-| `rewind_session(session_id, n=1)` | Back up `n` user turns via soft-delete (keeps audit trail); thin wrapper over `SessionDB.rewind_user_turn` (`hermes_state_rewind.py`), the one rewind shared with CLI `/undo`/`/retry` and the TUI. Returns `{rewound_count, turns_undone, target_text}`. |
+| `rewind_session(session_id, n=1)` | Back up `n` user turns via soft-delete (keeps audit trail); thin wrapper over the store's `messages.rewind_user_turn` (`persistence/sqlite/conversation/_store/rewind.py`), the one rewind shared with CLI `/undo`/`/retry` and the TUI. Returns `{rewound_count, turns_undone, target_text}`. |
 
 ### Internal Helpers
 
@@ -199,7 +199,7 @@ SessionStore(sessions_dir: Path, config: GatewayConfig, has_active_processes_fn=
   {session_id}.jsonl     # (Legacy, removed in spec 002)
 ```
 
-The canonical transcript store is SQLite via `SessionDB` (from `hermes_state`). The
+The canonical transcript store is SQLite through the storage interface (`persistence_assembly.open_persistence`). The
 `sessions.json` file persists the `session_key → session_id` mapping and entry metadata
 (flags, timestamps, token counts). If SQLite is unavailable, the store falls back to
 JSONL, but this is a degradation path.
@@ -483,7 +483,7 @@ post-command drain starts it right away instead of the session idling until the 
 message. Whether a wake pinned to a session that `/new` just closed may still run is decided at
 processing time (`_resolve_async_delegation_session`, fail-closed).
 
-Both commands also end the session's **background delegations** (`tools.async_delegation.
+Both commands also end the session's **background delegations** (`agent.subagents.background.
 interrupt_for_session`, selected by routing key and by the spawner's durable session id):
 `_interrupt_and_clear_session` fans the stop out for the busy path, and `_handle_stop_command`
 does the same for an idle session whose dispatching turn already ended (replying "Stopped" rather
@@ -579,7 +579,9 @@ the cgroup throttles and SIGTERM can no longer flush inside systemd's stop timeo
 `_sweep_agent_cache_under_pressure()` is the valve. Each watcher tick it compares anonymous
 memory against `memory_high_mb` — the cgroup's own `memory.stat` `anon` when the gateway runs
 under a cgroup limit (the scope the budget is charged against, so same-unit children such as
-`execute_code` kernels count; #110549), otherwise the process's own anonymous RSS; over budget, it evicts LRU agents
+`execute_code` kernels count; #110549 — while a foreground `terminal` command counts only when
+it runs unwrapped, because a systemd gateway with a user session gives it its own
+`hermes-fg-*` scope), otherwise the process's own anonymous RSS; over budget, it evicts LRU agents
 through the same soft path the cap enforcer uses (`_commit_then_release_soft`), then
 runs `malloc_trim` so the freed arenas actually return to the OS. Evicted sessions
 rebuild their transcript from the persisted session on the next turn.
@@ -636,7 +638,7 @@ conversation boundaries and shutdown.
 |---|---|---|---|
 | `group_sessions_per_user` | `bool` | `true` | Isolate group/channel sessions per user |
 | `thread_sessions_per_user` | `bool` | `false` | Isolate thread sessions per user |
-| `session_store_max_age_days` | `int` | `0` | Prune sessions older than N days (0=disabled) |
+| `session_store_max_age_days` | `int` | `90` | Hourly, drop routing entries idle longer than N days (0=disabled); `config.yaml` top level or `gateway.session_store_max_age_days` |
 | `agent.gateway_auto_continue_freshness` | `int` | `3600` | Seconds for resume freshness window |
 | `agent.gateway_timeout` | `int` | `1800` | Agent turn timeout (30 min default) |
 | `agent.agent_cache.max_size` | `int` | `128` | LRU entry cap on cached AIAgents |

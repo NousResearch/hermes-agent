@@ -10,10 +10,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import tools.approval_context as ac
-from tools import process_registry as pr
-from tools import process_registry_results as results
-from tools.process_registry import ProcessRegistry, ProcessSession
+import approval.context as ac
+from tools import process_manage_tool as pm
+from terminal_backends import process_registry as pr
+from terminal_backends import process_registry_results as results
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
 
 def _session(owner_task_id="task-a", session_key="key-a", task_id="container-a", exited=True):
@@ -30,6 +31,7 @@ def reg(monkeypatch):
     monkeypatch.setattr("hermes_cli.process_identity._update_supervised_pgids", lambda verb, pgids: None)
     registry = ProcessRegistry()
     monkeypatch.setattr(pr, "process_registry", registry)
+    monkeypatch.setattr(pm, "process_registry", registry)
     # Compression lineage lookups never touch a real state.db here.
     monkeypatch.setattr(results, "_owns_result", lambda owner, parent: bool(parent) and owner == parent)
     return registry
@@ -37,7 +39,7 @@ def reg(monkeypatch):
 
 def _call(monkeypatch, action, task_id, session_key, **args):
     monkeypatch.setattr(ac, "get_current_session_key", lambda default="": session_key)
-    return json.loads(pr._handle_process({"action": action, "session_id": "proc_owned1", **args}, task_id=task_id))
+    return json.loads(pm._handle_process({"action": action, "session_id": "proc_owned1", **args}, task_id=task_id))
 
 
 def _finished(reg, **kw):
@@ -79,17 +81,15 @@ def test_compression_continuation_keeps_access(reg, monkeypatch):
 def test_resumed_api_run_keeps_access_after_compression(monkeypatch):
     """/v1/runs binds task_id to the conversation's live compression tip and the session key to a
     fresh run id, so after a rotation only the task's own lineage ties the caller to its process."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
     monkeypatch.setattr("hermes_cli.process_identity._update_supervised_pgids", lambda verb, pgids: None)
     registry = ProcessRegistry()
     monkeypatch.setattr(pr, "process_registry", registry)
-    db = SessionDB()
-    try:
-        db.create_session("api-conv", "api_server")
-        db.end_session("api-conv", end_reason="compression")
-        db.create_session("api-conv-tip", "api_server", parent_session_id="api-conv")
-    finally:
-        db.close()
+    monkeypatch.setattr(pm, "process_registry", registry)
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, "api-conv", "api_server", end_reason="compression")
+        seed_session(store, "api-conv-tip", "api_server", parent_session_id="api-conv")
     registry._finished["proc_owned1"] = _session(owner_task_id="api-conv", session_key="run-1", task_id="api-conv")
     assert _call(monkeypatch, "poll", "api-conv-tip", "run-2")["status"] != "not_found"
     assert _call(monkeypatch, "poll", "other-conv", "run-3") == pr._not_found("proc_owned1")
@@ -140,9 +140,9 @@ def test_allowed_short_id_acts_on_the_session_that_was_checked(reg, monkeypatch)
     mine.id = "proc_abcd1111aaaa"
     reg._finished[mine.id] = mine
     seen = []
-    monkeypatch.setitem(pr._SESSION_ACTIONS, "poll", (lambda sid, args: seen.append(sid) or {"status": "exited"}, False))
+    monkeypatch.setitem(pm._SESSION_ACTIONS, "poll", (lambda sid, args: seen.append(sid) or {"status": "exited"}, False))
     monkeypatch.setattr(ac, "get_current_session_key", lambda default="": "key-a")
-    pr._handle_process({"action": "poll", "session_id": "abcd1111"}, task_id="task-a")
+    pm._handle_process({"action": "poll", "session_id": "abcd1111"}, task_id="task-a")
     assert seen == ["proc_abcd1111aaaa"]
 
 
@@ -154,8 +154,8 @@ def test_unresolved_prefix_is_never_dispatched(reg, monkeypatch):
         sess.id = sid
         reg._finished[sid] = sess
     seen = []
-    monkeypatch.setitem(pr._SESSION_ACTIONS, "kill", (lambda sid, args: seen.append(sid) or {"status": "killed"}, False))
+    monkeypatch.setitem(pm._SESSION_ACTIONS, "kill", (lambda sid, args: seen.append(sid) or {"status": "killed"}, False))
     monkeypatch.setattr(ac, "get_current_session_key", lambda default="": "")
-    out = json.loads(pr._handle_process({"action": "kill", "session_id": "abcd1111"}, task_id="task-a"))
+    out = json.loads(pm._handle_process({"action": "kill", "session_id": "abcd1111"}, task_id="task-a"))
     assert out == pr._not_found("abcd1111")
     assert seen == []

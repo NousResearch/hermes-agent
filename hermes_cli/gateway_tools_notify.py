@@ -1,6 +1,6 @@
 """Background-process notification turns the gateway admits for this CLI's session (W11).
 
-On main the classic CLI drained ``tools.process_registry`` itself, queued a
+On main the classic CLI drained ``terminal_backends.process_registry`` itself, queued a
 ``ProcessNotificationBatch`` into ``_pending_input`` and ran the ``[IMPORTANT: Background process
 ...]`` turn. Over the session authority the process runs in the gateway: the gateway drains the
 completion, admits the notification turn (``authority.admit_automation``) and runs it. The CLI
@@ -38,7 +38,7 @@ def queue_admitted_turn(cli, store) -> None:
     """Idle tick: find a gateway-admitted notification turn's ``message.start`` for this session and
     queue main's ``TimelineNotification`` for it. Frames before it are the between-turn leftovers
     ``run_conversation`` would discard anyway; frames after it stay queued for the pump."""
-    from tools.process_registry_notifications import TimelineNotification
+    from agent.completion_notices.rendering import TimelineNotification
     connection, session_id = store.connection, getattr(cli, "session_id", None)
     state = connection.state(session_id)
     if _adoption_waiting(cli, state):
@@ -60,8 +60,9 @@ def queue_admitted_turn(cli, store) -> None:
         params = frame.get("params") if isinstance(frame, dict) else None
         if not isinstance(params, dict) or params.get("session_id") != session_id:
             continue
-        if params.get("type") == "review.summary":
-            # The background review (/refine, the post-turn review) reports after its turn settled.
+        if params.get("type") in ("review.summary", "plugin.card"):
+            # The background review (/refine, the post-turn review) reports after its turn settled; a
+            # plugin's card is a note between turns. Both print as main's status line.
             from hermes_cli.gateway_agent import review_summary_line
             line = review_summary_line(params.get("payload"))
             if line:

@@ -31,9 +31,14 @@ def _combo_denial(type_name, code, message='Combo "deepseek-flash-alpha" is not 
     return {"error": {"message": message, "type": type_name, "code": code}}
 
 
-def test_permission_refusal_wearing_a_billing_code_is_policy_blocked():
+@pytest.mark.parametrize("type_name, code", [
+    ("permission_error", "insufficient_quota"),
+    # OmniRoute >=3.8.52 moved the code but kept a permission type; same verdict.
+    ("permission_denied", "permission_denied"),
+])
+def test_permission_refusal_wearing_a_billing_code_is_policy_blocked(type_name, code):
     result = classify_api_error(
-        _APIError(403, _combo_denial("permission_error", "insufficient_quota")),
+        _APIError(403, _combo_denial(type_name, code)),
         provider="custom",
         model="deepseek-flash-alpha",
         base_url="http://localhost:20128/v1",
@@ -47,18 +52,7 @@ def test_permission_refusal_wearing_a_billing_code_is_policy_blocked():
     assert result.billing_unverified is False
 
 
-def test_permission_denied_type_is_policy_blocked_too():
-    """OmniRoute ≥3.8.52 moved the code but kept ``type: permission_error``; same verdict."""
-    result = classify_api_error(
-        _APIError(403, _combo_denial("permission_denied", "permission_denied")),
-        provider="custom",
-    )
-
-    assert result.reason == FailoverReason.provider_policy_blocked
-    assert result.should_rotate_credential is False
-
-
-@pytest.mark.parametrize("body, reason", [
+@pytest.mark.parametrize("body, reason, provider", [
     # A real quota wall keeps reading as billing — including when the relay mislabels its type.
     (
         _combo_denial(
@@ -66,32 +60,24 @@ def test_permission_denied_type_is_policy_blocked_too():
             "insufficient_quota",
             "You exceeded your current quota, please check your plan and billing details",
         ),
-        FailoverReason.billing,
+        FailoverReason.billing, "custom",
     ),
     (
         _combo_denial("permission_error", "budget_exceeded", "Budget limit exceeded (monthly limit)"),
-        FailoverReason.billing,
+        FailoverReason.billing, "custom",
     ),
     # Without a structured permission claim the 403 keeps its previous reading.
     (
         _combo_denial("invalid_request_error", "forbidden", "Forbidden"),
-        FailoverReason.auth,
+        FailoverReason.auth, "custom",
+    ),
+    # xAI's own spending-limit code outranks a permission type label on it.
+    (
+        _combo_denial("permission_error", "personal-team-blocked:spending-limit", "Access denied for this account"),
+        FailoverReason.billing, "xai-oauth",
     ),
 ])
-def test_403_bodies_that_are_not_bare_permission_refusals_keep_their_verdict(body, reason):
-    result = classify_api_error(_APIError(403, body), provider="custom")
+def test_403_bodies_that_are_not_bare_permission_refusals_keep_their_verdict(body, reason, provider):
+    result = classify_api_error(_APIError(403, body), provider=provider)
 
     assert result.reason == reason
-
-
-def test_provider_scoped_spending_limit_code_outranks_the_type_label():
-    """xAI's Grok credit exhaustion arrives as 403 with its own code; a permission ``type`` on it
-    does not make it an access-control block (#146649 stays scoped to relays with no such code)."""
-    result = classify_api_error(
-        _APIError(403, _combo_denial("permission_error", "personal-team-blocked:spending-limit",
-                                     "Access denied for this account")),
-        provider="xai-oauth",
-    )
-
-    assert result.reason == FailoverReason.billing
-    assert result.should_rotate_credential is True

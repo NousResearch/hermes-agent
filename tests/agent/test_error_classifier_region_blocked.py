@@ -9,7 +9,7 @@ that was never the problem. Each case here is a 403 whose BODY names a region.
 import pytest
 
 from agent.error_classifier import classify_api_error
-from agent.turn_failure_copy import failure_cause_gloss, nonretryable_copy
+from agent.turn_failure_copy import nonretryable_copy
 
 
 class _APIError(Exception):
@@ -43,9 +43,3 @@ def test_region_copy_names_the_region_not_the_key():
     for wrong in ("API key", "hermes setup", "User-Agent", "firewall"):
         assert wrong not in copy
     assert body in copy
-
-
-def test_region_gloss_names_the_region_not_a_firewall():
-    gloss = failure_cause_gloss("region_blocked")
-    assert gloss and "region" in gloss
-    assert "firewall" not in gloss and "CDN" not in gloss

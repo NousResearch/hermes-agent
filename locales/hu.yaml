@@ -63,6 +63,7 @@ gateway:
     current_label: "Aktuális: `{model}` ezen: {provider}"
     current_tag: " (aktuális)"
     more_models_suffix: " (+{count} további)"
+    picker_unavailable: "Az interaktív modellválasztó nem érhető el ezen a platformon. Modellt parancsokkal válthatsz:"
     usage_switch_model: "`/model <name>` — modell váltása"
     usage_switch_provider: "`/model <name> --provider <slug>` — szolgáltató váltása"
     usage_persist: "`/model <name> --global` — megőrzés"

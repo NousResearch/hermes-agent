@@ -63,6 +63,7 @@ gateway:
     current_label: "Geçerli: `{model}` ({provider})"
     current_tag: " (geçerli)"
     more_models_suffix: " (+{count} tane daha)"
+    picker_unavailable: "Bu platformda etkileşimli model seçici kullanılamıyor. Modeli bir komutla değiştirin:"
     usage_switch_model: "`/model <name>` — modeli değiştir"
     usage_switch_provider: "`/model <name> --provider <slug>` — sağlayıcıyı değiştir"
     usage_persist: "`/model <name> --global` — kalıcı kaydet"

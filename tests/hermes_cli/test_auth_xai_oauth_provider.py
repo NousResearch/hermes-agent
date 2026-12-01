@@ -245,6 +245,55 @@ def test_resolve_xai_runtime_credentials_refreshes_expiring_token(tmp_path, monk
     assert creds["api_key"] == new_access
 
 
+def test_resolve_xai_runtime_credentials_rediscovers_retired_token_endpoint(
+    tmp_path, monkeypatch
+):
+    hermes_home = tmp_path / "hermes"
+    expiring = _jwt_with_exp(int(time.time()) - 10)
+    auth_file = _setup_hermes_auth(
+        hermes_home,
+        access_token=expiring,
+        discovery={"token_endpoint": "https://auth.x.ai/oauth/token"},
+    )
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setattr(
+        "hermes_cli.auth._xai_oauth_discovery",
+        lambda _timeout: {
+            "authorization_endpoint": "https://auth.x.ai/oauth2/auth",
+            "token_endpoint": "https://auth.x.ai/oauth2/token",
+        },
+    )
+
+    new_access = _jwt_with_exp(int(time.time()) + 2 * 60 * 60)
+    holder = _patch_httpx_client(
+        monkeypatch,
+        _StubHTTPResponse(200, {"access_token": new_access, "refresh_token": "rt-new"}),
+    )
+
+    creds = resolve_xai_oauth_runtime_credentials()
+
+    assert creds["api_key"] == new_access
+    _method, args, _kwargs = holder["client"].last_call
+    assert args[0] == "https://auth.x.ai/oauth2/token"
+    persisted = json.loads(auth_file.read_text(encoding="utf-8-sig"))
+    assert (
+        persisted["providers"]["xai-oauth"]["discovery"]["token_endpoint"]
+        == "https://auth.x.ai/oauth2/token"
+    )
+
+
+def test_xai_retired_endpoint_match_preserves_url_components(monkeypatch):
+    from hermes_cli.auth_xai import _xai_resolve_token_endpoint
+
+    monkeypatch.setattr(
+        "hermes_cli.auth._xai_oauth_discovery",
+        lambda _timeout: pytest.fail("distinct endpoint must not trigger discovery"),
+    )
+    for suffix in ("//", ";tenant", "?audience=api", "#client"):
+        endpoint = f"https://auth.x.ai/oauth/token{suffix}"
+        assert _xai_resolve_token_endpoint(endpoint, 20.0) == endpoint
+
+
 # ---------------------------------------------------------------------------
 # Inference base-URL host guard (xai-oauth bearer leak protection)
 #

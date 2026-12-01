@@ -287,6 +287,25 @@ def _xai_oauth_discovery(timeout_seconds: float = 15.0) -> dict[str, str]:
     return endpoints
 
 
+def _xai_resolve_token_endpoint(token_endpoint: str, timeout_seconds: float) -> str:
+    """Validated token endpoint; a missing or retired cached value is re-discovered.
+
+    Older auth.json files cache ``https://auth.x.ai/oauth/token``, which now answers every refresh
+    with a Cloudflare HTML 403; trusting it would strand the login until a manual re-auth.
+    """
+    from hermes_cli.auth import _xai_oauth_discovery
+    endpoint = token_endpoint.strip()
+    parsed = urlparse(endpoint)
+    retired = (
+        parsed.scheme == "https" and parsed.netloc.lower() in {"auth.x.ai", "auth.x.ai:443"}
+        and parsed.path in {"/oauth/token", "/oauth/token/"}
+        and not (parsed.params or parsed.query or parsed.fragment)
+    )
+    if not endpoint or retired:
+        endpoint = _xai_oauth_discovery(timeout_seconds)["token_endpoint"]
+    return _xai_validate_oauth_endpoint(endpoint, field="token_endpoint")
+
+
 def _xai_tokens_from_payload(payload: dict[str, Any], access_token: str, fallback_refresh: str) -> dict[str, Any]:
     """Token block persisted for xAI OAuth; falls back to *fallback_refresh* when none is rotated in."""
     return {
@@ -301,16 +320,15 @@ def refresh_xai_oauth_pure(
     access_token: str, refresh_token: str, *, token_endpoint: str = "",
     timeout_seconds: float = 20.0,
 ) -> dict[str, Any]:
-    from hermes_cli.auth import _nonempty_str, _utc_now_z, _xai_oauth_discovery
+    from hermes_cli.auth import _nonempty_str, _utc_now_z
     del access_token
     if not _nonempty_str(refresh_token):
         raise _xai_err(
             f"xAI OAuth is missing refresh_token. {_RELOGIN}", "xai_auth_missing_refresh_token", relogin=True,
         )
-    endpoint = token_endpoint.strip() or _xai_oauth_discovery(timeout_seconds)["token_endpoint"]
     # Re-validate cached endpoints: an old/hand-edited auth.json may carry a non-xAI token_endpoint
     # that would otherwise receive every future refresh_token.
-    _xai_validate_oauth_endpoint(endpoint, field="token_endpoint")
+    endpoint = _xai_resolve_token_endpoint(token_endpoint, timeout_seconds)
     timeout = httpx.Timeout(max(5.0, float(timeout_seconds)))
     with httpx.Client(timeout=timeout, headers={"Accept": "application/json"}) as client:
         response = client.post(
@@ -418,7 +436,7 @@ def resolve_xai_oauth_runtime_credentials(
     *, force_refresh: bool = False, refresh_if_expiring: bool = True,
     refresh_skew_seconds: Optional[int] = None,
 ) -> dict[str, Any]:
-    from hermes_cli.auth import _auth_store_lock, _is_terminal_xai_oauth_refresh_error, _refresh_xai_oauth_tokens, _xai_oauth_discovery
+    from hermes_cli.auth import _auth_store_lock, _is_terminal_xai_oauth_refresh_error, _refresh_xai_oauth_tokens
 
     def _should_refresh(data: dict[str, Any]) -> bool:
         access_token = _clean(data["tokens"].get("access_token"))
@@ -439,9 +457,8 @@ def resolve_xai_oauth_runtime_credentials(
             data = _read_xai_oauth_tokens(_lock=False)
             tokens = dict(data["tokens"])
             if _should_refresh(data):
-                token_endpoint = (
-                    _clean(dict(data.get("discovery") or {}).get("token_endpoint"))
-                    or _xai_oauth_discovery(refresh_timeout_seconds)["token_endpoint"]
+                token_endpoint = _xai_resolve_token_endpoint(
+                    _clean(dict(data.get("discovery") or {}).get("token_endpoint")), refresh_timeout_seconds,
                 )
                 try:
                     tokens = _refresh_xai_oauth_tokens(

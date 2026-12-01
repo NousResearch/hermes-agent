@@ -27,13 +27,14 @@ class PatchShape(Enum):
 
 PATCH_SHAPE_ERROR = (
     "patch takes one of two shapes: path + old_string + new_string (find-and-replace), "
-    "or patch alone (a V4A '*** Begin Patch' ... '*** End Patch' body)."
+    "or patch alone (a V4A '*** Begin Patch' ... '*** End Patch' body). Send one and leave "
+    "the other's fields out."
 )
 
 
 def patch_shape(args: Mapping[str, Any]) -> Optional[PatchShape]:
     """Which edit a ``patch`` call carries, read from its arguments; ``None`` when they fit
-    neither shape or both.
+    neither shape, or both and no string ``mode`` of ``"replace"`` or ``"patch"`` picks one.
 
     Models that fill every schema field send unused ones as ``""`` or ``null``, so only a
     non-empty value counts. ``new_string`` is no signal: ``""`` is a real deletion. The
@@ -41,7 +42,7 @@ def patch_shape(args: Mapping[str, Any]) -> Optional[PatchShape]:
     alongside a V4A body replay as they did.
     """
     body = args.get("patch")
-    v4a = isinstance(body, str) and bool(body.strip())
+    v4a = isinstance(body, str) and bool(body) and not body.isspace()
     replace = bool(args.get("path")) or bool(args.get("old_string"))
     if v4a != replace:
         return PatchShape.V4A if v4a else PatchShape.REPLACE

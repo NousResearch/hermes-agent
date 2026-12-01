@@ -582,3 +582,51 @@ def test_guardrail_halt_emits_final_response_through_stream_delta_callback():
     assert halt_text in text_deltas, (
         f"halt message was never streamed; callback only saw {deltas!r}"
     )
+
+
+def _run_scripted_calls(agent: AIAgent, tool: str, calls: list[dict], result: str):
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(content="", finish_reason="tool_calls",
+                       tool_calls=[_mock_tool_call(tool, json.dumps(a), f"c{i}")])
+        for i, a in enumerate(calls)
+    ] + [_mock_response(content="MODEL-ANSWERED", finish_reason="stop")]
+    with (
+        patch("model_tools.handle_function_call", return_value=result) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        out = agent.run_conversation("go")
+    tool_contents = [json.dumps(m["content"]) for m in out["messages"] if m.get("role") == "tool"]
+    return out, dispatch.call_count, tool_contents
+
+
+def test_identical_rate_limited_retries_are_steered_not_halted_on_a_gateway():
+    """A 429 repeated with identical args is steered (refused, rising count) like any identical
+    failure; it never feeds the same_tool_failure halt that used to end the gateway turn."""
+    agent = _make_agent("mcp_gh_search", platform="telegram", max_iterations=20)
+    rate_limited = json.dumps({"error": "HTTP 429 Too Many Requests: rate limit exceeded, retry after 1s"})
+
+    out, dispatched, contents = _run_scripted_calls(agent, "mcp_gh_search", [{"q": "x"}] * 10, rate_limited)
+
+    assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
+    assert dispatched == 5
+    assert "attempt 6 of the exact same mcp_gh_search call" in contents[5]
+    assert "attempt 10 of the exact same mcp_gh_search call" in contents[9]
+
+
+@pytest.mark.parametrize("exact_failure, calls", [
+    (5, [{"q": "x"}] * 6 + [{"q": f"y{i}"} for i in range(3)]),  # follow the steer with new args
+    (10, [{"q": "x"}] * 12),  # identical failures alone past same_tool_failure (8)
+])
+def test_identical_failures_never_count_toward_the_same_tool_failure_halt(exact_failure, calls):
+    """same_tool_failure counts DISTINCT failing args: repeats of one failing call never end a
+    gateway turn, so the model can follow the steer's "different arguments" advice."""
+    cfg = {"tool_loop_guardrails": {"hard_stop_after": {"exact_failure": exact_failure}}}
+    agent = _make_agent("mcp_gh_search", platform="telegram", config=cfg, max_iterations=20)
+
+    out, dispatched, _ = _run_scripted_calls(
+        agent, "mcp_gh_search", calls, json.dumps({"error": "boom: upstream returned 500"}))
+
+    assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
+    assert dispatched == len(calls) - (1 if exact_failure == 5 else 2)

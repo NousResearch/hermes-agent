@@ -482,7 +482,7 @@ def is_safe_url(url: str) -> bool:
         return True
     except Exception as exc:
         # Fail closed: parsing edge cases must not become SSRF bypass vectors.
-        logger.warning("Blocked request — URL safety check error for %s: %s", url, exc)
+        logger.warning("Blocked request — URL safety check error (%s); URL not logged", type(exc).__name__)
         return False
 
 

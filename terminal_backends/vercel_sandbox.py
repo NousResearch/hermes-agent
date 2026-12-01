@@ -40,6 +40,8 @@ _CREATE_RETRY_ATTEMPTS = 3
 _TRANSIENT_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
 _RUNNING_WAIT_TIMEOUT = timedelta(seconds=30)
 _VERCEL_MB_PER_VCPU = 2048
+# "1 or an even number of vCPUs between 2 and 32": https://vercel.com/docs/sandbox/pricing#active-cpu
+_VERCEL_MAX_VCPUS = 32
 _TOKEN_VARS = ("VERCEL_TOKEN", "VERCEL_PROJECT_ID", "VERCEL_TEAM_ID")
 
 
@@ -155,13 +157,14 @@ def _sandbox_status_type() -> type[SandboxStatus]:
 def _sandbox_resources(cpu: float, memory: int) -> Any:
     """The SDK resource request for Hermes' ``container_cpu``/``container_memory``.
 
-    Vercel sizes memory from the vCPU count (2048 MB each) and offers 1 or an even number of vCPUs;
-    the SDK rejects anything else, so with a CPU count only the vCPUs are sent, rounded down to an
-    offered count (at least 1); ``container_memory`` is used only without one.
+    Vercel sizes memory from the vCPU count (2048 MB each) and offers 1 or an even number of vCPUs
+    up to 32; the SDK rejects odd counts and the 0.7.2 SDK does not enforce the maximum, so with a
+    CPU count only the vCPUs are sent, rounded down to an offered count (at least 1, at most 32);
+    ``container_memory`` is used only without one.
     """
     from vercel.sandbox import Resources  # health: allow PLC0415 -- optional [vercel] extra, loaded only when a sandbox is created
 
-    vcpus = max(1, math.floor(cpu) // 2 * 2) if cpu > 0 else None
+    vcpus = min(_VERCEL_MAX_VCPUS, max(1, math.floor(cpu) // 2 * 2)) if cpu > 0 else None
     if vcpus is not None:
         if memory > 0 and memory != vcpus * _VERCEL_MB_PER_VCPU:
             logger.info("Vercel: container_memory=%d ignored; %d vCPU sandboxes get %d MB",

@@ -554,7 +554,7 @@ def _is_free_tier_entry(entry) -> bool:
 
 
 def auth_list_command(args) -> None:
-    provider_filter = _normalize_provider(getattr(args, "provider", "") or "")
+    provider_filter = _resolve_listed_pool(getattr(args, "provider", "") or "")
     if provider_filter:
         providers = [provider_filter]
     else:

@@ -18,7 +18,7 @@ from urllib.parse import unquote_plus
 from agent.file_safety import _BLOCKED_PROJECT_ENV_BASENAMES as _ENV_FILE_BASENAMES
 from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
 from agent.redact_command_segments import _command_segments
-from agent.redact_connstr import _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
+from agent.redact_connstr import _CONNSTR_GATE, _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
@@ -241,12 +241,13 @@ _ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0
 # first word, and never rescans the rest of the text from every flag.
 _QUOTED_FLAG_VALUE = (r"\"(?:\\[\s\S]|[^\"\\]){1,512}+\"|'(?:'\\''|[^']){1,512}+'"
                       r"|[\"'][^\n]*+|\S+")
+_CLI_SECRET_FLAG_NAMES = (r"(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
+                          r"|client[-_]?secret|access[-_]?key|account[-_]?key|auth[-_]?token|session[-_]?token"
+                          r"|secret|bearer|credential)s?")
 _CLI_SECRET_FLAG_RE = re.compile(
-    # After a closer or ``,;/`` a single dash is code, not a flag: ``(\d+)-token``, ``${n}-token`` (#153484);
-    # ``--`` stays a flag there (``--args=a,--password x``).
-    r"(?P<flag>(?:(?<![\w-])--|(?<![\w\-)}\],;/])-)(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
-    r"|client[-_]?secret|access[-_]?key|account[-_]?key|auth[-_]?token|session[-_]?token|secret|bearer"
-    r"|credential)s?)"
+    # Right after a closer a single dash is code: ``(\d+)-token``, ``${n}-token`` (#153484). ``--`` stays
+    # a flag there (``run(a)--token=x``), and either form does after ``,;/`` (``a,-token x``).
+    rf"(?P<flag>(?:(?<![\w-])--|(?<![\w\-)}}\]])-){_CLI_SECRET_FLAG_NAMES})"
     r"(?P<sep>\s*=|\s+)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})",
     re.IGNORECASE,
@@ -255,27 +256,21 @@ _CLI_LOGIN_P_RE = re.compile(
     r"(?P<flag>\b(?:docker|podman|nerdctl)\s+login\b[^\n;|&]*?\s-p\s*)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
-# Azure connection-string keys. They are ``Name=value`` inside a quoted string, so
-# every ENV pass declines them: the name is mixed case and carries no underscore boundary.
-# The key must open a connection-string segment (start, ``;``, ``,``, a URL ``?``/``&``, a quote or whitespace before
-# it, no space around ``=``): ``this.accountKey = x`` / ``dt.PrimaryKey = new …`` in source
-# read through read_file or a terminal stays byte-identical, or the agent cannot patch it.
-# A spaced ``AccountKey = …`` (ini files, PowerShell) only counts when the value is a
-# 16+ char base64 run carrying a digit, which an identifier like ``config.Key`` or
-# ``StorageAccountKeyFromVault`` is not.
-_CONNSTR_SECRET_KEY_RE = re.compile(
-    r"(?P<flag>(?<![^;,?&'\"\s])(?:AccountKey|SharedAccessKey|(?P<sas>SharedAccessSignature))"
-    r"(?:=|[ \t]*+=[ \t]*+(?=[A-Za-z+/]*[0-9])(?=[A-Za-z0-9+/]{16,}={0,2}(?![\w.(]))))"
-    # A SAS value is itself a query string (``sv=…&sig=…``): it runs through the ``sig=``
-    # parameter and stops there, or at a ``;`` / ``)`` / ``,`` / ``|`` / backtick delimiter.
-    r"(?P<value>(?(sas)(?:(?!sig=)[^;\s'\"&),`|]++&)*+(?:sig=)?[^;\s'\"&),`|]*+|[^;\s'\"&]+))",
+# The same flags as quoted argument-list items (``['cmd','-token','x']``, ``["docker", "login", "-p", "x"]``),
+# where neither rule above sees a separator. The value is one word that is not the next flag:
+# ``arg("--token", "Token to store")`` is help text and ``["--token", "-c"]`` passes no value.
+_ARGV_ITEM_VALUE = r"\"(?!-)(?:\\.|[^\"\\\s]){1,512}+\"|'(?!-)(?:\\.|[^'\\\s]){1,512}+'"
+_CLI_SECRET_ARGV_RE = re.compile(
+    rf"(?P<flag>(?P<q>['\"])(?:--?{_CLI_SECRET_FLAG_NAMES}"
+    r"|(?:docker|podman|nerdctl)(?P=q)\s*,\s*(?P=q)login(?P=q)[^\n\])]*?(?P=q)-p)(?P=q))"
+    r"(?P<sep>\s*,\s*)"
+    rf"(?P<value>{_ARGV_ITEM_VALUE})",
     re.IGNORECASE,
 )
 
 # Cheap pre-gates: every flag the regexes above can match contains one of these.
 _CLI_SECRET_FLAG_GATE = re.compile(r"-{1,2}[A-Za-z]")
 _CLI_LOGIN_GATE = re.compile(r"(?:docker|podman|nerdctl)\s+login\b", re.IGNORECASE)
-_CONNSTR_GATE = re.compile(r"(?:AccountKey|SharedAccessKey|SharedAccessSignature)", re.IGNORECASE)
 
 # Lowercase env names: only underscore-boundary forms (``openai_key=``) — NOT
 # bare ``password=``/``token=``, which appear in prose, URLs, and form bodies.
@@ -966,7 +961,7 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
         return match.group(0)
     if stripped.isdigit():
         return match.group(0)  # ``--token 60`` is a timeout, not a credential
-    if match.re is _CLI_SECRET_FLAG_RE:
+    if match.re is _CLI_SECRET_FLAG_RE or match.re is _CLI_SECRET_ARGV_RE:
         if "=" not in match.group("sep") and _is_flag_placeholder(value):
             return match.group(0)
         if _is_flag_path_reference(match.group("flag"), stripped):
@@ -1016,6 +1011,8 @@ def _redact_cli_secrets(text: str, mask=None) -> str:
             text = _CLI_SECRET_FLAG_RE.sub(sub, text)
         if _CLI_LOGIN_GATE.search(text):
             text = _CLI_LOGIN_P_RE.sub(sub, text)
+    if "," in text and _CLI_SECRET_FLAG_GATE.search(text):
+        text = _CLI_SECRET_ARGV_RE.sub(sub, text)
     if _CONNSTR_GATE.search(text):
         text = _CONNSTR_SECRET_KEY_RE.sub(sub, text)
     return text

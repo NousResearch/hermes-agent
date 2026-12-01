@@ -18,14 +18,13 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 from hermes_dir_acl import make_user_dir
 
 from gateway.status_inline_source import (
-    command_line_runs_inline_source,
-    inline_bootstrap_argv,
-    inline_source_flag_index,
+    command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index,
 )
 from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
@@ -538,6 +537,7 @@ def _read_process_cmdline(pid: int) -> Optional[str]:
     return None
 
 
+@lru_cache(maxsize=1024)
 def _gateway_command_subcommand(command: str | None) -> str | None:
     """Hermes gateway lifecycle subcommand from a command line, or None. No loose substring matches
     (``"gateway" in cmdline`` also matched ``gateway status`` / ``python -m tui_gateway``): needs a

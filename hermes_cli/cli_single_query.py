@@ -534,7 +534,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
                         emitter.attach(cli.agent)
                     _run_quiet_single_query(cli, effective_query, emitter=emitter)
 
-            fail_code = _single_query_exit_code(
+            fail_code = 75 if getattr(cli, "_gateway_starting", False) else _single_query_exit_code(
                 None, credentials_rate_limited=getattr(cli, "_credentials_rate_limited", False),
                 credentials_terminal=getattr(cli, "_credentials_terminal", False))
             if emitter is not None:
@@ -586,7 +586,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
         cli._print_exit_summary(clear_screen=False)
         # Same exit contract as `-Q`: scripts and the Kanban dispatcher read the outcome from
         # the exit code. This path used to fall through to an implicit 0 for every outcome.
-        exit_single_query(_single_query_exit_code(
+        exit_single_query(75 if getattr(cli, "_gateway_starting", False) else _single_query_exit_code(
             cli._last_turn_result,
             credentials_rate_limited=getattr(cli, "_credentials_rate_limited", False),
             credentials_terminal=getattr(cli, "_credentials_terminal", False)))

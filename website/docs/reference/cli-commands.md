@@ -203,6 +203,14 @@ billing/quota wall, exits
 failure. With `--format stream-json` the terminal `result` record carries the
 same `exit_code`.
 
+If the local gateway is still starting when its bounded startup wait expires,
+any one-shot chat exits `75` as well, with the gateway's diagnostic on stderr.
+No prompt was submitted. A supervisor may retain the work item and retry with
+bounded backoff, or first wait for `hermes gateway ensure --json --timeout 180`
+to report readiness. This does not queue or automatically retry the chat;
+failed or inaccessible gateways still exit `1`, and an ensure exit code is
+not a chat exit code.
+
 #### Delegation in finite chat runs
 
 When chat answers and exits, `delegate_task` waits for its children and returns their

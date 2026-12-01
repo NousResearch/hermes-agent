@@ -843,18 +843,6 @@ export function TreeGroup({
                 titlebar={tabsInTitlebar}
                 trailing={
                   <>
-                    {minimizable && (
-                      <button
-                        aria-label={node.minimized ? t.zones.restore : minimizeLabel}
-                        className="mx-1 grid size-5 shrink-0 place-items-center self-center [-webkit-app-region:no-drag] rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"
-                        data-zone-collapse={node.id}
-                        onClick={toggleCollapse}
-                        onPointerDown={e => e.stopPropagation()}
-                        type="button"
-                      >
-                        <Codicon name={zoneChevron({ minimized: node.minimized, railSide, rowRail })} size="0.75rem" />
-                      </button>
-                    )}
                     <StripDropCaret groupId={node.id} stripRef={stripRef} />
                   </>
                 }
@@ -989,6 +977,24 @@ export function TreeGroup({
                       label={newTab.label}
                       onSelect={newTab.onSelect}
                     />
+                  </span>
+                )}
+                {/* The zone's fold control sits right beside "+" (New): one
+                    chevron that collapses the zone and, once folded, brings it
+                    back — for the chat zone this is the way to give the pane
+                    beside it the whole window. */}
+                {minimizable && (
+                  <span className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
+                    <button
+                      aria-label={node.minimized ? t.zones.restore : minimizeLabel}
+                      className="mx-1 grid size-5 shrink-0 place-items-center self-center rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"
+                      data-zone-collapse={node.id}
+                      onClick={toggleCollapse}
+                      onPointerDown={e => e.stopPropagation()}
+                      type="button"
+                    >
+                      <Codicon name={zoneChevron({ minimized: node.minimized, railSide, rowRail })} size="0.75rem" />
+                    </button>
                   </span>
                 )}
               </PaneTabStrip>

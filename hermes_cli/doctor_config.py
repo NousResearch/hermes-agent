@@ -311,11 +311,15 @@ _OAUTH_STATUS_GETTERS = (
 def _config_credential_source(cfg: dict) -> str:
     """Where a turn finds a credential that the ``.env`` scan cannot see, else ``""``.
 
-    A credential can live in config.yaml (``model.api_key``/``model.key_env``, or the active custom
+    A credential can come from the process environment (systemd ``EnvironmentFile=``, a shell
+    export), live in config.yaml (``model.api_key``/``model.key_env``, or the active custom
     entry's ``api_key``/``key_cmd``/a set ``key_env``) or in an OAuth login (#132666, #151049).
     A bare base URL is not a credential (#119105).
     """
     from hermes_cli.config import get_env_value
+    from hermes_cli.doctor import _PROVIDER_ENV_HINTS
+    if any(str(get_env_value(key) or "").strip() for key in _PROVIDER_ENV_HINTS):
+        return "the process environment"  # exported by the shell / service manager, not the file
     model_cfg = cfg.get("model")
     if not isinstance(model_cfg, dict):
         model_cfg = {}

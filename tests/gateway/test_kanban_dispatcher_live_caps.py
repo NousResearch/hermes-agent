@@ -69,6 +69,18 @@ def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_pa
         dispatcher.refresh_caps(load_config)
         assert caps() == (0, 1, 1), untrusted
 
+    # A save that lands while the tick is reading: the caps read the empty file, the file is whole again after.
+    _write(cfg_path, paused)
+
+    def load_during_a_save():
+        _write(cfg_path, "")
+        cfg = load_config()
+        _write(cfg_path, paused)
+        return cfg
+
+    dispatcher.refresh_caps(load_during_a_save)
+    assert caps() == (0, 1, 1)
+
     # The next good save applies as usual.
     _write(cfg_path, "kanban:\n  max_spawn: 2\n  max_in_progress: 4\n")
     dispatcher.refresh_caps(load_config)

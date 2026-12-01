@@ -11,6 +11,12 @@ TRANSIENT_PROVIDER_REASONS = frozenset({
 TERMINAL_PROVIDER_REASONS = frozenset({
     "auth", "auth_permanent", "model_not_found", "ssl_cert_verification", "upstream_blocked",
 })
+# Consent refusal detection (#160963): the gate's OWN return text is the
+# authority. ``turn_finalizer`` stamps ``consent_refused`` on the turn result from the
+# turn's gate-refused tool results (``make_tool_result_message`` classifies them, anchored
+# on ``BLOCKED`` + ``NOT consented`` — every human-answer gate emits both), so a headless
+# worker that hit a gate is booked ``needs_input`` whether the turn failed or completed
+# past the refusal, and model prose can never spoof it (prose is never a tool result).
 
 
 def turn_exit_code(
@@ -29,16 +35,30 @@ def turn_exit_code(
         return 1
     if result.get("interrupted"):
         return 130
-    if not (result.get("failed") or result.get("partial") or result.get("completed") is False):
-        return 0
     if kanban_worker:
+        # Provider walls keep their old gate (failed/partial/completed=False turns only):
+        # a completed turn with a stale ``failure_reason`` still exits 0 (#160963).
+        failed_turn = bool(result.get("failed") or result.get("partial")
+                           or result.get("completed") is False)
         reason = result.get("failure_reason")
-        if reason in transient_reasons:
+        if failed_turn and reason in transient_reasons:
             from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
             return KANBAN_RATE_LIMIT_EXIT_CODE
-        if reason in terminal_reasons:
+        if failed_turn and reason in terminal_reasons:
             from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
             return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
+        # Consent refusal: a headless worker cannot answer an approval prompt or a
+        # protected-write gate. Deterministic and human-resolvable — book
+        # ``needs_input``, never a clean exit or a crash, whether the turn failed
+        # or completed past the refusal (the gate forbids another path, so a
+        # "completed" turn after a refusal still owes the human an answer). Evaluated
+        # AFTER the walls: a failed turn on a quota wall requeues even when a refusal
+        # happened earlier in the turn.
+        if result.get("consent_refused"):
+            from hermes_cli.kanban_db import KANBAN_NEEDS_INPUT_EXIT_CODE
+            return KANBAN_NEEDS_INPUT_EXIT_CODE
+    if not (result.get("failed") or result.get("partial") or result.get("completed") is False):
+        return 0
     return 1
 
 

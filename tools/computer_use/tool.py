@@ -356,7 +356,8 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
         autoapprove_log_prefix="computer_use action in non-interactive non-gateway context",
         fail_closed_when_no_human=True,
         no_human_block_message=(f"BLOCKED: computer_use `{action}` requires approval but no interactive user or "
-                                "gateway is present to approve it."),
+                                "gateway is present to approve it. The user has NOT consented to "
+                                "this action."),
     )
     if result.get("approved"):
         return None

@@ -434,6 +434,55 @@ def _normalize_tool_call_id(tool_call_id: Any) -> Any:
     return tool_call_id
 
 
+# Every consent gate's refusal text (tools/approval.py _STOP_COMMAND/_STOP_ACTION, the
+# protected-instruction write guard's blocked template) carries both markers, and the text
+# only ever reaches the turn as a gate-emitted tool result — model prose quoting it never
+# becomes one.
+_CONSENT_REFUSAL_MARKER = "NOT consented"
+
+
+def gate_refusal_parts(content: Any) -> tuple[Optional[str], str]:
+    """``(status, error)`` a gate-refused tool result carries: the JSON error envelope's
+    fields (``tool_error`` → ``{"error": ...}``, ``_error_json`` → ``{..., "status":
+    "blocked"}``), or ``(None, raw text)`` for a bare ``BLOCKED``-prefixed result; a leading
+    object is parsed so subdirectory hints appended after the envelope still classify
+    (#160963). ``(None, "")`` when the content carries no refusal envelope at all. Shared
+    by the consent classifier here and the compressor's refused-tool summarizer."""
+    if not isinstance(content, str):
+        return None, ""
+    stripped = content.lstrip()
+    status, error = None, ""
+    if stripped.startswith("{"):
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(stripped)
+        except (TypeError, ValueError, RecursionError):
+            parsed = None
+        if isinstance(parsed, dict):
+            raw_status, raw_error = parsed.get("status"), parsed.get("error")
+            status = raw_status if isinstance(raw_status, str) else None
+            if isinstance(raw_error, str):
+                error = raw_error
+    if not error and stripped.startswith("BLOCKED"):
+        error = content.strip()
+    return status, error
+
+
+def content_refuses_consent(content: Any) -> bool:
+    """Whether a tool result is a consent-gate refusal (dangerous-command/execute_code
+    approval, protected-instruction write guard). Reads the gate's error envelope via
+    :func:`gate_refusal_parts`; the anchor is the phrase every consent gate emits, so
+    plain policy blocks (cross-profile, not-read-this-session, config deny-modes with a
+    sanctioned alternative) carry it nowhere and stay out. Consumed by the turn's
+    ``consent_refused`` result flag (#160963): a headless worker that hit a gate is
+    booked ``needs_input`` instead of retried as a crash."""
+    if not isinstance(content, str) or _CONSENT_REFUSAL_MARKER not in content:
+        return False
+    status, error = gate_refusal_parts(content)
+    if not error:
+        return False
+    return (status == "blocked" or error.lstrip().startswith("BLOCKED")) and _CONSENT_REFUSAL_MARKER in error
+
+
 def make_tool_result_message(
     name: str,
     content: Any,
@@ -458,6 +507,10 @@ def make_tool_result_message(
         "content": wrapped,
         "tool_call_id": tool_call_id,
     })
+    if not _is_untrusted_tool(name) and content_refuses_consent(wrapped):
+        # Untrusted wrappers (web/browser/MCP) are attacker-controllable content: a page
+        # must never be able to park a kanban card (#160963).
+        message["_consent_refusal"] = True
     try:
         risk_metadata = _tool_output_risk_metadata(name, content)
     except Exception as exc:

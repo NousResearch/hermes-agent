@@ -742,6 +742,14 @@ def finalize_turn(
         "cleanup_task_resources", lambda: agent._cleanup_task_resources(effective_task_id),
         _cleanup_errors, logger,
     )
+    # The consent flag latches here — after tool execution, before the fallible
+    # persist/compaction steps below — so a raise in any of them (all swallowed by
+    # _guarded_cleanup) cannot lose the flag, and micro-compaction cannot rewrite the
+    # stamped tool rows out from under the scan (#160963). The guarded steps above do
+    # not touch ``messages``.
+    consent_refused = any(
+        isinstance(m, dict) and m.get("_consent_refusal") for m in messages)
+
     # Persist only after the transcript tail is shaped and scaffolding removed. Each
     # sub-step runs in the same order as the original inline block, and the
     # stream-recovered ``final_response`` is rebound the moment it is computed — BEFORE
@@ -828,6 +836,10 @@ def finalize_turn(
         "completed": completed,
         "turn_exit_reason": _turn_exit_reason,
         "failed": failed,
+        # A consent gate refused a tool call this turn (#160963): the flag is typed from
+        # the gate's own tool results, so ``turn_exit_code`` books 79/needs_input from it
+        # instead of scanning the final text. Latched before compaction above.
+        "consent_refused": consent_refused,
         "partial": False,  # True only when stopped due to invalid tool calls
         "interrupted": interrupted,
         "response_transformed": _response_transformed,

@@ -200,7 +200,11 @@ failed); `130` it was interrupted. A Kanban dispatcher-spawned worker
 rate-limited, overloaded, returning 5xx, timing out, or the account hit a
 billing/quota wall, exits
 `75` (`EX_TEMPFAIL`) so the dispatcher requeues the task without counting a
-failure. With `--format stream-json` the terminal `result` record carries the
+failure. A consent refusal — an approval prompt or protected-write gate no
+headless worker can answer — exits `79`: the dispatcher blocks the card as
+`needs_input` without spending the retry budget, because only a human answer
+heals it (deny-mode command denials are not booked; the worker routes around
+them). With `--format stream-json` the terminal `result` record carries the
 same `exit_code`.
 
 #### Delegation in finite chat runs

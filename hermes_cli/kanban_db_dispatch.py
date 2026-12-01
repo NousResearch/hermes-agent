@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- the needs_input booking (PR #161030, #160963) adds dispatch code; these primitives already exceeded 2000 lines
 """Dispatcher: crash/stale/orphan detection, failure accounting and the respawn circuit breaker, memory-aware concurrency caps, the one-shot ``dispatch_once`` pass, worker spawning (``_default_spawn``), worker-log rotation and the long-lived ``run_daemon`` loop.
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached
@@ -8,6 +9,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import re
 import signal
@@ -31,6 +33,9 @@ from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_lo
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
+
+
+logger = logging.getLogger(__name__)
 
 
 # After this many consecutive non-success attempts on a task/profile the
@@ -112,6 +117,10 @@ class DispatchResult:
     """Task ids whose workers bailed on a provider rate-limit / quota wall
     (EX_TEMPFAIL sentinel exit) and were released to ``ready`` WITHOUT counting
     a failure — a long quota window must never trip the circuit breaker."""
+    needs_input: list[str] = field(default_factory=list)
+    """Task ids whose workers ended on a consent refusal (``needs_input`` sentinel
+    exit) and were blocked as ``needs_input`` WITHOUT counting a failure — the
+    condition is human-resolvable, so retries cannot heal it either."""
     skipped_locked: bool = False
     """True when another process held the board's dispatch lock: this tick did
     no DB writes; the lock holder is making progress on the same board."""
@@ -221,6 +230,8 @@ def _exit_code_kind(code: int) -> tuple[str, int]:
         return ("rate_limited", code)
     if code == _kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE:
         return ("terminal_provider", code)
+    if code == _kb.KANBAN_NEEDS_INPUT_EXIT_CODE:
+        return ("needs_input", code)
     return ("nonzero_exit", code)
 
 
@@ -1019,12 +1030,19 @@ class _DeadWorker:
     terminal_provider: bool = False
     """``KANBAN_TERMINAL_PROVIDER_EXIT_CODE``: the provider rejected the worker's
     credential/model — trips the breaker on this first occurrence."""
+    needs_input: bool = False
+    """``KANBAN_NEEDS_INPUT_EXIT_CODE``: a headless worker hit a consent refusal
+    (approval timeout or write-guard refusal) — blocked as ``needs_input`` without
+    consuming the task's retry budget or tripping the breaker."""
 
     @property
     def run_outcome(self) -> str:
         # A rate-limited requeue is recorded as ``rate_limited`` so board history
-        # doesn't show a phantom crash for a quota wall.
-        return "rate_limited" if self.rate_limited else "crashed"
+        # doesn't show a phantom crash for a quota wall. A consent refusal's run is
+        # ended by block_task itself (outcome ``blocked``), so no run_outcome maps it.
+        if self.rate_limited:
+            return "rate_limited"
+        return "crashed"
 
 
 def _classify_dead_worker(
@@ -1104,6 +1122,19 @@ def _classify_dead_worker_exit(
             {"pid": pid, "claimer": claimer, "exit_kind": kind, "exit_code": code, "terminal_provider": True},
             terminal_provider=True,
         )
+    if kind == "needs_input":
+        # A headless worker hit a consent refusal (approval timeout or write-guard
+        # refusal). This is NOT a crash — the board already models it as
+        # ``needs_input``. The worker's final output is folded into error_text by the
+        # caller after this returns; the block step below surfaces its refusal sentence
+        # so the block reason and retry worker see the exact refusal.
+        return _DeadWorker(
+            kind, code,
+            f"pid {pid} ended on a consent refusal — blocked as needs_input (headless workers cannot answer approval prompts)",
+            "blocked",
+            {"pid": pid, "claimer": claimer, "exit_code": code},
+            needs_input=True,
+        )
     if kind == "nonzero_exit":
         error_text = f"pid {pid} exited with code {code}"
     elif kind == "signaled":
@@ -1123,9 +1154,13 @@ class _CrashSweep:
 
     crashed: list[str] = field(default_factory=list)
     rate_limited: list[str] = field(default_factory=list)
-    # ``(task_id, pid, claimer, dead_worker)``: accounted after the txn via
-    # ``_record_task_failure`` (needs its own write_txn).
+    needs_input: list[str] = field(default_factory=list)
+    # ``(task_id, pid, claimer, dead_worker)`` for crashes; ``(task_id, pid, run_id,
+    # assignee, dead_worker)`` for needs_input: blocked AFTER the txn via block_task,
+    # which owns its transaction and transitions the still-running card itself.
     crash_details: list[tuple[str, int, str, _DeadWorker]] = field(default_factory=list)
+    needs_input_details: list[
+        tuple[str, int, Optional[int], Optional[str], _DeadWorker]] = field(default_factory=list)
     # Worker-exit observer payloads, fired only after every reclaim/accounting
     # txn has committed.
     exited_hook_payloads: list[dict] = field(default_factory=list)
@@ -1163,6 +1198,15 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             exit_code = managed_run_exit_code(conn, row["id"], pid, row["claim_lock"])
             dead = _classify_dead_worker(pid, row["claim_lock"], exit_code, task_id=row["id"], board=board)
             apply_attempt_note(conn, row["id"], pid, dead)
+            if dead.needs_input:
+                # NOT restored and the run NOT ended here: block_task (own txn, in
+                # detect_crashed_workers) transitions the still-``running`` card itself,
+                # fenced on the dead run. Restoring first would strand a review-lane card
+                # in ``review`` — a status block_task cannot transition — and open a
+                # ready window a fresh claim could slip into (#161030, #160963).
+                sweep.needs_input_details.append((
+                    row["id"], pid, _kb._current_run_id(conn, row["id"]), row["assignee"], dead))
+                continue
             retry_status = _kb._retry_status_for_run(conn, row["id"])
             dead.event_payload["retry_status"] = retry_status
             cur = conn.execute(
@@ -1298,15 +1342,66 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
     violation-only retry budget; ``KANBAN_RATE_LIMIT_EXIT_CODE`` is a quota
     wall, released WITHOUT counting a failure and surfaced via the
     ``_last_rate_limited`` attribute (the return stays crashed-only).
+    A consent refusal (``KANBAN_NEEDS_INPUT_EXIT_CODE``) blocks the card as
+    ``needs_input`` with the refusal reason, without consuming the retry budget.
     """
     sweep = _reclaim_dead_workers(conn, board=board)
     # Outside the main txn: account each crash and maybe trip the breaker.
     auto_blocked = _account_crashes(conn, sweep.crash_details) if sweep.crash_details else []
+    # Consent refusals: block the still-``running`` card as needs_input. block_task owns
+    # its transaction (never nested inside a reclaim txn — a nested write_txn raises) and
+    # transitions running -> blocked itself, fenced on the dead run via ``expected_run_id``:
+    # a review-lane claim is reachable (the card was never restored), and a card claimed
+    # meanwhile is refused instead of wrongly parked.
+    for task_id, pid, run_id, assignee, dead in sweep.needs_input_details:
+        # Surface the refusal sentence: prefer the sentence that names the refusal over
+        # whatever fragment the log tail starts with.
+        worker_output = dead.event_payload.get("worker_output", "")
+        sentences = [s.strip() for s in worker_output.split(". ") if s.strip()]
+        refusal_reason = next(
+            (s + "." for s in sentences if "BLOCKED" in s or "consent" in s.lower()),
+            (sentences[0] + ".") if sentences else "consent refusal.")
+        # Unblocking alone cannot clear the gate: the human must answer it, change the
+        # task, or change the approvals mode — say so on the block itself (#160963).
+        refusal_reason += (" Unblocking alone re-runs into the same gate: do the action "
+                           "yourself, change the task, or set the approvals mode.")
+        # No failure budget, no breaker trip: the refusal is a human-resolvable condition.
+        if not _kb.block_task(conn, task_id, kind="needs_input", reason=refusal_reason,
+                              expected_run_id=run_id):
+            # Lost the fence (claim superseded between sweep and block): the card stays
+            # ``running`` and still claimed — its lock and pid are intact, so the next
+            # tick's sweep re-books it — nothing respawns unbudgeted.
+            logger.warning(
+                "needs_input block skipped for %s: run %s no longer current", task_id, run_id)
+            continue
+        sweep.needs_input.append(task_id)  # only successes surface in DispatchResult
+        # Stamp without touching consecutive_failures (same parity as the rate-limited
+        # requeue): the board UI and retry worker need the refusal context.
+        with _kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET last_failure_error = ? WHERE id = ?",
+                (dead.error_text[:500], task_id))
+        # A second refusal routes to ``triage`` (the block-loop breaker) — report the
+        # status block_task actually landed, not the kind it was asked for.
+        landed = conn.execute(
+            "SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        sweep.exited_hook_payloads.append({
+            "task_id": task_id,
+            "assignee": assignee,
+            "run_id": run_id,
+            "worker_pid": pid,
+            "exit_kind": dead.kind,
+            "exit_code": dead.code,
+            "outcome": _kb._row_get(landed, "status") if landed else "blocked",
+            "block_kind": "needs_input",
+            "retry_status": _kb._retry_status_for_run(conn, task_id, run_id),
+        })
     # Side-channel attributes keep the public ``list[str]`` return stable;
     # ``dispatch_once`` reads them to populate ``DispatchResult``. Rate-limited
     # requeues did NOT count a failure and are NOT crashes.
     detect_crashed_workers._last_auto_blocked = auto_blocked  # type: ignore[attr-defined]
     detect_crashed_workers._last_rate_limited = sweep.rate_limited  # type: ignore[attr-defined]
+    detect_crashed_workers._last_needs_input = sweep.needs_input  # type: ignore[attr-defined]
     # Fired only now, after the reclaim txn AND breaker accounting have
     # committed, so subscribers always observe fully durable board state.
     if sweep.exited_hook_payloads and _kb._kanban_observer_consumed("on_kanban_worker_exited"):
@@ -2029,6 +2124,7 @@ def _run_reclaim_phase(
     # went back to ``ready`` and the respawn guard defers them until quota clears.
     result.auto_blocked.extend(getattr(detect_crashed_workers, "_last_auto_blocked", []))
     result.rate_limited.extend(getattr(detect_crashed_workers, "_last_rate_limited", []))
+    result.needs_input.extend(getattr(detect_crashed_workers, "_last_needs_input", []))
     result.timed_out = enforce_max_runtime(conn)
     result.promoted = _kb.recompute_ready(conn, failure_limit=failure_limit)
 

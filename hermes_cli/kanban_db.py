@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- the needs_input booking (PR #161030, #160963) adds sentinel/dispatch code; these primitives already exceeded 2000 lines
 """SQLite-backed Kanban board shared across profiles (the cross-profile coordination primitive).
 
 Lives under the shared Hermes root: ``default`` board DB at ``<root>/kanban.db`` (pre-boards
@@ -314,6 +315,12 @@ KANBAN_RATE_LIMIT_EXIT_CODE = 75
 # (404), TLS chain broken — a retry cannot fix it, so the dispatcher parks the card blocked on
 # the FIRST occurrence instead of spending ``failure_limit`` identical spawns. 78 == BSD EX_CONFIG.
 KANBAN_TERMINAL_PROVIDER_EXIT_CODE = 78
+
+# Worker exit "consent refusal": a headless worker hit a protected-file approval prompt that
+# nobody can answer (timeout) or a write-guard refusal for files its own earlier run created.
+# This is NOT a crash — the board already models it as ``needs_input``. 79 is past the BSD
+# sysexits range (EX_NOPERM is 77); a value no other exit path claims.
+KANBAN_NEEDS_INPUT_EXIT_CODE = 79
 
 
 def _resolve_crash_grace_seconds() -> int:

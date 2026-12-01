@@ -395,8 +395,8 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
         description = f"Write to {noun}: {display_targets}. {why_gated}, so writes require your approval."
         blocked = (
             f"BLOCKED: write to {noun} ({display_targets}) "
-            "{why} Do NOT retry it via another path (terminal, execute_code) "
-            "without the user's explicit consent.")
+            "{why} The user has NOT consented to this write. Do NOT retry it via another "
+            "path (terminal, execute_code) without the user's explicit consent.")
 
         try:
             import tools.approval as _approval

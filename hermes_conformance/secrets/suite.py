@@ -345,7 +345,7 @@ class SecretPinningConformance:
         assert observe(backend, store) == before
 
     def test_a_secret_held_only_by_another_agent_is_indistinguishable_from_a_missing_one(self, backend):
-        _seed(backend, name="ONLY_A", value="private-a")
+        _seed(backend, name="ONLY_A", value="private-a", provider="only-a")
         theirs = backend.open("b")
         with backend.bind("b"):
             assert theirs.get("ONLY_A") is None and theirs.get("absent") is None

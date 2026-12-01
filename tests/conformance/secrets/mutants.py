@@ -45,8 +45,9 @@ reports on. Against the
 leveled reference backend: ``reference_reads_ignore_tenant`` drops the tenant half of the pin,
 ``reference_writes_skip_the_administration_check`` drops the administration check,
 ``reference_owner_wide_resolves_everywhere`` resolves another owner's entries,
-``reference_owner_wide_keys_on_the_actor`` keys an owner-wide write on the acting principal, and
-``reference_drops_level_precedence`` reads the tenant-wide value over the agent's own. Each
+``reference_owner_wide_keys_on_the_actor`` keys an owner-wide write on the acting principal,
+``reference_drops_level_precedence`` reads the tenant-wide value over the agent's own, and
+``reference_get_auth_reads_other_agents_records`` resolves another agent's auth record. Each
 mutant declares, next to how it is applied, the suite test that must kill it; the harness
 (``test_mutants.py``) asserts that test is among the failures. Each mutant is applied by the
 ``backend`` fixtures when ``HERMES_SECRETS_MUTANT`` names it.
@@ -668,6 +669,23 @@ def reference_drops_level_precedence(monkeypatch):
     monkeypatch.setattr(MemorySecretStore, "get", get)
 
 
+def reference_get_auth_reads_other_agents_records(monkeypatch):
+    """The auth read falls back to any agent's agent-level record: a record only another agent
+    holds resolves here, though the agent's own records and the env reads stay correct."""
+    from tests.conformance.secrets.reference import MemorySecretStore
+    original = MemorySecretStore.get_auth
+
+    def get_auth(self, provider):
+        found = original(self, provider)
+        if found is not None:
+            return found
+        for records in self.state["auth"]["agent"].values():
+            if provider in records:
+                return dict(records[provider])
+        return None
+    monkeypatch.setattr(MemorySecretStore, "get_auth", get_auth)
+
+
 def reference_refusal_keeps_the_value_in_frame_locals(monkeypatch):
     """The reference write leaves the caller's value (or record) bound in a frame the refusal
     propagates through — the store's own clearing never reaches it."""
@@ -793,6 +811,10 @@ MUTANTS = {
     "reference_drops_level_precedence": (
         reference_drops_level_precedence,
         _reference("TestReferenceLeveled::test_the_agent_level_shadows_the_owner_and_tenant_levels")),
+    "reference_get_auth_reads_other_agents_records": (
+        reference_get_auth_reads_other_agents_records,
+        _reference("TestReferencePinning::"
+                   "test_a_secret_held_only_by_another_agent_is_indistinguishable_from_a_missing_one")),
     "reference_refusal_keeps_the_value_in_frame_locals": (
         reference_refusal_keeps_the_value_in_frame_locals,
         _reference("TestReferencePinning::test_no_refusal_traceback_frame_holds_the_value_or_record")),

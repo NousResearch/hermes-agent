@@ -839,16 +839,20 @@ def _migrate_to_56(results: dict[str, Any], quiet: bool) -> None:
     # so Hermes' copy sits in config.yaml files where it reads as a choice. A Codex slot naming it is
     # dead whoever wrote it, so it moves to OpenAI's named replacement; every other slot is kept.
     from hermes_cli.model_retirement import model_retirement
+    from hermes_cli.moa_config import _reference_slots
 
     config = read_raw_config()
     moved: list[str] = []
     for name, preset in _dict_at(_dict_at(config, "moa"), "presets").items():
-        refs = preset.get("reference_models") if isinstance(preset, dict) else None
-        for slot in refs if isinstance(refs, list) else []:
+        if not isinstance(preset, dict):
+            continue
+        refs = _reference_slots(preset.get("reference_models"))  # the loader's shapes: list, mapping, JSON
+        for slot in refs:
             retired = isinstance(slot, dict) and model_retirement(
                 str(slot.get("provider") or ""), str(slot.get("model") or ""))
             if retired and retired.model == _RETIRED_MOA_CODEX_DEFAULT:
                 slot["model"] = _MOA_CODEX_REPLACEMENT
+                preset["reference_models"] = refs
                 moved.append(str(name))
     if moved:
         _commit(config, results, quiet,

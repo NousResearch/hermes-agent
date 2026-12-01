@@ -57,7 +57,8 @@ def test_migration_moves_a_saved_retired_moa_codex_advisor_only():
     config_path = get_hermes_home() / "config.yaml"
     config_path.write_text(yaml.safe_dump({"_config_version": 55, "moa": {"presets": {
         "default": {"reference_models": old, "aggregator": aggregator},
-        "mine": {"reference_models": [{"provider": "chatgpt", "model": "openai/gpt-5.5"}], "aggregator": aggregator},
+        "mine": {"reference_models": {"provider": "chatgpt", "model": "openai/gpt-5.5"}, "aggregator": aggregator},
+        "hand": {"reference_models": '[{"provider": "openai-codex", "model": "gpt-5.5"}]', "aggregator": aggregator},
     }}}), encoding="utf-8")
 
     migrate_config(interactive=False, quiet=True)
@@ -65,5 +66,7 @@ def test_migration_moves_a_saved_retired_moa_codex_advisor_only():
     presets = yaml.safe_load(config_path.read_text(encoding="utf-8"))["moa"]["presets"]
     assert presets["default"]["reference_models"] == [
         {"provider": "openai-codex", "model": "gpt-6.1-sol", "enabled": False}, old[1]]
-    assert presets["mine"]["reference_models"][0]["model"] == "gpt-6.1-sol"
+    # The loader also accepts a single mapping and a JSON string; both are rewritten too.
+    assert presets["mine"]["reference_models"] == [{"provider": "chatgpt", "model": "gpt-6.1-sol"}]
+    assert presets["hand"]["reference_models"] == [{"provider": "openai-codex", "model": "gpt-6.1-sol"}]
     assert model_retirement("openai-codex", "gpt-6.1-sol") is None

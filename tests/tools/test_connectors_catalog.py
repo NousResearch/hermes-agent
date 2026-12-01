@@ -108,7 +108,7 @@ def test_only_a_desktop_session_carries_the_tool():
     import model_tools
     from tools import toolsets
     from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from tools.tool_search import is_deferrable_tool_name
+    from tools.deferral import is_deferrable_tool_name
 
     # A config may name the toolset; `all` never brings it in.
     assert "manage_catalog" in toolsets._select_tool_names(["catalog", "web"], None, quiet_mode=True)

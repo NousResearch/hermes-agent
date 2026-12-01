@@ -187,7 +187,7 @@ def _whatsapp_has_paired_identity(session_dir):
 
 
 def cmd_whatsapp(args):
-    """Set up WhatsApp: choose mode, configure, install bridge, pair via QR."""
+    """Set up WhatsApp: choose mode, configure, install bridge, pair via QR or a phone-number code."""
     from hermes_cli.main import _require_tty, get_hermes_home
     _require_tty("whatsapp")
     from hermes_cli.config import get_env_value, save_env_value
@@ -242,12 +242,15 @@ def cmd_whatsapp(args):
             _say("\n✓ WhatsApp is configured and paired!", "  Start the gateway with: hermes gateway")
             return
 
-    # QR code pairing
+    # QR code pairing, or a code typed on the phone with --pair-with-number. Presence decides, not
+    # truthiness: an empty value goes to the bridge, which refuses it instead of falling back to QR.
+    pair_with_number = getattr(args, "pair_with_number", None)
+    action = "scan:" if pair_with_number is None else "enter the pairing code shown below:"
     _say("", "─" * 50)
     if wa_mode == "bot":
-        _say("📱 Open WhatsApp (or WhatsApp Business) on the", "   phone with the BOT's number, then scan:")
+        _say("📱 Open WhatsApp (or WhatsApp Business) on the", f"   phone with the BOT's number, then {action}")
     else:
-        print("📱 Open WhatsApp on your phone, then scan:")
+        print(f"📱 Open WhatsApp on your phone, then {action}")
     _say("", "   Settings → Linked Devices → Link a Device", "─" * 50, "")
     import pm
 
@@ -265,6 +268,8 @@ def cmd_whatsapp(args):
     pair_command = [node, str(bridge_script), "--pair-only", "--session", str(session_dir)]
     if getattr(args, "passkey_browser", None):
         pair_command.extend(["--passkey-browser", args.passkey_browser])
+    if pair_with_number is not None:
+        pair_command.extend(["--pair-with-number", pair_with_number])
     from tools.environments.local import hermes_subprocess_env
     # Pair-only bridge.js reads no Hermes env; its npm deps must not see Hermes' credentials.
     pair_env = with_hermes_node_path(hermes_subprocess_env())

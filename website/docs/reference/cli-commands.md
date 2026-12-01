@@ -476,9 +476,11 @@ For configuration of the gateway itself, see [Tool Gateway](../user-guide/featur
 
 ```bash
 hermes whatsapp
+hermes whatsapp --pair-with-number +15551234567   # type a code on the phone instead of scanning a QR
 ```
 
-Runs the WhatsApp pairing/setup flow, including mode selection and QR-code pairing.
+Runs the WhatsApp pairing/setup flow, including mode selection and QR-code pairing. With
+`--pair-with-number`, setup prints a pairing code to enter on the phone instead of a QR code.
 
 ## `hermes slack`
 

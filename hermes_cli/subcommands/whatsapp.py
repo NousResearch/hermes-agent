@@ -9,9 +9,12 @@ def build_whatsapp_parser(subparsers, *, cmd_whatsapp: Callable) -> None:
     """Attach the ``whatsapp`` subcommand to ``subparsers``."""
     whatsapp_parser = subparsers.add_parser(
         "whatsapp", help="Set up WhatsApp integration",
-        description="Configure WhatsApp and pair via QR code")
+        description="Configure WhatsApp and pair via QR code or a phone-number code")
     whatsapp_parser.add_argument("--passkey-browser", metavar="EXECUTABLE",
                                  help="Local Chrome/Edge executable for interactive passkey verification")
+    whatsapp_parser.add_argument("--pair-with-number", metavar="PHONE",
+                                 help="Link with a code typed on the phone instead of scanning a QR code; "
+                                      "PHONE is the WhatsApp number in international format, e.g. +15551234567")
     whatsapp_parser.set_defaults(func=cmd_whatsapp)
 
 

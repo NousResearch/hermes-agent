@@ -26,6 +26,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
 
+from cron import extra_fire
 from cron.constants import is_recurring
 from hermes_time import now as _hermes_now
 
@@ -101,11 +102,18 @@ def flag_transient_retry_failure(
 ) -> Optional[str]:
     """Flag a failed run for the bounded ladder; returns its cause or ``None``.
 
-    A job with a pre-run ``script`` is never flagged: the script already ran (and may
-    have consumed its trigger, e.g. deleted a readiness file), so a silent re-run would
-    see ``wakeAgent: false`` and record a success that did none of the work. Its
-    failure alerts and it waits for its own next occurrence."""
-    if job.get("script"):
+    A run the re-run cannot repeat is never flagged; its failure alerts and the job waits
+    for its own next occurrence:
+
+    * a pre-run ``script`` already ran and may have consumed its trigger (a deleted
+      readiness file): the re-run sees ``wakeAgent: false`` and records an empty success;
+    * a ``monitor_script``/``monitor_url`` source stored the changed output's hash before
+      the agent ran (``cron/monitor.py``): the re-run sees no change and stays silent;
+    * a manual run-now (``extra_fire``) or a run scoped by a one-fire ``manual_run_prompt``:
+      completion consumes that prompt and keeps the pending slot, so a re-run would move
+      the slot and run the base prompt instead."""
+    if (job.get("script") or job.get("monitor_script") or job.get("monitor_url")
+            or job.get("manual_run_prompt") or extra_fire.is_extra(job)):
         return None
     if is_model_unreachable_failure(exc, agent):
         job["_model_unreachable"] = True

@@ -303,3 +303,78 @@ def test_accepted_background_child_keeps_registry_cancellation_ownership(registr
             child.hard_interrupt("test teardown")
         child.allow_finish.set()
         assert child.closed.wait(5)
+
+
+@pytest.mark.parametrize("stop", ["session", "all"])
+def test_stop_between_detach_and_admission_reaches_accepted_child(registry_state, monkeypatch, stop):
+    """A /stop after the children detach from the parent but before the unit has a record
+    reaches neither the parent fan-out nor ``interrupt_for_session``; admission must replay it."""
+    parent, child = _Parent(), _ControlledChild()
+    admission_started, continue_admission = threading.Event(), threading.Event()
+    dispatch = async_delegation.dispatch_async_delegation_batch
+
+    def pause_admission(**kwargs):
+        admission_started.set()
+        assert continue_admission.wait(5)
+        return dispatch(**kwargs)
+
+    monkeypatch.setattr(async_delegation, "dispatch_async_delegation_batch", pause_admission)
+    outcome = Future()
+
+    def run_dispatch():
+        try:
+            outcome.set_result(json.loads(_dispatch_background(_batch(parent, child))))
+        except BaseException as exc:
+            outcome.set_exception(exc)
+
+    worker = threading.Thread(target=run_dispatch, daemon=True)
+    worker.start()
+    try:
+        assert admission_started.wait(5)
+        assert parent._active_children == []  # detached: the parent's fan-out cannot see it
+        parent.hard_interrupt("stop")
+        if stop == "session":
+            async_delegation.interrupt_for_session(parent_session_id=parent.session_id)
+        else:
+            async_delegation.interrupt_all()
+        assert not child.stop_received.is_set()
+        continue_admission.set()
+        assert outcome.result(timeout=5)["status"] == "dispatched"
+        assert child.stop_received.wait(5), "stop in the admission gap never reached the accepted child"
+        child.allow_finish.set()
+        completion = registry_state.get(timeout=5)
+        assert completion["results"][0]["status"] == "interrupted"
+    finally:
+        continue_admission.set()
+        child.hard_interrupt("test teardown")
+        child.allow_finish.set()
+        worker.join(timeout=5)
+
+
+def test_stop_for_another_session_does_not_reach_admitted_child(registry_state, monkeypatch):
+    parent, child = _Parent(), _ControlledChild()
+    admission_started, continue_admission = threading.Event(), threading.Event()
+    dispatch = async_delegation.dispatch_async_delegation_batch
+
+    def pause_admission(**kwargs):
+        admission_started.set()
+        assert continue_admission.wait(5)
+        return dispatch(**kwargs)
+
+    monkeypatch.setattr(async_delegation, "dispatch_async_delegation_batch", pause_admission)
+    outcome = Future()
+    worker = threading.Thread(
+        target=lambda: outcome.set_result(json.loads(_dispatch_background(_batch(parent, child)))), daemon=True)
+    worker.start()
+    try:
+        assert admission_started.wait(5)
+        async_delegation.interrupt_for_session(parent_session_id="some-other-session")
+        continue_admission.set()
+        assert outcome.result(timeout=5)["status"] == "dispatched"
+        assert child.started.wait(5)
+        assert not child.stop_received.is_set()
+    finally:
+        continue_admission.set()
+        child.hard_interrupt("test teardown")
+        child.allow_finish.set()
+        worker.join(timeout=5)

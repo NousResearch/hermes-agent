@@ -10,7 +10,7 @@ from utils import base_url_hostname, is_truthy_value
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.fallback_config import scoped_fallback_chain
 from hermes_cli.route_identity import normalize_route_base_url
-from hermes_cli.runtime_provider import canonical_custom_identity, resolve_runtime_provider
+from hermes_cli import runtime_provider
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -416,7 +416,7 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
     if v["provider"]:
         try:
             from hermes_cli.runtime_provider import resolve_runtime_provider
-            runtime = resolve_runtime_provider(requested=v["provider"], target_model=v["model"])
+            runtime = runtime_provider.resolve_runtime_provider(requested=v["provider"], target_model=v["model"])
             request_overrides = dict(runtime.get("request_overrides") or {}) or None
 
         except Exception as exc:
@@ -437,7 +437,7 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
     try:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         endpoint = {"explicit_base_url": explicit_base_url} if explicit_base_url else {}
-        runtime = resolve_runtime_provider(requested=configured_provider, target_model=v["model"], **endpoint)
+        runtime = runtime_provider.resolve_runtime_provider(requested=configured_provider, target_model=v["model"], **endpoint)
     except Exception as exc:
         raise ValueError(
             f"Cannot resolve delegation provider '{configured_provider}': {exc}. "
@@ -508,7 +508,7 @@ def _recovered_custom_route_matches_parent(
         return identity == parent_provider
     if target_model == parent_agent.model:
         return True
-    return identity == canonical_custom_identity(
+    return identity == runtime_provider.canonical_custom_identity(
         base_url=parent_base_url, config_provider=parent_provider, model=parent_agent.model,
     )
 
@@ -554,14 +554,14 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
         has_named_identity = isinstance(requested, str) and requested.strip().lower() not in {"", "custom", "auto"}
         if parent_provider.lower().startswith("custom") and not has_named_identity:
             try:
-                custom_identity = canonical_custom_identity(
+                custom_identity = runtime_provider.canonical_custom_identity(
                     base_url=parent_base_url,
                     config_provider=parent_provider,
                     model=values["model"] or parent_model,
                 )
                 if custom_identity:
                     target_model = values["model"] or parent_model
-                    runtime = resolve_runtime_provider(
+                    runtime = runtime_provider.resolve_runtime_provider(
                         requested=custom_identity,
                         target_model=target_model or None,
                     )

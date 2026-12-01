@@ -81,22 +81,30 @@ function ListingCard({ listing }: { listing: Listing }) {
 
       <span className="block px-3.5 py-3">
         <span className="flex flex-wrap items-baseline justify-between gap-x-3">
-          <span className={cn(TEXT_CLASS, 'font-medium text-foreground')}>{listing.address}</span>
+          <span className={cn(TEXT_CLASS, 'min-w-0 font-medium wrap-anywhere text-foreground')}>{listing.address}</span>
           {listing.price && (
-            <span className={cn(TEXT_CLASS, 'font-medium tabular-nums text-foreground')}>{listing.price}</span>
+            <span className={cn(TEXT_CLASS, 'min-w-0 font-medium tabular-nums wrap-anywhere text-foreground')}>
+              {listing.price}
+            </span>
           )}
         </span>
 
-        {meta && <span className={cn(META_CLASS, 'mt-0.5 block tabular-nums text-muted-foreground')}>{meta}</span>}
+        {meta && (
+          <span className={cn(META_CLASS, 'mt-0.5 block tabular-nums wrap-anywhere text-muted-foreground')}>
+            {meta}
+          </span>
+        )}
 
         {listing.note && (
-          <span className={cn(TEXT_CLASS, 'mt-1.5 block leading-relaxed text-foreground/80')}>{listing.note}</span>
+          <span className={cn(TEXT_CLASS, 'mt-1.5 block leading-relaxed wrap-anywhere text-foreground/80')}>
+            {listing.note}
+          </span>
         )}
 
         {listing.catches.length > 0 && (
           <span className={cn(META_CLASS, 'mt-2 flex gap-1.5 text-muted-foreground')}>
             <Codicon className="mt-px shrink-0 text-amber-500" name="warning" size="0.75rem" />
-            <span className="min-w-0">{listing.catches.join(' · ')}</span>
+            <span className="min-w-0 wrap-anywhere">{listing.catches.join(' · ')}</span>
           </span>
         )}
 

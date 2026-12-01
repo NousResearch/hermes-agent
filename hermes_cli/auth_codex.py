@@ -655,18 +655,23 @@ def resolve_codex_runtime_credentials(
                 str(exc.code or "auth_error"), observed_access_token=observed)
             if imported:
                 data = {"tokens": imported, "last_refresh": imported.get("last_refresh")}
-    if data is None:
-        pool_token, pool_base = _pool_codex_credential()
-        if pool_token and force_refresh and not read_only:
-            # Pool-only setup: a forced refresh must rotate the pool entry, not resend its token.
+    def _pool_fallback(exclude_access_token: str = "") -> Optional[dict[str, Any]]:
+        """The runtime result of a usable pool row, refreshed first when forced or expiring (never when
+        read-only): a forced refresh must rotate the row, not resend its token, and an expiring survivor
+        must not reach the wire expired. Reports the host the row routes to, not the ambient default: a
+        pooled gateway key paired with chatgpt.com leaks to every consumer of this result (#121486)."""
+        pool_token, pool_base = _pool_codex_credential(exclude_access_token=exclude_access_token)
+        if pool_token and not read_only and (force_refresh or (
+                refresh_if_expiring and _codex_access_token_is_expiring(pool_token, refresh_skew_seconds))):
             from agent.credential_pool import load_pool
             refreshed = load_pool("openai-codex").try_refresh_matching(api_key_hint=pool_token)
             pool_token = refreshed.runtime_api_key if refreshed is not None else ""
-        if pool_token:
-            # Report the host this row routes to, not the ambient default: a pooled gateway key
-            # paired with chatgpt.com leaks to every consumer of this result (#121486).
-            return _codex_runtime_result(pool_token, source="credential_pool", last_refresh=None,
-                                         base_url=_codex_pool_route_base_url(pool_base))
+        return _codex_runtime_result(pool_token, source="credential_pool", last_refresh=None,
+                                     base_url=_codex_pool_route_base_url(pool_base)) if pool_token else None
+
+    if data is None:
+        if (pooled := _pool_fallback()) is not None:
+            return pooled
         pool_rate_limit = _codex_pool_rate_limit_status()
         if pool_rate_limit:
             # Before surfacing the persisted cooldown, ask the usage endpoint whether the quota
@@ -717,24 +722,13 @@ def resolve_codex_runtime_credentials(
                     # swaps providers, try an eligible independent pool credential, skipping the
                     # row mirroring this dead singleton (its token is equally expired). The
                     # singleton itself is left for the next explicit login (#136151).
-                    dead_token = _stripped(tokens.get("access_token"))
-                    pool_token, pool_base = _pool_codex_credential(exclude_access_token=dead_token)
-                    if pool_token and force_refresh and not read_only:
-                        # Same contract as the pool-only path above: a forced refresh must rotate
-                        # the surviving pool entry instead of resending the token bytes the caller
-                        # may already have seen fail; a failed rotation leaves no usable survivor,
-                        # so the original singleton rejection still propagates.
-                        from agent.credential_pool import load_pool
-                        refreshed = load_pool("openai-codex").try_refresh_matching(api_key_hint=pool_token)
-                        pool_token = refreshed.runtime_api_key if refreshed is not None else ""
-                    if pool_token:
-                        logger.warning(
-                            "Codex singleton token refresh failed (%s) — resolving a healthy "
-                            "credential_pool entry instead.", exc)
-                        return _codex_runtime_result(
-                            pool_token, source="credential_pool", last_refresh=None,
-                            base_url=_codex_pool_route_base_url(pool_base))
-                    raise
+                    # A survivor whose refresh fails leaves none, so the singleton rejection propagates.
+                    pooled = _pool_fallback(exclude_access_token=_stripped(tokens.get("access_token")))
+                    if pooled is None:
+                        raise
+                    logger.warning("Codex singleton token refresh failed (%s) — resolving a healthy "
+                                   "credential_pool entry instead.", exc)
+                    return pooled
             access_token = _stripped(tokens.get("access_token"))
     return _codex_runtime_result(
         access_token, source="hermes-auth-store", last_refresh=data.get("last_refresh"))

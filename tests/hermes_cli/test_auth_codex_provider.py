@@ -530,6 +530,35 @@ def test_terminal_singleton_refresh_failure_uses_healthy_pool_row(tmp_path, monk
     assert [e["id"] for e in on_disk["credential_pool"]["openai-codex"]] == ["mirror", "healthy"]
 
 
+def test_terminal_singleton_refresh_failure_refreshes_an_expired_survivor(tmp_path, monkeypatch):
+    """The surviving pool row is refreshed when its own access token has expired, so the fallback
+    never hands the caller a bearer that 401s on the wire."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    dead = _expired_codex_jwt()
+    survivor = _codex_pool_row("survivor", "manual:device_code", _expired_codex_jwt(1000000001), "survivor" + "-rt")
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": _codex_singleton_state(dead, "rejected" + "-rt"),
+        "credential_pool": {"openai-codex": [survivor]},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    _deny_singleton_refresh(monkeypatch, relogin=True)
+    hints = []
+
+    class Pool:
+        def try_refresh_matching(self, api_key_hint=None, credential_id=None):
+            hints.append(api_key_hint)
+            return SimpleNamespace(runtime_api_key="survivor" + "-fresh")
+
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda provider: Pool())
+
+    resolved = resolve_codex_runtime_credentials()
+    assert resolved["api_key"] == "survivor" + "-fresh"
+    assert hints == [survivor["access_token"]]
+
+
 def test_transient_singleton_refresh_failure_does_not_use_pool(tmp_path, monkeypatch):
     """A transient refresh failure (429 throttle) means the stored grant is still valid — the
     pool fallback is only for terminal rejections, so the error surfaces unchanged even when a

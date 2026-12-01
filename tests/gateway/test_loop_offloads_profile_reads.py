@@ -12,7 +12,7 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_watcher_signature_hashing_runs_off_the_event_loop(tmp_path, monkeypatch):
+async def test_startup_and_watcher_hash_signatures_off_the_event_loop(tmp_path, monkeypatch):
     from gateway import run_profile_reconcile as reconcile_mod
     from tests.gateway.test_multiplex_hot_serve import _mkprofile, _runner
 
@@ -29,8 +29,8 @@ async def test_watcher_signature_hashing_runs_off_the_event_loop(tmp_path, monke
     monkeypatch.setattr(reconcile_mod, 'profile_serve_signature', spy)
     with patch('hermes_cli.profiles.get_active_profile_name', return_value='default'):
         await runner._start_secondary_profile_adapters()
-        del seen[:]
+        at_startup = len(seen)
         await runner.reconcile_served_profiles(reason='watcher')
 
-    assert seen, 'the watcher must compare served-profile signatures'
+    assert at_startup and len(seen) > at_startup, 'startup and the watcher both take signatures'
     assert loop_thread not in seen, 'a served-profile signature was hashed on the event loop thread'

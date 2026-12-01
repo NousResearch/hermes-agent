@@ -445,6 +445,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.voice_live` | `speech.voice.live` |
 | `tools.voice_mode` | `speech.voice.mode` |
 | `tools.voice_mode_transcript` | `speech.voice_mode_transcript` |
+| `toolsets` | `tools.toolsets` |
 
 These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module names follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
 

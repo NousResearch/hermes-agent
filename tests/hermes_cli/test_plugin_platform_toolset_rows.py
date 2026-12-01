@@ -65,7 +65,7 @@ def test_seeded_config_rows_need_no_plugin():
     plugin loaded: a plugin platform falls back to ``hermes-<platform>`` on its own."""
     from hermes_cli.config import read_raw_config, seed_config_file
     from hermes_constants import get_hermes_home
-    from toolsets import validate_toolset
+    from tools.toolsets import validate_toolset
 
     assert seed_config_file(get_hermes_home() / "config.yaml") is True
     rows = read_raw_config().get("platform_toolsets") or {}

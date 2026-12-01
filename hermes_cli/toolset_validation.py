@@ -68,7 +68,7 @@ def _platform_default_is_valid(
     is_allowed_for_platform: Callable[[str, str], bool]) -> bool:
     if is_valid_toolset(default_toolset) and is_allowed_for_platform(default_toolset, str(platform)):
         return True
-    # Dynamic plugin platforms are resolved by toolsets.resolve_toolset() even though their synthesized
+    # Dynamic plugin platforms are resolved by tools.toolsets.resolve_toolset() even though their synthesized
     # hermes-<platform> name is not in TOOLSETS.
     try:
         from gateway.platform_registry import platform_registry
@@ -87,7 +87,7 @@ def saved_toolset_resolver(config: dict) -> Callable[[str], bool]:
     happen only for a name the cheaper checks cannot place."""
     from functools import cache
 
-    from toolsets import validate_toolset
+    from tools.toolsets import validate_toolset
 
     mcp_servers = config.get("mcp_servers")
     servers = {str(name) for name in mcp_servers} if isinstance(mcp_servers, dict) else set()
@@ -109,7 +109,7 @@ def saved_toolset_resolver(config: dict) -> Callable[[str], bool]:
     def registered_platform_bundle(name: str) -> bool:
         # A plugin may register a platform under a name other than its manifest dir
         # (``wecom_callback`` from ``wecom/``): its ``hermes-<platform>`` bundle resolves too.
-        from toolsets import _plugin_platform_bundle
+        from tools.toolsets import _plugin_platform_bundle
         return name.startswith("hermes-") and bool(_plugin_platform_bundle(name))
 
     return lambda name: (validate_toolset(name) or name in known

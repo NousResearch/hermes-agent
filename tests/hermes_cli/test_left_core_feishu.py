@@ -169,7 +169,7 @@ def test_explicit_legacy_feishu_bundle_selects_the_installed_plugin_tools(monkey
     from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
     from model_tools import _apply_toolset_selection
     from tools import registry as registry_module
-    from toolsets import validate_toolset
+    from tools.toolsets import validate_toolset
 
     registry = registry_module.ToolRegistry()
     monkeypatch.setattr(registry_module, "registry", registry)

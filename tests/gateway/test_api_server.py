@@ -972,7 +972,7 @@ class TestToolsetsEndpoint:
             "hermes_cli.tools_config._toolset_has_keys",
             return_value=True,
         ) as has_keys, patch(
-            "toolsets.resolve_toolset",
+            "tools.toolsets.resolve_toolset",
             side_effect=lambda name: {
                 "default": ["terminal", "read_file"],
                 "web": ["web_search"],

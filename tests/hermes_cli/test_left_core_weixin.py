@@ -459,7 +459,7 @@ def test_a_mixed_list_naming_hermes_weixin_keeps_its_core_tools_and_an_unchecked
 
 def test_a_bare_hermes_weixin_row_reads_as_its_core_tools_without_the_plugin():
     from hermes_cli import tools_config
-    from toolsets import TOOLSETS, get_toolset_names
+    from tools.toolsets import TOOLSETS, get_toolset_names
     config = {"platform_toolsets": {"telegram": ["hermes-weixin"]}}
     enabled = tools_config._get_platform_tools(config, "telegram")
     assert enabled >= {"file", "terminal", "web"}
@@ -470,7 +470,7 @@ def test_a_bare_hermes_weixin_row_reads_as_its_core_tools_without_the_plugin():
 
 
 def test_an_mcp_server_named_hermes_weixin_does_not_shadow_the_old_preset(monkeypatch):
-    import toolsets
+    from tools import toolsets
     from hermes_cli import tools_config
     real = toolsets.resolve_toolset
     monkeypatch.setattr(toolsets, "resolve_toolset",
@@ -484,7 +484,7 @@ def test_saved_weixin_preset_still_selects_core_tools_at_runtime(monkeypatch, co
     from cron.scheduler import _resolve_cron_enabled_toolsets
     from model_tools import _select_tool_names
     from tools.registry import ToolRegistry
-    from toolsets import _resolve_toolset_memo
+    from tools.toolsets import _resolve_toolset_memo
 
     registry = ToolRegistry()
     monkeypatch.setattr("tools.registry.registry", registry)

@@ -1730,7 +1730,7 @@ class TestManagerAutoDetection:
 def test_every_vault_tool_is_in_the_browser_toolset():
     """toolsets.py is a hand-maintained list; a tool registered here but missing there is invisible to the model
     (live: browser_vault_save_login was registered, tested, and never offered)."""
-    import toolsets
+    from tools import toolsets
     from tools import browser_vault_tool
     from tools.registry import registry
 

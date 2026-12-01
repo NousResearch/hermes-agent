@@ -66,6 +66,8 @@ MOVES: dict[str, str] = {
     # tools/results.py holds five old modules; releases reach these two. The largest comes first.
     "tools.tool_result_storage": "tools.results",
     "tools.tool_output_limits": "tools.results",
+    # Releases import it in a fresh process after an update; pinned catalog plugins import it.
+    "toolsets": "tools.toolsets",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
     "tools.approval_detection": "approval.detection.patterns",
     "tools.approval_floors": "approval.floors",

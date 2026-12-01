@@ -144,7 +144,7 @@ def _session_toolsets(authority, ref):
         return getattr(agent, 'enabled_toolsets', None), getattr(agent, 'disabled_toolsets', None)
     from agent.skill_utils import parse_config_string_list
     from gateway.session_policy import policy_for_source
-    from toolsets import session_disabled_toolsets
+    from tools.toolsets import session_disabled_toolsets
     policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
     config = policy.config(authority, secrets=False) if policy is not None else {}
     enabled = list(policy.current_toolsets(config)) if policy is not None else None

@@ -546,7 +546,7 @@ class ToolRegistry:
         self._lock = threading.RLock()
         # Bumped on every mutation; get_tool_definitions memoizes against it.
         self._generation: int = 0
-        # The tools every platform's base toolset carries; ``toolsets.py`` assigns them when it is
+        # The tools every platform's base toolset carries; ``tools/toolsets.py`` assigns them when it is
         # imported. A check that drops one is logged as a warning, since a core tool is never searchable.
         self.core_tool_names: frozenset[str] = frozenset()
 

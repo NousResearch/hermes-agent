@@ -48,7 +48,7 @@ def _resolve_refresh_toolsets(agent, enabled_override, disabled_override):
         enabled = enabled_override if enabled_override is not None else enabled
         if disabled_override is not None:
             from agent.oneshot_footprint import agent_is_oneshot
-            from toolsets import session_disabled_toolsets
+            from tools.toolsets import session_disabled_toolsets
             agent._configured_disabled_toolsets = disabled_override
             disabled = session_disabled_toolsets(
                 disabled_override, getattr(agent, "platform", None), oneshot=agent_is_oneshot(agent))
@@ -68,8 +68,8 @@ def _tool_defs_content_changed(agent, new_defs: list) -> bool:
 
 def _drop_session_tools(agent, new_defs: list, new_names: set) -> tuple:
     # Drops only: runs after a merge, where a carried or pinned entry keeps the bytes already sent. The one-shot
-    # schema variants (``toolsets.agent_tool_surface``) shape fresh definitions, before any merge.
-    from toolsets import agent_tool_drops
+    # schema variants (``tools.toolsets.agent_tool_surface``) shape fresh definitions, before any merge.
+    from tools.toolsets import agent_tool_drops
     drops = agent_tool_drops(agent)
     if not drops:
         return new_defs, new_names
@@ -151,7 +151,7 @@ def refresh_agent_mcp_tools(
     accepted the cache break, or nothing has been cached yet."""
     from model_tools import get_tool_definitions
     from tools.registry import registry
-    from toolsets import agent_tool_surface, tool_selection_key
+    from tools.toolsets import agent_tool_surface, tool_selection_key
     enabled, disabled = _resolve_refresh_toolsets(agent, enabled_override, disabled_override)
     # Generation captured BEFORE the slow get_tool_definitions call (a slower caller holding an
     # OLDER set must not clobber a newer one); definitions computed OUTSIDE the lock.
@@ -277,7 +277,7 @@ def _config_permitted_names(agent) -> set:
     here is no config choice); ``disabled_toolsets`` still strips it."""
     from agent.oneshot_footprint import ONESHOT_DISABLED_TOOLSETS, agent_is_oneshot
     from model_tools import _select_tool_names
-    from toolsets import CLIENT_SURFACE_TOOLSETS
+    from tools.toolsets import CLIENT_SURFACE_TOOLSETS
     enabled = getattr(agent, "enabled_toolsets", None)
     if enabled is not None:
         enabled = [*enabled, *CLIENT_SURFACE_TOOLSETS]

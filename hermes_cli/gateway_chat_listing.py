@@ -43,7 +43,7 @@ def print_tool_listing(args) -> int:
                 print(f"    * {name:<20} - {desc}")
         print(f"\n  {t('cli.tools.total', count=str(len(tools)))}")
         return 0
-    from toolsets import get_all_toolsets, get_toolset_info
+    from tools.toolsets import get_all_toolsets, get_toolset_info
     print(t("cli.toolsets.header"))
     for name in sorted(get_all_toolsets()):
         info = get_toolset_info(name)

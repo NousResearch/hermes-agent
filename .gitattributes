@@ -110,4 +110,5 @@ tests/fixtures/prompt_surface/** text eol=lf
 /tools/tts_streaming.py linguist-generated=true
 /tools/url_safety.py linguist-generated=true
 /tools/write_approval.py linguist-generated=true
+/toolsets.py linguist-generated=true
 # END shims

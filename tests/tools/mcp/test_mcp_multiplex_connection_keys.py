@@ -69,7 +69,7 @@ def test_same_named_server_with_other_credentials_is_a_separate_connection(two_p
     from tools.mcp import discovery as disc, handlers
     from tools.mcp import registration as reg
     from tools.registry import registry
-    import toolsets
+    from tools import toolsets
 
     cfg_a = {"url": "https://mcp.example/x", "headers": {"Authorization": "Bearer A"}}
     cfg_b = {"url": "https://mcp.example/x", "headers": {"Authorization": "Bearer B"}}

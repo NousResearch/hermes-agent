@@ -459,7 +459,7 @@ def _enable_recently_shipped_toolsets(enabled_toolsets: set[str], config: dict, 
     """Turn on toolsets that shipped after this platform's saved list (mutates ``enabled_toolsets``). Both "no"s
     outlive this: unchecking records ``known_builtin_toolsets`` (declined), and ``agent.disabled_toolsets`` is
     subtracted last in :func:`_get_platform_tools`."""
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     offered = (config.get("known_builtin_toolsets") or {}).get(platform)
     declined = {str(ts) for ts in offered} if isinstance(offered, list) else set()
@@ -481,7 +481,7 @@ def _enable_recently_shipped_toolsets(enabled_toolsets: set[str], config: dict, 
 def _configurable_subset_of(tool_names: set[str], platform: str) -> set[str]:
     """Configurable toolsets whose STATIC membership is within ``tool_names`` (``include_registry=False``: a
     runtime-registered tool the composite never listed must not drop the whole toolset)."""
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     return {
         ts_key for ts_key, _, _ in CONFIGURABLE_TOOLSETS if _toolset_allowed_for_platform(ts_key, platform)
@@ -506,9 +506,9 @@ def _configurable_keys() -> set[str]:
 
 
 def _left_core_core_bundles() -> set[str]:
-    """``toolsets.RETIRED_CORE_BUNDLES`` (``hermes-weixin``, ``hermes-qqbot``): core's bundle carried only core
+    """``tools.toolsets.RETIRED_CORE_BUNDLES`` (``hermes-weixin``, ``hermes-qqbot``): core's bundle carried only core
     tools, so it still reads as them and the picker still treats it as a preset."""
-    from toolsets import RETIRED_CORE_BUNDLES
+    from tools.toolsets import RETIRED_CORE_BUNDLES
     return set(RETIRED_CORE_BUNDLES)
 
 
@@ -516,7 +516,7 @@ def _resolve_preset(name: str) -> list[str]:
     """``resolve_toolset``, except a left-core core-tools bundle (:func:`_left_core_core_bundles`): the core
     tools it carried, plugin loaded or not, and ahead of a same-named MCP server or plugin toolset, as when
     it was a static ``TOOLSETS`` entry. Both picker paths read it the same way."""
-    from toolsets import RETIRED_CORE_BUNDLES, resolve_toolset
+    from tools.toolsets import RETIRED_CORE_BUNDLES, resolve_toolset
     retired = RETIRED_CORE_BUNDLES.get(name)  # the bundle's own definition: what a saved selection runs
     return list(retired["tools"]) if retired else resolve_toolset(name)
 
@@ -531,7 +531,7 @@ def _explicit_toolsets(
     """Enabled set when the saved list names configurable/plugin keys directly (subset inference over
     ``hermes-cli`` would re-enable disabled toolsets). A mixed list (``[hermes-cli, discord]``) still expands the
     composite; _DEFAULT_OFF_TOOLSETS applies to that implicit expansion only."""
-    from toolsets import resolve_toolset, TOOLSETS
+    from tools.toolsets import resolve_toolset, TOOLSETS
 
     enabled = {ts for ts in toolset_names if ts in explicit_known_keys and _toolset_allowed_for_platform(ts, platform)}
     composite_tools = {
@@ -547,7 +547,7 @@ def _explicit_toolsets(
 def _composite_toolsets(toolset_names: list[str], platform: str, explicitly_configured: bool) -> set[str]:
     """Enabled set inferred from composite names by reverse-mapping tool names (only while no explicit list is
     saved). ``x_search`` is not in any composite, so inject it when xAI creds exist and exempt it from default-off."""
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     all_tool_names = {t for ts_name in toolset_names for t in _resolve_preset(ts_name)}
     enabled = _configurable_subset_of(all_tool_names, platform)
@@ -704,7 +704,7 @@ def _prune_toolsets_stripped_by_disabled(enabled_toolsets: set[str], disabled_na
     Passthrough entries (MCP server names) and toolsets with no static tools (``context_engine``) are kept.
     """
     from model_tools import _apply_toolset_selection
-    from toolsets import resolve_toolset, validate_toolset
+    from tools.toolsets import resolve_toolset, validate_toolset
 
     remaining = enabled_toolsets - set(disabled_names)
     resolved = {name: set(resolve_toolset(name)) if validate_toolset(name) else set() for name in remaining}
@@ -733,7 +733,7 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
     ``hermes tools enable`` only when that save clears every entry (``_save_platform_tools`` coverage)."""
     from agent.skill_utils import parse_config_string_list
     from model_tools import _apply_toolset_selection
-    from toolsets import resolve_toolset, validate_toolset
+    from tools.toolsets import resolve_toolset, validate_toolset
 
     disabled = [n.strip() for n in parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) if n.strip()]
     report: dict[str, tuple[list[str], list[str]]] = {}
@@ -757,7 +757,7 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
 def _recover_platform_native_toolsets(enabled_toolsets: set[str], platform: str, *, skip: set[str]) -> None:
     """Add non-configurable platform toolsets (discord, a plugin platform's own) in place: in the default composite but not in
     CONFIGURABLE_TOOLSETS, so never in a checklist or saved list. Runs for BOTH ``_get_platform_tools`` branches."""
-    from toolsets import resolve_toolset, TOOLSETS
+    from tools.toolsets import resolve_toolset, TOOLSETS
 
     platform_tool_universe = set(resolve_toolset(_platform_default_toolset(platform)))
     configurable_tool_universe = {t for ts_key, _, _ in CONFIGURABLE_TOOLSETS for t in resolve_toolset(ts_key)}
@@ -811,7 +811,7 @@ def _warn_all_invalid_platform_toolsets(platform: str, explicit: list, config: d
     (the kanban gate resolves every saved platform row) and on bypass launches that must not read profile
     plugin state; the resolver's manifest scan and plugin lookup run only for names those cannot place."""
     from hermes_cli.toolset_validation import is_known_platform_bundle, saved_toolset_resolver
-    from toolsets import validate_toolset
+    from tools.toolsets import validate_toolset
 
     if platform in _warned_invalid_platform_toolsets:
         return
@@ -866,7 +866,7 @@ def _save_platform_tools(config: dict, platform: str, enabled_toolset_keys: set[
         # Also clear entries whose tools are entirely covered by a newly enabled toolset: Blank Slate writes
         # subset toolsets like `search` (only web_search), which have no checklist row, so enabling `web`
         # left web_search stripped with no supported way to undo it (#134593).
-        from toolsets import resolve_toolset
+        from tools.toolsets import resolve_toolset
         covered: set[str] = set()
         for ts in newly_enabled:
             covered.update(resolve_toolset(ts))  # [] for unknown names; never raises
@@ -956,7 +956,7 @@ def _estimate_tool_tokens() -> dict[str, int]:
 def _prompt_toolset_checklist(platform_label: str, enabled: set[str], platform: str = "cli", *, force_fresh: bool = True) -> set[str]:
     """Multi-select checklist of toolsets. Returns set of selected toolset keys."""
     from hermes_cli.curses_ui import curses_checklist
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     tool_tokens = _estimate_tool_tokens()
     # Drop platform-scoped toolsets that don't apply here and config-only capabilities (stt).

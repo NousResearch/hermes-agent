@@ -11,6 +11,7 @@
     "approvals.denial_breaker_threshold":  3,
     "approvals.mcp_reload_confirm":  true,
     "approvals.destructive_slash_confirm":  true,
+    "cron.mirror_delivery":  true,
     "security.allow_private_urls":  false,
     "security.redact_secrets":  true,
     "security.redact_phone_numbers":  true,

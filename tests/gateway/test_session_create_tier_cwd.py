@@ -29,7 +29,10 @@ def _owner(home, monkeypatch, config):
                              _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
                              _handle_message=None, _peek_session_state=lambda key: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
-    authority = SessionAuthority(runner, profile_id='owned', instance_id='owner', persistence=storage_handle(home),
+    # The profile's absolute home, as production passes it. A symbolic id ('owned') is a relative
+    # home, and a session.open delivery's config read that runs after the test's chdir(tmp_path)
+    # is undone resolves it against the checkout (CI: seeded a Hermes home inside the repo).
+    authority = SessionAuthority(runner, profile_id=str(home), instance_id='owner', persistence=storage_handle(home),
                                  epoch=db.runtime.begin_epoch(instance_id='owner'))
     runner.session_authority = authority
     return store, runner, authority, AuthorityConnection(authority, object(), {'user_id': 'human'})

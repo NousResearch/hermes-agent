@@ -16,6 +16,7 @@ def test_xai_url_rejection_never_echoes_userinfo(caplog):
             f"http://user:{secret}@api.x.ai/v1", f"https://{secret}\\@api.x.ai/v1",
             # Unparseable or authority-less: urlparse sees no netloc userinfo, or raises.
             f"https://user:{secret}@[::1/v1", f"user:{secret}@evil.example", f"https:user:{secret}@evil.example",
+            f"https://api.x.ai:{secret}/v1",  # non-numeric port: parses, but raises once the port is read
             # On-authority but off-origin: the warning names only scheme + host, never path or query.
             f"https://evil.example/{secret}/v1?api_key={secret}")
     with caplog.at_level(logging.WARNING, logger="hermes_cli.auth"):

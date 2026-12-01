@@ -340,10 +340,8 @@ COMPRESSION_CONTINUATION_USER_CONTENT = (
     "This marker exists because no human user turn was available."
 )
 # Content string is the authoritative marker: SessionDB drops ``_``-metadata.
-MAX_ITERATIONS_SUMMARY_REQUEST = (
-    "You've reached the maximum number of tool-calling iterations allowed. Please provide a final response "
-    "summarizing what you've found and accomplished so far, without calling any more tools."
-)
+MAX_ITERATIONS_SUMMARY_REQUEST = _turns.MAX_ITERATIONS_SUMMARY_REQUEST
+_LEGACY_MAX_ITERATIONS_SUMMARY_REQUEST = _turns._LEGACY_MAX_ITERATIONS_SUMMARY_REQUEST
 
 
 def _fresh_compaction_message_copy(msg: dict[str, Any]) -> dict[str, Any]:
@@ -3931,12 +3929,17 @@ Write only the summary body. Do not include any preamble or prefix."""
         )
         return text in {
             COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
-            MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
+            MAX_ITERATIONS_SUMMARY_REQUEST,
+            _LEGACY_MAX_ITERATIONS_SUMMARY_REQUEST,
+            _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
             _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
             _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
             _LENGTH_CONTINUATION_OUTPUT_LIMIT,
         } or text.startswith((
-            _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, TODO_INJECTION_HEADER + "\n", _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
+            MAX_ITERATIONS_SUMMARY_REQUEST + "\n",
+            _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
+            TODO_INJECTION_HEADER + "\n",
+            _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
         ))
 
     @staticmethod

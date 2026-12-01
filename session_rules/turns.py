@@ -276,9 +276,21 @@ _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT = (
     "transcript contained no preserved user turn."
 )
 # Content string is the authoritative marker: the store drops ``_``-metadata.
-MAX_ITERATIONS_SUMMARY_REQUEST = (
+_LEGACY_MAX_ITERATIONS_SUMMARY_REQUEST = (
     "You've reached the maximum number of tool-calling iterations allowed. Please provide a final response "
     "summarizing what you've found and accomplished so far, without calling any more tools."
+)
+
+MAX_ITERATIONS_SUMMARY_REQUEST = (
+    "You've reached the maximum number of tool-calling iterations allowed. "
+    "Provide an honest final status summarizing what was actually accomplished. "
+    "Do not treat iteration exhaustion as task completion. "
+    "If a native todo snapshot is provided, explicitly report pending and "
+    "in-progress items as unfinished work. "
+    "State that the task is incomplete when unfinished items remain, "
+    "and identify the next step to resume. "
+    "Do not claim completion without evidence. "
+    "Do not call any more tools."
 )
 _BACKGROUND_PROCESS_NOTIFICATION_PREFIX = "[IMPORTANT: Background process "
 
@@ -418,14 +430,18 @@ def _is_synthetic_compression_user_turn(message: Any) -> bool:
     text = _content_text_for_contains(message.get("content")).strip()
     return text in {
         COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
-        MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
+        MAX_ITERATIONS_SUMMARY_REQUEST,
+        _LEGACY_MAX_ITERATIONS_SUMMARY_REQUEST,
+        _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
         _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
         _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
         _LENGTH_CONTINUATION_OUTPUT_LIMIT,
     } or text.startswith((
-        _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, TODO_INJECTION_HEADER + "\n", _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
+        MAX_ITERATIONS_SUMMARY_REQUEST + "\n",
+        _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
+        TODO_INJECTION_HEADER + "\n",
+        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
     ))
-
 
 def _is_context_summary_message(message: Any) -> bool:
     """Return True for summary handoff messages by metadata or content."""

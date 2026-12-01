@@ -1523,6 +1523,10 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     # No user is present to approve arbitrary code in -q / cron / unattended
     # sessions: the first active context resolves instantly from its mode.
     for ctx in _unattended_contexts():
+        if ctx.name == "unattended" and is_ask:
+            # _presence kept the ask bridge, so a client on this session (/v1/runs) can answer the
+            # card: ask it, as the terminal guards do, instead of deciding from unattended_mode.
+            break
         if ctx.mode() == "deny":
             return _denied(
                 "BLOCKED: execute_code runs arbitrary local Python (including "

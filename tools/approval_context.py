@@ -6,6 +6,8 @@ gate in :mod:`tools.approval`.
 """
 
 import contextvars
+import time
+from contextlib import contextmanager
 import logging
 import os
 from agent.i18n import t
@@ -324,7 +326,26 @@ def _get_approval_mode() -> str:
     return own if mode is None else min(mode, own, key=_VALID_MODES.index)
 
 
-def _get_approval_timeout() -> int:
+_approval_deadline = contextvars.ContextVar("approval_deadline", default=None)
+
+
+@contextmanager
+def bounded_approval_deadline(deadline: float):
+    """Cap a nested approval wait to its host operation's monotonic deadline."""
+    prior = _approval_deadline.get()
+    token = _approval_deadline.set(min(prior, deadline) if prior is not None else deadline)
+    try:
+        yield
+    finally:
+        _approval_deadline.reset(token)
+
+
+def approval_deadline_expired() -> bool:
+    deadline = _approval_deadline.get()
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _get_approval_timeout() -> float:
     """Read ``approvals.timeout`` (default 300s: gateway push notifications may
     not be seen for minutes; 60s failed closed before Telegram taps landed).
     Clamped to ``agent.deadline.MAX_SAFE_TIMEOUT_S`` (~1 year): a larger value
@@ -334,7 +355,7 @@ def _get_approval_timeout() -> int:
     try:
         raw = int(_get_approval_config().get("timeout", 300))
     except (ValueError, TypeError):
-        return 300
+        raw = 300
     try:
         from agent.deadline import MAX_SAFE_TIMEOUT_S
         safe_cap = int(MAX_SAFE_TIMEOUT_S)
@@ -342,7 +363,9 @@ def _get_approval_timeout() -> int:
         safe_cap = 300  # dependency failure must keep the safe default
     if raw > safe_cap:
         logger.warning("approvals.timeout=%s exceeds the platform-safe maximum; clamping to %ss", raw, safe_cap)
-    return min(raw, safe_cap)
+    timeout = min(raw, safe_cap)
+    deadline = _approval_deadline.get()
+    return min(timeout, max(0.0, deadline - time.monotonic())) if deadline is not None else timeout
 
 
 def format_approval_window(seconds: int) -> str:

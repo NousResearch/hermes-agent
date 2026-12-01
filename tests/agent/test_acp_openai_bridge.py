@@ -123,11 +123,11 @@ def test_malformed_and_empty_input_never_raises():
     assert extract_tool_calls_from_text(None) == ([], "")
     calls, cleaned = extract_tool_calls_from_text("<tool_call>{not json}</tool_call>plain")
     assert calls == []
-    assert cleaned == "plain"
+    assert cleaned == "<tool_call>{not json}</tool_call>plain"
     # Well-formed JSON that isn't a tool call is ignored, text preserved.
     calls, cleaned = extract_tool_calls_from_text('<tool_call>{"function": 5}</tool_call>hi')
     assert calls == []
-    assert cleaned == "hi"
+    assert cleaned == '<tool_call>{"function": 5}</tool_call>hi'
 
 
 # ── streaming shape ──────────────────────────────────────────────────────────
@@ -210,3 +210,17 @@ def test_named_xml_tool_call_consumes_arguments_and_preserves_nested_json():
     assert calls[0].function.name == "terminal"
     assert json.loads(calls[0].function.arguments) == {"command": "df -h", "nested": {"x": "}"}}
     assert cleaned == ""
+
+
+def test_mixed_tool_formats_preserve_order_and_malformed_remainder():
+    from agent.acp_client import ACPClient
+    text = (
+        '<tool_call>{"function":{"name":"memory","arguments":{}}}</tool_call>'
+        '<tool_call>terminal</tool_call><arguments>{"command":"df -h"}</arguments>'
+        '{"id":"last","type":"function","function":{"name":"todo","arguments":"{}"}}'
+        '<terminal_call>{"command":"whoami"}</terminal_call>'
+    )
+    calls, remainder = extract_tool_calls_from_text(text)
+    assert [call.function.name for call in calls] == ["memory", "terminal", "todo"]
+    assert remainder == '<terminal_call>{"command":"whoami"}</terminal_call>'
+    assert ACPClient._needs_tool_repair(text)

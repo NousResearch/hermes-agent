@@ -145,28 +145,38 @@ def _parse_tool_call(raw_json: str, ordinal: int) -> ChatCompletionMessageToolCa
 
 def extract_tool_calls_from_text(text: str) -> tuple[list[ChatCompletionMessageToolCall], str]:
     """Pull ``<tool_call>`` blocks out of an ACP response → ``(tool_calls, cleaned_text)`` with the consumed blocks
-    removed so the assistant message doesn't show raw JSON. Bare-JSON fallback runs only when no XML block parsed."""
+    removed so the assistant message doesn't show raw JSON. Malformed blocks remain visible to the caller for protocol correction."""
     if not isinstance(text, str) or not text.strip():
         return [], ""
     extracted: list[ChatCompletionMessageToolCall] = []
     consumed_spans: list[tuple[int, int]] = []
-    for pattern, group in ((NAMED_TOOL_CALL_RE, 2), (TOOL_CALL_BLOCK_RE, 1), (TOOL_CALL_JSON_RE, 0)):
-        for m in pattern.finditer(text):
-            raw_json = m.group(group)
-            if pattern is NAMED_TOOL_CALL_RE:
-                try:
-                    arguments = json.loads(raw_json)
-                except ValueError:
-                    continue
-                if not isinstance(arguments, dict):
-                    continue
-                raw_json = json.dumps({"function": {"name": m.group(1), "arguments": arguments}})
-            call = _parse_tool_call(raw_json, len(extracted) + 1)
-            if call is not None:
+    candidates = []
+    xml_spans = []
+    for pattern, group in ((NAMED_TOOL_CALL_RE, 2), (TOOL_CALL_BLOCK_RE, 1)):
+        for match in pattern.finditer(text):
+            xml_spans.append(match.span())
+            candidates.append((match.start(), match.end(), pattern, group, match))
+    for match in TOOL_CALL_JSON_RE.finditer(text):
+        if not any(start <= match.start() < end for start, end in xml_spans):
+            candidates.append((match.start(), match.end(), TOOL_CALL_JSON_RE, 0, match))
+    for start, end, pattern, group, match in sorted(candidates, key=lambda row: row[0]):
+        if any(start < prior_end and end > prior_start for prior_start, prior_end in consumed_spans):
+            continue
+        raw_json = match.group(group)
+        if pattern is NAMED_TOOL_CALL_RE:
+            try:
+                arguments = json.loads(raw_json)
+            except ValueError:
+                continue
+            if not isinstance(arguments, dict):
+                continue
+            raw_json = json.dumps({"function": {"name": match.group(1), "arguments": arguments}})
+        call = _parse_tool_call(raw_json, len(extracted) + 1)
+        if call is not None:
+            identity = (call.id, call.function.name, call.function.arguments)
+            if not any((c.id, c.function.name, c.function.arguments) == identity for c in extracted):
                 extracted.append(call)
-            consumed_spans.append((m.start(), m.end()))
-        if extracted:
-            break
+            consumed_spans.append((start, end))
     if not consumed_spans:
         return extracted, text.strip()
 

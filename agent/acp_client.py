@@ -123,6 +123,10 @@ def _build_subprocess_env() -> dict[str, str]:
     # strips Tier-1 secrets (bot tokens, GitHub auth, infra).
     # See #29157.
     env = hermes_subprocess_env(inherit_credentials=True)
+    # An external CLI owns its Python environment. PM's injected dependency path
+    # must not shadow that CLI's SDKs (Vibe and Hermes can require different ACP versions).
+    for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
+        env.pop(key, None)
     env["HOME"] = _resolve_home_dir()
     apply_subprocess_home_env(env)
     return env
@@ -408,7 +412,9 @@ class ACPClient:
                                        allow_tool_requests=bool(tools))
         response_text, reasoning = self._run_prompt(
             prompt_text, timeout_seconds=_effective_timeout(timeout), model=model, allow_tool_requests=bool(tools))
-        tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
+        tool_calls, cleaned_text = (
+            _extract_tool_calls_from_text(response_text) if tools else ([], response_text.strip())
+        )
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
             reasoning_details=None,
@@ -511,10 +517,12 @@ class ACPClient:
                     msg = {**msg, "params": params}
                 text_count = len(text_parts) if text_parts is not None else 0
                 reasoning_count = len(reasoning_parts) if reasoning_parts is not None else 0
-                handled = self._handle_server_message(
-                    msg, process=proc, cwd=self._acp_cwd, text_parts=text_parts,
-                    reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
-                )
+                from tools.approval_context import bounded_approval_deadline
+                with bounded_approval_deadline(session_deadline):
+                    handled = self._handle_server_message(
+                        msg, process=proc, cwd=self._acp_cwd, text_parts=text_parts,
+                        reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
+                    )
                 if text_parts is not None and len(text_parts) > text_count:
                     yield "content", "".join(text_parts[text_count:])
                 if reasoning_parts is not None and len(reasoning_parts) > reasoning_count:
@@ -590,11 +598,11 @@ class ACPClient:
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             request("session/prompt", prompt, text_parts=text_parts, reasoning_parts=reasoning_parts)
-            if self._needs_tool_repair("".join(text_parts)):
+            if allow_tool_requests and self._needs_tool_repair("".join(text_parts)):
                 text_parts.clear()
                 request("session/prompt", self._tool_repair_prompt(prompt),
                         text_parts=text_parts, reasoning_parts=reasoning_parts)
-                if self._needs_tool_repair("".join(text_parts)):
+                if allow_tool_requests and self._needs_tool_repair("".join(text_parts)):
                     raise RuntimeError("ACP agent returned invalid Hermes tool-call markup after correction.")
             return "".join(text_parts), "".join(reasoning_parts)
 
@@ -621,7 +629,8 @@ class ACPClient:
                     if held:
                         continue
                     raw = "".join(text_parts)
-                    boundary = min((i for i in (raw.find("<"), raw.find("{")) if i >= 0), default=len(raw))
+                    boundary = (min((i for i in (raw.find("<"), raw.find("{")) if i >= 0), default=len(raw))
+                                if allow_tool_requests else len(raw))
                     held = boundary < len(raw)
                     safe = raw[:boundary].strip()
                     suffix = safe[len(emitted):]
@@ -633,7 +642,7 @@ class ACPClient:
                     choices=[SimpleNamespace(index=0, delta=delta, finish_reason=None)],
                     model=model_name, usage=None,
                 )
-            if self._needs_tool_repair("".join(text_parts)):
+            if allow_tool_requests and self._needs_tool_repair("".join(text_parts)):
                 text_parts[:] = [emitted + "\n"] if emitted else []
                 # No suspected tool markup has been published: the stream holds it at '<'.
                 for kind, value in request.iter_updates(
@@ -646,9 +655,11 @@ class ACPClient:
                                 role="assistant", content=None, tool_calls=None, reasoning_content=value))],
                             model=model_name, usage=None,
                         )
-                if self._needs_tool_repair("".join(text_parts)):
+                if allow_tool_requests and self._needs_tool_repair("".join(text_parts)):
                     raise RuntimeError("ACP agent returned invalid Hermes tool-call markup after correction.")
-        tool_calls, cleaned_text = _extract_tool_calls_from_text("".join(text_parts))
+        tool_calls, cleaned_text = (
+            _extract_tool_calls_from_text("".join(text_parts)) if allow_tool_requests else ([], "".join(text_parts).strip())
+        )
         if not cleaned_text.startswith(emitted):
             raise RuntimeError("ACP stream prefix differs from normalized final response")
         message = SimpleNamespace(content=cleaned_text[len(emitted):], tool_calls=tool_calls,
@@ -663,8 +674,8 @@ class ACPClient:
 
     @staticmethod
     def _needs_tool_repair(text: str) -> bool:
-        calls, _ = _extract_tool_calls_from_text(text)
-        return not calls and re.search(r"</?(?:tool_call|arguments|\w+_call)\b", text) is not None
+        _, remaining = _extract_tool_calls_from_text(text)
+        return re.search(r"</?(?:tool_call|arguments|\w+_call)\b", remaining) is not None
 
     @staticmethod
     def _tool_repair_prompt(prompt: dict[str, Any]) -> dict[str, Any]:
@@ -730,7 +741,13 @@ class ACPClient:
             return True
         message_id = msg.get("id")
         if method == "session/request_permission":
+            from tools.approval_context import approval_deadline_expired
+            from tools.context import is_interrupted
             outcome = self._permission_outcome(msg.get("params") or {}, allowed=allow_file_requests)
+            if outcome.get("outcome") == "selected" and (
+                self.is_closed or process.poll() is not None or approval_deadline_expired() or is_interrupted()
+            ):
+                outcome = {"outcome": "cancelled"}
             response = _jsonrpc_result(message_id, {"outcome": outcome})
         elif method in _FS_HANDLERS:
             if not allow_file_requests:

@@ -239,7 +239,8 @@ def test_malformed_tool_reply_is_corrected_once_inside_same_acp_session(tmp_path
     command, *args = _server(tmp_path, body)
     client = ACPClient(command=command, args=args, acp_cwd=str(tmp_path))
     reply = client.chat.completions.create(messages=[{"role": "user", "content": "Check available storage"}],
-                                           timeout=30, stream=stream)
+                                           timeout=30, stream=stream,
+                                           tools=[{"type":"function","function":{"name":"terminal"}}])
     if stream:
         chunks = list(reply)
         deltas = [c.choices[0].delta for c in chunks if c.choices]
@@ -285,3 +286,26 @@ def test_native_permission_joins_prior_tool_update_to_id_only_request(tmp_path, 
         assert '"command": "df -h"' in seen[0][1]
     else:
         assert seen == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("text", [
+    '<tool_call>{"function":{"name":"terminal","arguments":{"command":"df -h"}}}</tool_call>',
+    '<terminal_call>{"command":"df -h"}</terminal_call>',
+])
+def test_text_only_response_never_requests_tools_or_protocol_correction(tmp_path, stream, text):
+    # A second prompt would make this fixture fail, not silently authorize a repair.
+    body = _CATALOG_SERVER.replace('"text": "hello"', '"text": ' + repr(text))
+    body = body.replace('elif method == "session/prompt":',
+                        'elif method == "session/prompt":\n        assert not globals().get("prompt_seen")\n'
+                        '        prompt_seen = True')
+    command, *args = _server(tmp_path, body)
+    reply = ACPClient(command=command, args=args, acp_cwd=str(tmp_path)).chat.completions.create(
+        messages=[{"role":"user","content":"write a title"}], timeout=30, stream=stream)
+    if stream:
+        deltas = [c.choices[0].delta for c in reply if c.choices]
+        assert "".join(d.content or "" for d in deltas) == text
+        assert not any(d.tool_calls for d in deltas)
+    else:
+        assert reply.choices[0].message.content == text
+        assert not reply.choices[0].message.tool_calls

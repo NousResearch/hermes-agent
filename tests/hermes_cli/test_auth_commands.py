@@ -886,6 +886,8 @@ def test_auth_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
     assert payload["credential_pool"]["foo"] == []
     assert payload["credential_pool"]["bar"][0]["id"] == "bar-key"
     assert "BAR_API_KEY=bar-env-secret" in (hermes_home / ".env").read_text(encoding="utf-8-sig")
+    assert "env:BAR_API_KEY" in payload["suppressed_sources"]["foo"]  # the alias reload stays empty
+    assert "bar" not in payload["suppressed_sources"]
 
 
 def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):

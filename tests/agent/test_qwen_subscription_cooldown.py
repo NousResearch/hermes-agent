@@ -171,7 +171,7 @@ def _drive_handle_api_error(retry, *, sleeper):
     err = _Err("invalid api key")
     with (
         patch("agent.turn_api_error.recover_before_classification", return_value=(False, None)),
-        patch("tools.interpreter_shutdown.interpreter_shutting_down", return_value=False),
+        patch("agent.interpreter_shutdown.interpreter_shutting_down", return_value=False),
         patch("agent.turn_api_error.classify_api_error", return_value=classified),
         patch("agent.fallback_notice.record_fallback_trigger"),
         patch("agent.turn_api_error.recover_after_classification", return_value=(True, False)),

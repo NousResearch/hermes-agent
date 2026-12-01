@@ -852,7 +852,7 @@ def test_auth_remove_digit_target_is_an_index_not_a_label(tmp_path, monkeypatch)
 
     auth_remove_command(_Args())
 
-    entries = json.loads((tmp_path / "hermes" / "auth.json").read_text())["credential_pool"]["anthropic"]
+    entries = json.loads((tmp_path / "hermes" / "auth.json").read_text(encoding="utf-8-sig"))["credential_pool"]["anthropic"]
     assert [e["label"] for e in entries] == ["2", "2", "99"]
     assert "cred-2" not in {e["id"] for e in entries}
 
@@ -883,7 +883,7 @@ def test_auth_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
 
     auth_remove_command(type("Args", (), {"provider": "foo", "target": "1"})())
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     assert payload["credential_pool"]["foo"] == []
     assert payload["credential_pool"]["bar"][0]["id"] == "bar-key"
     assert "BAR_API_KEY=bar-env-secret" in (hermes_home / ".env").read_text(encoding="utf-8-sig")
@@ -919,7 +919,7 @@ def test_auth_list_alias_filter_shows_the_pool_remove_edits(tmp_path, monkeypatc
     assert f"({listed_first.split()[1]})" in str(refused.value)
     auth_remove_command(type("Args", (), {"provider": "foo", "target": "1"})())
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     remaining = {row["label"] for rows in payload["credential_pool"].values() for row in rows}
     assert listed_first.split()[1] not in remaining
 
@@ -964,7 +964,7 @@ def test_auth_remove_builtin_pool_beside_same_named_custom_provider(tmp_path, mo
     monkeypatch.setattr(sys, "argv", ["hermes", "auth", "remove", "fireworks", "1"])
     main()
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     assert not payload["credential_pool"].get("fireworks")
     assert payload["credential_pool"]["custom:fireworks"][0]["id"] == "c1"
     assert "FIREWORKS_API_KEY" not in (hermes_home / ".env").read_text(encoding="utf-8-sig")
@@ -987,14 +987,14 @@ def test_auth_add_builtin_name_shared_with_a_custom_provider_names_the_custom_sp
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     _write_auth_store(tmp_path, {"version": 1, "providers": {}})
-    (hermes_home / "config.yaml").write_text(custom_config)
+    (hermes_home / "config.yaml").write_text(custom_config, encoding="utf-8")
 
     from hermes_cli.main import main
 
     monkeypatch.setattr(sys, "argv", ["hermes", "auth", "add", "OpenRouter", "--api-key", "sk-proxy", "--label", "p"])
     main()
 
-    pools = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))["credential_pool"]
+    pools = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))["credential_pool"]
     assert [row["label"] for row in pools["openrouter"]] == ["p"]
     assert f'"OpenRouter" is the built-in openrouter provider; {reach}' in capsys.readouterr().err
 
@@ -1023,7 +1023,7 @@ def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatc
 
     _interactive_remove()
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     assert payload["credential_pool"]["foo"] == []
     assert payload["credential_pool"]["bar"][0]["id"] == "bar-key"
 
@@ -1145,7 +1145,7 @@ def test_auth_logout_clears_the_provider_auth_add_accepts_under_that_name(
         "providers": {provider: {"tokens": {"access_token": "a", "refresh_token": "r"}}}})
     custom = (f"custom_providers:\n  - name: {custom_name}\n    base_url: http://127.0.0.1:9/v1\n"
               if custom_name else "")
-    (hermes_home / "config.yaml").write_text(f"{custom}model:\n  provider: {provider}\n")
+    (hermes_home / "config.yaml").write_text(f"{custom}model:\n  provider: {provider}\n", encoding="utf-8")
 
     from hermes_cli.auth import _load_auth_store
     from hermes_cli.main import main

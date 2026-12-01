@@ -228,6 +228,8 @@ def refuse_redacted_config_sets(sets: Mapping[str, Any], read_old: Callable[[], 
 # Unregistered names whose values become HTTP header values and must therefore be ASCII. A bare ``_KEY``
 # suffix is not enough: ``TERMINAL_SSH_KEY`` holds a file path (#159132).
 _HEADER_CREDENTIAL_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
+# DEL plus the line breaks ``str.splitlines`` honours above C0 (NEL, LINE/PARAGRAPH SEPARATOR).
+_UNWRITABLE_CHARS = frozenset("\x7f\x85\u2028\u2029")
 
 
 def _is_ascii_credential_env_name(key: str) -> bool:
@@ -244,11 +246,13 @@ def normalize_env_value_for_write(key: str, value: str) -> str:
     """The form of *value* ``save_env_value`` persists and publishes for *key*.
 
     Every value loses CR/LF (one ``.env`` line per key), NUL (``os.environ`` cannot hold it, #55335) and
-    the other C0 controls but TAB, plus DEL (an ESC typed at a Windows prompt, #40840). A credential also
-    loses TAB, then non-ASCII with a warning; any other value keeps TAB and Unicode (paths, display names,
-    #159132). A redaction mask is refused before the ASCII strip could disguise it."""
+    the other C0 controls but TAB, plus DEL (an ESC typed at a Windows prompt, #40840), and the Unicode line
+    breaks NEL/LS/PS (``load_env`` splits lines on them, so the rest of the value would not read back). A
+    credential also loses TAB, then non-ASCII with a warning; any other value keeps TAB and Unicode (paths,
+    display names, #159132). A redaction mask is refused before the ASCII strip could disguise it."""
     credential = _is_ascii_credential_env_name(key)
-    value = "".join(ch for ch in value if (ch >= " " or (ch == "\t" and not credential)) and ch != "\x7f")
+    value = "".join(ch for ch in value if (ch >= " " or (ch == "\t" and not credential))
+                    and ch not in _UNWRITABLE_CHARS)
     refuse_redacted_env_value(key, value)
     return _check_non_ascii_credential(key, value) if credential else value
 

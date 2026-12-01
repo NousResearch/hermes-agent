@@ -19,7 +19,7 @@ def test_save_env_value_drops_only_what_each_value_cannot_hold(tmp_path):
             os.environ.pop(key, None)
         save_env_value("OPENAI_API_KEY", "sk-\x00live\tkey\x7f\nnextʋ\r")
         save_env_value("TERMINAL_SSH_KEY", ssh_path)
-        save_env_value("HERMES_SIGNAL_NAME", "Jö\x00rg")
+        save_env_value("HERMES_SIGNAL_NAME", "Jö\x00r\u2028g\x85\u2029")
         save_env_value("MCP_HEADER_TEMPLATE", "name\tvalue")
         save_env_value("SEARXNG_URL", "\x1bhttp://localhost:8888")
 

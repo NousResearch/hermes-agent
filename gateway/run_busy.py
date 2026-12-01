@@ -590,7 +590,7 @@ class GatewayBusySessionMixin:
             from gateway.inbound_reply_context import reply_pointer
             pointer = reply_pointer(
                 event.reply_to_text,
-                own_message=bool(getattr(event, "reply_to_is_own", False)),
+                own_message=bool(getattr(event, "reply_to_is_own_message", False)),
                 replied_to=(source.platform, source.chat_id, getattr(event, "reply_to_message_id", None)),
             )
             text = f"{pointer}\n{text}"

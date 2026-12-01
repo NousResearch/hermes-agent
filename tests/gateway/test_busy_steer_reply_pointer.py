@@ -20,7 +20,8 @@ def test_steer_text_with_origin_prepends_reply_pointer():
         source=src,
         reply_to_text="Deploy to staging?",
         reply_to_message_id="m42",
+        reply_to_is_own_message=True,
     )
     out = runner._steer_text_with_origin(ev.text, ev)
-    assert '[Replying to: "Deploy to staging?"]' in out
+    assert '[Replying to your previous message: "Deploy to staging?"]' in out
     assert "yes, do that" in out

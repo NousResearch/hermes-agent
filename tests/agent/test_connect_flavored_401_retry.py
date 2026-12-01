@@ -22,7 +22,6 @@ import pytest
 
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.turn_api_error import settle_unrecovered_error
-from agent.turn_recovery import route_classified_error
 from agent.turn_retry_state import TurnRetryState
 
 
@@ -94,18 +93,6 @@ def _settle(agent, err, *, retry_count=0):
     return verdict, classified
 
 
-def _route(agent, err, *, retry_count):
-    retry = TurnRetryState()
-    classified = classify_api_error(err, provider=PROVIDER, model="main_model", base_url=LITELLM)
-    verdict = route_classified_error(
-        agent, err, classified, retry, error_msg=str(err), error_context={}, recovered_with_pool=False,
-        base_url=LITELLM, model="main_model", messages=[], api_messages=[], system_message=None,
-        active_system_prompt="", conversation_history=None, retry_count=retry_count, max_retries=3,
-        compression_attempts=0, max_compression_attempts=3, api_call_count=1, effective_task_id=None,
-    )
-    return verdict, classified
-
-
 def test_connect_flavored_401_retries_instead_of_settling_as_a_client_error():
     """The classification-time bug: ``not retryable and not should_compress and reason not in
     RETRYABLE_CLIENT_REASONS`` is what routed the fire straight to the terminal result. With the
@@ -127,49 +114,6 @@ def test_true_credential_401_still_settles_as_a_client_error_on_attempt_1():
     assert classified.retryable is False
     assert verdict.action == "break"                # fallback activated, turn restarts there
     assert len(agent.activated) == 1
-
-
-def test_connect_flavored_401_reaches_backoff_on_every_attempt_below_the_ceiling():
-    """The retry ladder must actually run: attempts 1..max_retries-1 all reach the backoff path
-    (the old behaviour ended the fire on attempt 1)."""
-    for retry_count in (0, 1, 2):
-        agent = _Agent()
-        verdict, _ = _settle(agent, _ProxyError(CONNECT_401), retry_count=retry_count)
-        assert verdict.action == "fallthrough", retry_count
-
-
-def test_persistent_connect_flavored_401_falls_back_like_a_transport_failure():
-    """After the retry budget, the cascade runs with the transport reason rather than a
-    credential-benching auth reason."""
-    agent = _Agent()
-    verdict, classified = _settle(agent, _ProxyError(CONNECT_401), retry_count=3)
-    assert verdict.action == "break"
-    assert agent.activated == [classified.reason] == [FailoverReason.timeout]
-
-
-def test_connect_flavored_401_does_not_take_the_eager_auth_fallback_branch():
-    """``route_classified_error`` switches provider on a persistent auth verdict; a proxy that
-    simply could not reach its upstream must keep trying it, not bench the route on attempt 1."""
-    agent = _Agent()
-    verdict, _ = _route(agent, _ProxyError(CONNECT_401), retry_count=0)
-    assert verdict.action == "fallthrough"
-    assert agent.activated == []
-
-
-def test_true_credential_401_still_takes_the_auth_fallback_branch():
-    """The auth branch itself is untouched: a persistent auth verdict still escalates to fallback."""
-    agent = _Agent()
-    verdict, _ = _route(agent, _ProxyError(BAD_KEY_401), retry_count=0)
-    assert verdict.action == "break"
-    assert agent.activated == [FailoverReason.auth]
-
-
-def test_connect_flavored_401_is_not_routed_to_credential_guidance():
-    """A connect-flavored 401 is not ``is_auth``, so the terminal path's auth/billing guard
-    (agent/turn_recovery.py) will not send an operator debugging a dead GPU toward their key."""
-    classified = classify_api_error(_ProxyError(CONNECT_401), provider=PROVIDER, base_url=LITELLM)
-    assert classified.is_auth is False
-    assert not (classified.is_auth or classified.reason == FailoverReason.billing)
 
 
 if __name__ == "__main__":

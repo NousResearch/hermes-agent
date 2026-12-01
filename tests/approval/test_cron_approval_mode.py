@@ -12,11 +12,15 @@ from approval.context import _get_cron_approval_mode
 @pytest.fixture(autouse=True)
 def _clear_approval_state():
     approval_module._permanent_approved.clear()
+    # The consecutive-denial tally is process-local session state; leaking it between tests
+    # makes a breaker test inherit another test's streak (same session key).
+    approval_module._denial_tally.clear()
     approval_module.clear_session("default")
     approval_module.clear_session("test-session")
     reset_session_vars()
     yield
     approval_module._permanent_approved.clear()
+    approval_module._denial_tally.clear()
     approval_module.clear_session("default")
     approval_module.clear_session("test-session")
     reset_session_vars()
@@ -349,3 +353,130 @@ class TestCronWithGatewayOrigin:
                 assert result.get("status") != "approval_required"
         finally:
             clear_session_vars(tokens)
+
+# ---------------------------------------------------------------------------
+# Consecutive-denial breaker in unattended deny mode
+# ---------------------------------------------------------------------------
+
+class TestUnattendedDenialBreaker:
+    """A refused command must count toward the denial breaker, or an unattended run has no
+    stop signal and keeps retrying variations of the same operation.
+
+    2026-12-01 incident: a cron review job whose only tool call was refused repeated the
+    refusal 849 times in 14 minutes. Every repeat replayed the whole context, so each call
+    grew by ~5,600 tokens, tripped the provider's long-context tier, and drained a fallback
+    model's balance to zero before anything ended the run.
+    """
+
+    @staticmethod
+    def _guarded(monkeypatch, command="rm -rf /tmp/stuff"):
+        monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+        monkeypatch.delenv("HERMES_INTERACTIVE", raising=False)
+        monkeypatch.delenv("HERMES_GATEWAY_SESSION", raising=False)
+        monkeypatch.delenv("HERMES_EXEC_ASK", raising=False)
+        monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+        from unittest.mock import patch as mock_patch
+        with mock_patch("approval.context._get_cron_approval_mode", return_value="deny"):
+            return check_all_command_guards(command, "local")
+
+    def test_repeated_denials_trip_the_breaker(self, monkeypatch):
+        """After denial_breaker_threshold consecutive refusals the message tells the agent to stop."""
+        from unittest.mock import patch as mock_patch
+        with mock_patch("approval.context._get_approval_config",
+                        return_value={"denial_breaker_threshold": 3}):
+            first = self._guarded(monkeypatch)
+            second = self._guarded(monkeypatch)
+            third = self._guarded(monkeypatch)
+
+        for result in (first, second, third):
+            assert result["approved"] is False
+            assert "BLOCKED" in result["message"]
+        assert "CIRCUIT BREAKER" not in first["message"]
+        assert "CIRCUIT BREAKER" not in second["message"]
+        assert "CIRCUIT BREAKER" in third["message"]
+        assert "STOP attempting variations" in third["message"]
+
+    def test_a_hardline_refusal_counts_too(self, monkeypatch):
+        """The floor gate returns before _unattended_deny, so it must feed the breaker itself."""
+        from unittest.mock import patch as mock_patch
+        with mock_patch("approval.context._get_approval_config",
+                        return_value={"denial_breaker_threshold": 2}):
+            first = self._guarded(monkeypatch, command="rm -rf /")
+            second = self._guarded(monkeypatch, command="rm -rf /")
+
+        assert first["approved"] is False and second["approved"] is False
+        assert "hardline" in first["message"].lower()
+        assert "CIRCUIT BREAKER" not in first["message"]
+        assert "CIRCUIT BREAKER" in second["message"]
+
+    def test_an_unreadable_payload_counts_too(self, monkeypatch):
+        """Same for the scan-incomplete gate: no human is present, so a retry loops identically."""
+        from unittest.mock import patch as mock_patch
+        from approval.detection.patterns import _PARSER_LIMIT_DESCRIPTION  # noqa: F401  (documents intent)
+        oversized = "echo " + "a" * 600_000
+        with mock_patch("approval.context._get_approval_config",
+                        return_value={"denial_breaker_threshold": 2}):
+            first = self._guarded(monkeypatch, command=oversized)
+            second = self._guarded(monkeypatch, command=oversized)
+
+        assert first["approved"] is False and second["approved"] is False
+        assert "CIRCUIT BREAKER" not in first["message"]
+        assert "CIRCUIT BREAKER" in second["message"]
+
+    def test_breaker_text_names_no_unavailable_action(self, monkeypatch):
+        """The smart-gate wording names a reviewer and /approve; a cron run has neither."""
+        from unittest.mock import patch as mock_patch
+        with mock_patch("approval.context._get_approval_config",
+                        return_value={"denial_breaker_threshold": 1}):
+            result = self._guarded(monkeypatch)
+
+        assert "CIRCUIT BREAKER" in result["message"]
+        assert "security reviewer" not in result["message"]
+        assert "/approve" not in result["message"]
+        assert "nobody is present to approve" in result["message"]
+
+    def test_breaker_can_be_disabled(self, monkeypatch):
+        """approvals.denial_breaker_threshold <= 0 keeps the old plain-block behavior."""
+        from unittest.mock import patch as mock_patch
+        with mock_patch("approval.context._get_approval_config",
+                        return_value={"denial_breaker_threshold": 0}):
+            for _ in range(5):
+                result = self._guarded(monkeypatch)
+
+        assert result["approved"] is False
+        assert "CIRCUIT BREAKER" not in result["message"]
+
+    def test_allowed_command_resets_the_streak(self, monkeypatch):
+        """A command the guard lets through means progress, so the next refusal starts at one."""
+        from unittest.mock import patch as mock_patch
+        with mock_patch("approval.context._get_approval_config",
+                        return_value={"denial_breaker_threshold": 2}):
+            self._guarded(monkeypatch)
+            safe = self._guarded(monkeypatch, command="echo hello")
+            after = self._guarded(monkeypatch)
+
+        assert safe["approved"] is True
+        assert after["approved"] is False
+        assert "CIRCUIT BREAKER" not in after["message"]
+
+    def test_streak_is_per_session(self, monkeypatch):
+        """One exhausted cron job must not trip the breaker for a different session key."""
+        from unittest.mock import patch as mock_patch
+        from approval.context import _approval_session_key
+        with mock_patch("approval.context._get_approval_config",
+                        return_value={"denial_breaker_threshold": 2}):
+            token = _approval_session_key.set("cron-run-a")
+            try:
+                self._guarded(monkeypatch)
+                tripped = self._guarded(monkeypatch)
+            finally:
+                _approval_session_key.reset(token)
+            token = _approval_session_key.set("cron-run-b")
+            try:
+                other = self._guarded(monkeypatch)
+            finally:
+                _approval_session_key.reset(token)
+
+        assert "CIRCUIT BREAKER" in tripped["message"]
+        assert other["approved"] is False
+        assert "CIRCUIT BREAKER" not in other["message"]

@@ -26,12 +26,18 @@ import { $gatewayReadyAt } from './live-sync'
 import { clearFreeTierIntro } from './onboarding'
 import { $decideExit } from './onboarding-intro'
 import { $onboardingPhase } from './onboarding-phase'
-import { markOnboardingDecided, ONBOARDING_DECIDE_OFFER_MS, setOnboardingSurfaceActive } from './onboarding-presence'
+import {
+  markOnboardingDecided,
+  ONBOARDING_DECIDE_OFFER_MS,
+  resetOnboardingDecided,
+  setOnboardingSurfaceActive
+} from './onboarding-presence'
 import { $onboardingSession } from './onboarding-session'
 import { ensureGatewayProfile, newSessionInProfile } from './profile'
 import { $connection, $gatewayState, $selectedStoredSessionId } from './session'
 import { requestForOwnedSession } from './session-states'
 import { dropSetupBeat } from './setup-beat'
+import { hasSetupGuideDecision } from './setup-guide'
 import { $setupGuideOnboarding } from './shell-policy'
 
 export type OnboardingRequest = <T = unknown>(
@@ -266,12 +272,19 @@ export function decideOnboarding(
   return decision
 }
 
+export function resetPendingOnboardingDecision(): void {
+  if (decision === null && !hasSetupGuideDecision()) {
+    resetOnboardingDecided()
+  }
+}
+
 async function readAndStart(
   request: OnboardingRequest,
   resume: OnboardingResume,
   options?: StartOptions
 ): Promise<void> {
   const currentMode = modeGeneration
+  resetOnboardingDecided()
   // Continue on the boot overlay released this launch: a late answer opens nothing, and onboarding
   // stays due on the backend for the next launch or Settings' Run onboarding again.
   let released = false

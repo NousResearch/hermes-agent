@@ -63,7 +63,7 @@ class _BoundedOutputCollector:
             return
         try:
             if self._spill_fh is None:
-                from tools.spill_safety import ensure_spill_dir, open_exclusive
+                from utils.spill_safety import ensure_spill_dir, open_exclusive
                 # Raw pre-redaction output: private perms + symlink-refusing
                 # exclusive create (a planted link must fail, never redirect).
                 ensure_spill_dir(self._spill_path.parent, private=True)

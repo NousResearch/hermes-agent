@@ -2869,7 +2869,7 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
         "GitHub Token", "https://github.com/settings/tokens"),
     # ── Bundled skills (opt-in) ── category="skill" (not "tool") so the sandbox env blocklist in
     # terminal_backends/local.py does NOT rewrite them; skills need them passed through to curl
-    # via tools/env_passthrough.py.
+    # via terminal_backends/env_passthrough.py.
     "NOTION_API_KEY": _skill("Notion integration token (used by the Teams meeting pipeline's Notion sink)",
         "Notion API key", "https://www.notion.so/my-integrations"),
     "LINEAR_API_KEY": _skill("Linear personal API key (used by the `linear` skill)",

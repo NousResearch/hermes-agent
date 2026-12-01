@@ -540,7 +540,7 @@ _TURN_PROCESS_EPOCH_COUNTER = itertools.count(1)
 def _publish_turn_process_ownership(agent: Any, task_id: str) -> None:
     """Snapshot the process baseline and claim the task_id's epoch — the single place every
     API-server agent lifecycle records turn ownership (marker names cannot drift)."""
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     with _TURN_PROCESS_EPOCH_LOCK:
         epoch = next(_TURN_PROCESS_EPOCH_COUNTER)
         _TURN_PROCESS_EPOCHS[task_id] = epoch
@@ -1180,7 +1180,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         process_depth = 0
         active_delegations = 0
         with suppress(Exception):
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             process_depth = process_registry.completion_queue.qsize()
         with suppress(Exception):
             from agent.subagents.background import active_count

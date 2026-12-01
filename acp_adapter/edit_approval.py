@@ -74,7 +74,7 @@ def _required_path(arguments: dict[str, Any]) -> str:
     path = str(arguments.get("path") or "")
     if not path:
         raise ValueError("path required")
-    from tools.file_tools_paths import _resolve_path_for_task
+    from terminal_backends.workspace_paths import _resolve_path_for_task
     return str(_resolve_path_for_task(path))
 
 

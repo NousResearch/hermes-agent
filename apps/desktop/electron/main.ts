@@ -419,14 +419,14 @@ import { loginFlightKey, OauthLoginFlights } from './oauth-login-flights'
 import { startOauthLoginWindow } from './oauth-login-window'
 import { isExpectedOauthNavigationAbort } from './oauth-navigation'
 import { serializeJsonBody, setJsonRequestHeaders } from './oauth-net-request'
-import { LEGACY_OAUTH_PARTITION, resolveOauthPartition } from './oauth-partition'
+import { LEGACY_OAUTH_PARTITION, legacyJarHostShared, resolveOauthPartition } from './oauth-partition'
 import {
   canShowInteractiveOauthLogin,
   mintGatewayWsTicket as mintOauthGatewayWsTicket,
   requestWithOauthFallback,
-  retryCookie401WithLogin,
   withoutInteractiveOauthLogin
 } from './oauth-rest-request'
+import { requestWithSessionCookieRecovery, type SessionCookieOwner } from './oauth-session-recovery'
 import { wireOauthSessionResponse } from './oauth-session-response'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
 import {
@@ -6807,8 +6807,10 @@ function resolveOauthPartitionForUrl(url, { connectionId = '', pendingAuthMode =
 }
 
 function getOauthSessionForUrl(url, { connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}) {
-  const partition = resolveOauthPartitionForUrl(url, { connectionId, pendingAuthMode, pendingKind })
+  return oauthSessionForPartition(resolveOauthPartitionForUrl(url, { connectionId, pendingAuthMode, pendingKind }))
+}
 
+function oauthSessionForPartition(partition) {
   if (partition === OAUTH_SESSION_PARTITION) {
     return getOauthSession()
   }
@@ -6981,11 +6983,14 @@ async function hasLiveOauthSession(baseUrl) {
   return readLive()
 }
 
+// Addresses outside the connection list that keep cookies in the legacy jar.
+const oauthSharedUrls = () => [resolvePortalBaseUrl(), ...connectionConfigUrls(readDesktopConnectionConfig())]
+
 const clearRemovedOauthJars = createRemovedConnectionCookieCleaner({
   sessionFor: partition => (partition === OAUTH_SESSION_PARTITION ? getOauthSession() : app.isReady() ? session.fromPartition(partition) : null),
   clearMirror: (partition, url) => remoteSessionCookies.clear(partition, url),
   v1RemoteUrl: () => readDesktopConnectionConfig()?.remote?.url,
-  sharedUrls: () => [resolvePortalBaseUrl(), ...connectionConfigUrls(readDesktopConnectionConfig())]
+  sharedUrls: oauthSharedUrls
 })
 
 async function clearOauthSession(baseUrl) {
@@ -7079,29 +7084,29 @@ function openOauthLoginWindow(
 // JSON request routed through the OAuth session partition so the HttpOnly
 // session cookie is attached automatically by Electron's net stack. Used for
 // authed REST against a gated gateway, including minting WS tickets.
-//
 // #61457: the partition's Chromium jar is not a reliable cookie source — it can
 // drop the `hermes_session*` cookies (Windows %3A profile folders, lazy
-// hydration, flush races) and `useSessionCookies: true` then intermittently
-// omits the cookie → 401 `no_cookie` right after a successful sign-in. Two
-// mitigations, both keyed by the request's resolved OAuth partition + origin
-// (the same owner the jar itself is scoped to, so same-origin gateways on
-// separate jars stay separate here too):
-//   1. an explicit `Cookie` header built from the in-memory session-cookie
-//      mirror (remote-session-cookies.ts) — an explicit header bypasses the
-//      network stack's jar lookup entirely, and every `Set-Cookie` observed
-//      here (and in the login window) feeds the mirror back; and
-//   2. one forced silent re-login + single retry when the gateway still
-//      answers 401 — ONLY when shouldReplayAfterCookie401 holds: the 401 is
-//      the auth gate's pre-handler refusal AND the operation is idempotent or
-//      vouched replay-safe (`options.replayOn401`). Anything else keeps the
-//      no-replay rule of requestWithOauthFallback.
+// hydration, flush races), and the request then 401s `no_cookie` right after a
+// successful sign-in. Two mitigations, both keyed by the OAuth partition +
+// origin each attempt resolves for itself (the owner the jar is scoped to):
+//   1. an explicit `Cookie` header from the in-memory session-cookie mirror
+//      (remote-session-cookies.ts), which bypasses the jar lookup; every
+//      `Set-Cookie` seen here and in the login window feeds the mirror; and
+//   2. one silent re-login + single retry on a gate 401, ONLY when
+//      shouldReplayAfterCookie401 holds (oauth-session-recovery.ts).
 function fetchJsonViaOauthSession(url, options: any = {}) {
-  const partition = resolveOauthPartitionForUrl(url)
+  // The jar owner right now: one registry read names the partition and its session.
+  const owner = () => {
+    const partition = resolveOauthPartitionForUrl(url)
+    const sess = oauthSessionForPartition(partition)
 
-  const attempt = (): Promise<unknown> =>
+    return { jar: sess?.cookies, partition, sess }
+  }
+
+  const attempt = (noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void): Promise<unknown> =>
     new Promise((resolve, reject) => {
-      const sess = getOauthSessionForUrl(url)
+      const own = owner()
+      const { partition, sess } = own
 
       if (!sess) {
         reject(new Error('OAuth session partition is unavailable.'))
@@ -7144,9 +7149,14 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
       // Cookie header still wins, and the mirror never clobbers intent.
       const mirroredCookies = remoteSessionCookies.cookieHeaderFor(partition, url)
 
-      if (mirroredCookies && headerBag.Cookie === undefined && headerBag.cookie === undefined) {
-        headerBag.Cookie = mirroredCookies
+      const explicit = headerBag.Cookie === undefined && headerBag.cookie === undefined ? mirroredCookies || '' : ''
+
+      if (explicit) {
+        headerBag.Cookie = explicit
       }
+
+      // The recovery deletes from the jar and the mirror this attempt used.
+      noteSent(explicit, own)
 
       for (const [name, value] of Object.entries(headerBag)) {
         request.setHeader(name, String(value))
@@ -7192,32 +7202,22 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
       request.end()
     })
 
-  return attempt().catch(async error => {
-    const origin = new URL(url).origin
-
-    return retryCookie401WithLogin(error, options, {
-      // One burst shares one clear: a joiner must not wipe the mirror the
-      // running window is about to fill.
-      clearCookies: () => {
-        if (!oauthLoginFlights.isRunning(loginFlightKey(partition, origin))) {
-          remoteSessionCookies.clear(partition, url)
-        }
-      },
-      login: async () => {
-        try {
-          // A refused request is never a user gesture: try the hidden
-          // auto-SSO, and on failure leave the 401 to the app's own "Sign in"
-          // surface instead of opening a window nobody asked for.
-          await openOauthLoginWindow(origin, { silent: true, background: true })
-        } catch (reloginError) {
-          rememberLog(
-            `Remote session re-login after 401 failed for ${new URL(url).host}: ${reloginError?.message || reloginError}`
-          )
-          throw reloginError
-        }
-      },
-      retry: attempt
-    })
+  return requestWithSessionCookieRecovery(url, options, {
+    attempt,
+    log: rememberLog,
+    // A refused request is never a user gesture: try the hidden auto-SSO, and
+    // on failure leave the 401 to the app's own "Sign in" surface instead of
+    // opening a window nobody asked for.
+    login: origin => openOauthLoginWindow(origin, { silent: true, background: true }),
+    hostShared: (jar, at) =>
+      jar === OAUTH_SESSION_PARTITION &&
+      legacyJarHostShared(at, readDesktopConnectionsRegistry(), {
+        v1RemoteUrl: readDesktopConnectionConfig()?.remote?.url,
+        sharedUrls: oauthSharedUrls()
+      }),
+    loginRunning: (jar, origin) => oauthLoginFlights.isRunning(loginFlightKey(jar, origin)),
+    mirror: remoteSessionCookies,
+    owner
   })
 }
 

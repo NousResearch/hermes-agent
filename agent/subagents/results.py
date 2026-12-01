@@ -181,7 +181,7 @@ def _spill_summary_to_file(task_index: int, summary: str) -> Optional[str]:
         cache_dir = get_hermes_dir("cache/delegation", "delegation_cache")
         cache_dir.mkdir(parents=True, exist_ok=True)
         path = cache_dir / f"subagent-summary-{task_index}-{_dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.txt"
-        from tools.spill_safety import write_text_exclusive
+        from utils.spill_safety import write_text_exclusive
         # Exclusive symlink-refusing create; not private because cache/delegation is bind-mounted read-only into
         # remote backends whose container UID must be able to read it.
         # ``summary`` is already the forced, structure-preserving projection (_trim_summary_with_footer); a
@@ -204,7 +204,7 @@ def _trim_summary_with_footer(summary: str, cap: int, task_index: int) -> tuple[
     spill_path = _spill_summary_to_file(task_index, forced)
     if spill_path:
         # Agent-visible path: the parent's read_file runs inside the active backend (#81984, #77015).
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         spill_path = to_agent_visible_cache_path(spill_path)
     model_text = _head_tail_with_footer(str(summary), cap, spill_path)
     return parent_copy(model_text, _head_tail_with_footer(forced, cap, spill_path)), spill_path

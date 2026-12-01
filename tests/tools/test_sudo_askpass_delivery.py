@@ -19,8 +19,9 @@ from pathlib import Path
 import pytest
 
 from tests.waiting import wait_until
-from tools import terminal_tool, terminal_tool_sudo
-from tools import terminal_tool_sudo_askpass as askpass
+from tools import terminal_tool
+from terminal_backends import sudo as terminal_tool_sudo
+from terminal_backends import sudo_askpass as askpass
 from terminal_backends.environment import BaseEnvironment
 
 PW = "synthetic-pw-7"

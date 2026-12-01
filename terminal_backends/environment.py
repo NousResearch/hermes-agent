@@ -34,7 +34,7 @@ from terminal_backends.environment_session_env import (
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
-from tools.terminal_tool_sudo_askpass import fill_timeout_token, sudo_askpass_supported_once
+from terminal_backends.sudo_askpass import fill_timeout_token, sudo_askpass_supported_once
 from utils import atomic_json_write, env_var_enabled, file_signature, read_json_or_empty
 
 logger = logging.getLogger(__name__)
@@ -424,7 +424,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         try:
             from agent.secret_scope import is_multiplex_active
             if is_multiplex_active():
-                from tools.env_passthrough import get_all_passthrough
+                from terminal_backends.env_passthrough import get_all_passthrough
                 names = (*get_all_passthrough(), *self._additional_profile_scoped_passthrough_names())
                 self._snapshot_passthrough_names.update(
                     name for name in names if isinstance(name, str) and _SHELL_ENV_NAME_RE.fullmatch(name))
@@ -774,7 +774,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # Guard against the `A && B &` subshell-wait trap by default; callers
         # that already produce shell-safe wrappers (spawn_via_env) pass False.
         if rewrite_compound_background:
-            from tools.terminal_tool_sudo import _rewrite_compound_background
+            from terminal_backends.sudo import _rewrite_compound_background
             exec_command = _rewrite_compound_background(exec_command)
         effective_timeout = timeout or self.timeout
         exec_command = fill_timeout_token(exec_command, effective_timeout)
@@ -927,8 +927,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         """Rewrite sudo for an askpass helper or a piped password (untouched under NOPASSWD) and
         apply the macOS ``open`` raise-ladder (no-op off Darwin) so opened files come to the front."""
         from terminal_backends.sudo_password_note import note_sudo_password_sent
-        from tools.terminal_tool_macos_open import _transform_macos_open_command
-        from tools.terminal_tool_sudo import _transform_sudo_command
+        from terminal_backends.macos_open import _transform_macos_open_command
+        from terminal_backends.sudo import _transform_sudo_command
         prepared = _transform_sudo_command(
             _transform_macos_open_command(command),
             sudo_nopasswd_check=self._sudo_nopasswd_works,

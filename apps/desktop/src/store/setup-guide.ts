@@ -8,7 +8,12 @@ import { activeGateway, requestGatewayForAgent } from './gateway'
 import { $gatewayReadyAt } from './live-sync'
 import { clearFreeTierIntro, dismissFirstRunOnboarding } from './onboarding'
 import { $setupGuidePhase } from './onboarding-phase'
-import { markOnboardingDecided, ONBOARDING_DECIDE_OFFER_MS, setOnboardingSurfaceActive } from './onboarding-presence'
+import {
+  markOnboardingDecided,
+  ONBOARDING_DECIDE_OFFER_MS,
+  resetOnboardingDecided,
+  setOnboardingSurfaceActive
+} from './onboarding-presence'
 import { captureOnboardingScope, type OnboardingScope } from './onboarding-scope'
 import { $setupGuideOnboarding } from './shell-policy'
 
@@ -274,7 +279,12 @@ export function decideOnboarding(request: OnboardingRequest, revisit = false): P
   return decision
 }
 
+export function hasSetupGuideDecision(): boolean {
+  return decision !== null
+}
+
 async function readAndStart(request: OnboardingRequest, scope = captureOnboardingScope()): Promise<void> {
+  resetOnboardingDecided()
   const current = ++generation
   const pinned = pinRequest(request, scope)
   let released = false

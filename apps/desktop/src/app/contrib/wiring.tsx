@@ -20,8 +20,6 @@ import { ExternalOpenFailedDialog } from '@/components/external-open-failed-dial
 import { FindBar } from '@/components/find-bar'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
 import { NotificationStack } from '@/components/notifications'
-import { leaveIntro } from '@/components/onboarding/first-run/intro'
-import { firstRunIntro } from '@/components/onboarding/first-run/kickoff'
 import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
@@ -44,13 +42,6 @@ import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, shownInMode } from '@/store/interface-mode'
 import { $pinnedSessionIds, pinSession, restoreWorktree, unpinSession } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
-import { markOnboardingDecided } from '@/store/onboarding-presence'
-import {
-  $onboardingChatOpener,
-  decideOnboarding,
-  type OnboardingRequest,
-  type OnboardingResume
-} from '@/store/onboarding-run'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
 import { $previewTarget } from '@/store/preview'
 import {
@@ -88,12 +79,10 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
-import { decideOnboarding as decideSetupGuide } from '@/store/setup-guide'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
-import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { armWakeWord, stopClientCapture } from '@/store/wake-word'
-import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
+import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -189,6 +178,7 @@ import {
 } from './hooks/use-background-sync'
 import { useDesktopIntegrations } from './hooks/use-desktop-integrations'
 import { useDesktopMetrics } from './hooks/use-desktop-metrics'
+import { useFirstRunOnboarding } from './hooks/use-first-run-onboarding'
 import { useNewProjectSessionRequest } from './hooks/use-new-project-session-request'
 import { usePetBridge } from './hooks/use-pet-bridge'
 import { PreviewSigninsBoot } from './hooks/use-preview-signins-boot'
@@ -229,38 +219,6 @@ function useRouteRequestNavigation(navigate: ReturnType<typeof useNavigate>): vo
     routeRequestSeenRef.current = routeRequest.seq
     navigate(routeRequest.path)
   }, [navigate, routeRequest])
-}
-
-// Both modes own their decision promise; a live toggle re-reads without deleting a classic chat.
-function useFirstRunOnboarding(request: OnboardingRequest, open: OnboardingResume, gatewayOpen: boolean): void {
-  const setupGuide = useStore($setupGuideOnboarding)
-  const lastMode = useRef<boolean | null>(null)
-  // eslint-disable-next-line no-restricted-syntax -- previous processed mode detects transitions; never read as current state
-  useEffect(() => {
-    if (!isMainWindow()) {
-      markOnboardingDecided()
-    } else if (gatewayOpen) {
-      const switched = lastMode.current !== null && lastMode.current !== setupGuide
-      lastMode.current = setupGuide
-
-      if (setupGuide) {
-        leaveIntro()
-        void decideSetupGuide(request, switched)
-      } else {
-        void decideOnboarding(request, open, { intro: firstRunIntro(), freshLaunch: !switched }, switched)
-      }
-    }
-  }, [gatewayOpen, open, request, setupGuide])
-
-  useEffect(() => {
-    if (!isMainWindow()) {
-      return
-    }
-
-    $onboardingChatOpener.set(open)
-
-    return () => $onboardingChatOpener.set(null)
-  }, [open])
 }
 
 /** The redesign's status bar: its toggle always, and the statusbar's data only while it is open (the
@@ -321,7 +279,6 @@ function useStatusbarSurfaces(
     [actions, agentsOpen, chatOpen, commandCenterOpen, renderStatusbar]
   )
 }
-
 // Recovery actions raised by toast buttons (Restart Hermes, Open Billing, cron
 // review) fire from stores with no router context. Each counter is
 // consumed here: the ref skips the initial mount value, and only a fresh

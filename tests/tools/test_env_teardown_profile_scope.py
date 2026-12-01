@@ -17,7 +17,7 @@ from hermes_constants import get_hermes_home, reset_hermes_home_override, set_he
 from terminal_backends.environment import BaseEnvironment
 from terminal_backends.modal import ModalEnvironment
 from terminal_backends.vercel_sandbox import VercelSandboxEnvironment
-from tools.terminal_tool_lifecycle import _cleanup_env, _evict_environment_for_task, _teardown_env
+from terminal_backends.lifecycle import _cleanup_env, _evict_environment_for_task, _teardown_env
 
 
 class _RecordingEnv(BaseEnvironment):

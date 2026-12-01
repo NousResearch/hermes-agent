@@ -180,7 +180,7 @@ class TestAdapterCapabilityFlag:
 class TestTerminalNotifyGate:
     @pytest.fixture(autouse=True)
     def _clean_watchers(self):
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         process_registry.pending_watchers = []
         yield
@@ -194,7 +194,7 @@ class TestTerminalNotifyGate:
         )
 
     def test_api_server_skips_watcher_and_notes(self):
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         tokens = set_session_vars(
             platform="api_server", chat_id="s1", session_key="s1", async_delivery=False

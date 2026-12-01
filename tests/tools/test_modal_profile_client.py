@@ -179,7 +179,7 @@ def test_backend_selection_agrees_with_the_constructor_for_a_routed_profile(
     """A host ``~/.modal.toml`` login never makes direct Modal look available for a routed profile
     the constructor would then refuse: selection, status and construction share one answer."""
     from agent.runtime_scope import bind_profile_scope
-    from tools.terminal_tool_backends import _get_modal_backend_state
+    from terminal_backends.backends import _get_modal_backend_state
     from tools.tool_backend_helpers import has_direct_modal_credentials
 
     modal_env, calls = modal_sdk
@@ -199,7 +199,7 @@ def test_backend_selection_agrees_with_the_constructor_for_a_routed_profile(
 
 def test_routed_direct_mode_refusal_names_the_profile_tokens(profiles, tmp_path, monkeypatch):
     from agent.runtime_scope import bind_profile_scope
-    from tools.terminal_tool_backends import _get_modal_backend_state, _modal_unavailable_reason
+    from terminal_backends.backends import _get_modal_backend_state, _modal_unavailable_reason
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)  # Windows reads USERPROFILE, not HOME
@@ -212,7 +212,7 @@ def test_routed_direct_mode_refusal_names_the_profile_tokens(profiles, tmp_path,
 
 
 def test_single_profile_direct_mode_refusal_is_unchanged(tmp_path, monkeypatch):
-    from tools.terminal_tool_backends import _get_modal_backend_state, _modal_unavailable_reason
+    from terminal_backends.backends import _get_modal_backend_state, _modal_unavailable_reason
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     monkeypatch.delenv("MODAL_TOKEN_ID", raising=False)
@@ -236,7 +236,7 @@ def test_single_profile_host_login_still_selects_direct(tmp_path, monkeypatch):
 
 
 def test_unbound_multiplexed_modal_preflight_does_not_offer_launch_tokens(profiles):
-    from tools.terminal_tool_backends import _get_modal_backend_state
+    from terminal_backends.backends import _get_modal_backend_state
 
     assert _get_modal_backend_state("direct")["selected_backend"] is None
 

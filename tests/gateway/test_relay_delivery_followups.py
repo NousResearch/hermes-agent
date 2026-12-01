@@ -470,7 +470,7 @@ def test_live_completion_event_carries_scope_id(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ad, "_scope", lambda: profile_scope(home=tmp_path))
     monkeypatch.setattr(
-        "tools.process_registry.process_registry", _PR(), raising=False
+        "terminal_backends.process_registry.process_registry", _PR(), raising=False
     )
     ad._push_completion_event(record, {"summary": "ok"}, "completed")
     assert captured.get("scope_id") == "G777"

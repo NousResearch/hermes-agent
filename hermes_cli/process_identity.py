@@ -814,16 +814,23 @@ def _spawn_owned_windows(argv, popen_kwargs) -> subprocess.Popen:
     dropped: an owned child never leaves this process's jobs, and every owned child must land in
     the same job chain for the shared job to take it. A refused bind is logged and the child runs
     unbound, as every Windows owned child did before."""
-    from hermes_cli.update_lock import CREATE_SUSPENDED, assign_to_job, resume_suspended_child
+    from hermes_cli.update_lock import CREATE_SUSPENDED
 
     flags = (popen_kwargs.pop("creationflags", 0) & ~_CREATE_BREAKAWAY_FROM_JOB) | CREATE_SUSPENDED
     proc = subprocess.Popen(argv, creationflags=flags, **popen_kwargs)
+    _bind_owned_child(proc)
+    return proc
+
+
+def _bind_owned_child(proc: subprocess.Popen) -> None:
+    """Windows: put the suspended ``proc`` in :func:`_owned_children_job`, then resume it."""
+    from hermes_cli.update_lock import assign_to_job, resume_suspended_child
+
     try:
         assign_to_job(_owned_children_job(), proc)
     except OSError as exc:
         logger.debug("owned child %s not bound to the owned-children job: %s", proc.pid, exc)
     resume_suspended_child(proc)
-    return proc
 
 
 # Layer 4 — POSIX owner-death supervisor

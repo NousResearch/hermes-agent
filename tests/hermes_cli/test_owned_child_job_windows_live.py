@@ -1,10 +1,11 @@
 """LIVE Windows: a hard-killed gateway takes its owned children down and nothing else.
 
 A gateway-like parent runs the real startup self-attach, starts two owned children through
-``spawn_owned`` (one with the detach flags the WhatsApp bridge passes), a detached child through
+``spawn_owned`` (one with the detach flags the WhatsApp bridge passes, one that starts a plain
+grandchild of its own), a detached child through
 the documented detach path (``windows_detach_popen_kwargs``, retried without breakaway, as the
 restart watcher spawns), and a plain child (what ``webbrowser.open`` starts). Then it is killed
-with ``TerminateProcess``, which runs none of its cleanup. Only the owned children may die with it.
+with ``TerminateProcess``, which runs none of its cleanup. Only the owned trees may die with it.
 
 Topology (real job objects, real processes): an enclosing job the test holds (KILL_ON_JOB_CLOSE
 alone, as an IDE or agent host gives its children) > the job ``python.exe``'s launcher gives every
@@ -18,7 +19,6 @@ import ctypes
 import json
 import subprocess
 import sys
-import time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -41,9 +41,14 @@ from hermes_cli._subprocess_compat import (
     windows_detach_flags, windows_detach_flags_without_breakaway, windows_detach_popen_kwargs)
 
 sleeper = [sys.executable, "-c", "import time; time.sleep(120)"]
+# The owned child starts a plain grandchild, as the bridge's node or a slash worker's shell does.
+spawner = [sys.executable, "-c", "import os, subprocess, sys, time; "
+           "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); "
+           "open(sys.argv[1] + '.tmp', 'w').write(str(g.pid)); os.replace(sys.argv[1] + '.tmp', sys.argv[1]); "
+           "time.sleep(120)", {out!r} + ".grandchild"]
 quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 attached = process_identity.attach_self_to_kill_on_close_job()
-owned = process_identity.spawn_owned(sleeper, purpose="test-owned", **quiet)
+owned = process_identity.spawn_owned(spawner, purpose="test-owned", **quiet)
 # The WhatsApp bridge's call: an owner passing the detach flags still owns the child.
 bridge = process_identity.spawn_owned(sleeper, purpose="test-bridge", creationflags=windows_detach_flags(), **quiet)
 try:
@@ -73,6 +78,7 @@ def _alive_after_parent_kill(tmp_path: Path, job_flags=(0, 0x1000)) -> tuple[boo
     import psutil
 
     from hermes_cli.update_lock import new_kill_on_close_job, resume_suspended_child
+    from tests.waiting import wait_until
 
     k = _kernel32()
     out = tmp_path / "children.json"
@@ -89,19 +95,18 @@ def _alive_after_parent_kill(tmp_path: Path, job_flags=(0, 0x1000)) -> tuple[boo
                 parent.kill()
                 pytest.fail(f"AssignProcessToJobObject failed (winerror={error})")
         resume_suspended_child(parent)
-        deadline = time.monotonic() + 60
-        while not out.exists() and parent.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert out.exists(), f"parent exited {parent.poll()} before starting its children"
+        grandchild_file = Path(f"{out}.grandchild")
+        wait_until(lambda: (out.exists() and grandchild_file.exists()) or parent.poll() is not None,
+                   timeout=60, what="the parent's children")
+        assert out.exists() and grandchild_file.exists(), f"parent exited {parent.poll()} before its children"
         report = json.loads(out.read_text(encoding="utf-8-sig"))
         children = {name: report[name] for name in ("owned", "bridge", "detached", "plain")}
+        children["grandchild"] = int(grandchild_file.read_text(encoding="utf-8-sig"))
+        procs = {name: psutil.Process(pid) for name, pid in children.items()}
         parent.kill()  # TerminateProcess: no atexit, no cleanup, like a crash or Task Manager kill
         parent.wait(timeout=30)
-        deadline = time.monotonic() + 10
-        while (psutil.pid_exists(children["owned"]) or psutil.pid_exists(children["bridge"])) \
-                and time.monotonic() < deadline:
-            time.sleep(0.1)
-        return report["attached"], {name: psutil.pid_exists(pid) for name, pid in children.items()}
+        psutil.wait_procs([procs[name] for name in ("owned", "bridge", "grandchild")], timeout=10)
+        return report["attached"], {name: proc.is_running() for name, proc in procs.items()}
     finally:
         for pid in children.values():  # the detached child may sit outside every job we hold
             try:
@@ -113,5 +118,5 @@ def _alive_after_parent_kill(tmp_path: Path, job_flags=(0, 0x1000)) -> tuple[boo
 
 
 def test_hard_killed_gateway_takes_owned_children_and_leaves_the_rest(tmp_path):
-    expected = {"owned": False, "bridge": False, "detached": True, "plain": True}
+    expected = {"owned": False, "bridge": False, "grandchild": False, "detached": True, "plain": True}
     assert _alive_after_parent_kill(tmp_path) == (True, expected)

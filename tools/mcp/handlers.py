@@ -18,6 +18,7 @@ from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp import loop as _loop
+from tools.mcp.scope import _foreign_admission
 from tools.mcp.content import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -548,6 +549,43 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
             f"{type(retry_exc).__name__}: {_exc_str(retry_exc)}"))
 
 
+def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
+    """Run coroutine function *call* on the MCP loop. On another profile's connection the current
+    profile was admitted under one identity: compared on the loop right before the RPC starts, so
+    an owner reconnect with other resolved inputs never serves this profile's call (#133722). A
+    mismatch drops the adoption; the next discovery pass re-adopts on a match or connects this
+    profile's own server."""
+    admission = _foreign_admission(server_name)
+    if admission is None:
+        return _loop._run_on_mcp_loop(call, timeout=tool_timeout)
+    key, admitted = admission
+    lapsed: list = []
+
+    def factory():
+        inner = call()  # on this thread: the coroutine function reads scope-bound state
+
+        async def guarded():
+            if admitted is None or getattr(server, "_resolved_identity", None) != admitted:
+                inner.close()
+                lapsed.append(key)
+                return None
+            return await inner
+        return guarded()
+
+    result = _loop._run_on_mcp_loop(factory, timeout=tool_timeout)
+    if not lapsed:
+        return result
+    # health: allow PLC0415 -- registration imports this module at its top: a module-level import is a cycle
+    from tools.mcp import registration as _registration
+    _registration._remove_server_scope(key, _core._mcp_registry_scope())
+    logger.warning("MCP server '%s': the shared connection this profile adopted now runs with "
+                   "another identity; detached, the next discovery re-evaluates it", server_name)
+    return _RefusedRetry(tool_error(
+        f"MCP server '{server_name}': the connection this profile shared with another profile "
+        f"reconnected with different credentials, so the call was NOT run. This profile connects "
+        f"its own on the next MCP refresh."))
+
+
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
               on_final_failure: Callable[[BaseException], None], record_outcome: bool = False) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
@@ -558,7 +596,7 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         server.mark_tool_call()
 
     def call_once():
-        return _loop._run_on_mcp_loop(call, timeout=tool_timeout)
+        return _run_admitted(server_name, server, call, tool_timeout)
 
     try:
         result = call_once()

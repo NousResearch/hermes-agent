@@ -63,9 +63,25 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     return own
 
 
+def _foreign_admission(name: str) -> tuple[ServerKey, str | None] | None:
+    """``(adopted key, identity digest the current scope was admitted under)`` when a call to
+    *name* from the current scope runs on another profile's connection, else None (its own, or no
+    multiplexer). Admission is judged once per discovery pass; dispatch compares this digest with
+    the connection's current one (#133722). A digest of None (no record) never matches."""
+    scope = _core._mcp_registry_scope()
+    if scope is None:
+        return None
+    with _core._lock:
+        key = _resolve_server_key(name, scope, current=False)
+        if _key_scope(key) == scope or _core._server_scope_keys.get(key) == scope:
+            return None
+        return key, _core._server_adopted_identities.get(key, {}).get(scope)
+
+
 # Ledgers keyed by connection key (``tools.mcp.client``).
 _KEYED_LEDGERS = (
-    "_servers", "_server_scope_keys", "_server_tool_scopes", "_server_connect_errors",
+    "_servers", "_server_scope_keys", "_server_tool_scopes", "_server_adopted_identities",
+    "_server_connect_errors",
     "_lazy_server_configs", "_lazy_server_fingerprints", "_lazy_server_tool_names",
     "_server_connect_retry_after", "_server_connect_failures", "_server_error_counts",
     "_server_breaker_opened_at", "_server_errors_all_application", "_server_trust_levels",

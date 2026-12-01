@@ -24,7 +24,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ['actions', 'javascript-typescript', 'python']
+        include:
+          - language: actions
+            custom-queries: ''
+          - language: javascript-typescript
+            custom-queries: ''
+          - language: python
+            # Substituted into the config below at column 0, so it must be a whole top-level key.
+            custom-queries: |-
+              queries:
+                - uses: ./.github/codeql/queries/hermes-python
 
     steps:
       - name: Checkout
@@ -42,11 +51,18 @@ jobs:
             paths-ignore:
               - 'tests/**'
               - 'tests-js/**'
+            ${{ matrix.custom-queries }}
             query-filters:
               - exclude:
                   problem.severity:
                     - warning
                     - recommendation
+              - exclude:
+                  id:
+                    # Replaced by hermes/py/credential-in-output in the local query pack.
+                    - py/clear-text-logging-sensitive-data
+                    # Replaced by hermes/py/path-injection in the local query pack.
+                    - py/path-injection
 
       - name: CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

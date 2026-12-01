@@ -1180,12 +1180,14 @@ def test_a_turn_another_surface_runs_ahead_of_this_one_is_painted_before_its_rep
         {"jsonrpc": "2.0", "method": "event", "params": {
             "type": "session.info", "session_id": SID, "payload": {"pending": [desk_row]}}},
         frame("message.start", {}, admission="adm-desk"),
-        frame("message.complete", {"text": "DESK REPLY", "status": "complete"}, admission="adm-desk"),
+        # Codex's app-server: the final answer arrives as an interim seal, the completion repeats or omits it.
+        frame("message.interim", {"text": "DESK REPLY", "already_streamed": False}, admission="adm-desk"),
+        frame("message.complete", {"text": "", "status": "complete"}, admission="adm-desk"),
         frame("message.complete", {"text": "MINE", "outcome": "completed", "status": "complete"})],
         result={"final_response": "MINE", "completed": True})
     painted = []
     agent.viewer_turn_callback = painted.append
     assert agent.run_conversation("hi")["final_response"] == "MINE"
     assert [(e.kind, e.text, e.relabel) for e in painted] == [("start", "DESK ASK", False),
-                                                            ("complete", "DESK REPLY", False)]
+                                                            ("reply", "DESK REPLY", False)]
     assert painted[0].client["kind"] == "desktop"

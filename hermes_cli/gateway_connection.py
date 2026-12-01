@@ -148,7 +148,7 @@ class SessionState:
         # Turns another surface sent into this session (Desktop, the TUI, another terminal), painted in
         # this scrollback as they run (``gateway_tools_notify.viewer_turn_event``): the submission ids this
         # viewer sent, each published pending row by admission id, and the foreign turns now running.
-        self.own_inputs: set = set()
+        self.own_inputs: dict = {}  # an ordered set, bounded like ``admission_rows`` (``mark_own``)
         self.admission_rows: dict = {}
         self.viewer_turns: dict = {}
         # ``session.replay_gap``s seen, and how many a re-attach covered: the owner retired this viewer's
@@ -173,6 +173,12 @@ class SessionState:
             self._remember_rows(self.pending)
         if self.info.get("title"):
             self.title = self.info["title"]
+
+    def mark_own(self, submission_id):
+        """Record a submission this viewer sends, before it is sent: its turn is never another surface's."""
+        self.own_inputs[submission_id] = None
+        while len(self.own_inputs) > _REMEMBERED_ROWS:
+            self.own_inputs.pop(next(iter(self.own_inputs)))
 
     def _remember_rows(self, rows):
         """Keep each pending row past its publication: the owner drops a row from the list once it

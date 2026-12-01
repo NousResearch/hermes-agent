@@ -40,16 +40,13 @@ class GenerationObserver:
 
     @contextmanager
     def scope(self):
-        from hermes_constants import (
-            reset_hermes_home_override,
-            set_hermes_home_override,
-        )
+        from hermes_scope import push_state
 
-        token = set_hermes_home_override(self.home)
+        token = push_state(home=str(self.home))
         try:
             yield
         finally:
-            reset_hermes_home_override(token)
+            token.reset()
 
     def probe(self) -> str | None:
         """Changed reason, empty string when current, None when publication is indeterminate."""

@@ -219,6 +219,8 @@ REQUIRED_NAMES: dict[str, str] = {
     # loaded: its next read_file or terminal call imports the limits, its next file read the archive names.
     "tools.tool_output_limits": "module",  # v0.21.6..v0.23.5: tools/file_operations.py:515@v0.23.5
     "tools.tool_result_storage": "module",  # v0.21.6..v0.23.5: tools/file_tools.py:437@v0.23.5
+    "tools.tool_search": "module",  # v0.21.6..v0.23.5: agent/inline_tool_executors.py:414@v0.23.5
+    "tools.tool_search_validation": "module",  # v0.21.6..v0.23.5: tools/connectors/dispatch.py:36@v0.23.5
     "tools.tts_streaming": "module",  # v0.21.6..v0.23.5: tui_gateway/prompt_turn.py:747@v0.23.5
     "tools.url_safety": "module",  # plugins: hermes_cli/data/plugin_api.json:170
     "toolsets": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10

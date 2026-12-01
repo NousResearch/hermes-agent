@@ -350,15 +350,6 @@ def _apply_dynamic_schemas(tool_defs: list[dict[str, Any]]) -> list[dict[str, An
     return out
 
 
-_TOOL_SEARCH_LISTING_FORMS = {
-    "full": "catalog listing embedded",
-    "names": "names-only listing embedded",
-    "mixed": "listing embedded (oversized servers summarized)",
-    "groups": "server summary embedded (search-only discovery)",
-    "none": "no listing (search-only)",
-}
-
-
 def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
                               quiet_mode: bool = False, skip_tool_search_assembly: bool = False) -> list[dict[str, Any]]:
     """Uncached implementation of :func:`get_tool_definitions`."""
@@ -387,7 +378,8 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
     # configured share of the context window. Core tools are never deferred.
     # Must be the LAST step (after sanitization); idempotent if called twice.
     try:
-        from tools.tool_search import assemble_tool_defs, load_config as _load_ts_config
+        from tools.deferral import (
+            _TOOL_SEARCH_LISTING_FORMS, _resolve_active_context_length, assemble_tool_defs, load_config as _load_ts_config)
         ts_cfg = _load_ts_config()
         if not skip_tool_search_assembly and ts_cfg.enabled != "off":
             assembly = assemble_tool_defs(filtered_tools, context_length=_resolve_active_context_length(), config=ts_cfg)
@@ -404,64 +396,6 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
     # A hosted scope runs only its allowlist (the tool_search bridge included): advertising the
     # rest would only earn refusals.
     return [tool for tool in filtered_tools if hosted_tool_refusal(tool["function"]["name"]) is None]
-
-
-def _active_model_config() -> tuple[str, dict[str, Any]]:
-    """(model_id, model section) from config.yaml; model_id is "" when unset."""
-    from hermes_cli.config import load_config
-    cfg = load_config() or {}
-    model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
-    raw_model_id = model_cfg.get("model") or model_cfg.get("default") or ""
-    if isinstance(raw_model_id, dict):
-        from hermes_cli.config import split_model_config_default
-        raw_model_id, _ = split_model_config_default(raw_model_id)
-    return str(raw_model_id).strip(), model_cfg
-
-
-def _resolve_active_context_length() -> int:
-    """Active model's context length for the tool-search gate (0 if unresolvable).
-
-    Order: explicit `model.context_length`; provider-aware resolution (Codex OAuth
-    enforces a smaller window than the direct API for the same slug); the on-disk
-    metadata cache (slightly stale is fine for picking a tier and avoids a ~200 ms
-    /models probe per CLI startup); then the full live resolver.
-    """
-    try:
-        model_id, model_cfg = _active_model_config()
-        if not model_id:
-            return 0
-        from agent.model_metadata import get_cached_context_length, get_model_context_length
-        # Honor explicit `model.context_length` in config.yaml — short-circuits the OpenRouter /models probe
-        # at get_model_context_length step 0, so non-OpenRouter providers don't pay the ~2-3s OpenRouter
-        # fetch at every CLI startup. See issue #46620.
-        raw_ctx = model_cfg.get("context_length")
-        config_ctx = raw_ctx if isinstance(raw_ctx, int) and raw_ctx > 0 else None
-        provider = str(model_cfg.get("provider") or "").strip()
-        base_url = str(model_cfg.get("base_url") or "").strip()
-        api_key = ""
-        if provider:
-            # Credential resolution failing (offline, no keys) degrades to a
-            # provider+base_url-only lookup so static fallbacks still apply.
-            try:
-                from hermes_cli.runtime_provider import resolve_runtime_provider
-                rt = resolve_runtime_provider(requested=provider, target_model=model_id) or {}
-                base_url = str(rt.get("base_url") or base_url or "").strip()
-                api_key = str(rt.get("api_key") or "").strip()
-            except Exception as rt_exc:
-                logger.debug("Runtime credential resolution failed for tool-search "
-                             "context gate (provider=%s): %s — using config values only", provider, rt_exc)
-        if config_ctx is None and base_url:
-            try:
-                cached_ctx = get_cached_context_length(model_id, base_url)
-                if isinstance(cached_ctx, int) and cached_ctx > 0:
-                    return cached_ctx
-            except Exception:
-                pass
-        return int(get_model_context_length(model_id, base_url=base_url, api_key=api_key,
-                                            config_context_length=config_ctx, provider=provider) or 0)
-    except Exception as e:
-        logger.debug("Could not resolve active context length: %s", e)
-        return 0
 
 
 # =============================================================================
@@ -556,7 +490,7 @@ def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optiona
     description is built before Tool Search deferral, so it already lists them (#161857)."""
     if "tool_call" not in enabled_tools:
         return enabled_tools
-    from tools import tool_search as ts
+    from tools import deferral as ts
     reachable = ts.scoped_deferrable_names(get_tool_definitions(
         enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
         quiet_mode=True, skip_tool_search_assembly=True) or [])
@@ -573,7 +507,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     tool_call should be re-dispatched as the real tool.
     """
     try:
-        from tools import tool_search as ts
+        from tools import deferral as ts
     except Exception:
         return None
     if not ts.is_bridge_tool(function_name):

@@ -13,7 +13,7 @@ import pytest
 from agent.tool_dispatch_helpers import _peel_bridge_call
 from tools.connectors.gateway.bridge import ConnectorLeg, connector_describe
 from tools.connectors.gateway.errors import GatewayAuthError
-from tools.tool_search import (
+from tools.deferral import (
     CONNECTOR_BATCH_SENTINEL,
     ToolSearchConfig,
     assemble_tool_defs,
@@ -21,7 +21,7 @@ from tools.tool_search import (
     dispatch_tool_search,
     resolve_underlying_call,
 )
-from tools.tool_search_validation import normalize_tool_call_entries
+from tools.deferral import normalize_tool_call_entries
 
 
 def _tool_search_description(tool_defs):

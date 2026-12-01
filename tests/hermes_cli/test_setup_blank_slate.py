@@ -52,10 +52,10 @@ class TestBlankSlateMinimalToolsets:
         # assemble with the legacy everything-eager override so the expected
         # list stays deferral-independent (#97979 defers process_manage by
         # default, which would swap it for the three bridge tools here).
-        from tools.tool_search import ToolSearchConfig
+        from tools.deferral import ToolSearchConfig
         _legacy = ToolSearchConfig.from_raw({"enabled": "on", "defer": []})
-        monkeypatch.setattr("tools.tool_search.load_config", lambda: _legacy)
-        monkeypatch.setattr("tools.tool_search.load_config_readonly", lambda: _legacy)
+        monkeypatch.setattr("tools.deferral.load_config", lambda: _legacy)
+        monkeypatch.setattr("tools.deferral.load_config_readonly", lambda: _legacy)
         from tools.toolsets import _get_platform_tools
         cfg = {}
         _blank_slate_minimal_toolsets(cfg)

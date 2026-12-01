@@ -71,6 +71,10 @@ MOVES: dict[str, str] = {
     "tools.tool_output_limits": "tools.results",
     # Releases import it in a fresh process after an update; pinned catalog plugins import it.
     "toolsets": "tools.toolsets",
+    # tools/deferral.py holds both; releases import them inside functions on every tool call, and pinned catalog
+    # plugins import them. tools.tool_search comes first because path guards judge a file by its first key.
+    "tools.tool_search": "tools.deferral",
+    "tools.tool_search_validation": "tools.deferral",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
     "tools.approval_detection": "approval.detection.patterns",
     "tools.approval_floors": "approval.floors",

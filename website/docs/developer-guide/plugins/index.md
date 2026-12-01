@@ -439,6 +439,8 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.terminal_tool_lifecycle` | `terminal_backends.lifecycle` |
 | `tools.thread_context` | `tools.context` |
 | `tools.threat_patterns` | `approval.threat_patterns` |
+| `tools.tool_search` | `tools.deferral` |
+| `tools.tool_search_validation` | `tools.deferral` |
 | `tools.transcription_cloud` | `speech.transcription.cloud` |
 | `tools.transcription_tools` | `speech.transcription.transcriber` |
 | `tools.tts_text_normalize` | `speech.synthesis.text_normalize` |

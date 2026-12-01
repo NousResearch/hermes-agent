@@ -88,7 +88,7 @@ def _raw(*names: str) -> list[dict]:
 def _session_defs(names, *, tool_search="auto"):
     """A stand-in for ``model_tools.get_tool_definitions`` over ``names``: raw when asked to skip
     Tool Search, else assembled by the real ``assemble_tool_defs``."""
-    from tools.tool_search import ToolSearchConfig, assemble_tool_defs
+    from tools.deferral import ToolSearchConfig, assemble_tool_defs
 
     def get_tool_definitions(enabled_toolsets=None, disabled_toolsets=None, quiet_mode=False,
                              skip_tool_search_assembly=False):

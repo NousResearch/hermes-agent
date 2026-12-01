@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from tools.process_registry import ProcessRegistry, ProcessSession
-from tools.process_registry_env_log import log_delta_command, parse_log_delta_reply
+from tools.process_registry_env_log import fallback_exit_code, log_delta_command, parse_log_delta_reply
 
 
 @pytest.fixture()
@@ -229,7 +229,7 @@ class TestEnvPollerIncrementalRead:
                 {"output": "3 0 exit:2\nend"},
             ],
         )
-        assert commands[1].startswith("kill -0")
+        assert "kill -0" in commands[1]
         assert session.output_buffer == "end"
         assert session.exit_code == 2
 
@@ -337,3 +337,34 @@ class TestEnvPollerIncrementalRead:
         cmd = log_delta_command(q(log), 0, q(tmp_path / "bg.pid"), q(tmp_path / "bg.exit"))
         out = subprocess.run(["sh", "-c", cmd], capture_output=True, timeout=30, check=False).stdout
         assert out == b"3 0 exit:0\nok\xc3"
+
+
+    @pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+    def test_empty_pid_file_is_exited_under_bash_posix(self, tmp_path):
+        """bash --posix exits 0 for ``kill -0 ''``, so an unvalidated empty pid
+        file would be reported as still running. The probe must treat a
+        missing, empty, or non-numeric pid as exited on that dialect too."""
+        log = tmp_path / "bg.log"
+        log.write_bytes(b"ok\xc3")
+        (tmp_path / "bg.exit").write_text("0\n")
+        (tmp_path / "bg.pid").write_text("")
+        q = lambda p: shlex.quote(str(p))
+        cmd = log_delta_command(q(log), 0, q(tmp_path / "bg.pid"), q(tmp_path / "bg.exit"))
+        out = subprocess.run(
+            ["bash", "--posix", "-c", cmd],
+            capture_output=True, timeout=30, check=False,
+        ).stdout
+        assert out == b"3 0 exit:0\nok\xc3"
+
+        class EmptyPidEnv:
+            def execute(self, command, **kwargs):
+                out = subprocess.run(
+                    ["bash", "--posix", "-c", command],
+                    capture_output=True, timeout=30, check=False,
+                ).stdout
+                return {"output": out.decode("utf-8", "replace")}
+
+        assert fallback_exit_code(
+            EmptyPidEnv(), q(tmp_path / "bg.pid"), q(tmp_path / "bg.exit")
+        ) == 0
+

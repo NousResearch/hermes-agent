@@ -253,7 +253,8 @@ def _xai_validate_oauth_endpoint(url: str, *, field: str) -> str:
     raise _xai_err(message, "xai_discovery_invalid")
 
 
-# Only the origin warning names the URL: its authority parsed cleanly with no userinfo.
+# Only the origin warning names the target, as scheme + host: its authority parsed cleanly with no
+# userinfo, and the path or query can still carry a secret (``?api_key=``).
 _XAI_BASE_URL_REJECTIONS = {
     "malformed": "Ignoring malformed xAI base_url override; using %(fallback)s instead.",
     "authority": ("Refusing xAI base_url override with userinfo or a backslash in its authority "
@@ -261,7 +262,7 @@ _XAI_BASE_URL_REJECTIONS = {
     "scheme": ("Refusing non-HTTPS xAI base_url override (xai-oauth bearer would "
                "be sent in cleartext); falling back to %(fallback)s."),
     "host": "Ignoring xAI base_url override with no hostname; using %(fallback)s instead.",
-    "origin": ("Refusing xAI base_url override %(candidate)r — host %(host)r is not on the xAI origin "
+    "origin": ("Refusing xAI base_url override https://%(host)s — not on the xAI origin "
                "(expected x.ai or a *.x.ai subdomain). The xai-oauth bearer is only "
                "valid against xAI's inference API; sending it elsewhere would leak "
                "the credential. Falling back to %(fallback)s."),
@@ -279,7 +280,7 @@ def _xai_validate_inference_base_url(value: str, *, fallback: str) -> str:
     problem, host = _xai_url_problem(candidate)
     if problem is None:
         return candidate
-    logger.warning(_XAI_BASE_URL_REJECTIONS[problem], {"candidate": candidate, "host": host, "fallback": fallback})
+    logger.warning(_XAI_BASE_URL_REJECTIONS[problem], {"host": host, "fallback": fallback})
     return fallback
 
 

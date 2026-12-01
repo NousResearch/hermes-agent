@@ -602,11 +602,15 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
             primary_provider, model, resolution.runtime.get("provider"), resolution.selected_model)
         return resolution.selected_model, resolution.runtime
     from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
-    if (resolution.runtime.get("source") == "local-runtime"
-            or str(requested_provider or "").strip().lower() in LLAMACPP_ALIASES):
+    alias = str(requested_provider or "").strip().lower() in LLAMACPP_ALIASES
+    if alias or resolution.runtime.get("source") == "local-runtime":
         # The alias names the server that serves it now: the live supervisor's, or a configured
         # ``providers.llamacpp`` entry's. A row's loopback URL from an earlier boot never replaces it.
         overrides.pop("base_url", None)
+    if alias:
+        # A pick's key belongs to the address the pick resolved; the server that serves the alias
+        # now is called with the key resolved for it.
+        overrides.pop("api_key", None)
     resolution.runtime.update({k: v for k, v in overrides.items() if v})
     if any(overrides.values()):
         _rederive_per_model_route(model, resolution.runtime)

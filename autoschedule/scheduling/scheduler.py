@@ -15,6 +15,7 @@ from autoschedule.discovery.task_discovery import TaskDiscoveryEngine
 from autoschedule.discovery.task_normalization import TaskNormalizer
 from autoschedule.intelligence.project_intelligence import ProjectIntelligenceEngine
 from autoschedule.intelligence.task_prioritizer import TaskPrioritizer
+from autoschedule.recovery.recovery_engine import RecoveryEngine
 from autoschedule.intelligence.workload_manager import get_workload_manager
 from autoschedule.scheduling.job_planner import (
     JobPlanner,
@@ -365,6 +366,30 @@ class AutoScheduleScheduler:
             return None
         return self._run_planning_cycle(enqueue=not dry_run)
 
+    def _recover_stuck_job(self, job: ScheduledJob, elapsed_minutes: float) -> None:
+        """Route a stuck RUNNING job through the recovery engine, persisted."""
+        reason = (
+            f"stuck: running for {elapsed_minutes:.0f} min "
+            f"(> 2x estimate of {job.estimated_duration_minutes} min)"
+        )
+        # Persist the cause on the job itself: the operator must see WHY a
+        # RUNNING job left the queue, not just find it in RETRYING.
+        job.error = reason
+        try:
+            engine = RecoveryEngine()
+            context = engine.analyze_failure(job, reason)
+            action = engine.determine_recovery(context)
+            engine.execute_recovery(context, action)
+            self.job_queue.update_job(job)
+            logger.warning(
+                f"Stuck job {job.job_id} routed to recovery: {action.strategy.value} "
+                f"({action.description})"
+            )
+            if job.status == JobStatus.FAILED:
+                self._fire_callback(self._on_job_fail, job, job.error or reason)
+        except Exception:
+            logger.exception(f"Recovery of stuck job {job.job_id} failed")
+
     def _tick(self) -> None:
         """Scheduler tick - check running jobs, timeouts, etc."""
         # Check for timed out jobs
@@ -376,7 +401,10 @@ class AutoScheduleScheduler:
                     logger.warning(
                         f"Job {job.job_id} appears stuck (running for {elapsed:.0f} min)"
                     )
-                    # Could trigger recovery here
+                    # A stuck RUNNING job holds capacity forever until something
+                    # moves it: hand it to the recovery engine instead of only
+                    # logging (the analysis decides retry vs escalate).
+                    self._recover_stuck_job(job, elapsed)
 
         # Check for jobs that can be promoted from QUEUED to SCHEDULED
         queued_jobs = self.job_queue.get_jobs_by_status(JobStatus.QUEUED)

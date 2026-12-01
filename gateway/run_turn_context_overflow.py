@@ -57,6 +57,20 @@ def is_context_overflow_failure_result(agent_result: dict, history_len: int) -> 
     return _overflow_verdict(reason, str(agent_result.get("error") or "").lower(), history_len)
 
 
+def _escaped_error_reason(error: Exception, history: list, last_prompt_tokens: Any) -> str:
+    """The classifier's reason for an exception that escaped the agent turn; ``""`` when the
+    classification itself fails (it runs inside the error reply, so it never raises)."""
+    try:
+        # A malformed stored count must not cost the classification; estimate instead.
+        valid = isinstance(last_prompt_tokens, int) and not isinstance(last_prompt_tokens, bool)
+        known = last_prompt_tokens if valid and last_prompt_tokens > 0 else 0
+        approx_tokens = known or estimate_messages_tokens_rough(history)
+        return classify_api_error(error, approx_tokens=approx_tokens, num_messages=len(history)).reason.value
+    except Exception:
+        logger.warning("Could not classify the escaped agent error; using the bare-400 guess", exc_info=True)
+        return ""
+
+
 def is_context_overflow_exception(error: Exception, history: list, last_prompt_tokens: Any = 0) -> bool:
     """True when a provider exception that escaped the agent turn is a context overflow.
 
@@ -70,12 +84,15 @@ def is_context_overflow_exception(error: Exception, history: list, last_prompt_t
         output_cap = is_output_cap_error(text) or parse_available_output_tokens_from_error(text) is not None
         if output_cap and not any(p in text.lower() for p in _EXPLICIT_INPUT_OVERFLOW_PHRASES):
             return False
-        # A malformed stored count must not cost the classification; estimate instead.
-        valid = isinstance(last_prompt_tokens, int) and not isinstance(last_prompt_tokens, bool)
-        known = last_prompt_tokens if valid and last_prompt_tokens > 0 else 0
-        approx_tokens = known or estimate_messages_tokens_rough(history)
-        reason = classify_api_error(error, approx_tokens=approx_tokens, num_messages=len(history)).reason.value
+        reason = _escaped_error_reason(error, history, last_prompt_tokens)
     except Exception:
         logger.warning("Could not classify the escaped agent error; using the bare-400 guess", exc_info=True)
         reason = ""
     return _overflow_verdict(reason, text.lower(), len(history))
+
+
+def is_content_policy_exception(error: Exception, history: list, last_prompt_tokens: Any = 0) -> bool:
+    """True when an exception that escaped the agent turn is a provider safety-filter block: the same
+    deterministic refusal the agent stamps ``content_policy_blocked`` when it catches one itself."""
+    reason = _escaped_error_reason(error, history, last_prompt_tokens)
+    return reason == FailoverReason.content_policy_blocked.value

@@ -61,3 +61,30 @@ def test_browser_cdp_errors_do_not_echo_the_token(endpoint, monkeypatch):
     monkeypatch.setattr(browser_cdp_tool, "_resolve_cdp_endpoint", lambda: endpoint)
     result = json.loads(browser_cdp_tool.browser_cdp(method="Browser.getVersion", timeout=5))
     assert "error" in result and TOKEN not in json.dumps(result), result
+
+
+def test_browser_cdp_logs_do_not_echo_the_token(monkeypatch, caplog):
+    """The log channel is masked too: the RedactingFormatter does not know CDP path tokens."""
+    import logging
+
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    endpoint = f"ws://127.0.0.1:1/{TOKEN}"
+    monkeypatch.setattr(browser_cdp_tool, "_resolve_cdp_endpoint", lambda: endpoint)
+    monkeypatch.setattr(browser_cdp_tool, "_WS_AVAILABLE", True)
+
+    def raiser(exc_type):
+        def fail(coro):
+            coro.close()
+            raise exc_type(f"at {endpoint}")
+        return fail
+
+    with caplog.at_level(logging.DEBUG, logger="tools.browser_cdp_tool"):
+        monkeypatch.setattr(browser_cdp_tool, "_run_async", raiser(RuntimeError))
+        assert browser_cdp_tool._current_page_private_url(endpoint, None) is not None
+        monkeypatch.setattr(browser_cdp_tool, "_run_async", raiser(LookupError))
+        result = browser_cdp_tool.browser_cdp(method="Browser.getVersion", timeout=5)
+    assert "Unexpected error" in result and TOKEN not in result
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("page-URL probe failed" in m for m in messages) and any("unexpected error" in m for m in messages)
+    assert TOKEN not in "\n".join(messages) and TOKEN not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)

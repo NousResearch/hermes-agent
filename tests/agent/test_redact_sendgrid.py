@@ -26,9 +26,16 @@ def test_three_part_key_masks_both_segments(template):
         assert KEY_SECRET not in out, out
 
 
-def test_two_part_key_still_masked():
+def test_key_id_alone_is_not_a_secret():
+    # A bare key-id is not a reusable credential, and its shape is shared with
+    # Python identifiers like ``SG.rebound_binding_fields`` (#161417).
     for out in _outputs(f"key: SG.{KEY_ID}"):
-        assert KEY_ID not in out, out
+        assert out == "key: SG." + KEY_ID, out
+
+
+def test_python_identifier_is_not_masked():
+    for out in _outputs("        rebound = SG.rebound_binding_fields("):
+        assert out == "        rebound = SG.rebound_binding_fields(", out
 
 
 def test_short_lookalike_kept():

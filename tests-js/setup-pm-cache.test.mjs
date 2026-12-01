@@ -36,7 +36,9 @@ it('pull requests restore the caches main saves and never write their own', () =
     const save = step(saving)
     const restore = step(restoring)
     // A PR-scoped entry is restorable only by that PR, so PRs never save.
-    for (const [event_name, saves] of [['pull_request', false], ['push', true], ['workflow_dispatch', true]]) {
+    // workflow_dispatch can check out an arbitrary commit (inputs.commit), so
+    // it restores but never writes a cache a default-branch run could restore.
+    for (const [event_name, saves] of [['pull_request', false], ['push', true], ['workflow_dispatch', false]]) {
       const inputs = { ...base, [input]: value(setup.inputs[input].default, { github: { event_name } }) }
       expect(evaluate(save.if, { inputs }), `${kind} on ${event_name}`).toBe(saves)
       expect(evaluate(restore.if, { inputs }), `${kind} on ${event_name}`).toBe(!saves)

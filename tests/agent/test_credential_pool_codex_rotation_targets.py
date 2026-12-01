@@ -166,3 +166,50 @@ def test_overlapping_rotations_refresh_the_replacement_login_once(load, monkeypa
 
     assert posts == ["rt-0"]
     assert [getattr(results[name], "refresh_token", None) for name in ("first", "second")] == ["rt-0-next"] * 2
+
+
+def test_concurrent_429_rotations_onto_one_expired_login_neither_stall_nor_time_out(load, monkeypatch):
+    """Four sessions on one pool rotate off a 429'd login onto one expired sibling (a gateway at a usage limit).
+
+    The first rotation's refresh holds the store lock across its POST; the others mark the failure under the pool
+    lock and wait for the store lock to save it. The refresh used to block on that pool lock after its POST: every
+    rotation stalled until a waiter's flock timed out and raised TimeoutError to the caller.
+    """
+    posts, release = [], threading.Event()
+
+    def slow_refresh(access_token, refresh_token, **_kw):
+        posts.append(refresh_token)
+        release.wait(10)
+        return {"access_token": _jwt("b", 7200), "refresh_token": refresh_token + "-next"}
+
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", slow_refresh)
+    contended, real_contention = threading.Event(), auth_mod._is_lock_contention
+
+    def noting_contention(exc):  # a rotation is polling for the store lock the refresh holds
+        if hit := real_contention(exc):
+            contended.set()
+        return hit
+
+    monkeypatch.setattr(auth_mod, "_is_lock_contention", noting_contention)
+    pool = load([_row(0, _jwt("a", 7200)), _row(1, _jwt("b", -60))])
+    results, errors = [], []
+
+    def rotate():
+        try:
+            results.append(pool.mark_exhausted_and_rotate(status_code=429, credential_id="codex-0"))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=rotate, daemon=True) for _ in range(4)]
+    started = time.monotonic()
+    threads[0].start()
+    wait_until(lambda: posts, timeout=10)
+    for thread in threads[1:]:
+        thread.start()
+    assert contended.wait(5)  # a later rotation holds the pool lock and waits to save its 429 mark
+    release.set()
+    for thread in threads:
+        thread.join(8)
+
+    assert not any(t.is_alive() for t in threads) and errors == [] and time.monotonic() - started < 5
+    assert posts == ["rt-1"] and [getattr(r, "refresh_token", None) for r in results] == ["rt-1-next"] * 4

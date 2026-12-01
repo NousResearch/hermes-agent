@@ -95,6 +95,10 @@ _PROVIDER_FAILURE_ACTION["guardrail_blocked"] = (
     "scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → "
     "Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
 )
+_DISCONTINUED_LOGIN_ACTION = (
+    "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, "
+    "then `hermes cron run {job_id}` to retry."
+)
 _DEFAULT_FAILURE_ACTION = "Run it again with `hermes cron run {job_id}`, or edit it with `hermes cron edit {job_id}`."
 
 
@@ -113,12 +117,14 @@ def provider_failure_notice(
         )
     else:
         template = _PROVIDER_FAILURE_ACTION.get(reason, _DEFAULT_FAILURE_ACTION)
-        relogin = ""
+        relogin = remedy = ""
         if "{relogin}" in template:  # only the auth copy names a command; skip the lookup otherwise
-            from agent.turn_failure_copy import relogin_command_hint
+            from agent.turn_failure_copy import discontinued_login_remedy, relogin_command_hint
 
-            relogin = relogin_command_hint(provider)
+            relogin, remedy = relogin_command_hint(provider), discontinued_login_remedy(provider)
         action = template.format(job_id=job_id, relogin=relogin)
+        if remedy:  # a discontinued sign-in: switching providers is the fix, not signing in again
+            action = _DISCONTINUED_LOGIN_ACTION.format(remedy=remedy, job_id=job_id)
     return (
         f"⚠️ Cron '{job_name}' failed: {cause}. {action} "
         f"Run log: `hermes cron runs {job_id}`."

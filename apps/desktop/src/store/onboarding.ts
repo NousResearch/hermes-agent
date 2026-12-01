@@ -422,7 +422,10 @@ async function fetchProviderDefaultModel(
   // Try each preferred slug (lowercased), fall back to the first provider
   // returned (model.options orders by recency / authenticated state, so
   // the just-authenticated provider is usually first anyway).
-  const lower = preferredSlugs.map(s => s.toLowerCase())
+  // No preference: the provider the config already names (a `hermes model` run just saved it).
+  const lower = (preferredSlugs.length > 0 ? preferredSlugs : [String(options?.provider ?? '')]).map(s =>
+    s.toLowerCase()
+  )
 
   const matched =
     providers.find((p: ModelOptionProvider) => lower.includes(String(p.slug).toLowerCase())) ?? providers[0]
@@ -1250,6 +1253,8 @@ export async function copyExternalCommand() {
   await copyAndFlash(flow.provider.cli_command, f => f.status === 'external_pending' && f.provider.id === id)
 }
 
+const SAVES_OWN_DEFAULT = /^hermes(?: (?:-p|--profile) \S+)? model$/
+
 export async function recheckExternalSignin(ctx: OnboardingContext) {
   ctx = captureContext(ctx)
   flowScope = ctx.scope
@@ -1260,7 +1265,10 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
   }
 
   const { provider } = flow
-  await completeWithModelConfirm(ctx, provider.name, [provider.id], reason =>
+  // `hermes model` saves the provider the user picked there (for a discontinued login, a different
+  // one): confirm that choice instead of writing this card's provider back as the default (#161244).
+  const slugs = SAVES_OWN_DEFAULT.test(provider.cli_command.trim()) ? [] : [provider.id]
+  await completeWithModelConfirm(ctx, provider.name, slugs, reason =>
     setFlow({
       status: 'error',
       provider,

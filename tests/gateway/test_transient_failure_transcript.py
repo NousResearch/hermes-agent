@@ -10,8 +10,9 @@ of the last turn on the next attempt.
 
 The gateway classifier must distinguish:
 
-* ``compression_exhausted=True`` OR context-keyword errors OR a generic
-  ``400`` on a long history  → context-overflow → skip transcript
+* ``compression_exhausted=True``, a context-pressure reason, or (for an unstamped /
+  format_error / unknown result) a context-keyword error → context-overflow → skip transcript
+* an unstamped ``400`` on a long history → context-overflow (legacy guess)
 * everything else that fails → transient → persist the user message
 """
 
@@ -110,17 +111,31 @@ class TestClassifiedRejectionOnLongSessionIsNotOverflow:
         assert is_context_overflow_failure_result(result, history_len=3) is overflow
 
 
+@pytest.mark.parametrize("rows", [3, 60])
 @pytest.mark.parametrize("message, last_prompt_tokens, overflow", [
-    # Output cap: the input fits, so the turn is kept on a short or long session.
     ("HTTP 400: max_tokens must be less than or equal to the model output limit", 0, False),
-    # Unreadable token count: the reply still goes out, via the bare-400 guess.
-    ("HTTP 400", "not-a-number", True),
+    # Oversized input named next to an output cap is still an overflow.
+    ("HTTP 400: prompt is too long; max_tokens exceeds the model output limit of 16384", 0, True),
     ("HTTP 400: maximum context length is 131072 tokens, please reduce the length", 0, True),
+    # A malformed stored count still lets the classifier name the safety block.
+    ('HTTP 400: {"error": {"message": "Content Exists Risk", "type": "invalid_request_error"}}', "not-a-number", False),
 ])
-def test_escaped_exception_verdict(message, last_prompt_tokens, overflow):
+def test_escaped_exception_verdict(rows, message, last_prompt_tokens, overflow):
     from gateway.run_turn_context_overflow import is_context_overflow_exception
 
     error = RuntimeError(message)
     error.status_code = 400
-    history = [{"role": "user", "content": "x"}] * 60
+    history = [{"role": "user", "content": "x"}] * rows
     assert is_context_overflow_exception(error, history, last_prompt_tokens) is overflow
+
+
+def test_escaped_exception_classifier_failure_falls_back(monkeypatch):
+    import gateway.run_turn_context_overflow as m
+
+    def boom(*_a, **_k):
+        raise RuntimeError("classifier down")
+
+    monkeypatch.setattr(m, "classify_api_error", boom)
+    error = RuntimeError("HTTP 400")
+    error.status_code = 400
+    assert m.is_context_overflow_exception(error, [{"role": "user", "content": "x"}] * 60) is True

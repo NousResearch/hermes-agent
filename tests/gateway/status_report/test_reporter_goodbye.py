@@ -521,6 +521,27 @@ async def test_a_wall_clock_step_back_does_not_bring_an_old_wait_back(clock):
     assert receiver.kinds == ["beat", "beat", "goodbye", "beat"]
 
 
+class _WaitedOn:
+    """The reporter's set of goodbye tasks, noting when a beat starts waiting on them."""
+
+    def __init__(self) -> None:
+        self._tasks: set[asyncio.Task] = set()
+        self.waited_on = False
+
+    def add(self, task: asyncio.Task) -> None:
+        self._tasks.add(task)
+
+    def discard(self, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+
+    def __len__(self) -> int:
+        return len(self._tasks)
+
+    def __iter__(self):
+        self.waited_on = True  # asyncio.wait copies the tasks it is given
+        return iter(list(self._tasks))
+
+
 async def test_the_beat_that_ends_the_quiet_minute_follows_the_goodbye_on_the_wire(clock):
     """A beat that reached the receiver ahead of the goodbye could be refused as too soon after the
     last beat and the goodbye stored after it: the receiver would then read an awake gateway as
@@ -534,6 +555,7 @@ async def test_the_beat_that_ends_the_quiet_minute_follows_the_goodbye_on_the_wi
     reporter = make_reporter(opener)
     await reporter.poll()
     receiver.reply_with(Reply(hang=hang))
+    reporter._goodbyes = goodbyes = _WaitedOn()
     beat = None
     try:
         reporter.goodbye()
@@ -541,8 +563,9 @@ async def test_the_beat_that_ends_the_quiet_minute_follows_the_goodbye_on_the_wi
 
         reporter.awake()
         beat = asyncio.create_task(reporter.poll())
-        _done, waiting = await asyncio.wait({beat}, timeout=0.2)
-        assert waiting and receiver.kinds == ["beat", "goodbye"], "the beat did not wait for the goodbye's reply"
+        await async_wait_until(lambda: goodbyes.waited_on or beat.done(), timeout=5,
+                               what="the beat waiting for the goodbye's reply")
+        assert not beat.done() and receiver.kinds == ["beat", "goodbye"], "the beat did not wait for the goodbye's reply"
     finally:
         hang.set()
         await settle()

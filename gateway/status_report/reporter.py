@@ -37,7 +37,8 @@ _BEAT_TIMEOUT_S = 10.0
 _GOODBYE_TIMEOUT_S = 3.0
 _GOODBYE_QUIET_S = 60.0
 _TICK_S = 1.0
-# A wall-clock jump this long across one sleep of the loop is the machine resuming from a suspend.
+# A wall-clock jump this long across one sleep of the loop is taken for the machine resuming from a
+# suspend. A loop stall or a forward clock step that long reads the same. Keep the loop's tick well under it.
 _RESUMED_GAP_S = 5.0
 _LOCK_SCOPE = "status-report"
 # Two: a goodbye must not queue behind a beat still waiting for its reply (up to its timeout).
@@ -165,9 +166,9 @@ class StatusReporter:
             return
         goodbyes_said = self._goodbyes_said
         if self._goodbyes:
-            # A beat follows a goodbye still on the wire, never overtakes it: a receiver that got
-            # them in that order would store the goodbye last. Bounded, so that a goodbye that
-            # hangs cannot silence the beats.
+            # A beat waits for a goodbye still on the wire, for at most the goodbye's timeout: a
+            # receiver that got them the other way round would store the goodbye last. Bounded, so
+            # that a goodbye that hangs cannot silence the beats.
             await asyncio.wait(self._goodbyes, timeout=_GOODBYE_TIMEOUT_S)
             now = time.time()
             if now < self._due_at or self._goodbyes_said != goodbyes_said:
@@ -210,9 +211,9 @@ class StatusReporter:
         task.add_done_callback(self._goodbye_done)
 
     def awake(self) -> None:
-        """End the quiet minute of the last goodbye: this gateway knows it is awake, because its
-        suspend was not accepted or its machine has resumed. The next beat is due now, or once a
-        wait the receiver asked for is over. Without a quiet minute running it changes nothing."""
+        """End the quiet minute of the last goodbye: this gateway is awake, because its suspend was
+        not accepted or the loop saw its wall clock jump as it does on a resume. The next beat is due now, or once a
+        wait the receiver asked for is over. Without a quiet minute running no beat moves."""
         if time.time() >= self._no_beat_before:
             return
         self._awakes += 1
@@ -342,7 +343,9 @@ class StatusReporter:
         if wait is None:
             return
         self._receiver_holds_off = True
-        self._no_beat_before = max(self._no_beat_before, time.time() + wait)
+        # The end _wait_asked_for stamped, not a second clock reading: awake() restores the floor
+        # from _held_off_until, which must not end before this.
+        self._no_beat_before = max(self._no_beat_before, self._held_off_until)
         self._due_at = max(self._due_at, self._no_beat_before)
 
     def _settle(self, outcome: Outcome, body: bytes, *, retried: bool, after_goodbye: bool = False) -> None:

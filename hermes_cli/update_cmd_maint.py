@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli.update_cmd_common import _best_effort
-from datetime import UTC
+from datetime import UTC, datetime
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("hermes_cli.update_cmd")
@@ -422,6 +422,17 @@ def _restore_state_db_from_snapshot(state_path: Path, snap_state: Path) -> bool:
     return restored.get("valid") is not False
 
 
+def _snapshot_created_at(snap_id: str) -> Optional[str]:
+    """Human-readable UTC creation time from a snapshot dir's leading ``YYYYMMDD-HHMMSS``
+    stamp (``backup.py`` names them, in UTC), so the restore line says how far back it rolled
+    (#147938 follow-ups). None when the id does not carry the stamp."""
+    try:
+        stamp = datetime.strptime(snap_id[:15], "%Y%m%d-%H%M%S")
+    except ValueError:
+        return None
+    return stamp.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
 def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str | None = None) -> None:
     """Integrity check for ONE home's state.db; auto-restore only from the snapshot THIS update took.
 
@@ -455,7 +466,9 @@ def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str
             return
         try:
             if _restore_state_db_from_snapshot(state_path, snap_state):
-                print(f"  ✓ Auto-restored from snapshot {snapshot_id} ({label})")
+                stamp = _snapshot_created_at(snapshot_id or "")
+                suffix = f" — snapshot taken {stamp}" if stamp else ""
+                print(f"  ✓ Auto-restored from snapshot {snapshot_id} ({label}){suffix}")
             else:
                 print("  ✗ Auto-restore did not complete; see the restore diagnostic above.")
         except OSError as exc:

@@ -45,4 +45,10 @@ def _main_model_pin() -> tuple[Optional[str], Optional[str]]:
                     base_url=str(runtime.get("base_url") or ""),
                     config_provider=str(runtime.get("requested_provider") or ""),
                 ) or provider
+            # No configured entry owns the endpoint (a detected llama-server, an ``ollama``/``vllm``
+            # alias): the name the resolver was asked for replays the same route; bare ``custom``
+            # would not (#158383).
+            requested = _normalize_job_optional_text(runtime.get("requested_provider"))
+            if provider.lower() == "custom" and requested and requested.lower() not in {"custom", "auto"}:
+                provider = requested
     return (provider.lower() if provider else None), model

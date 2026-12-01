@@ -1862,8 +1862,8 @@ _TOOL_RESULT_SUMMARIZERS = {
     "read_file": _sum_template("[read_file] read {path} from line {offset} ({content_len:,} chars)", path="?", offset=1),
     "write_file": _sum_write_file,
     "search_files": _sum_search_files,
-    "patch": lambda name, args, *rest: _sum_template("[patch] {mode} in {path} ({content_len:,} chars result)", path="?")(
-        name, {**args, "mode": getattr(patch_shape(args), "value", "replace")}, *rest),
+    "patch": lambda name, args, *rest, _sum=_sum_template("[patch] {shape} in {path} ({content_len:,} chars result)", path="?"):
+        _sum(name, {**args, "shape": getattr(patch_shape(args), "value", "replace")}, *rest),
     **dict.fromkeys(
         ("browser_navigate", "browser_click", "browser_snapshot", "browser_type", "browser_scroll", "browser_vision"),
         _sum_browser,

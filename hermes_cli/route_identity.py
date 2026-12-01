@@ -58,11 +58,16 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     ``custom``/``local`` (the URL *is* the route). ``False``: the host is another known provider's
     stock endpoint, or *provider* names a user entry with a different endpoint. ``None``: unknown
     host (a proxy, a LAN server) — nothing here can say whose it is. Offline: the registry lookup
-    never fetches the models.dev catalog.
+    never fetches the models.dev catalog. *config* is the one whose entries define ownership;
+    ``None`` reads the active profile's, else a user entry's name would own every host.
     """
     from hermes_cli.providers import (
         get_provider, normalize_host_provider, normalize_provider, resolve_custom_provider, resolve_user_provider)
     from utils import base_url_hostname
+
+    if config is None:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
 
     host = base_url_hostname(str(base_url or ""))
     if not host:

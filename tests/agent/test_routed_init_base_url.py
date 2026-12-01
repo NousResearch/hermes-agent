@@ -49,3 +49,19 @@ def test_keyless_local_actual_keeps_its_loopback_endpoint(tmp_path, monkeypatch)
                     quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[])
 
     assert str(agent.client.base_url) == "http://127.0.0.1:8080/v1/"
+
+
+def test_keyless_named_provider_key_stays_on_its_configured_endpoint(tmp_path, monkeypatch):
+    """A ``providers:`` entry owns only its own endpoint: its key is never paired with another host."""
+    (tmp_path / "config.yaml").write_text(json.dumps({
+        "model": {"default": "m1", "provider": "mylab", "base_url": "http://127.0.0.1:9/v1"},
+        "providers": {"mylab": {"base_url": "http://127.0.0.1:9/v1", "api_key": "sk-lab-dummy"}}}))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for var in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "NOUS_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    from run_agent import AIAgent
+
+    agent = AIAgent(model="m1", provider="mylab", base_url="http://localhost:8/v1", api_key=None,
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=[])
+
+    assert str(agent.client.base_url) == "http://127.0.0.1:9/v1/"

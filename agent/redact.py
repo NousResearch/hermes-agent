@@ -29,8 +29,8 @@ from agent.redact_credential_stores import (
 )
 from agent.redact_headers import (
     _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
-    _SECRET_HEADER_JSON_UNTERMINATED_RE, json_header_value_is_credential, redact_authorization_headers,
-    redact_cookie_assignments, redact_header_credentials,
+    _SECRET_HEADER_JSON_UNTERMINATED_RE, is_reference_value, json_header_value_is_credential,
+    redact_authorization_headers, redact_cookie_assignments, redact_header_credentials,
 )
 from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
@@ -1375,8 +1375,12 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
             inner = value[1:-1] if quote else value
             # An empty or docs-placeholder scalar (``""``, ``"<your key>"``, ``"${API_KEY}"``) is not
             # a credential; masking it hides what the config expects, as _redact_db already rules.
-            if quote and (not inner or _DSN_PW_PLACEHOLDER_RE.fullmatch(inner)
-                          or (inner.startswith("{{") and inner.endswith("}}"))):  # Helm/Jinja template
+            # A bare ``<token>`` / ``{{ secrets.KEY }}`` is read to the line end (the scalar stops at a
+            # space); unquoted, a hyphen or literal-looking run (``<ab-cd-ef>``) reads as a value.
+            rest = inner if quote else m.string[m.start(3):].partition("\n")[0].rstrip()
+            named = quote or ("-" not in rest and is_reference_value(rest))
+            if (quote and not inner) or named and (_DSN_PW_PLACEHOLDER_RE.fullmatch(rest)
+                                                   or rest[:2] == "{{" and rest[-2:] == "}}"):  # Helm/Jinja
                 return m.group(0)
             if not _should_redact_assignment(key, inner, check_keyword=True):
                 return m.group(0)

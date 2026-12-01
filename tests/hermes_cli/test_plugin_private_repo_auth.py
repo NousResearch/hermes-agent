@@ -320,6 +320,33 @@ def test_credential_fill_passes_path_and_sanitizes_url_for_use_http_path(tmp_pat
     assert not capture.exists()
 
 
+@pytest.mark.platforms("posix")  # POSIX shell stub credential helper
+def test_path_scoped_helper_credential_is_sent_only_to_its_repository(tmp_path, monkeypatch):
+    """A credential a ``useHttpPath`` helper returned for one repository authenticates that
+    repository (and its ``.git`` form, e.g. LFS), never a sibling repository on the same host."""
+    helper = tmp_path / "azure-helper.sh"
+    helper.write_text("#!/bin/sh\n[ \"$1\" = get ] && printf 'username=az-user\\npassword=az-pat\\n'\n",
+                      encoding="utf-8")
+    helper.chmod(0o755)
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text(f'[credential "https://dev.azure.com/myorg"]\n\tuseHttpPath = true\n'
+                         f"\thelper = !{shlex.quote(str(helper))}\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo = "https://dev.azure.com/myorg/proj/_git/repo"
+    env = git_credentials.with_git_auth(noninteractive_git_env(), repo)
+
+    def header_for(url):
+        return subprocess.run(["git", "config", "--get-urlmatch", "http.extraheader", url], env=env,
+                              capture_output=True, text=True, check=False).stdout.strip()
+
+    sent = "Authorization: basic " + base64.b64encode(b"az-user:az-pat").decode()
+    assert header_for(f"{repo}/info/refs") == sent
+    assert header_for(f"{repo}.git/info/lfs/objects/batch") == sent
+    assert header_for("https://dev.azure.com/myorg/proj/_git/sibling/info/refs") == ""
+    assert header_for(f"{repo}-fork/info/refs") == ""
+
+
 def test_credential_fill_rejects_malformed_and_unsafe_urls_without_spawning_git(monkeypatch):
     """Non-HTTPS URLs, malformed authorities, literal CR/LF/NUL/TAB, and percent-encoded
     CR/LF/NUL in username/host/path must be rejected before resolving any credential source."""

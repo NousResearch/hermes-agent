@@ -37,7 +37,6 @@ from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
-from agent.proxy_bypass import is_loopback_host
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
@@ -974,7 +973,7 @@ def _auth_json_path():
     from hermes_cli.auth import _auth_file_path
     return _AUTH_JSON_PATH if _AUTH_JSON_PATH != _AUTH_JSON_PATH_AT_IMPORT else _auth_file_path()
 
-from agent.auxiliary_openai_url import _is_anthropic_compatible_host, _is_dual_surface_anthropic_host, _to_openai_base_url
+from agent.auxiliary_openai_url import _is_anthropic_compatible_host, _is_aux_anthropic_target, _is_dual_surface_anthropic_host, _to_openai_base_url
 
 
 def _load_pool_with_credentials(provider: str, note: str = "") -> Optional[Any]:
@@ -2985,8 +2984,8 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
     model = _get_aux_model_for_provider("anthropic") or "claude-haiku-4-5-20251001"
     # A model-scoped cooldown spares the key's other models.
     pool_present, entry = _select_pool_entry("anthropic", requested_model or model)  # (False, None) when absent
-    # Honor config.yaml model.base_url only when provider is anthropic AND the URL is
-    # Anthropic-compatible; a foreign host (Codex, OpenRouter) would 401 every aux call.
+    # Honor config.yaml model.base_url only when provider is anthropic AND the URL is an aux Anthropic
+    # target (compatible host or loopback proxy root); a foreign host (Codex, OpenRouter) would 401 every aux call.
     base_url = _pool_runtime_base_url(entry, _ANTHROPIC_DEFAULT_BASE_URL) if pool_present else _ANTHROPIC_DEFAULT_BASE_URL
     model_cfg: Any = {}
     with contextlib.suppress(Exception):
@@ -2997,20 +2996,16 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
             cfg_provider = str(model_cfg.get("provider") or "").strip().lower()
             if cfg_provider == "anthropic":
                 cfg_base_url = (model_cfg.get("base_url") or "").strip().rstrip("/")
-                if cfg_base_url and _is_anthropic_compatible_host(cfg_base_url):
+                if cfg_base_url and _is_aux_anthropic_target(cfg_base_url):
                     base_url = cfg_base_url
     # A caller-supplied endpoint (fallback_providers entry, custom_providers entry) wins over
     # both the pool row and config.yaml, under the same Anthropic-compatible host rule the
     # primary path applies. A foreign host is REFUSED outright rather than silently demoted to
     # the canonical host: continuing would send the explicit credential to a target the caller
-    # did not ask for (#121359). A loopback proxy root, bare or ``/v1`` (the SDK strips that and appends
-    # /v1/messages), is the user's own Anthropic proxy, as on the primary (#148400); a loopback URL whose
-    # path names another protocol (``/openai/v1``) is still a foreign endpoint and stays refused.
+    # did not ask for (#121359).
     override_url = (explicit_base_url or "").strip().rstrip("/")
     if override_url:
-        parsed_override = urlparse(override_url)
-        bare_loopback_proxy = is_loopback_host(parsed_override.hostname) and parsed_override.path.strip("/") in ("", "v1")
-        if not (_is_anthropic_compatible_host(override_url) or bare_loopback_proxy):
+        if not _is_aux_anthropic_target(override_url):
             logger.warning(
                 "Auxiliary client: refusing anthropic explicit base_url %r — not an "
                 "Anthropic-compatible host; no client built and no request sent.", override_url,

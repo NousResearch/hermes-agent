@@ -332,12 +332,17 @@ def verify_sqlite_integrity(
         # A stale or torn -wal (shorter than its header, or frames that never committed) opens
         # as an EMPTY database whose integrity check passes; only pages SQLite can see prove the
         # WAL still serves the database, or that empty schema would be kept over the snapshot.
-        pages, exc = _query_ro_sqlite(path, lambda c: c.execute("PRAGMA page_count").fetchone()[0])
+        geometry, exc = _query_ro_sqlite(path, lambda c: tuple(
+            c.execute(f"PRAGMA {pragma}").fetchone()[0] for pragma in ("page_count", "page_size")))
         if exc is not None:
             return _done(f"{note}page probe failed: {exc}", _probe_verdict(exc), size=size)
-        if not pages:
+        if not geometry[0]:
             return _done(f"{raw_verdict}; its -wal holds no page SQLite can read", size=size)
-    if max_bytes > 0 and size > max_bytes:
+        # The main file's few bytes say nothing about the data walk: the WAL may serve gigabytes.
+        scanned = max(size, geometry[0] * geometry[1])
+    else:
+        scanned = size
+    if max_bytes > 0 and scanned > max_bytes:
         # O(1) probe: the header check caught the zeroed signature; reading sqlite_master + page
         # geometry catches malformed-schema and truncated-header-page classes without a data walk.
         _, exc = _query_ro_sqlite(path, lambda c: (
@@ -347,7 +352,7 @@ def verify_sqlite_integrity(
             kind = "failed" if isinstance(exc, sqlite3.DatabaseError) else "error"
             return _done(f"{note}schema probe {kind}: {exc}", _probe_verdict(exc), size=size)
         return _done(
-            f"{note}size {size:,} bytes exceeds max_bytes {max_bytes:,}; "
+            f"{note}size {scanned:,} bytes exceeds max_bytes {max_bytes:,}; "
             "skipped PRAGMA integrity_check (header + schema probe passed)",
             valid=True, size=size)
     if run_pragma:

@@ -1,14 +1,14 @@
 ---
-title: "Fal Music — Generate music and sound effects via fal.ai hosted models"
+title: "Fal Music — Generate music, sound effects and voiced audio scenes via fal.ai"
 sidebar_label: "Fal Music"
-description: "Generate music and sound effects via fal.ai hosted models"
+description: "Generate music, sound effects and voiced audio scenes via fal.ai"
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by website/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. */}
 
 # Fal Music
 
-Generate music and sound effects via fal.ai hosted models.
+Generate music, sound effects and voiced audio scenes via fal.ai.
 
 ## Skill metadata
 
@@ -31,7 +31,7 @@ The following is the complete skill definition that Hermes loads when this skill
 
 # fal-music — hosted music and sound-effect generation
 
-One script, one key, twelve hosted models. Use this when the user wants an actual
+One script, one key, thirteen hosted models. Use this when the user wants an actual
 audio file (a track, a jingle, a full song with lyrics, a sound effect) and has no
 GPU for `heartmula`. Cloud generation takes
 15–120 s and costs from under a cent to about $3 per call (ElevenLabs Music at 5 min);
@@ -42,10 +42,12 @@ no local model download.
 - "Make me a lofi track / cinematic score / synthpop song with these lyrics"
 - Background music or SFX for a video (`hyperframes`, `kanban-video-orchestrator` pipelines)
 - A quick sound effect ("door creak", "8-bit coin pickup", "rain loop")
+- A short voiced scene: several speakers, effects and ambience timed in one track
+  (radio-drama beat, game cutscene line, podcast cold open) — `seed-audio`
 - The user has a fal.ai account (`FAL_KEY`) — the same key the `image_generate`
   and `video_generate` FAL backends use
 
-Do NOT use for text-to-speech (use the `text_to_speech` tool) or for local/offline
+Do NOT use for plain narration of a text (use the `text_to_speech` tool) or for local/offline
 generation (use `heartmula`).
 
 ## Models
@@ -62,11 +64,12 @@ generation (use `heartmula`).
 | `mureka-9-instrumental` | `mureka/v9/generate/instrumental` | model-decided | no | $0.045 instrumental tracks, prompt ≤ 1,024 chars |
 | `stable-audio-3` | `fal-ai/stable-audio-3/medium/text-to-audio` | 1–380 s | no | long instrumentals, licensed training data, `--negative-prompt`, `--seed` |
 | `ace-step` | `fal-ai/ace-step` | 5–240 s | yes | cheapest ($0.0002 / s ≈ 83 min per $1); prompt is a comma-separated tag list |
+| `seed-audio` | `bytedance/seed-audio-1.5/text-to-audio` | model-decided, up to 6 min | lines quoted in the prompt | voiced scenes: dialogue + SFX + ambience on one timeline, `[0s-3s]` timing marks; $0.15 / output minute |
 | `elevenlabs-sfx` | `elevenlabs/sound-effects/v3` | 0.5–30 s | n/a | sound effects (SFX v3, Nov 2026), `--loop` for seamless loops |
 | `elevenlabs-sfx-v2` | `fal-ai/elevenlabs/sound-effects/v2` | 0.5–22 s | n/a | previous SFX generation, same knobs |
 
 Prices come from fal's model pages at authoring time and change; `--dry-run` never
-bills. Only elevenlabs-music, ace-step and the Mureka entries publish a per-unit price in
+bills. Only elevenlabs-music, ace-step, seed-audio and the Mureka entries publish a per-unit price in
 fal's model API; the rest bill per fal's dashboard rate card.
 
 ## Procedure
@@ -106,6 +109,12 @@ fal's model API; the rest bill per fal's dashboard rate card.
      --lyrics $'[verse]\nNeon lights on empty streets\n[chorus]\nRun with me tonight' \
      --duration 90 -o song.wav
    ```
+   Voiced scene (Seed Audio 1.5):
+   ```bash
+   python "$SKILL_DIR/scripts/fal_music.py" --model seed-audio \
+     --prompt "Two speakers. [0s-3s] A tense old man whispers: 'Did you hear that?' [3s-5s] A heavy wooden door creaks open. [5s-9s] A young woman answers nervously: 'It is just the wind, grandpa.' Soft rain ambience throughout." \
+     -o scene.mp3
+   ```
    Sound effect:
    ```bash
    python "$SKILL_DIR/scripts/fal_music.py" --model elevenlabs-sfx \
@@ -128,6 +137,11 @@ fal's model API; the rest bill per fal's dashboard rate card.
 - **`minimax-music-3` requires lyrics**; the script sends `[inst]` when you pass
   none, which makes the track instrumental. Do not pass prose as lyrics — use the
   bracketed structure tags.
+- **`seed-audio` is speech-led**: a prompt without quoted lines to speak fails with
+  `The prompt must include the complete text to be spoken`. For music-only or
+  SFX-only audio pick another model. Its length follows the script; a lead-in
+  like "five seconds of music first" was not honored in testing, while
+  `[3s-5s]` timing marks between lines were.
 - **`ace-step`'s prompt is a tag list** (`"lofi, chill, jazzy piano, 85 bpm"`), not
   a sentence. Sentences still run but steer poorly.
 - **ElevenLabs music bills per started minute** — 61 s costs two minutes. Round
@@ -141,7 +155,7 @@ fal's model API; the rest bill per fal's dashboard rate card.
 
 ## Verification
 
-- `python fal_music.py --list` prints all eight models.
+- `python fal_music.py --list` prints all thirteen models.
 - `--dry-run` shows the exact endpoint + payload before any billable call.
 - After generation, `ffprobe -hide_banner out.mp3` reports a duration close to
   the requested one (ElevenLabs/MiniMax may land ±10 %).

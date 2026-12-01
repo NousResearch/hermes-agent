@@ -173,6 +173,11 @@ MODELS: dict[str, dict[str, Any]] = {
         "kind": "cheap songs from tags + lyrics", "lyrics": True,
         "notes": "Open-source ACE-Step; $0.0002 per second (~83 min per $1). Prompt is a comma-separated tag list.",
     },
+    "seed-audio": {
+        "endpoint": "bytedance/seed-audio-1.5/text-to-audio", "build": _lyria3, "duration": None, "ext": "mp3",
+        "kind": "voiced scenes: dialogue + music + SFX", "lyrics": False,
+        "notes": "ByteDance Seed Audio 1.5 (fal, Nov 30 2026); $0.15 per output minute, up to 6 min. Speech-led: the prompt MUST quote the lines to speak (fal rejects music/SFX-only prompts), plus speaker, emotion, pace, effects and [Ns-Ms] timing (2,048 chars max). Length is model-decided.",
+    },
     "elevenlabs-sfx": {
         "endpoint": "elevenlabs/sound-effects/v3", "build": _elevenlabs_sfx, "duration": (0.5, 30), "ext": "mp3",
         "kind": "sound effects", "lyrics": False,

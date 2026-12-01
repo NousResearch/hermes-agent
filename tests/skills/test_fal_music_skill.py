@@ -31,6 +31,9 @@ DECLARED = {
     "ace-step": {"tags", "lyrics", "duration", "seed", "guidance_scale", "minimum_guidance_scale", "scheduler",
                  "number_of_steps", "guidance_type", "lyric_guidance_scale", "guidance_interval", "tag_guidance_scale",
                  "guidance_interval_decay", "granularity_scale"},
+    # Seed Audio 1.5 captured 2026-11-30.
+    "seed-audio": {"prompt", "audio_urls", "image_url", "output_format", "sample_rate", "speed", "volume", "pitch",
+                   "enable_safety_checker"},
     # SFX v3 captured 2026-11-02 (same keys as v2, max 30 s).
     "elevenlabs-sfx": {"text", "duration_seconds", "loop", "prompt_influence", "output_format"},
     "elevenlabs-sfx-v2": {"text", "duration_seconds", "loop", "prompt_influence", "output_format"},

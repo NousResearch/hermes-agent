@@ -85,6 +85,50 @@ def test_a_hanging_or_broken_runner_fails_only_its_own_check():
     assert "runner failed" in broken[0].detail
 
 
+def _unavailable_runner(command):
+    """An interpreter that lacks the tool: every gate fails the same way."""
+    return SimpleNamespace(
+        returncode=1,
+        stdout=b"",
+        stderr=b"/usr/bin/python3: No module named ruff\n",
+    )
+
+
+def test_missing_tool_is_unavailable_not_a_code_failure():
+    """The distinction this package needed.
+
+    run_health(sys.executable) pins the gates to the interpreter the CLI runs
+    under. In an interpreter without ruff or ty every gate exits non-zero, and
+    a two-state verdict reports that as "the code is red" — which sends a
+    monitor hunting a code bug that does not exist.
+    """
+    report = run_health("/fake/python", runner=_unavailable_runner)
+
+    assert not report.ok  # still not OK: unverified must not read as green
+    unavailable = [r for r in report.results if not r.available]
+    assert len(unavailable) == 3, "every gate should read UNAVAILABLE"
+
+    out = format_health(report)
+    assert out.count("[UNAVAILABLE]") == 3
+    # ...and it must NOT be reported as a code failure.
+    assert "[FAIL]" not in out
+    assert "No module named ruff" in out
+
+
+def test_a_real_gate_failure_is_still_fail():
+    """The other half: a tool that RAN and went red must stay FAIL, not be
+    softened into UNAVAILABLE by the new distinction."""
+    def runner(command):
+        if command[2] == "ty":
+            return _fail_runner(command)
+        return _ok_runner(command)
+
+    report = run_health("/fake/python", runner=runner)
+    out = format_health(report)
+    assert "[FAIL] ty types" in out
+    assert "[UNAVAILABLE]" not in out
+
+
 def test_monitor_command_is_the_real_entry_point():
     """The doc and any installed monitor job must run THIS argv.
 

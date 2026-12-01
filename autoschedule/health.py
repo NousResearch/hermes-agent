@@ -23,12 +23,19 @@ HEALTH_TIMEOUT_SECONDS = 300.0
 
 @dataclass
 class CheckResult:
-    """One gate's verdict."""
+    """One gate's verdict.
+
+    ``available`` separates "this gate ran and the code is red" from "this
+    gate could not run at all here". Without it a monitor verdict about the
+    code and a verdict about the invoking interpreter are the same word, and
+    every run in an interpreter without the tools reads as a code failure.
+    """
 
     name: str
     ok: bool
     detail: str = ""
     returncode: Optional[int] = None
+    available: bool = True
 
 
 @dataclass
@@ -52,15 +59,22 @@ def _run(command: list[str], timeout: float = HEALTH_TIMEOUT_SECONDS):
     )
 
 
+# An interpreter that lacks the tool fails every gate with this, which is a
+# statement about the INVOKING ENVIRONMENT, not about the code under test.
+_MODULE_MISSING = "No module named"
+
+
 def _from_result(name: str, command: list[str], result) -> CheckResult:
     stderr = (result.stderr or b"").decode(errors="replace").strip()
     stdout = (result.stdout or b"").decode(errors="replace").strip()
     detail = stderr or stdout or "(no output)"
+    unavailable = _MODULE_MISSING in stderr
     return CheckResult(
         name=name,
         ok=result.returncode == 0,
         detail=detail[-400:],  # bounded: a monitor reads it, a human pages it
         returncode=result.returncode,
+        available=not unavailable,
     )
 
 
@@ -98,8 +112,16 @@ def run_health(
         try:
             report.results.append(_from_result(name, command, runner(command)))
         except Exception as exc:  # timeout, OSError, missing tool — bounded verdict
+            # A tool the runner could not even start is an environment verdict,
+            # not a gate verdict; it must not read as "the code is red".
+            missing = _MODULE_MISSING in str(exc)
             report.results.append(
-                CheckResult(name=name, ok=False, detail=f"runner failed: {exc}")
+                CheckResult(
+                    name=name,
+                    ok=False,
+                    detail=f"runner failed: {exc}",
+                    available=not missing,
+                )
             )
     return report
 
@@ -114,13 +136,24 @@ def monitor_command() -> list[str]:
 
 
 def format_health(report: HealthReport) -> str:
-    """One screen, stable order; failures loud and last."""
+    """One screen, stable order; failures loud and last.
+
+    Three markers, not two, because the distinction is what a monitor needs:
+    PASS the gate ran and the code is fine, FAIL the gate ran and the code is
+    red, UNAVAILABLE the gate could not run here at all. Collapsing the last
+    two is what made an interpreter without ruff report a broken codebase.
+    """
     lines = [
         f"autoschedule health: {'OK' if report.ok else 'FAILED'} "
         f"({sum(1 for r in report.results if r.ok)}/{len(report.results)} gates green)"
     ]
     for result in report.results:
-        marker = "PASS" if result.ok else "FAIL"
+        if result.ok:
+            marker = "PASS"
+        elif not result.available:
+            marker = "UNAVAILABLE"
+        else:
+            marker = "FAIL"
         lines.append(f"  [{marker}] {result.name}")
         if not result.ok and result.detail:
             lines.append(f"         {result.detail}")

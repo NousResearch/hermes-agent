@@ -16,6 +16,8 @@ import pytest
     (None, "https://us.openrouter.ai/api/v1/"),  # no resolved endpoint: the pool row's (config's) host
     # A host OpenRouter does not own never receives the OpenRouter credential.
     ("https://proxy.example.test/v1", "https://us.openrouter.ai/api/v1/"),
+    # api.openai.com is OpenAI's host, not OpenRouter's (``openai`` is only a legacy typed alias).
+    ("https://api.openai.com/v1", "https://us.openrouter.ai/api/v1/"),
 ])
 def test_named_profile_keyless_init_keeps_resolved_base_url(tmp_path, monkeypatch, base_url, expected):
     home = tmp_path / "profiles" / "work"

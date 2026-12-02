@@ -26,9 +26,6 @@ export const arCapabilities = {
     showAllToolsets: (count: number) => `عرض الكل (${count})`,
     plugins: {
       capabilitiesTitle: 'قدرات المضيف',
-      capabilitiesHint:
-        'القدرات المعلنة والمدعومة مفعّلة افتراضيًا. يمكنك إيقاف ما لا تريده قبل التثبيت. تعمل الإضافات كبرامج Python عادية، لا في بيئة معزولة.',
-      capabilityUnavailable: 'غير متاح على هذا Hermes',
       pinInspectionFailed: (pin, reason) => `تعذر فحص الإيداع ${pin}: ${reason}`,
       pinInspectionMismatch: pin => `لم يتم فحص الإيداع ${pin}. أعد المراجعة قبل التثبيت.`,
       ...arPluginPreviewAccess,

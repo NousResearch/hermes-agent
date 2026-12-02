@@ -3,9 +3,6 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override. */
 export const esPluginUpdate: PluginUpdateTranslations = {
   capabilitiesTitle: 'Capacidades del host',
-  capabilitiesHint:
-    'Las capacidades declaradas y compatibles están activadas por defecto. Desactiva las que no quieras antes de instalar. Los plugins ejecutan Python normal, sin aislamiento.',
-  capabilityUnavailable: 'no disponible en este Hermes',
   pinInspectionFailed: (pin, reason) => `No se pudo inspeccionar el commit ${pin}: ${reason}`,
   pinInspectionMismatch: pin => `El commit ${pin} no se ha inspeccionado. Reintenta la revisión antes de instalar.`,
   folderAccess: {

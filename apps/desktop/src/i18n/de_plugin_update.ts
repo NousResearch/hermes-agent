@@ -3,9 +3,6 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override. */
 export const dePluginUpdate: PluginUpdateTranslations = {
   capabilitiesTitle: 'Host-Berechtigungen',
-  capabilitiesHint:
-    'Deklarierte, unterstützte Berechtigungen sind standardmäßig aktiviert. Deaktiviere unerwünschte vor der Installation. Plugins laufen als normales Python, nicht in einer Sandbox.',
-  capabilityUnavailable: 'auf diesem Hermes nicht verfügbar',
   pinInspectionFailed: (pin, reason) => `Commit ${pin} konnte nicht geprüft werden: ${reason}`,
   pinInspectionMismatch: pin => `Commit ${pin} wurde nicht geprüft. Wiederhole die Prüfung vor der Installation.`,
   folderAccess: {

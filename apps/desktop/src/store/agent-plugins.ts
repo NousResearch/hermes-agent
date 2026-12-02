@@ -276,8 +276,6 @@ export async function toggleAgentPlugin(
 
 export interface PluginCapabilityDisclosure {
   declared: string[]
-  supported: string[]
-  unsupported: string[]
   hash: string
   descriptions: Record<string, string>
   granted?: string[]
@@ -287,7 +285,6 @@ export interface PluginCapabilityDisclosure {
 export interface PluginCapabilityConsent {
   sha: string
   hash: string
-  approved: string[]
 }
 
 export interface AgentPluginInstallResult {

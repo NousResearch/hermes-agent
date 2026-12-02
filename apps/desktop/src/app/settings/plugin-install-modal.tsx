@@ -31,7 +31,7 @@ import {
 import { $activeGatewayProfile, $profiles, $profileScope, normalizeProfileKey, profileLabel } from '@/store/profile'
 import { $connection } from '@/store/session'
 
-import { approvedPluginCapabilities, PluginInstallCapabilities } from './plugin-install-capabilities'
+import { PluginInstallCapabilities } from './plugin-install-capabilities'
 import { PluginInstallDetails } from './plugin-install-details'
 import {
   capabilityPinMismatch,
@@ -450,10 +450,6 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
   const verified = Boolean(request.catalogName)
   const enable = request.enable ?? true
 
-  const [capabilityChoice, setCapabilityChoice] = useState<null | { probe: null | ProbeResult; approved: string[] }>(
-    null
-  )
-
   const [reviewOwner] = useState(() => ({ connection, activeProfile }))
   useEffect(() => {
     if (connection !== reviewOwner.connection || activeProfile !== reviewOwner.activeProfile) {
@@ -474,8 +470,6 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
       ref
     })
   )
-
-  const approved = approvedPluginCapabilities(probe, capabilityChoice)
 
   const [advancedOpen, setAdvancedOpen] = useState(!verified)
   const [force, setForce] = useState(request.force ?? false)
@@ -558,7 +552,7 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
           ref: pin || undefined,
           remote,
           withoutReviewedCommit,
-          capabilityConsent: reviewedCapabilityConsent(detected, approved)
+          capabilityConsent: reviewedCapabilityConsent(detected)
         },
         { copy: m, navigate, requestGateway }
       )
@@ -624,12 +618,7 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
 
       <div className="space-y-3">
         <ProbeWarnings copy={m} probe={probe} />
-        <PluginInstallCapabilities
-          approved={approved}
-          busy={installing}
-          disclosure={probe?.capabilities}
-          onChange={approved => setCapabilityChoice({ probe, approved })}
-        />
+        <PluginInstallCapabilities disclosure={probe?.capabilities} />
 
         <Disclosure label={m.advanced} onToggle={() => setAdvancedOpen(open => !open)} open={advancedOpen}>
           <PluginInstallDetails

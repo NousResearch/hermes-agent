@@ -95,28 +95,16 @@ def parse_declared_capabilities(raw: Any, plugin_name: str = "?") -> list[str]:
 
 
 def capability_disclosure(manifest: Mapping[str, Any]) -> dict[str, Any]:
-    """The full declaration for review, including ids this host cannot grant.
-
-    Runtime parsing still drops unknown ids. Review keeps them visible, and hashes them too so
-    a newer declaration never inherits approval from a smaller one.
-    """
-    raw = manifest.get("capabilities")
-    declared = sorted({c.strip() for c in raw if isinstance(c, str) and c.strip()}) \
-        if isinstance(raw, (list, tuple)) else []
-    supported = [c for c in declared if c in VALID_CAPABILITY_IDS]
-    return {"declared": declared, "supported": supported,
-            "unsupported": [c for c in declared if c not in VALID_CAPABILITY_IDS],
-            "hash": capability_set_hash(declared),
-            "descriptions": {c: CAPABILITY_REGISTRY[c].description for c in supported}}
+    """The known declaration and registry risk descriptions shown by the install dialog."""
+    declared = parse_declared_capabilities(manifest.get("capabilities"), manifest.get("name", "?"))
+    return {"declared": declared, "hash": capability_set_hash(declared),
+            "descriptions": {c: CAPABILITY_REGISTRY[c].description for c in declared}}
 
 
 def validate_install_consent(manifest: Mapping[str, Any], sha: str, consent: Mapping[str, Any]) -> None:
-    """Reject stale review or an approval outside the exact supported declaration before publication."""
+    """Reject a stale commit or declaration review before publication."""
     disclosure = capability_disclosure(manifest)
-    approved = consent.get("approved")
-    if (consent.get("sha") != sha or consent.get("hash") != disclosure["hash"]
-            or not isinstance(approved, list)
-            or any(not isinstance(c, str) or c not in disclosure["supported"] for c in approved)):
+    if consent.get("sha") != sha or consent.get("hash") != disclosure["hash"]:
         from hermes_cli.plugins_cmd import PluginSourceMoved
         raise PluginSourceMoved("The source or capability review changed. Re-open the install dialog to review it again.")
 
@@ -127,8 +115,8 @@ def install_capability_status(plugin_id: str, manifest: Mapping[str, Any]) -> di
     if not disclosure["declared"]:
         return {}
     granted = granted_capabilities(plugin_id)
-    return {"capabilities": {**disclosure, "granted": sorted(granted & set(disclosure["supported"])),
-                             "pending": sorted(set(disclosure["supported"]) - granted)}}
+    return {"capabilities": {**disclosure, "granted": sorted(granted & set(disclosure["declared"])),
+                             "pending": sorted(set(disclosure["declared"]) - granted)}}
 
 
 def _known(capabilities: Iterable[str]) -> list[str]:
@@ -208,41 +196,29 @@ def _child_dict(parent: dict, key: str) -> dict:
     return child
 
 
-def record_consent(plugin_id: str, granted: Iterable[str], declared: Iterable[str], *,
-                   replace: bool = False) -> None:
-    """Persist a consent decision: ``granted_capabilities``, the consent record (hash of the declared
-    set the user saw + UTC timestamp), and the legacy ``allow_*`` key for each grant so existing
-    enforcement sites keep working unchanged.
-
-    ``replace=False`` is the update re-consent: it reviews only the additions, so the grant is the
-    union with prior grants. ``replace=True`` is an install review: the user saw every declared power
-    as a choice (prior grants included, unchecked), so the persisted set is exactly *granted* and
-    every other known id is revoked, mirrored legacy gate included.
-    """
+def record_consent(plugin_id: str, granted: Iterable[str], declared: Iterable[str]) -> None:
+    """Persist a consent decision: ``granted_capabilities`` (union with prior grants), the consent
+    record (hash of the declared set the user saw + UTC timestamp), and the legacy ``allow_*`` key
+    for each grant so existing enforcement sites keep working unchanged."""
     from hermes_cli.config import load_config, save_config
     config = load_config()
     entry = _child_dict(_child_dict(_child_dict(config, "plugins"), "entries"), plugin_id)
     previous = entry.get(GRANTED_KEY)
-    previous = _known(c for c in previous if isinstance(c, str)) if isinstance(previous, list) else []
-    merged = _known(granted) if replace else previous + _known(granted)
-    entry[GRANTED_KEY] = sorted(_known(merged))
+    merged = (list(previous) if isinstance(previous, list) else []) + _known(granted)
+    entry[GRANTED_KEY] = sorted(_known(c for c in merged if isinstance(c, str)))
     entry[CONSENT_KEY] = {
         "hash": capability_set_hash(_known(declared)),
         "granted_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
-    # Bridge: mirror each grant into its legacy gate (enforcement sites still read allow_*). A revoked
-    # grant turns an existing gate off explicitly: the canonical check honours a truthy legacy key on
-    # its own. A gate that was never written stays absent.
-    revoked = (set(previous) | set(_known(declared))) - set(entry[GRANTED_KEY]) if replace else set()
-    for cap, live in [(c, True) for c in entry[GRANTED_KEY]] + [(c, False) for c in sorted(revoked)]:
+    # Bridge: mirror each grant into its legacy gate (enforcement sites still read allow_*).
+    for cap in entry[GRANTED_KEY]:
         if not CAPABILITY_REGISTRY[cap].legacy_path:
             continue
         *parents, leaf = CAPABILITY_REGISTRY[cap].legacy_path
-        node: Any = entry
+        node = entry
         for part in parents:
-            node = _child_dict(node, part) if live else (node.get(part) if isinstance(node, dict) else None)
-        if live or (isinstance(node, dict) and leaf in node):
-            node[leaf] = live
+            node = _child_dict(node, part)
+        node[leaf] = True
 
     save_config(config)
     logger.info(

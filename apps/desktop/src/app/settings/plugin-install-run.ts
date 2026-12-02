@@ -101,12 +101,12 @@ export function capabilityReviewMatches(detected: ProbeResult, shown: ProbeResul
   )
 }
 
-export function reviewedCapabilityConsent(probe: ProbeResult, approved: string[]): PluginCapabilityConsent | undefined {
+export function reviewedCapabilityConsent(probe: ProbeResult): PluginCapabilityConsent | undefined {
   if (!probe.capabilities || !probe.sha) {
     return undefined
   }
 
-  return { sha: probe.sha, hash: probe.capabilities.hash, approved }
+  return { sha: probe.sha, hash: probe.capabilities.hash }
 }
 
 export interface InstallDeps {

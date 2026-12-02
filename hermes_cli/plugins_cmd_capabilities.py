@@ -99,28 +99,6 @@ def _run_capability_consent(console, plugin_id: str, declared: list, *, context:
     return False
 
 
-def install_capability_consent(console, plugin_id: str, manifest: dict, *, approved: Optional[list[str]]) -> None:
-    """Install's disclosure includes unsupported declarations; dependency approval never grants powers.
-
-    An explicit ``--grant-capability`` list is the whole approval: a reinstall persists exactly that
-    subset and revokes earlier grants it omits. Without the flag the interactive prompt reviews only
-    the pending additions (union), and a non-interactive install grants nothing new.
-    """
-    from hermes_cli.plugin_capabilities import capability_disclosure, record_consent
-    disclosure = capability_disclosure(manifest)
-    if not disclosure["declared"]:
-        return
-    console.print(f"\n  Host capabilities requested by {plugin_id}:")
-    for cap in disclosure["declared"]:
-        console.print(f"    {cap}: {disclosure['descriptions'].get(cap, 'not available on this Hermes')}")
-    if approved is None:
-        _run_capability_consent(console, plugin_id, disclosure["supported"])
-        return
-    if any(cap not in disclosure["supported"] for cap in approved):
-        _pc()._fail(console, "Cannot grant an undeclared or unsupported capability. Review and retry.")
-    record_consent(plugin_id, approved, disclosure["supported"], replace=True)
-
-
 def cmd_capabilities(name: Optional[str] = None) -> None:
     """``hermes plugins capabilities [<id>]`` — declared vs granted."""
     from hermes_cli.plugin_capabilities import (

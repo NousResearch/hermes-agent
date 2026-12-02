@@ -588,7 +588,6 @@ class FontSetBody(BaseModel):
 class _PluginCapabilityConsentBody(BaseModel):
     sha: str
     hash: str
-    approved: list[str]
 
 
 class _AgentPluginInstallBody(BaseModel):

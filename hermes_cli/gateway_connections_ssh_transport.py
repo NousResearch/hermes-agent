@@ -346,7 +346,7 @@ class SshConnection:
         self._connect_timeout_s = connect_timeout_s
         self._exec_timeout_s = exec_timeout_s
         self._forward_timeout_s = forward_timeout_s
-        self._posix_remote: bool | None = None
+        self._platform: tuple[str, str] | None = None
         self._forwarded: set[str] = set()
         self._opened = False
         self._keepalive_stop: threading.Event | None = None
@@ -413,13 +413,23 @@ class SshConnection:
         self._run_ok(build_control_args(self.endpoint, "exit", (), self._connect_timeout_s), self._connect_timeout_s)
         Path(self.endpoint.control_path).unlink(missing_ok=True)
 
-    def _probe_posix(self, timeout_s: float) -> None:
-        try:
-            probe = self._run(build_exec_args(self.endpoint, "uname -s", self._connect_timeout_s), timeout_s)
-        except _SshTimeout:
-            return  # transport failure: leave uncached, send this payload raw
-        if probe.code != 255:
-            self._posix_remote = probe.code == 0 and probe.stdout.strip() in ("Linux", "Darwin")
+    def remote_platform(self, timeout_s: float | None = None) -> tuple[str, str]:
+        """``(os, arch)`` from one raw ``uname`` per connection; ``("", "")`` when it fails remotely.
+
+        exec() needs it to pick the ``sh -c`` wrapper and probe_remote_platform reports it, so
+        neither pays its own round trip. A transport failure raises and leaves it unprobed."""
+        if self._platform is None:
+            budget = timeout_s if timeout_s is not None else self._exec_timeout_s
+            try:
+                probe = self._run(build_exec_args(self.endpoint, "uname -s; uname -m", self._connect_timeout_s),
+                                  budget)
+            except _SshTimeout as exc:
+                raise self._fail(exc) from None
+            if probe.code == 255:
+                raise self._fail(probe)
+            os_name, _, arch = probe.stdout.strip().partition("\n") if probe.ok else ("", "", "")
+            self._platform = (os_name.strip(), arch.strip())
+        return self._platform
 
     def exec(self, remote_command: str, *, timeout_s: float | None = None, stdin_data: str | None = None) -> str:
         """Run one remote command over the master; stdout, or a classified SshReachError.
@@ -427,9 +437,11 @@ class SshConnection:
         sshd hands the command to the user's LOGIN shell; payloads are POSIX sh (fish rejects
         ``help="$(…)"``), so Linux/Darwin remotes get them wrapped in ``sh -c``."""
         budget = timeout_s if timeout_s is not None else self._exec_timeout_s
-        if self._posix_remote is None:
-            self._probe_posix(budget)
-        command = f"sh -c {login_shell_quote(remote_command)}" if self._posix_remote else remote_command
+        try:
+            posix = self.remote_platform(budget)[0] in ("Linux", "Darwin")
+        except SshReachError:
+            posix = False  # transport failure: leave unprobed, send this payload raw
+        command = f"sh -c {login_shell_quote(remote_command)}" if posix else remote_command
         try:
             result = self._run(build_exec_args(self.endpoint, command, self._connect_timeout_s), budget, stdin_data)
         except _SshTimeout as exc:

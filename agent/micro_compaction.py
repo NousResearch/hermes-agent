@@ -187,9 +187,8 @@ class MicroCompactionMixin:
         skill body are not the user's words, so they never fill the sample (``_typed_user_text``)."""
         cc = _cc()
         for message in reversed(messages):
-            # The same test the summary input uses: a verification nudge or task snapshot is not the user.
-            if not (isinstance(message, dict) and message.get("role") == "user"
-                    and not self._is_synthetic_compression_user_turn(message) and not is_user_role_scaffolding(message)):
+            # The summary input's own test: notices, background results, nudges and snapshots are not the user.
+            if not (self._is_real_user_turn(message) and not is_user_role_scaffolding(message)):
                 continue
             typed = typed_ask_text(message) or cc._typed_user_text(_content_text_for_contains(message.get("content")))
             if typed.strip():

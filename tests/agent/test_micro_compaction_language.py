@@ -51,3 +51,15 @@ def test_a_skill_invocations_reference_is_what_the_user_typed():
     reference = cc._micro_language_reference([{"role": "user", "content": invoked}])
     assert "请帮我修复解析错误" in reference
     assert "English steps" not in reference
+
+
+def test_a_background_result_is_never_the_language_reference():
+    """An English delegation result in the user role is not the user's words: the reference is the
+    Chinese message the user typed before it."""
+    cc = ContextCompressor(model="test-model", threshold_percent=0.75, protect_first_n=1, protect_last_n=2,
+                           quiet_mode=True, config_context_length=40960, provider="test")
+    reference = cc._micro_language_reference([
+        {"role": "user", "content": "请帮我修复解析错误"},
+        {"role": "user", "content": "Background task finished: parser fixed.", "display_kind": "async_delegation_complete"},
+    ])
+    assert reference == "请帮我修复解析错误"

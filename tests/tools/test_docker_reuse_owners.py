@@ -14,11 +14,11 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_constants import get_hermes_home
-from tests.tools.test_docker_environment import _make_dummy_env
+from tests.terminal_backends.test_docker_environment import _make_dummy_env
 from tests.tools.test_docker_environment_reuse_candidates import _stateful_docker
 from tests.waiting import wait_until
-from tools.environments import docker as docker_env
-from tools.environments.docker_reuse_owners import OWNER_LABEL, ReuseOwners
+from terminal_backends import docker as docker_env
+from terminal_backends.docker_reuse_owners import OWNER_LABEL, ReuseOwners
 
 
 def registered_runtime_fingerprint(environment: docker_env.DockerEnvironment, container_id: str) -> str:
@@ -46,7 +46,7 @@ def test_real_process_owner_protects_container_until_release_or_death(monkeypatc
     child_code = """
 import sys
 from pathlib import Path
-from tools.environments.docker_reuse_owners import ReuseOwners
+from terminal_backends.docker_reuse_owners import ReuseOwners
 store = ReuseOwners(Path(sys.argv[1]))
 lease = store.claim(sys.argv[2], lambda: True)
 assert lease is not None
@@ -207,8 +207,8 @@ def test_reap_accepts_the_unprefixed_name_podman_inspect_returns(tmp_path, monke
     def fake_run_capture(argv, **kwargs):
         return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(record), stderr="")
 
-    monkeypatch.setattr("tools.environments.docker_reuse_owners.run_capture", fake_run_capture)
-    monkeypatch.setattr("tools.environments.docker_reuse_owners.strip_sandbox_privileges", lambda *a, **k: None)
+    monkeypatch.setattr("terminal_backends.docker_reuse_owners.run_capture", fake_run_capture)
+    monkeypatch.setattr("terminal_backends.docker_reuse_owners.strip_sandbox_privileges", lambda *a, **k: None)
     assert store.reap("/usr/bin/docker", 0, None) == 1
 
 
@@ -288,7 +288,7 @@ def test_busy_ownership_database_defers_recovery_instead_of_raising(monkeypatch)
     containers.clear()  # the container is gone out-of-band
     lease = env._reuse_lease
     real_connect = sqlite3.connect
-    monkeypatch.setattr("tools.environments.docker_reuse_owners.sqlite3.connect",
+    monkeypatch.setattr("terminal_backends.docker_reuse_owners.sqlite3.connect",
                         lambda *a, **k: real_connect(*a, timeout=0.2))
     blocker = real_connect(store.path)
     blocker.execute("BEGIN IMMEDIATE")
@@ -317,7 +317,7 @@ def test_reap_retires_rows_for_confirmed_missing_containers(tmp_path, monkeypatc
     def absent(argv, **kwargs):
         raise subprocess.CalledProcessError(1, argv, output="", stderr="Error: No such container: cid-1")
 
-    monkeypatch.setattr("tools.environments.docker_reuse_owners.run_capture", absent)
+    monkeypatch.setattr("terminal_backends.docker_reuse_owners.run_capture", absent)
     assert store.reap("/usr/bin/docker", 0, None) == 1
     with store.transaction() as db:
         assert db.execute("SELECT retired FROM containers WHERE name='hermes-box'").fetchone()[0] == 1
@@ -331,7 +331,7 @@ def test_reap_retires_rows_for_confirmed_missing_containers(tmp_path, monkeypatc
         raise subprocess.CalledProcessError(
             1, argv, output="", stderr="Cannot connect to the Docker daemon at unix:///var/run/docker.sock")
 
-    monkeypatch.setattr("tools.environments.docker_reuse_owners.run_capture", unavailable)
+    monkeypatch.setattr("terminal_backends.docker_reuse_owners.run_capture", unavailable)
     assert store.reap("/usr/bin/docker", 0, None) == 0
     with store.transaction() as db:
         assert db.execute("SELECT retired FROM containers WHERE name='hermes-box-2'").fetchone()[0] == 0
@@ -364,8 +364,8 @@ def test_reap_removes_without_holding_the_write_lock(tmp_path, monkeypatch):
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
         raise AssertionError(sub)
 
-    monkeypatch.setattr("tools.environments.docker_reuse_owners.run_capture", fake_run_capture)
-    monkeypatch.setattr("tools.environments.docker_reuse_owners.strip_sandbox_privileges", lambda *a, **k: None)
+    monkeypatch.setattr("terminal_backends.docker_reuse_owners.run_capture", fake_run_capture)
+    monkeypatch.setattr("terminal_backends.docker_reuse_owners.strip_sandbox_privileges", lambda *a, **k: None)
     done: list[int] = []
     worker = threading.Thread(target=lambda: done.append(store.reap("/usr/bin/docker", 0, None)), daemon=True)
     worker.start()

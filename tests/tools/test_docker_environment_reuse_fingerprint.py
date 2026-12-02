@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from tools.environments import docker as docker_env
-from tests.tools.test_docker_environment import _labels_in_run_args, _make_dummy_env
+from terminal_backends import docker as docker_env
+from tests.terminal_backends.test_docker_environment import _labels_in_run_args, _make_dummy_env
 
 
 @pytest.mark.parametrize("stored_fingerprint", ["stale-fingerprint", "<no value>"])

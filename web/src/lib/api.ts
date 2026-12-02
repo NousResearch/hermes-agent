@@ -232,15 +232,10 @@ export async function fetchJSON<T>(
       // Never resolve — the page is about to unload.
       return new Promise<T>(() => {});
     }
-    // Loopback mode: ``_SESSION_TOKEN`` rotates on every server restart
-    // (``hermes update``, ``hermes gateway restart``, etc.). A tab kept
-    // open across the restart holds the OLD token in
-    // ``window.__HERMES_SESSION_TOKEN__`` from the previous HTML render,
-    // so every fetch returns 401. The HTML is served ``Cache-Control:
-    // no-store`` so a reload picks up the freshly-injected token. Trigger
-    // that reload once on the first stale-token 401 — gated mode is
-    // handled above, so reaching here in gated mode means a real
-    // middleware failure that should not reload-loop.
+    // Outside gated mode the session token rotates on every server restart,
+    // so a tab kept open across one holds a stale token and every fetch
+    // returns 401. The HTML is served ``no-store``: reload once to pick up
+    // the fresh token. Gated mode is handled above and never reloads here.
     if (!window.__HERMES_AUTH_REQUIRED__ && !options?.allowUnauthorized) {
       if (attemptDashboardTokenReloadOnce()) {
         return new Promise<T>(() => {});
@@ -248,10 +243,13 @@ export async function fetchJSON<T>(
     }
   }
   if (res.ok) {
-    // Clear the stale-token reload guard: a successful 2xx proves the
-    // current ``window.__HERMES_SESSION_TOKEN__`` is valid, so the next
-    // 401 — if any — should be allowed to trigger its own reload cycle.
-    clearDashboardTokenReloadAttempt();
+    // A 2xx on a page that holds a token re-arms the one-shot reload, so a
+    // later stale-token 401 may reload again. A page served no token (the
+    // gateway's own listener withholds it) must not re-arm: open routes still
+    // answer 2xx there, and every later 401 would reload, forever.
+    if (window.__HERMES_SESSION_TOKEN__) {
+      clearDashboardTokenReloadAttempt();
+    }
   }
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);

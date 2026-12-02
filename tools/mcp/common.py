@@ -84,7 +84,7 @@ def _env_ref_name(ref: str) -> str:
 
 def _sanitize_error(text: str) -> str:
     """Replace credential-like patterns with [REDACTED] before text reaches the LLM."""
-    from tools.ansi_strip import strip_unicode_tags
+    from utils.text import strip_unicode_tags
     return strip_unicode_tags(_CREDENTIAL_PATTERN.sub("[REDACTED]", text))
 
 
@@ -92,7 +92,7 @@ def exact_mcp_identifier(value, what: str):
     """*value* unchanged: a name/uri the server matches a later request against must round-trip
     byte-exact, so a hidden TAG/bidi char in it is logged rather than stripped (stripping would make
     the prompt, resource or tool uncallable)."""
-    from tools.ansi_strip import strip_tool_metadata_text
+    from utils.text import strip_tool_metadata_text
     if isinstance(value, str) and strip_tool_metadata_text(value) != value:
         logger.warning("MCP %s %r carries invisible characters; kept as-is (the server matches it)", what, value)
     return value

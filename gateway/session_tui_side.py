@@ -59,7 +59,7 @@ def _side_scope(authority, policy, task_id):
     from gateway.session_authorities import owner_scope, served_profile_name
     from gateway.session_context import clear_session_vars, set_session_vars
     from gateway.session_policy import bind_turn_workspace, policy_scope, unbind_turn_workspace
-    from tools.environments.local import _is_routed_home
+    from terminal_backends.local import _is_routed_home
     # The owning profile, as its own turns bind it: a served secondary by its name, so persistent
     # Docker keys ITS workspace container (never the launch profile's live one for the same folder);
     # the launch home binds none, like its ``agent:main`` turns.

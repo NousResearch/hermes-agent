@@ -1,5 +1,5 @@
 """Per-call terminal setup is memoised and spill pruning is throttled."""
-from tools.environments import base_output, local
+from terminal_backends import environment_output as base_output, local
 
 
 def test_path_memo_reuses_value_within_ttl(monkeypatch, tmp_path):

@@ -35,7 +35,7 @@ approval:
     command: "command"
     code: "code"
     action: "action"
-  # Approval timeout window (tools/approval_context.py format_approval_window): 300 → "5 minutes".
+  # Approval timeout window (approval/context.py format_approval_window): 300 → "5 minutes".
   window:
     hour_one: "{count} hour"
     hour_other: "{count} hours"
@@ -921,6 +921,8 @@ gateway:
     db_fts_corrupt: "⚠️ Session database reported a corruption error confined to the search index (FTS5); the message tables are not damaged. Messages may not be persisted until it is repaired: run `hermes {profile_arg}doctor --fix`, then restart the gateway. Do not run recovery tools or restore a backup unless `hermes {profile_arg}doctor` confirms damage."
     db_then_restart: "{action} Then `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ Session database unavailable — messages may not be saved and /resume will be empty. Cause: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ This gateway's Nous Portal sign-in expires {when} (about {days} day(s) from now). After that, Nous models and Tool Gateway tools stop working here. To renew it, send /login to me in a direct message, or run `hermes auth add nous --type oauth` on the host."
   cron_store:
     unwritable: "⚠️ Cron store {store} is not writable ({error}) since {since}. Scheduled jobs are being skipped until it accepts writes again. Fix: {fix}."
     recovered: "✅ Cron store {store} is writable again; {skipped} skipped run(s), catching up once per job."
@@ -2461,7 +2463,7 @@ cli:
   secret:
     bell_sudo: "sudo password"
     sudo_timeout: "⏱ Timeout — continuing without sudo"
-    sudo_received: "✓ Password received (cached for session)"
+    sudo_received: "✓ Password received (kept in memory, passed to sudo for this session, not to the model; command output still goes to the model)"
     sudo_skipped: "⏭ Skipped"
     bell_unlock: "unlock {name}"
     stays_locked: "⏭ {name} stays locked"
@@ -2544,6 +2546,9 @@ cli:
     invalid_count: "(._.) Invalid count {value} — use /undo or /undo N."
     removes_last_exchange: "This removes the last user/assistant exchange from history."
     removes_last_turns: "This removes the last {count} user turns from history."
+  viewer_turn:
+    continued_on: "── continued on {surface} ──"
+    continued_elsewhere: "── continued elsewhere ──"
   resume:
     tool_calls_one: "[{count} tool call: {names}]"
     tool_calls_other: "[{count} tool calls: {names}]"
@@ -4048,10 +4053,10 @@ tips:
     p10: "Set a reminder or schedule a recurring task"
     p11: "Type / to browse commands, or Ctrl+P for the palette"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Free"
-  level_top_tier: "Large"
+  basis_line: "1× = {model} price"
   resets_in: "resets in {duration}"
   resets_soon: "resets soon"
   limit_reached: "{name} limit reached · {resets}"
@@ -4063,11 +4068,6 @@ plan_usage:
   then_credits_large: "Large models now use your credits (pay as you go)"
   then_wait: "only Free models until then"
   then_wait_large: "Large models paused until then"
-  large_notice: "Large model: uses more of your plan's usage per message."
-  large_notice_credits: "Large model: uses more credits per message (pay as you go)."
-  large_notice_limit: "Large model: your {name} limit is reached ({resets})."
-  large_notice_limit_stops: "Large model: your {name} limit is reached ({resets}), so it won't run until then."
-  large_notice_percent: "Large model: uses more of your plan's usage per message. Monthly large-model limit: {percent} used."
 shared:
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:

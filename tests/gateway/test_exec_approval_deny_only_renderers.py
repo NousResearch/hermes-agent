@@ -14,9 +14,9 @@ FENCED = "echo '```' " + "A" * 4000 + " && rm -rf ~ # TAIL"  # cannot be fenced 
 
 @pytest.fixture
 def pending(monkeypatch):
-    """A real queued approval for ``sk`` / ``r1`` in ``tools.approval``'s queue."""
-    from tools import approval
-    from tools.approval_gateway_wait import _ApprovalEntry
+    """A real queued approval for ``sk`` / ``r1`` in ``approval.gate``'s queue."""
+    from approval import gate as approval
+    from approval.gateway_wait import _ApprovalEntry
 
     entry = _ApprovalEntry({"request_id": "r1", "command": FENCED})
     monkeypatch.setitem(approval._gateway_queues, "sk", [entry])
@@ -129,7 +129,7 @@ async def test_matrix_crafted_approve_reaction_keeps_the_deny_only_card_live(pen
 def test_a_forged_approve_tap_on_a_deny_only_request_resolves_nothing(pending):
     """Backend half: a card choice the card never offered (hand-added ✅ reaction, replayed callback data)
     cannot resolve a Deny-only request; Deny still can."""
-    from tools.approval import resolve_gateway_approval_card, restrict_gateway_approval_card_to_deny
+    from approval.gate import resolve_gateway_approval_card, restrict_gateway_approval_card_to_deny
 
     restrict_gateway_approval_card_to_deny("sk", "r1")
     assert resolve_gateway_approval_card("sk", "once", "r1") == 0

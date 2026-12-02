@@ -47,8 +47,13 @@ def _run_switch(
     runtime_resolver=_runtime_resolver_without_xiaomi,
     catalog: list[str] | None = None,
 ):
-    with patch("hermes_cli.model_switch.list_provider_models", return_value=catalog or []), \
-         patch("hermes_cli.models.detect_provider_for_model", return_value=("xiaomi", raw_input)), \
+    # The real detection ladder: its provider_has_credentials gate decides whether to leave the aggregator.
+    import os
+    env = {k: v for k, v in os.environ.items() if k != "XIAOMI_API_KEY"}
+    if runtime_resolver is _runtime_resolver_with_xiaomi:
+        env["XIAOMI_API_KEY"] = "xiaomi-token"
+    with patch.dict(os.environ, env, clear=True), \
+         patch("hermes_cli.model_switch.list_provider_models", return_value=catalog or []), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=runtime_resolver), \
          patch("hermes_cli.models_validate.validate_requested_model", return_value=_ACCEPTED), \
          patch("hermes_cli.model_switch.get_model_info", return_value=None), \

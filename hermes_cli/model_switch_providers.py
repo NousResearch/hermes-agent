@@ -1501,7 +1501,7 @@ def alias_credential_on_disk(raw_cfg: Any, result: Any) -> dict[str, str]:
     never from the loaded alias, whose ``api_key: "${VAR}"`` is already expanded — persisting that
     would write the secret itself. Same lookup and precedence as ``model_switch._load_direct_aliases`` /
     ``direct_alias_api_key``. ``raw_cfg`` None reads the active profile's raw file."""
-    from hermes_cli.config import read_user_config_raw
+    from hermes_cli.config import _expand_env_vars, read_user_config_raw
     from hermes_cli.model_switch import _clean
     from hermes_cli.route_identity import normalize_route_base_url
     raw_cfg = read_user_config_raw() if raw_cfg is None else raw_cfg
@@ -1515,31 +1515,10 @@ def alias_credential_on_disk(raw_cfg: Any, result: Any) -> dict[str, str]:
             continue
         entry = next((v for k, v in section.items() if str(k).strip().lower() == name), None)
         if isinstance(entry, dict) and _clean(entry.get("model")):
-            alias_url = normalize_route_base_url(_clean(entry.get("base_url")))
+            # The switch matched the loaded (env-expanded) alias; compare that endpoint, copy the raw key field.
+            alias_url = normalize_route_base_url(_expand_env_vars(_clean(entry.get("base_url"))))
             if not alias_url or alias_url != normalize_route_base_url(result.base_url):
                 return {}
             field = next((f for f in ("api_key", "key_env") if _clean(entry.get(f))), None)
             return {field: _clean(entry[field])} if field else {}
     return {}
-
-
-def detected_provider_lacks_credentials(current_provider: str, detected_provider: str, model: str) -> bool:
-    """Leaving an authenticated aggregator for the native provider a bare model id names (mimo ->
-    xiaomi) needs a credential for that provider; without one the switch stays on the aggregator,
-    which serves the model (#56465). Only aggregator -> direct hops are probed."""
-    from hermes_cli.models import _AGGREGATOR_PROVIDERS
-    from hermes_cli.providers import is_aggregator, is_routing_aggregator
-    from hermes_cli.runtime_provider import resolve_runtime_provider
-    if detected_provider == current_provider or detected_provider in _AGGREGATOR_PROVIDERS:
-        return False
-    if is_aggregator(detected_provider):
-        return False
-    if current_provider not in _AGGREGATOR_PROVIDERS and not is_routing_aggregator(current_provider):
-        return False
-    try:
-        resolve_runtime_provider(requested=detected_provider, target_model=model)
-    except Exception:
-        logger.debug("Detected provider %s for %s has no usable credentials; keeping %s",
-                     detected_provider, model, current_provider, exc_info=True)
-        return True
-    return False

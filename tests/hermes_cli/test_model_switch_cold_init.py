@@ -150,3 +150,29 @@ def test_ordinary_initialization_keeps_credential_fallback(monkeypatch):
     assert cli._init_agent() is True
     assert seen == ["openai-codex", "deepseek"]
     assert (cli.model, cli.requested_provider) == ("fallback-model", "deepseek")
+
+
+def test_cold_codex_pick_of_a_non_first_catalog_model_is_kept(monkeypatch):
+    """A launch with no configured model must not normalize an explicit pick to the catalog head."""
+    from hermes_cli import codex_models
+    cli_mod, cli, conn = _cold_cli(monkeypatch)
+    cli._model_is_default = True
+    monkeypatch.setattr(codex_models, "get_codex_model_ids", lambda **_kw: ["gpt-5.4", "gpt-5.5"])
+    monkeypatch.setattr(runtime_provider, "resolve_runtime_provider", lambda **_kw: {
+        "provider": "openai-codex", "api_key": "fixture-codex-token", "api_mode": "codex_responses",
+        "base_url": "https://chatgpt.com/backend-api/codex", "source": "fixture"})
+    pick = ModelSwitchResult(success=True, new_model="gpt-5.5", target_provider="openai-codex",
+                             api_key="fixture-codex-token", base_url="https://chatgpt.com/backend-api/codex",
+                             api_mode="codex_responses")
+    assert cli_mod.HermesCLI._stage_and_swap_model(cli, pick, cli.model) is True
+    assert (cli.model, cli.agent.model) == ("gpt-5.5", "gpt-5.5")
+    assert conn.state("s").info["model"] == "gpt-5.5"
+
+
+def test_failed_cold_switch_restores_the_untouched_default_flag(monkeypatch):
+    cli_mod, cli, _conn = _cold_cli(monkeypatch)
+    cli._model_is_default = True
+    monkeypatch.setattr(runtime_provider, "resolve_runtime_provider",
+                        lambda **kw: (_ for _ in ()).throw(_quota(kw["requested"])))
+    assert cli_mod.HermesCLI._stage_and_swap_model(cli, _pick(), cli.model) is False
+    assert cli._model_is_default is True

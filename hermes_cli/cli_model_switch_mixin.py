@@ -31,7 +31,7 @@ _RUNTIME_FIELDS = (
     "api_key", "base_url", "api_mode", "reasoning_config")
 
 _SWITCH_INIT_FIELDS = (
-    "_reasoning_user_set", "acp_command", "acp_args", "_credential_pool", "_provider_source",
+    "_reasoning_user_set", "_model_is_default", "acp_command", "acp_args", "_credential_pool", "_provider_source",
     "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature")
 
 
@@ -854,6 +854,8 @@ class CLIModelSwitchMixin:
         snapshot = {**_runtime_fields(self),
                     **{key: getattr(self, key, None) for key in _SWITCH_INIT_FIELDS}}
         self.model = result.new_model
+        # An explicit pick: _normalize_model_for_provider must not swap it for the catalog head.
+        self._model_is_default = False
         self.provider = result.target_provider
         self.requested_provider = result.target_provider
         # Always overwrite explicit overrides so stale credentials from the previous provider

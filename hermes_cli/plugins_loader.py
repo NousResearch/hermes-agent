@@ -224,9 +224,41 @@ def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool
         return False
     try:
         from packaging.requirements import Requirement
-        return Requirement(req).specifier.contains(found.version, prereleases=True)
+        parsed = Requirement(req)
+        if not parsed.specifier.contains(found.version, prereleases=True):
+            return False
     except (ImportError, ValueError):  # no packaging, or an unparseable requirement/version: presence decides
         return True
+    return _extras_installed(found, parsed.extras, path)
+
+
+def _extras_installed(found: importlib.metadata.Distribution, extras: set[str],
+                      path: Optional[list[str]]) -> bool:
+    """Whether every requirement the declared ``extras`` activate (``httpcore[http2]`` brings ``h2``)
+    is installed too: the base distribution alone leaves the extra's imports failing. Only what the
+    extra adds is read (the marker holds with the extra, not without it); the distribution's own base
+    requirements were the installer's job."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    def added(extras: set[str]) -> list[Requirement]:
+        deps = []
+        for line in found.requires or ():
+            try:
+                dep = Requirement(line)
+                if dep.marker is not None and not dep.marker.evaluate({"extra": ""}) and any(
+                        dep.marker.evaluate({"extra": extra}) for extra in extras):
+                    deps.append(dep)
+            except (InvalidRequirement, ValueError, KeyError):
+                continue
+        return deps
+
+    # A self-reference (``pkg[all]`` lists ``pkg[http2]``) widens the extras instead of recursing.
+    own, closed = canonicalize_name(found.metadata["Name"] or ""), set(extras)
+    while grown := {e for dep in added(closed) if canonicalize_name(dep.name) == own for e in dep.extras} - closed:
+        closed |= grown
+    return all(_dist_installed(str(dep).split(";", 1)[0], path) is not False
+               for dep in added(closed) if canonicalize_name(dep.name) != own)
 
 
 def missing_python_dependencies(manifest: Any) -> list[str]:

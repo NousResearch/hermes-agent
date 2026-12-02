@@ -281,26 +281,26 @@ def commit_local_session(store, *, epoch, receipt, owner=None):
         on_create.withdraw()
 
 
-def staged_creation_follows(authority, actor, request_id):
-    """Whether a retry of *request_id* may ask to follow the profile.
-
-    True when nothing is staged under that identity, or the staged request already follows.
-    False only when an older build committed the session without ``follow_profile_config`` and
-    stopped before its title. The next attempt reuses the identity, and a different request is
-    refused for good. The retry then carries the frozen request.
-    """
+def staged_creation_request(authority, actor, request_id):
+    """Return the frozen request for a creation that stopped before titling."""
     if not isinstance(request_id, str) or not request_id:
-        return True
+        return None
     from persistence.authority.bindings import local_session_id
     store = authority_persistence(authority)
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
     if store.sessions.get(sid) is None:
-        return True
+        return None
     try:
         request = json.loads(store.bindings.receipt(sid).policy['request_json'])
     except (KeyError, TypeError, ValueError, AuthorityRefusal):
-        return True
-    return isinstance(request, dict) and request.get('follow_profile_config') is True
+        return None
+    return request if isinstance(request, dict) else {}
+
+
+def staged_creation_follows(authority, actor, request_id):
+    """A retry can follow the profile only if no older request froze that choice."""
+    request = staged_creation_request(authority, actor, request_id)
+    return request is None or request.get('follow_profile_config') is True
 
 
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,

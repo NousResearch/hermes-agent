@@ -15,6 +15,7 @@ from pathlib import Path
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli.kanban_db_profile_caps import resolve_profile_caps
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli.kanban_output import _err, _fmt_ts, _print_json
 
@@ -66,9 +67,8 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         _cfg = load_config()
         _kanban_cfg = _cfg.get("kanban", {}) if isinstance(_cfg, dict) else {}
         default_assignee = (_kanban_cfg.get("default_assignee") or "").strip() or None
-        max_in_progress_per_profile = kbd._positive_int(
-            _kanban_cfg.get("max_in_progress_per_profile"), None
-        )
+        # An int (every profile) or {profile: int} with an optional "*" default.
+        max_in_progress_per_profile = resolve_profile_caps(_kanban_cfg.get("max_in_progress_per_profile"))
         # Memory-derived default when unset — same fallback the gateway applies.
         max_in_progress = kbd.resolve_max_in_progress(
             kbd._positive_int(_kanban_cfg.get("max_in_progress"), None)
@@ -102,7 +102,8 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             "skipped_unassigned": res.skipped_unassigned,
             "skipped_nonspawnable": res.skipped_nonspawnable,
             "skipped_per_profile_capped": [
-                {"task_id": tid, "assignee": who, "current": current}
+                {"task_id": tid, "assignee": who, "current": current,
+                 "cap": max_in_progress_per_profile.cap_for(who) if max_in_progress_per_profile else None}
                 for (tid, who, current) in res.skipped_per_profile_capped
             ],
             "auto_assigned_default": res.auto_assigned_default,
@@ -140,7 +141,8 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
     if res.skipped_unassigned:
         print(f"Skipped (unassigned): {', '.join(res.skipped_unassigned)}")
     for tid, who, current in res.skipped_per_profile_capped:
-        print(f"Deferred ({who} at per-profile cap, {current} running): {tid}")
+        cap = max_in_progress_per_profile.cap_for(who) if max_in_progress_per_profile else None
+        print(f"Deferred ({who} at per-profile cap {cap}, {current} running on all boards): {tid}")
     if res.skipped_nonspawnable:
         print(
             f"Skipped (non-spawnable assignee — terminal lane, OK): "

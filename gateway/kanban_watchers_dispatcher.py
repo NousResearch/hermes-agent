@@ -10,11 +10,14 @@ from __future__ import annotations
 import contextlib
 import sqlite3
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from gateway.kanban_watchers_common import _board_slugs, _cap_int, _positive_int_setting, logger
+
+if TYPE_CHECKING:
+    from hermes_cli.kanban_db_profile_caps import ProfileCaps
 
 
 def _kbc():
@@ -25,6 +28,11 @@ def _kbc():
 def _kbd():
     from hermes_cli import kanban_db_dispatch
     return kanban_db_dispatch
+
+
+def _kbpc():
+    from hermes_cli import kanban_db_profile_caps
+    return kanban_db_profile_caps
 
 _CORRUPT_DB_MARKERS = ("file is not a database", "database disk image is malformed")
 
@@ -45,7 +53,7 @@ class _DispatcherSettings:
     stale_timeout_seconds: int
     reconcile_orphans: bool
     default_assignee: Optional[str]
-    max_in_progress_per_profile: Optional[int]
+    max_in_progress_per_profile: Optional[ProfileCaps]
 
 
 def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettings:
@@ -118,7 +126,7 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
         default_assignee=default_assignee,
         # Per-profile concurrency cap: no single profile's local model / API
         # quota / browser pool gets overwhelmed by a fan-out.
-        max_in_progress_per_profile=_positive_int_setting(kanban_cfg, "max_in_progress_per_profile"),
+        max_in_progress_per_profile=_profile_caps_setting(kanban_cfg),
     )
 
 
@@ -140,10 +148,26 @@ def _positive_cap(key: str, raw: Any) -> Optional[int]:
     return value
 
 
+def _profile_caps_setting(kanban_cfg: dict) -> Optional[ProfileCaps]:
+    """Boot parse of ``kanban.max_in_progress_per_profile`` (int or ``{profile: int}``), logged once."""
+    caps = _kbpc().resolve_profile_caps(kanban_cfg.get("max_in_progress_per_profile"))
+    if caps is not None:
+        logger.info("kanban dispatcher: max_in_progress_per_profile=%s", caps)
+    return caps
+
+
+def _profile_caps_cap(raw: Any) -> Optional[ProfileCaps]:
+    # A value with no usable cap keeps the live caps rather than silently lifting them.
+    try:
+        return _kbpc().parse_profile_caps(raw)
+    except ValueError as exc:
+        raise _UntrustedCapRead(str(exc)) from exc
+
+
 _LIVE_CAP_PARSERS = {
     "max_spawn": _spawn_cap,
     "max_in_progress": lambda raw: _kbd().resolve_max_in_progress(_positive_cap("max_in_progress", raw)),
-    "max_in_progress_per_profile": lambda raw: _positive_cap("max_in_progress_per_profile", raw),
+    "max_in_progress_per_profile": _profile_caps_cap,
 }
 
 
@@ -280,7 +304,8 @@ class _KanbanDispatcher:
         fingerprint = self.board_db_fingerprint(slug)
         if not self._quarantine_lifted(slug, fingerprint):
             return None
-        kwargs = {k: v for k, v in asdict(self.settings).items() if k != "interval"}
+        # Shallow on purpose: asdict() would flatten a ProfileCaps into a plain dict.
+        kwargs = {f.name: getattr(self.settings, f.name) for f in fields(self.settings) if f.name != "interval"}
         try:
             # No explicit init_db(): connect() runs the migration once per
             # process (see the matching note in the notifier collector).

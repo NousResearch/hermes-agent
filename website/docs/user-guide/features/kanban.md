@@ -1011,7 +1011,7 @@ All commands are also available as a slash command in the interactive CLI and in
 | Config key | Default | What it does |
 |------------|---------|--------------|
 | `kanban.max_in_progress` | unset (memory-derived) | Caps the number of simultaneously running tasks. When the board already has N running, the dispatcher skips spawning more — useful for slow workers (local LLMs, resource-constrained hosts) so they finish what they have before more pile up and time out. Unset derives a default from system memory (`MemTotal / 512 MiB`, clamped 2–8; no cap where memory is unreadable). Invalid or below-1 values log a warning and behave as unset. Live: an edit applies on the next dispatcher tick, no gateway restart. |
-| `kanban.max_in_progress_per_profile` | unset (unlimited) | Per-profile variant of `max_in_progress` — caps how many tasks any single assignee profile may run concurrently. Useful when one profile is slow or rate-limited but others should keep flowing. Applies alongside the board-wide `max_in_progress`; both must allow a spawn for it to proceed. Live like `max_in_progress`. |
+| `kanban.max_in_progress_per_profile` | unset (unlimited) | Per-profile variant of `max_in_progress` — caps how many tasks one assignee profile may run concurrently, counted across **every board** on the host (a profile running 2 tasks on board A has 2 of its slots used on board B too), so it bounds that profile's total model/API spend. Either an integer (the same cap for every profile) or a mapping `{profile: integer}` with an optional `"*"` entry for profiles the map does not name — see the example below; a map without `"*"` leaves unnamed profiles uncapped. Map entries that are not a profile name with an integer ≥ 1 are ignored with a warning; a value with no usable cap at all logs a warning and applies no per-profile cap (the gateway's live re-read keeps its current caps instead). Applies alongside `max_in_progress`; both must allow a spawn for it to proceed. Live like `max_in_progress`. |
 | `kanban.dispatch_profiles` | unset (any existing profile) | Per-home claim allowlist for boards shared across Hermes homes. When the key is present, this home's dispatcher only claims cards whose assignee is listed — fail-closed: an empty list, `null` or a bare `dispatch_profiles:` claims nothing, and a config read that fails logs a warning and claims nothing; other assignees land in `skipped_nonspawnable`. Only omitting the key means "any existing profile". `hermes kanban diagnostics` prints the resolved value for this home (`any`, the listed names, or `none (fail-closed: …)`). See [Shared boards across homes](#shared-boards-across-homes). |
 | `kanban.auto_promote_children` | `true` | After `decompose_triage_task()` produces children with no parent-blocker dependencies, they're automatically promoted to `ready` so the dispatcher can pick them up. Set to `false` to require manual review — children stay in `todo` until you promote them. |
 | `kanban.default_workdir` | unset | Board-level default working directory applied to new tasks when neither `--workspace` nor the task itself overrides it. Per-task `workspace:` still wins. |
@@ -1021,6 +1021,18 @@ kanban:
   max_in_progress: 2
   auto_promote_children: false
   default_workdir: ~/work/active-project
+```
+
+Per-profile caps as a map — `"*"` (quoted: a bare `*` is YAML alias syntax) covers every profile
+not listed. `default` is not a wildcard here: it caps the profile named `default`.
+
+```yaml
+kanban:
+  max_in_progress: 6
+  max_in_progress_per_profile:
+    coder: 2        # at most 2 coder workers across all boards
+    researcher: 1
+    "*": 3          # every other profile
 ```
 
 The concurrency caps — `kanban.max_in_progress`, `kanban.max_in_progress_per_profile` and

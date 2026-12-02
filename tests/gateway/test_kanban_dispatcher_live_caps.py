@@ -17,6 +17,7 @@ from gateway import kanban_watchers_dispatcher as kwd
 from gateway.run import GatewayRunner
 from hermes_cli import kanban_db as kb
 from hermes_cli.config import load_config
+from hermes_cli.kanban_db_profile_caps import ProfileCaps
 
 
 def _write(cfg_path, text):
@@ -41,7 +42,7 @@ def test_cap_edits_apply_without_a_restart_and_a_bad_read_keeps_them(tmp_path, m
 
     _write(cfg_path, "kanban:\n  max_in_progress: 12\n  max_in_progress_per_profile: 5\n  max_spawn: 4\n")
     dispatcher.refresh_caps(load_config)
-    assert (settings.max_in_progress, settings.max_in_progress_per_profile, settings.max_spawn) == (12, 5, 4)
+    assert (settings.max_in_progress, settings.max_in_progress_per_profile, settings.max_spawn) == (12, ProfileCaps(default=5), 4)
 
     # Tightening obeys too, and dropping a key returns it to its boot meaning.
     _write(cfg_path, "kanban:\n  max_in_progress: 1\n")
@@ -67,7 +68,7 @@ def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_pa
                       paused.replace("max_in_progress: 1\n", "max_in_progress: one\n")):
         _write(cfg_path, untrusted)
         dispatcher.refresh_caps(load_config)
-        assert caps() == (0, 1, 1), untrusted
+        assert caps() == (0, 1, ProfileCaps(default=1)), untrusted
 
     # A save that lands while the tick is reading: the caps read the empty file, the file is whole again after.
     _write(cfg_path, paused)
@@ -79,7 +80,7 @@ def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_pa
         return cfg
 
     dispatcher.refresh_caps(load_during_a_save)
-    assert caps() == (0, 1, 1)
+    assert caps() == (0, 1, ProfileCaps(default=1))
 
     # The restored file can carry the signature it had before the save (same bytes, and the
     # kernel's coarse timestamp clock gives both writes one mtime/ctime), so the read itself
@@ -88,7 +89,7 @@ def test_a_paused_board_stays_paused_through_a_half_saved_or_typod_config(tmp_pa
     with monkeypatch.context() as same_tick:
         same_tick.setattr(config_backend, "config_cache_version_or_none", lambda _path: ("same-tick",))
         dispatcher.refresh_caps(load_during_a_save)
-    assert caps() == (0, 1, 1)
+    assert caps() == (0, 1, ProfileCaps(default=1))
 
     # The next good save applies as usual.
     _write(cfg_path, "kanban:\n  max_spawn: 2\n  max_in_progress: 4\n")

@@ -191,6 +191,8 @@ export function buildStageMsixArgs(scriptPath: string, descriptor: ParsedAppInst
     descriptor.uri,
     '-IdentityName',
     descriptor.name,
+    '-Publisher',
+    descriptor.publisher,
     '-TargetVersion',
     descriptor.version
   ]
@@ -226,10 +228,11 @@ function parseStageLine(line: string): StageLinePayload | null {
 }
 
 /**
- * Download and stage the target MSIX/MSIXBundle via WinRT
- * `PackageManager.AddPackageByUriAsync(..., DeferRegistrationWhenPackagesAreInUse = true)`
- * while Hermes and its bundled backend continue running. Returns `null` only if the
- * staging script is unavailable so callers can fall back to App Installer UI.
+ * Download and stage (never register) the target MSIX/MSIXBundle via WinRT
+ * `PackageManager.StagePackageByUriAsync` while Hermes and its bundled backend continue running.
+ * The result names the full name the relaunch waiter may register: the installed family at the
+ * descriptor's version. Returns `null` only if the staging script is unavailable or staging is
+ * unsupported, so callers can fall back to App Installer UI.
  */
 export async function stageMsixPackage(
   options: StageMsixOptions,
@@ -326,7 +329,7 @@ export async function stageMsixPackage(
         }
 
         if (parsed.event === 'unsupported') {
-          unsupportedDetail = parsed.error || 'Deferred MSIX staging is unsupported on this Windows build'
+          unsupportedDetail = parsed.error || 'MSIX staging is unsupported on this Windows build'
 
           return
         }

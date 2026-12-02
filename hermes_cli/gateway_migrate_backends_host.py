@@ -1218,7 +1218,7 @@ class SystemHost:
         argv = runtime_command(get_project_root(), flags, home=self.home)
         log.parent.mkdir(parents=True, exist_ok=True)
         from hermes_platform.resolver import locate_command
-        from tools.environments.local import build_subprocess_env
+        from terminal_backends.local import build_subprocess_env
         # The caller's env unscrubbed (the run reads the same credentials), pinned to this home.
         env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False,
                                    extra={"HERMES_HOME": str(self.home)})

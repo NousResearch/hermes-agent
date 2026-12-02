@@ -69,7 +69,7 @@ def _active_remote_env():
     from agent.prompt_builder import _REMOTE_TERMINAL_BACKENDS, _plugin_backend_is_remote
     from gateway.platforms.base import _tenv
     from gateway.session_context import get_session_env
-    from tools.terminal_tool_lifecycle import get_active_env
+    from terminal_backends.lifecycle import get_active_env
     backend = _tenv("TERMINAL_ENV", "local").strip().lower()
     if backend not in _REMOTE_TERMINAL_BACKENDS and not _plugin_backend_is_remote(backend):
         return None
@@ -87,7 +87,7 @@ def fetch_remote_media(path: str) -> Optional[str]:
         return None
     from gateway.platforms.base import DOCUMENT_CACHE_DIR, _normalize_media_tag_path, validate_media_delivery_path
     from gateway.platforms.base_log_safety import _log_safe_path
-    from tools.environments.base import FileFetchError
+    from terminal_backends.environment import FileFetchError
 
     remote_home = getattr(env, "_remote_home", None)
     candidate = posixpath.normpath(_normalize_media_tag_path(str(path)) or "")

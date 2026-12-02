@@ -4,7 +4,7 @@
 #   docker/sandbox-desktop-smoke.sh <image>
 #
 # Proves, as the unprivileged `pn` user the gateway will exec desktop processes as:
-#   1. every binary tools/bot_desktop/launcher.sh and computer_use look for exists
+#   1. every binary bots/desktop/launcher.sh and computer_use look for exists
 #   2. the real launcher.sh brings up Xvnc + Xfce and publishes its env file
 #   3. the RFB socket answers the protocol handshake when relayed over `docker exec -i`
 #      stdio, which is exactly how the gateway bridge will reach it
@@ -35,8 +35,8 @@ docker exec -u pn "$NAME" bash -c '
   [ "$(id -u)" = 1000 ]'
 
 echo "== 2. launcher.sh publishes a display"
-docker cp "$HERE/tools/bot_desktop/launcher.sh" "$NAME:/tmp/launcher.sh"
-docker cp "$HERE/tools/bot_desktop/wallpaper.png" "$NAME:/tmp/wallpaper.png"
+docker cp "$HERE/bots/desktop/launcher.sh" "$NAME:/tmp/launcher.sh"
+docker cp "$HERE/bots/desktop/wallpaper.png" "$NAME:/tmp/wallpaper.png"
 docker exec -u pn -d "$NAME" bash -c '
   mkdir -p /tmp/bd && HERMES_BD_PROFILE=smoke HERMES_BD_DISPLAY_NUM=20 HERMES_BD_SOCKET=/tmp/bd/rfb.sock \
   HERMES_BD_XAUTH=/tmp/bd/Xauthority HERMES_BD_ENV_FILE=/tmp/bd/env HERMES_BD_CONFIG_HOME=/tmp/bd/xdg \

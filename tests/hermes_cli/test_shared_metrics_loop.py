@@ -274,7 +274,7 @@ def test_path_completion_listing_is_not_user_backend_work(home):
 
 def test_every_shipped_terminal_backend_has_its_own_bucket():
     from hermes_cli.observability import shared_metrics_contract as contract
-    from tools.terminal_tool_config import _BUILTIN_BACKENDS
+    from terminal_backends.config import _BUILTIN_BACKENDS
 
     schema = json.loads(
         (Path(contract.__file__).parent / "schemas" / "hermes.shared_metrics.v4.schema.json").read_text()

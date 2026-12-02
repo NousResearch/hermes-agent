@@ -1,8 +1,8 @@
 """Tests for toolsets.py — toolset resolution, validation, and composition."""
 
-import toolsets as toolsets_mod
+import tools.toolsets as toolsets_mod
 from tools.registry import ToolRegistry
-from toolsets import (
+from tools.toolsets import (
     TOOLSETS,
     get_toolset,
     resolve_toolset,

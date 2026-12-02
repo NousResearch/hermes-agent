@@ -9,8 +9,13 @@ import threading
 from typing import Any, Dict, List
 
 from agent.memory_context import fence_recalled_context
-from session_rules.turns import _HANDOFF_MARKER_PREFIX, flatten_message_text, sanitize_context
+from session_rules.turns import (
+    _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
+)
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
+
+# Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
+ECHOED_FRAMES = (_HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER)
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -51,9 +56,10 @@ def publish_held_final_row(agent: Any, final_msg: dict[str, Any], final_response
 
 
 class HandoffStreamHold:
-    """Hold a response's visible text while it may be a compaction handoff the model echoed (#132934).
+    """Hold a response's visible text while it may be a compaction frame the model echoed: the
+    handoff (#132934) or the merged carrier's prior-context header (#131104).
 
-    Text is held only while the response so far is a prefix of the handoff marker or opens with it;
+    Text is held only while the response so far is a prefix of one of those frames or opens with it;
     anything else passes straight through. The held text waits for the completed reply's
     classification (``release`` delivers it, ``reset`` drops it). One hold per model response."""
 
@@ -69,7 +75,7 @@ class HandoffStreamHold:
             return text
         self._held += text
         head = self._held.lstrip()
-        if not head or _HANDOFF_MARKER_PREFIX.startswith(head) or head.startswith(_HANDOFF_MARKER_PREFIX):
+        if not head or any(frame.startswith(head) or head.startswith(frame) for frame in ECHOED_FRAMES):
             return ""
         return self.release()
 

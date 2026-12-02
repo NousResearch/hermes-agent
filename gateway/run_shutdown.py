@@ -220,25 +220,25 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
     @staticmethod
     def _running_cron_job_count() -> int:
         # The FULL work aggregate, not _running_agent_count(): cron jobs run on the scheduler's own thread
-        # pool and API-server runs live on the adapter — both outside _running_agents (the #60432 blind
-        # spot), so counting agents alone let a suspend land mid-cron-job. Fail-AWAKE accounting: the shared
-        # shutdown-drain counters (_active_cron_job_count/_active_api_run_count) swallow exceptions to 0,
-        # which is fine for a drain but unsafe for a suspend predicate — a transient read failure would make
-        # live work look idle and reopen the mid-job freeze. Here an unreadable source counts as work
-        # (sentinel 1) so the machine stays awake until the source is readable again.
+        # pool and API-server runs live on the adapter, both outside _running_agents (the #60432 blind
+        # spot), so counting agents alone let a suspend land mid-cron-job. Fail-AWAKE: the drain counters
+        # (_active_cron_job_count/_active_api_run_count) swallow exceptions to 0, unsafe for a suspend
+        # predicate, so an unreadable source counts as work (sentinel 1); so does a socket fire being claimed.
         from cron.scheduler import get_running_job_ids
-        return len(get_running_job_ids())
+        return len(get_running_job_ids()) + GatewayShutdownMixin._cron_fire_admissions()
+
+    @staticmethod
+    def _cron_fire_admissions() -> int:
+        fires = sys.modules.get("gateway.cron_fire")  # not loaded = no fire admitted
+        return fires.admissions_in_flight() if fires is not None else 0
 
     def _active_cron_job_count(self) -> int:
         """Cron jobs currently executing — they run outside ``_running_agents``; 0 if cron can't import.
 
-        Cron jobs run through a standalone ``AIAgent`` on the scheduler's own thread pool
-        (``cron/scheduler.py::run_job``), entirely outside ``self._running_agents`` — the dict every OTHER
-        active-work check on this class (``_running_agent_count``, ``_drain_active_agents``) reads. Without
-        this, the shutdown drain is structurally blind to in-flight cron work: it can report
-        ``active_at_start=0`` and proceed straight to killing tool subprocesses while a cron job's terminal
-        command is still running (#60432). Best-effort: returns 0 if the cron module can't be imported (e.g.
-        a minimal test double for this class).
+        Cron runs a standalone ``AIAgent`` on the scheduler's own pool (``cron/scheduler.py::run_job``),
+        outside ``self._running_agents``, which every OTHER active-work check here reads. Without this the
+        drain reports ``active_at_start=0`` and kills tool subprocesses mid cron command (#60432).
+        Best-effort: 0 if the cron module can't be imported (e.g. a minimal test double for this class).
         """
         try:
             return self._running_cron_job_count()
@@ -351,7 +351,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return active_count() > 0
 
         def _processes_active() -> bool:
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             return bool(process_registry.has_any_active() or process_registry.pending_watchers)
 
         for label, probe in (("async-delegation", _delegations_active), ("bg-work", _processes_active)):
@@ -510,6 +510,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         if getattr(self, "_scale_to_zero_cooldown_until", 0.0) > 0:
             self._scale_to_zero_status(self._serving_state(), "scale-to-zero: status restore failed")
             self._scale_to_zero_cooldown_until = 0.0
+            self._scale_to_zero_refusals = 0
 
     def _scale_to_zero_status(self, state: str, fail_msg: str) -> None:
         """Best-effort runtime status write; failures are debug-logged with ``fail_msg``."""
@@ -626,7 +627,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         Called ONLY after a clean, acked go_dormant(), with the re-dial already held.
         """
         from gateway.scale_to_zero import (
-            brokered_sleep_url, request_brokered_suspend, self_suspend_available, suspend_self
+            brokered_sleep_url, next_suspend_wait, request_brokered_suspend, self_suspend_available, suspend_self
         )
         try:
             if self_suspend_available():
@@ -637,8 +638,6 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                     # that gap.
                     await self._scale_to_zero_await_freeze_gap()
                     self._scale_to_zero_hold_redial(False)
-                else:
-                    self._scale_to_zero_abandon_suspend()
             else:
                 # No in-guest API (Azure ACA): NAS holds the credential for the stop verb and
                 # brokers it for us.
@@ -654,9 +653,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 # The watcher already holds the supervisor across this call.
                 accepted = await self._suspend_after_status_goodbye(request_brokered_suspend, url)
                 lever = "brokered suspend"
-                if not accepted:
-                    self._scale_to_zero_abandon_suspend()
+            self._scale_to_zero_refusals, wait = next_suspend_wait(getattr(self, "_scale_to_zero_refusals", 0), accepted)
             if not accepted:
+                self._scale_to_zero_abandon_suspend(wait)
                 logger.warning(
                     "scale-to-zero: %s not accepted — machine stays awake (fail-awake); will "
                     "retry on the next idle window", lever,
@@ -684,7 +683,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         while time.time() < deadline:
             await asyncio.sleep(FLY_FREEZE_GRACE_TICK_S)
 
-    def _scale_to_zero_abandon_suspend(self) -> None:
+    def _scale_to_zero_abandon_suspend(self, wait: float = 60.0) -> None:
         """Undo a quiesce we are not going to follow with a suspend.
 
         All three together: a released supervisor still advertising `draining` reads as
@@ -698,7 +697,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             self._scale_to_zero_status(self._serving_state(), "scale-to-zero: status restore failed")
         # An abort before the cooldown is set would otherwise retry every tick.
         self._scale_to_zero_cooldown_until = max(
-            self._scale_to_zero_cooldown_until, time.time() + 60.0
+            self._scale_to_zero_cooldown_until, time.time() + wait
         )
 
     def _scale_to_zero_hold_redial(self, held: bool) -> bool:
@@ -823,8 +822,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         cron = self._active_cron_job_count()
         with suppress(Exception):  # restart: per profile; a scoped worker of any age outlives it
             from cron.scheduler import get_running_job_details
-            if getattr(self, "_restart_requested", False):
-                cron = sum(not run["restart_safe"] for run in get_running_job_details())
+            if getattr(self, "_restart_requested", False):  # a fire being claimed has no worker yet
+                cron = sum(not run["restart_safe"] for run in get_running_job_details()) + self._cron_fire_admissions()
         return (
             self._running_agent_count() + managed_turn_count(self), cron,
             self._active_api_run_count(), self._active_deferred_agent_worker_count(),
@@ -1361,7 +1360,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         """
         from gateway.config_loader import drop_bridged_env
         from hermes_constants import get_default_hermes_root, get_hermes_home
-        from tools.environments.local import gateway_child_env, host_gateway_child_env
+        from terminal_backends.local import gateway_child_env, host_gateway_child_env
 
         home = get_hermes_home()
         try:
@@ -1658,7 +1657,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 logger.info(fmt, phase, n)
 
         def _kill_processes() -> None:
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             # Host shutdown: kill even persist_on_release jobs or they become
             # PPID=1 orphans (#41225/#46778); an explicit source reaches them.
             _count_step(
@@ -1693,7 +1692,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         _marked_cron_jobs = _step("mark_running_jobs_interrupted", _mark_cron_interrupted) or []
         _step("async interrupt_all", _interrupt_delegations)
         def _cleanup_environments() -> None:
-            from tools.terminal_tool_lifecycle import cleanup_all_environments
+            from terminal_backends.lifecycle import cleanup_all_environments
             cleanup_all_environments()
 
         def _cleanup_browsers() -> None:

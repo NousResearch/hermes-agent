@@ -83,6 +83,13 @@ export const zhHantArtifacts = {
     largeTitle: '此檔案較大',
     largeBody: (label, size) => `${label} 大小為 ${size}。Hermes 只會顯示前 512 KB。`,
     previewAnyway: '仍然預覽',
+    xlsxLoading: '正在載入試算表…',
+    xlsxError: '無法預覽試算表',
+    xlsxLimits:
+      '唯讀預覽。公式只顯示已儲存的結果，不重新計算。不顯示圖表、繪圖或條件格式。絕不執行巨集或載入外部連結。過大或不支援的活頁簿可能被拒絕。',
+    xlsxSheets: '工作表',
+    xlsxNoSheets: '沒有可見的工作表',
+    xlsxTimeout: '試算表預覽逾時',
     truncated: '顯示前 512 KB。',
     noInlineTitle: '沒有行內預覽',
     noInlineBody: mimeType => `${mimeType || '此檔案類型'} 仍可作為脈絡附件。`,

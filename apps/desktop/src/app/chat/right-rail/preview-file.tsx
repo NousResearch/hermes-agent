@@ -8,7 +8,18 @@ import type {
   MouseEvent as ReactMouseEvent,
   ReactNode
 } from 'react'
-import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  Fragment,
+  lazy,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown'
 
 import { getApiRequestConnection } from '@/api/client'
@@ -740,7 +751,23 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
-export function LocalFilePreview({
+const LazyXlsxPreview = lazy(() => import('./preview-xlsx').then(module => ({ default: module.XlsxPreview })))
+
+export function LocalFilePreview(props: ComponentProps<typeof TextOrMediaFilePreview>) {
+  const { t } = useI18n()
+  // The extension fallback also handles older gateways and already-open binary tabs.
+  const isXlsx = props.target.previewKind === 'xlsx' || /\.xlsx$/i.test(filePathForTarget(props.target))
+
+  return isXlsx ? (
+    <Suspense fallback={<PageLoader label={t.preview.xlsxLoading} />}>
+      <LazyXlsxPreview {...props} />
+    </Suspense>
+  ) : (
+    <TextOrMediaFilePreview {...props} />
+  )
+}
+
+function TextOrMediaFilePreview({
   onClose,
   onSelectRendered,
   reloadKey,

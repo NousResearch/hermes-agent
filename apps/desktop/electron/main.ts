@@ -5670,7 +5670,7 @@ async function previewFileTarget(rawTarget, baseDir) {
   const isHtml = PREVIEW_HTML_EXTENSIONS.has(ext)
   const isImage = mimeType.startsWith('image/')
   const isPdf = PREVIEW_PDF_EXTENSIONS.has(ext) || mimeType === 'application/pdf'
-  const previewKind = isHtml ? 'html' : isImage ? 'image' : isPdf ? 'pdf' : metadata.binary ? 'binary' : 'text'
+  const previewKind = isHtml ? 'html' : isImage ? 'image' : isPdf ? 'pdf' : ext === '.xlsx' ? 'xlsx' : metadata.binary ? 'binary' : 'text'
 
   return {
     binary: metadata.binary,

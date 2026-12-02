@@ -66,7 +66,7 @@ export interface PreviewTarget {
   /** `directory`/`missing` are typed non-previewable results from main-process
    * normalization (#101683): they never reach `openPreview` — callers branch on
    * them for the native folder action / not-found reporting instead. */
-  previewKind?: 'binary' | 'directory' | 'html' | 'image' | 'missing' | 'pdf' | 'text'
+  previewKind?: 'binary' | 'directory' | 'html' | 'image' | 'missing' | 'pdf' | 'text' | 'xlsx'
   renderMode?: PreviewRenderMode
   /** Tombstone set when a read/watch confirmed the file is gone. The tab stays
    *  open for the session showing an explicit "file no longer exists" state,
@@ -160,11 +160,19 @@ export function decodePreviewTabs(raw: string): PreviewTab[] {
 
 function parseTabList(parsed: unknown): PreviewTab[] {
   const pdfUpgraded = (Array.isArray(parsed) ? parsed.filter(isPreviewTab) : [])
-    .map(tab =>
-      isPdfFileTarget(tab.target) && tab.target.previewKind === 'binary'
-        ? { ...tab, target: { ...tab.target, previewKind: 'pdf' as const } }
+    .map(tab => {
+      const target = tab.target
+
+      // Old builds persisted .xlsx as text/binary. Preserve identifiers and
+      // ownership while upgrading only the document's renderer selection.
+      if (target.kind === 'file' && /\.xlsx$/i.test(target.path || target.source)) {
+        return { ...tab, target: { ...target, previewKind: 'xlsx' as const } }
+      }
+
+      return isPdfFileTarget(target) && target.previewKind === 'binary'
+        ? { ...tab, target: { ...target, previewKind: 'pdf' as const } }
         : tab
-    )
+    })
     // Drop tombstoned file tabs (a previous session confirmed the file is
     // gone). Keeping them would re-probe a known-dead path on every boot.
     .filter(tab => !tab.target.missing)
@@ -379,7 +387,9 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
 
   // P2-7 (#150283): move the imported sign-ins record + per-profile cookie jar (Electron main,
   // userData) old→new so the rename does not strand or orphan the cookies.
-  void window.hermesDesktop?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })?.catch(() => undefined)
+  void window.hermesDesktop
+    ?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })
+    ?.catch(() => undefined)
 }
 
 if (typeof window !== 'undefined') {

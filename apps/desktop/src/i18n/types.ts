@@ -3779,6 +3779,12 @@ export interface Translations extends NoticeTranslations {
     largeTitle: string
     largeBody: (label: string, size: string) => string
     previewAnyway: string
+    xlsxLoading: string
+    xlsxError: string
+    xlsxLimits: string
+    xlsxSheets: string
+    xlsxNoSheets: string
+    xlsxTimeout: string
     truncated: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string

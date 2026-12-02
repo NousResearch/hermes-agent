@@ -3,6 +3,29 @@ import { describe, expect, it } from 'vitest'
 import { decodePreviewTabs } from './preview'
 
 describe('persisted preview migration', () => {
+  it.each(['binary', 'text', undefined])('upgrades old XLSX tabs classified as %s', previewKind => {
+    const source = '/work/График.XLSX'
+
+    const [restored] = decodePreviewTabs(
+      JSON.stringify([
+        {
+          id: `file:file://${source}`,
+          target: {
+            kind: 'file',
+            label: 'График.XLSX',
+            path: source,
+            source,
+            url: `file://${source}`,
+            binary: true,
+            previewKind
+          }
+        }
+      ])
+    )
+
+    expect(restored?.target.previewKind).toBe('xlsx')
+  })
+
   it('upgrades a pre-PDF remote tab from binary to pdf', () => {
     const source = '/remote/.hermes/desktop-attachments/spec.pdf'
 

@@ -284,6 +284,27 @@ describe('preview path resolution', () => {
   })
 })
 
+describe('XLSX previews', () => {
+  it('classifies XLSX case-insensitively without changing other formats', () => {
+    expect(localPreviewTarget('/tmp/График.XLSX')?.previewKind).toBe('xlsx')
+    expect(localPreviewTarget('/tmp/chart.png')?.previewKind).toBe('image')
+    expect(localPreviewTarget('/tmp/chart.pdf')?.previewKind).toBe('pdf')
+    expect(localPreviewTarget('/tmp/chart.html')?.previewKind).toBe('html')
+    expect(localPreviewTarget('/tmp/chart.xlsm')?.previewKind).toBe('text')
+  })
+
+  it('does not read remote spreadsheets as UTF-8 before their dedicated preview', async () => {
+    vi.clearAllMocks()
+    window.hermesDesktop = { normalizePreviewTarget: vi.fn(async () => null) } as never
+    const { readDesktopFileText } = await import('@/lib/desktop-fs')
+    await expect(
+      normalizeOrLocalPreviewTarget('/remote/report.xlsx', undefined, { sessionId: 'owner' })
+    ).resolves.toMatchObject({ previewKind: 'xlsx' })
+    expect(readDesktopFileText).not.toHaveBeenCalled()
+    expect(readDesktopFileDataUrl).not.toHaveBeenCalled()
+  })
+})
+
 describe('PDF previews', () => {
   it('classifies PDF files as PDF previews', () => {
     expect(localPreviewTarget('/tmp/spec.pdf')).toMatchObject({

@@ -29,6 +29,7 @@ export const enDesktopCommands: DesktopCommandNotices = {
   historyYou: 'You',
   historyHermes: 'Hermes',
   saveUsage: 'usage: /save [json|md|html] [filename] [redact]',
+  backupUsage: 'usage: /backup export [profile] | /backup import — /backup snapshot runs in the terminal',
   saveLegacyRefused:
     'Not saved: this gateway cannot export a redacted, named or non-JSON copy. Update the gateway, or run /save with no options to write raw JSON on the gateway host.',
   savedOnHost: path => `Saved on the gateway host: ${path}`,

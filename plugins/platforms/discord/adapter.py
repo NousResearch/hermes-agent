@@ -139,8 +139,8 @@ _NATIVE_SLASH_COMMAND_SPECS: tuple = (
     ("insights", "slash.insights.description",
      (("days", int, 7, "platform.discord.command.insights.arg_days", None),),
      "/insights {days}", None),
-    ("reload-mcp", "slash.reload_mcp.description", (), "/reload-mcp", None),
-    ("reload-skills", "platform.discord.command.reload_skills.description", (), "/reload-skills", None),
+    ("reload", "slash.reload.description", (("target", str, "", "platform.discord.command.reload.arg_target", (("slash.reload_mcp.description", "mcp"),
+       ("platform.discord.command.reload_skills.description", "skills"))),), "/reload {target}", None),
     ("voice", "platform.discord.command.voice.description",
      (("mode", str, "", "platform.discord.command.voice.arg_mode",
        # `join` and `channel` both hit _handle_voice_channel_join; expose both to match docs.
@@ -314,7 +314,7 @@ from gateway.platforms.base import (
     _prefix_within_utf16_limit, utf16_len, validate_inbound_media_size,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from tools.url_safety import is_safe_url
+from utils.url_safety import is_safe_url
 from gateway.platforms._shared import (
     decode_json_list_literal as _decode_json_list_literal, env_is_connected as _env_is_connected,
     extra_or_secret as _extra_or_secret, platform_gate_env as _scoped_gate_env, request_never_left,
@@ -1170,18 +1170,21 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 
 from plugins.platforms.discord.adapter_media import DiscordMediaMixin
-from plugins.platforms.discord.standalone_rest import api_url as _rest_url, post_paced as _post_paced
+from plugins.platforms.discord.standalone_rest import (
+    ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
+    multipart as _multipart, post_paced as _post_paced, read_bytes_limited as _standalone_read_response_bytes_limited)
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
 from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
+from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
 
-class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceInfoMixin,
+class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceInfoMixin,
                      DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, BasePlatformAdapter):
     """Discord bot adapter: guild/DM messages, threads, slash commands, button approvals, reactions."""
 
@@ -1209,6 +1212,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.DISCORD)
         self._client: Optional[commands.Bot] = None
+        # Last successful application_info() for self._client; cleared whenever the client is replaced.
+        self._app_info: Any = None
         self._ready_event = asyncio.Event()
         self._allowed_user_ids: set = set()  # For button approval authorization
         self._username_resolved_ids: set = set()  # IDs resolved from username entries (gateway authz union)
@@ -1445,6 +1450,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 finally:
                     self._client = None
                     self._ready_event.clear()
+            self._app_info = None
             self._client = commands.Bot(
                 command_prefix="!",  # Not really used, we handle raw messages
                 intents=intents,
@@ -1571,8 +1577,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         except TimeoutError:
             logger.error("[%s] Timeout waiting for connection to Discord", self.name, exc_info=True)
             # Cancel the bot task so a discarded adapter can't fire on_message (two clients answering).
-            await self._cancel_bot_task()
-            self._release_platform_lock()
+            try:  # a cancel during the bounded wait still frees the token lock, then propagates
+                await self._cancel_bot_task()
+            finally:
+                self._release_platform_lock()
             # Always set an explicit fatal code: a code-less failure makes the gateway guess "transient".
             self._set_fatal_error(
                 "discord_connect_timeout",
@@ -1584,8 +1592,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             proxy_error = describe_proxy_error(e, _proxy(platform_env_var="DISCORD_PROXY"))
             logger.error("[%s] Failed to connect to Discord: %s", self.name, proxy_error or e, exc_info=not proxy_error)
             # Same zombie-client hazard: client.start() may already run when a later step raises.
-            await self._cancel_bot_task()
-            self._release_platform_lock()
+            try:  # a cancel during the bounded wait still frees the token lock, then propagates
+                await self._cancel_bot_task()
+            finally:
+                self._release_platform_lock()
             # Classify by exception TYPE: auth/permission failures can't self-heal, so
             # retryable=False drops them from the reconnect queue and surfaces them as fatal.
             code, message, retryable = self._classify_connect_exception(e, shown=proxy_error)
@@ -1866,15 +1876,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             })
         await self._emit_platform_event("thread_renamed", _build)
 
-    async def _cancel_bot_task(self) -> None:
-        """Cancel and await the background client.start() task, if running."""
-        if self._bot_task and not self._bot_task.done():
-            self._bot_task.cancel()
-            try:
-                await self._bot_task
-            except (asyncio.CancelledError, Exception):
-                pass
-        self._bot_task = None
+    async def _cancel_bot_task(self, timeout: float = 2.0) -> None:
+        """Cancel the client.start() task, bounded below the gateway's 5s disconnect budget so
+        ``client.close()`` still runs: a task wedged in discord.py's reconnect loop must not hang
+        ``disconnect()`` and the reconnect watcher behind it forever (#142670)."""
+        task, self._bot_task = self._bot_task, None
+        if not await cancel_task(task, timeout=timeout):
+            logger.warning("[%s] client.start() task ignored cancel for %.1fs; detached it", self.name, timeout)
 
     def _start_liveness_probe(self) -> None:
         """Start the periodic Gateway WS health probe (REST success doesn't prove event delivery)."""
@@ -2121,7 +2129,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 logger.debug("[%s] Error leaving voice channel %s: %s", self.name, guild_id, e)
         # Cancel the bot task before closing: after a connect() timeout client.start() may still run
         # and discord.py's reconnect loop can ignore the closed flag mid-handshake.
-        await self._cancel_bot_task()
+        try:
+            await self._cancel_bot_task()
+        finally:  # a cancelled bounded wait (watcher cancel, gateway deadline) still closes and unlocks
+            await self._close_client_and_release()
+
+    async def _close_client_and_release(self) -> None:
         if self._client:
             try:
                 await self._client.close()
@@ -2136,6 +2149,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                     pass
         self._running = False
         self._client = None
+        self._app_info = None
         self._ready_event.clear()
         self._post_connect_task = None
         self._liveness_task = None
@@ -2144,13 +2158,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         logger.info("[%s] Disconnected", self.name)
 
     def _command_sync_state_path(self) -> _Path:
+        # No mkdir here: reads run before every sync, and the write's atomic_json_write creates the dir
+        # through mkdir_under_hermes_home, so a deleted or renamed profile home is never recreated.
         from hermes_constants import get_hermes_home
-        directory = get_hermes_home() / _DISCORD_COMMAND_SYNC_STATE_SUBDIR
-        try:
-            directory.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
-        return directory / _DISCORD_COMMAND_SYNC_STATE_FILENAME
+        return get_hermes_home() / _DISCORD_COMMAND_SYNC_STATE_SUBDIR / _DISCORD_COMMAND_SYNC_STATE_FILENAME
 
     def _read_command_sync_state(self) -> dict:
         try:
@@ -2315,6 +2326,19 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             if sync_policy == "off":
                 logger.info("[%s] Skipping Discord slash command sync (policy=off)", self.name)
                 return
+            client = self._client
+            try:
+                fresh = await asyncio.wait_for(client.application_info(), timeout=15)
+            except Exception:
+                logger.warning("[%s] Could not refresh Discord application info", self.name, exc_info=True)
+                fresh = None
+            if client is not self._client:
+                return  # replaced mid-refresh; syncing is left to the new client's own initialization
+            self._app_info = fresh or self._app_info
+            app_info = self._app_info or getattr(client, "application", None)
+            scopes = app_command_scopes(app_info)
+            if scopes is not None:
+                self._client.tree.allowed_installs, self._client.tree.allowed_contexts = scopes
             if sync_policy == "bulk":
                 synced = await asyncio.wait_for(self._client.tree.sync(), timeout=30)
                 logger.info("[%s] Synced %d slash command(s) via bulk tree sync", self.name, len(synced))
@@ -2963,157 +2987,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 raw,
             )
         return "safe"
-
-    def _canonicalize_app_command_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Reduce command payloads to the semantic fields Hermes manages."""
-        contexts = payload.get("contexts")
-        integration_types = payload.get("integration_types")
-        return {
-            "type": int(payload.get("type", 1) or 1),
-            "name": str(payload.get("name", "") or ""),
-            "description": str(payload.get("description", "") or ""),
-            "default_member_permissions": self._normalize_permissions(
-                payload.get("default_member_permissions")
-            ),
-            "dm_permission": bool(payload.get("dm_permission", True)),
-            "nsfw": bool(payload.get("nsfw", False)),
-            "contexts": sorted(int(c) for c in contexts) if contexts else None,
-            "integration_types": (
-                sorted(int(i) for i in integration_types) if integration_types else None
-            ),
-            "options": [
-                self._canonicalize_app_command_option(item)
-                for item in payload.get("options", []) or []
-                if isinstance(item, dict)
-            ],
-        }
-
-    @staticmethod
-    def _normalize_permissions(value: Any) -> Optional[str]:
-        """Normalize default_member_permissions to str-or-None (Discord returns str, discord.py sets int)."""
-        if value is None:
-            return None
-        return str(value)
-
-    def _existing_command_to_payload(self, command: Any) -> dict[str, Any]:
-        """Build a canonical-ready dict from an AppCommand; ``to_dict()`` omits nsfw/dm_permission/
-        default_member_permissions, so pull them from attributes or every startup diffs."""
-        payload = dict(command.to_dict())
-        nsfw = getattr(command, "nsfw", None)
-        if nsfw is not None:
-            payload["nsfw"] = bool(nsfw)
-        guild_only = getattr(command, "guild_only", None)
-        if guild_only is not None:
-            payload["dm_permission"] = not bool(guild_only)
-        default_permissions = getattr(command, "default_member_permissions", None)
-        if default_permissions is not None:
-            payload["default_member_permissions"] = getattr(
-                default_permissions, "value", default_permissions
-            )
-        return payload
-
-    def _canonicalize_app_command_option(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "type": int(payload.get("type", 0) or 0),
-            "name": str(payload.get("name", "") or ""),
-            "description": str(payload.get("description", "") or ""),
-            "required": bool(payload.get("required", False)),
-            "autocomplete": bool(payload.get("autocomplete", False)),
-            "choices": [
-                {
-                    "name": str(choice.get("name", "") or ""), "value": choice.get("value"),
-                }
-                for choice in payload.get("choices", []) or []
-                if isinstance(choice, dict)
-            ],
-            "channel_types": list(payload.get("channel_types", []) or []),
-            "min_value": payload.get("min_value"),
-            "max_value": payload.get("max_value"),
-            "min_length": payload.get("min_length"),
-            "max_length": payload.get("max_length"),
-            "options": [
-                self._canonicalize_app_command_option(item)
-                for item in payload.get("options", []) or []
-                if isinstance(item, dict)
-            ],
-        }
-
-    def _patchable_app_command_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Fields supported by discord.py's edit_global_command route."""
-        canonical = self._canonicalize_app_command_payload(payload)
-        return {
-            "name": canonical["name"], "description": canonical["description"],
-            "options": canonical["options"],
-        }
-
-    async def _safe_sync_slash_commands(self) -> dict[str, int]:
-        """Diff existing global commands and only mutate the commands that changed."""
-        summary = {"total": 0, "unchanged": 0, "updated": 0, "recreated": 0, "created": 0, "deleted": 0}
-        if not self._client:
-            return summary
-        tree = self._client.tree
-        app_id = getattr(self._client, "application_id", None) or getattr(getattr(self._client, "user", None), "id", None)
-        if not app_id:
-            raise RuntimeError("Discord application ID is unavailable for slash command sync")
-        desired_payloads = [command.to_dict(tree) for command in tree.get_commands()]
-        desired_by_key = {
-            (int(payload.get("type", 1) or 1), str(payload.get("name", "") or "").lower()): payload
-            for payload in desired_payloads
-        }
-        existing_commands = await tree.fetch_commands()
-        existing_by_key = {
-            (
-                int(getattr(getattr(command, "type", None), "value", getattr(command, "type", 1)) or 1),
-                str(command.name or "").lower(),
-            ): command
-            for command in existing_commands
-        }
-        http = self._client.http
-        mutation_count = 0
-
-        async def mutate(call, *args):
-            nonlocal mutation_count
-            if mutation_count:
-                await self._sleep_between_command_sync_mutations()
-            result = await call(*args)
-            mutation_count += 1
-            return result
-        # Delete obsolete commands FIRST: an upsert pushing the live total over 100 fails with
-        # 30032 (breaks ALL slash commands), so an app at the cap must shrink before creating.
-        obsolete_keys = set(existing_by_key.keys()) - set(desired_by_key.keys())
-        for key in obsolete_keys:
-            current = existing_by_key.pop(key)
-            await mutate(http.delete_global_command, app_id, current.id)
-            summary["deleted"] += 1
-        for key, desired in desired_by_key.items():
-            current = existing_by_key.pop(key, None)
-            if current is None:
-                await mutate(http.upsert_global_command, app_id, desired)
-                summary["created"] += 1
-                continue
-            current_existing_payload = self._existing_command_to_payload(current)
-            current_payload = self._canonicalize_app_command_payload(current_existing_payload)
-            desired_payload = self._canonicalize_app_command_payload(desired)
-            if current_payload == desired_payload:
-                summary["unchanged"] += 1
-                continue
-            if self._patchable_app_command_payload(current_existing_payload) == self._patchable_app_command_payload(desired):
-                # Upsert alone recreates the command: Discord's create endpoint
-                # overwrites the existing same-name command ("Returns 201 if a
-                # command with the same name does not already exist, or a 200
-                # if it does"). Delete-first strands the command deleted when
-                # the small command-management bucket 429s the upsert mid-sync;
-                # upsert-first keeps the command available even then. The
-                # obsolete-path delete-first below is different: an upsert
-                # pushing the live total over 100 fails with 30032 (breaks ALL
-                # slash commands), so an app at the cap must shrink first.
-                await mutate(http.upsert_global_command, app_id, desired)
-                summary["recreated"] += 1
-                continue
-            await mutate(http.edit_global_command, app_id, current.id, desired)
-            summary["updated"] += 1
-        summary["total"] = len(desired_payloads)
-        return summary
 
     @staticmethod
     def _message_reference_from_ids(message_id, channel) -> discord.MessageReference:
@@ -3931,13 +3804,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
 
     async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
         """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT."""
-        from tools.voice_mode_transcript import is_whisper_hallucination
+        from speech.voice_mode_transcript import is_whisper_hallucination
         tmp_f = tempfile.NamedTemporaryFile(suffix=".wav", prefix="vc_listen_", delete=False)
         wav_path = tmp_f.name
         tmp_f.close()
         try:
             await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
-            from tools.transcription_tools import transcribe_audio
+            from speech.transcription.transcriber import transcribe_audio
             result = await asyncio.to_thread(transcribe_audio, wav_path)
             if not result.get("success"):
                 return
@@ -5438,8 +5311,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             return False
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
-        """Create a handoff thread under a text channel; returns the thread id or ``None``.
-        Falls back to seed-message + ``message.create_thread``; DMs/voice/threads can't host threads."""
+        """Create a handoff thread under a text channel; thread id or ``None`` (DMs/voice/threads can't host one).
+        Seed-message fallback; text channels ask for public_thread (discord.py makes message-less ones private)."""
         if not self._client or not DISCORD_AVAILABLE:
             return None
         try:
@@ -5465,9 +5338,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         thread_name = (name or "handoff").strip()[:80] or "handoff"
         reason = "Hermes session handoff"
         try:
-            create = getattr(parent, "create_thread", None)
-            if create is not None:
-                thread = await create(name=thread_name, auto_archive_duration=1440, reason=reason)
+            if getattr(parent, "create_thread", None) is not None:
+                public = {} if self._is_forum_parent(parent) else {"type": discord.ChannelType.public_thread}
+                thread = await parent.create_thread(name=thread_name, auto_archive_duration=1440, reason=reason, **public)
                 return str(thread.id)
         except Exception as direct_error:
             logger.debug(
@@ -5610,7 +5483,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
 
     def _observe_exec_approval_settle(self, session_key: str, view) -> bool:
         """Retire ``view`` when its request settles (before it is sent: via ``view.pending_retire``)."""
-        from tools.approval import observe_gateway_settle
+        from approval.gate import observe_gateway_settle
         loop = asyncio.get_running_loop()
 
         def retire(reason):
@@ -6338,8 +6211,8 @@ def _define_discord_view_classes() -> None:
     VaultCodeView = build_vault_code_view(discord, _HermesView)
 
     class SlashConfirmView(_HermesView):
-        """Approve Once / Always Approve / Cancel for slash-command confirmations (``/reload-mcp``,
-        ``GatewayRunner._request_slash_confirm``); clicks call ``tools.slash_confirm.resolve(...)``."""
+        """Approve Once / Always Approve / Cancel for slash-command confirmations (``/reload mcp``,
+        ``GatewayRunner._request_slash_confirm``); clicks call ``approval.slash_confirm.resolve(...)``."""
 
         def __init__(self, session_key: str, confirm_id: str, allowed_user_ids: set, allowed_role_ids: Optional[set] = None):
             super().__init__(allowed_user_ids, allowed_role_ids, timeout=_read_discord_prompt_timeout())
@@ -6359,7 +6232,7 @@ def _define_discord_view_classes() -> None:
                 t("platform.discord.approval.by_user", label=t(label_key), user=interaction.user.display_name))
             # A returned follow-up message is posted in the same channel.
             try:
-                from tools import slash_confirm as _slash_confirm_mod
+                from approval import slash_confirm as _slash_confirm_mod
                 result_text = await _slash_confirm_mod.resolve(self.session_key, self.confirm_id, choice)
                 if result_text:
                     await interaction.followup.send(result_text)
@@ -6493,7 +6366,7 @@ def _define_discord_view_classes() -> None:
                     discord.SelectOption(
                         label=_truncate_discord_component_text(model_id.split("/")[-1], _DISCORD_SELECT_FIELD_LIMIT),
                         value=_truncate_discord_component_text(model_id, _DISCORD_SELECT_FIELD_LIMIT),
-                        # Usage-window plans: "Large" / "Free" (empty for every other account).
+                        # Usage-window plans: "3×" / "Free" (empty for every other account).
                         description=(_truncate_discord_component_text(suffix, _DISCORD_SELECT_FIELD_LIMIT)
                                      if (suffix := picker_row_suffix(provider, model_id)) else None),
                     )
@@ -6751,7 +6624,7 @@ def _define_discord_view_classes() -> None:
             # Round-trip the canonical choice text from the entry, not the button label.
             resolved_text: Optional[str] = None
             try:
-                from tools.clarify_gateway import get_pending
+                from approval.clarify_gateway import get_pending
                 entry = get_pending(self.clarify_id)
                 if entry and entry.choices and 0 <= index < len(entry.choices):
                     resolved_text = entry.choices[index]
@@ -6760,7 +6633,7 @@ def _define_discord_view_classes() -> None:
             if resolved_text is None:
                 resolved_text = choice
             try:
-                from tools.clarify_gateway import resolve_gateway_clarify
+                from approval.clarify_gateway import resolve_gateway_clarify
                 resolved = resolve_gateway_clarify(self.clarify_id, resolved_text)
                 logger.info(
                     "Discord clarify button resolved (id=%s, choice_index=%d, user=%s, ok=%s)",
@@ -6777,7 +6650,7 @@ def _define_discord_view_classes() -> None:
                 return
             # Don't pop: the gateway text-intercept needs the entry until the user types.
             try:
-                from tools.clarify_gateway import mark_awaiting_text
+                from approval.clarify_gateway import mark_awaiting_text
                 mark_awaiting_text(self.clarify_id)
             except Exception as exc:
                 logger.warning("Discord clarify mark_awaiting_text failed (id=%s): %s", self.clarify_id, exc)
@@ -6791,13 +6664,12 @@ if DISCORD_AVAILABLE:
 
 
 # ── Standalone (out-of-process) sender ────────────────────────────────────────
-# Used by ``tools/send_message_tool._send_via_adapter`` when no live DiscordAdapter is in this
+# Used by ``gateway/outbound/send._send_via_adapter`` when no live DiscordAdapter is in this
 # process (e.g. standalone ``hermes cron``); same forum/thread/multipart logic via Discord REST.
 
 # Process-local channel-type probe cache: avoids re-probing every send when the directory cache misses.
 _DISCORD_CHANNEL_TYPE_PROBE_CACHE: dict[str, bool] = {}
 _DISCORD_STANDALONE_JSON_BODY_LIMIT_BYTES = 1 * 1024 * 1024
-_DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES = 8 * 1024
 
 
 def _remember_channel_is_forum(chat_id: str, is_forum: bool) -> None:
@@ -6815,45 +6687,6 @@ def _derive_forum_thread_name(message: str) -> str:
     if not first_line:
         first_line = t("platform.discord.forum.default_title")
     return first_line[:100]
-
-
-def _standalone_close_response(resp: Any) -> None:
-    close = getattr(resp, "close", None)
-    if callable(close):
-        close()
-        return
-    release = getattr(resp, "release", None)
-    if callable(release):
-        release()
-
-
-async def _standalone_read_response_bytes_limited(
-    resp: Any, limit_bytes: int,
-) -> tuple[Optional[bytes], bool]:
-    """Read at most *limit_bytes*; returns ``(body, truncated)``. ``(None, False)`` when the object
-    has no streaming ``content.read`` coroutine (proxy/test double) — callers use ``json()``/``text()``."""
-    content = getattr(resp, "content", None)
-    read = getattr(content, "read", None)
-    if content is None or not inspect.iscoroutinefunction(read):
-        return None, False
-    try:
-        chunks: list[bytes] = []
-        total = 0
-        while total <= limit_bytes:
-            chunk = await read(limit_bytes + 1 - total)
-            if not chunk:
-                break
-            if isinstance(chunk, str):
-                chunk = chunk.encode("utf-8", "replace")
-            total += len(chunk)
-            chunks.append(chunk)
-            if total > limit_bytes:
-                _standalone_close_response(resp)
-                return b"".join(chunks)[:limit_bytes], True
-        return b"".join(chunks), False
-    except (TypeError, AttributeError):
-        # Quacked like a stream but wasn't — caller uses native json()/text().
-        return None, False
 
 
 def _standalone_response_encoding(resp: Any) -> str:
@@ -6976,30 +6809,22 @@ async def _standalone_send(
                             for idx, path in enumerate(valid_media)
                         ]
                         starter_message = {"content": (caption or message), "attachments": attachments_meta}
-                        payload_json = json.dumps({"name": thread_name, "message": starter_message})
-                        form = aiohttp.FormData()
-                        form.add_field("payload_json", payload_json, content_type="application/json")
                         try:
-                            for idx, media_path in enumerate(valid_media):
-                                form.add_field(
-                                    f"files[{idx}]", await asyncio.to_thread(_Path(media_path).read_bytes),
-                                    filename=os.path.basename(media_path),
-                                )
-                            async with session.post(thread_url, headers=auth_headers, data=form, **_req_kw) as resp:
-                                data, err = await _standalone_response_json_or_error(resp, "Discord forum thread creation error")
-                                if err:
-                                    return err
+                            files = [(f"files[{idx}]", path, os.path.basename(path))
+                                     for idx, path in enumerate(valid_media)]
+                            data, err = await _post_paced(
+                                session, thread_url, _standalone_response_json_or_error,
+                                "Discord forum thread creation error", headers=auth_headers, **_req_kw,
+                                form=_multipart(aiohttp, {"name": thread_name, "message": starter_message}, files))
                         except Exception as e:
                             return send_error(f"Discord forum thread upload failed: {describe_proxy_error(e, _proxy) or e}")
                     else:
                         # No media: JSON POST creates the thread with the text starter.
-                        async with session.post(
-                            thread_url, headers=json_headers,
-                            json={"name": thread_name, "message": {"content": message}}, **_req_kw,
-                        ) as resp:
-                            data, err = await _standalone_response_json_or_error(resp, "Discord forum thread creation error")
-                            if err:
-                                return err
+                        data, err = await _post_paced(
+                            session, thread_url, _standalone_response_json_or_error, "Discord forum thread creation error",
+                            headers=json_headers, json={"name": thread_name, "message": {"content": message}}, **_req_kw)
+                    if err:  # paced: a 429 waits retry_after and retries instead of dropping the post
+                        return err
                 thread_id_created = data.get("id")
                 starter_msg_id = (data.get("message") or {}).get("id", thread_id_created)
                 result = {
@@ -7024,36 +6849,26 @@ async def _standalone_send(
                     warnings.append(_standalone_warn_missing_media(media_path))
                     if caption_pending:
                         try:
-                            async with session.post(
-                                url, headers=json_headers, json={"content": caption}, **_req_kw,
-                            ) as resp:
-                                if resp.status in {200, 201}:
-                                    last_data = await _standalone_read_json_limited(
-                                        resp, _DISCORD_STANDALONE_JSON_BODY_LIMIT_BYTES,
-                                    )
-                                    caption_pending = False
+                            data, err = await _post_paced(session, url, _standalone_response_json_or_error,
+                                                          "Discord API error", headers=json_headers,
+                                                          json={"content": caption}, **_req_kw)
+                            if not err:
+                                last_data, caption_pending = data, False
                         except Exception:
                             logger.warning("Discord caption-fallback send failed for missing media")
                     continue
                 try:
-                    form = aiohttp.FormData()
-                    filename = os.path.basename(media_path)
-                    if caption_pending:
-                        form.add_field(
-                            "payload_json", json.dumps({"content": caption}),
-                            content_type="application/json",
-                        )
-                        caption_pending = False
-                    with open(media_path, "rb") as f:  # noqa: ASYNC230 -- file handle is streamed to the upload; a local open() is non-blocking in practice
-                        form.add_field("files[0]", f, filename=filename)
-                        async with session.post(url, headers=auth_headers, data=form, **_req_kw) as resp:
-                            data, err = await _standalone_response_json_or_error(resp, "Discord API error")
-                            if err:
-                                warning = send_error(f"Failed to send media {media_path}: {err['error']}")["error"]
-                                logger.error(warning)
-                                warnings.append(warning)
-                                continue
-                            last_data = data
+                    payload = {"content": caption} if caption_pending else None
+                    caption_pending = False
+                    files = [("files[0]", media_path, os.path.basename(media_path))]
+                    data, err = await _post_paced(session, url, _standalone_response_json_or_error, "Discord API error",
+                                                  headers=auth_headers, form=_multipart(aiohttp, payload, files), **_req_kw)
+                    if err:
+                        warning = send_error(f"Failed to send media {media_path}: {err['error']}")["error"]
+                        logger.error(warning)
+                        warnings.append(warning)
+                        continue
+                    last_data = data
                 except Exception as e:
                     warning = send_error(f"Failed to send media {media_path}: {describe_proxy_error(e, _proxy) or e}")["error"]
                     logger.error(warning)

@@ -15,14 +15,14 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
-from gateway.session_identity import transport_profile_of
+from gateway.session_identity import receiving_bridge_home, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
 from gateway.session_recovery import SessionRecoveryMixin
 from gateway.session_lifecycle import SessionLifecycleMixin, _iso, _new_session_id, _now, _parse_iso
 from gateway.session_transcript import SessionTranscriptMixin
-# Inverse of _session_key_namespace, defined storage-side (hermes_state must not import gateway).
-from hermes_state_keys import profile_from_session_key_namespace
+# Inverse of _session_key_namespace, defined in the neutral session_keys module (storage must not import gateway).
+from session_keys import profile_from_session_key_namespace
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,7 @@ def _slack_tools_loaded() -> bool:
     intentionally not per-session). False on any error so a bad config never promises tools.
     """
     try:
-        from tools.mcp_tool_discovery import get_registered_mcp_server_names
+        from tools.mcp.discovery import get_registered_mcp_server_names
         if any("slack" in name.lower() for name in get_registered_mcp_server_names()):
             return True
     except Exception:
@@ -255,7 +255,7 @@ def _slack_tools_loaded() -> bool:
         # Read-only loader: this runs per turn via _ephemeral_change_key, and _get_platform_tools
         # only reads the config. load_config()'s defensive deepcopy is ~half this probe's cost.
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         # include_default_mcp_servers defaults True so a default-enabled Slack MCP counts too.
         return "slack" in _get_platform_tools(load_config_readonly(), "slack")
     except Exception:
@@ -270,7 +270,7 @@ def _discord_tools_loaded() -> bool:
         # Read-only loader: this runs per turn via _ephemeral_change_key, and _get_platform_tools
         # only reads the config. load_config()'s defensive deepcopy is ~half this probe's cost.
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
 
         if not (get_secret("DISCORD_BOT_TOKEN", "") or "").strip():
             return False
@@ -551,7 +551,7 @@ class SessionEntry:
     # Exact session-context/channel inputs from the last human turn. Append-only dataclass field so
     # older positional construction of transport_profile keeps its meaning.
     prompt_pin: Optional[dict[str, Any]] = None
-    # Gateway ``/yolo`` bypass for this lane, mirrored from ``tools.approval``'s in-memory set so a restart
+    # Gateway ``/yolo`` bypass for this lane, mirrored from ``approval.gate``'s in-memory set so a restart
     # keeps it. Tri-state: True/False is an explicit toggle (an OFF stays off, even over a ``--yolo`` launch);
     # None means nobody toggled it (new, branched, reset, migrated, cron entries, and every conversation
     # boundary, ``_clear_session_boundary_security_state``), so the session's launch policy applies.
@@ -715,7 +715,8 @@ def _canonical_participant(source: SessionSource) -> Optional[str]:
     cannot split one member into two sessions."""
     participant_id = source.user_id_alt or source.user_id
     if participant_id and source.platform == Platform.WHATSAPP:
-        participant_id = canonical_whatsapp_identifier(str(participant_id)) or participant_id
+        participant_id = canonical_whatsapp_identifier(
+            str(participant_id), receiving_bridge_home(source)) or participant_id
     return participant_id
 
 
@@ -736,7 +737,7 @@ def build_session_key(
     is_dm = source.chat_type == "dm"
     chat_id = source.chat_id
     if is_dm and source.platform == Platform.WHATSAPP:
-        chat_id = canonical_whatsapp_identifier(chat_id)
+        chat_id = canonical_whatsapp_identifier(chat_id, receiving_bridge_home(source))
     # Discord auto-thread continuity: key a channel-initiating message on the thread it WILL be
     # delivered into (prospective_thread_id), and normalize the chat_type slot to "thread" so
     # in-thread follow-ups byte-match. A real thread_id always wins. DMs use thread_id only.
@@ -782,6 +783,10 @@ class _RouteChecks:
     canonical_id: Optional[str]  # compression tip (may equal session_id)
     is_stale: bool  # row already ended in state.db
     reset_reason: Optional[str]
+    tip_is_delegate_child: bool = False  # canonical_id (when it differs) is a subagent row no chat owns
+    # The chat session a stale delegate-child route was taken from, proven by
+    # ``_poisoned_route_owner``; the route goes back to it instead of a fresh session.
+    delegate_owner: Optional[str] = None
 
 
 @dataclass
@@ -798,6 +803,10 @@ class _RouteDecision:
     reset_reason: Optional[str] = None
     reset_had_activity: bool = False
     prev_session_id: Optional[str] = None
+    # A proven chat owner to hand a delegate-captured route back to (see _RouteChecks), and the
+    # captured session the route must still name when the swap happens.
+    restore_owner: Optional[str] = None
+    restore_from: Optional[str] = None
 
     def schedule_reset(self, reason: str, ended: SessionEntry, had_activity: bool) -> None:
         """Record that *ended* is auto-reset for *reason* (ends its row, seeds the successor)."""
@@ -827,7 +836,7 @@ class SessionStore(
     SessionPersistenceMixin, SessionRecoveryMixin, SessionLifecycleMixin, SessionTranscriptMixin,
     SessionPromptPinMixin,
 ):
-    """Session routing index + transcripts: SQLite (SessionDB), legacy JSONL fallback."""
+    """Session routing index + transcripts: SQLite through the storage interface, legacy JSONL fallback."""
 
     def __init__(self, sessions_dir: Path, config: GatewayConfig, has_active_processes_fn=None):
         self.sessions_dir = sessions_dir
@@ -865,7 +874,7 @@ class SessionStore(
         self._has_active_processes_fn = has_active_processes_fn
         self._write_sessions_json = bool(getattr(config, "write_sessions_json", True))
 
-        # SQLite handles are cached per path and resolved through ``_db`` per call, never bound
+        # Storage handles are cached per profile and resolved for the active scope per call, never bound
         # once: a multiplexed gateway serves every profile from ONE process and a handle frozen to
         # the root home would land every profile's rows in the root state.db.
         # Initialize SQLite session database. A multiplexed gateway serves every profile from a SINGLE
@@ -894,14 +903,14 @@ class SessionStore(
             handles=self._db_handles, lock=self._db_handles_lock
         )
         # The routing index needs exactly one home for its lifetime: the gateway's own, captured
-        # before any profile scope exists (see ``_routing_db``).
+        # before any profile scope exists (see ``_routing_persistence``).
         try:
             from hermes_constants import get_hermes_home
 
             self._routing_home: Optional[Path] = Path(get_hermes_home())
         except Exception:
             self._routing_home = None
-        self._open_session_db_for_active_scope()
+        self._open_persistence_for_active_scope()
 
     def _lazy(self, name: str, factory):
         """``self.<name>``, created via *factory* when missing/None (suites build bare stores via
@@ -930,9 +939,10 @@ class SessionStore(
     def has_any_sessions(self) -> bool:
         """Whether any session has ever been created. SQLite is the source of truth (ended sessions
         count); the current session is already in the DB when this runs, hence ``> 1``."""
-        if self._db:
+        store = self._scoped_persistence()
+        if store is not None:
             try:
-                return self._db.session_count_ge(2)
+                return store.sessions.count_at_least(2)
             except Exception:
                 pass  # fall through to heuristic
         with self._lock:
@@ -1001,16 +1011,29 @@ class SessionStore(
             sid = observed.session_id
             # A local or API route the authority holds by receipt is never stale: a stamped row is
             # reopened by its next admitted turn, never replaced (#140642).
+            tip = self._compression_tip_for_session_id(sid)
+            ended = self._is_session_ended_in_db(sid)
+            tip_moved = bool(tip and tip != sid)
+            unbound = ((ended or tip_moved) and self._local_receipt_target(observed) is None
+                       and not self._api_bound(observed))
+            stale = ended and unbound
+            reset_reason = self._route_reset_reason(observed)
             checks = _RouteChecks(
-                sid, self._compression_tip_for_session_id(sid),
-                self._is_session_ended_in_db(sid) and self._local_receipt_target(observed) is None
-                and not self._api_bound(observed),
-                self._route_reset_reason(observed),
+                sid, tip, stale, reset_reason,
+                # The heal below moves the route onto the tip, so a worker row that compressed while the
+                # route still named it is judged on its continuation, which inherits created_source.
+                bool(tip_moved and unbound and self._is_delegate_child_in_db(tip, session_key)),
+                # Read before any mutation: a failed read raises with the route untouched, so the
+                # next message retries the proof instead of forking the chat into a fresh session.
+                delegate_owner=(self._poisoned_route_owner(session_key, sid)
+                                if stale and not reset_reason else None),
             )
         # Phase 2 (lock): apply the decisions to _entries.
         decision = self._apply_route_checks(session_key, checks, force_new, touch_activity, now, source)
 
         # Phase 3 (no lock): recovery + create + save + DB ops.
+        if decision.restore_owner is not None:
+            self._route_restore(decision, session_key)
         if decision.needs_recover and decision.prev_session_id is None:
             self._route_recover(decision, session_key, source, now)
         create_kwargs = None
@@ -1058,8 +1081,18 @@ class SessionStore(
                 entry, snapshot_sid, checks.canonical_id if checks else None
             )
             checked = entry.session_id == snapshot_sid
-            stale_hit = checked and checks.is_stale
+            stale_hit = checks is not None and ((checked and checks.is_stale) or bool(
+                healed and checks.tip_is_delegate_child and entry.session_id == checks.canonical_id))
             reset_reason = checks.reset_reason if checked else None
+            if stale_hit and checks and checks.delegate_owner and not reset_reason:
+                # A route a delegate child took over goes back to the chat it was taken from. It stays
+                # on the child until _route_restore has reopened the owner row, so a failed reopen leaves
+                # it for a retry. A heal onto the child's compression tip is undone first: the owner was
+                # proven from the child, and a retry from a tip that lost the marker could not prove it.
+                if healed:
+                    entry.session_id = checks.session_id
+                decision.restore_owner, decision.restore_from = checks.delegate_owner, entry.session_id
+                return decision
             if stale_hit:
                 # Stale routing self-heal: drop the entry and fall through to recovery (reopens
                 # agent_close / ws_orphan_reap rows, fresh session for other end_reasons).
@@ -1073,7 +1106,7 @@ class SessionStore(
                 # Honour an explicit suspension/reset decision instead of silently reopening via recovery.
                 if reset_reason:
                     decision.schedule_reset(reset_reason, entry, entry.last_prompt_tokens > 0)
-                self._entries.pop(session_key, None)
+                self._drop_routes_locked([session_key])
                 decision.needs_recover = True
             else:
                 # Internal/system events preserve the user-activity clock.
@@ -1105,6 +1138,25 @@ class SessionStore(
         with self._lock:
             decision.entry = self._entries.setdefault(session_key, recovered)
         decision.needs_save = True
+
+    def _route_restore(self, decision: _RouteDecision, session_key: str) -> None:
+        """Hand a delegate-captured route back to its proven chat session: the route's own entry
+        (model override, yolo, name), retargeted. The owner row is reopened first, so a store failure
+        raises with the route still on the child. The entry is read under the lock after the reopen,
+        so a setting saved meanwhile survives, and is swapped only while it still names the child (a
+        concurrent /new or /resume wins)."""
+        owner, child = decision.restore_owner, decision.restore_from
+        self._persistence_for_key(session_key).sessions.reopen(owner)
+        with self._lock:
+            current = self._entries.get(session_key)
+            restored = current is not None and current.session_id == child
+            if restored:
+                self._entries[session_key] = current = self._owner_route_entry(current, owner)
+            decision.entry = current
+        decision.needs_save = True
+        if restored:
+            logger.warning("gateway.session: route %r was taken over by delegate session %s; handed back "
+                           "to its chat session %s", session_key, child, owner)
 
     def _route_create(
         self, decision: _RouteDecision, session_key: str, source: SessionSource, now: datetime,
@@ -1166,9 +1218,11 @@ class SessionStore(
         ``updated_at``: a background write must not make an idle session look fresh.
 
         Internal bookkeeping must not advance the user-activity clock used by housekeeping
-        and restart recovery.
+        and restart recovery. Turns (a room's silence decision) and every Slack thread reply (its
+        watermark) write these, so they save only the row (a full rewrite only as fallback; #133891,
+        #158204).
         """
-        return self._update_entry(session_key, lambda e: e.metadata.__setitem__(key, value))
+        return self._update_entry_metadata(session_key, lambda e: e.metadata.__setitem__(key, value))
 
     def set_model_override(self, session_key: str, override: Optional[dict[str, Any]]) -> None:
         """Persist (or clear, with ``None``) the /model override; non-secret keys only."""
@@ -1255,10 +1309,12 @@ class SessionStore(
             return 0
         old_ns, new_ns = f"agent:{old}:", f"agent:{new}:"
         with self._lock:
+            held = getattr(self, "_unparsed_routes", None) or {}
             moving = [key for key in self._entries if key.startswith(old_ns)]
+            moving_held = [key for key in held if key.startswith(old_ns)]
             collisions = [
-                new_ns + key[len(old_ns):] for key in moving
-                if new_ns + key[len(old_ns):] in self._entries]
+                new_ns + key[len(old_ns):] for key in (*moving, *moving_held)
+                if new_ns + key[len(old_ns):] in self._entries or new_ns + key[len(old_ns):] in held]
             if collisions:
                 raise ValueError(
                     f"profile routing collision while renaming {old!r} to {new!r}: "
@@ -1270,9 +1326,15 @@ class SessionStore(
                 if origin is not None and getattr(origin, "profile", None) == old:
                     origin = _dc_replace(origin, profile=new)
                 self._entries[new_key] = _dc_replace(entry, session_key=new_key, origin=origin)
-            if moving:
+            for key in moving_held:  # a held row (platform not registered yet) moves with its profile too
+                new_key = new_ns + key[len(old_ns):]
+                data = held.pop(key)
+                origin = data["origin"]
+                held[new_key] = {**data, "session_key": new_key,
+                                 "origin": {**origin, "profile": new} if origin.get("profile") == old else origin}
+            if moving or moving_held:
                 self._save()
-        return len(moving)
+        return len(moving) + len(moving_held)
 
     def purge_profile_routing(self, profile: str) -> int:
         """Drop a deleted profile's live routing entries and persist the drop (#111926, delete side).
@@ -1287,9 +1349,10 @@ class SessionStore(
             return 0
         ns = f"agent:{name}:"
         with self._lock:
+            held = getattr(self, "_unparsed_routes", None) or {}
             dropped = [key for key in self._entries if key.startswith(ns)]
-            for key in dropped:
-                self._entries.pop(key, None)
+            dropped += [key for key in held if key.startswith(ns) and key not in self._entries]
+            self._drop_routes_locked(dropped)
             if dropped:
                 self._save()
         return len(dropped)
@@ -1300,16 +1363,16 @@ class SessionStore(
         The routing index is written back by THIS process, so removing only the state.db rows
         elsewhere in a delete flow is undone by the next whole-index save: the surviving entry
         hands the same id to the next inbound message and run_agent's INSERT OR IGNORE
-        re-creates the row — the deleted conversation comes back (#42422). Idempotent; returns
-        the number of entries dropped.
+        re-creates the row — the deleted conversation comes back (#42422). A held route (its
+        platform's plugin not registered yet) goes too, or that save writes it back. Idempotent;
+        returns the number of routes dropped.
         """
         if not session_id:
             return 0
         with self._lock:
             self._ensure_loaded_locked()
-            dropped = [key for key, entry in self._entries.items() if entry.session_id == session_id]
-            for key in dropped:
-                self._entries.pop(key, None)
+            dropped = self._route_keys_for_sessions_locked({session_id})
+            self._drop_routes_locked(dropped)
             if dropped:
                 hints = getattr(self, "_session_owner_hints", None)
                 if hints is not None:
@@ -1328,7 +1391,7 @@ class SessionStore(
             entry = self._entry_locked(session_key)
             if entry is None or entry.session_id != session_id:
                 return False
-            self._entries.pop(session_key, None)
+            self._drop_routes_locked([session_key])
             self._save()
         return True
 
@@ -1342,7 +1405,7 @@ class SessionStore(
                 return False
             self._entries[entry.session_key] = entry
             self._save()
-        if self._db_for_key(entry.session_key):
+        if self._persistence_for_key(entry.session_key):
             self._reopen_session_row(entry.session_key, entry.session_id)
         self._announce_route(entry.session_key, entry)
         return True
@@ -1375,7 +1438,7 @@ class SessionStore(
             # Adopt a delegate target under the route lock, after the CAS and BEFORE the route moves: a
             # failed marker write leaves the old route intact, and a refused switch never adopts, so it
             # has nothing to undo that an overlapping successful switch onto the same row relies on.
-            if not refused and self._db_for_key(session_key):
+            if not refused and self._persistence_for_key(session_key):
                 self._adopt_delegate_row(session_key, target_session_id)
             if not refused and old_entry.session_id != target_session_id:
                 new_entry = self._replace_route_locked(
@@ -1399,12 +1462,12 @@ class SessionStore(
             return old_entry
 
         try:
-            if self._db_for_key(session_key) and old_entry.session_id:
+            if self._persistence_for_key(session_key) and old_entry.session_id:
                 self._promote_session_reset(
                     session_key, old_entry.session_id, "session_switch",
                     log=lambda e: logger.debug("Session DB end_session failed: %s", e),
                 )
-            if self._db_for_key(session_key):
+            if self._persistence_for_key(session_key):
                 # An explicit /resume/handoff/branch repoint is real user activity: the row is
                 # reopened (a repoint onto a finalized row must resume it, not write into a dead row).
                 # Mount-time reads (TUI session.resume) no longer reopen (#85303) — only this path does.

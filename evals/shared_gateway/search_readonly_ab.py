@@ -7,6 +7,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+sys.path.append(str(Path(__file__).resolve().parents[2]))  # this checkout's tests.fixtures
+from tests.fixtures.child_env import hermes_child_env
 
 
 def child(repo, case, account):
@@ -15,16 +17,18 @@ def child(repo, case, account):
     os.environ['HOME'] = str(account)
     os.environ['HERMES_HOME'] = str(home)
     sys.path.insert(0, str(repo))
-    from hermes_state import SessionDB
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
     import tools.session_search_tool as search
     from tools.registry import registry
 
     target = home / 'profiles' / 'reader-target' if case == 'foreign' else home
     if case != 'empty':
         target.mkdir(parents=True, exist_ok=True)
-        owner = SessionDB(target / 'state.db')
-        owner.create_session('probe-session', source='cli')
-        owner.append_message('probe-session', role='user', content='owned probe marker')
+        owner = open_persistence(profile_scope(home=target), eager=True)
+        owner.sessions.create(NewSession(session_id='probe-session', source='cli'))
+        owner.messages.append('probe-session', NewMessage(role='user', content='owned probe marker'))
         owner.close()
     params = {} if case == 'empty' else {'session_id': 'probe-session'}
     if case == 'foreign':
@@ -67,9 +71,8 @@ def main():
         source_hash = hashlib.sha256((repo / 'tools/session_search_tool.py').read_bytes()).hexdigest()
         for case in ['empty', 'foreign', 'existing']:
             with tempfile.TemporaryDirectory(prefix='hermes-reader-ab-') as tmp:
-                env = {'PATH': os.environ.get('PATH', ''), 'LANG': 'C.UTF-8', 'TZ': 'UTC',
-                       'HOME': tmp, 'HERMES_HOME': str(Path(tmp) / '.hermes'),
-                       'PYTHONDONTWRITEBYTECODE': '1'}
+                env = hermes_child_env(('PATH',), LANG='C.UTF-8', TZ='UTC', HOME=tmp,
+                                       HERMES_HOME=str(Path(tmp) / '.hermes'), PYTHONDONTWRITEBYTECODE='1')
                 proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--child', str(repo),
                                        '--case', case, '--account', tmp], cwd=repo, env=env,
                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45, check=False)

@@ -1,0 +1,42 @@
+"""Served-profile signatures must not be hashed on the event loop (#153063).
+
+``profile_serve_signature`` digests each served profile's ``config.yaml``/``.env``
+(``always_digest``): at startup, on every reconcile-watcher cycle and after a connect. A stall dump
+in ``logs/gateway-shutdown-watchdog.log`` caught the loop thread there; three missed 30 s liveness
+probes and the watchdog hard-exits the gateway with code 75.
+"""
+import threading
+from unittest.mock import patch
+
+import pytest
+
+
+
+@pytest.mark.asyncio
+async def test_startup_and_watcher_hash_signatures_off_the_event_loop(tmp_path, monkeypatch):
+    from gateway import run_profile_reconcile as reconcile_mod
+    from tests.gateway.test_multiplex_hot_serve import _mkprofile, _runner
+
+    runner, home = _runner(tmp_path, monkeypatch)
+    _mkprofile(home, 'alpha', 'DISCORD_BOT_TOKEN=alpha-token\n')
+    loop_thread = threading.get_ident()
+    seen = []
+    real = reconcile_mod.profile_serve_signature
+
+    def spy(profile_home):
+        seen.append(threading.get_ident())
+        return real(profile_home)
+
+    monkeypatch.setattr(reconcile_mod, 'profile_serve_signature', spy)
+    with patch('hermes_cli.profiles.get_active_profile_name', return_value='default'):
+        await runner._start_secondary_profile_adapters()
+        at_startup = len(seen)
+        await runner.reconcile_served_profiles(reason='watcher')
+        at_watch = len(seen)
+        # A credential edit: the watcher sees the change and re-hashes before reconnecting.
+        (home / 'profiles' / 'alpha' / '.env').write_text('DISCORD_BOT_TOKEN=alpha-token-2\n', encoding='utf-8')
+        result = await runner.reconcile_served_profiles(reason='watcher')
+
+    assert result['rescanned'] == ['alpha'], result
+    assert 0 < at_startup < at_watch < len(seen) - 1, 'startup, the watcher and the reconnect all hash'
+    assert loop_thread not in seen, 'a served-profile signature was hashed on the event loop thread'

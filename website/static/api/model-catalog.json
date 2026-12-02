@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-11-09T21:03:18Z",
+  "updated_at": "2026-12-02T06:15:28Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -58,6 +58,22 @@
         },
         {
           "id": "anthropic/claude-haiku-4.5",
+          "description": ""
+        },
+        {
+          "id": "openai/gpt-6.2-astra",
+          "description": ""
+        },
+        {
+          "id": "openai/gpt-6.2-astra-pro",
+          "description": ""
+        },
+        {
+          "id": "openai/gpt-6.2-sol",
+          "description": ""
+        },
+        {
+          "id": "openai/gpt-6.2-sol-pro",
           "description": ""
         },
         {
@@ -122,6 +138,18 @@
         },
         {
           "id": "openai/gpt-5.4-mini",
+          "description": ""
+        },
+        {
+          "id": "google/gemini-4-neon",
+          "description": ""
+        },
+        {
+          "id": "google/gemini-4-hydrogen",
+          "description": ""
+        },
+        {
+          "id": "google/gemini-4-carbon",
           "description": ""
         },
         {
@@ -262,6 +290,10 @@
           "description": ""
         },
         {
+          "id": "amazon/ergo-1.0",
+          "description": ""
+        },
+        {
           "id": "openrouter/pareto-code",
           "description": "auto-routes to cheapest coder meeting openrouter.min_coding_score"
         },
@@ -352,6 +384,18 @@
           "id": "anthropic/claude-haiku-4.5"
         },
         {
+          "id": "openai/gpt-6.2-astra"
+        },
+        {
+          "id": "openai/gpt-6.2-astra-pro"
+        },
+        {
+          "id": "openai/gpt-6.2-sol"
+        },
+        {
+          "id": "openai/gpt-6.2-sol-pro"
+        },
+        {
           "id": "openai/gpt-6-astra"
         },
         {
@@ -398,6 +442,15 @@
         },
         {
           "id": "openai/gpt-5.4-mini"
+        },
+        {
+          "id": "google/gemini-4-neon"
+        },
+        {
+          "id": "google/gemini-4-hydrogen"
+        },
+        {
+          "id": "google/gemini-4-carbon"
         },
         {
           "id": "google/gemini-4-argon"
@@ -495,6 +548,9 @@
         },
         {
           "id": "upstage/solar-mini4"
+        },
+        {
+          "id": "amazon/ergo-1.0"
         },
         {
           "id": "stealth/space-bunny-alpha"

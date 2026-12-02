@@ -13,7 +13,7 @@ import logging
 import sys
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional, Sequence
 
 from hermes_constants import hermes_home_key
 
@@ -80,6 +80,11 @@ class PlatformEntry:
     is_connected: Optional[Callable[[Any], bool]] = None
     required_env: list = field(default_factory=list)  # ``hermes setup`` display
     install_hint: str = ""  # shown when check_fn is False
+    # Extras this platform needs installed under its ``PlatformConfig``, when that depends on
+    # configuration rather than the fixed extra named after the platform (Matrix: ``[matrix-e2ee]``
+    # only with E2EE on). The updater's configured-features pass installs each one not yet
+    # available; None falls back to ``[name]`` gated on ``check_fn``.
+    extra_names_fn: Optional[Callable[[Any], Sequence[str]]] = None
     setup_fn: Optional[Callable[[], None]] = None  # None = _setup_standard_platform / env display
     source: str = "plugin"  # "builtin" or "plugin"
     plugin_name: str = ""  # owning manifest so ``hermes gateway setup`` can auto-enable it
@@ -134,7 +139,7 @@ class PlatformEntry:
     # already merged into it), for ``GatewayConfig.get_connected_platforms``. Unlike ``is_connected``
     # it never falls back to the env / ``.env`` (the gateway runs from the merged config, setup UIs
     # read the env), and it owns the ``token``/``api_key`` shortcut so a platform that needs more
-    # than a token (Weixin: token AND account_id) can refuse it. None = ``token or api_key``, then
+    # than a token (e.g. token AND account_id) can refuse it. None = ``token or api_key``, then
     # ``is_connected`` / ``validate_config``.
     config_connected_fn: Optional[Callable[[Any], bool]] = None
     # --- authz ---
@@ -159,6 +164,10 @@ class PlatformEntry:
     target_ref_syntax_fn: Optional[Callable[[str], Any]] = None
     # ``gateway.platforms.send_targets.StandaloneSendPolicy`` or None (generic send routing).
     standalone_send: Optional[Any] = None
+    # ``(extra config key, default port)`` for an adapter that binds a host TCP port (WeCom callback):
+    # ``gateway.config.platform_binds_port`` (multiplex shared listener, migration blockers) reads it;
+    # the dashboard reads the port actually bound from runtime status instead. () = binds no port.
+    listen_port: tuple = ()
     # --- dashboard ---
     # Channels-page card metadata (hermes_cli/web_server_messaging.py, Desktop + web dashboard).
     # Every field defaults to "not declared": the card then falls back to ``label`` / ``install_hint``
@@ -182,6 +191,33 @@ class PlatformEntry:
     # Env names whose presence drives that enable, cited by the explicit-disable WARNING and used by
     # ``hermes_cli.profile_channels`` as the platform's credential set; () = none declared.
     env_enable_credentials: tuple = ()
+    # False: the credential is not a single-owner bot identity (a push relay install key: every
+    # profile's adapter delivers with it independently). ``create_adapter`` stamps it on the adapter
+    # in the owning profile's scope, so the multiplexer takes no credential claim for it (nothing is
+    # parked); the migrate preflight, doctor, gateway status and ``hermes profile list`` read it per
+    # profile (``profile_channels.non_exclusive_platforms``). True (default) = one owner.
+    credential_exclusive: bool = True
+
+    # --- transport traits core keyed by platform name before the adapter left core ---
+    # ``extra -> bool``: the adapter binds a host TCP port for this config (a webhook mode); None = the
+    # ``listen_port`` declaration above decides.
+    binds_port_fn: Optional[Callable[[dict], bool]] = None
+    # Thread replies and interim/status sends anchor on the triggering message id (reply-in-thread APIs).
+    thread_reply_anchor: bool = False
+    # Native voice bubbles need Ogg/Opus: auto-TTS writes ``.ogg`` and send_voice gets Opus.
+    opus_voice: bool = False
+
+
+def registered_trait(platform, field_name: str, default: Any = None) -> Any:
+    """*field_name* of the loaded entry for *platform* (a ``Platform`` or its value), else *default*.
+
+    For the transport traits (``binds_port_fn``, ``listen_port``, ``thread_reply_anchor``, ``opus_voice``):
+    they describe the adapter's implementation, not a profile, so an entry another profile loaded answers
+    when the current scope has none (a plugin installed only in a secondary; a turn routed to a profile
+    without it). Never imports a deferred adapter: the caller may be on the event loop."""
+    name = str(getattr(platform, "value", platform) or "").strip().lower()
+    entry = platform_registry.loaded_entry_any_scope(name) if name else None
+    return getattr(entry, field_name, default) if entry is not None else default
 
 
 def core_ships_platform(name: str) -> bool:
@@ -423,6 +459,14 @@ class PlatformRegistry:
             unresolved.difference_update(entry.name for entry in entries)
         return entries, any(wanted(name) for name in unresolved)
 
+    def loaded_entry_any_scope(self, name: str) -> Optional[PlatformEntry]:
+        """The materialized entry for *name*: the current scope's, else the process-wide one, else the
+        first other profile scope that loaded it. Never imports a deferred adapter."""
+        with self._lock:
+            scoped = self._scoped_entries.get(self.current_scope_key(), {})
+            found = scoped.get(name) or self._entries.get(name)
+            return found or next((entries[name] for entries in self._scoped_entries.values() if name in entries), None)
+
     def loaded_entries(self) -> list[PlatformEntry]:
         """Entries already materialized (never imports a deferred adapter)."""
         with self._lock:
@@ -550,6 +594,12 @@ class PlatformRegistry:
                 logger.warning(failure_msg, entry.label, e)
                 return False
         deps_ok = _probe(entry.check_fn, "Platform '%s' check_fn raised: %s")
+        if not deps_ok:
+            from hermes_cli.plugins_loader import adopt_published_dependencies
+            if adopt_published_dependencies():
+                # The plugin's dependencies were published after this process booted (a gateway-start or
+                # mid-run install): its adapter can be built now, without a restart.
+                deps_ok = _probe(entry.check_fn, "Platform '%s' check_fn raised: %s")
         if not deps_ok and entry.ensure_deps_fn is not None:
             # The ONE place the active installer runs: the platform is enabled+configured
             # and about to connect, so an install is what the user wants.
@@ -575,10 +625,13 @@ class PlatformRegistry:
                 logger.warning("Platform '%s' config validation error: %s", entry.label, e)
                 return None
         try:
-            return entry.adapter_factory(config)
+            adapter = entry.adapter_factory(config)
         except Exception as e:
             logger.error("Failed to create adapter for platform '%s': %s", entry.label, e, exc_info=True)
             return None
+        if adapter is not None and not entry.credential_exclusive:
+            adapter.credential_exclusive = False  # read by GatewayRunner._adapter_credential_claim
+        return adapter
 
 
 # Module-level singleton

@@ -14,21 +14,22 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import cron.jobs as cron_jobs
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 def _run_owned_job(job, tmp_path):
     """Run through the production owner bridge: cron turns execute inside the gateway owner."""
     from gateway.session_contract import SessionRef
     from gateway.session_cron import current_execution, execute
-    from hermes_state_registry import acquire, release
+    from tests.fixtures.storage_seed import seed_session
 
     ref = SessionRef("test-profile", "cron-owner-session")
     admission_id = "cron-owner-admission"
     request_id = "cron-owner-request"
-    db = acquire(tmp_path / "state.db")
-    db.create_session(ref.session_id, source="cron")
+    persistence = storage_handle(tmp_path)
+    seed_session(persistence, ref.session_id, "cron")
     authority = SimpleNamespace(
-        db=db,
+        persistence=persistence,
         sessions={ref.session_id: SimpleNamespace(source=SimpleNamespace(user_id="cron-owner"))},
         pending_results={},
     )
@@ -49,10 +50,7 @@ def _run_owned_job(job, tmp_path):
         assert current_execution() is previous
         return tuple(authority.pending_results[admission_id]["result"]["cron_result"])
 
-    try:
-        return asyncio.run(run())
-    finally:
-        release(db)
+    return asyncio.run(run())
 
 _RUNTIME = {"api_key": "k", "base_url": "https://example.invalid/v1", "provider": "openrouter",
             "api_mode": "chat_completions"}
@@ -74,7 +72,7 @@ def _run(job, tmp_path):
          patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
          patch("hermes_cli.env_loader.load_hermes_dotenv"), \
          patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-         patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
+         patch("tools.mcp.discovery.discover_mcp_tools", return_value=[]), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value=dict(_RUNTIME)):
         agent_cls.return_value.run_conversation.return_value = {"final_response": "ok"}
         with cron_jobs.use_cron_store(tmp_path):
@@ -132,8 +130,8 @@ def _park_notion(home, *, ever_connected: bool, park_reason=None):
     ``park_reason`` is what ``_park`` recorded (permanent-error parks are not recovering).
     The connection is keyed the way the owner bridge resolves it: cron turns run inside
     ``_profile_runtime_scope(home)``, so the served profile's overlay owns the key."""
-    import tools.mcp_tool as core
-    from tools.mcp_tool_scope import _resolve_server_key
+    import tools.mcp.client as core
+    from tools.mcp.scope import _resolve_server_key
     from tools.registry import registry
     from gateway.run import _profile_runtime_scope
 

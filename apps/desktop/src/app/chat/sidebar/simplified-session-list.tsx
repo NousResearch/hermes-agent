@@ -32,7 +32,12 @@ import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
 
 import { mergeVisibleReorder } from './order'
-import { capAgentChats, MAX_FOLDED_UNREAD_KEEP } from './portal/agent-chat-cap'
+import {
+  capAgentChats,
+  liftsFoldedUnread,
+  MAX_FOLDED_UNREAD_KEEP,
+  MAX_FOLDED_VISITED_KEEP
+} from './portal/agent-chat-cap'
 import { PortalRowMark } from './portal/portal-live-mark'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
@@ -61,13 +66,15 @@ function resolveSessionFold(
   cap: SessionListCap | undefined,
   searching: boolean,
   keep: (row: SessionInfo) => boolean,
-  isUnread: (row: SessionInfo) => boolean
+  isUnread: (row: SessionInfo) => boolean,
+  now: number
 ): SessionFoldState {
   if (!cap || searching) {
     return { foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
-  const softKeep = (row: SessionInfo) => row.unread === true || isUnread(row)
+  const softKeep = (row: SessionInfo) =>
+    (row.unread === true || isUnread(row)) && liftsFoldedUnread(row.last_active || row.started_at, now)
   const extra = cap.extra ?? 0
   const folded = capAgentChats(ordered, cap.limit + extra, keep, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
@@ -85,7 +92,15 @@ function resolveSessionFold(
   return { foldable, hiddenCount, isExpanded, shown }
 }
 
-function SessionFoldBar({ cap, fold }: { cap: SessionListCap; fold: SessionFoldState }) {
+function SessionFoldBar({
+  cap,
+  fold,
+  onCollapse
+}: {
+  cap: SessionListCap
+  fold: SessionFoldState
+  onCollapse: () => void
+}) {
   const { t } = useI18n()
 
   return (
@@ -109,6 +124,7 @@ function SessionFoldBar({ cap, fold }: { cap: SessionListCap; fold: SessionFoldS
           className="portal-session-more portal-session-less"
           onClick={event => {
             const group = event.currentTarget.closest('[data-slot="agent-group"]')
+            onCollapse()
             ;(cap.onShowLess ?? cap.onToggle)()
             requestAnimationFrame(() => group?.scrollIntoView?.({ block: 'nearest' }))
           }}
@@ -468,6 +484,9 @@ export function SimplifiedSessionList({
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
+  // Chats opened from past the fold, most recent first: they stay put after the user moves on
+  // instead of vanishing behind Show more the moment another chat is selected.
+  const [visited, setVisited] = useState<readonly string[]>([])
 
   // A search lists pinned matches first, then the rest. They are a partition of their own: a row
   // moves only among its partition, so no drag or Alt+arrow can land somewhere the pinned-first
@@ -509,13 +528,31 @@ export function SimplifiedSessionList({
   // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
   // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
   // never swallow sibling agents.
-  const keep = (row: SessionInfo) => isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle')
+  const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
+
+  if (foldAt !== null) {
+    const indexOf = new Map(ordered.map((row, index) => [sessionRowKey(row), index]))
+    // A key leaves once its chat is gone or back inside the visible window.
+    const pastFold = (key: string) => (indexOf.get(key) ?? -1) >= foldAt
+    const opened = ordered.filter(isSelected).map(row => sessionRowKey(row))
+
+    const next = [...new Set([...opened, ...visited])].filter(pastFold).slice(0, MAX_FOLDED_VISITED_KEEP)
+
+    if (next.join('\n') !== visited.join('\n')) {
+      setVisited(next)
+    }
+  }
+
+  const keep = (row: SessionInfo) =>
+    isSelected(row) || hasLiveTurn(dots[row.id] ?? 'idle') || visited.includes(sessionRowKey(row))
+
   const fold = resolveSessionFold(
     ordered,
     cap,
     Boolean(props.searching),
     keep,
-    row => (dots[row.id] ?? 'idle') === 'unread'
+    row => (dots[row.id] ?? 'idle') === 'unread',
+    now
   )
   const { shown } = fold
   const reorder = props.searching ? undefined : onReorder
@@ -609,7 +646,7 @@ export function SimplifiedSessionList({
   return (
     <div className="portal-session-list">
       {lists}
-      {fold.foldable && cap && <SessionFoldBar cap={cap} fold={fold} />}
+      {fold.foldable && cap && <SessionFoldBar cap={cap} fold={fold} onCollapse={() => setVisited([])} />}
     </div>
   )
 }

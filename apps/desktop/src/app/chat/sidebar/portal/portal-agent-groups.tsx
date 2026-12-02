@@ -35,6 +35,7 @@ import type { NewAgentOffer } from './new-agent-offers'
 import { PortalAgentContextMenu, PortalAgentMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
 import { PortalHiddenAgents } from './portal-hidden-agents'
+import { PortalCollapsedLiveMark, PortalCollapsedRunningArc, useCollapsedLiveState } from './portal-live-mark'
 
 interface PortalAgentGroupsProps {
   agents: ReturnType<typeof useSimplifiedAgents>
@@ -66,6 +67,7 @@ interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onToggle' | 'onOp
   projectCount?: number
   /** Whether any of them is in the list under the card: only then is there something to fold. */
   listed: boolean
+  collapsedSessions: readonly SessionInfo[]
   children: ReactNode
 }
 /** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
@@ -79,6 +81,7 @@ function AgentCard({
   chats,
   projectCount = 0,
   listed,
+  collapsedSessions,
   onToggle,
   onOpenAgent,
   pending,
@@ -87,6 +90,7 @@ function AgentCard({
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
+  const collapsedLive = useCollapsedLiveState(open, collapsedSessions)
 
   const chatSummary = chats.more
     ? t.simplifiedAgents.chatCountAtLeast(chats.value)
@@ -110,7 +114,12 @@ function AgentCard({
       role="group"
     >
       <PortalAgentContextMenu agent={agent} hidden={hidden} onOpen={() => onOpenAgent(agent)} pending={pending !== null}>
-        <div data-active-agent={selected ? '' : undefined} data-slot="agent-heading">
+        <div
+          data-active-agent={selected ? '' : undefined}
+          data-slot="agent-heading"
+          data-working={collapsedLive.workingAttr}
+        >
+          <PortalCollapsedRunningArc state={collapsedLive.state} />
           <SimplifiedBotChatRow agent={agent} fallbackSummary={summary} />
           <PortalAgentMenu agent={agent} hidden={hidden} onOpen={() => onOpenAgent(agent)} pending={pending !== null} />
           <Tip label={c.newChat}>
@@ -129,6 +138,7 @@ function AgentCard({
             <Plus aria-hidden />
           </Button>
         </Tip>
+        <PortalCollapsedLiveMark state={collapsedLive.state} />
         {foldable && (
           <Tip label={toggleLabel}>
             <Button
@@ -258,32 +268,36 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
               />
               {open && group.length > 0 && (
                 <div className="portal-machine-agents">
-                  {group.map(agent => (
-                    <AgentCard
-                      agent={agent}
-                      chats={chatCountOf(agent)}
-                      forcedOpen={Boolean(query)}
-                      hidden={isHidden(agent)}
-                      key={agent.id}
-                      listed={
-                        (query
-                          ? chatsOf(agent)
-                          : chatsOf(agent).filter(row => !props.pinnedKeys?.has(sessionRowKey(row)))
-                        ).length > 0 ||
-                        agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0
-                      }
-                      onOpenAgent={props.onOpenAgent}
-                      onToggle={props.onToggle}
-                      open={Boolean(query) || (props.expanded[agentKey(agent)] ?? true)}
-                      pending={props.pending}
-                      projectCount={agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length}
-                      selected={agentKey(agent) === activeAgentKey}
-                    >
-                      {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
-                      {botMode && agent.connectionId === owner && <AgentScreenRow agent={agent} />}
-                      {props.renderSessions(chatsOf(agent), agent)}
-                    </AgentCard>
-                  ))}
+                  {group.map(agent => {
+                    const collapsedSessions = query
+                      ? chatsOf(agent)
+                      : chatsOf(agent).filter(row => !props.pinnedKeys?.has(sessionRowKey(row)))
+
+                    return (
+                      <AgentCard
+                        agent={agent}
+                        chats={chatCountOf(agent)}
+                        collapsedSessions={collapsedSessions}
+                        forcedOpen={Boolean(query)}
+                        hidden={isHidden(agent)}
+                        key={agent.id}
+                        listed={
+                          collapsedSessions.length > 0 ||
+                          agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0
+                        }
+                        onOpenAgent={props.onOpenAgent}
+                        onToggle={props.onToggle}
+                        open={Boolean(query) || (props.expanded[agentKey(agent)] ?? true)}
+                        pending={props.pending}
+                        projectCount={agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length}
+                        selected={agentKey(agent) === activeAgentKey}
+                      >
+                        {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
+                        {botMode && agent.connectionId === owner && <AgentScreenRow agent={agent} />}
+                        {props.renderSessions(chatsOf(agent), agent)}
+                      </AgentCard>
+                    )
+                  })}
                 </div>
               )}
             </div>

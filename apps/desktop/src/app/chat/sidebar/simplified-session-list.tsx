@@ -9,6 +9,7 @@ import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
 import { Button } from '@/components/ui/button'
+import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
@@ -23,7 +24,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
-import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $sessionDotStateById, hasLiveTurn, type SessionDotState, showsRunningArc } from '@/store/session-dot-state'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
@@ -154,8 +155,8 @@ const PIN_METRIC = {
 
 /** Live status marks the row. Every row leads with a dot, quiet when settled (notif 16292:15533,
  *  16292:15604), so the titles of a list share one inset. */
-function SessionRowMark({ row }: { row: SessionInfo }) {
-  const state = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
+function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotState }) {
+  const { t } = useI18n()
 
   // A settled row leads with the session's resolved color — the user's override
   // or the inherited project color, the same resolution classic's
@@ -176,6 +177,14 @@ function SessionRowMark({ row }: { row: SessionInfo }) {
         <span>
           <span style={color ? { backgroundColor: color } : undefined} />
         </span>
+      </span>
+    )
+  }
+
+  if (state === 'working') {
+    return (
+      <span className="portal-row-mark" data-slot="session-status" data-state="working">
+        <GlyphSpinner ariaLabel={t.sidebar.row.sessionRunning} className="portal-row-spinner" spinner="braille" />
       </span>
     )
   }
@@ -268,6 +277,8 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
   const { t } = useI18n()
   const navigate = useStableNavigate()
   const title = sessionTitle(row)
+  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
+  const liveTurn = hasLiveTurn(dotState)
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
@@ -302,6 +313,7 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
+      data-working={liveTurn ? 'true' : undefined}
       onClick={event => {
         recordIaAction(OPEN_METRIC[surface])
 
@@ -370,7 +382,8 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
         sortable?.dragHandleProps.onPointerDown?.(event)
       }}
     >
-      <SessionRowMark row={row} />
+      {showsRunningArc(dotState) && <span aria-hidden="true" className="arc-border arc-row" />}
+      <SessionRowMark row={row} state={dotState} />
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />

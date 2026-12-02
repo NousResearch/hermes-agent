@@ -1,0 +1,215 @@
+import { cleanup, render } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $apiRequestScope } from '@/api/client'
+import { StableNavigateProvider } from '@/app/stable-navigate'
+import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { en } from '@/i18n/en'
+import { createClientSessionState } from '@/lib/chat-runtime'
+import { $fleetRoster } from '@/store/fleet-roster'
+import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
+import { $connection, $gatewayState, $sessions } from '@/store/session'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { stubMenuDomApis } from '@/test/jsdom'
+import { makeCwdSession } from '@/test/session-info'
+
+import type * as BotChatRow from '../simplified-bot-chat-row'
+import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
+
+import { useNewAgentOffers } from './new-agent-offers'
+import { PortalAgentGroups } from './portal-agent-groups'
+import { PortalAgentProjects } from './portal-agent-projects'
+
+vi.mock('../simplified-bot-chat-row', async original => ({
+  ...(await original<typeof BotChatRow>()),
+  useBotModeLoaded: () => false
+}))
+
+const STUDIO_AGENT: SimplifiedAgent = {
+  connectionId: 'studio',
+  gateway: 'Studio',
+  id: JSON.stringify(['studio', 'default']),
+  label: 'Hermes',
+  profile: 'default'
+}
+
+const noop = () => {}
+
+function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>) {
+  return <PortalAgentGroups {...props} newAgent={useNewAgentOffers(props.agents)} />
+}
+
+beforeEach(() => {
+  stubMenuDomApis()
+  clearAllSessionStates()
+  $apiRequestScope.set({ connectionId: 'studio', profile: 'default' })
+  $gatewayState.set('open')
+  $connection.set({ connectionId: 'studio' } as never)
+  $fleetRoster.set({
+    agents: [{ connectionId: 'studio', profile: 'default' }],
+    sources: [{ connectionId: 'studio', reachable: true }]
+  } as never)
+  $portalAgentProjects.set({})
+  $portalProjectExpanded.set({})
+  $sessions.set([])
+})
+
+afterEach(() => {
+  cleanup()
+  clearAllSessionStates()
+  $portalAgentProjects.set({})
+  $portalProjectExpanded.set({})
+  $sessions.set([])
+  $fleetRoster.set(null)
+  $connection.set(null)
+  $gatewayState.set('idle')
+  $apiRequestScope.set({ connectionId: null, profile: null })
+})
+
+describe('collapsed sidebar containers surface live work', () => {
+  it('shows the running arc and spinner on a collapsed project row, and hides them when expanded', () => {
+    const running = makeCwdSession('/repo', {
+      connection_id: 'studio',
+      id: 'proj-running',
+      profile: 'default',
+      title: 'Running project chat'
+    })
+
+    $sessions.set([running])
+    publishSessionState('rt-proj-running', { ...createClientSessionState('proj-running'), busy: true })
+
+    const project = {
+      createdAt: 1,
+      id: 'proj-1',
+      name: 'Frontend QA'
+    }
+
+    $portalAgentProjects.set({
+      [agentKey(STUDIO_AGENT)]: {
+        projects: [project],
+        sessionProject: { 'proj-running': 'proj-1' }
+      }
+    })
+
+    const mountProjects = () =>
+      render(
+        <MemoryRouter>
+          <StableNavigateProvider>
+            <RootTooltipProvider>
+              <PortalAgentProjects
+                agent={STUDIO_AGENT}
+                allAgentSessionIds={['proj-running']}
+                owner={{ connectionId: 'studio', profile: 'default' }}
+                projects={[project]}
+                renderChats={() => null}
+                searching={false}
+                sessionsByProject={new Map([['proj-1', [running]]])}
+              />
+            </RootTooltipProvider>
+          </StableNavigateProvider>
+        </MemoryRouter>
+      )
+
+    // Collapsed project row surfaces the running indicator.
+    $portalProjectExpanded.set({ 'proj-1': false })
+    const collapsed = mountProjects()
+    const collapsedBtn = collapsed.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
+
+    expect(collapsedBtn.dataset.working).toBe('true')
+    expect(collapsedBtn.querySelector('.arc-border.arc-row')).not.toBeNull()
+    expect(
+      collapsedBtn.querySelector(
+        `[data-slot="collapsed-live-status"][data-state="working"] .portal-row-spinner[aria-label="${en.sidebar.row.sessionRunning}"]`
+      )
+    ).not.toBeNull()
+
+    collapsed.unmount()
+
+    // Expanded project row leaves the indicator on the visible child chat row instead.
+    $portalProjectExpanded.set({ 'proj-1': true })
+    const expanded = mountProjects()
+    const expandedBtn = expanded.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
+
+    expect(expandedBtn.dataset.working).toBeUndefined()
+    expect(expandedBtn.querySelector('.arc-border.arc-row')).toBeNull()
+    expect(expandedBtn.querySelector('[data-slot="collapsed-live-status"]')).toBeNull()
+  })
+
+  it('shows the running arc and spinner on a collapsed agent card, and yields to needs-input without an arc', () => {
+    const running = makeCwdSession('/repo', {
+      connection_id: 'studio',
+      id: 'agent-running',
+      profile: 'default',
+      title: 'Running agent chat'
+    })
+
+    const waiting = makeCwdSession('/repo', {
+      connection_id: 'studio',
+      id: 'agent-waiting',
+      profile: 'default',
+      title: 'Waiting agent chat'
+    })
+
+    $sessions.set([running, waiting])
+    publishSessionState('rt-agent-running', { ...createClientSessionState('agent-running'), busy: true })
+
+    const mountGroups = (expanded: boolean, sessions: (typeof running)[]) =>
+      render(
+        <MemoryRouter>
+          <StableNavigateProvider>
+            <RootTooltipProvider>
+              <Groups
+                agents={{
+                  agents: [STUDIO_AGENT],
+                  owner: 'studio',
+                  sessionsByAgent: new Map([[agentKey(STUDIO_AGENT), sessions]])
+                }}
+                allSessions={sessions}
+                expanded={{ [agentKey(STUDIO_AGENT)]: expanded }}
+                onNewAgent={noop}
+                onOpenAgent={noop}
+                onResumeSession={noop}
+                onToggle={noop}
+                pending={null}
+                query=""
+                renderSessions={() => null}
+                scrollRef={{ current: null }}
+              />
+            </RootTooltipProvider>
+          </StableNavigateProvider>
+        </MemoryRouter>
+      )
+
+    const collapsed = mountGroups(false, [running])
+    const heading = collapsed.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
+
+    expect(heading.dataset.working).toBe('true')
+    expect(heading.querySelector('.arc-border.arc-row')).not.toBeNull()
+    expect(heading.querySelector('[data-slot="collapsed-live-status"][data-state="working"] .portal-row-spinner')).not.toBeNull()
+    collapsed.unmount()
+
+    // When another chat inside the collapsed agent needs input, needs-input outranks working and drops the arc.
+    publishSessionState('rt-agent-waiting', {
+      ...createClientSessionState('agent-waiting'),
+      busy: true,
+      needsInput: true
+    })
+
+    const waitingCollapsed = mountGroups(false, [running, waiting])
+    const waitingHeading = waitingCollapsed.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
+
+    expect(waitingHeading.dataset.working).toBe('true')
+    expect(waitingHeading.querySelector('.arc-border.arc-row')).toBeNull()
+    expect(waitingHeading.querySelector('[data-slot="collapsed-live-status"][data-state="needs-input"]')).not.toBeNull()
+    waitingCollapsed.unmount()
+
+    // Expanding the agent clears the collapsed heading indicator.
+    const expanded = mountGroups(true, [running])
+    const expandedHeading = expanded.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
+
+    expect(expandedHeading.dataset.working).toBeUndefined()
+    expect(expandedHeading.querySelector('.arc-border.arc-row')).toBeNull()
+    expect(expandedHeading.querySelector('[data-slot="collapsed-live-status"]')).toBeNull()
+  })
+})

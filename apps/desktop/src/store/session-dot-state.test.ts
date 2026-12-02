@@ -17,6 +17,7 @@ import {
   $delegatingSessionIds,
   $sessionDotStateById,
   $unreadSessionCount,
+  dominantLiveDotState,
   hasLiveTurn,
   showsRunningArc,
   unreadSessionCount
@@ -240,5 +241,17 @@ describe('$unreadSessionCount (titlebar badge)', () => {
 
     expect($unreadSessionCount.get()).toBe(0)
     expect($sessionDotStateById.get()['cron-1']).not.toBe('unread')
+  })
+})
+
+describe('dominantLiveDotState', () => {
+  it('picks the highest-priority live state and ignores settled or unread rows', () => {
+    const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+
+    expect(dominantLiveDotState(sessions, { a: 'idle', b: 'unread', c: 'draft' })).toBeNull()
+    expect(dominantLiveDotState(sessions, { a: 'unread', b: 'background', c: 'idle' })).toBe('background')
+    expect(dominantLiveDotState(sessions, { a: 'background', b: 'stalled', c: 'idle' })).toBe('stalled')
+    expect(dominantLiveDotState(sessions, { a: 'stalled', b: 'working', c: 'background' })).toBe('working')
+    expect(dominantLiveDotState(sessions, { a: 'working', b: 'needs-input', c: 'stalled' })).toBe('needs-input')
   })
 })

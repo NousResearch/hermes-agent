@@ -51,6 +51,7 @@ import { ProjectAppearancePicker } from '../projects/project-appearance'
 import { startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
+import { PortalCollapsedLiveMark, PortalCollapsedRunningArc, useCollapsedLiveState } from './portal-live-mark'
 import { usePortalProjectsCopy } from './portal-projects-copy'
 interface ProjectRowProps {
   agent: SimplifiedAgent
@@ -75,6 +76,7 @@ function PortalProjectRow({
   const p = t.sidebar.projects
   const copy = usePortalProjectsCopy()
   const hasDraftHere = useStoreSelector($pendingPortalProjectForNewChat, pending => pending?.projectId === project.id)
+  const collapsedLive = useCollapsedLiveState(open, sessions)
   const activeProjectId = useStore($activeProjectId)
   const [truncated, setTruncated] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -183,10 +185,12 @@ function PortalProjectRow({
             aria-expanded={open}
             className="portal-project-row"
             data-slot="portal-project-row"
+            data-working={collapsedLive.workingAttr}
             onClick={() => setPortalProjectExpanded(project.id, !open)}
             onFocus={event => checkTruncation(event.currentTarget.querySelector('.portal-project-name'))}
             type="button"
           >
+            <PortalCollapsedRunningArc state={collapsedLive.state} />
             <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
             {truncated || project.path ? (
               <Tip label={rowTooltip} side="right">
@@ -195,6 +199,7 @@ function PortalProjectRow({
             ) : (
               labelSpan
             )}
+            <PortalCollapsedLiveMark state={collapsedLive.state} />
             <span className="portal-project-count">{sessions.length}</span>
             <ChevronRight aria-hidden className="portal-project-chevron" />
           </button>

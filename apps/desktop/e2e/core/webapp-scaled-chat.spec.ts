@@ -98,6 +98,8 @@ test('sticky-prompt clip, edge fade, and jump button stay aligned across Webapp 
               const probeX = replyRect.left + Math.min(40, replyRect.width / 2)
               const probeY = promptRect.bottom + 10
               const hitBelowPrompt = document.elementFromPoint(probeX, probeY)
+              // Beside the right-aligned bubble, just above the prompt's lower edge: the clip hides the reply here.
+              const hitAbovePromptEdge = document.elementFromPoint(probeX, promptRect.bottom - 4)
 
               const childClip = getComputedStyle(child).getPropertyValue('--sticky-prompt-clip').trim()
               const hostClip = getComputedStyle(reply).getPropertyValue('--sticky-prompt-clip').trim()
@@ -106,6 +108,7 @@ test('sticky-prompt clip, edge fade, and jump button stay aligned across Webapp 
                 childInheritsClip: childClip === hostClip || Number.parseFloat(childClip) !== 0,
                 edgeDelta: Math.abs(edgeRect.top - promptRect.bottom),
                 jumpGap: Math.abs(dockRect.top - jumpRect.bottom),
+                replyClippedAbovePromptEdge: !(hitAbovePromptEdge && reply.contains(hitAbovePromptEdge)),
                 replyVisibleBelowPrompt: Boolean(hitBelowPrompt && reply.contains(hitBelowPrompt))
               }
             }),
@@ -115,6 +118,7 @@ test('sticky-prompt clip, edge fade, and jump button stay aligned across Webapp 
           childInheritsClip: false,
           edgeDelta: expect.any(Number),
           jumpGap: expect.any(Number),
+          replyClippedAbovePromptEdge: true,
           replyVisibleBelowPrompt: true
         })
 

@@ -92,6 +92,9 @@ sys.stdin.readline()
     try:
         assert child.stdout.readline().strip() == "ready"
         select("selected")
+        young = []
+        assert collect_generations(repo, leased_generations=young) == [], "day-young generations stay"
+        assert [g.name for g in young] == ["held"], "a young pinned generation is reported too"
         leased = []
         removed = collect_generations(repo, min_age_seconds=0, leased_generations=leased)
         assert [g.name for g in removed] == ["unused"]

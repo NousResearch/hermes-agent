@@ -108,9 +108,13 @@ def _typed_provider(provider: str, *, listed: bool = False) -> str:
     normalized = (provider or "").strip().lower()
     builtin = _builtin_provider_id(normalized)
     custom = _resolve_custom_provider_input(normalized) if builtin else None
-    if custom and target not in (custom, ""):
-        print(f'note: "{provider.strip()}" is the built-in {target} provider; use {custom} for the '
-              f'custom provider of the same name.', file=sys.stderr)
+    if not custom or target in (custom, ""):
+        return target
+    # A `providers:` key that is itself a built-in name or alias (`or`) has no spelling that reaches it.
+    reach = (f"use {custom} for" if _normalize_provider(custom) == custom
+             else f"rename the `providers.{custom}` key in config.yaml to add credentials for")
+    print(f'note: "{provider.strip()}" is the built-in {target} provider; {reach} the custom provider '
+          f'of the same name.', file=sys.stderr)
     return target
 
 

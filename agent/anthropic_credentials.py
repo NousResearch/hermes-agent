@@ -494,6 +494,12 @@ def _oauth_token_state(result: dict[str, Any], *, fallback_refresh_token: str = 
     return state
 
 
+def granted_scopes_kwargs(refreshed: dict[str, Any]) -> dict[str, Any]:
+    """``{"scopes": [...]}`` for ``_write_claude_code_credentials`` when the endpoint granted scopes, else ``{}``
+    (the writer then keeps the stored ones)."""
+    return {"scopes": refreshed["scopes"]} if refreshed.get("scopes") else {}
+
+
 def refresh_anthropic_oauth_pure(refresh_token: str, *, use_json: bool = False) -> dict[str, Any]:
     """Refresh an Anthropic OAuth token without mutating local credential files (or spending a Claude Code token
     whose Keychain item could not take the rotation, see ``claude_code_keychain_blocks_refresh``)."""
@@ -560,7 +566,7 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
             try:
                 _write_claude_code_credentials(
                     refreshed["access_token"], refreshed["refresh_token"], refreshed["expires_at_ms"],
-                    scopes=refreshed.get("scopes"), spent_refresh_token=refresh_token,
+                    spent_refresh_token=refresh_token, **granted_scopes_kwargs(refreshed),
                 )
             except Exception as e:
                 logger.error(

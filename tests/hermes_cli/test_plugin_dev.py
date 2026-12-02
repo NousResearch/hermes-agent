@@ -499,3 +499,36 @@ def test_doctor_loads_a_model_provider_plugin_from_its_category(tmp_path: Path) 
     assert report.ok, report.format_text()
     assert report.registered_providers == ("acme-category-probe",)
     assert providers._REGISTRY == registry_before
+
+
+def test_doctor_ci_reports_a_declared_extra_whose_dependency_is_missing(tmp_path: Path, monkeypatch, capsys) -> None:
+    """``core[http2]`` with ``core`` installed but the extra's ``h2`` absent fails the plugin's
+    imports just the same: doctor must not pass it."""
+    from hermes_cli.plugins_cmd import cmd_plugin_doctor
+
+    site = tmp_path / "site"
+    info = site / "hermes_doctor_core-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: hermes-doctor-core\nVersion: 1.0\nProvides-Extra: http2\n"
+        "Provides-Extra: all\nRequires-Dist: hermes-doctor-core[http2]; extra == 'all'\n"
+        "Requires-Dist: hermes-doctor-h2<5,>=3; extra == 'http2'\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(site))
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    (plugin / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
+
+    def exit_code(declared: str) -> int:
+        (plugin / "plugin.yaml").write_text(
+            f"name: extras\npython_dependencies: ['{declared}']\n", encoding="utf-8")
+        try:
+            cmd_plugin_doctor(str(plugin), ci=True)
+        except SystemExit as failure:
+            return int(failure.code or 0)
+        return 0
+
+    assert exit_code("hermes-doctor-core<2") == 0
+    capsys.readouterr()
+    assert exit_code("hermes-doctor-core[http2]<2") == 1
+    assert "hermes-doctor-core[http2]<2" in capsys.readouterr().out  # named with its extra
+    assert exit_code("hermes-doctor-core[all]<2") == 1  # an extra that pulls in another of its extras

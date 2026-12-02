@@ -123,3 +123,25 @@ export function failDesktopBoot(message: string) {
     visible: true
   })
 }
+
+let bootRetryHandler: (() => void) | null = null
+
+export function registerBootRetry(handler: () => void): () => void {
+  bootRetryHandler = handler
+
+  return () => {
+    if (bootRetryHandler === handler) {
+      bootRetryHandler = null
+    }
+  }
+}
+
+export function triggerInPlaceBootRetry(): boolean {
+  if (!bootRetryHandler) {
+    return false
+  }
+
+  bootRetryHandler()
+
+  return true
+}

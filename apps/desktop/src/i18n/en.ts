@@ -1,7 +1,8 @@
-// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, Large/Free tags, the limit card), one key per string
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { FIELD_DESCRIPTIONS, FIELD_LABELS } from '@/app/settings/constants'
 
 import { enAppTour } from './en_app_tour'
+import { enApproval } from './en_approval'
 import { enBackupTransfer } from './en_backup_transfer'
 import { enBilling } from './en_billing'
 import { enBoot } from './en_boot'
@@ -17,6 +18,7 @@ import { enErrorLayers } from './en_error_layers'
 import { enExternalOpenFailed } from './en_external_open'
 import { enFirstRun } from './en_first_run'
 import { enGatewayHost } from './en_gateway_host'
+import { enInbox } from './en_inbox'
 import { enLocalModels } from './en_local_models'
 import { enMemoryLayers } from './en_memory_layers'
 import { enModelMenu } from './en_model_menu'
@@ -29,6 +31,7 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
@@ -38,7 +41,9 @@ import type { Translations } from './types'
 export const en: Translations = {
   externalOpenFailed: enExternalOpenFailed,
   sharedMetrics: enSharedMetrics,
+  sandbox: enSandbox,
   appTour: enAppTour,
+  inbox: enInbox,
   firstRun: enFirstRun,
   // English editorial copy stays in the shipped JSONL; other locales override it.
   intro: { stock: {}, custom: () => [] },
@@ -484,6 +489,14 @@ export const en: Translations = {
       approvalTitleNamed: session => `Approval needed — ${session}`,
       approveAction: 'Approve',
       rejectAction: 'Reject',
+      accessTitle: 'Folder access needed',
+      accessTitleNamed: session => `Folder access needed — ${session}`,
+      accessReadBody: folder => `Read only: ${folder}`,
+      accessReadWriteBody: folder => `Read and write: ${folder}`,
+      networkTitle: 'Website access needed',
+      networkTitleNamed: session => `Website access needed — ${session}`,
+      allowAction: 'Allow',
+      denyAction: 'Deny',
       inputTitle: 'Input needed',
       inputTitleNamed: session => `Input needed — ${session}`,
       inputBody: 'Hermes is waiting for your response.',
@@ -1030,7 +1043,7 @@ export const en: Translations = {
         'How chat messages and the composer choose their direction. Auto follows the first letter of each paragraph; pick a direction when mixed text lines up the wrong way. Code always stays left-to-right.',
       textDirection: { auto: 'Auto', rtl: 'Right-to-left', ltr: 'Left-to-right' },
       introSplashTitle: 'Intro Splash',
-      introSplashDesc: 'The wordmark and prompt shown on an empty chat.',
+      introSplashDesc: 'The logo and prompt shown on an empty chat.',
       modelPricingTitle: 'Model Pricing',
       modelPricingDesc: 'Show input, output, and cache-read prices per million tokens in the model picker.',
       reactionsTitle: 'Message Reactions',
@@ -1887,6 +1900,14 @@ export const en: Translations = {
       removeTerminalRunning: provider => `Running ${provider} disconnect in the terminal…`,
       removedTitle: 'Account removed',
       removedMessage: provider => `${provider} was removed.`,
+      revokeFailedTitle: 'Local credentials removed — remote revocation failed',
+      revokeFailedMessage: provider => `Local sign-in for ${provider} was removed, but remote revocation failed.`,
+      revokeFailedMessageWithUrl: (provider, url) => `Local sign-in for ${provider} was removed, but remote revocation failed. Revoke access at ${url}.`,
+      manageConnections: 'Manage connected apps',
+      signOutLocal: 'Sign out on this device',
+      disconnectAccount: 'Disconnect account',
+      signOutConfirm: 'Other devices signed in to this account stay connected.',
+      disconnectConfirm: 'This revokes Hermes\' access with the provider and removes credentials on this device.',
       failedRemove: provider => `Could not remove ${provider}`,
       noProviderKeys: 'No provider API keys available.',
       searchKeys: 'Search providers…',
@@ -2518,6 +2539,20 @@ export const en: Translations = {
   },
 
   messaging: {
+    catalog: {
+      sectionTitle: 'Available to install',
+      badges: { official: 'Official', verified: 'Verified' },
+      notInstalled: 'Not installed',
+      intro: (name: string) => `${name} is a plugin from the Hermes catalog. Install turns it on, then you can enter its credentials here.`,
+      disclosure: 'Disclosure:',
+      install: 'Install',
+      installing: 'Installing…',
+      installed: (name: string) => `${name} installed`,
+      installedDetail: 'Enter its credentials to connect it.',
+      installFailed: (name: string) => `Could not install ${name}`,
+      lazyOff: 'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
+      runCommand: 'Install it from a terminal:',
+    },
     search: 'Search messaging...',
     statusFilter: {
       all: 'All',
@@ -2864,6 +2899,8 @@ export const en: Translations = {
     remoteOverride: {
       menuItem: 'Connect to a remote host…',
       badge: (host: string) => `Runs on ${host}`,
+      runHere: 'Run on this computer…',
+      sandboxed: 'Sandboxed',
       title: (profile: string) => `Connect ${profile} to a remote host`,
       description: 'Sessions in this profile will run on the remote Hermes you point it at, instead of this computer.',
       urlLabel: 'Remote address',
@@ -3228,7 +3265,8 @@ export const en: Translations = {
       capabilities: 'Capabilities',
       messaging: 'Messaging',
       artifacts: 'Artifacts',
-      cron: 'Scheduled jobs'
+      cron: 'Scheduled jobs',
+      inbox: 'Inbox'
     },
     searchAria: 'Search sessions',
     searchPlaceholder: 'Search sessions…',
@@ -3330,7 +3368,10 @@ export const en: Translations = {
 
   composer: {
     message: 'Message',
-    wakingProfile: profile => `Waking up ${profile}…`,
+    switchingProfile: profile => `Switching to ${profile}…`,
+    switchingProfileSlow: 'Still connecting. Messages you send now will wait and go to this agent.',
+    switchProfileFailed: profile => `Couldn’t switch to ${profile}`,
+    willSendTo: profile => `Will send to ${profile}`,
     placeholderStarting: 'Starting Hermes...',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',
@@ -3425,25 +3466,19 @@ export const en: Translations = {
       '/queue': 'Queue a prompt for the next turn, or list/edit/rm/move/clear queued prompts',
       '/steer': 'Inject a message after the next tool call without interrupting',
       '/goal': 'Set a standing goal Hermes works on across turns until achieved',
-      '/heartbeat': 'Set a recurring prompt that re-enters this session when idle',
       '/refine': 'Review this conversation now and save lessons to memory/skills',
       '/review': 'Spawn an independent subagent to review the work just discussed (PR, code, docs)',
       '/loop': 'Re-run a prompt on a recurring interval in this session',
       '/plan': 'Write a markdown implementation plan to .hermes/plans/ without executing anything',
       '/moa': 'Run one prompt through the default Mixture of Agents preset, then restore your model',
-      '/subgoal': 'Add or manage extra criteria on the active goal',
       '/status': 'Show current session status',
-      '/egress': 'Show Docker egress proxy status',
       '/context':
         'Show detailed context window view with usage gauge, category breakdown, compression stats, and throughput',
       '/whoami': 'Show your slash command access (admin / user)',
       '/profile': 'Switch the active Hermes profile',
-      '/codex-runtime': 'Toggle codex app-server runtime for OpenAI/Codex models',
       '/personality': 'Set a predefined personality',
-      '/battery': 'Toggle a color-coded battery indicator in the status bar',
       '/timestamps': 'Toggle [HH:MM] timestamps on messages and /history',
       '/diff': 'Show git changes in the working directory',
-      '/focus': 'Toggle focus view — show only your prompt and the final response',
       '/yolo': 'Toggle YOLO — auto-approve dangerous commands',
       '/approvals': 'Show or set the persistent dangerous-command approval mode',
       '/reasoning': 'Reasoning effort or display [<level> [--global]|show|hide|full|clamp]',
@@ -3461,8 +3496,6 @@ export const en: Translations = {
       '/browser': 'Manage the agent browser [connect|disconnect|status]',
       '/palette': 'Open the fuzzy command palette (also Ctrl+P)',
       '/usage': 'Show token usage and rate limits; `reset` redeems a banked Codex limit reset',
-      '/subscription': 'View your Nous plan and change it in the browser',
-      '/topup': 'Show your Nous balance and manage billing on the portal',
       '/platform': 'Pause, resume, or list a failing gateway platform',
       '/version': 'Show Hermes Agent version',
       '/debug': 'Debug report (versions, config keys, error counts; no log text): shows the privacy notice; /debug upload shares links',
@@ -4067,10 +4100,13 @@ export const en: Translations = {
     limitThenWaitLarge: 'Large models paused until then',
     percentUsed: percent => `${percent} used`,
     resetsIn: duration => `resets in ${duration}`,
-    usageLevels: { free: 'Free', top_tier: 'Large' },
+    usageFree: 'Free',
+    usageBasis: model => `1× = ${model} price`,
+    usageMultiplierTip: (multiplier, model) =>
+      `Uses about ${multiplier}× as much of your plan's usage per request as ${model}.`,
+    usageLessTip: model => `Uses less of your plan's usage per request than ${model}.`,
     sectionRecommended: 'Recommended',
-    sectionOther: 'Other models',
-    largeFootnote: 'Large models also use your monthly large-model limit.'
+    sectionOther: 'Other models'
   },
 
   modelVisibility: {
@@ -4130,6 +4166,8 @@ export const en: Translations = {
       messagingPlatforms: 'Messaging platforms'
     },
     approvalMode: {
+      perProfile: 'Per profile',
+      perProfileDescription: 'Approval modes are set per profile. Open a bot or profile to change its mode.',
       title: 'Approval mode',
       ariaLabel: mode => `Approval mode: ${mode}`,
       manual: 'Manual',
@@ -4161,6 +4199,12 @@ export const en: Translations = {
       closeCommandCenter: 'Close Command Center',
       openCommandCenter: 'Open Command Center',
       showTerminal: 'Show terminal',
+      promptCacheLive: 'Cache live',
+      promptCacheCold: 'Cache cold',
+      promptCacheLiveTitle: until =>
+        `Prompt cache is live until ${until} — your next message reuses it, so it costs less and starts faster`,
+      promptCacheColdTitle: 'Prompt cache is cold — your next message re-processes the whole prompt at full price',
+      togglePromptCache: 'Prompt cache',
       hideTerminal: 'Hide terminal',
       gateway: 'Gateway',
       backend: 'Backend',
@@ -4498,6 +4542,7 @@ export const en: Translations = {
       branchNewChat: 'Branch in new chat',
       react: 'React',
       dismissError: 'Dismiss error',
+      responseContinuing: 'Continuing…',
       responseStopped: 'Response stopped',
       contentRefusedNotice: "This message was refused by the model's safety filter — try a different query.",
       ...enErrorLayers,
@@ -4574,27 +4619,7 @@ export const en: Translations = {
       sendEdited: 'Send edited message',
       attachingFile: 'Attaching…'
     },
-    approval: {
-      gatewayDisconnected:
-        'Hermes is offline right now. The command is still waiting for your answer (until the approval timeout). Reconnect, then send it again.',
-      sendFailed: 'Could not send your answer',
-      reconnect: 'Reconnect',
-      timedOutSystemLine:
-        'Approval timed out — the command was not run. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
-      openSafetySettings: 'Open Safety settings',
-      run: 'Run',
-      command: 'Command',
-      commandDetails: 'Command details',
-      moreOptions: 'More approval options',
-      allowSession: 'Allow this session',
-      alwaysAllowMenu: 'Always allow…',
-      jumpToApproval: 'Approval needed',
-      reject: 'Reject',
-      alwaysTitle: 'Always allow this command?',
-      alwaysDescription: pattern =>
-        `This adds the “${pattern}” pattern to your permanent allowlist (~/.hermes/config.yaml). Hermes won’t ask again for commands like this — in this session or any future one.`,
-      alwaysAllow: 'Always allow'
-    },
+    approval: enApproval,
     clarify: enClarify,
     themePicker: enThemePicker,
     catalogInstall: enCatalogInstall,
@@ -4726,10 +4751,11 @@ export const en: Translations = {
     gatewayDisconnected: 'Hermes is offline right now. Reconnect, then send it again.',
     reconnect: 'Reconnect',
     sudoSendFailed: 'Could not send sudo password',
+    sudoRequestClosed: 'The command stopped waiting for the password. Run it again.',
     secretSendFailed: 'Could not send secret',
     sudoTitle: 'Administrator password',
     sudoDesc:
-      'Review the command before entering your sudo password. Your password is sent to the agent running it and cached for this session.',
+      'Review the command before entering your sudo password. Hermes keeps it in memory and passes it to sudo, not to the model, for this command and any later sudo command in this session. The command output still goes to the model.',
     sudoCommandUnavailable:
       'This agent did not provide the command. Cancel if you cannot verify it in the conversation.',
     sudoInstallDesc:

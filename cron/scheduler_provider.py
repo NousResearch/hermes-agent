@@ -169,6 +169,12 @@ class CronScheduler(ABC):
         report it as scheduled). Built-in: no-op."""
         return
 
+    def verify_fire(self, token: str) -> dict[str, Any] | None:
+        """Claims of a valid inbound fire token, else None. Callers MUST refuse the fire on None and
+        call this off the event loop (verifying may fetch signing keys). Built-in: accepts nothing,
+        it has no external caller."""
+        return None
+
     def recover_interrupted(self) -> int:
         """Run profile-local attempt recovery for every provider lifecycle."""
         from cron.executions import recover_interrupted_executions
@@ -197,11 +203,21 @@ class CronScheduler(ABC):
             return False
         return self.fire_claimed(claimed_job, adapters=adapters, loop=loop)
 
-    def claim_fire(self, job_id: str, *, force: bool = False, manual: bool = False) -> dict | None:
+    def claim_fire(
+        self, job_id: str, *, force: bool = False, manual: bool = False, occurrence: str | None = None,
+    ) -> dict | None:
         """Durably claim one fire + create its audit attempt. Transports call this synchronously
-        before acknowledging, then pass the exact snapshot to ``fire_claimed`` off-thread."""
+        before acknowledging, then pass the exact snapshot to ``fire_claimed`` off-thread. Nothing
+        is claimed for a profile a plugin runs elsewhere (``hermes_cli.profiles_run_elsewhere``).
+        ``occurrence``: the slot an external caller says this fire is for (NAS ``fire_at``), so a
+        redelivery of a slot a run already took is refused (``redelivered_occurrence_taken``)."""
         from cron.executions import create_execution, finish_execution, set_execution_occurrence
         from cron.jobs import claim_job_for_fire
+        from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
+        from hermes_constants import get_hermes_home
+
+        if run_elsewhere_for_home(get_hermes_home()) is not None:
+            return None
 
         execution = create_execution(job_id, source=self.name)
         claim_kwargs = {"return_job": True}
@@ -209,6 +225,8 @@ class CronScheduler(ABC):
             claim_kwargs["force"] = True
         if manual:
             claim_kwargs["manual"] = True
+        if occurrence:
+            claim_kwargs["occurrence"] = occurrence
         try:
             claimed_job = claim_job_for_fire(job_id, **claim_kwargs)
             if isinstance(claimed_job, dict):
@@ -262,6 +280,20 @@ def provider_fire_due_accepts(provider: Any, name: str) -> bool:
     )
 
 
+def provider_claim_fire_kwargs(provider: Any, *, occurrence: Any) -> dict[str, Any]:
+    """``claim_fire`` keywords for an external fire naming *occurrence*: dropped for a provider whose
+    ``claim_fire`` predates the keyword (it then dedupes on its claim alone, as before)."""
+    if not isinstance(occurrence, str) or not occurrence:
+        return {}
+    try:
+        parameters = inspect.signature(provider.claim_fire).parameters.values()
+    except (TypeError, ValueError):
+        return {}
+    accepts = any(p.kind is inspect.Parameter.VAR_KEYWORD or (
+        p.name == "occurrence" and p.kind is not inspect.Parameter.POSITIONAL_ONLY) for p in parameters)
+    return {"occurrence": occurrence} if accepts else {}
+
+
 def provider_supports_split_fire(provider: Any) -> bool:
     """Whether a provider implements the two-phase fire contract. A legacy provider overriding only
     ``fire_due`` must keep being driven through it — routing around the override would drop its
@@ -275,6 +307,24 @@ def provider_supports_split_fire(provider: Any) -> bool:
     if overrides("claim_fire") or overrides("fire_claimed"):
         return True
     return not overrides("fire_due")
+
+
+def profile_delivery_adapters(
+    profile_name: str | None, *, adapters: Any, default_profile: str | None, profile_adapters: Any,
+    profile_bot_platforms: Any,
+) -> Any:
+    """The adapters a run for *profile_name* delivers through (call it under that profile's scope):
+    the launch profile's (``None`` or *default_profile*) are *adapters*; any other profile uses its
+    OWN, never the launch profile's (wrong bot). A credentialless satellite may ride the launch
+    adapters only for targets an exact enabled route maps to it; else delivery fails closed."""
+    from cron.scheduler_preflight import has_credential_platform, shared_route_adapters_for_current_home
+
+    if profile_name is None or profile_name == default_profile:
+        return adapters
+    own = (profile_adapters or {}).get(profile_name) or {}
+    if not has_credential_platform(own, (profile_bot_platforms or {}).get(profile_name)) and adapters:
+        return shared_route_adapters_for_current_home(adapters)
+    return own
 
 
 def _misfire_grace_minutes() -> float:
@@ -546,9 +596,6 @@ class InProcessCronScheduler(CronScheduler):
         heartbeated."""
         from cron.scheduler import tick as cron_tick
         from cron.scheduler import CronTickYielded, _is_fd_exhaustion
-        from cron.scheduler_preflight import (
-            has_credential_platform, shared_route_adapters_for_current_home,
-        )
         from cron.jobs import clear_ticker_error, record_ticker_error, record_ticker_heartbeat
         from cron.scheduler_ownership import register_ticked_homes
         from cron.dispatch_hold import note_dispatching, note_held_profiles
@@ -563,16 +610,9 @@ class InProcessCronScheduler(CronScheduler):
         )
 
         def tick_adapters_for(profile_name):
-            # Deliver via the profile's OWN adapters; NEVER fall back to the default profile's
-            # (wrong bot). A credentialless satellite may ride the PRIMARY adapter only for targets
-            # an exact enabled route maps here; else fail closed (delivery skipped this tick).
-            if profile_name is None or profile_name == default_profile:
-                return adapters
-            tick_adapters = (profile_adapters or {}).get(profile_name) or {}
-            owned = (profile_bot_platforms or {}).get(profile_name)
-            if not has_credential_platform(tick_adapters, owned) and adapters:
-                return shared_route_adapters_for_current_home(adapters)
-            return tick_adapters
+            return profile_delivery_adapters(
+                profile_name, adapters=adapters, default_profile=default_profile,
+                profile_adapters=profile_adapters, profile_bot_platforms=profile_bot_platforms)
 
         # Recovery + heartbeat per profile; one broken store must not abort startup for the others.
         # A profile may have been deleted since this snapshot was taken; never recreate a deleted home's

@@ -10,6 +10,7 @@ import {
   type BrowserBootstrap,
   BrowserReauthRequiredError,
   endpointUrl,
+  GATEWAY_TICKET_MINT_TIMEOUT_MS,
   gatewaySocketUrl,
   navigateToBrowserLogin,
   ticketedWebsocketUrl
@@ -173,7 +174,7 @@ export function createBrowserConnectionBridge({
     return profiles
   }
 
-  const getGatewayWsUrl = async (profile?: null | string) => {
+  const getGatewayWsUrl = async (profile?: null | string, options?: { signal?: AbortSignal }) => {
     // Its ticket would mint, then the gateway would close the dial (4403) without a reason to show.
     if (!reachesSocket(profile)) {
       throw new UnservedProfileError((profile ?? '').trim())
@@ -182,7 +183,10 @@ export function createBrowserConnectionBridge({
     try {
       return {
         ok: true as const,
-        wsUrl: await ticketedWebsocketUrl(bootstrap, '/api/ws', profile)
+        wsUrl: await ticketedWebsocketUrl(bootstrap, '/api/ws', profile, {
+          signal: options?.signal,
+          timeoutMs: GATEWAY_TICKET_MINT_TIMEOUT_MS
+        })
       }
     } catch (error) {
       if (error instanceof BrowserReauthRequiredError) {
@@ -314,7 +318,10 @@ export function createBrowserConnectionBridge({
       }
     },
     getGatewayWsUrl,
-    getGatewayWsUrlFor: async (payload: { connectionId?: null | string; profile?: null | string }) => {
+    getGatewayWsUrlFor: async (
+      payload: { connectionId?: null | string; profile?: null | string },
+      options?: { signal?: AbortSignal }
+    ) => {
       if (relayed(relays, payload.connectionId)) {
         const connectionId = payload.connectionId!
 
@@ -335,7 +342,7 @@ export function createBrowserConnectionBridge({
 
       requireBrowserConnection(payload.connectionId)
 
-      return getGatewayWsUrl(payload.profile)
+      return getGatewayWsUrl(payload.profile, options)
     },
     getProfileRoutes: async (profiles: string[]) => {
       const available = new Set((await installedProfiles()).filter(reachesSocket))

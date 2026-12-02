@@ -78,7 +78,7 @@ async def close_viewer_session(authority, session_id, reason):
         return  # a viewer attached while the detach was off the loop: nothing closes or ends
     if is_history_mount(live):
         return  # stored history: no route, agent or delegation of its own
-    from tools.async_delegation import interrupt_for_session, refuse_for_session
+    from agent.subagents.background import interrupt_for_session, refuse_for_session
     route = live.route
     parents = tuple(dict.fromkeys((session_id, _physical_target(authority, session_id))))
     refuse_for_session((authority.profile_id, session_id), session_key=route, parent_session_ids=parents)
@@ -127,12 +127,18 @@ def cancel_persisted_close(authority, session_id):
     forget_persisted_close(authority, session_id, record)
 
 
+def persisted_closes(authority):
+    """Blocking snapshot only; installation and deletion belong to the owner loop."""
+    return dict(authority_persistence(authority).runtime.viewer_closes())
+
+
 def rearm_persisted_closes(authority):
     """Boot/serve recovery, after the local sessions are restored: every stored close whose session
     is mounted with no viewer goes back to ``pending_closes``. The caller schedules the drain, whose
     idle point (after any queued turn; never past an ``unknown`` one) completes it. Returns the ids."""
+    stored = persisted_closes(authority)
     armed = []
-    for session_id, record in authority_persistence(authority).runtime.viewer_closes():
+    for session_id, record in stored.items():
         live = authority.sessions.get(session_id)
         if live is None or is_history_mount(live):
             continue  # not restored (paused, retired): left stored for a later recovery
@@ -142,6 +148,22 @@ def rearm_persisted_closes(authority):
         authority.pending_closes.setdefault(session_id, _PendingClose.from_record(record))
         armed.append(session_id)
     return armed
+
+
+def forget_finished_closes(authority):
+    """Blocking, at boot before the receipts are read: drop in one write every stored close with
+    nothing left to finish (its row already ended, no input or worker pending). Settling one only
+    forgets it (``_requeue_if_busy``), yet boot restores every session that has a stored close
+    before anything settles: tens of thousands of skipped cron fires never booted. Returns how
+    many went."""
+    try:
+        forgotten = authority_persistence(authority).runtime.forget_finished_viewer_closes(authority.epoch)
+    except AuthorityRefusal as exc:
+        logger.info('Finished stored closes left in place: %s', exc)
+        return 0
+    if forgotten:
+        logger.info('Dropped %d stored close(s) whose session had already ended', forgotten)
+    return forgotten
 
 
 def _seconds(raw, default):
@@ -226,11 +248,16 @@ def arm_startup_orphan_closes(authority, session_ids):
     that reattaches keeps it open; a fired close still waits for the queued input to settle.
     An idle classic CLI only redials on its next call, so a session idle less than the legacy
     sweep's TTL waits out the rest of it, as that sweep did, before its grace starts to count."""
-    grace = orphan_close_grace(authority, startup=True)
-    for session_id in session_ids:
-        if grace and session_id not in authority.pending_closes and orphan_candidate(authority, session_id):
-            delay = max(grace, STARTUP_IDLE_S - _idle_s(authority, session_id))
+    for session_id, delay in startup_orphan_delays(authority, session_ids).items():
+        if session_id not in authority.pending_closes:
             arm_orphan_close(authority, session_id, 'startup_orphan_reap', delay)
+
+
+def startup_orphan_delays(authority, session_ids):
+    """Blocking config/candidate/idle reads, without touching any live timer or session."""
+    grace = orphan_close_grace(authority, startup=True)
+    return {sid: max(grace, STARTUP_IDLE_S - _idle_s(authority, sid))
+            for sid in session_ids if grace and orphan_candidate(authority, sid)}
 
 
 def cancel_orphan_close(authority, session_id):

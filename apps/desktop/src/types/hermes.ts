@@ -1,6 +1,7 @@
 import type { ConnectionRequestPayload, FreeTierChallengePayload, ToolLabel } from '@hermes/shared'
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+import type { ApprovalKindFields } from '@/types/hermes-approval'
 
 export type StoredToolCallLabels = Record<string, ToolLabel[]>
 
@@ -75,9 +76,11 @@ export interface ElevenLabsVoicesResponse {
 }
 
 export interface OAuthProviderStatus {
+  account_email?: null | string
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
   account_tier?: null | string
+  email?: null | string
   error?: string
   expires_at?: null | string
   /** Nous only: true when the stored token belongs to a free-tier identity
@@ -92,8 +95,20 @@ export interface OAuthProviderStatus {
   token_preview?: null | string
 }
 
+/** External link a provider plugin declares for its account card. */
+export interface OAuthProviderLink {
+  label: string
+  url: string
+}
+
 export interface OAuthProvider {
   cli_command: string
+  /** "I've signed in": `provider` sets this card's provider; `saved_model` keeps what `cli_command` saved. */
+  completion?: 'provider' | 'saved_model'
+  connections_label?: string
+  connections_url?: string
+  disconnect_confirm?: string
+  disconnect_label?: string
   /** Shell command that clears an external provider's credentials, run in the
    *  embedded terminal. Null when Hermes doesn't know how to remove it. */
   disconnect_command?: null | string
@@ -102,8 +117,16 @@ export interface OAuthProvider {
   docs_url: string
   flow: 'device_code' | 'external' | 'pkce'
   id: string
+  links?: OAuthProviderLink[]
   name: string
+  plan_notice?: string
+  sign_in_label?: string
+  sign_out_confirm?: string
+  sign_out_label?: string
+  /** True when the provider separates a local sign-out from a remote disconnect. */
+  split_sign_out?: boolean
   status: OAuthProviderStatus
+  subtitle?: string
 }
 
 export interface OAuthProvidersResponse {
@@ -115,6 +138,7 @@ export type OAuthStartResponse =
       auth_url: string
       expires_in: number
       flow: 'pkce'
+      poll_interval?: number
       session_id: string
     }
   | {
@@ -127,9 +151,10 @@ export type OAuthStartResponse =
     }
 
 export interface OAuthSubmitResponse {
+  account_email?: null | string
   message?: string
   ok: boolean
-  status: 'approved' | 'error'
+  status: 'approved' | 'cancelled' | 'error'
 }
 
 export interface OAuthPollResponse {
@@ -416,7 +441,34 @@ export interface RelayLinkCodeState {
   state: 'inactive' | 'pending' | 'refused'
 }
 
+/** A catalog messaging platform the profile has not installed (`available` on the platforms list):
+ *  picking it installs and enables the plugin, then its own card takes over. */
+export interface MessagingCatalogPlatform {
+  badge: 'official' | 'verified'
+  /** '' when a pick can install it; else a reason code (`lazy_installs_off`). */
+  blocked: string
+  blocked_reason: string
+  disclosure: string
+  /** The one command that installs it into this profile from a terminal. */
+  install_command: string
+  name: string
+  summary: string
+  title: string
+}
+
+export interface MessagingCatalogInstallResponse {
+  error?: string
+  install_command?: string
+  ok: boolean
+  /** Platform ids the installed plugin registered (its card to open). */
+  platforms?: string[]
+  plugin_name?: string
+  warnings?: string[]
+}
+
 export interface MessagingPlatformsResponse {
+  /** Absent on backends that predate catalog installs from this page. */
+  available?: MessagingCatalogPlatform[]
   platforms: MessagingPlatformInfo[]
 }
 
@@ -806,7 +858,7 @@ export interface SessionResumeResult {
   // The oldest gateway approval still waiting for a response. This is returned
   // on resume so a reconnect can restore a prompt whose original event was
   // emitted while the client transport was detached.
-  pending_approval?: {
+  pending_approval?: ApprovalKindFields & {
     allow_permanent?: boolean
     choices?: string[]
     command?: string
@@ -863,6 +915,7 @@ export interface SessionRuntimeInfo {
   model?: string
   personality?: string
   provider?: string
+  revision?: number
   reasoning_effort?: string
   /** What the route actually sends for `reasoning_effort` (empty when unset; equal when verbatim). */
   reasoning_effort_wire?: string
@@ -880,6 +933,8 @@ export interface UsageStats {
   avg_tps?: number
   /** Session prompt-cache hit rate, 0–100. Omitted (not 0) when the provider reports no cache reads. */
   cache_hit_pct?: number
+  /** When the prompt cache goes cold, epoch seconds (a past value: cold now); absent while unknown. */
+  cache_warm_until?: number
   calls: number
   /** Successful context compressions in the current live agent runtime. */
   compressions?: number
@@ -1418,6 +1473,8 @@ export interface ComputerUseStatus {
 }
 
 export interface SessionSearchResult {
+  /** Whether the matched session is archived. Older gateways may omit it. */
+  archived?: boolean
   /** Recency of the matched conversation, straight from the sessions row —
    *  present on hits backed by a rich row (the search endpoint fills it).
    *  Used to order unloaded hits honestly; falls back to session_started. */
@@ -1929,8 +1986,6 @@ export interface ModelAssignmentResponse {
   confirm_message?: string
   confirm_required?: boolean
   model?: string
-  /** Window plans, Large model: a warning to show (never a confirm). */
-  notice?: string
   ok: boolean
   provider?: string
   reset?: boolean

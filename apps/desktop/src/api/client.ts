@@ -1,4 +1,6 @@
 import {
+  BROWSER_NATIVE_DIAL,
+  type CanonicalClientIdentity,
   type ConnectionState,
   type GatewayEvent,
   type GatewayEventName,
@@ -9,6 +11,7 @@ import {
 import { map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest } from '@/global'
+import { desktopClientIdentity } from '@/lib/client-identity'
 
 import { CanonicalDesktopProtocol, canonicalProfile, canonicalPromptParams, canonicalSessionKey, openGatewaySocket, recordCanonicalOwner, splitRewindSubmit } from './canonical-protocol'
 import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
@@ -44,6 +47,8 @@ export { GATEWAY_NOT_CONNECTED_MESSAGE }
 // knows server→client REQUESTS (#110521), so each prompt event is delivered to
 // the same `onRequest` registry as a request whose `respond` issues the RPC.
 const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = { 'approval.request': 'approval', 'clarify.request': 'clarify' }
+// Socket states in which a prompt's answer cannot leave this window (dropped, failed, redialing).
+const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting', 'error'])
 
 const ATTACH_REQUIRED = new Set([
   'prompt.submit',
@@ -94,6 +99,7 @@ export type GatewaySessionWire = 'canonical' | 'legacy'
 
 export class HermesGateway extends JsonRpcGatewayClient {
   private canonical = false
+  private desktopLocal = false
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
@@ -141,8 +147,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
       method: kind,
       params,
       replayed,
+      // False when the socket that raised the prompt is gone (nothing sent): the card stays up, and
+      // `answerApproval` / the reconnect snapshot take it from there.
       respond: result => {
-        if (settled || generation !== this.connectionGeneration) { return }
+        if (settled) { return true }
+
+        if (generation !== this.connectionGeneration || SOCKET_DOWN.has(super.connectionState)) { return false }
         settled = true
 
         // A clarify reply without an answer (skip, Stop, cancel) is the empty answer the
@@ -153,14 +163,18 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
         void this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer })
           .catch(() => this.recoverCanonicalPrompt(id, sid, profile, generation))
+
+        return true
       },
       // A card this window declined (a stopped session) is not delivered: the next authoritative
       // snapshot that still lists the prompt shows it again. Only answered prompts stay deduplicated.
       fail: () => {
-        if (settled) { return }
+        if (settled) { return true }
         settled = true
 
         if (generation === this.connectionGeneration) { this.deliveredPrompts.delete(id) }
+
+        return true
       }
     }
 
@@ -326,7 +340,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   protected override isDesktopLocal(): boolean {
-    return this.nativeDial
+    return this.desktopLocal
+  }
+
+  protected override clientIdentity(): Promise<CanonicalClientIdentity> {
+    return desktopClientIdentity()
   }
 
   /** The session wire this connection negotiated; null until its readiness settles. */
@@ -354,7 +372,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   override async connect(wsUrl: string): Promise<void> {
     if (this.connectionState === 'open' || this.connectionState === 'connecting') { return this.readiness.promise }
     const generation = ++this.connectionGeneration
-    this.nativeDial = new URL(wsUrl).searchParams.has('native_dial')
+    const dial = new URL(wsUrl).searchParams.get('native_dial')
+    this.nativeDial = dial !== null
+    // Browser-hosted dials use native_dial=browser for canonical readiness, not local-Desktop authority.
+    this.desktopLocal = Boolean(dial) && dial !== BROWSER_NATIVE_DIAL
     this.canonical = this.nativeDial
     this.attached.clear()
     this.deliveredPrompts.clear()

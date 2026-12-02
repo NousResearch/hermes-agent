@@ -9,17 +9,14 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-_TUI_HIDDEN: frozenset[str] = frozenset({"sethome", "set-home", "commands", "approve", "deny"})
+_TUI_HIDDEN: frozenset[str] = frozenset({"sethome", "set-home", "approve", "deny"})
 
 _TUI_EXTRA: list[tuple[str, str, str]] = [
-    ("/density", "Toggle compact display mode", "TUI"),
     ("/logs", "Show recent gateway log lines", "TUI"),
     ("/mouse", "Set mouse tracking preset [on|off|toggle|wheel|buttons|all]", "TUI"),
-    ("/sessions", "Switch between live TUI sessions", "TUI"),
 ]
 
 _SLASH_EXTRAS = [
-    ("/density", "Toggle compact display mode"), ("/details", "Control agent detail visibility"),
     ("/logs", "Show recent gateway log lines"),
     ("/mouse", "Set mouse tracking preset [on|off|toggle|wheel|buttons|all]")]
 
@@ -89,14 +86,14 @@ def _details_root_meta(candidate: str) -> str:
     return "cycle global mode" if candidate == "cycle" else "global mode"
 
 
-def _details_completions(text: str) -> list[dict] | None:
-    """Argument completions for ``/details [section] [mode]``; None when ``text`` is not that command."""
-    if not text.lower().startswith("/details"):
+def _details_completions(text: str, command: str = "/verbose details") -> list[dict] | None:
+    """Argument completions for ``/verbose details [section] [mode]``; None when ``text`` is not that command."""
+    if not text.lower().startswith(command):
         return None
-    stripped = text.strip()
-    if stripped and not "/details".startswith(stripped.lower().split()[0]):
+    head = text[len(command):]
+    if head and not head.startswith(" "):
         return None
-    body = text[len("/details") :].removeprefix(" ")
+    body = head.removeprefix(" ")
     parts = body.split()
     trailing = text.endswith(" ")
     root_candidates = (*_DETAILS_MODES, "cycle", *_DETAILS_SECTIONS)
@@ -121,6 +118,20 @@ def _details_completions(text: str) -> list[dict] | None:
     return []
 
 
+# `/verbose` modes only the TUI runs (Ink's /details and /density); the registry's subcommands are the CLI's too.
+_TUI_VERBOSE_MODES = (("details", "Control agent detail visibility"), ("density", "Toggle compact display mode"))
+
+
+def _tui_verbose_mode_completions(text: str) -> list[dict]:
+    """``/verbose <partial>`` completions for the TUI-only modes (empty for any other text)."""
+    head, sep, partial = text.partition(" ")
+    if head.lower() != "/verbose" or not sep or " " in partial:
+        return []
+    word = partial.lower()
+    return [{**_item(name, meta), "kind": "command"} for name, meta in _TUI_VERBOSE_MODES
+            if name.startswith(word) and name != word]
+
+
 class _Catalog:
     """Accumulator for commands.catalog: ``pairs`` (every [key, desc]), ``canon`` (lowercase
     key/alias → canonical key), ``commands`` (key → desktop meta) and ordered categories."""
@@ -131,6 +142,7 @@ class _Catalog:
         self.commands: dict[str, dict[str, str | None]] = {}
         self.cat_map: dict[str, list[list[str]]] = {}  # insertion order = category order
         self.plugin_commands: dict[str, str] = {}  # every plugin command, also those a display row hides
+        self.plugin_busy_commands: list[str] = []
 
     def add(self, key: str, desc: str, cat: str) -> None:
         self.canon[key.lower()] = key
@@ -140,8 +152,11 @@ class _Catalog:
 
 def _catalog_registry(cat: _Catalog, module_loader) -> None:
     commands = module_loader("hermes_cli.commands")
+    verdict = module_loader("gateway.session_commands").command_verdict
     for cmd in commands.COMMAND_REGISTRY:
-        meta = commands.command_desktop_meta(cmd)
+        # ``slash_exec``: the shared gateway's slash.exec runs the bare command for a local session. A
+        # client offers a registry command only when it runs it itself or this is true (Ink: completion).
+        meta = {**commands.command_desktop_meta(cmd), "slash_exec": verdict(cmd.name) != "refused"}
         cat.commands.update({f"/{key}": dict(meta) for key in (cmd.name, *cmd.aliases)})
         if cmd.name in _TUI_HIDDEN or cmd.gateway_only:
             continue
@@ -149,7 +164,7 @@ def _catalog_registry(cat: _Catalog, module_loader) -> None:
         for a in cmd.aliases:
             cat.canon[f"/{a}".lower()] = f"/{cmd.name}"
     for name, desc, category in _TUI_EXTRA:
-        # Registry command/alias wins over a colliding TUI extra (e.g. /compact, /sessions).
+        # Registry command/alias wins over a colliding TUI extra (e.g. /compact).
         if name.lower() not in cat.canon:
             cat.add(name, desc, category)
 
@@ -177,6 +192,8 @@ def _catalog_plugin_commands(cat: _Catalog, module_loader) -> None:
         if not isinstance(info, dict):
             continue
         cat.plugin_commands[pname] = str(info.get("description") or "Plugin command")
+        if info.get("busy_policy") == "dispatch":  # register_command: a client runs it mid-turn
+            cat.plugin_busy_commands.append(pname)
         if key.lower() in cat.canon:
             continue
         cat.add(key, cat.plugin_commands[pname], "Plugin commands")
@@ -247,7 +264,9 @@ def command_catalog(load_cfg=None, module_loader=import_module, scope=None) -> d
         "commands": cat.commands,
         "categories": [{"name": c, "pairs": rows} for c, rows in cat.cat_map.items()],
         "skills": skills, "skill_count": len(skills), "warning": warning, "plugin_discovery_error": plugin_error,
-        "plugin_commands": cat.plugin_commands}
+        "plugin_commands": cat.plugin_commands, "plugin_busy_commands": cat.plugin_busy_commands,
+        # ``/old`` -> rendered rename notice: clients answer these before alias or fuzzy matching.
+        "retired": module_loader("hermes_cli.commands").retired_command_notices()}
 
 
 def slash_completions(text: str = "", scope=None) -> dict:
@@ -297,6 +316,8 @@ def slash_completions(text: str = "", scope=None) -> dict:
     for extra_text, extra_meta in _SLASH_EXTRAS:
         if extra_text.startswith(text_lower) and not any(item["text"] == extra_text for item in items):
             items.append({**_item(extra_text, extra_meta), "kind": "command"})
-    if (details_items := _details_completions(text)) is not None:
-        return {"items": details_items, "replace_from": text.rfind(" ") + 1 if " " in text else len(text)}
+    items += _tui_verbose_mode_completions(text)
+    if (details_items := _details_completions(text, "/verbose details")) is not None:
+        bare = not text[len("/verbose details"):]  # the candidates carry their own leading space
+        return {"items": details_items, "replace_from": len(text) if bare else text.rfind(" ") + 1}
     return {"items": items, "replace_from": text.rfind(" ") + 1 if " " in text else 1}

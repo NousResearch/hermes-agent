@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.environments import docker as docker_env
+from terminal_backends import docker as docker_env
 
 
 def _make_dummy_env(**kwargs):

@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from tests.tools.test_docker_environment import _make_dummy_env
+from tests.terminal_backends.test_docker_environment import _make_dummy_env
 from tests.tools.test_docker_environment_reuse_candidates import _stateful_docker
 from tests.waiting import wait_until
-from tools.environments import docker as docker_env
-from tools.environments import docker_reuse_owners as ownership
+from terminal_backends import docker as docker_env
+from terminal_backends import docker_reuse_owners as ownership
 
 
 @pytest.fixture(autouse=True)
@@ -229,7 +229,7 @@ def test_unfinished_creation_is_recovered_only_after_creator_dies(monkeypatch, t
 import json
 import sys
 from pathlib import Path
-from tools.environments.docker_reuse_owners import ReuseOwners
+from terminal_backends.docker_reuse_owners import ReuseOwners
 store = ReuseOwners(Path(sys.argv[1]))
 lease = store.reserve('hermes-unfinished', json.loads(sys.argv[2]), sys.argv[3])
 Path(sys.argv[4]).write_text(lease.token, encoding='utf-8')

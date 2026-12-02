@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from tools.environments.docker_egress import _env_flag_value
+from terminal_backends.docker_egress import _env_flag_value
 
 
 def snapshot_env_files(args: list[str]) -> dict[str, bytes]:

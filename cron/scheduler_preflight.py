@@ -14,6 +14,7 @@ import errno
 import json
 import logging
 import os
+import threading
 from typing import Optional
 
 from cron import inbox as _inbox
@@ -148,12 +149,13 @@ class _RoutePass:
     profile directory. ``open`` drops to False when the pass ends: a context copied inside the pass
     (a dispatched job's worker) still references it and must then read fresh."""
 
-    __slots__ = ("dirs", "open", "routes")
+    __slots__ = ("dirs", "lock", "open", "routes")
 
     def __init__(self) -> None:
         self.open = True
         self.routes: list | None = None
         self.dirs: dict = {}
+        self.lock = threading.Lock()  # publishes the first read; the read itself runs unlocked
 
 
 # The multiplex cron ticker asks for the primary's routes once per served profile per cycle. The
@@ -165,8 +167,9 @@ _ROUTE_PASS: contextvars.ContextVar[_RoutePass | None] = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def primary_routes_pass():
-    """Inside the block, every profile's route lookup shares ONE read of the primary's
-    ``profile_routes`` and one resolution of each route's profile directory; outside it, each
+    """Inside the block, every profile's route lookup shares the first read of the primary's
+    ``profile_routes`` published in it (a lookup racing that first read adopts it; a failed read
+    is retried) and one resolution of each route's profile directory; outside it, each
     lookup reads fresh. The multiplex ticker takes one snapshot per cycle, not per profile.
     Recovery and legacy delivery can block between profiles: later profiles and workers that
     look up routes before the pass closes can therefore see a route revoked during that wait.
@@ -222,7 +225,10 @@ def _primary_route_tables_for_current_home():
             routes, dirs = _primary_routes(primary_home), {}
         else:
             if shared.routes is None:
-                shared.routes = _primary_routes(primary_home)
+                read = _primary_routes(primary_home)
+                with shared.lock:  # a job's worker can race the ticker here: the first table wins
+                    if shared.routes is None:
+                        shared.routes = read
             routes, dirs = shared.routes, shared.dirs
 
         def serves_here(name: str) -> bool:

@@ -30,7 +30,7 @@ from persistence.workers.sessions import (
     WorkerSessionCreate,
     WorkerTitleResult,
 )
-from persistence.workers.vocabulary import SIDECAR_KEYS, TRANSCRIPT_BATCH_MAX, WORKER_CONSTRUCTOR_CONFIG_KEYS, WORKER_MESSAGE_FIELDS
+from persistence.workers.vocabulary import SESSION_SIDECAR_KEYS, TRANSCRIPT_BATCH_MAX, WORKER_CONSTRUCTOR_CONFIG_KEYS, WORKER_MESSAGE_FIELDS
 
 from .receipt import Handler, Step, denied, refuse, text
 
@@ -291,7 +291,10 @@ def _prompt(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sidecars(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
-    if set(payload) != {"patch"} or not isinstance(payload["patch"], dict) or set(payload["patch"]) - SIDECAR_KEYS:
+    if set(payload) != {"patch"} or not isinstance(payload["patch"], dict) or set(payload["patch"]) - SESSION_SIDECAR_KEYS:
+        refuse("invalid_params")
+    thread_id = payload["patch"].get("codex_thread_id")
+    if thread_id is not None and (not isinstance(thread_id, str) or not 0 < len(thread_id) <= 4096):
         refuse("invalid_params")
     step.store.sessions.patch_model_config(SessionId(step.session_id), payload["patch"])
     step.wrote = True

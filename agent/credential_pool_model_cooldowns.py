@@ -98,6 +98,9 @@ MODEL_USAGE_WINDOW_CAP_SECONDS = 32 * 24 * 60 * 60
 # A usage-window plan limit: this model is refused until the allowance resets; every other model
 # (a Free one, or any while another allowance has room) stays usable on the same credential.
 FAILURE_REASON_USAGE_WINDOW = "usage_window"
+# Kind of a per-model cooldown, stored beside it in ``model_cooldown_kinds`` (#156399).
+COOLDOWN_KIND_ENTITLEMENT = "entitlement"
+COOLDOWN_KIND_WINDOW = "window"
 
 
 def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], billing_unverified: bool) -> str:
@@ -112,8 +115,16 @@ def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], bi
     return reason.value
 
 
-def is_entitlement_bench(until: float, now: float) -> bool:
-    """A model cooldown further out than any rate window resets: the plan lacks the model."""
+def is_entitlement_bench(entry: PooledCredential, model: str, until: float, now: float) -> bool:
+    """Whether *entry*'s cooldown for *model* says the plan lacks the model, not that a window is cooling.
+
+    The kind recorded beside the cooldown answers (``model_cooldown_kinds``): the time left shrinks, so a
+    year-long bench would read as a window in its last month. A kindless row (written before kinds were
+    recorded) falls back to that reading: further out than any rate window resets.
+    """
+    kind = (entry.model_cooldown_kinds or {}).get(model)
+    if kind in (COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_WINDOW):
+        return kind == COOLDOWN_KIND_ENTITLEMENT
     return until - now > MODEL_USAGE_WINDOW_CAP_SECONDS
 
 
@@ -129,8 +140,8 @@ def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optio
     cooldowns = entry.model_cooldowns or {}
     now = time.time()
     values = (cooldowns.get(model),) if model else [
-        until for until in cooldowns.values()
-        if isinstance(until, (int, float)) and not is_entitlement_bench(until, now)]
+        until for scoped, until in cooldowns.items()
+        if isinstance(until, (int, float)) and not is_entitlement_bench(entry, scoped, until, now)]
     active = [float(until) for until in values if isinstance(until, (int, float)) and until > now]
     return max(active) if active else None
 
@@ -145,6 +156,34 @@ def merge_model_cooldowns(*maps: Any) -> dict[str, float]:
             if isinstance(until, (int, float)):
                 merged[model] = max(float(until), merged.get(model, 0.0))
     return merged
+
+
+def merge_model_cooldown_kinds(cooldowns: dict[str, float], *rows: dict[str, Any]) -> Optional[dict[str, str]]:
+    """The kind of each merged cooldown, from the row whose reset won (a later row on a tie)."""
+    kinds: dict[str, str] = {}
+    for row in rows:
+        row_cooldowns, row_kinds = row.get("model_cooldowns") or {}, row.get("model_cooldown_kinds") or {}
+        kinds.update({model: row_kinds[model] for model, until in cooldowns.items()
+                      if model in row_kinds and row_cooldowns.get(model) == until})
+    return kinds or None
+
+
+def merge_row_model_cooldowns(entry: dict[str, Any], disk_entry: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """``(entry with the store row's model cooldowns merged in, whether entry is a re-login)``.
+
+    Each writer observed only its own models, so the latest reset per model wins, with its kind. A
+    changed secret (token, or a borrowed row's fingerprint) is a re-login that cleared its benches on
+    purpose: the old key's cooldowns are never copied back onto the new one.
+    """
+    mem, disk = (row.get("access_token") or row.get("secret_fingerprint") or "" for row in (entry, disk_entry))
+    if mem and disk and mem != disk:
+        return entry, True
+    cooldowns = merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"))
+    if not cooldowns:
+        return entry, False
+    merged = {k: v for k, v in entry.items() if k != "model_cooldown_kinds"}
+    kinds = merge_model_cooldown_kinds(cooldowns, disk_entry, entry)
+    return {**merged, "model_cooldowns": cooldowns, **({"model_cooldown_kinds": kinds} if kinds else {})}, False
 
 
 class CredentialPoolModelCooldownMixin:
@@ -216,7 +255,8 @@ class CredentialPoolModelCooldownMixin:
         from agent.credential_pool import _exhausted_ttl, _normalize_error_context
 
         now = time.time()
-        if failure_reason == "model_entitlement":
+        kind = COOLDOWN_KIND_ENTITLEMENT if failure_reason == "model_entitlement" else COOLDOWN_KIND_WINDOW
+        if kind == COOLDOWN_KIND_ENTITLEMENT:
             until = now + MODEL_ENTITLEMENT_BENCH_SECONDS
         else:
             cap = MODEL_USAGE_WINDOW_CAP_SECONDS if failure_reason == FAILURE_REASON_USAGE_WINDOW else (
@@ -228,7 +268,8 @@ class CredentialPoolModelCooldownMixin:
             if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
                 continue
             cooldowns = merge_model_cooldowns(scoped.model_cooldowns, {model: until})
-            self._adopt(scoped, persist=False, model_cooldowns=cooldowns)
+            kinds = {**(scoped.model_cooldown_kinds or {}), model: kind}
+            self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds)
         self._persist()
 
     def limit_state(self, models: Iterable[str]) -> Optional[dict[str, Any]]:
@@ -253,7 +294,9 @@ class CredentialPoolModelCooldownMixin:
             usable = [entry for entry in live if entry.id not in benched]
             cooled: dict[str, float] = {}
             for model in models:
-                waits = [model_cooldown_until(entry, model) for entry in usable]
-                if waits and all(waits) and not is_entitlement_bench(min(waits), now):
-                    cooled[model] = min(waits)
+                waits = [(until, entry) for entry in usable if (until := model_cooldown_until(entry, model))]
+                if usable and len(waits) == len(usable):
+                    until, entry = min(waits, key=lambda wait: wait[0])
+                    if not is_entitlement_bench(entry, model, until, now):
+                        cooled[model] = until
         return {"scope": "models", "models": cooled} if cooled else None

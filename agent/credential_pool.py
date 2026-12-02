@@ -232,10 +232,10 @@ class PooledCredential:
     agent_key: Optional[str] = None
     agent_key_expires_at: Optional[str] = None
     request_count: int = 0
-    # A provider may rate-limit one model while the same credential remains
-    # usable for its sibling models.  Keep that observation separate from the
-    # credential-wide status used for auth and billing failures.
+    # Per-model cooldowns, apart from the credential-wide status auth and billing failures set, and each one's
+    # kind ("entitlement" | "window"), recorded so it is never guessed from the time left (#156399).
     model_cooldowns: Optional[dict[str, float]] = None
+    model_cooldown_kinds: Optional[dict[str, str]] = None
     extra: dict[str, Any] = None  # type: ignore[assignment]
 
     def __post_init__(self):
@@ -2282,7 +2282,7 @@ def _upsert_entry(entries: list[PooledCredential], provider: str, source: str, p
             extra_updates[key] = value
     # A rotated token makes the old exhaustion/error state stale, model benches too (a re-login may be a new plan, #127917).
     if token_changed and (existing.last_status is not None or existing.model_cooldowns):
-        field_updates.update(_CLEAR_STATUS, model_cooldowns=None)
+        field_updates.update(_CLEAR_STATUS, model_cooldowns=None, model_cooldown_kinds=None)
     if field_updates or extra_updates:
         if extra_updates:
             field_updates["extra"] = {**existing.extra, **extra_updates}

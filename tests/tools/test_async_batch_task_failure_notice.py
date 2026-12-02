@@ -7,8 +7,8 @@ block: 66 minutes of a dead wave with nothing running.
 import queue
 from unittest.mock import patch
 
-from tools import async_delegation as ad
-from tools.process_registry_notifications import format_process_notification
+from agent.subagents import background as ad
+from agent.completion_notices.rendering import format_process_notification
 from tui_gateway.session_notifications import _notification_event_dedup_key
 
 

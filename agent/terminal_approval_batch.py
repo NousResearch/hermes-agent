@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
-from tools.thread_context import propagate_context_to_thread
+from tools.context import propagate_context_to_thread
 
 _batch: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_batch", default=None)
 _slot: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_slot", default=None)

@@ -578,7 +578,7 @@ class TestWebSearchSchema:
 
         with patch("tools.web_tools._get_search_backend", return_value="parallel"), \
              patch("agent.web_search_registry.get_provider", return_value=fake_provider), \
-             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("tools.context.is_interrupted", return_value=False), \
              patch.object(tools.web_tools._debug, "log_call"), \
              patch.object(tools.web_tools._debug, "save"):
             result = json.loads(tools.web_tools.web_search_tool("docs", limit=500))
@@ -606,7 +606,7 @@ class TestWebSearchErrorHandling:
 
         with patch("tools.web_tools._get_search_backend", return_value="firecrawl"), \
              patch("agent.web_search_registry.get_provider", return_value=fake_provider), \
-             patch("tools.interrupt.is_interrupted", return_value=False), \
+             patch("tools.context.is_interrupted", return_value=False), \
              patch.object(tools.web_tools._debug, "log_call") as mock_log_call, \
              patch.object(tools.web_tools._debug, "save"):
             result = json.loads(tools.web_tools.web_search_tool("test query", limit=3))
@@ -685,7 +685,7 @@ class TestCheckWebApiKey:
         gate: the bundled web-xai plugin's provider can serve it when loaded,
         and a stored selection is returned as-is by _get_backend either way."""
         with patch("tools.web_tools._load_web_config", return_value={"backend": "xai"}), \
-             patch("tools.xai_http.has_xai_credentials", return_value=True):
+             patch("hermes_cli.auth_xai.has_xai_credentials", return_value=True):
             from tools.web_tools import check_web_api_key
             assert check_web_api_key() is True
 

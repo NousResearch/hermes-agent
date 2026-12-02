@@ -970,8 +970,8 @@ def test_another_viewer_answering_a_vault_prompt_releases_mains_panel(make_agent
 def test_a_withdrawal_for_another_request_leaves_the_panel_open(make_agent):
     agent, _client = make_agent([])
     closed = []
-    agent.modal_withdraw_callback = closed.append
-    agent._open_request = ("srq-mine", "clarify")
+    agent.modal_withdraw_callback = lambda method, owner=None: closed.append(method)
+    agent._open_request = ("srq-mine", "clarify", threading.get_ident())
     agent._on_request_withdrawn({"id": "srq-other", "method": "clarify", "reason": "resolved"})
     assert closed == []
     agent._on_request_withdrawn({"id": "srq-mine", "method": "clarify", "reason": "resolved"})

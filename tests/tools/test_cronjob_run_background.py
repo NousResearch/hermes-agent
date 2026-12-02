@@ -223,7 +223,7 @@ class TestBackgroundDispatch:
             with patch("tools.cronjob_tools.claim_job_for_fire", return_value=False), \
                  patch("tools.cronjob_tools.get_job",
                        return_value={**_JOB, "enabled": False}), \
-                 patch("tools.async_delegation.dispatch_async_delegation") as m_disp:
+                 patch("agent.subagents.background.dispatch_async_delegation") as m_disp:
                 res = _try_dispatch_background_run(_job('job-bg-04'))
         assert res["claimed"] is False
         assert "paused/disabled" in res["error"]
@@ -247,7 +247,7 @@ class TestSyncFallbacks:
         """A rejected dispatch must not strand the already-taken claim."""
         with _bound_session_key():
             with patch("tools.cronjob_tools.claim_job_for_fire", side_effect=lambda jid, **kw: {**_job(jid), "fire_claim": {"by": "bg-owner"}}), \
-                 patch("tools.async_delegation.dispatch_async_delegation",
+                 patch("agent.subagents.background.dispatch_async_delegation",
                        return_value={"status": "rejected", "error": "capacity"}), \
                  patch("cron.scheduler.run_one_job", return_value=True) as m_run, \
                  patch("tools.cronjob_tools.get_job",
@@ -330,7 +330,7 @@ class TestInFlightDedupe:
         try:
             with _bound_session_key():
                 with patch("tools.cronjob_tools.claim_job_for_fire") as m_claim, \
-                     patch("tools.async_delegation.dispatch_async_delegation") as m_disp:
+                     patch("agent.subagents.background.dispatch_async_delegation") as m_disp:
                     res = _try_dispatch_background_run(_job('job-bg-10'))
             assert res["claimed"] is False
             assert "already running" in res["error"]

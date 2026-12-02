@@ -25,8 +25,8 @@ from agent.tool_dispatch_helpers import (
     _should_parallelize_tool_batch,
 )
 from agent.prompt_builder import STEER_MARKER_OPEN
-from tools.budget_config import BudgetConfig
-from tools.tool_result_storage import PERSISTED_OUTPUT_TAG
+from tools.results import BudgetConfig
+from tools.results import PERSISTED_OUTPUT_TAG
 
 
 def _assert_budget_replaced(content: str) -> None:

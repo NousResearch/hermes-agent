@@ -89,7 +89,7 @@ def test_native_runner_honours_deadline_and_interrupt_while_rg_is_silent(tree, o
     import threading
     import time
 
-    from tools import interrupt
+    from tools import context as interrupt
 
     ops = ops_factory(tree, [])
     started = time.monotonic()

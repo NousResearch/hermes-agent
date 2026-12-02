@@ -55,7 +55,8 @@ jobs:
       github.repository == 'unitalkai/unitalk-desktop' &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_repository.full_name == github.repository))
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.display_title, 'Stable release ')))
     strategy:
       fail-fast: false
       matrix:
@@ -179,6 +180,8 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver: docker  # no builder: imagetools then reads no registry config
 
       - name: Log in to Azure with GitHub OIDC
         uses: azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1

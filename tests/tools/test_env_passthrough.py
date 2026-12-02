@@ -41,7 +41,7 @@ class TestRegistrationVisibleAcrossToolContextSnapshots:
 
     Tool dispatch fans each tool call onto a worker whose context is a
     copy_context() snapshot taken at submit time
-    (tools.thread_context.propagate_context_to_thread). A registration made
+    (tools.context.propagate_context_to_thread). A registration made
     inside one tool's worker (skill_view) used to be stored in a ContextVar
     and therefore never reached the submitting thread — the next tool's
     snapshot always saw an empty allowlist, so a skill's declared env vars

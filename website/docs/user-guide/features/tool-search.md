@@ -271,7 +271,11 @@ to any progressive-disclosure design, not specific to this implementation:
   only the generic `tool_call.arguments` object. Hermes therefore coerces and
   validates the underlying arguments locally before dispatch; the concrete
   tool or MCP server remains responsible for schemas Hermes cannot safely
-  validate, such as malformed schemas or external references.
+  validate, such as malformed schemas or external references. A built-in
+  tool's own maximums and list-length limits are left to its handler, which
+  cuts or refuses the value as on a direct call; minimums, fixed-length
+  lists, limits that come from the active backend, and every limit of an
+  MCP or plugin tool are still checked locally.
 - **Model-quality dependence.** Tool Search assumes the model can write a
   reasonable search query for the tool it wants. Smaller models do this
   less well; the published Anthropic numbers (49% → 74% on Opus 4 with

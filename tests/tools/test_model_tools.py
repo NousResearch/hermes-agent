@@ -363,25 +363,25 @@ class TestDisabledToolsetsPlatformBundle:
     must not remove core tools from other enabled toolsets."""
 
     def test_disabling_platform_bundle_preserves_core_tools(self):
-        """Disabling hermes-feishu should not strip core tools from hermes-telegram."""
+        """Disabling hermes-dingtalk should not strip core tools from hermes-telegram."""
         from model_tools import get_tool_definitions
 
         tools_telegram = get_tool_definitions(
             enabled_toolsets=["hermes-telegram"],
             quiet_mode=True,
         )
-        tools_telegram_no_feishu = get_tool_definitions(
+        tools_telegram_no_dingtalk = get_tool_definitions(
             enabled_toolsets=["hermes-telegram"],
-            disabled_toolsets=["hermes-feishu"],
+            disabled_toolsets=["hermes-dingtalk"],
             quiet_mode=True,
         )
         names_telegram = {t["function"]["name"] for t in tools_telegram}
-        names_no_feishu = {t["function"]["name"] for t in tools_telegram_no_feishu}
+        names_no_dingtalk = {t["function"]["name"] for t in tools_telegram_no_dingtalk}
 
         # Disabling a *different* platform bundle must not remove any tools
-        assert names_telegram == names_no_feishu, (
-            f"Tools lost after disabling hermes-feishu: "
-            f"{names_telegram - names_no_feishu}"
+        assert names_telegram == names_no_dingtalk, (
+            f"Tools lost after disabling hermes-dingtalk: "
+            f"{names_telegram - names_no_dingtalk}"
         )
 
     def test_disabling_platform_bundle_removes_own_tools(self):
@@ -547,7 +547,7 @@ def test_browser_exec_points_at_vision_analyze_only_when_the_session_has_it(monk
 
     monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: native)
     monkeypatch.setattr("tools.vision_tools.check_vision_requirements", lambda: True)
-    monkeypatch.setattr("tools.browser_lightpanda.lightpanda_engine_status", lambda: (False, ""))
+    monkeypatch.setattr("browser.lightpanda.lightpanda_engine_status", lambda: (False, ""))
     exec_def = {"type": "function", "function": {"name": "browser_exec", **bu_cli._dynamic_schema_overrides()}}
     for names in (("terminal",), ("terminal", "vision_analyze")):
         others = [{"type": "function", "function": {"name": n, "description": n}} for n in names]
@@ -555,6 +555,37 @@ def test_browser_exec_points_at_vision_analyze_only_when_the_session_has_it(monk
                         if d["function"]["name"] == "browser_exec")["function"]["description"]
         assert ("pass its capture_screenshot() path to vision_analyze" in rendered) is (
             not native and "vision_analyze" in names)
+
+
+@pytest.mark.parametrize("toolsets, steers, names_exec", [
+    (["terminal"], False, False),
+    (["terminal", "file"], True, False),
+    (["terminal", "code_execution"], False, False),
+    (["terminal", "file", "code_execution"], True, True),
+])
+def test_terminal_steers_file_work_only_to_tools_the_session_has(toolsets, steers, names_exec):
+    """A terminal-only session must not be told to avoid its only file route, and execute_code is
+    named only when the session exposes it."""
+    from model_tools import get_tool_definitions
+
+    term = next(t for t in get_tool_definitions(enabled_toolsets=toolsets, quiet_mode=True)
+                if t["function"]["name"] == "terminal")["function"]["description"]
+    assert ("write_file do that and are tracked" in term) is steers
+    assert ("execute_code" in term) is names_exec
+
+
+@pytest.mark.parametrize("missing", ["read_file", "search_files", "patch", "write_file"])
+def test_terminal_keeps_shell_route_with_partial_file_tools(monkeypatch, missing):
+    """Missing any one file tool keeps the shell as the file route (all four or no steer)."""
+    from model_tools import get_tool_definitions
+    from toolsets import TOOLSETS
+
+    monkeypatch.setitem(TOOLSETS, "omit_one", {"tools": [missing]})
+    defs = get_tool_definitions(enabled_toolsets=["terminal", "file", "code_execution"],
+                                disabled_toolsets=["omit_one"], quiet_mode=True)
+    tools = {d["function"]["name"]: d["function"] for d in defs}
+    assert missing not in tools
+    assert "Do not use it to read" not in tools["terminal"]["description"]
 
 
 def test_tool_defs_cache_key_sees_config_replacement_with_pinned_mtime(tmp_path):
@@ -576,3 +607,23 @@ def test_tool_defs_cache_key_sees_config_replacement_with_pinned_mtime(tmp_path)
         shutil.copy2(other, cfg)
         os.utime(cfg, ns=(st.st_atime_ns, st.st_mtime_ns))
         assert _tool_defs_cache_key(None, None, False) != before
+
+
+class TestNamesARunningReleaseImports:
+    """A process that started on a release up to v0.23.5 keeps its loaded modules after `hermes update`
+    and reads this file from the new tree. Its code imports these names from it inside functions."""
+
+    def test_the_registry_of_a_release_can_bridge_an_async_handler(self):
+        from model_tools import _run_async  # tools/registry.py:1096 at v0.23.5
+
+        async def handler():
+            return "ran"
+
+        assert _run_async(handler()) == "ran"
+
+    def test_an_inline_executor_of_a_release_can_build_the_call_ids(self):
+        from model_tools import _CallIds  # agent/inline_tool_executors.py:83 at v0.23.5
+
+        ids = _CallIds(task_id="t", session_id="", tool_call_id="c", turn_id="", api_request_id="", conversation_id="v")
+        assert ids.hook_kwargs() == {"task_id": "t", "session_id": "", "tool_call_id": "c", "turn_id": "",
+                                     "api_request_id": "", "conversation_id": "v"}

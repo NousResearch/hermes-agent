@@ -323,7 +323,7 @@ the agent's sandbox key; another agent's process is indistinguishable from a
 missing one and its events stay queued for it.
 
 **Refused in a hosted scope.** Tools with no sandbox route yet fail closed
-before any setup, file or process (`tools/hosted_tool_policy.py`): the
+before any setup, file or process (`tools/context.py`): the
 browser tools, computer use and desktop UI, image/video generation, text to
 speech, skills, cron jobs and their scripts, delegation, kanban, catalog and
 connection management, onboarding, and every MCP server from the profile's
@@ -351,9 +351,8 @@ local backend on this host, docker/ssh and `supports_streams` plugins through
 their exec prefix). Suspending a sandbox once its processes are idle-stopped,
 and network isolation between sandboxes, are yours.
 
-**Credentials** reach a hosted sandbox as broker references
-(`sandbox_scope.CredentialRef`), never as values from the secret store. No
-broker exists yet, so Hermes passes none.
+**Credentials** never reach a hosted sandbox as values from the secret store.
+No credential broker exists yet, so Hermes passes none.
 
 **Conformance.** `tools/environments/sandbox_conformance.py` holds the
 isolation checks Hermes runs against its recording stub backend

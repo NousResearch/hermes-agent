@@ -14,7 +14,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from tools.tool_backend_helpers import selection_error, selection_exists
-from tools.url_safety import normalize_url_for_request
+from utils.url_safety import normalize_url_for_request
 from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
 
 logger = logging.getLogger("tools.web_tools")
@@ -194,7 +194,7 @@ async def _final_url_refusal(fetched: dict) -> Optional[dict]:
     """Refusal entry when a page's reported (post-redirect) URL fails the website policy or SSRF gate,
     in the shape Firecrawl's own redirect re-check returns; None when it passes. A policy check that
     raises refuses (fail closed): the requested URL passed, but nothing vouches for this one."""
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     from tools.website_policy import check_website_access
     final_url, title = fetched["url"], fetched.get("title", "")
     refusal = {"url": final_url, "title": title, "content": "", "raw_content": ""}
@@ -260,7 +260,7 @@ async def _cached_final_url_allowed(hit: dict, requested: str) -> bool:
     final_url = hit.pop("final_url", requested)
     if final_url == requested:  # the requested URL already passed both gates
         return True
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     from tools.website_policy import check_website_access
     try:
         if check_website_access(final_url) is not None:
@@ -276,8 +276,9 @@ async def _extract_safe_urls(provider, safe_urls: list[str], format: Optional[st
 
     The disk cache (tools/web_result_cache.py) sits AFTER the secret-URL gate, SSRF gate, and provider
     resolution, and is gated per-URL on the website policy — a hit skips only the vendor call, never a
-    control; policy-blocked URLs are cache misses, judged on both the requested and the cached final URL. Keys include provider and format, so switching either
-    within the TTL never serves the other's content."""
+    control. Policy-blocked URLs are refused outright — never fetched, never served from cache — so the
+    blocklist is a gate on this path like every other control; a cached hit's final URL is re-judged too.
+    Keys include provider and format, so switching either within the TTL never serves the other's content."""
     from tools.web_result_cache import extract_cache_get
     from tools.website_policy import check_website_access as _check_site
     cached_results, fetch_urls, fetch_positions = {}, [], []
@@ -286,7 +287,12 @@ async def _extract_safe_urls(provider, safe_urls: list[str], format: Optional[st
             _policy_block = _check_site(url)
         except Exception:
             _policy_block = None
-        hit = extract_cache_get(url, format=format, provider=provider.name) if _policy_block is None else None
+        if _policy_block is not None:
+            entry = _result_entry(url, _policy_block.get("message") or "Blocked by website policy")
+            entry["blocked_by_policy"] = {k: _policy_block[k] for k in ("host", "rule", "source")}
+            cached_results[position] = entry
+            continue
+        hit = extract_cache_get(url, format=format, provider=provider.name)
         if hit is not None and not await _cached_final_url_allowed(hit, url):
             hit = None  # a miss: the live fetch re-checks the redirect and refuses with blocked_by_policy
         if hit is not None:

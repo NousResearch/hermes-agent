@@ -184,8 +184,8 @@ class GatewayProcessView:
 
     def subagent_control(self, action, subagent_id, message=None):
         """Steer (``subagent.steer``) or stop (``subagent.interrupt``) one child of this session, in
-        the shape ``delegate_tool_registry._handle_control_action`` answers: ``note`` or ``error``."""
-        from tools.delegate_tool_registry import _CONTROL_OUTCOMES
+        the shape ``agent.subagents.registry._handle_control_action`` answers: ``note`` or ``error``."""
+        from agent.subagents.registry import _CONTROL_OUTCOMES
 
         status, note, failure = _CONTROL_OUTCOMES[action]
         try:
@@ -214,7 +214,7 @@ class LocalSubagents:
         self._paths: dict = {}
 
     def subagent_rows(self, *, busy):
-        from tools.delegate_tool_registry import _list_payload, list_active_subagents
+        from agent.subagents.registry import _list_payload, list_active_subagents
         parent = getattr(self.cli, "agent", None)
         entries = _list_payload(parent)["subagents"] if parent is not None else []
         # The scoped control-plane snapshot supplies authority and transcript paths; the public
@@ -232,7 +232,7 @@ class LocalSubagents:
 
     def subagent_control(self, action, subagent_id, message=None):
         import json
-        from tools.delegate_tool_registry import _handle_control_action
+        from agent.subagents.registry import _handle_control_action
         return json.loads(_handle_control_action(action, subagent_id, message, getattr(self.cli, "agent", None)))
 
 
@@ -288,7 +288,7 @@ def background_counts():
     if view is not None:
         return {"active_background_processes": view.count_running(),
                 "active_background_subagents": view.active_delegations()}
-    from tools.async_delegation import active_count
+    from agent.subagents.background import active_count
     from tools.process_registry import process_registry as local
     return {"active_background_processes": local.count_running(), "active_background_subagents": active_count()}
 

@@ -13,7 +13,7 @@ import weakref
 
 import pytest
 
-from tools.delegate_tool import (
+from agent.subagents.spawn import (
     _handle_control_action,
     _is_descendant_of,
     _owns_subagent_record,
@@ -176,7 +176,7 @@ def test_steer_closed_acceptance_is_refused():
 
 
 def test_stop_interrupts_owned_child(monkeypatch):
-    import tools.delegate_tool_registry as dt
+    import agent.subagents.registry as dt
 
     parent = _StubParent()
     child = _StubChild(parent)
@@ -196,7 +196,7 @@ def test_stop_interrupts_owned_child(monkeypatch):
 
 
 def test_stop_foreign_child_is_refused(monkeypatch):
-    import tools.delegate_tool_registry as dt
+    import agent.subagents.registry as dt
 
     parent = _StubParent()
     foreign = _StubChild(_StubParent())
@@ -223,7 +223,7 @@ def test_stop_foreign_child_is_refused(monkeypatch):
 
 
 def test_delegate_task_control_action_bypasses_spawn_pause():
-    from tools.delegate_tool import set_spawn_paused
+    from agent.subagents.spawn import set_spawn_paused
 
     parent = _StubParent()
     set_spawn_paused(True)
@@ -264,18 +264,19 @@ def test_empty_tasks_array_with_goal_is_single_task_not_batch_error():
 
 
 class _StubParentWithSession:
-    def __init__(self, session_id: str, session_db=None):
+    def __init__(self, session_id: str, persistence=None):
         self.session_id = session_id
-        self._session_db = session_db
+        self.persistence = persistence
 
 
-class _StubSessionDB:
-    """resolve_resume_session_id lineage: old_id -> tip mapping."""
+class _StubPersistence:
+    """lineage.resolve_resume_target: old_id -> tip mapping."""
 
     def __init__(self, lineage=None):
         self._lineage = dict(lineage or {})
+        self.lineage = self
 
-    def resolve_resume_session_id(self, session_id):
+    def resolve_resume_target(self, session_id):
         return self._lineage.get(session_id, session_id)
 
 
@@ -341,13 +342,13 @@ def test_durable_ownership_does_not_leak_to_foreign_session():
 
 def test_durable_ownership_resolves_compression_lineage():
     """Delegation registered under a pre-compression session id must match
-    the rotated parent whose SessionDB lineage maps old -> new."""
-    db = _StubSessionDB({"sess-old-tip": "sess-new-tip"})
+    the rotated parent whose stored lineage maps old -> new."""
+    persistence = _StubPersistence({"sess-old-tip": "sess-new-tip"})
     child = _StubChild()  # no identity chain at all
     _register(
         "sid-durable-lineage-1", child, owner_agent_session_id="sess-old-tip"
     )
-    rotated_parent = _StubParentWithSession("sess-new-tip", session_db=db)
+    rotated_parent = _StubParentWithSession("sess-new-tip", persistence=persistence)
     try:
         out = json.loads(
             _handle_control_action("list", None, None, rotated_parent)
@@ -679,7 +680,7 @@ def test_attribution_line_uses_owner_task_id(monkeypatch):
     when task_id is a collapsed container key (surface flag on)."""
     import hermes_cli.config as _cfg
     from tools.process_registry import ProcessRegistry
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
 
     monkeypatch.setattr(
         _cfg,
@@ -707,7 +708,7 @@ def test_attribution_line_uses_owner_task_id(monkeypatch):
 
 
 def test_completion_notification_trims_subagent_output_wall():
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
 
     parent = _StubParentWithSession("sess-attr-4")
     child = _StubChild(parent)

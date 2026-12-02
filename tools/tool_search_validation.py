@@ -54,6 +54,37 @@ def _schema_has_external_ref(node: Any) -> bool:
         if key not in _SCHEMA_LITERAL_KEYS)
 
 
+_UPPER_NUMBER_LIMITS = frozenset({"maximum", "exclusiveMaximum"})
+_ABSENT = object()
+
+
+def _schema_value_at(schema: Any, path: Iterable[Any]) -> Any:
+    """The value at a jsonschema error's schema path, or ``_ABSENT`` when the schema has no such node."""
+    node = schema
+    for part in path:
+        in_object = isinstance(node, dict) and part in node
+        in_list = isinstance(node, list) and isinstance(part, int) and 0 <= part < len(node)
+        if not (in_object or in_list):
+            return _ABSENT
+        node = node[part]
+    return node
+
+
+def _handler_applies_the_limit(error: Any, own_parameters: Any) -> bool:
+    """True for a number above its maximum or a list longer than its limit, when the tool's own
+    registered schema states that limit. A direct call sends such a value to the built-in
+    handler, which cuts or refuses it; a call through the bridge gets the same outcome.
+
+    Still refused: a number below its minimum (0 or -1 often means "all" to a model, and a
+    handler may slice or forward it: process_manage's log ``limit=-1`` drops the last line), a
+    list whose length is fixed (``minItems == maxItems``), and a limit only the served schema
+    has (video_generate's duration range), which describes the active backend's API and reaches
+    it unchanged, as an MCP server's would."""
+    upper_limit = error.validator in _UPPER_NUMBER_LIMITS or (
+        error.validator == "maxItems" and error.schema.get("minItems") != error.schema.get("maxItems"))
+    return upper_limit and _schema_value_at(own_parameters, error.absolute_schema_path) == error.validator_value
+
+
 def _validation_path(error: Any) -> str:
     """Format a jsonschema error path as a compact argument path."""
     path = "arguments"
@@ -75,7 +106,8 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
     """Validate ``tool_call`` arguments against the deferred tool's schema. Models invoke
     deferred tools "blind" (schema unseen) and omit required args; without this, the opaque
     downstream failure makes cheap models loop. Required-field probe first, then the same
-    schema-guided coercion normal dispatch applies, then jsonschema on the repaired copy.
+    schema-guided coercion normal dispatch applies, then jsonschema on the repaired copy
+    (a built-in tool's own maximums and list-length limits stay with its handler).
     Missing/malformed schemas, no validator, and external refs all fail OPEN. Returns a JSON
     error string when invalid, ``None`` when the call should dispatch.
 
@@ -121,7 +153,12 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
             return None
         validator_cls = validator_for(validation_schema)
         validator_cls.check_schema(validation_schema)
-        validation_error = best_match(validator_cls(validation_schema).iter_errors(candidate_args))
+        errors = validator_cls(validation_schema).iter_errors(candidate_args)
+        entry = _registry.get_entry(name)
+        if entry is not None and _registry.is_builtin(entry):
+            own_parameters = entry.schema.get("parameters")
+            errors = (error for error in errors if not _handler_applies_the_limit(error, own_parameters))
+        validation_error = best_match(errors)
         if validation_error is None:
             return None
         path = _validation_path(validation_error)

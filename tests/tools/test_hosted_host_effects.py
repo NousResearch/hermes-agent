@@ -28,7 +28,7 @@ host_dir = _conformance_host_dir
 def _remote_execute_code(provider, monkeypatch, payload):
     from tools import approval
     import tools.code_kernel_remote as remote
-    import tools.process_registry as processes
+    from gateway import systemd_scope
     from tools.registry import registry
 
     original = c.RecordingSandboxEnvironment.execute
@@ -38,7 +38,7 @@ def _remote_execute_code(provider, monkeypatch, payload):
         return {"returncode": 0, "output": "OK"} if "command -v python3" in command else result
 
     monkeypatch.setattr(c.RecordingSandboxEnvironment, "execute", execute)
-    monkeypatch.setattr(processes, "_is_supervised_gateway_process", lambda: False)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: False)
     monkeypatch.setattr(approval, "check_execute_code_guard", lambda *a, **k: {"approved": True})
     seen = []
 

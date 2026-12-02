@@ -845,7 +845,7 @@ def my_callback(parent_session_id: str, child_role: str | None,
 | `child_status` | `str` | `"completed"`、`"failed"`、`"interrupted"` 或 `"error"` |
 | `duration_ms` | `int` | 运行子 agent 的挂钟时间，单位毫秒 |
 
-**触发位置：** `tools/delegate_tool.py` 中，`ThreadPoolExecutor.as_completed()` 排空所有子 future 后。触发被编排到父线程，因此 hook 作者无需考虑并发回调执行问题。
+**触发位置：** `agent/subagents/spawn.py` 中，`ThreadPoolExecutor.as_completed()` 排空所有子 future 后。触发被编排到父线程，因此 hook 作者无需考虑并发回调执行问题。
 
 **返回值：** 忽略。
 

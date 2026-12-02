@@ -711,8 +711,13 @@ def resolve_codex_runtime_credentials(
         access_token, source="hermes-auth-store", last_refresh=data.get("last_refresh"))
 
 
-def _is_codex_rate_limit_shaped(code: Any, reason: Any, message: Any) -> bool:
-    """True when persisted pool-entry error metadata describes a 429/quota stop."""
+def _is_codex_rate_limit_shaped(code: Any, reason: Any, message: Any, failure_reason: Any = None) -> bool:
+    """True when persisted pool-entry error metadata describes a 429/quota stop.
+
+    A row the classifier recorded as an auth failure never is, whatever the provider's text says:
+    the quota probe would pre-refresh it and POST the grant a capped 401 just refused to spend."""
+    if failure_reason in ("auth", "auth_permanent"):
+        return False
     reason_l, message_l = str(reason or "").lower(), str(message or "").lower()
     return (
         code == 429
@@ -724,7 +729,7 @@ def _entry_is_rate_limit_exhausted(entry: dict[str, Any]) -> bool:
     """Pool entry frozen by a 429/quota stop (as opposed to an auth failure)."""
     return entry.get("last_status") == "exhausted" and _is_codex_rate_limit_shaped(
         entry.get("last_error_code"), entry.get("last_error_reason"),
-        entry.get("last_error_message"))
+        entry.get("last_error_message"), entry.get("failure_reason"))
 
 
 # Throttle for the live Codex quota probe. It runs on the hot credential-selection path while the

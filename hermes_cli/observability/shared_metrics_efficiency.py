@@ -42,7 +42,7 @@ CACHE_TTL_S = 300.0
 _SPENT_TURNS_KEPT = 64
 _PENDING_OUTPUTS_ATTR = "_shared_metrics_tool_outputs"
 _PENDING_OUTPUTS_MAX = 256
-# The one notice tools/tool_output_truncate.py writes when terminal, execute_code or MCP output was
+# The one notice tools/results.py writes when terminal, execute_code or MCP output was
 # cut down inside the tool, before Hermes ever saw the full text.
 _TOOL_TRUNCATION_NOTICE = re.compile(r"\[[A-Z_ ]{1,32} TRUNCATED - [\d,]{1,20} chars omitted out of ([\d,]{1,20}) total\]")
 _NOTICE_MIN_CHARS = 1_000

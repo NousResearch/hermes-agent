@@ -12,9 +12,10 @@ import weakref
 
 import pytest
 
-from tools.delegate_tool import _register_subagent, _unregister_subagent
-from tools.process_registry import ProcessRegistry, process_registry, _handle_process
-from tools.process_registry_notifications import _process_accounting_lines, format_process_notification
+from agent.subagents.spawn import _register_subagent, _unregister_subagent
+from tools.process_manage_tool import _handle_process
+from tools.process_registry import ProcessRegistry, process_registry
+from agent.completion_notices.rendering import _process_accounting_lines, format_process_notification
 
 
 class _Parent:
@@ -36,8 +37,8 @@ def _register(sid, child):
 @pytest.fixture(autouse=True)
 def _plain_spawn(monkeypatch):
     """Spawn plain children: the systemd-run --user --scope wrapper is irrelevant here and stalls under pytest."""
-    import tools.process_registry as _pr
-    monkeypatch.setattr(_pr, "_SYSTEMD_SCOPE_AVAILABLE", False)
+    from gateway import systemd_scope
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_AVAILABLE", False)
 
 
 @pytest.fixture

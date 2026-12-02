@@ -135,7 +135,7 @@ async def main():
     )
     assert not turns and len(sends) == 1
     # Real async executor/ledger/queue; only child model replaced by a local subprocess.
-    from tools.async_delegation import dispatch_async_delegation, get_durable_delegation
+    from agent.subagents.background import dispatch_async_delegation, get_durable_delegation
     import subprocess
 
     def local_child():

@@ -253,10 +253,10 @@ def test_sequential_tool_interrupt_hides_lifecycle_cancel_detail(tmp_path, monke
 
     monkeypatch.setenv("HERMES_CONCURRENT_TOOL_TIMEOUT_S", "30")
     monkeypatch.setattr(
-        "tools.delegate_tool._build_child_preserving_parent_tools",
+        "agent.subagents.spawn._build_child_preserving_parent_tools",
         lambda **_kwargs: agent,
     )
-    monkeypatch.setattr("tools.delegate_tool._run_child_lifecycle", _run_child)
+    monkeypatch.setattr("agent.subagents.spawn._run_child_lifecycle", _run_child)
     lifecycle = SubagentLifecycleService(
         lambda: SimpleNamespace(
             session_id="parent-lifecycle-cancel-output",

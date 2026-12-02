@@ -13,7 +13,7 @@ import pytest
 from run_agent import AIAgent
 from gateway.session_context import clear_session_vars
 from tools import approval
-from tools.thread_context import propagate_context_to_thread
+from tools.context import propagate_context_to_thread
 
 
 def _call(call_id, command):

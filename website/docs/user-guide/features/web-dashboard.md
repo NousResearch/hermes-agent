@@ -242,6 +242,19 @@ curl -s http://VM_IP:9119/api/status | jq '.auth_required, .auth_providers'
 - `auth_required: true` but no `"basic"` provider → the username/password env vars aren't loaded. Fix those first.
 :::
 
+#### Branding the sign-in pages
+
+Hosted operators can show their own product name and styles on the server-rendered pages (the sign-in page, its notices and the dashboard's browser title) without patching Hermes:
+
+```yaml
+branding:
+  product_name: "Acme Assistant"        # replaces "Hermes Agent" and the sign-in mark
+  dashboard:
+    stylesheet: /assets/acme.css        # same-origin path, linked last in <head>, behind any X-Forwarded-Prefix
+```
+
+Both are empty by default, and the pages are then unchanged. The stylesheet must be a path on the dashboard's own origin (for example a file you add to the web build's `assets/`); other values are ignored.
+
 If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *still* fails to connect after signing in, the issue is past basic setup — grab a fresh `desktop.log` (Settings → Machines → Open logs) plus the dashboard's logs from the same retry window and look for the `/api/ws` close code (4403 = chat WS rejected by the request guard, e.g. Host/peer mismatch; 4401 = the WS ticket didn't authenticate).
 
 #### Dashboard chats run in the gateway (`dashboard.sessions`)

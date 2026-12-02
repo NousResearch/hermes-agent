@@ -979,6 +979,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": ""},  # gateway/webapp_listener.py
+    # Operator branding (hermes_cli/branding.py, #137507). Empty = the defaults, unchanged.
+    "branding": {
+        "product_name": "",  # replaces "Hermes Agent" on the sign-in pages and in the dashboard's browser title
+        "dashboard": {"stylesheet": ""},  # a same-origin path linked last in those pages' <head>, e.g. /assets/acme.css
+    },
     "dashboard": {
         # Visual theme: "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"
         "theme": "default",

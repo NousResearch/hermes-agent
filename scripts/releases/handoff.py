@@ -276,11 +276,11 @@ def _fetch_receipts(receipts: list[dict], root: Path,
             creds, base, bucket = credentials
             r2.download_object(creds, base, bucket, key,
                                root / row["path"], r2.amz_timestamp(),
-                               expected_size=row["size"], expected_sha256=row["sha256"])
+                               expected_size=row["size"], expected_sha256=row["sha256"], ranged=True)
         else:
             assert public_base is not None
             r2.download_public_object(public_base, key, root / row["path"],
-                                      expected_size=row["size"], expected_sha256=row["sha256"])
+                                      expected_size=row["size"], expected_sha256=row["sha256"], ranged=True)
     for receipt in receipts:
         (root / receipt_name(receipt["name"])).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return receipts

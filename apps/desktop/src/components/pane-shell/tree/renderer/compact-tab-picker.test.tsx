@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { TitlebarControls } from '@/app/shell/titlebar-controls'
 import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
@@ -25,6 +26,8 @@ function Host({ topEdge = false }: { topEdge?: boolean }) {
 }
 
 beforeEach(() => {
+  // The tab strip and phone picker are classic-shell controls.
+  $shellChoice.set(false)
   stubResizeObserver()
   stubMenuDomApis()
   vi.stubGlobal('CSS', { escape: (value: string) => value })
@@ -40,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   disposers.splice(0).forEach(dispose => dispose())
   $layoutTree.set(null)
   $narrowViewport.set(false)

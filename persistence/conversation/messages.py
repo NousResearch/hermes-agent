@@ -471,10 +471,13 @@ class MessageRecord:
 
 @dataclass(frozen=True, slots=True)
 class MessageStorageState:
-    """The owning session and visibility of one stored row."""
+    """The owning session and visibility of one stored row. ``superseded`` marks a rewound row that compaction replaced
+    with a rewritten copy (same ``message_uid``, different content; a demoted tool result's stub), so its text left the
+    live transcript rather than being undone."""
 
     session_id: SessionId
     visibility: RowVisibility
+    superseded: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1120,7 +1123,7 @@ class MessageRepository(Protocol):
         ...
 
     def message_storage_state(self, message_id: MessageId) -> Optional[MessageStorageState]:
-        """The owning session and visibility of the row ``message_id`` names in the scope, or ``None``."""
+        """The owning session, visibility and ``superseded`` flag of the row ``message_id`` names in the scope, or ``None``."""
         ...
 
     def latest_row_id(self, session_id: SessionId, *, role: str = "user", offset: int = 0, require_text: bool = True) -> Optional[MessageId]:
@@ -1149,6 +1152,10 @@ class MessageRepository(Protocol):
 
     def has_gateway_input_owner(self, session_id: SessionId, owner: str) -> bool:
         """Whether an unobserved active or compaction-archived ``user`` row of the session carries ``display_metadata.gateway_input_owner == owner``."""
+        ...
+
+    def gateway_input_owner_row(self, session_id: SessionId, owner: str) -> Optional[MessageId]:
+        """The id of the newest unobserved active ``user`` row of the session carrying ``display_metadata.gateway_input_owner == owner``, or ``None``."""
         ...
 
     def latest_conversation_boundary(self, peer: ConversationPeer) -> Optional[int]:

@@ -42,14 +42,22 @@ export type {
   WebhooksResponse,
 } from "./api-webhooks";
 import type {
-  MessagingPlatform,
+  MessagingCatalogInstallResult,
+  MessagingPlatformTestResult,
+  MessagingPlatformsResponse,
+  MessagingPlatformUpdate,
   RelayLinkCode,
   RelayLinkCodeState,
   RelayLinksResponse,
 } from "./api-messaging";
 export type {
+  CatalogMessagingPlatform,
+  MessagingCatalogInstallResult,
   MessagingPlatform,
   MessagingPlatformEnvVar,
+  MessagingPlatformTestResult,
+  MessagingPlatformsResponse,
+  MessagingPlatformUpdate,
   RelayLinkCode,
   RelayLinkCodeState,
   RelayLinkedAccount,
@@ -224,15 +232,10 @@ export async function fetchJSON<T>(
       // Never resolve — the page is about to unload.
       return new Promise<T>(() => {});
     }
-    // Loopback mode: ``_SESSION_TOKEN`` rotates on every server restart
-    // (``hermes update``, ``hermes gateway restart``, etc.). A tab kept
-    // open across the restart holds the OLD token in
-    // ``window.__HERMES_SESSION_TOKEN__`` from the previous HTML render,
-    // so every fetch returns 401. The HTML is served ``Cache-Control:
-    // no-store`` so a reload picks up the freshly-injected token. Trigger
-    // that reload once on the first stale-token 401 — gated mode is
-    // handled above, so reaching here in gated mode means a real
-    // middleware failure that should not reload-loop.
+    // Outside gated mode the session token rotates on every server restart,
+    // so a tab kept open across one holds a stale token and every fetch
+    // returns 401. The HTML is served ``no-store``: reload once to pick up
+    // the fresh token. Gated mode is handled above and never reloads here.
     if (!window.__HERMES_AUTH_REQUIRED__ && !options?.allowUnauthorized) {
       if (attemptDashboardTokenReloadOnce()) {
         return new Promise<T>(() => {});
@@ -240,10 +243,13 @@ export async function fetchJSON<T>(
     }
   }
   if (res.ok) {
-    // Clear the stale-token reload guard: a successful 2xx proves the
-    // current ``window.__HERMES_SESSION_TOKEN__`` is valid, so the next
-    // 401 — if any — should be allowed to trigger its own reload cycle.
-    clearDashboardTokenReloadAttempt();
+    // A 2xx on a page that holds a token re-arms the one-shot reload, so a
+    // later stale-token 401 may reload again. A page served no token (the
+    // gateway's own listener withholds it) must not re-arm: open routes still
+    // answer 2xx there, and every later 401 would reload, forever.
+    if (window.__HERMES_SESSION_TOKEN__) {
+      clearDashboardTokenReloadAttempt();
+    }
   }
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);
@@ -947,10 +953,12 @@ export const api = {
   // Messaging platforms (gateway channels)
   getMessagingPlatforms: () =>
     fetchJSON<MessagingPlatformsResponse>("/api/messaging/platforms"),
-  // `hot_served`: a live multiplexer serving the selected named profile rebuilt its adapters from the
-  // new credentials right away (no gateway restart needed).
+  // Stat-cheap digest of the list above, polled to notice installs made outside this page.
+  getMessagingPlatformsSignature: () =>
+    fetchJSON<{ signature: string }>("/api/messaging/platforms/signature"),
+  // `live.applied` (or `hot_served` from older backends): the running gateway applied the change itself.
   updateMessagingPlatform: (id: string, body: MessagingPlatformUpdate) =>
-    fetchJSON<{ ok: boolean; platform: string; hot_served?: boolean }>(
+    fetchJSON<{ ok: boolean; platform: string; hot_served?: boolean; live?: { applied: boolean; detail?: string; state?: string | null } }>(
       `/api/messaging/platforms/${encodeURIComponent(id)}`,
       {
         method: "PUT",
@@ -970,6 +978,13 @@ export const api = {
       `/api/messaging/relay/${encodeURIComponent(platform)}/accounts/${encodeURIComponent(platformUserId)}`,
       { method: "DELETE" },
     ),
+  // Catalog platform install: can take minutes; a refusal is `ok: false` with the command to run.
+  installMessagingCatalogPlatform: (name: string) =>
+    fetchJSON<MessagingCatalogInstallResult>(`/api/messaging/catalog/${encodeURIComponent(name)}/install`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }),
   testMessagingPlatform: (id: string) =>
     fetchJSON<MessagingPlatformTestResult>(
       `/api/messaging/platforms/${encodeURIComponent(id)}/test`,
@@ -1672,24 +1687,6 @@ export interface McpOAuthFlow {
   authorization_url: string | null;
   error: string | null;
   tools?: Array<{ name: string; description: string }>;
-}
-
-export interface MessagingPlatformsResponse {
-  env_path: string;
-  gateway_start_command: string;
-  platforms: MessagingPlatform[];
-}
-
-export interface MessagingPlatformUpdate {
-  enabled?: boolean;
-  env?: Record<string, string>;
-  clear_env?: string[];
-}
-
-export interface MessagingPlatformTestResult {
-  ok: boolean;
-  state: string;
-  message: string;
 }
 
 export interface PairingUser {

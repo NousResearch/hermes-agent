@@ -254,7 +254,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # ``cd:`` line reads like a sandbox/mount fault at the requested path.
         cwd_error = ""
         if exit_code == 126 and "cd: " in output:
-            from tools.terminal_tool_config import _is_container_backend
+            from terminal_backends.config import _is_container_backend
             env_type = getattr(self.env, "env_type", None)
             hint = ("; for container backends use a path inside the container, e.g. /workspace"
                     if env_type and _is_container_backend(env_type) else "")
@@ -512,7 +512,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
         A/B, while dropping numbers regressed line-referencing."""
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         max_line_length = get_max_line_length()
         # A trailing newline terminates the final line — it does not start a new,
         # empty one. Splitting without dropping it rendered a phantom "<N+1>|"
@@ -529,7 +529,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         host's). A host path under the configured workspace mount is rewritten
         to that container path first, so a Windows drive path is readable
         inside Docker. Must run BEFORE shell escaping — ~ doesn't expand in quotes."""
-        from tools.terminal_tool_config import translate_mounted_host_path
+        from terminal_backends.config import translate_mounted_host_path
         host_root = getattr(self.env, "host_cwd", None)
         container_root = getattr(self.env, "host_cwd_mount", None) or "/workspace"
         translated = translate_mounted_host_path(path, host_root or "", container_root)
@@ -570,7 +570,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         such as regex patterns. Backslash compensation applies only to the
         local Windows argv transport. Serialized shell text stays literal.
         """
-        from tools.environments.local import _IS_WINDOWS, _bash_safe_path
+        from terminal_backends.local import _IS_WINDOWS, _bash_safe_path
 
         if translate_path:
             arg = _bash_safe_path(arg)
@@ -584,7 +584,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         understand the MSYS ``/c/...`` form and Hermes disables MSYS argument
         conversion, so nothing translates it back (→ ``os error 3``). ``C:/Users/x``
         is accepted by every layer. Identical to ``_escape_shell_arg`` off Windows."""
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
         if _IS_WINDOWS and arg:
             arg = _msys_to_windows_path(arg).replace("\\", "/")
         return "'" + arg.replace("'", "'\"'\"'") + "'"
@@ -833,7 +833,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         max_line_length = get_max_line_length()
         truncated_lines = any(len(line) > max_line_length for line in content.split('\n'))
         return ReadResult(
@@ -862,7 +862,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         if self._is_image(path) or has_binary_extension(path):
             return self._read_file_sequential(path, offset, limit)
 
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         line_clamp_bytes = 4 * get_max_line_length() + 1
         end_line = offset + limit - 1
         sentinel = _new_sentinel(_READ_SENTINEL_PREFIX)
@@ -976,7 +976,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         if self._is_image(path):
             return self._image_redirect_result(file_size)
 
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         clamp = 4 * get_max_line_length() + 1
         end_line = offset + limit - 1
 
@@ -1128,7 +1128,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # CHARS than max so the Python clamp in _add_line_numbers would never fire
         # (silent truncation). UTF-8 codepoints are ≤4 bytes, so every over-long
         # line still trips the char clamp, which also drops a boundary-split U+FFFD.
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         line_clamp_bytes = 4 * get_max_line_length() + 1
         end_line = offset + limit - 1
         read_result = self._exec(
@@ -1190,7 +1190,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
                     f"Note: offset {offset} is beyond the end of the file "
                     f"({total_lines} lines total). Retry with offset <= "
                     f"{total_lines}."))
-        from tools.tool_output_limits import get_max_line_length
+        from tools.results import get_max_line_length
         max_line_length = get_max_line_length()
         truncated_lines = any(len(line) > max_line_length for line in read_output.split('\n'))
         return ReadResult(

@@ -23,7 +23,7 @@ from agent.async_utils import consume_detached_task_result
 from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import carry_inbound_dedup, hand_over_held_inbound
-from gateway.restart import is_global_startup_conflict
+from gateway.restart import is_foreign_startup_conflict
 from gateway.run_shutdown import _log_suppressed
 
 logger = logging.getLogger("gateway.run")
@@ -591,7 +591,11 @@ class GatewaySecondaryReconnectMixin:
                         rearm = True  # no adapter yet but it can heal: re-arm the failed load, then retry
                     elif success and self._running:
                         profile_map = self._profile_adapters.setdefault(profile_name, {})
-                        if platform not in profile_map:
+                        # Never publish once superseded: a reconcile that retired this reconnect cancels
+                        # it (an attempt that swallowed the cancel still sees it) or gives the slot away.
+                        slot = ((self._profile_failed_platforms or {}).get(profile_name) or {}).get(platform)
+                        superseded = bool(current_task and current_task.cancelling()) or slot not in (None, current_task)
+                        if platform not in profile_map and not superseded:
                             profile_map[platform] = adapter
                             hand_over_held_inbound(predecessor, adapter)
                             self._sync_voice_mode_state_to_adapter(adapter)
@@ -669,11 +673,12 @@ class GatewaySecondaryReconnectMixin:
         when nothing was built at all (a platform whose creation may still heal)."""
         if not getattr(adapter, "fatal_error_retryable", True):
             return
-        if adapter is not None and is_global_startup_conflict(getattr(adapter, "fatal_error_code", None)):
+        if adapter is not None and is_foreign_startup_conflict(adapter):
             # A live foreign token holder is an ownership conflict, not a blip: park it fatal.
             logger.error(
                 # Park it fatal (like ``duplicate_credential``) instead of retry-storming the token every
-                # backoff (#83183).
+                # backoff (#83183). A holder on our own home (restart race) is exempt: the queued
+                # reconnect takes the lock once it is released (#131875).
                 "[MULTIPLEX] Profile '%s': %s credential is held by another "
                 "gateway (%s) — parked, not retried. %s", profile_name, platform.value,
                 adapter.fatal_error_code, adapter.fatal_error_message or "",
@@ -711,6 +716,7 @@ class GatewaySecondaryReconnectMixin:
             _await_running_then_schedule(),
             name=f"secondary-startup-reconnect:{profile_name}:{platform.value}",
         ))
+        self._startup_secondary_retry_queued = True  # startup must stay up for the handoff (#131875)
         if adapter is not None:  # it owns its bot from the boot sweep on; the handoff passes the hold on
             self._hold_secondary_claims(profile_name, platform, bridge, self._adapter_claims(platform, adapter))
 

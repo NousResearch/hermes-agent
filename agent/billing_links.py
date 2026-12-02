@@ -16,7 +16,7 @@ from utils import base_url_host_matches
 @dataclass
 class BillingBlock:
     """Structured billing-wall descriptor shared across every surface. ``is_nous`` is the routing bit:
-    Nous has an in-app billing surface (Settings → Billing, ``/topup``) preferred over ``billing_url``;
+    Nous has an in-app billing surface (Settings → Billing, ``/billing topup``) preferred over ``billing_url``;
     third-party providers have none, so ``billing_url`` is the deep link needed."""
 
     provider: str

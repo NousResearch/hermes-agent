@@ -47,7 +47,7 @@ def test_liveness_watchdog_exits_past_blocked_side_effects(tmp_path, blocked):
                     threading.Event().wait()
             watchdog.logger.addHandler(BlockedHandler())
         elif blocked == "foreground":
-            import tools.environments.base as base
+            import terminal_backends.environment as base
             base._live_foreground_cond.acquire()
 
         loop = asyncio.new_event_loop()

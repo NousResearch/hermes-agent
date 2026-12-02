@@ -1279,8 +1279,10 @@ def gate(required: list[str], env: dict, run=output) -> None:
 
     When a waivable test job is red, a stable release's gate reads the waivers recorded on
     its claim for this run (scripts/releases/waiver.py) if the workflow names the claim: a
-    waived red then reads as passed. A run with no such red reads nothing, so a green
-    release never depends on that lookup; without a waiver the verdict is unchanged.
+    red caller then reads as passed only when the run's job listing shows every red under it
+    is a waived leg (or its gate, red because of them); an empty listing excuses nothing, and
+    a failed listing fails the gate. A run with no such red reads nothing, so a green release
+    never depends on that lookup; without a waiver the verdict is unchanged.
     """
     observed = json.loads(env["RELEASE_NEEDS"])
     policy = env.get("POLICY") or "stable"
@@ -1291,8 +1293,7 @@ def gate(required: list[str], env: dict, run=output) -> None:
         recorded = waiver.read(env["GITHUB_REPOSITORY"], env["RELEASE_CLAIM_TAG"], env["RELEASE_COMMIT"], run)
         if recorded:
             jobs = waiver.latest_jobs(env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"], run)
-            needs, notes = waiver.apply(observed, recorded, int(env["GITHUB_RUN_ID"]),
-                                        frozenset(name for name, result in jobs.items() if result in waiver.FAILED))
+            needs, notes = waiver.apply(observed, recorded, int(env["GITHUB_RUN_ID"]), jobs)
     summary("\n".join([*(f"- {name}: {observed.get(name, {}).get('result', 'missing')}" for name in required),
                        *(f"- WAIVED {note}" for note in notes)]), env)
     for note in notes:

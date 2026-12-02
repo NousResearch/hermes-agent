@@ -12,7 +12,8 @@ from scripts.releases import lanes as lane_set, stable, waiver
 from scripts.releases.versioning import tag_record
 from tests.scripts.test_release_entrypoint import _claim, git, source as source  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
-LEG = "Install and update E2E / windows: installer-script → hermes-update (v0.22.0) / e2e"
+LEG = "Install and update E2E / windows: installer-script -> hermes-update (v0.22.0 -> HEAD) / e2e"
+GATE = "Install and update E2E / Source matrix gate"
 # The live-system guard refuses a child argv holding the word "update" (as the install-e2e
 # caller's name does), so the git-backed waive test waives a CI job instead.
 CI_JOB = "Full CI pipeline / Python tests / e2e"
@@ -74,7 +75,7 @@ def test_a_waiver_for_a_failed_test_job_makes_the_gate_pass_and_nothing_else(tmp
     with pytest.raises(ValueError, match="candidates-win32-x64=failure"):
         _gate(tmp_path, {"install-e2e": "failure", "candidates-win32-x64": "failure"}, [_waiver()])
     # The rerun of failed jobs turned a sibling leg of the waived caller red: nobody read it.
-    sibling = "Install and update E2E / linux: installer-script -> hermes-update (v0.22.0) / e2e"
+    sibling = "Install and update E2E / linux: installer-script -> hermes-update (v0.22.0 -> HEAD) / install & update"
     with pytest.raises(ValueError, match="install-e2e=failure"):
         _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], failed=(LEG, sibling))
     assert f"NOT waived, a red no waiver names: {sibling}" in (tmp_path / "summary.md").read_text()
@@ -83,25 +84,30 @@ def test_a_waiver_for_a_failed_test_job_makes_the_gate_pass_and_nothing_else(tmp
         _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], commit="d" * 40)
 
 
+def _source_legs(result: str) -> dict[str, str]:
+    """One source leg per OS besides LEG, each concluded ``result``."""
+    return {f"Install and update E2E / {os_name}: installer-script -> installer-script (v0.22.0 -> HEAD) / {job}": result
+            for os_name, job in (("linux", "install & update"), ("macos", "install & update"), ("windows", "e2e"))}
+
+
 def test_waive_refuses_a_build_job_and_a_green_or_absent_job():
     jobs = [{"name": LEG, "conclusion": "failure"},
-            {"name": "Install and update E2E / Source matrix gate", "conclusion": "failure"},
+            {"name": "Install and update E2E / linux: installer-script -> hermes-update (v0.22.0 -> HEAD) / install & update",
+             "conclusion": "failure"},
             {"name": CI_JOB, "conclusion": "success"},
             {"name": "Build signed release candidates (win32-x64) / bundled win32-x64 (sign)", "conclusion": "failure"},
             {"name": "All release acceptance checks pass", "conclusion": "failure"}]
-    with pytest.raises(ValueError, match="not a test job"):
+    with pytest.raises(ValueError, match="not a test leg"):
         waiver.plan(jobs, ["Build signed release candidates (win32-x64) / bundled win32-x64 (sign)"])
-    with pytest.raises(ValueError, match="not a test job"):
+    with pytest.raises(ValueError, match="not a test leg"):
         waiver.plan(jobs, ["All release acceptance checks pass"])
     with pytest.raises(ValueError, match="is success"):
         waiver.plan(jobs, [CI_JOB])
     with pytest.raises(ValueError, match="no job named"):
         waiver.plan(jobs, ["Install and update E2E / windows: nothing"])
-    # Every red of a waived caller must be named, so its rerun cannot hide a red nobody read.
-    with pytest.raises(ValueError, match="Source matrix gate"):
+    # Every red leg of a waived caller must be named, so its rerun cannot hide a red nobody read.
+    with pytest.raises(ValueError, match="other failed legs"):
         waiver.plan(jobs, [LEG])
-    assert waiver.plan(jobs, [LEG, "Install and update E2E / Source matrix gate"]) == {
-        "install-e2e": [LEG, "Install and update E2E / Source matrix gate"]}
 
 
 def _inspect_for(run_status: str, jobs: list[dict]):
@@ -137,7 +143,7 @@ def test_waive_records_the_waiver_on_the_finished_attempt_then_reruns_its_failed
     with pytest.raises(ReleaseRefused, match="waive only after it has finished"):
         waive("0.22.1", [CI_JOB], "runner disk blip", inspect=running, **arguments)
     finished, _calls = _inspect_for("completed", jobs)
-    with pytest.raises(ReleaseRefused, match="not a test job"):
+    with pytest.raises(ReleaseRefused, match="not a test leg"):
         waive("0.22.1", ["Stable release is green"], "x", inspect=finished, **arguments)
     assert executed == [] and "waived-" not in git(source, "ls-remote", "origin", "refs/tags/*")
 
@@ -212,3 +218,40 @@ def test_a_waived_run_that_ends_red_is_green_for_publication_only_while_every_re
     # A red no waiver names keeps it red, and so does a final gate that did not pass.
     assert state({**green, "nix / build": "failure"}) == "burned"
     assert state({**green, "Stable release is green": "failure"}) == "burned"
+
+
+def test_only_an_executed_leg_is_waivable_and_its_lanes_gate_is_excused_only_alongside_it():
+    planner = "Install and update E2E / Expand combinations"
+    needs = {"install-e2e": {"result": "failure"}}
+    # The planner failed, so no OS leg ever ran and the source gate went red.
+    never_ran = {planner: "failure", GATE: "failure", **_source_legs("skipped")}
+    listing = [{"name": name, "conclusion": result} for name, result in never_ran.items()]
+    for name in (planner, GATE):
+        with pytest.raises(ValueError, match="not a test leg"):
+            waiver.plan(listing, [name])
+    forged = _waiver(jobs={"install-e2e": [planner, GATE]})
+    with pytest.raises(ValueError, match="is invalid"):
+        waiver.validate(forged, attempt_ref="rc.1-v0.22.1")
+    excused, notes = waiver.apply(needs, [forged], RUN_ID, never_ran)
+    assert excused["install-e2e"]["result"] == "failure", notes
+
+    # One leg red and the gate red because of it, every OS still tested: naming the leg is enough.
+    ran = {planner: "success", GATE: "failure", LEG: "failure", **_source_legs("success")}
+    assert waiver.plan([{"name": name, "conclusion": result} for name, result in ran.items()], [LEG]) == {
+        "install-e2e": [LEG]}
+    excused, notes = waiver.apply(needs, [_waiver()], RUN_ID, ran)
+    assert excused["install-e2e"]["result"] == "success", notes
+    # The waived leg was the only Windows leg that ran: the gate's Windows coverage is gone.
+    lone = {**ran, **{name: "skipped" for name in _source_legs("") if "/ windows:" in name}}
+    excused, notes = waiver.apply(needs, [_waiver()], RUN_ID, lone)
+    assert excused["install-e2e"]["result"] == "failure" and "no windows source leg passed" in notes[0], notes
+
+
+def test_a_waived_red_caller_needs_a_listed_red_it_names(tmp_path):
+    # The run's job listing shows no failed job: nothing proves the caller's red is the waived leg.
+    with pytest.raises(ValueError, match="install-e2e=failure"):
+        _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], failed=())
+    assert "NOT waived, no failed job is listed under it" in (tmp_path / "summary.md").read_text()
+    # Publication asks the same: a red run whose listing shows no red is not green.
+    assert not waiver.waived_green({"Stable release is green": "success"}, [_waiver()], RUN_ID)
+    assert not waiver.waived_green({}, [_waiver()], RUN_ID)

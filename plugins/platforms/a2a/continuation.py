@@ -44,7 +44,7 @@ def prepare_continuation(adapter, params: dict[str, object], peer: str,
     rec = cast(dict[str, Any], rec)
     if retry:
         return None, {"task_id": task_id, "context_id": rec["context_id"], "future": future,
-                      "created_iso": rec["created_iso"]}
+                      "created_iso": rec["created_iso"], "initial_snapshot": rec}
     input_id = "a2a-msg:" + hashlib.sha256(
         f'{rec["context_id"]}\0{message.get("messageId", rec["attempt_id"])}'.encode()).hexdigest()
     security.audit("inbound", peer, task_id, text)

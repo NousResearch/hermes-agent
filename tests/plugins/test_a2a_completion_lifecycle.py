@@ -298,6 +298,20 @@ def test_cancel_reply_and_shutdown_have_one_winner(adapter, monkeypatch):
     assert adapter.tasks.get("t") == rec
 
 
+def test_cancel_response_matches_committed_snapshot(adapter, monkeypatch):
+    clock = ["created"]
+    monkeypatch.setattr(protocol, "now_iso", lambda: clock[0])
+    adapter.tasks.create("t", "c", "peer")
+    clock[0] = "settled"
+    try:
+        canceled = adapter._rpc_tasks_cancel(1, {"id": "t"})["result"]
+        fetched = adapter._rpc_tasks_get(1, {"id": "t"})["result"]
+        assert canceled == fetched
+        assert canceled["status"]["timestamp"] == "settled"
+    finally:
+        asyncio.run(adapter.disconnect())
+
+
 def test_cancelled_turn_cannot_deliver_to_next_task(adapter):
     for tid in ("first", "second"):
         adapter.tasks.create(tid, "c", "peer")
@@ -357,14 +371,57 @@ def test_forwarded_nonblocking_uses_owner_admission(adapter, monkeypatch: pytest
         try:
             result = await asyncio.to_thread(adapter._rpc_message_send, 1, params(returnImmediately=True), "peer", agent)
             task = result["result"]
-            assert task["status"]["state"] == protocol.STATE_WORKING
+            assert task["status"]["state"] in (protocol.STATE_SUBMITTED, protocol.STATE_WORKING)
             await async_wait_until(lambda: bool(entered), timeout=5)
+            stored = adapter._rpc_tasks_get(1, {"id": task["id"]}, agent)["result"]
+            assert stored["status"]["state"] == protocol.STATE_WORKING
             release.set()
             await async_wait_until(lambda: adapter.tasks.get(task["id"], "dev", "dev")["reply"] == "owner result", timeout=5)
             assert entered[0].startswith("a2a-msg:")
         finally:
             release.set()
             await adapter.disconnect()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_unexpected_forward_failure_settles_and_releases_observer(adapter, monkeypatch, connected):
+    calls = []
+    finished = threading.Event()
+    original_dispatch = adapter._dispatch_forward
+    agent = {"slug": "dev", "tenant": "dev", "profile": "dev", "local": False}
+
+    async def fail(*args, **kwargs):
+        calls.append(kwargs["input_id"])
+        raise RuntimeError("unexpected forwarding failure")
+
+    async def dispatch(*args):
+        try:
+            await original_dispatch(*args)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(adapter, "_forward_to_profile_async", fail)
+    monkeypatch.setattr(adapter, "_dispatch_forward", dispatch)
+
+    async def run():
+        if connected:
+            assert await adapter.connect()
+        try:
+            result = await asyncio.to_thread(adapter._rpc_message_send, 1, params(returnImmediately=True), "peer", agent)
+            if connected:
+                assert await asyncio.to_thread(finished.wait, 5)
+            task_id = result["result"]["id"]
+            stored = adapter._rpc_tasks_get(1, {"id": task_id}, agent)["result"]
+            assert stored["status"]["state"] == protocol.STATE_FAILED
+            assert task_id not in adapter._owned_tasks and task_id not in adapter._pending
+            assert not adapter._completion_io._reserved
+            assert len(calls) == 1
+        finally:
+            await adapter.disconnect()
+        records = protocol.load_conversation(stored["contextId"], limit=0)
+        assert any(record["task_id"] == task_id and "unverified" in record["text"] for record in records)
 
     asyncio.run(run())
 

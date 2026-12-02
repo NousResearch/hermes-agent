@@ -317,6 +317,17 @@ class Metrics:
 metrics = Metrics()
 
 
+class AttemptOutcome(tuple[str, str]):
+    """An attempt's outcome remains available after the task is evicted."""
+
+    snapshot: dict[str, Any]
+
+    def __new__(cls, snapshot: dict[str, Any]) -> AttemptOutcome:
+        outcome = super().__new__(cls, (snapshot["state"], snapshot["reply"]))
+        outcome.snapshot = dict(snapshot)
+        return outcome
+
+
 class TaskStore:
     """In-memory A2A tasks, kept after completion for tasks/get. Records carry agent slug +
     tenant; readers pass a scope and get not-found outside it (spec authz rule)."""
@@ -450,6 +461,14 @@ class TaskStore:
         with self._lock:
             return dict(rec) if (rec := self._scoped(task_id, agent_slug, tenant)) else None
 
+    def handoff_forward(self, task_id: str, attempt_id: str) -> bool:
+        with self._lock:
+            rec = self._tasks.get(task_id)
+            if not rec or rec["attempt_id"] != attempt_id or rec["state"] in OBSERVABLE_OUTCOMES:
+                return False
+            rec.update(state=STATE_WORKING, status_iso=now_iso())
+            return True
+
     def complete(self, task_id: str, state: str, reply: str = "", *, consume_push: bool = False,
                  record_outcome=None, attempt_id=None, expired_only=False) -> Optional[dict]:
         """Store a terminal/interrupted outcome once; cancellation can end an interrupted task."""
@@ -480,12 +499,25 @@ class TaskStore:
             queued()
         for fut in watchers:
             if not fut.done():
-                fut.set_result((state, reply))
+                fut.set_result(AttemptOutcome(out))
         return out
 
     def watch(self, task_id: str, agent_slug=None, tenant=None) -> Optional[Future]:
         observation = self.watch_snapshot(task_id, agent_slug, tenant)
         return observation[1] if observation else None
+
+    def admit_initial(self, task_id: str, admit) -> Future | dict | None:
+        with self._lock:
+            rec = self._tasks.get(task_id)
+            if rec is None:
+                return None
+            if rec["state"] in OBSERVABLE_OUTCOMES:
+                return dict(rec)
+            future = Future()
+            if not admit(future):
+                return None
+            self._watchers.setdefault(task_id, []).append(future)
+            return future
 
     def watch_snapshot(self, task_id: str, agent_slug=None, tenant=None) -> Optional[tuple[dict, Future]]:
         with self._lock:
@@ -496,7 +528,7 @@ class TaskStore:
             if rec["state"] not in OBSERVABLE_OUTCOMES:
                 self._watchers.setdefault(task_id, []).append(fut)
         if snapshot["state"] in OBSERVABLE_OUTCOMES:
-            fut.set_result((snapshot["state"], snapshot.get("reply", "")))
+            fut.set_result(AttemptOutcome(snapshot))
         return snapshot, fut
 
     def unwatch(self, task_id: str, future: Future) -> None:

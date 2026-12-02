@@ -532,3 +532,27 @@ def test_doctor_ci_reports_a_declared_extra_whose_dependency_is_missing(tmp_path
     assert exit_code("hermes-doctor-core[http2]<2") == 1
     assert "hermes-doctor-core[http2]<2" in capsys.readouterr().out  # named with its extra
     assert exit_code("hermes-doctor-core[all]<2") == 1  # an extra that pulls in another of its extras
+
+
+def test_doctor_ends_a_cycle_between_two_distributions_extras(tmp_path: Path, monkeypatch) -> None:
+    """``alpha[x]`` needs ``beta[y]``, which needs ``alpha[x]`` back: the check ends the cycle and
+    still finds the one requirement neither has installed."""
+    from hermes_cli.plugin_dev import doctor_plugin
+
+    site = tmp_path / "site"
+    for name, requires in (("hermes-cycle-alpha", "hermes-cycle-beta[y]; extra == 'x'"),
+                           ("hermes-cycle-beta", "hermes-cycle-alpha[x]; extra == 'y'\n"
+                                                 "Requires-Dist: hermes-cycle-absent; extra == 'y'")):
+        info = site / f"{name.replace('-', '_')}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\nRequires-Dist: {requires}\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(site))
+    (tmp_path / "plugin.yaml").write_text(
+        "name: cycle\npython_dependencies: ['hermes-cycle-alpha[x]<2']\n", encoding="utf-8")
+    (tmp_path / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
+
+    report = doctor_plugin(tmp_path)
+
+    assert not report.ok, report.format_text()
+    assert "hermes-cycle-alpha[x]<2" in report.format_text()

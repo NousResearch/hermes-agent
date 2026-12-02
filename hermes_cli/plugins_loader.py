@@ -211,7 +211,12 @@ def _dist_name(req: str) -> str:
 def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool]:
     """Best-effort probe: a distribution the requirement accepts is installed (on ``path`` when given,
     else this process's ``sys.path``); ``None`` when unprobeable. The version counts: a running
-    process holding ``x 1.2`` cannot serve a plugin that now requires ``x>=1.3``."""
+    process holding ``x 1.2`` cannot serve a plugin that now requires ``x>=1.3``. So do its extras:
+    ``httpcore[http2]`` with ``h2`` absent fails the plugin's imports just the same."""
+    return _requirement_installed(req, path, set())
+
+
+def _requirement_installed(req: str, path: Optional[list[str]], walked: set[tuple[str, str]]) -> Optional[bool]:
     dist = _dist_name(req)
     if not dist:
         return None
@@ -224,41 +229,40 @@ def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool
         return False
     try:
         from packaging.requirements import Requirement
+        from packaging.utils import canonicalize_name
         parsed = Requirement(req)
         if not parsed.specifier.contains(found.version, prereleases=True):
             return False
     except (ImportError, ValueError):  # no packaging, or an unparseable requirement/version: presence decides
         return True
-    return _extras_installed(found, parsed.extras, path)
+    for extra in sorted(parsed.extras):
+        # *walked* ends cycles between extras, within one distribution or across several
+        # (``alpha[x]`` -> ``beta[y]`` -> ``alpha[x]``), as ``pm.nix_admission._unmet`` does.
+        edge = (canonicalize_name(parsed.name), canonicalize_name(extra))
+        if edge in walked:
+            continue
+        walked.add(edge)
+        if any(_requirement_installed(dep, path, walked) is False for dep in _extra_requirements(found, extra)):
+            return False
+    return True
 
 
-def _extras_installed(found: importlib.metadata.Distribution, extras: set[str],
-                      path: Optional[list[str]]) -> bool:
-    """Whether every requirement the declared ``extras`` activate (``httpcore[http2]`` brings ``h2``)
-    is installed too: the base distribution alone leaves the extra's imports failing. Only what the
-    extra adds is read (the marker holds with the extra, not without it); the distribution's own base
-    requirements were the installer's job."""
+def _extra_requirements(found: importlib.metadata.Distribution, extra: str) -> list[str]:
+    """What ``found`` requires only for ``extra`` (the marker holds with it, not without it), as
+    requirement strings without their marker; its base requirements were the installer's job."""
     from packaging.requirements import InvalidRequirement, Requirement
-    from packaging.utils import canonicalize_name
 
-    def added(extras: set[str]) -> list[Requirement]:
-        deps = []
-        for line in found.requires or ():
-            try:
-                dep = Requirement(line)
-                if dep.marker is not None and not dep.marker.evaluate({"extra": ""}) and any(
-                        dep.marker.evaluate({"extra": extra}) for extra in extras):
-                    deps.append(dep)
-            except (InvalidRequirement, ValueError, KeyError):
-                continue
-        return deps
-
-    # A self-reference (``pkg[all]`` lists ``pkg[http2]``) widens the extras instead of recursing.
-    own, closed = canonicalize_name(found.metadata["Name"] or ""), set(extras)
-    while grown := {e for dep in added(closed) if canonicalize_name(dep.name) == own for e in dep.extras} - closed:
-        closed |= grown
-    return all(_dist_installed(str(dep).split(";", 1)[0], path) is not False
-               for dep in added(closed) if canonicalize_name(dep.name) != own)
+    wanted = []
+    for line in found.requires or ():
+        try:
+            dep = Requirement(line)
+            if dep.marker is not None and dep.marker.evaluate({"extra": extra}) \
+                    and not dep.marker.evaluate({"extra": ""}):
+                dep.marker = None
+                wanted.append(str(dep))
+        except (InvalidRequirement, ValueError, KeyError):
+            continue
+    return wanted
 
 
 def missing_python_dependencies(manifest: Any) -> list[str]:

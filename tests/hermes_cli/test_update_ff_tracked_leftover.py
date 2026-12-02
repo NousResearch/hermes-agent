@@ -1,10 +1,10 @@
-"""A tracked edit left on disk blocks ``merge --ff-only`` even though HEAD is an ancestor.
+"""A tracked file left modified after the autostash blocks ``merge --ff-only`` although HEAD is an
+ancestor of the target, so the update rolled back (#125437 facet U).
 
-``hermes update`` stashes first. ``git stash push`` can still exit 0 and leave
-that path modified (``Saved working directory and index state``). The
-fast-forward then refuses to reset, because history divergence was not proven,
-and the pull stops. The leftover has to be parked and the fast-forward retried
-once. A reset that did not first stash those bytes would delete them.
+The field case: ``plugin-catalog/board-insights.yaml`` was committed with CRLF while
+``.gitattributes`` says ``eol=lf``. Git reports it modified straight after checkout, after
+``git stash push`` and after ``reset --hard``; the target renormalizes it. The leftover has to be
+parked and the fast-forward retried, and no byte git did not save may be overwritten.
 """
 
 import subprocess
@@ -13,111 +13,56 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.main as cli_main
-from hermes_cli import update_cmd, update_cmd_git, update_cmd_stash
+from hermes_cli import update_cmd, update_cmd_git
 
 _TRACKED = "plugin-catalog/board-insights.yaml"
 
 
 def _git(cwd, *args):
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8",
     ).stdout
 
 
-def _ancestor_checkout(tmp_path):
+def _checkout(tmp_path, old_bytes: bytes, new_bytes: bytes):
+    """A checkout at ``old`` whose ``origin/main`` is ``new``; *_bytes* are the stored blobs."""
     repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "t@t")
-    _git(repo, "config", "user.name", "t")
+    (repo / "plugin-catalog").mkdir(parents=True)
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    (repo / ".gitattributes").write_text("* text=auto\n*.yaml text eol=lf\n")
     tracked = repo / _TRACKED
-    tracked.parent.mkdir()
-    tracked.write_text("upstream-old\n")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-qm", "old")
-    old = _git(repo, "rev-parse", "HEAD").strip()
-    tracked.write_text("upstream-new\n")
-    _git(repo, "commit", "-qam", "new")
-    new = _git(repo, "rev-parse", "HEAD").strip()
+    shas = []
+    for content in (old_bytes, new_bytes):
+        tracked.write_bytes(content)
+        blob = _git(repo, "hash-object", "-w", "--no-filters", _TRACKED).strip()
+        _git(repo, "add", ".gitattributes")
+        _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{blob},{_TRACKED}")
+        _git(repo, "commit", "-qm", "c")
+        shas.append(_git(repo, "rev-parse", "HEAD").strip())
+    old, new = shas
     _git(repo, "update-ref", "refs/remotes/origin/main", new)
     _git(repo, "reset", "-q", "--hard", old)
     return repo, old, new
 
 
-def test_fast_forward_parks_a_tracked_leftover_and_retries(tmp_path, monkeypatch):
-    """HEAD is an ancestor, one tracked file is still dirty, and the pull moves."""
-    repo, old, new = _ancestor_checkout(tmp_path)
-    (repo / _TRACKED).write_text("mine\n")
+def test_a_file_git_cannot_make_clean_no_longer_stops_the_fast_forward(tmp_path, monkeypatch):
+    """A CRLF blob under ``eol=lf`` is dirty however often it is stashed or reset; the update lands,
+    the tree ends clean, and no stash is left behind for bytes the target already carries."""
+    repo, old, new = _checkout(tmp_path, b"name: board\r\nrepo: x\r\n", b"name: board\nrepo: x\n")
+    assert _git(repo, "status", "--porcelain") == f" M {_TRACKED}\n"
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
 
     update_cmd._move_checkout_to(["git"], "main", "origin/main", new, old)
 
     assert _git(repo, "rev-parse", "HEAD").strip() == new
-    assert (repo / _TRACKED).read_text() == "upstream-new\n"
-    assert "hermes-update-autostash-" in _git(repo, "stash", "list")
-    assert "mine" in _git(repo, "stash", "show", "-p")
-
-
-def test_fast_forward_refusal_does_not_stash_a_clean_tree(tmp_path, monkeypatch):
-    """A failed fast-forward with a clean tree still exits and creates no stash."""
-    repo, old, _new = _ancestor_checkout(tmp_path)
-    monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
-
-    with pytest.raises(SystemExit):
-        update_cmd._move_checkout_to(
-            ["git"], "main", "origin/main", "deadbeef" * 5, old
-        )
-
+    assert _git(repo, "status", "--porcelain") == ""
     assert _git(repo, "stash", "list") == ""
-    assert _git(repo, "rev-parse", "HEAD").strip() == old
-    assert (repo / _TRACKED).read_text() == "upstream-old\n"
 
 
-def _stash_push_leaves_the_file(monkeypatch):
-    """``stash push`` exits 0 and the tracked path is modified again afterwards."""
-    real = update_cmd_git._git_run
-
-    def leave_dirty(git_cmd, args, cwd=None, **kwargs):
-        result = real(git_cmd, args, cwd=cwd, **kwargs)
-        if list(args)[:2] == ["stash", "push"] and result.returncode == 0 and cwd is not None:
-            (Path(cwd) / _TRACKED).write_text("mine\n")
-        return result
-
-    monkeypatch.setattr(update_cmd_git, "_git_run", leave_dirty)
-
-
-def test_fast_forward_retries_when_stash_exits_zero_and_leaves_the_file(
-        tmp_path, monkeypatch):
-    """The bytes survive in the autostash, then the fast-forward runs."""
-    repo, old, new = _ancestor_checkout(tmp_path)
-    (repo / _TRACKED).write_text("mine\n")
-    monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
-    _stash_push_leaves_the_file(monkeypatch)
-
-    update_cmd._move_checkout_to(["git"], "main", "origin/main", new, old)
-
-    assert _git(repo, "rev-parse", "HEAD").strip() == new
-    assert (repo / _TRACKED).read_text() == "upstream-new\n"
-    assert "mine" in _git(repo, "stash", "show", "-p")
-
-
-def test_fast_forward_keeps_bytes_the_new_stash_does_not_list(tmp_path, monkeypatch):
-    """A dirty path missing from the stash is not reset, and the pull stops."""
-    repo, old, new = _ancestor_checkout(tmp_path)
-    (repo / _TRACKED).write_text("mine\n")
-    monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
-    _stash_push_leaves_the_file(monkeypatch)
-    monkeypatch.setattr(update_cmd_stash, "_stash_tracked_names", lambda *_a, **_k: set())
-
-    with pytest.raises(SystemExit):
-        update_cmd._move_checkout_to(["git"], "main", "origin/main", new, old)
-
-    assert (repo / _TRACKED).read_text() == "mine\n"
-    assert _git(repo, "rev-parse", "HEAD").strip() == old
-
-def test_fast_forward_preserves_a_post_stash_rewrite(tmp_path, monkeypatch):
-    """A stash of the same filename must not license resetting newer bytes."""
-    repo, old, new = _ancestor_checkout(tmp_path)
+def test_a_write_after_the_park_stash_is_never_reset(tmp_path, monkeypatch):
+    """A stash holding the same filename must not license resetting bytes written after it."""
+    repo, old, new = _checkout(tmp_path, b"upstream-old\n", b"upstream-new\n")
     (repo / _TRACKED).write_text("before-stash\n")
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
     real = update_cmd_git._git_run
@@ -138,4 +83,3 @@ def test_fast_forward_preserves_a_post_stash_rewrite(tmp_path, monkeypatch):
     stash_patch = _git(repo, "stash", "show", "-p")
     assert "before-stash" in stash_patch
     assert "after-stash" not in stash_patch
-

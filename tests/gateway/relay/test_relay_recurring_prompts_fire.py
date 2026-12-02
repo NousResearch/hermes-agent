@@ -118,25 +118,24 @@ async def test_loop_wakeup_fires_through_the_relay_fronting_the_routes_platform(
 
 @pytest.mark.asyncio
 async def test_heartbeat_set_before_any_message_fires_once_due(tmp_path, monkeypatch):
-    from hermes_cli.heartbeat import HeartbeatManager, save_heartbeat
+    """A /heartbeat (now ``/loop … --later --forever``) set before any ordinary message fires once due."""
+    from hermes_cli.loops import LoopManager, list_active_loops, save_loop
 
     turns = []
     async with _connector_server() as served, \
             _relay_only_gateway(tmp_path, monkeypatch, turns, served) as (runner, connector, send):
-        await send('m-1', '/heartbeat every 1m HEARTBEAT_FIRST')
-        await async_wait_until(lambda: any('Heartbeat set' in str(r)
+        await send('m-1', '/loop 1m HEARTBEAT_FIRST --later --forever')
+        await async_wait_until(lambda: any('Loop set' in str(r)
                                            for r in connector.replies('relay-chat')),
-                               timeout=20, what='/heartbeat answered')
+                               timeout=20, what='/loop answered')
         assert turns == []  # only a command so far: nothing committed on the route
-        entry = next(e for e in runner.session_store.list_sessions() if e.origin and e.origin.chat_id == 'relay-chat')
-        state = HeartbeatManager(entry.session_id).state
-        state.created_at = time.time() - 120  # one interval has elapsed
-        save_heartbeat(entry.session_id, state)
-        source = runner._restored_source(entry)
-        await runner._heartbeat_poll_once({entry.session_key: (source, entry.session_id)})
+        [(sid, state)] = list_active_loops()
+        state.next_due_at = time.time() - 1  # one interval has elapsed
+        save_loop(sid, state)
+        await runner._loop_wakeup_fire_one(sid, state, time.time(), set())
         await async_wait_until(lambda: any('HEARTBEAT_FIRST' in t for t in turns), timeout=20,
                                what='the due heartbeat ran as a turn')
-        assert HeartbeatManager(entry.session_id).state.fire_count == 1
+        assert LoopManager(sid).state.ticks_fired == 1
 
 
 @pytest.mark.asyncio
@@ -172,20 +171,19 @@ async def test_saved_prompts_stop_firing_once_their_sender_leaves_the_allowlist(
     as internal turns, which skip the inbound allowlist. A sender the operator removed after saving
     them must not keep starting turns; an allowed sender's still fire. The chat is made a native one
     (no Relay delivery marker), whose access the gateway's own allowlist decides."""
-    from hermes_cli.heartbeat import HeartbeatManager, save_heartbeat
+    from hermes_cli.heartbeat import HeartbeatManager, HeartbeatState, save_heartbeat
     from hermes_cli.loops import list_active_loops, save_loop
 
     monkeypatch.setenv('GATEWAY_ALLOWED_USERS', 'relay-user')
     turns = []
     async with _connector_server() as served, \
             _relay_only_gateway(tmp_path, monkeypatch, turns, served) as (runner, connector, send):
-        await send('m-1', '/heartbeat every 1m HEARTBEAT_AFTER_REMOVAL')
-        await async_wait_until(lambda: any('Heartbeat set' in str(r) for r in connector.replies('relay-chat')),
-                               timeout=20, what='/heartbeat answered')
         await send('m-2', '/loop 30s LOOP_AFTER_REMOVAL')
         await async_wait_until(lambda: any('Loop set' in str(r) for r in connector.replies('relay-chat')),
                                timeout=20, what='/loop answered')
         entry = next(e for e in runner.session_store.list_sessions() if e.origin and e.origin.chat_id == 'relay-chat')
+        # A heartbeat saved before /heartbeat retired (its row as that command wrote it) keeps its engine.
+        save_heartbeat(entry.session_id, HeartbeatState(prompt='HEARTBEAT_AFTER_REMOVAL', interval_seconds=60))
         entry.origin.delivered_via_upstream_relay = False
 
         async def tick():

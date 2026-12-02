@@ -1,8 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { en } from '@/i18n/en'
-import { fr } from '@/i18n/fr'
+import { resolveTranslations } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { toChatMessages } from '@/lib/chat-messages'
 import { rememberDesktopCommandsCatalog, resolveDesktopCommand } from '@/lib/desktop-slash-commands'
@@ -41,7 +40,8 @@ vi.mock('@/store/gateway', async importOriginal => ({
   requestGatewayForAgent: vi.fn()
 }))
 
-const copy = en.promptNotices.desktopCommands
+// The wording the active shell renders (the redesign by default).
+const copy = resolveTranslations('en').promptNotices.desktopCommands
 
 type Responder = (method: string, params?: Record<string, unknown>) => unknown
 
@@ -382,8 +382,8 @@ describe('/history', () => {
     expect(callsOf(requestGateway, 'session.resume')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
     const text = renderedText(handle)
-    expect(text).toContain('You: first question')
-    expect(text).toContain('Hermes: first answer')
+    expect(text).toContain(`${copy.historyYou}: first question`)
+    expect(text).toContain(`${copy.historyHermes}: first answer`)
     expect(text).not.toContain('tool noise')
   })
 
@@ -396,10 +396,10 @@ describe('/history', () => {
       { role: 'assistant', content: 'VISIBLE ANSWER', row_id: 5 }
     ] as never)
 
-    expect(history).toContain('You: ARCHIVED QUESTION')
-    expect(history).toContain('Hermes: ARCHIVED ANSWER')
-    expect(history).toContain('You: /skill question')
-    expect(history).toContain('Hermes: VISIBLE ANSWER')
+    expect(history).toContain(`${copy.historyYou}: ARCHIVED QUESTION`)
+    expect(history).toContain(`${copy.historyHermes}: ARCHIVED ANSWER`)
+    expect(history).toContain(`${copy.historyYou}: /skill question`)
+    expect(history).toContain(`${copy.historyHermes}: VISIBLE ANSWER`)
     expect(history).not.toContain('MODEL ONLY')
   })
 })
@@ -564,6 +564,99 @@ describe('retired command names', () => {
   )
 })
 
+describe('folded command names', () => {
+  // The current backend's catalog: the old spellings are retired, their new forms are live.
+  const FOLDED_CATALOG = {
+    canon: { '/billing': '/billing', '/pet': '/pet', '/help': '/help' },
+    commands: { '/billing': { argument_mode: 'mixed' as const, desktop: null } },
+    retired: {
+      '/topup': '`/topup` is now `/billing topup`.',
+      '/subscription': '`/subscription` is now `/billing upgrade`.',
+      '/hatch': '`/hatch` is now `/pet hatch`.',
+      '/generate-pet': '`/generate-pet` is now `/pet hatch`.',
+      '/commands': '`/commands` is now `/help`.'
+    }
+  }
+
+  afterEach(() => rememberDesktopCommandsCatalog(undefined))
+
+  it.each(['/topup', '/subscription', '/hatch a cyber fox', '/generate-pet', '/commands'])(
+    'answers a typed %s with the catalog notice and runs nothing',
+    async typed => {
+      const { $petGenerateOpen } = await import('@/store/pet-generate')
+      $petGenerateOpen.set(false)
+      rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
+      const requestGateway = gateway(() => undefined)
+      const handle = await mount(requestGateway)
+
+      await handle.submitText(typed)
+
+      expect(renderedText(handle)).toMatch(/is now `\/(billing topup|billing upgrade|pet hatch|help)`\./)
+      expect($petGenerateOpen.get()).toBe(false)
+
+      for (const method of ['slash.exec', 'command.dispatch', 'prompt.submit']) {
+        expect(callsOf(requestGateway, method)).toEqual([])
+      }
+    }
+  )
+
+  it('runs /billing topup on the owner', async () => {
+    rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/billing topup')
+
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([expect.objectContaining({ command: 'billing topup' })])
+  })
+
+  it.each(['/hatch a cyber fox', '/generate-pet a cyber fox'])(
+    'opens the pet generator for %s when the catalog predates `retired` (older backend)',
+    async typed => {
+      const { $petGenInput, $petGenerateOpen } = await import('@/store/pet-generate')
+      $petGenerateOpen.set(false)
+      rememberDesktopCommandsCatalog(
+        { canon: { '/hatch': '/hatch', '/generate-pet': '/hatch' }, commands: { '/hatch': { desktop: null } } },
+        RUNTIME_SESSION_ID
+      )
+      const requestGateway = gateway(() => undefined)
+      const handle = await mount(requestGateway)
+
+      await handle.submitText(typed)
+
+      expect($petGenerateOpen.get()).toBe(true)
+      expect($petGenInput.get()).toBe('a cyber fox')
+      expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    }
+  )
+
+  it('sends /hatch to the backend when the session has no loaded catalog', async () => {
+    const { $petGenerateOpen } = await import('@/store/pet-generate')
+    $petGenerateOpen.set(false)
+    const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'answered' } : undefined))
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/hatch a cyber fox')
+
+    expect($petGenerateOpen.get()).toBe(false)
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([expect.objectContaining({ command: 'hatch a cyber fox' })])
+  })
+
+  it('opens the pet generator for /pet hatch, seeding the typed description', async () => {
+    const { $petGenInput, $petGenerateOpen } = await import('@/store/pet-generate')
+    $petGenerateOpen.set(false)
+    rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/pet hatch a cyber fox')
+
+    expect($petGenerateOpen.get()).toBe(true)
+    expect($petGenInput.get()).toBe('a cyber fox')
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+  })
+})
+
 describe('/backup on the desktop', () => {
   // The registry's desktop slice of /backup; slash.exec refuses the family (cli_only).
   const offered = resolveDesktopCommand('/backup')?.desktopSubcommands ?? []
@@ -705,6 +798,27 @@ describe('a command name typed with the other separator', () => {
     ])
   })
 
+  it.each(['/my_tool', '/my-tool'])('submits %s as typed when both separator spellings are registered', async typed => {
+    rememberDesktopCommandsCatalog(
+      {
+        canon: { '/my-tool': '/my-tool', '/my_tool': '/my_tool' },
+        commands: {
+          '/my-tool': { argument_mode: 'text', desktop: null },
+          '/my_tool': { argument_mode: 'text', desktop: null }
+        }
+      },
+      RUNTIME_SESSION_ID
+    )
+    const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'ran' } : undefined))
+    const handle = await mount(requestGateway)
+
+    await handle.submitText(`${typed} x`)
+
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([
+      { session_id: RUNTIME_SESSION_ID, command: `${typed.slice(1)} x` }
+    ])
+  })
+
   it("submits the spelling the session's own catalog registered, not another profile's", async () => {
     remember('/foo_bar')
     // Another profile's composer loaded its catalog last.
@@ -752,7 +866,7 @@ describe('desktop command notices follow the app language', () => {
     await handle.submitText('/history')
 
     const text = renderedText(handle)
-    const fr_ = fr.promptNotices.desktopCommands
+    const fr_ = resolveTranslations('fr').promptNotices.desktopCommands
     expect(fr_.timestampsOff).not.toBe(copy.timestampsOff)
     expect(text).toContain(fr_.timestampsOff)
     expect(text).toContain(fr_.rollbackUsage)

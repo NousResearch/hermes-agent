@@ -163,15 +163,28 @@ def _checkout_refusal(project_env: Path, home: Optional[Path] = None) -> Optiona
             "after the home's) and overrides config.yaml: remove it there, then run this again")
 
 
+def _assigned_name(line: str) -> str:
+    """The name one ``.env`` line assigns (``KEY=``, ``export KEY=``, ``KEY = ``), or ``""``. Reads the
+    name only, so a line that opens a quoted multi-line value still names its key."""
+    stripped = line.strip()
+    if stripped.startswith("#"):
+        return ""
+    if stripped.startswith("export "):
+        stripped = stripped[len("export "):].lstrip()
+    name, sep, _value = stripped.partition("=")
+    return name.strip() if sep else ""
+
+
 def _case_variant_refusal(env_files, *, is_windows: Optional[bool] = None) -> Optional[str]:
     """On Windows, why a line in one of *env_files* or in the administrator-managed ``.env`` (loaded last,
     with override) would still override the new sign-in, or None: its key is a :data:`SHADOWING_ENV` name in
     another case (``hermes_dashboard_basic_auth_password``), which Windows reads as that name, and which the
     rest of this command (exact names) neither removes nor judges. Names the file, line and key as spelled,
-    never the value. Lines are read one at a time with the ``.env`` tokenizer ``load_env`` uses, so a
-    look-alike line inside a quoted multi-line value counts too: the refusal is safe. Off Windows
-    (*is_windows* defaults to this host) such a key is another variable."""
-    from agent.secret_scope import _decode_env_bytes, _parse_env_text
+    never the value. Each line is read on its own for the name it assigns, so a look-alike line inside a
+    quoted multi-line value counts too, and so does the line that opens one (a whole-value tokenizer
+    rejects that line alone): the refusal is safe. Off Windows (*is_windows* defaults to this host) such
+    a key is another variable."""
+    from agent.secret_scope import _decode_env_bytes
     from hermes_cli import managed_scope
     from hermes_cli.config import _IS_WINDOWS
     if not (_IS_WINDOWS if is_windows is None else is_windows):
@@ -184,7 +197,7 @@ def _case_variant_refusal(env_files, *, is_windows: Optional[bool] = None) -> Op
                 lines = _decode_env_bytes(Path(path).read_bytes()).splitlines()
             except OSError:
                 continue
-            hits = [(number, key) for number, line in enumerate(lines, 1) for key in _parse_env_text(line)
+            hits = [(number, key) for number, key in enumerate(map(_assigned_name, lines), 1)
                     if key.upper() in SHADOWING_ENV and key not in SHADOWING_ENV]
             if hits:
                 found.append(f"{path} " + ", ".join(f"line {number} ({key})" for number, key in hits))

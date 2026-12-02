@@ -135,7 +135,7 @@ gateway:
     branched_thread_many: "⑂ Ramificado a **{title}** en un hilo nuevo ({count} mensajes copiados)\nHilo: {thread}\nOriginal: `{parent}` — este chat permanece en él\nRama: `{new}`\nUsa `/branch --here` para ramificar en este chat."
     thread_fallback: "No se pudo crear un hilo aquí, así que la rama reemplazó la sesión de este chat."
   commands:
-    usage: "Uso: `/commands [page]`"
+    usage: "Uso: `/help [page]`"
     skill_header: "⚡ **Comandos de skill**:"
     default_desc: "Comando de skill"
     none: "No hay comandos disponibles."
@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... ({count} líneas más)_"
     block: "💭 **Razonamiento:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp cancelado. Las herramientas MCP no han cambiado."
-    always_followup: "ℹ️ Las próximas llamadas a `/reload-mcp` se ejecutarán sin confirmación. Reactiva mediante `approvals.mcp_reload_confirm: true` en `config.yaml`."
-    confirm_prompt: "⚠️ **Confirmar /reload-mcp**\n\nRecargar los servidores MCP reconstruye el conjunto de herramientas de esta sesión e **invalida la caché de prompt del proveedor** — el siguiente mensaje reenviará los tokens de entrada completos. En modelos de contexto largo o de razonamiento alto esto puede resultar costoso.\n\nElige:\n• **Aprobar una vez** — recargar ahora\n• **Aprobar siempre** — recargar ahora y silenciar esta confirmación permanentemente\n• **Cancelar** — dejar las herramientas MCP sin cambios\n\n_Alternativa de texto: responde `/approve`, `/always` o `/cancel`._"
+    cancelled: "🟡 /reload mcp cancelado. Las herramientas MCP no han cambiado."
+    always_followup: "ℹ️ Las próximas llamadas a `/reload mcp` se ejecutarán sin confirmación. Reactiva mediante `approvals.mcp_reload_confirm: true` en `config.yaml`."
+    confirm_prompt: "⚠️ **Confirmar /reload mcp**\n\nRecargar los servidores MCP reconstruye el conjunto de herramientas de esta sesión e **invalida la caché de prompt del proveedor** — el siguiente mensaje reenviará los tokens de entrada completos. En modelos de contexto largo o de razonamiento alto esto puede resultar costoso.\n\nElige:\n• **Aprobar una vez** — recargar ahora\n• **Aprobar siempre** — recargar ahora y silenciar esta confirmación permanentemente\n• **Cancelar** — dejar las herramientas MCP sin cambios\n\n_Alternativa de texto: responde `/approve`, `/always` o `/cancel`._"
     header: "🔄 **Servidores MCP recargados**\n"
     reconnected: "♻️ Reconectados: {names}"
     added: "➕ Añadidos: {names}"
@@ -841,7 +841,7 @@ gateway:
     no_command: "El comando rápido '/{command}' no tiene ningún comando definido."
     unsupported_type: "El comando rápido '/{command}' tiene un tipo no compatible (compatibles: 'exec', 'alias')."
     no_target: "El comando rápido '/{command}' no tiene ningún destino definido."
-  unknown_command: "Comando desconocido `/{command}`. Escribe /commands para ver los disponibles, o reenvíalo sin la barra inicial para mandarlo como mensaje normal."
+  unknown_command: "Comando desconocido `/{command}`. Escribe /help para ver los disponibles, o reenvíalo sin la barra inicial para mandarlo como mensaje normal."
   session:
     auto_reset_notice: "◐ La sesión se reinició tras detenerse. Historial de la conversación borrado.\nUsa /resume para explorar y restaurar una sesión anterior.\n"
     auto_reset_context_exhausted: "\n\n🔄 Sesión reiniciada automáticamente — la conversación superó el tamaño máximo de contexto y no se pudo comprimir más. Tu próximo mensaje iniciará una sesión nueva."
@@ -895,6 +895,8 @@ gateway:
     db_fts_corrupt: "⚠️ La base de datos de sesiones informó un error de corrupción limitado al índice de búsqueda (FTS5); las tablas de mensajes no están dañadas. Es posible que los mensajes no se guarden hasta repararlo: ejecuta `hermes {profile_arg}doctor --fix` y luego reinicia el gateway. No ejecutes herramientas de recuperación ni restaures una copia de seguridad a menos que `hermes {profile_arg}doctor` confirme daños."
     db_then_restart: "{action} Luego ejecuta `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ Base de datos de sesiones no disponible — es posible que los mensajes no se guarden y /resume estará vacío. Causa: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ El inicio de sesión de este gateway en Nous Portal caduca el {when} (en unos {days} día(s)). Después, los modelos de Nous y las herramientas de Tool Gateway dejarán de funcionar aquí. Para renovarlo, envíame /login por mensaje directo o ejecuta `hermes auth add nous --type oauth` en el host."
   cron_store:
     unwritable: "⚠️ El almacén de cron {store} no admite escritura ({error}) desde {since}. Las tareas programadas se omiten hasta que vuelva a aceptar escrituras. Solución: {fix}."
     recovered: "✅ El almacén de cron {store} vuelve a admitir escritura; {skipped} ejecución(es) omitida(s), cada tarea se recupera una vez."
@@ -937,18 +939,6 @@ gateway:
     unknown_subcommand: "Subcomando de /memory desconocido. Usa: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Solo los administradores del gateway pueden cambiar el modo de aprobación persistente."
-  heartbeat:
-    unavailable: "Heartbeats no disponibles (sin sesión)."
-    paused: "⏸ Heartbeat pausado: {prompt}"
-    none_set: "No hay ningún heartbeat configurado."
-    no_resume: "No hay ningún heartbeat que reanudar."
-    resumed: "▶ Heartbeat reanudado (cada {interval}): {prompt}"
-    cleared: "✓ Heartbeat eliminado."
-    usage: "Uso: /heartbeat every <interval> <prompt>  (p. ej. /heartbeat every 10m Revisa el CI)\nTambién: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Intervalo demasiado corto — el mínimo es {min_seconds} s."
-    prompt_required: "Uso: /heartbeat every <interval> <prompt> — el prompt es obligatorio."
-    invalid_prefix: "Heartbeat no válido"
-    set: "♥ Heartbeat configurado (cada {interval}): {prompt}\nSe dispara como un turno normal cuando esta sesión está inactiva y ha pasado el intervalo. Dura mientras el gateway esté en ejecución — usa `hermes cron` para programaciones persistentes."
   refine:
     unavailable: "Refinar no disponible (sin sesión)."
     nothing_yet: "Aún no hay nada que refinar — envía primero un mensaje."
@@ -962,8 +952,8 @@ gateway:
     start_failed: "/review no pudo iniciarse: {error}"
   subgoal:
     no_goal: "No hay ningún objetivo activo. Define uno con /goal <texto>."
-    usage_remove: "Uso: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n> debe ser un entero (índice a partir de 1)."
+    usage_remove: "Uso: /goal remove <n>"
+    remove_not_int: "/goal remove: <n> debe ser un entero (índice a partir de 1)."
     removed: "✓ Subobjetivo {index} eliminado: {text}"
     cleared_one: "✓ {count} subobjetivo eliminado."
     cleared_other: "✓ {count} subobjetivos eliminados."
@@ -980,7 +970,12 @@ gateway:
     complete: "Exportación completada."
     failed: "Error al exportar la sesión: {error}"
   sessions:
-    usage_search: "Uso: `/sessions search <consulta>`"
+    usage_search: "Uso: `/resume search <consulta>`"
+    listing_empty: "No se encontraron sesiones.\nUsa `/title Mi sesión` para nombrar este chat, o `/resume full` para incluir sesiones sin nombre."
+    listing_current: "(actual)"
+    listing_footer_pick: "Reanudar: `{command} 1` (un número de arriba), `/resume <título>` o `/resume <id de sesión>`."
+    listing_footer_ids: "Reanudar: `/resume <título>` o `/resume <id de sesión>`."
+    listing_footer_more: "Más: `/resume all`, `/resume full`, `/resume search <consulta>`."
     all_requires_admin: "_Nota: `all` (listado entre chats) requiere un administrador configurado; se muestran solo las sesiones de este chat._"
     title_matching: "Sesiones que coinciden con “{query}”"
     title_all: "Sesiones"
@@ -990,6 +985,8 @@ gateway:
   topup:
     billing_usage: "Uso: /billing [topup|upgrade]"
     upgrade_link: "Cambia tu plan en el portal: {url}"
+    billing_unreachable: "No se pudo contactar con el servicio de facturación — revisa tu conexión y vuelve a intentarlo."
+    team_account: "Esta cuenta pertenece a {org}. Los equipos comparten un mismo saldo · usa /billing topup para añadir fondos."
     header: "💳 **Saldo de Nous**"
     portal_link: "Gestiona la facturación en el portal: {url}"
     hint: "Recarga y gestiona la facturación en el navegador — tu saldo se actualizará aquí después."
@@ -1156,6 +1153,8 @@ platform:
         description: "Mostrar los comandos disponibles"
       insights:
         arg_days: "Número de días a analizar (predeterminado: 7)"
+      reload:
+        arg_target: "Qué recargar"
       reload_skills:
         description: "Volver a escanear ~/.hermes/skills/ en busca de skills nuevas o eliminadas"
       voice:
@@ -1488,6 +1487,11 @@ platform:
     prompt_other: "✏️ Otra (escribir respuesta)"
     prompt_expired: ⌛ Esa solicitud ya no espera respuesta. Envía tu respuesta como un mensaje normal.
 slash:
+  folded:
+    goal-add: "Añadir o gestionar criterios adicionales del objetivo activo"
+    model-runtime: "Activar/desactivar el runtime app-server de codex para modelos OpenAI/Codex"
+    status-egress: "Mostrar el estado del proxy de salida de Docker"
+    help-pages: "Explorar todos los comandos y skills (paginado)"
   rewind:
     description: "Rebobinar a un prompt anterior para editarlo y reenviarlo, o bifurcar desde ahí (Esc Esc)"
   approve:
@@ -1574,8 +1578,6 @@ slash:
     description: "Inyectar un mensaje tras la próxima llamada a herramienta sin interrumpir"
   goal:
     description: "Establecer un objetivo permanente en el que Hermes trabaja turno tras turno hasta lograrlo"
-  heartbeat:
-    description: "Establecer un prompt recurrente que vuelve a entrar en esta sesión cuando está inactiva"
   refine:
     description: "Revisar esta conversación ahora y guardar lecciones en memoria/skills"
   review:
@@ -1586,12 +1588,8 @@ slash:
     description: "Escribir un plan de implementación en markdown en .hermes/plans/ sin ejecutar nada"
   moa:
     description: "Ejecutar un prompt con el preset predeterminado de Mixture of Agents y luego restaurar tu modelo"
-  subgoal:
-    description: "Añadir o gestionar criterios adicionales del objetivo activo"
   status:
     description: "Mostrar información de sesión, modelo, tokens y contexto"
-  egress:
-    description: "Mostrar el estado del proxy de salida de Docker"
   context:
     description: "Mostrar la vista detallada de la ventana de contexto con indicador de uso, desglose por categoría, estadísticas de compresión y rendimiento"
   whoami:
@@ -1604,22 +1602,16 @@ slash:
     description: "Mostrar la configuración actual"
   model:
     description: "Cambiar de modelo (solo para la sesión; --global para persistirlo)"
-  codex-runtime:
-    description: "Activar/desactivar el runtime app-server de codex para modelos OpenAI/Codex"
   personality:
     description: "Establecer una personalidad predefinida"
   statusbar:
     description: "Mostrar/ocultar la barra de estado de contexto/modelo"
-  battery:
-    description: "Mostrar/ocultar un indicador de batería con colores en la barra de estado"
   timestamps:
     description: "Mostrar/ocultar marcas de tiempo [HH:MM] en los mensajes y en /history"
   diff:
     description: "Mostrar los cambios de git en el directorio de trabajo"
   verbose:
     description: "Alternar la vista de progreso de herramientas: off -> new -> all -> verbose"
-  focus:
-    description: "Alternar la vista enfocada: mostrar solo tu prompt y la respuesta final"
   footer:
     description: "Mostrar/ocultar el pie con metadatos de ejecución del gateway en las respuestas finales"
   yolo:
@@ -1632,8 +1624,6 @@ slash:
     description: "Modo rápido: OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Mostrar o cambiar el skin/tema de la interfaz"
-  indicator:
-    description: "Elegir el indicador de actividad de la TUI"
   voice:
     description: "Activar/desactivar el modo de voz"
   wake:
@@ -1652,8 +1642,6 @@ slash:
     description: "Listar paquetes de skills (alias /<name> para varias skills)"
   pet:
     description: "Alternar o adoptar una mascota de petdex (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Generar una nueva mascota de petdex a partir de una descripción"
   learn:
     description: "Aprender una skill reutilizable a partir de lo que describas (directorios, URLs, este chat, notas)"
   init:
@@ -1669,17 +1657,11 @@ slash:
   kanban:
     description: "Tablero de colaboración multiperfil (tareas, enlaces, comentarios)"
   reload:
-    description: "Recargar las variables de .env en la sesión en curso"
-  reload-mcp:
-    description: "Recargar los servidores MCP"
-  reload-skills:
-    description: "Volver a escanear ~/.hermes/skills/ en busca de skills instaladas o eliminadas"
+    description: "Recargar .env, servidores MCP (mcp) o skills (skills)"
   browser:
     description: "Conectar las herramientas de navegador a tu navegador Chromium en uso vía CDP"
   plugins:
     description: "Listar los plugins instalados y su estado"
-  commands:
-    description: "Explorar todos los comandos y skills (paginado)"
   help:
     description: "Mostrar los comandos disponibles (/help skills lista los comandos de skills, /help <text> filtra)"
   palette:
@@ -1688,12 +1670,8 @@ slash:
     description: "Reiniciar el gateway de forma ordenada tras terminar las ejecuciones activas"
   usage:
     description: "Mostrar el uso de tokens y los límites de tasa; `reset` canjea un reinicio de límite de Codex acumulado"
-  subscription:
-    description: "Ver tu plan de Nous y cambiarlo en el navegador"
   login:
     description: "Iniciar sesión con una cuenta de Nous (conserva tus conectores)"
-  topup:
-    description: "Mostrar tu saldo de Nous y gestionar la facturación en el portal"
   backup:
     description: "Instantáneas de estado y archivos de perfil compartibles (snapshot, export, import)"
   billing:
@@ -2389,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "contraseña de sudo"
     sudo_timeout: "⏱ Tiempo agotado — continuando sin sudo"
-    sudo_received: "✓ Contraseña recibida (guardada para la sesión)"
+    sudo_received: "✓ Contraseña recibida (guardada en memoria, se pasa a sudo durante esta sesión, no al modelo; la salida del comando sigue llegando al modelo)"
     sudo_skipped: "⏭ Omitido"
     bell_unlock: "desbloquear {name}"
     stays_locked: "⏭ {name} sigue bloqueado"
@@ -2472,6 +2450,9 @@ cli:
     invalid_count: "(._.) Cantidad no válida {value} — usa /undo o /undo N."
     removes_last_exchange: "Esto elimina del historial el último intercambio usuario/asistente."
     removes_last_turns: "Esto elimina del historial los últimos {count} turnos del usuario."
+  viewer_turn:
+    continued_on: "── continuado en {surface} ──"
+    continued_elsewhere: "── continuado en otro lugar ──"
   resume:
     tool_calls_one: "[{count} llamada a herramienta: {names}]"
     tool_calls_other: "[{count} llamadas a herramientas: {names}]"
@@ -2631,7 +2612,7 @@ cli:
     battery_none_nothing_shown: "no se detectó batería, así que aquí no se mostrará nada"
     battery_currently: " — actualmente {reading}"
     battery_state: "Indicador de batería {state}{detail}"
-    battery_usage: "Uso: /battery [on|off|status]"
+    battery_usage: "Uso: /statusbar battery [on|off|status]"
     battery_on: "Indicador de batería activado{detail}"
     battery_off: "Indicador de batería desactivado"
     latency_label: "{value}s"
@@ -2736,7 +2717,7 @@ cli:
       valid_scope: "Alcance:       solo esta sesión por defecto, --global para que persista"
       effort_set: "✓ Esfuerzo de razonamiento establecido en '{effort}' {scope}"
     indicator:
-      usage: "Uso: /indicator [{styles}]"
+      usage: "Uso: /statusbar indicator [{styles}]"
       status: "Estilo del indicador de ocupado: {style}"
       unknown_style: "(._.) Estilo de indicador desconocido: {arg}"
       label: "Estilo del indicador de ocupado"
@@ -2756,7 +2737,7 @@ cli:
       progress_save: "┊ guardando…"
       progress_drawing: "┊ dibujando {state}…"
       describe_prompt: "(o_o) Describe tu mascota: "
-      usage: "(o_o) Uso: /hatch <descripción>  (p. ej. /hatch un pequeño zorro cibernético)"
+      usage: "(o_o) Uso: /pet hatch <descripción>  (p. ej. /pet hatch un pequeño zorro cibernético)"
       default_name: "Mascota"
       designing: "(o_o) Diseñando '{concept}'… (un minuto de llamadas al modelo de imágenes)"
       base_failed: "(x_x) No se pudo generar un aspecto base: {error}"
@@ -2907,7 +2888,7 @@ cli:
       resumed_other: "↻ Sesión {session_id}{title} reanudada ({count} mensajes de usuario, {total} en total)"
       resumed_empty: "↻ Sesión {session_id}{title} reanudada — sin mensajes, empezando de cero."
       not_found: "Sesión no encontrada: {target}"
-      not_found_hint: "Usa /sessions o `hermes sessions list` para ver las sesiones disponibles."
+      not_found_hint: "Usa /resume o `hermes sessions list` para ver las sesiones disponibles."
       compressed_redirect: "La sesión {session_id} se comprimió en {resolved_id}; reanudando la sesión descendiente con tu transcripción."
     sessions:
       none_yet: "(._.) Aún no hay sesiones anteriores."
@@ -3084,20 +3065,6 @@ cli:
       remote_gateway: "/browser connect y /browser disconnect gestionan un navegador Chromium en el host del gateway — solo disponible con un gateway local."
       checking: "Comprobando la depuración remota del navegador Chromium en {url}..."
       status_gateway_default: "🌐 Navegador: backend de navegador predeterminado del gateway (sin conexión CDP en vivo)"
-    heartbeat:
-      label: "Heartbeats"
-      paused: "⏸ Heartbeat pausado: {prompt}"
-      none_set: "No hay ningún heartbeat configurado."
-      none_to_resume: "No hay ningún heartbeat que reanudar."
-      resumed: "▶ Heartbeat reanudado (cada {interval}): {prompt}"
-      cleared: "✓ Heartbeat eliminado."
-      usage: "Uso: /heartbeat every <interval> <prompt>   (p. ej. /heartbeat every 10m Revisa el CI)"
-      usage_also: "También: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Intervalo demasiado corto — el mínimo es {min_seconds}s."
-      prompt_required: "Uso: /heartbeat every <interval> <prompt> — el prompt es obligatorio."
-      invalid_label: "Heartbeat no válido"
-      set: "♥ Heartbeat configurado (cada {interval}): {prompt}"
-      set_note: "Se ejecuta como un turno normal cuando la sesión está inactiva y ha pasado el intervalo. Gestiónalo con /heartbeat pause | resume | clear; solo existe mientras corre este proceso de Hermes — usa `hermes cron` para programaciones persistentes."
     refine:
       nothing_yet: "Aún no hay nada que refinar — envía primero un mensaje."
       empty: "Aún no hay nada que refinar — la conversación está vacía."
@@ -3116,8 +3083,8 @@ cli:
       goal_defers_note: "Nota: un /goal activo dirige esta sesión — las activaciones del bucle se posponen hasta que el objetivo termine, se pause o se aparque."
     subgoal:
       no_goal: "No hay ningún objetivo activo. Define uno con /goal <text>."
-      usage_remove: "Uso: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n> debe ser un entero (índice a partir de 1)."
+      usage_remove: "Uso: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n> debe ser un entero (índice a partir de 1)."
       removed: "✓ Subobjetivo {index} eliminado: {text}"
       cleared_one: "✓ Se eliminó {count} subobjetivo."
       cleared_other: "✓ Se eliminaron {count} subobjetivos."
@@ -3140,7 +3107,7 @@ cli:
       editor_failed: "(>_<) No se pudo abrir el editor: {error}"
       empty: "(._.) Prompt vacío — no se envió nada."
     focus:
-      usage: "Uso: /focus [on|off|status]"
+      usage: "Uso: /verbose focus [on|off|status]"
     toggle:
       save_failed: "No se pudo guardar el ajuste {setting} en config.yaml"
     footer:
@@ -3278,7 +3245,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 La configuración de servidores MCP cambió — recarga omitida (recarga automática desactivada)."
     not_applied_run: "Los nuevos ajustes aún NO se aplicaron. Para aplicarlos ahora, ejecuta:"
-    cache_note: "⚠️  Nota: /reload-mcp reconstruye el conjunto de herramientas e invalida la caché de prompt del proveedor (el próximo mensaje reenviará todos los tokens de entrada)."
+    cache_note: "⚠️  Nota: /reload mcp reconstruye el conjunto de herramientas e invalida la caché de prompt del proveedor (el próximo mensaje reenviará todos los tokens de entrada)."
     changed_reloading: "🔄 La configuración de servidores MCP cambió — recargando conexiones..."
   plugin:
     command_error: "Error en comando de plugin: {error}"
@@ -3290,7 +3257,7 @@ cli:
     timed_out: "Comando rápido: tiempo agotado (30 s)"
     error: "Error en comando rápido: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — Aviso de invalidación de la caché de prompt"
+    title: "⚠️  /reload mcp — Aviso de invalidación de la caché de prompt"
     detail: "Recargar los servidores MCP reconstruye el conjunto de herramientas de esta sesión e\ninvalida la caché de prompt del proveedor. El próximo mensaje\nreenviará todos los tokens de entrada (puede ser costoso en modelos de\ncontexto largo o razonamiento intenso)."
     choice_once: "Aprobar una vez"
     choice_once_hint: "recargar ahora"
@@ -3299,7 +3266,7 @@ cli:
     choice_cancel: "Cancelar"
     choice_cancel_hint: "dejar las herramientas MCP sin cambios"
     unchanged: "Herramientas MCP sin cambios."
-    always_msg: "🔒 Las próximas llamadas a /reload-mcp se ejecutarán sin confirmación."
+    always_msg: "🔒 Las próximas llamadas a /reload mcp se ejecutarán sin confirmación."
     once_verb: "recargando"
     reloading: "🔄 Recargando servidores MCP..."
     reconnected: "♻️  Reconectados: {names}"
@@ -3609,7 +3576,7 @@ tips:
   t022: "/browser connect conecta las herramientas del navegador a tu navegador basado en Chromium en ejecución mediante CDP."
   t023: "/plugins lista los plugins instalados y su estado."
   t024: "/cron gestiona las tareas programadas: configura prompts recurrentes con entrega a cualquier plataforma."
-  t025: "/reload-mcp recarga en caliente la configuración de los servidores MCP sin reiniciar."
+  t025: "/reload mcp recarga en caliente la configuración de los servidores MCP sin reiniciar."
   t026: "/usage muestra el uso de tokens, el desglose de costos y la duración de la sesión."
   t027: "/insights muestra el análisis de uso de los últimos 30 días."
   t028: "/paste busca una imagen en tu portapapeles y la adjunta a tu siguiente mensaje."
@@ -3925,11 +3892,11 @@ tips:
   t338: "/status muestra la información de la sesión de un vistazo: ID, título, modelo, uso de tokens y tiempo transcurrido."
   t339: "/image <path> adjunta un archivo de imagen local para tu siguiente prompt sin pegar ni arrastrar y soltar."
   t340: "/platforms muestra el estado de conexión del gateway y de las plataformas de mensajería directamente desde el chat."
-  t341: "/commands pagina la lista completa de comandos slash + skills instaladas — útil en plataformas sin autocompletado con Tab."
+  t341: "/help pagina la lista completa de comandos slash + skills instaladas — útil en plataformas sin autocompletado con Tab."
   t342: "/toolsets enumera todos los conjuntos de herramientas disponibles para que sepas qué acepta -t/--toolsets."
   t343: "/voice tts activa o desactiva el modo solo TTS — el agente responde en voz alta, pero tú sigues escribiendo tus prompts."
-  t344: "/reload-skills vuelve a escanear ~/.hermes/skills/ para que las skills copiadas a mano aparezcan sin reiniciar la sesión."
-  t345: "/indicator kaomoji|emoji|unicode|ascii elige el estilo del indicador de actividad de la TUI que se muestra mientras el agente trabaja."
+  t344: "/reload skills vuelve a escanear ~/.hermes/skills/ para que las skills copiadas a mano aparezcan sin reiniciar la sesión."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii elige el estilo del indicador de actividad de la TUI que se muestra mientras el agente trabaja."
   t346: "/debug upload sube un resumen (versiones, claves de configuración, recuentos de errores; sin texto de registros) y devuelve un enlace para compartir — también funciona en el chat."
   t347: "hermes -z \"<prompt>\" es el modo de una sola pasada más puro: la respuesta final en stdout y nada más — ideal para encadenar en scripts."
   t348: "hermes chat --pass-session-id inyecta el ID de sesión en el prompt del sistema para que el agente pueda referirse a él."
@@ -3975,10 +3942,10 @@ tips:
     p10: "Crea un recordatorio o programa una tarea recurrente"
     p11: "Escribe / para explorar los comandos, o Ctrl+P para la paleta"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Gratis"
-  level_top_tier: "Grande"
+  basis_line: "1× = precio de {model}"
   resets_in: "se restablece en {duration}"
   resets_soon: "se restablece pronto"
   limit_reached: "Límite {name} alcanzado · {resets}"
@@ -3990,11 +3957,6 @@ plan_usage:
   then_credits_large: "los modelos grandes ahora usan tus créditos (pago por uso)"
   then_wait: "solo modelos gratuitos hasta entonces"
   then_wait_large: "modelos grandes en pausa hasta entonces"
-  large_notice: "Modelo grande: usa más del uso de tu plan por mensaje."
-  large_notice_credits: "Modelo grande: usa más créditos por mensaje (pago por uso)."
-  large_notice_limit: "Modelo grande: alcanzaste tu límite {name} ({resets})."
-  large_notice_limit_stops: "Modelo grande: alcanzaste tu límite {name} ({resets}), así que no se ejecutará hasta entonces."
-  large_notice_percent: "Modelo grande: usa más del uso de tu plan por mensaje. Límite mensual de modelos grandes: {percent} usado."
 shared:
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
@@ -4004,3 +3966,4 @@ commands:
   retired: "`/{old}` ahora es `/{new}`."
   platforms_messaging_only: "`/platforms {action}` actúa sobre el adaptador de un gateway en ejecución: envíalo desde un chat de mensajería."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — instantáneas del estado y la configuración de Hermes\n/backup export [profile] [-o output.tar.gz] — exportar un perfil a un archivo compartible\n/backup import <archive.tar.gz> [--name <name>] — importar un archivo de perfil compartido como perfil nuevo"
+  reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Recargar los servidores MCP\n/reload skills — Volver a escanear ~/.hermes/skills/ en busca de skills instaladas o eliminadas"

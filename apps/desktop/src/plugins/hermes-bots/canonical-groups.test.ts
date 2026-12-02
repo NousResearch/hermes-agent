@@ -103,7 +103,7 @@ it('creates only same-authority rosters and dispatches exact advertised attempt 
   // Only a choice the gateway offered, and Allow once only for what canonicalApprovalPreview finds
   // reviewable (canonical-group-approval.test.ts has each case).
   const approval = { kind: 'approval', ...identity, request_id: 'request:original' }
-  // What tools/approval.py request_tool_approval() sends for a plugin `approve` directive.
+  // What approval/gate.py request_tool_approval() sends for a plugin `approve` directive.
   const plugin = { command: '<terminal> (plugin approval rule)', description: 'Approve running pwd' }
 
   const refused: Array<[CanonicalPendingAction, 'once' | 'deny']> = [

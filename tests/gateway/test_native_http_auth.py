@@ -43,7 +43,10 @@ def daemon(tmp_path):
         process = subprocess.Popen([sys.executable, '-m', 'gateway.run'], cwd=root, env=env,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         try:
-            deadline = time.monotonic() + 40
+            # A hang detector, not a speed bound: READY waits on CPU-bound boot work (the plugin catalog,
+            # ~2,700 YAML files, is parsed by more than one start thread), which a saturated runner
+            # stretches past a minute. A boot that dies ends the wait at once (process.poll()).
+            deadline = time.monotonic() + 180
             descriptor = {}
             while process.poll() is None and time.monotonic() < deadline:
                 try:
@@ -55,6 +58,11 @@ def daemon(tmp_path):
                 time.sleep(.1)
             log.seek(0)
             assert descriptor.get('state') == 'ready', (descriptor, log.read())
+            # READY precedes the dashboard mount (warm_gateway_dashboard starts it then), and every
+            # dashboard request waits for that mount. Answer one under the same hang detector, so the
+            # tests' 5-10 s client timeouts measure auth, not a loaded runner importing the dashboard.
+            mounted = httpx.get(descriptor['api_origin'] + '/api/config', trust_env=False, timeout=180)
+            assert mounted.status_code == 401, mounted.text  # the mounted dashboard's auth gate, not a load failure
             yield home, descriptor
         finally:
             if process.poll() is None:

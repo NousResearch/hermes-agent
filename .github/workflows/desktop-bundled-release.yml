@@ -20,7 +20,9 @@ name: Desktop Bundled Release
 #   build-darwin (darwin-arm64 only; there is no Intel macOS build)
 #     → sign + notarize + stage dmg/zip/blockmap + the feed input to the R2 archive
 #   build-linux (linux-x64 + linux-arm64)   → candidate phase only, diagnostic: AppImage
-#     staged to the tag archive, then smoked by smoke-linux-*; gates nothing and writes no Linux feed
+#     + feed input staged to the tag archive, then smoked by smoke-linux-*; gates nothing
+#     (stable-release.yml publish-linux-updater promotes canary Linux feeds only after both
+#     arches stage + smoke green and publish-canary succeeds)
 #   assemble-win32-bundle                   → native universal bundles
 #     (needs build-win32): all downloadable builds stage without touching feeds.
 #   smoke-darwin / smoke-win32 / smoke-linux (per arch; Linux diagnostic) → native install + chat
@@ -35,6 +37,9 @@ name: Desktop Bundled Release
 #   releases/darwin/<stable|canary>/<channel>-mac.yml  electron-updater feed
 #     (dmg/zip live once in releases/tag/<tag>/; the merged feed points at
 #     them with absolute object keys)
+#   releases/linux/<stable|canary>/<ch>-linux{,-arm64}.yml  electron-updater AppImage feeds
+#     (AppImages embed their blockmap and live once in releases/tag/<tag>/; each feed points
+#     at its arch's AppImage with an absolute object key)
 # Release candidate jobs only stage tag-scoped objects; stable-release.yml gates
 # feed promotion and channel-head advancement for both stable and canary on
 # package acceptance and artifact publication. No GitHub job artifacts carry
@@ -136,6 +141,18 @@ on:
       win32-bundle-receipt-sha256:
         value: ${{ jobs.assemble-win32-bundle.outputs.receipt-sha256 }}
         description: Digest of the win32-bundle stable receipt
+      linux-x64-staged:
+        value: ${{ jobs.build-linux-x64.outputs.staged == 'success' && 'true' || 'false' }}
+        description: True when build-linux-x64 staged its AppImage and feed input to the tag archive
+      linux-x64-smoke-passed:
+        value: ${{ jobs.smoke-linux-x64.outputs.smoke-passed == 'true' && 'true' || 'false' }}
+        description: Positive diagnostic Linux x64 install-and-chat smoke verdict
+      linux-arm64-staged:
+        value: ${{ jobs.build-linux-arm64.outputs.staged == 'success' && 'true' || 'false' }}
+        description: True when build-linux-arm64 staged its AppImage and feed input to the tag archive
+      linux-arm64-smoke-passed:
+        value: ${{ jobs.smoke-linux-arm64.outputs.smoke-passed == 'true' && 'true' || 'false' }}
+        description: Positive diagnostic Linux arm64 install-and-chat smoke verdict
   workflow_dispatch:
     inputs:
       tag:
@@ -1576,12 +1593,33 @@ jobs:
           TARGET: ${{ matrix.target.label }}
           RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
         # electron-builder embeds the AppImage's block map, and writes the feed
-        # yml only when a publish channel is configured. Neither is a feed here.
+        # yml when CLOUDFLARE_R2_PUBLIC_URL is set on tagged non-commit, non-channel
+        # bundled builds (electron-builder.config.cjs). Fail closed when missing.
         run: |
           shopt -s nullglob
           args=(--include '*.AppImage')
-          feeds=(apps/desktop/release/*-linux*.yml)
-          if [ ${#feeds[@]} -gt 0 ]; then args+=(--include '*-linux*.yml'); fi
+          expected_feed=""
+          if [ -n "${CLOUDFLARE_R2_PUBLIC_URL:-}" ] && [ -n "${HERMES_PAYLOAD_TAG:-}" ]; then
+            case "$HERMES_PAYLOAD_TAG" in
+              commit.*|channel.*) ;;
+              canary.*)
+                if [ "$TARGET" = "linux-x64" ]; then expected_feed="canary-linux.yml"; else expected_feed="canary-linux-arm64.yml"; fi
+                ;;
+              *)
+                if [ "$TARGET" = "linux-x64" ]; then expected_feed="stable-linux.yml"; else expected_feed="stable-linux-arm64.yml"; fi
+                ;;
+            esac
+          fi
+          if [ -n "$expected_feed" ]; then
+            if [ ! -f "apps/desktop/release/$expected_feed" ]; then
+              echo "::error::missing expected Linux updater feed apps/desktop/release/$expected_feed for $TARGET"
+              exit 1
+            fi
+            args+=(--include "$expected_feed")
+          else
+            feeds=(apps/desktop/release/*-linux*.yml)
+            if [ ${#feeds[@]} -gt 0 ]; then args+=(--include '*-linux*.yml'); fi
+          fi
           python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
             --name "$TARGET" --root apps/desktop/release "${args[@]}"
 
@@ -2013,8 +2051,17 @@ jobs:
               --commit "$RELEASE_COMMIT" \
               --name windows-universal --root apps/desktop/release --include '*.msixbundle'
           else
+            # The candidate manifest downloads metadata only, never these multi-GB bundles, so the
+            # per-arch bundles' uap13:AutoUpdate facts ride the handoff, bound to their digests.
+            # A commit claim feeds no channel, and a claimed payload older than the recorder has
+            # none to run (this checkout is the payload): both stage no verdict.
+            if [ -z "$HERMES_BUILD_COMMIT" ] && [ -f scripts/bundles/msix_autoupdate.py ]; then
+              python -m scripts.bundles.msix_autoupdate record --release-dir apps/desktop/release
+            fi
+            includes=(--include '*.msixbundle')
+            if [ -f apps/desktop/release/windows-autoupdate.json ]; then includes+=(--include windows-autoupdate.json); fi
             python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
-              --name windows-universal --root apps/desktop/release --include '*.msixbundle'
+              --name windows-universal --root apps/desktop/release "${includes[@]}"
           fi
 
       - name: Stage the stable win32-bundle receipt

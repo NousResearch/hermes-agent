@@ -61,6 +61,8 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   reopenAuthPage: '重新打开授权页面',
   waitingAuthorize: '等待你授权...',
   externalPending: provider => `${provider} 通过自己的 CLI 登录。请在终端运行此命令，然后回来选择“我已登录”：`,
+  qwenOAuthDiscontinued:
+    'Qwen OAuth 登录已停用。请在终端运行此命令，选择使用 API 密钥的 Qwen 提供商，然后回来选择“我已登录”：',
   signedIn: '我已登录',
   deviceCodeOpened: provider => `已在浏览器中打开 ${provider}。请在那里输入此代码：`,
   reopenVerification: '重新打开验证页面',

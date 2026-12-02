@@ -396,7 +396,8 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
             )
             restart.incomplete = _gateway_owed = True
     # Printed after the probe, not by the restart phase: only units it did not prove current.
-    fleet._warn_incomplete_gateway_fleet_restart(getattr(restart, "unrestarted_units", None) or [])
+    fleet._warn_incomplete_gateway_fleet_restart(getattr(restart, "unrestarted_units", None) or [],
+                                                 getattr(restart, "left_running_units", None) or ())
 
     # Every runtime the PLAN saw must appear in restart bookkeeping; an
     # unaccounted one is a silent miss and escalates like a STALE/DOWN row.

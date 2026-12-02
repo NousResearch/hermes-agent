@@ -199,8 +199,6 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         _cprint(f"    {t('gateway.model.prompt_caching_enabled')}")
     if result.warning_message:
         _cprint(f"    ⚠ {result.warning_message}")
-    if getattr(result, "usage_notice", ""):
-        _cprint(f"    ⚠ {result.usage_notice}")
 
 
 def _switch_model_from(
@@ -1080,13 +1078,13 @@ class CLIModelSwitchMixin:
             self._one_turn_selection_context = None
 
     def _handle_codex_runtime(self, cmd_original: str) -> None:
-        """Handle /codex-runtime — toggle the codex app-server runtime opt-in.
+        """Handle /model --runtime — toggle the codex app-server runtime opt-in.
 
         Usage:
-            /codex-runtime                       — show current state
-            /codex-runtime auto                  — Hermes default (chat_completions)
-            /codex-runtime codex_app_server      — hand turns to codex subprocess
-            /codex-runtime on / off              — synonyms for the above
+            /model --runtime                     — show current state
+            /model --runtime auto                — Hermes default (chat_completions)
+            /model --runtime codex_app_server    — hand turns to codex subprocess
+            /model --runtime on / off            — synonyms for the above
         """
         from cli import _cprint
         from hermes_cli import codex_runtime_switch as crs

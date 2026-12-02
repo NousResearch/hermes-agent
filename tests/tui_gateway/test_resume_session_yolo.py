@@ -11,7 +11,7 @@ def test_session_yolo_toggle_survives_a_backend_restart(monkeypatch, tmp_path):
     backend resumes it, including a toggle made before the row existed; switching it off persists too."""
     from persistence.conversation.sessions import session_yolo_enabled
     from persistence_assembly import open_persistence, profile_scope
-    from tools.approval import clear_session, is_session_yolo_enabled
+    from approval.gate import clear_session, is_session_yolo_enabled
 
     db = open_persistence(profile_scope(home=tmp_path))
     monkeypatch.setattr(server, "_get_db", lambda: db)

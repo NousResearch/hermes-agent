@@ -2,7 +2,7 @@
 """Fan-out resource benchmark for hermes-agent.
 
 Spawns N in-process child AIAgents via the REAL delegate_task code path
-(tools.delegate_tool.delegate_task) against a local fake OpenAI server, with
+(agent.subagents.spawn.delegate_task) against a local fake OpenAI server, with
 children editing python files across W distinct git worktrees so the LSP
 (pyright) path is exercised for real. Measures, for the host process:
 
@@ -165,7 +165,7 @@ def main() -> None:
     srv = _serve()
     port = srv.server_address[1]
     from run_agent import AIAgent
-    from tools import delegate_tool
+    from agent.subagents import spawn as delegate_tool
 
     from persistence_assembly import open_persistence, profile_scope
     db_path = os.path.join(home, "state.db")

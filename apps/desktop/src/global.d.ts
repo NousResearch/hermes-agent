@@ -46,10 +46,13 @@ declare global {
         profile?: null | string
       }) => Promise<HermesConnection>
       // Registry-scoped fresh WS URL (same result contract as getGatewayWsUrl).
-      getGatewayWsUrlFor?: (payload: {
-        connectionId?: null | string
-        profile?: null | string
-      }) => Promise<GatewayWsUrlResult>
+      getGatewayWsUrlFor?: (
+        payload: {
+          connectionId?: null | string
+          profile?: null | string
+        },
+        options?: { signal?: AbortSignal }
+      ) => Promise<GatewayWsUrlResult>
       // One-use plugin socket URL for a local gateway (its native grant rides
       // a header main attaches to that dial); null for every other backend;
       // { refused: 'permission' } when main refused the grant mint for a
@@ -83,7 +86,7 @@ declare global {
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
       revalidateConnection: () => Promise<{ ok: boolean; rebuilt: boolean }>
-      getGatewayWsUrl: (profile?: null | string) => Promise<GatewayWsUrlResult>
+      getGatewayWsUrl: (profile?: null | string, options?: { signal?: AbortSignal }) => Promise<GatewayWsUrlResult>
       // Browser host only: before a pick routes `profile`, re-read the served
       // set when its cached answer does not serve that profile. Bounded, and
       // never rejects: on a timeout or failure the cached set stands.
@@ -436,6 +439,8 @@ declare global {
       localModelsEnabled?: boolean
       /** Dev-only launch flag (`--fresh-install`, unpackaged builds): onboarding treats this launch as a fresh install. */
       assumeFreshInstall?: boolean
+      /** Main-process fact: this app launch's id, the same in every window until the app quits. */
+      launchId?: string
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,

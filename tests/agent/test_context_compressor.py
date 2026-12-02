@@ -450,7 +450,7 @@ def _refusals():
     envelope (its error reads "Blocked:", not "BLOCKED"), a pending gateway approval, and a
     successful kanban_block (``status`` "blocked" with no error, which is not a refusal). ``expected`` lists substrings the summary must
     contain; empty means it must not read as refused."""
-    from tools import approval
+    from approval import gate as approval
     from tools.kanban_tools import _ok
     from tools.terminal_tool import _error_json
     from tools.terminal_tool_guards import _validate_workdir

@@ -49,6 +49,9 @@ class CommandDef:
     category: str                      # "Session", "Configuration", etc.
     aliases: tuple[str, ...] = ()      # alternative names: ("bg",)
     args_hint: str = ""                # argument placeholder: "<prompt>", "[name]"
+    # ``args_hint`` alternatives owned by a folded slash-access key (FOLDED_PERMISSION_FORMS):
+    # ((key, alternative), ...). Restricted help drops an alternative its caller's grants lack.
+    folded_hints: tuple[tuple[str, str], ...] = ()
     subcommands: tuple[str, ...] = ()  # tab-completable subcommands
     cli_only: bool = False             # only available in CLI
     gateway_only: bool = False         # only available in gateway/messaging
@@ -149,30 +152,22 @@ COMMAND_REGISTRY: list[CommandDef] = [
                aliases=("s",), args_hint="<prompt>", busy_policy="dispatch", busy_handler="steer"),
     CommandDef("goal", "Set a standing goal Hermes works on across turns until achieved", "Session",
                args_hint="[text | -- <text> | draft <text> | show | add <criterion> | remove <N|all> | subgoals | gate add <cmd> | pause | resume | clear | status | wait <pid> | unwait]",
+               folded_hints=(("goal-add", "add <criterion>"), ("goal-add", "remove <N|all>"), ("goal-add", "subgoals")),
                argument_mode="mixed", busy_policy="dispatch", busy_handler="goal"),
-    CommandDef("heartbeat", "Set a recurring prompt that re-enters this session when idle", "Session",
-               aliases=("hb",), args_hint="[every <interval> <prompt> | status | pause | resume | clear]",
-               subcommands=("status", "pause", "resume", "clear"),
-               busy_policy="dispatch"),
     CommandDef("refine", "Review this conversation now and save lessons to memory/skills", "Session",
                args_hint="[focus instructions]"),
     CommandDef("review", "Spawn an independent subagent to review the work just discussed (PR, code, docs)", "Session",
                args_hint="[review instructions]"),
     CommandDef("loop", "Re-run a prompt on a recurring interval in this session", "Session",
-               aliases=("proactive",),
-               args_hint="[interval] <prompt> [--times N] [--until <condition>] | status | pause | resume | stop",
+               args_hint="[interval] <prompt> [--times N] [--forever] [--later] [--until <condition>]"
+                         " | status | pause | resume | stop",
                argument_mode="mixed", busy_policy="dispatch", busy_handler="loop"),
     CommandDef("plan", "Write a markdown implementation plan to .hermes/plans/ without executing anything", "Session",
                args_hint="[task]"),
     CommandDef("moa", "Run one prompt through the default Mixture of Agents preset, then restore your model", "Session",
                args_hint="<prompt>", busy_policy="reject", busy_handler="moa"),
-    CommandDef("subgoal", "Add or manage extra criteria on the active goal", "Session",
-               args_hint="[text | remove N | clear]", busy_policy="dispatch"),
     CommandDef("status", "Show session, model, token, and context info", "Session",
                busy_policy="dispatch"),
-    CommandDef("egress", "Show Docker egress proxy status", "Session",
-               args_hint="[status]", subcommands=("status",), busy_policy="dispatch",
-               busy_handler="egress", execute="egress"),
     CommandDef("context", "Show detailed context window view with usage gauge, category breakdown, compression stats, and throughput", "Session",
                aliases=("ctx",), args_hint="[all]", subcommands=("all",), busy_policy="dispatch"),
     CommandDef("whoami", "Show your slash command access (admin / user)", "Info"),
@@ -180,28 +175,22 @@ COMMAND_REGISTRY: list[CommandDef] = [
                busy_policy="dispatch", execute="profile"),
     CommandDef("sethome", "Set this chat as the home channel", "Session",
                gateway_only=True, desktop="messaging"),
-    CommandDef("resume", "Resume a previously-named session", "Session",
-               args_hint="[name]", argument_mode="mixed"),
-    CommandDef("sessions", "Browse and resume previous sessions", "Session"),
+    CommandDef("resume", "Browse previous sessions or resume one", "Session",
+               args_hint="[name|id|number | all | full | search <query>]", argument_mode="mixed"),
 
     # Configuration
     CommandDef("config", "Show current configuration", "Configuration",
                cli_only=True),
     CommandDef("model", "Switch model (session-scoped; --global to persist)", "Configuration",
                args_hint="[model|reset] [--provider name] [--reasoning level] [--global|--session] [--refresh] | --runtime [auto|codex_app_server]",
+               folded_hints=(("model-runtime", "--runtime [auto|codex_app_server]"),),
                busy_policy="reject", busy_handler="model", desktop="hidden"),
-    CommandDef("codex-runtime", "Toggle codex app-server runtime for OpenAI/Codex models",
-               "Configuration", args_hint="[auto|codex_app_server]",
-               busy_policy="reject", busy_handler="codex-runtime"),
     CommandDef("personality", "Set a predefined personality", "Configuration",
                args_hint="[name]", argument_mode="options"),
     CommandDef("statusbar", "Toggle the context/model status bar", "Configuration",
                cli_only=True, aliases=("sb",), desktop="terminal",
                args_hint=f"[battery [on|off|status] | indicator [{'|'.join(INDICATOR_STYLES)}]]",
                subcommands=("battery", "indicator")),
-    CommandDef("battery", "Toggle a color-coded battery indicator in the status bar",
-               "Configuration", cli_only=True, args_hint="[on|off|status]",
-               subcommands=("on", "off", "status"), desktop="terminal"),
     CommandDef("timestamps", "Toggle [HH:MM] timestamps on messages and /history", "Configuration",
                cli_only=True, args_hint="[on|off|status]",
                subcommands=("on", "off", "status"), aliases=("ts",)),
@@ -213,9 +202,6 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="[off|new|all|verbose]",
                subcommands=("off", "new", "all", "verbose", "focus"),
                busy_policy="dispatch", desktop="terminal"),
-    CommandDef("focus", "Toggle focus view — show only your prompt and the final response",
-               "Configuration", cli_only=True, args_hint="[on|off|status]",
-               subcommands=("on", "off", "status"), desktop="terminal"),
     CommandDef("footer", "Toggle gateway runtime-metadata footer on final replies",
                "Configuration", args_hint="[on|off|status]", subcommands=("on", "off", "status"),
                busy_policy="dispatch", desktop="terminal"),
@@ -236,9 +222,6 @@ COMMAND_REGISTRY: list[CommandDef] = [
                desktop="advanced"),
     CommandDef("skin", "Show or change the display skin/theme", "Configuration",
                cli_only=True, args_hint="[name]", argument_mode="options"),
-    CommandDef("indicator", "Pick the TUI busy-indicator style", "Configuration",
-               cli_only=True, args_hint=f"[{'|'.join(INDICATOR_STYLES)}]",
-               subcommands=INDICATOR_STYLES, desktop="terminal"),
     CommandDef("voice", "Toggle voice mode", "Configuration",
                args_hint="[on|off|tts|status]", subcommands=("on", "off", "tts", "status"),
                desktop="composer-voice"),
@@ -278,8 +261,6 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("pet", "Toggle or adopt a petdex mascot (/pet, /pet list, /pet <slug>)",
                "Tools & Skills", cli_only=True, args_hint="[toggle|list|scale <n>|hatch <description>|<slug>]",
                subcommands=("toggle", "list", "scale", "off", "hatch")),
-    CommandDef("hatch", "Generate a new petdex pet from a description",
-               "Tools & Skills", cli_only=True, aliases=("generate-pet",), args_hint="[description]"),
     CommandDef("learn", "Learn a reusable skill from anything you describe (dirs, URLs, this chat, notes)",
                "Tools & Skills", args_hint="<what to learn from>"),
     CommandDef("init", "Generate or update AGENTS.md project instructions from a repo scan",
@@ -306,12 +287,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                             "notify-list", "notify-unsubscribe", "log", "runs",
                             "heartbeat", "assignees", "context", "specify", "gc"),
                busy_policy="dispatch", desktop="advanced"),
-    CommandDef("reload", "Reload .env variables into the running session", "Tools & Skills",
-               cli_only=True, desktop="terminal"),
-    CommandDef("reload-mcp", "Reload MCP servers from config", "Tools & Skills",
-               desktop="advanced"),
-    CommandDef("reload-skills", "Re-scan ~/.hermes/skills/ for newly installed or removed skills",
-               "Tools & Skills", desktop="advanced"),
+    CommandDef("reload", "Reload .env (terminal), MCP servers (mcp) or the skills list (skills)", "Tools & Skills",
+               args_hint="[mcp|skills]", subcommands=("mcp", "skills"), desktop="advanced"),
     CommandDef("browser", "Connect browser tools to your live Chromium-family browser via CDP", "Tools & Skills",
                cli_only=True, args_hint="[connect|disconnect|status]",
                subcommands=("connect", "disconnect", "status")),
@@ -320,22 +297,17 @@ COMMAND_REGISTRY: list[CommandDef] = [
                subcommands=("update", "auto-update")),
 
     # Info
-    CommandDef("commands", "Browse all commands and skills (paginated)", "Info",
-               gateway_only=True, args_hint="[page]", busy_policy="dispatch",
-               execute="gateway_commands"),
     CommandDef("help", "Show available commands (/help skills lists skill commands, /help <text> filters)", "Info", busy_policy="dispatch",
-               execute="gateway_help", args_hint="[<page>|skills|<filter>]"),
+               execute="gateway_help", args_hint="[<page>|skills|<filter>]",
+               folded_hints=(("help-pages", "<page>"),)),
     CommandDef("palette", "Open the fuzzy command palette (also Ctrl+P)", "Info",
                cli_only=True, busy_policy="dispatch"),
     CommandDef("restart", "Gracefully restart the gateway after draining active runs", "Session",
                gateway_only=True, busy_policy="dispatch", desktop="messaging"),
     CommandDef("usage", "Show token usage and rate limits; `reset` redeems a banked Codex limit reset", "Info",
                args_hint="[reset [--force]]"),
-    CommandDef("subscription", "View your Nous plan and change it in the browser", "Info",
-               cli_only=True, aliases=("upgrade",), desktop="settings"),
     CommandDef("login", "Sign in with a Nous account (keeps your connectors)", "Info",
                busy_policy="dispatch", desktop="settings"),
-    CommandDef("topup", "Show your Nous balance and manage billing on the portal", "Info"),
     CommandDef("billing", "Your Nous balance and plan; `topup` adds credits, `upgrade` changes your plan", "Info",
                args_hint="[topup|upgrade]", subcommands=("topup", "upgrade")),
     CommandDef("insights", "Show usage insights and analytics", "Info",
@@ -415,12 +387,32 @@ RETIRED_COMMANDS: dict[str, str] = {
     "snap": "backup snapshot",
     "export": "backup export",
     "import": "backup import",
+    "sessions": "resume",
+    "session": "resume",
+    "switch": "resume",
+    "reload-mcp": "reload mcp",
+    "reload-skills": "reload skills",
+    "focus": "verbose focus",
+    "battery": "statusbar battery",
+    "indicator": "statusbar indicator",
+    "egress": "status",
+    "codex-runtime": "model --runtime",
+    "hatch": "pet hatch",
+    "generate-pet": "pet hatch",
+    "subgoal": "goal add",
+    "commands": "help",
+    "topup": "billing topup",
+    "subscription": "billing upgrade",
+    "upgrade": "billing upgrade",
+    "heartbeat": "loop … --later --forever",
+    "hb": "loop … --later --forever",
+    "proactive": "loop",
 }
 
 
 def normalize_command_name(name: str) -> str:
     """Lookup key for a typed command name: no slash, lowercase, ``_`` spelled ``-``.
-    Telegram cannot send ``-``, so ``/reload_mcp`` and ``/reload-mcp`` are one command."""
+    Telegram cannot send ``-``, so ``/set_home`` and ``/set-home`` are one command."""
     return name.strip().lstrip("/").lower().replace("_", "-")
 
 
@@ -432,6 +424,21 @@ _COMMAND_LOOKUP: dict[str, CommandDef] = {
 def resolve_command(name: str) -> CommandDef | None:
     """Resolve a command name or alias (leading slash optional, ``_`` = ``-``) to its CommandDef."""
     return _COMMAND_LOOKUP.get(normalize_command_name(name))
+
+
+def registered_command_key(names: Iterable[str], name: str) -> str | None:
+    """The key *names* (quick or plugin command names) registered for typed *name*: the exact spelling,
+    then the case-insensitive one, then the ``_``/``-`` match, where a hyphen-spelled key wins a
+    collision. Exact-first keeps ``report-now`` and ``report_now`` two commands; the TS twin is
+    ``apps/shared/src/slash.ts::registeredSlashKey``."""
+    bare = name.strip().lstrip("/")
+    keys = [key for key in names if isinstance(key, str)]
+    if bare in keys:
+        return bare
+    hyphen = normalize_command_name(bare)
+    folded = [key for key in keys if normalize_command_name(key) == hyphen]
+    return next((key for key in folded if key.lower() == bare.lower()),
+                next((key for key in folded if key.lower() == hyphen), folded[0] if folded else None))
 
 
 def retired_command(name: str | None) -> str | None:
@@ -505,8 +512,8 @@ for _cmd in COMMAND_REGISTRY:
 HELP_SESSION_SUBGROUPS: dict[str, tuple[str, ...]] = {
     "Context": ("compress", "compact", "context", "ctx", "status"),
     "Background & Automation": (
-        "bg", "btw", "agents", "tasks", "queue", "q", "steer", "s", "goal", "subgoal", "heartbeat", "hb",
-        "refine", "loop", "proactive", "moa", "journey", "learning", "memory-graph")}
+        "bg", "btw", "agents", "tasks", "queue", "q", "steer", "s", "goal",
+        "refine", "loop", "moa", "journey", "learning", "memory-graph")}
 
 # All names + aliases the gateway dispatches. Config-gated commands are
 # included; their handler checks the gate at runtime.
@@ -522,6 +529,14 @@ def is_gateway_known_command(name: str | None) -> bool:
         return False
     return name in GATEWAY_KNOWN_COMMANDS or any(
         plugin_name == name for plugin_name, _d, _h in _iter_plugin_command_entries())
+
+
+def is_command_on_input(name: str | None) -> bool:
+    """True when a typed ``name`` must reach the gateway as a command, never as chat: a gateway
+    command or alias, a plugin command, or a retired name (the gateway answers its rename notice).
+    The rule every adapter's input normalizer (``!cmd``, Slack ``/hermes <cmd>``) uses; menus list
+    the registry, never retired names."""
+    return is_gateway_known_command(name) or retired_command(name) is not None
 
 
 # Commands with explicit mid-run handling (busy_policy != "reject"). Kept
@@ -542,7 +557,7 @@ def should_bypass_active_session(command_name: str | None) -> bool:
     rename notice, never queued as text): every recognized command is dispatched mid-run
     (Guard-2 handler or the "busy" catch-all), never queued — gateway.run's safety net discards
     command text reaching the pending queue, so a queued mid-run /model (or /reasoning, /voice,
-    /insights, /title, /resume, /retry, /undo, /compress, /usage, /reload-mcp, /sethome, /reset)
+    /insights, /title, /resume, /retry, /undo, /compress, /usage, /reload, /sethome, /reset)
     would silently interrupt the agent AND get discarded — a zero-char response. See issue
     #5057 / PRs #6252, #10370, #4665. ACTIVE_SESSION_BYPASS_COMMANDS remains the subset with
     explicit Level-2 handlers; the rest fall through to the catch-all.
@@ -580,6 +595,22 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
     return cmd.name in overrides
 
 
+# Forms folded into another command that keep their own slash-access key (gateway.slash_access):
+# key -> the invocation a user-facing list names it by. Their descriptions are ``slash.folded.<key>``.
+FOLDED_PERMISSION_FORMS: dict[str, str] = {
+    "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
+    "status-egress": "/status (egress)", "help-pages": "/help <page>"}
+def _hint_for(cmd: CommandDef, allowed_set: Optional[set]) -> str:
+    """``cmd``'s usage hint, minus the ``folded_hints`` alternatives ``allowed_set`` (a restricted
+    caller) holds no grant for, with the ``|`` separator beside each one."""
+    hint = cmd.args_hint
+    for key, alternative in cmd.folded_hints:
+        if allowed_set is not None and key not in allowed_set:
+            alt = re.escape(alternative)
+            hint = re.sub(rf"(?<![^\s\[|]){alt}\s*\|\s*|\s*\|\s*{alt}(?![^\s\]|])", "", hint, count=1)
+    return hint
+
+
 def gateway_help_lines(allowed: Optional[Iterable[str]] = None) -> list[str]:
     """Generate gateway help text lines from the registry.
 
@@ -595,10 +626,14 @@ def gateway_help_lines(allowed: Optional[Iterable[str]] = None) -> list[str]:
             continue
         if allowed_set is not None and cmd.name not in allowed_set:
             continue
-        args = f" {cmd.args_hint}" if cmd.args_hint else ""
+        hint = _hint_for(cmd, allowed_set)
+        args = f" {hint}" if hint else ""
         alias_parts = [f"`/{a}`" for a in cmd.aliases]
         alias_note = t("slash.shared.alias_note", aliases=", ".join(alias_parts)) if alias_parts else ""
         lines.append(f"`/{cmd.name}{args}` -- {cmd.describe()}{alias_note}")
+    # A restricted caller granted a folded form alone sees that form, never its parent's other actions.
+    lines += [f"`{form}` -- {t(f'slash.folded.{key}')}" for key, form in FOLDED_PERMISSION_FORMS.items()
+              if allowed_set is not None and key in allowed_set]
     return lines
 
 

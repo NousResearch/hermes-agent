@@ -1,5 +1,3 @@
-"""Capture the actual chat stream-open request and its learned rejection retry."""
-
 from unittest.mock import MagicMock, patch
 
 import pytest

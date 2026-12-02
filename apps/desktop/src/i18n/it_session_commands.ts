@@ -16,6 +16,8 @@ export const itSessionCommands: SessionCommandNotices = {
   queueFailed: 'impossibile mettere il messaggio in coda',
   busy: command =>
     `sessione occupata: Hermes sta ancora rispondendo. Ferma prima la risposta corrente (pulsante Stop, o Ctrl+C in un terminale), poi esegui /${command}.`,
+  titleSet: (title: string, queued: boolean) => `Titolo della sessione impostato: ${title}${queued ? ' (in coda mentre la sessione si inizializza)' : ''}`,
+  titleCleared: 'Titolo della sessione cancellato.',
   busyCompressing: command => `sessione occupata: è in corso un /compress; esegui /${command} al termine.`,
   countOne: count => `${count} messaggio in coda`,
   countOther: count => `${count} messaggi in coda`,

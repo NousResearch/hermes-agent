@@ -344,7 +344,8 @@ export const itWorkspace = {
       capabilities: 'Funzionalità',
       messaging: 'Messaggistica',
       artifacts: 'Artefatti',
-      cron: 'Attività pianificate'
+      cron: 'Attività pianificate',
+      inbox: 'Posta in arrivo'
     },
     searchAria: 'Cerca sessioni',
     searchPlaceholder: 'Cerca sessioni…',
@@ -543,6 +544,7 @@ export const itWorkspace = {
     placeholderStarting: 'Avvio di Hermes...',
     placeholderReconnecting: 'Riconnessione a Hermes…',
     placeholderFollowUp: 'Inviare un follow-up',
+    browseAllSessions: 'Sfoglia tutte le sessioni…',
     newSessionPlaceholders: [
       'Cosa costruiamo?',
       'Dai un’attività a Hermes',
@@ -635,26 +637,20 @@ export const itWorkspace = {
         'Metti in coda un prompt per il prossimo turno, oppure elenca/modifica/rimuovi/sposta/svuota i prompt in coda',
       '/steer': 'Inserisci un messaggio dopo la prossima chiamata allo strumento senza interrompere',
       '/goal': 'Fissa un obiettivo permanente su cui Hermes lavora per diversi turni finché non lo completa',
-      '/heartbeat': 'Configura un prompt ricorrente che torna su questa sessione quando è inattiva',
       '/refine': 'Rivedi questa conversazione ora e salva ciò che hai imparato in memoria/skill',
       '/review':
         'Avvia un subagente indipendente per rivedere il lavoro appena discusso (PR, codice, docs)',
       '/loop': 'Esegui di nuovo un prompt a intervalli regolari in questa sessione',
       '/plan': 'Scrivi un piano di implementazione in markdown in .hermes/plans/ senza eseguire nulla',
       '/moa': 'Esegui un prompt con il preset predefinito di Mixture of Agents e poi ripristina il tuo modello',
-      '/subgoal': 'Aggiungi o gestisci criteri aggiuntivi dell’obiettivo attivo',
       '/status': 'Mostra lo stato della sessione corrente',
-      '/egress': 'Mostra lo stato del proxy di uscita di Docker',
       '/context':
         'Mostra la vista dettagliata della finestra di contesto con indicatore di utilizzo, suddivisione per categoria, statistiche di compressione e prestazioni',
       '/whoami': 'Mostra il tuo accesso ai comandi slash (admin / utente)',
       '/profile': 'Cambia il profilo attivo di Hermes',
-      '/codex-runtime': 'Attiva o disattiva il runtime codex app-server per i modelli OpenAI/Codex',
       '/personality': 'Imposta una personalità predefinita',
-      '/battery': 'Mostra o nascondi un indicatore di batteria a colori nella barra di stato',
       '/timestamps': 'Mostra o nascondi le marche temporali [HH:MM] nei messaggi e in /history',
       '/diff': 'Mostra le modifiche git nella directory di lavoro',
-      '/focus': 'Attiva o disattiva la vista focus: solo il tuo prompt e la risposta finale',
       '/yolo': 'Attiva o disattiva YOLO: approva automaticamente i comandi pericolosi',
       '/approvals': 'Mostra o imposta la modalità persistente di approvazione dei comandi pericolosi',
       '/reasoning': 'Sforzo o visualizzazione del ragionamento [<level> [--global]|show|hide|full|clamp]',
@@ -673,8 +669,6 @@ export const itWorkspace = {
       '/palette': 'Apri la palette dei comandi fuzzy (anche Ctrl+P)',
       '/usage':
         'Mostra l’uso dei token e i limiti di frequenza; `reset` riscatta un ripristino del limite di Codex accumulato',
-      '/subscription': 'Vedi il tuo piano Nous e cambialo nel browser',
-      '/topup': 'Mostra il tuo saldo Nous e gestisci la fatturazione nel portale',
       '/platform': 'Metti in pausa, riprendi o elenca una piattaforma del gateway in errore',
       '/version': 'Mostra la versione di Hermes Agent',
       '/debug': 'Rapporto di debug (versioni, chiavi di configurazione, conteggi di errori; nessun testo di log): mostra l’informativa sulla privacy; /debug upload condivide i link',
@@ -955,6 +949,8 @@ export const itWorkspace = {
 
     },
     gatewayMenu: {
+      connectionLabel: 'Connessione',
+      inferenceLabel: 'Inferenza',
       gateway: 'Gateway',
       connected: 'Connesso',
       connecting: 'Connessione in corso',
@@ -968,7 +964,14 @@ export const itWorkspace = {
       connection: label => `Connessione: ${label}`,
       recentActivity: 'Attività recente',
       viewAllLogs: 'Vedi tutti i log →',
-      messagingPlatforms: 'Piattaforme di messaggistica'
+      messagingPlatforms: 'Piattaforme di messaggistica',
+      machineStatus: (machine: string, status: string) => `Stato di ${machine}: ${status}`,
+      checkAgain: 'Verifica di nuovo',
+      switchToMachine: 'Passa a questo gateway',
+      machineSettings: 'Gateway',
+      restartTitle: 'Riavviare il gateway?',
+      restartBody:
+        'Le attività in esecuzione su questo gateway si fermano. Il gateway torna disponibile dopo pochi secondi e si riconnette da solo.'
     },
     approvalMode: {
       perProfile: 'Per profilo',
@@ -1004,6 +1007,13 @@ export const itWorkspace = {
       closeCommandCenter: 'Chiudi Centro comandi',
       openCommandCenter: 'Apri Centro comandi',
       showTerminal: 'Mostra terminale',
+      promptCacheLive: 'Cache attiva',
+      promptCacheCold: 'Cache fredda',
+      promptCacheLiveTitle: until =>
+        `La cache del prompt è attiva fino alle ${until}: il prossimo messaggio la riusa, quindi costa meno e parte più in fretta`,
+      promptCacheColdTitle:
+        'La cache del prompt è fredda: il prossimo messaggio rielabora l’intero prompt al prezzo pieno',
+      togglePromptCache: 'Cache del prompt',
       hideTerminal: 'Nascondi terminale',
       gateway: 'Gateway',
       gatewayReady: 'pronto',
@@ -1317,6 +1327,7 @@ export const itWorkspace = {
     hideStripTab: title => `Nascondi ${title}`,
     zoneMenuLabel: title => `Opzioni zona per ${title}`,
     lastTabKeptTitle: 'L’ultima scheda rimane',
+    resizePanes: 'Ridimensiona i pannelli',
     lastTabKeptBody:
       'Questa zona richiede almeno una scheda visibile. Mostra prima un’altra scheda, oppure comprimi l’intera barra laterale.',
     toggleStripTab: title => `Attiva/disattiva la scheda ${title}`,
@@ -1395,7 +1406,11 @@ export const itWorkspace = {
     slashCommandIgnoredTitle: 'Comando non inviato',
     slashCommandIgnoredBody:
       'I comandi slash non possono essere combinati con gli allegati. Rimuovi l’allegato oppure invia il comando separatamente.',
+    sessionOpenFailed: 'Impossibile aprire questa sessione',
     sessionUnavailable: 'Sessione non disponibile',
+    sessionOwnerConflictTitle: 'Impossibile aprire questa chat',
+    sessionOwnerConflictBody:
+      'Un’altra chat con lo stesso ID è già aperta. Chiudila prima, oppure apri questa chat in una nuova finestra.',
     createSessionFailed: 'Impossibile creare una nuova sessione',
     promptFailed: 'Prompt non riuscito',
     providerCredentialRequired: 'Aggiungi una credenziale del provider prima di inviare il tuo primo messaggio.',

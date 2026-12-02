@@ -461,7 +461,12 @@ export const GROUP_CHAT_LOCALES = {
     pinGroup: 'Fissa in alto',
     unpinGroup: 'Annulla il fissaggio',
     groupPinned: group => `Gruppo «${group}» fissato in alto`,
-    groupUnpinned: group => `Gruppo «${group}» non più fissato`
+    groupUnpinned: group => `Gruppo «${group}» non più fissato`,
+    noSeatableBots: 'Per ora nessuno dei tuoi bot può entrare in una chat di gruppo qui:',
+    cannotJoinHere: 'Questi bot non possono entrare in una chat di gruppo qui:',
+    nonePicked: 'Ancora nessun bot scelto',
+    unseatableHere:
+      'questo gateway non lo ammette nelle chat di gruppo: non è servito qui oppure è in fase di dismissione'
   }
 
 } satisfies Record<keyof typeof CANONICAL_GROUP_LOCALES, GroupChatMessages>

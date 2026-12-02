@@ -25,6 +25,8 @@ type HiddenAgentCopy = { [Key in keyof typeof en]: string }
 
 const copy = {
   en,
+  // `it` rides on the English copy until the dedicated pass translates the redesign modules.
+  it: en,
   fr: {
     hiddenAgents: 'Agents masqués',
     hide: 'Masquer de la liste des discussions',

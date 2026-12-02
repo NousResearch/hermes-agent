@@ -395,12 +395,10 @@ def test_doctor_channel_records_are_read_only(tmp_path, monkeypatch, kind, expec
 def test_facts_json_is_the_live_install_marker(tmp_path, monkeypatch):
     """Pin the live-install marker switchover, both directions.
 
-    Source installs write ``installs/<sha16>/facts.json`` and never an
-    ``install.json`` (the desktop e2e seed fixture names its facts file
-    ``install.json``, so it satisfies a check production can never
-    satisfy — the regression this pins stayed invisible to e2e by
-    construction). A record claimed by legacy ``install.json`` alone must
-    still be reported unclaimed; ``facts.json`` must clear it.
+    Source installs write ``installs/<sha16>/facts.json``
+    (``pm.environments.runtime_facts_path``); nothing writes an
+    ``install.json`` there. A record claimed by a legacy ``install.json``
+    alone must still be reported unclaimed; ``facts.json`` must clear it.
     """
     home, root = tmp_path / '.hermes', tmp_path / 'install'
     monkeypatch.setenv('HERMES_HOME', str(home))

@@ -895,7 +895,15 @@ class ClientLifecycleMixin:
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
 
-    def _try_refresh_anthropic_client_credentials(self, *, after_401: bool = False) -> bool:
+    def _try_refresh_anthropic_client_credentials(self) -> bool:
+        return self._refresh_anthropic_client_credentials(after_401=False)
+
+    def _refresh_anthropic_after_401(self) -> bool:
+        """401 recovery's second step, after ``_try_refresh_anthropic_client_credentials`` found nothing newer:
+        force-refresh the credential that issued the rejected token (#149065). A bound pool already forced its row."""
+        return self._refresh_anthropic_client_credentials(after_401=True)
+
+    def _refresh_anthropic_client_credentials(self, *, after_401: bool) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
         anthropic_base_url = getattr(self, "_anthropic_base_url", "") or ""
@@ -926,7 +934,7 @@ class ClientLifecycleMixin:
         # while errors were still attributed to the bound row.
         pool = getattr(self, "_credential_pool", None)
         if pool is not None and getattr(pool, "provider", None) == "anthropic":
-            return self._refresh_bound_anthropic_pool_entry(pool)
+            return not after_401 and self._refresh_bound_anthropic_pool_entry(pool)
         try:
             from agent.anthropic_credentials import refresh_anthropic_token_for_failed_key, resolve_anthropic_token
             new_token = resolve_anthropic_token(model=self.model)

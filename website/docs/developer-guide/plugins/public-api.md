@@ -17,216 +17,270 @@ the plugin's own modules, and imports under `if TYPE_CHECKING:` are never flagge
 A module row allows the module and every name in it that does not start with an underscore. A row
 with a name allows that one name only.
 
-| Module | Name | Listed from |
-|---|---|---|
-| `agent.account_usage` | whole module | developer-guide / plugins docs |
-| `agent.acp_client` | whole module | developer-guide / plugins docs |
-| `agent.browser_page_backend` | `BrowserPageBackend` | developer-guide / plugins docs |
-| `agent.browser_provider` | whole module | developer-guide / plugins docs |
-| `agent.context_engine` | whole module | developer-guide / plugins docs |
-| `agent.credential_pool` | whole module | developer-guide / plugins docs |
-| `agent.credential_pool_plugin` | `external_process_pool_key` | developer-guide / plugins docs |
-| `agent.delegation_backends` | whole module | developer-guide / plugins docs |
-| `agent.delegation_provider` | whole module | developer-guide / plugins docs |
-| `hermes_cli.auth_model_picker` | `prompt_model_selection` | developer-guide / plugins docs |
-| `hermes_cli.auth` | `resolve_external_process_provider_credentials` | developer-guide / plugins docs |
-| `hermes_cli.auth_zai_kimi` | `detect_cached_zai_base_url` | developer-guide / plugins docs |
-| `hermes_cli.model_setup` | whole module | developer-guide / plugins docs |
-| `agent.image_gen_provider` | whole module | developer-guide / plugins docs |
-| `agent.memory_manager` | whole module | developer-guide / plugins docs |
-| `agent.memory_provider` | whole module | developer-guide / plugins docs |
-| `agent.secret_scope` | whole module | developer-guide / plugins docs |
-| `agent.secret_sources.base` | whole module | developer-guide / plugins docs |
-| `agent.subagent_lifecycle` | whole module | developer-guide / plugins docs |
-| `agent.terminal_env_provider` | whole module | developer-guide / plugins docs |
-| `agent.transports` | whole module | developer-guide / plugins docs |
-| `agent.transports.chat_completions` | whole module | developer-guide / plugins docs |
-| `agent.vault_backends.base` | `LoginBackend` | developer-guide / plugins docs |
-| `agent.vault_store` | `VaultItemMeta` | developer-guide / plugins docs |
-| `agent.video_gen_provider` | whole module | developer-guide / plugins docs |
-| `agent.web_search_provider` | whole module | developer-guide / plugins docs |
-| `cli` | whole module | developer-guide / plugins docs |
-| `gateway.config` | whole module | developer-guide / plugins docs |
-| `gateway.platform_registry` | whole module | developer-guide / plugins docs |
-| `gateway.platforms._shared` | whole module | developer-guide / plugins docs |
-| `gateway.platforms.base` | whole module | developer-guide / plugins docs |
-| `gateway.platforms.event` | whole module | developer-guide / plugins docs |
-| `gateway.platforms.helpers` | whole module | developer-guide / plugins docs |
-| `gateway.status` | whole module | developer-guide / plugins docs |
-| `hermes_cli.auth_oauth_pkce_plugin` | whole module | developer-guide / plugins docs |
-| `hermes_cli.config` | whole module | developer-guide / plugins docs |
-| `hermes_cli.plugin_events` | whole module | developer-guide / plugins docs |
-| `hermes_cli.plugin_provider_requests` | whole module | developer-guide / plugins docs |
-| `hermes_constants` | whole module | developer-guide / plugins docs |
-| `hermes_platform` | whole module | developer-guide / plugins docs |
-| `hermes_state` | `AsyncSessionDB` | developer-guide / plugins docs |
-| `hermes_state` | `DEFAULT_DB_PATH` | developer-guide / plugins docs |
-| `hermes_state` | `DeletedWalGenerationError` | developer-guide / plugins docs |
-| `hermes_state` | `SessionCompressionInProgressError` | developer-guide / plugins docs |
-| `hermes_state` | `SessionDB` | developer-guide / plugins docs |
-| `hermes_state` | `SessionExportTooLargeError` | developer-guide / plugins docs |
-| `hermes_state` | `SessionResumeTooLargeError` | developer-guide / plugins docs |
-| `hermes_state` | `StateDbCorruptError` | developer-guide / plugins docs |
-| `hermes_state` | `StateDbReplacedError` | developer-guide / plugins docs |
-| `hermes_state` | `WriterMutexTimeout` | developer-guide / plugins docs |
-| `hermes_state` | `apply_database_pragmas` | developer-guide / plugins docs |
-| `hermes_state` | `apply_wal_with_fallback` | developer-guide / plugins docs |
-| `hermes_state` | `classify_persistence_error` | developer-guide / plugins docs |
-| `hermes_state` | `divert_session_transcript_jsonl` | developer-guide / plugins docs |
-| `hermes_state` | `format_session_db_unavailable` | developer-guide / plugins docs |
-| `hermes_state` | `get_hermes_home` | developer-guide / plugins docs |
-| `hermes_state` | `get_last_init_error` | developer-guide / plugins docs |
-| `hermes_state` | `holder_pid_checkable` | developer-guide / plugins docs |
-| `hermes_state` | `is_malformed_db_error` | developer-guide / plugins docs |
-| `hermes_state` | `is_sqlite_lock_error` | developer-guide / plugins docs |
-| `hermes_state` | `maintain_after_commit` | developer-guide / plugins docs |
-| `hermes_state` | `make_user_dir` | developer-guide / plugins docs |
-| `hermes_state` | `mkdir_under_hermes_home` | developer-guide / plugins docs |
-| `hermes_state` | `note_read_pool_exhausted` | developer-guide / plugins docs |
-| `hermes_state` | `preflight_db_writability` | developer-guide / plugins docs |
-| `hermes_state` | `read_only_db_uri` | developer-guide / plugins docs |
-| `hermes_state` | `resolved_max_export_messages` | developer-guide / plugins docs |
-| `hermes_state` | `resolved_max_resume_messages` | developer-guide / plugins docs |
-| `hermes_state` | `storage_corrupt_reason` | developer-guide / plugins docs |
-| `hermes_state` | `storage_state` | developer-guide / plugins docs |
-| `hermes_state` | `write_site` | developer-guide / plugins docs |
-| `hermes_state` | `writer_mutex_until` | developer-guide / plugins docs |
-| `hermes_state_registry` | `acquire` | developer-guide / plugins docs |
-| `hermes_state_registry` | `release` | developer-guide / plugins docs |
-| `hermes_state_registry` | `release_or_close` | developer-guide / plugins docs |
-| `hermes_time` | `deadline_clock` | developer-guide / plugins docs |
-| `plugins.plugin_storage` | whole module | developer-guide / plugins docs |
-| `plugins.plugin_utils` | whole module | developer-guide / plugins docs |
-| `pm` | whole module | developer-guide / plugins docs |
-| `providers` | whole module | developer-guide / plugins docs |
-| `providers.base` | whole module | developer-guide / plugins docs |
-| `tools.browser_supervisor` | whole module | developer-guide / plugins docs |
-| `tools.browser_supervisor_capture` | whole module | developer-guide / plugins docs |
-| `tools.computer_use.backend` | whole module | developer-guide / plugins docs |
-| `tools.registry` | whole module | developer-guide / plugins docs |
-| `persistence` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `persistence.conversation.messages` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `persistence.conversation.search` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `persistence.conversation.sessions` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `persistence.housekeeping.maintenance` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `persistence.housekeeping.state_meta` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `persistence_assembly` | whole module | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `sqlite_support` | `apply_wal_with_fallback` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `sqlite_support` | `apply_database_pragmas` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `sqlite_support` | `preflight_db_writability` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `sqlite_support` | `read_only_db_uri` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `storage_errors` | `classify_persistence_error` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `storage_errors` | `is_sqlite_lock_error` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `storage_errors` | `is_malformed_db_error` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `session_rescue` | `divert_session_transcript_jsonl` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `storage_user_copy` | `format_session_db_unavailable` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `storage_user_copy` | `get_last_init_error` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `storage_limits` | `resolved_max_export_messages` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `storage_limits` | `resolved_max_resume_messages` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `process_identity` | `holder_pid_checkable` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `hermes_dir_acl` | `make_user_dir` | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
-| `agent.context_references` | whole module | PluginContext (hermes_cli/plugins_context.py) |
-| `agent.plugin_llm` | whole module | PluginContext (hermes_cli/plugins_context.py) |
-| `agent.transcription_provider` | whole module | PluginContext (hermes_cli/plugins_context.py) |
-| `agent.tts_provider` | whole module | PluginContext (hermes_cli/plugins_context.py) |
-| `cron.execution_identity` | whole module | PluginContext (hermes_cli/plugins_context.py) |
-| `hermes_cli.dashboard_auth` | whole module | PluginContext (hermes_cli/plugins_context.py) |
-| `hermes_cli.platform_actions` | whole module | PluginContext (hermes_cli/plugins_context.py) |
-| `hermes_cli.plugins` | `PluginContext` | PluginContext (hermes_cli/plugins_context.py) |
-| `hermes_cli.plugins_ledger` | `PluginRegistration` | PluginContext (hermes_cli/plugins_context.py) |
-| `hermes_cli.plugins_state` | `PluginState` | PluginContext (hermes_cli/plugins_context.py) |
-| `agent.runtime_cwd` | `resolve_agent_cwd` | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
-| `agent.usage_pricing` | `CostResult` | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
-| `hermes_cli.auth_constants` | `AuthError` | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
-| `tools.environments.base` | `BaseEnvironment` | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
-| `tools.environments` | `BaseEnvironment` | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
-| `utils` | `atomic_json_write` | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
-| `utils` | `read_json_or_empty` | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
-| `gateway.platforms.access_policy_mixin` | `OwnAccessPolicyMixin` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `tools.approval` | `resolve_gateway_approval` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `tools.approval` | `resolve_gateway_approval_card` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.approval_actor` | `approval_refusal` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.approval_actor` | `approval_is_list_only` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.approval_actor` | `refusal_text` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.approval_actor` | `slash_confirm_refusal` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.approval_actor` | `clarify_refusal` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.approval_actor` | `picker_refusal` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.approval_actor` | `update_prompt_refusal` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `tools.clarify_gateway` | `get_pending` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `tools.clarify_gateway` | `resolve_gateway_clarify` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `tools.clarify_gateway` | `mark_awaiting_text` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `tools.clarify_gateway` | `SKIPPED` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `tools.url_safety` | `is_safe_url` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `tools.url_safety` | `create_ssrf_safe_async_client` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `tools.url_safety` | `create_ssrf_safe_client` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.platforms._http_client_limits` | `platform_httpx_limits` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `hermes_cli.gateway_setup_wizard` | `print_setup_header` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `hermes_cli.gateway_setup_wizard` | `confirm_reconfigure` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `hermes_cli.gateway_setup_wizard` | `offer_home_channel` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `hermes_cli.gateway_setup_wizard` | `save_env_values` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `hermes_cli.gateway_setup_wizard` | `prompt_csv` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `hermes_cli.setup` | `prompt` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `hermes_cli.setup` | `prompt_choice` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `hermes_cli.setup` | `prompt_yes_no` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `hermes_cli.cli_output` | whole module | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.response_filters` | `is_autonomous_silence_response` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.response_filters` | `is_intentional_silence_response` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.response_filters` | `strip_trailing_silence_marker` | adding-platform-adapters.md § Public helpers for platform plugins |
-| `gateway.platforms.session_model` | `SessionModelPickerProvider` | adding-platform-adapters.md § Conversation model settings and picker providers (BasePlatformAdapter) |
-| `gateway.platforms.session_model` | `SessionModelSettings` | adding-platform-adapters.md § Conversation model settings and picker providers (BasePlatformAdapter) |
-| `tools.skills_tool` | `find_all_skills` | plugins/index.md § Read the skill catalog |
-| `tools.skills_tool` | `sort_skills` | plugins/index.md § Read the skill catalog |
-| `tools.skills_tool` | `skill_search_dirs` | plugins/index.md § Read the skill catalog |
-| `tools.skills_tool` | `locate_skill` | plugins/index.md § Read the skill catalog |
-| `tools.skills_tool` | `skill_lookup_path_error` | plugins/index.md § Read the skill catalog |
-| `tools.skills_sync` | `dir_hash` | plugins/index.md § Read the skill catalog |
-| `tools.skill_usage` | `read_skill_name` | plugins/index.md § Read the skill catalog |
-| `gateway.session_context` | `get_session_env` | plugins/index.md § platform plugins: read session identity through the task-local context |
-| `agent.redact` | `redact_sensitive_text` | plugin-llm-access.md § From the plugin's frontend: a plugin RPC method (`force=True` where secrets must never leave) |
-| `hermes_cli.plugin_session` | `session_client` | user-guide/features/plugins.md § Plugin code inside the gateway: which client created the session |
-| `hermes_cli.plugin_session` | `turn_client` | user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached |
-| `hermes_cli.plugin_session` | `turn_origin` | user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached |
-| `hermes_cli.plugin_session` | `session_viewers` | user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached |
-| `hermes_cli.plugin_session` | `session_source` | user-guide/features/plugins.md § Plugin code inside the gateway: how the session was created, delegated children and forks |
-| `hermes_cli.plugin_session` | `in_delegated_child` | user-guide/features/plugins.md § Plugin code inside the gateway: how the session was created, delegated children and forks |
-| `hermes_cli.plugin_session` | `fork_origin` | user-guide/features/plugins.md § Plugin code inside the gateway: how the session was created, delegated children and forks |
-| `agent.file_safety` | `get_read_block_error` | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
-| `agent.file_safety` | `raise_if_read_blocked` | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
-| `agent.file_safety` | `is_write_denied` | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
-| `agent.file_safety` | `get_write_denied_error` | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
-| `hermes_yaml` | `safe_load` | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
-| `hermes_yaml` | `safe_dump` | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
-| `hermes_cli.urllib_security` | `open_credentialed_url` | plugins/index.md § Send a credentialed HTTP request without leaking it on redirect |
-| `agent.retry_utils` | `parse_retry_after_seconds` | plugins/index.md § Read a Retry-After header the way Hermes does |
-| `agent.aux_accounting` | `main_endpoint_pricing_key` | plugins/index.md § Price a main-endpoint call with the key Hermes uses |
-| `hermes_cli.version_info` | `hermes_user_agent` | plugins/index.md § Send the Hermes User-Agent header |
-| `hermes_cli.auth_xai` | `resolve_xai_http_credentials` | plugins/index.md § Call xAI with the credentials Hermes resolves |
-| `hermes_cli.auth_xai` | `has_xai_credentials` | plugins/index.md § Call xAI with the credentials Hermes resolves |
-| `hermes_cli.chat_launch` | `hermes_command` | user-guide/features/plugins.md § A plugin with its own chat client |
-| `hermes_cli.chat_launch` | `print_exit_summary` | user-guide/features/plugins.md § A plugin with its own chat client |
-| `hermes_cli.gateway_chat` | `shell_client_env` | user-guide/features/plugins.md § A plugin with its own chat client |
-| `hermes_cli.session_worktree` | `create` | user-guide/features/plugins.md § A plugin with its own chat client |
-| `hermes_cli.session_worktree` | `restore` | user-guide/features/plugins.md § A plugin with its own chat client |
-| `hermes_cli.session_worktree` | `finish` | user-guide/features/plugins.md § A plugin with its own chat client |
-| `hermes_cli.profiles_run_elsewhere` | `mark_profile_run_elsewhere` | user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere |
-| `hermes_cli.profiles_run_elsewhere` | `clear_profile_run_elsewhere` | user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere |
-| `hermes_cli.profiles_run_elsewhere` | `run_elsewhere` | user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere |
-| `cron.plugin_api` | whole module | plugins/index.md § Schedule a job once and read where cron delivers it |
-| `agent.bounded_response` | `read_streaming_error_body` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.gemini_model_family` | whole module | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.gemini_urls` | whole module | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.output_budget_timeout` | whole module | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.process_bootstrap` | `build_keepalive_http_client` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.reasoning_effort` | `bare_gemini_model_id` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.reasoning_effort` | `clamp_effort` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.reasoning_effort` | `gemini_thinking_config` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.reasoning_effort` | `gemini_top_thinking_level` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.ssl_verify` | `resolve_httpx_verify` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `hermes_cli.auth` | `default_httpx_verify` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `hermes_cli.auth` | `get_provider_auth_state` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `hermes_cli.auth` | `nous_portal_base_url` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `hermes_cli.auth` | `resolve_nous_access_token` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `hermes_cli.config_providers` | `get_custom_provider_tls_settings` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
-| `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |
+A **stable** row stays importable under the [deprecation policy](./index.md#deprecation-policy). A
+**deprecated** row is still importable, and `hermes plugins validate` warns on it, apart from its
+private-import warning, naming the replacement and the earliest release that may remove it: at least two
+minor releases after the first release that lists it deprecated. After that release the import is private.
+When a stable row allows an import, the import is stable even if a deprecated whole-module row covers it
+too: `from hermes_cli.config import load_config` is stable, `from hermes_cli.config import DEFAULT_SOUL_MD`
+is deprecated, and an unlisted name such as `from gateway.run import GatewayRunner` is private.
+
+| Module | Name | Stability | Listed from |
+|---|---|---|---|
+| `agent.account_usage` | whole module | stable | developer-guide / plugins docs |
+| `agent.acp_client` | whole module | stable | developer-guide / plugins docs |
+| `agent.browser_page_backend` | `BrowserPageBackend` | stable | developer-guide / plugins docs |
+| `agent.browser_provider` | whole module | stable | developer-guide / plugins docs |
+| `agent.context_engine` | whole module | stable | developer-guide / plugins docs |
+| `agent.credential_pool` | whole module | stable | developer-guide / plugins docs |
+| `agent.credential_pool_plugin` | `external_process_pool_key` | stable | developer-guide / plugins docs |
+| `agent.delegation_backends` | whole module | stable | developer-guide / plugins docs |
+| `agent.delegation_provider` | whole module | stable | developer-guide / plugins docs |
+| `hermes_cli.auth_model_picker` | `prompt_model_selection` | stable | developer-guide / plugins docs |
+| `hermes_cli.auth` | `resolve_external_process_provider_credentials` | stable | developer-guide / plugins docs |
+| `hermes_cli.auth_zai_kimi` | `detect_cached_zai_base_url` | stable | developer-guide / plugins docs |
+| `hermes_cli.model_setup` | whole module | stable | developer-guide / plugins docs |
+| `agent.image_gen_provider` | whole module | stable | developer-guide / plugins docs |
+| `agent.memory_manager` | whole module | stable | developer-guide / plugins docs |
+| `agent.memory_provider` | whole module | stable | developer-guide / plugins docs |
+| `agent.secret_scope` | whole module | stable | developer-guide / plugins docs |
+| `agent.secret_sources.base` | whole module | stable | developer-guide / plugins docs |
+| `agent.subagent_lifecycle` | whole module | stable | developer-guide / plugins docs |
+| `agent.terminal_env_provider` | whole module | stable | developer-guide / plugins docs |
+| `agent.transports` | whole module | stable | developer-guide / plugins docs |
+| `agent.transports.chat_completions` | whole module | stable | developer-guide / plugins docs |
+| `agent.vault_backends.base` | `LoginBackend` | stable | developer-guide / plugins docs |
+| `agent.vault_store` | `VaultItemMeta` | stable | developer-guide / plugins docs |
+| `agent.video_gen_provider` | whole module | stable | developer-guide / plugins docs |
+| `agent.web_search_provider` | whole module | stable | developer-guide / plugins docs |
+| `cli` | whole module | stable | developer-guide / plugins docs |
+| `gateway.config` | whole module | stable | developer-guide / plugins docs |
+| `gateway.platform_registry` | whole module | stable | developer-guide / plugins docs |
+| `gateway.platforms.base` | whole module | stable | developer-guide / plugins docs |
+| `gateway.platforms.event` | whole module | stable | developer-guide / plugins docs |
+| `gateway.platforms.helpers` | whole module | stable | developer-guide / plugins docs |
+| `gateway.status` | whole module | stable | developer-guide / plugins docs |
+| `hermes_cli.auth_oauth_pkce_plugin` | whole module | stable | developer-guide / plugins docs |
+| `hermes_cli.plugin_events` | whole module | stable | developer-guide / plugins docs |
+| `hermes_cli.plugin_provider_requests` | whole module | stable | developer-guide / plugins docs |
+| `hermes_constants` | whole module | stable | developer-guide / plugins docs |
+| `hermes_platform` | whole module | stable | developer-guide / plugins docs |
+| `hermes_time` | `deadline_clock` | stable | developer-guide / plugins docs |
+| `plugins.plugin_storage` | whole module | stable | developer-guide / plugins docs |
+| `plugins.plugin_utils` | whole module | stable | developer-guide / plugins docs |
+| `pm` | whole module | stable | developer-guide / plugins docs |
+| `providers` | whole module | stable | developer-guide / plugins docs |
+| `providers.base` | whole module | stable | developer-guide / plugins docs |
+| `tools.browser_supervisor` | whole module | stable | developer-guide / plugins docs |
+| `tools.browser_supervisor_capture` | whole module | stable | developer-guide / plugins docs |
+| `tools.computer_use.backend` | whole module | stable | developer-guide / plugins docs |
+| `tools.registry` | whole module | stable | developer-guide / plugins docs |
+| `gateway.platforms._shared` | `apply_yaml_bridge` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `bridge_owns_env` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `coerce_port` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `config_connected_extra` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `decode_json_list_literal` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `DeliveryOutcome` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `env_is_connected` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `extra_or_secret` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `get_scoped_secret` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `mark_live_gate_baseline` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `platform_gate_env` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `profile_scoped` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `refresh_live_gate_extra` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `replace_bridged_env` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `request_never_left` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `secrets_match` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `seed_extra_from_env` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `send_error` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `gateway.platforms._shared` | `yaml_env_setter` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `atomic_config_replace` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `atomic_config_write` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `cfg_get` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `config_exists` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `DEFAULT_CONFIG` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `get_compatible_custom_providers` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `get_config_path` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `get_custom_provider_extra_headers` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `get_env_path` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `get_env_value` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `get_env_value_prefer_dotenv` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `get_hermes_home` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `is_managed` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `load_config` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `load_config_readonly` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `read_raw_config` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `read_raw_config_readonly` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `read_user_config_raw` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `remove_env_value` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `require_env_writable` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `require_readable_config_before_write` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `save_config` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `save_env_value` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `save_env_value_secure` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `set_config_value` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `unset_config_value` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_cli.config` | `write_platform_config_field` | stable | named exports of `gateway.platforms._shared` and `hermes_cli.config`: each name a bundled plugin or the plugin docs import, or three or more pinned catalog plugins import |
+| `hermes_state` | `AsyncSessionDB` | deprecated; removal v0.27.0; use the store handle's aio attribute | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `DEFAULT_DB_PATH` | deprecated; removal v0.27.0; use persistence_assembly.store_location(profile_scope()) | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `DeletedWalGenerationError` | deprecated; removal v0.27.0; use persistence.DeletedWalGeneration | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `SessionCompressionInProgressError` | deprecated; removal v0.27.0; use persistence.CompressionInProgress | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `SessionDB` | deprecated; removal v0.27.0; use persistence_assembly.open_persistence(profile_scope()), or open_persistence_reader(...) for read_only | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `SessionExportTooLargeError` | deprecated; removal v0.27.0; use persistence.ExportTooLarge | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `SessionResumeTooLargeError` | deprecated; removal v0.27.0; use persistence.conversation.messages.ResumeTooLarge | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `StateDbCorruptError` | deprecated; removal v0.27.0; use persistence.StoreQuarantined | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `StateDbReplacedError` | deprecated; removal v0.27.0; use persistence.StoreReplaced | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `WriterMutexTimeout` | deprecated; removal v0.27.0; use the store's own write verbs (the SQLite backend's writer helpers have no public replacement) | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `apply_database_pragmas` | deprecated; removal v0.27.0; use sqlite_support.apply_database_pragmas | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `apply_wal_with_fallback` | deprecated; removal v0.27.0; use sqlite_support.apply_wal_with_fallback | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `classify_persistence_error` | deprecated; removal v0.27.0; use storage_errors.classify_persistence_error | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `divert_session_transcript_jsonl` | deprecated; removal v0.27.0; use session_rescue.divert_session_transcript_jsonl(..., sessions_dir=...) | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `format_session_db_unavailable` | deprecated; removal v0.27.0; use storage_user_copy.format_session_db_unavailable | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `get_hermes_home` | deprecated; removal v0.27.0; use hermes_constants.get_hermes_home | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `get_last_init_error` | deprecated; removal v0.27.0; use storage_user_copy.get_last_init_error | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `holder_pid_checkable` | deprecated; removal v0.27.0; use process_identity.holder_pid_checkable | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `is_malformed_db_error` | deprecated; removal v0.27.0; use storage_errors.is_malformed_db_error | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `is_sqlite_lock_error` | deprecated; removal v0.27.0; use storage_errors.is_sqlite_lock_error | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `maintain_after_commit` | deprecated; removal v0.27.0; use the store's own write verbs (the SQLite backend's writer helpers have no public replacement) | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `make_user_dir` | deprecated; removal v0.27.0; use hermes_dir_acl.make_user_dir | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `mkdir_under_hermes_home` | deprecated; removal v0.27.0; use hermes_constants.mkdir_under_hermes_home | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `note_read_pool_exhausted` | deprecated; removal v0.27.0; use the store's own read verbs (the SQLite backend's read pool has no public replacement) | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `preflight_db_writability` | deprecated; removal v0.27.0; use sqlite_support.preflight_db_writability | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `read_only_db_uri` | deprecated; removal v0.27.0; use sqlite_support.read_only_db_uri | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `resolved_max_export_messages` | deprecated; removal v0.27.0; use storage_limits.resolved_max_export_messages | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `resolved_max_resume_messages` | deprecated; removal v0.27.0; use storage_limits.resolved_max_resume_messages | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `storage_corrupt_reason` | deprecated; removal v0.27.0; use persistence_assembly.storage_health(profile_scope()).storage_state() | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `storage_state` | deprecated; removal v0.27.0; use persistence_assembly.storage_health(profile_scope()).storage_state() | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `write_site` | deprecated; removal v0.27.0; use the store's own write verbs (the SQLite backend's writer helpers have no public replacement) | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state` | `writer_mutex_until` | deprecated; removal v0.27.0; use the store's own write verbs (the SQLite backend's writer helpers have no public replacement) | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state_registry` | `acquire` | deprecated; removal v0.27.0; use persistence_assembly.open_persistence(profile_scope()) and the handle's close() | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state_registry` | `release` | deprecated; removal v0.27.0; use persistence_assembly.open_persistence(profile_scope()) and the handle's close() | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `hermes_state_registry` | `release_or_close` | deprecated; removal v0.27.0; use persistence_assembly.open_persistence(profile_scope()) and the handle's close() | developer-guide/plugins/index.md § `hermes_state` deprecated: use the storage interface |
+| `persistence` | whole module | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `persistence.conversation.messages` | whole module | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `persistence.conversation.search` | whole module | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `persistence.conversation.sessions` | whole module | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `persistence.housekeeping.maintenance` | whole module | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `persistence.housekeeping.state_meta` | whole module | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `persistence_assembly` | whole module | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `sqlite_support` | `apply_wal_with_fallback` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `sqlite_support` | `apply_database_pragmas` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `sqlite_support` | `preflight_db_writability` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `sqlite_support` | `read_only_db_uri` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `storage_errors` | `classify_persistence_error` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `storage_errors` | `is_sqlite_lock_error` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `storage_errors` | `is_malformed_db_error` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `session_rescue` | `divert_session_transcript_jsonl` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `storage_user_copy` | `format_session_db_unavailable` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `storage_user_copy` | `get_last_init_error` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `storage_limits` | `resolved_max_export_messages` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `storage_limits` | `resolved_max_resume_messages` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `process_identity` | `holder_pid_checkable` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `hermes_dir_acl` | `make_user_dir` | stable | developer-guide/plugins/index.md § `hermes_state` deprecated: the storage interface replacements |
+| `agent.context_references` | whole module | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `agent.plugin_llm` | whole module | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `agent.transcription_provider` | whole module | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `agent.tts_provider` | whole module | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `cron.execution_identity` | whole module | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `hermes_cli.dashboard_auth` | whole module | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `hermes_cli.platform_actions` | whole module | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `hermes_cli.plugins` | `PluginContext` | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `hermes_cli.plugins_ledger` | `PluginRegistration` | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `hermes_cli.plugins_state` | `PluginState` | stable | PluginContext (hermes_cli/plugins_context.py) |
+| `agent.runtime_cwd` | `resolve_agent_cwd` | stable | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
+| `agent.usage_pricing` | `CostResult` | stable | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
+| `hermes_cli.auth_constants` | `AuthError` | stable | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
+| `tools.environments.base` | `BaseEnvironment` | stable | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
+| `tools.environments` | `BaseEnvironment` | stable | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
+| `utils` | `atomic_json_write` | stable | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
+| `utils` | `read_json_or_empty` | stable | prose in memory-provider / model-provider / terminal-environment plugin pages (tools.environments:BaseEnvironment is the package's `__all__` re-export) |
+| `gateway.platforms.access_policy_mixin` | `OwnAccessPolicyMixin` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.approval` | `resolve_gateway_approval` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.approval` | `resolve_gateway_approval_card` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.approval_actor` | `approval_refusal` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.approval_actor` | `approval_is_list_only` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.approval_actor` | `refusal_text` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.approval_actor` | `slash_confirm_refusal` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.approval_actor` | `clarify_refusal` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.approval_actor` | `picker_refusal` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.approval_actor` | `update_prompt_refusal` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.clarify_gateway` | `get_pending` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.clarify_gateway` | `resolve_gateway_clarify` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.clarify_gateway` | `mark_awaiting_text` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.clarify_gateway` | `SKIPPED` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.url_safety` | `is_safe_url` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.url_safety` | `create_ssrf_safe_async_client` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `tools.url_safety` | `create_ssrf_safe_client` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.platforms._http_client_limits` | `platform_httpx_limits` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `hermes_cli.gateway_setup_wizard` | `print_setup_header` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `hermes_cli.gateway_setup_wizard` | `confirm_reconfigure` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `hermes_cli.gateway_setup_wizard` | `offer_home_channel` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `hermes_cli.gateway_setup_wizard` | `save_env_values` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `hermes_cli.gateway_setup_wizard` | `prompt_csv` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `hermes_cli.setup` | `prompt` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `hermes_cli.setup` | `prompt_choice` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `hermes_cli.setup` | `prompt_yes_no` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `hermes_cli.cli_output` | whole module | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.response_filters` | `is_autonomous_silence_response` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.response_filters` | `is_intentional_silence_response` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.response_filters` | `strip_trailing_silence_marker` | stable | adding-platform-adapters.md § Public helpers for platform plugins |
+| `gateway.platforms.session_model` | `SessionModelPickerProvider` | stable | adding-platform-adapters.md § Conversation model settings and picker providers (BasePlatformAdapter) |
+| `gateway.platforms.session_model` | `SessionModelSettings` | stable | adding-platform-adapters.md § Conversation model settings and picker providers (BasePlatformAdapter) |
+| `tools.skills_tool` | `find_all_skills` | stable | plugins/index.md § Read the skill catalog |
+| `tools.skills_tool` | `sort_skills` | stable | plugins/index.md § Read the skill catalog |
+| `tools.skills_tool` | `skill_search_dirs` | stable | plugins/index.md § Read the skill catalog |
+| `tools.skills_tool` | `locate_skill` | stable | plugins/index.md § Read the skill catalog |
+| `tools.skills_tool` | `skill_lookup_path_error` | stable | plugins/index.md § Read the skill catalog |
+| `tools.skills_sync` | `dir_hash` | stable | plugins/index.md § Read the skill catalog |
+| `tools.skill_usage` | `read_skill_name` | stable | plugins/index.md § Read the skill catalog |
+| `gateway.session_context` | `get_session_env` | stable | plugins/index.md § platform plugins: read session identity through the task-local context |
+| `agent.redact` | `redact_sensitive_text` | stable | plugin-llm-access.md § From the plugin's frontend: a plugin RPC method (`force=True` where secrets must never leave) |
+| `hermes_cli.plugin_session` | `session_client` | stable | user-guide/features/plugins.md § Plugin code inside the gateway: which client created the session |
+| `hermes_cli.plugin_session` | `turn_client` | stable | user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached |
+| `hermes_cli.plugin_session` | `turn_origin` | stable | user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached |
+| `hermes_cli.plugin_session` | `session_viewers` | stable | user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached |
+| `hermes_cli.plugin_session` | `session_source` | stable | user-guide/features/plugins.md § Plugin code inside the gateway: how the session was created, delegated children and forks |
+| `hermes_cli.plugin_session` | `in_delegated_child` | stable | user-guide/features/plugins.md § Plugin code inside the gateway: how the session was created, delegated children and forks |
+| `hermes_cli.plugin_session` | `fork_origin` | stable | user-guide/features/plugins.md § Plugin code inside the gateway: how the session was created, delegated children and forks |
+| `agent.file_safety` | `get_read_block_error` | stable | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
+| `agent.file_safety` | `raise_if_read_blocked` | stable | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
+| `agent.file_safety` | `is_write_denied` | stable | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
+| `agent.file_safety` | `get_write_denied_error` | stable | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
+| `hermes_yaml` | `safe_load` | stable | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
+| `hermes_yaml` | `safe_dump` | stable | plugins/index.md § Check file paths and read YAML with Hermes's own helpers |
+| `hermes_cli.urllib_security` | `open_credentialed_url` | stable | plugins/index.md § Send a credentialed HTTP request without leaking it on redirect |
+| `agent.retry_utils` | `parse_retry_after_seconds` | stable | plugins/index.md § Read a Retry-After header the way Hermes does |
+| `agent.aux_accounting` | `main_endpoint_pricing_key` | stable | plugins/index.md § Price a main-endpoint call with the key Hermes uses |
+| `hermes_cli.version_info` | `hermes_user_agent` | stable | plugins/index.md § Send the Hermes User-Agent header |
+| `hermes_cli.auth_xai` | `resolve_xai_http_credentials` | stable | plugins/index.md § Call xAI with the credentials Hermes resolves |
+| `hermes_cli.auth_xai` | `has_xai_credentials` | stable | plugins/index.md § Call xAI with the credentials Hermes resolves |
+| `hermes_cli.chat_launch` | `hermes_command` | stable | user-guide/features/plugins.md § A plugin with its own chat client |
+| `hermes_cli.chat_launch` | `print_exit_summary` | stable | user-guide/features/plugins.md § A plugin with its own chat client |
+| `hermes_cli.gateway_chat` | `shell_client_env` | stable | user-guide/features/plugins.md § A plugin with its own chat client |
+| `hermes_cli.session_worktree` | `create` | stable | user-guide/features/plugins.md § A plugin with its own chat client |
+| `hermes_cli.session_worktree` | `restore` | stable | user-guide/features/plugins.md § A plugin with its own chat client |
+| `hermes_cli.session_worktree` | `finish` | stable | user-guide/features/plugins.md § A plugin with its own chat client |
+| `hermes_cli.profiles_run_elsewhere` | `mark_profile_run_elsewhere` | stable | user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere |
+| `hermes_cli.profiles_run_elsewhere` | `clear_profile_run_elsewhere` | stable | user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere |
+| `hermes_cli.profiles_run_elsewhere` | `run_elsewhere` | stable | user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere |
+| `cron.plugin_api` | whole module | stable | plugins/index.md § Schedule a job once and read where cron delivers it |
+| `agent.bounded_response` | `read_streaming_error_body` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `agent.gemini_model_family` | whole module | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `agent.gemini_urls` | whole module | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `agent.output_budget_timeout` | whole module | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `agent.process_bootstrap` | `build_keepalive_http_client` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `agent.reasoning_effort` | `bare_gemini_model_id` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `agent.reasoning_effort` | `clamp_effort` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `agent.reasoning_effort` | `gemini_thinking_config` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `agent.reasoning_effort` | `gemini_top_thinking_level` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `agent.ssl_verify` | `resolve_httpx_verify` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `hermes_cli.auth` | `default_httpx_verify` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `hermes_cli.auth` | `get_provider_auth_state` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `hermes_cli.auth` | `nous_portal_base_url` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `hermes_cli.auth` | `resolve_nous_access_token` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `hermes_cli.config_providers` | `get_custom_provider_tls_settings` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `tools.schema_sanitizer` | `normalize_type_array` | stable | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `hermes_cli.config_effective` | `load_root_config` | stable | plugins/index.md § Read the root Hermes home's config |
+| `hermes_cli.config_effective` | `RootConfigUnavailable` | stable | plugins/index.md § Read the root Hermes home's config |
+| `gateway.platforms._shared` | whole module | deprecated; removal v0.27.0; use a name this page lists for the module | whole-module access narrowed to the named exports listed above |
+| `hermes_cli.config` | whole module | deprecated; removal v0.27.0; use a name this page lists for the module | whole-module access narrowed to the named exports listed above |

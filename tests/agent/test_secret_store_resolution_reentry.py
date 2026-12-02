@@ -16,6 +16,7 @@ from hermes_secret_port import routing
 @pytest.fixture
 def user_store(monkeypatch):
     monkeypatch.setenv("HERMES_SECRET_STORE", "userstore")
+    routing.reset_selection_for_tests()  # this test's process starts with the user store selected
     monkeypatch.setattr(routing, "_PROVIDERS", {})
     # A fresh lock, so a head that deadlocks leaves only this test's lock held.
     monkeypatch.setattr(routing, "_PROVIDERS_LOCK", threading.Lock())

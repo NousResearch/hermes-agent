@@ -499,23 +499,54 @@ def dotenv_lookup_from(env: dict[str, str], record: dict[str, tuple[str | None, 
     return _peel_dotenv_output(dict(env), record, None)
 
 
+class _FoldedLookup(dict):
+    """A ``${VAR}`` lookup over folded names (*entries*) that matches each reference as *fold* does:
+    the environment's own matching."""
+
+    def __init__(self, entries: dict[str, str | None], fold: Callable[[str], str]):
+        super().__init__(entries)
+        self._fold = fold
+
+    def get(self, name, default=None):
+        return super().get(self._fold(name), default)
+
+
+def _env_name_fold() -> Callable[[str], str] | None:
+    """How the environment matches names: ``str.upper`` on Windows (case-insensitive), None (exact) elsewhere."""
+    from hermes_platform.host.facts import os_family
+    return str.upper if os_family() == "win32" else None
+
+
 def _resolve_dotenv_assignments(
     assignments: list[tuple[str, str | None]], lookup_env: dict[str, str], *, override: bool,
     live_env: dict[str, str] | None = None, live_names: Callable[[str], bool] | None = None,
+    fold: Callable[[str], str] | None = None,
 ) -> dict[str, str | None]:
     """Expand ``${VAR}`` / ``${VAR:-default}`` like ``dotenv.main.resolve_variables``, minus the live
     ``os.environ``: a line sees *lookup_env* and the file's earlier lines (earlier lines win under
     *override*, the environment otherwise). With *live_env* (and *override*), each line is also expanded as
     a load against *live_env* would expand it, a name *live_names* marks takes that value, which later lines
-    then see, and *live_env* takes the file's live values, as the caller does with *lookup_env*."""
+    then see, and *live_env* takes the file's live values, as the caller does with *lookup_env*. With
+    *fold* (the early bootstrap's Windows matching), names are matched as *fold* matches them, in the
+    assignments (returned folded) and in each ``${VAR}``; *lookup_env* holds folded names then too. A
+    bare key still cancels only an assignment spelled as it is, as the regular load's exact names do."""
     from dotenv.variables import parse_variables
 
     def expand(value: str, lookup: dict[str, str | None]) -> str:
+        if fold is not None:
+            lookup = _FoldedLookup(lookup, fold)
         return "".join(atom.resolve(lookup) for atom in parse_variables(value))
 
     resolved: dict[str, str | None] = {}
     live: dict[str, str | None] = {}
+    spelling: dict[str, str] = {}  # with fold: the spelling each folded name was last assigned under
     for name, value in assignments:
+        if fold is not None:  # one variable per name as fold matches it: a later spelling replaces an earlier one
+            key = fold(name)
+            if value is None and spelling.get(key, name) != name:
+                continue  # a bare key cancels only the line it spells exactly, as the regular load does
+            spelling[key] = name
+            name = key
         if value is None:  # a bare key: nothing to expand
             live[name] = resolved[name] = None
             continue
@@ -797,10 +828,13 @@ def _bootstrap_env(home: Path | None = None, project_env: Path | None = None, *,
             assignments = _dotenv_assignments(path)
         except OSError:
             continue
-        resolved = _resolve_dotenv_assignments(assignments, env, override=override)
+        # Names as the environment matches them, in assignments and in ${VAR}: on Windows,
+        # hermes_secret_store is the selector and ${store_kind} finds an earlier layer's STORE_KIND.
+        resolved = _resolve_dotenv_assignments(assignments, env, override=override, fold=_env_name_fold())
         for name, value in resolved.items():
-            if value is not None and (override or name not in env):
-                env[name] = value
+            key = _env_name_key(name)
+            if value is not None and (override or key not in env):
+                env[key] = value
     return env
 
 
@@ -838,7 +872,7 @@ def apply_config_bootstrap_env(backend_names, home: Path | None = None, project_
 
     names |= bootstrap_env_names_for(env.get(SECRET_STORE_ENV))
     for name in names:
-        value = env.get(name)
+        value = env.get(_env_name_key(name))  # the bootstrap env holds each name as the environment matches it
         if value is not None and os.environ.get(name) != value:
             os.environ[name] = value
 

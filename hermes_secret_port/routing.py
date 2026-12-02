@@ -1,8 +1,8 @@
 """Where the process-wide credential paths meet the secret store port.
 
-The selected secret store (``HERMES_SECRET_STORE``, read from the environment on every call, never
-from config) serves every read and write of a profile's ``.env``-style secrets and ``auth.json``
-records that goes through:
+The selected secret store (``HERMES_SECRET_STORE``, never from config; one per process, kept until
+it restarts: :func:`selected_store_name`) serves every read and write of a profile's ``.env``-style
+secrets and ``auth.json`` records that goes through:
 
 - the profile ``.env`` read (:func:`read_profile_env`: the profile secret scope, ``load_env()``,
   every ``load_env_file(<home>/.env)`` reader), and the launch load of that file into
@@ -28,6 +28,7 @@ outside this module and the local backend, with an allowlist for what legitimate
 from __future__ import annotations
 
 import contextvars
+import logging
 import os
 import threading
 from contextlib import contextmanager
@@ -36,6 +37,8 @@ from pathlib import Path
 from typing import Any, Mapping, NamedTuple, Optional
 
 from hermes_secret_port.base import SECRET_STORE_ENV, SecretStoreProvider
+
+logger = logging.getLogger(__name__)
 
 ENV_FILENAME = ".env"
 AUTH_FILENAME = "auth.json"
@@ -59,11 +62,40 @@ class SecretStoreUnavailable(SystemExit):
 _PROVIDERS: dict[str, SecretStoreProvider] = {}
 _PROVIDERS_LOCK = threading.Lock()
 _RESOLVING = threading.local()  # .name: the store this thread is resolving now
+_SELECTION: list[str] = []  # [name] once the process has selected its store
+_SELECTION_LOCK = threading.Lock()
+_SELECTOR_CHANGES_NOTED: set[str] = set()
+
+
+def _selector() -> str:
+    return os.environ.get(SECRET_STORE_ENV, "").strip().lower() or "local"
 
 
 def selected_store_name() -> str:
-    """The selected store's name (``local`` when unset), from the environment on every call."""
-    return os.environ.get(SECRET_STORE_ENV, "").strip().lower() or "local"
+    """The process's secret store (``local`` when unset): ``HERMES_SECRET_STORE`` as the process first
+    reads it once its deployment bootstrap has published the ``.env`` layers' selector
+    (``hermes_cli.config_backend.deployment_published``), kept for the life of the process.
+
+    A later change of the selector, by a ``.env`` edit a reload publishes, ``save_env_value`` (which
+    writes it to the local ``.env``, never to a store) or the process env, applies when Hermes next
+    starts, as a change a store makes to its values does: one store serves the whole process, so no
+    load, publication or ``auth.json`` save ever runs across two. The change is logged once. A read
+    before the bootstrap (an import-time one) is the environment's and fixes nothing."""
+    if not _SELECTION:
+        from hermes_cli.config_backend import deployment_published
+        if not deployment_published():
+            return _selector()
+        with _SELECTION_LOCK:
+            if not _SELECTION:
+                # Read only now: a bootstrap that finished since the check above published this.
+                _SELECTION.append(_selector())
+    name = _SELECTION[0]
+    live = _selector()
+    if live != name and live not in _SELECTOR_CHANGES_NOTED:
+        _SELECTOR_CHANGES_NOTED.add(live)
+        logger.warning("%s is now %r: this process keeps the %r secret store it started with; the change "
+                       "applies when Hermes restarts", SECRET_STORE_ENV, live, name)
+    return name
 
 
 def _provider_named(name: str) -> SecretStoreProvider:
@@ -122,8 +154,16 @@ def routed_provider() -> Optional[SecretStoreProvider]:
     return None if provider.files_backed else provider
 
 
+def reset_selection_for_tests() -> None:
+    """Forget the process's store selection, as a restart does (tests only: each test starts afresh)."""
+    with _SELECTION_LOCK:
+        _SELECTION.clear()
+        _SELECTOR_CHANGES_NOTED.clear()
+
+
 def reset_for_tests() -> None:
-    """Forget resolved providers and published views (tests only)."""
+    """Forget the selection, resolved providers and published views (tests only)."""
+    reset_selection_for_tests()
     with _PROVIDERS_LOCK:
         _PROVIDERS.clear()
         _BOOTSTRAP_GENERATIONS.clear()
@@ -322,12 +362,11 @@ def env_file_exists(env_path: Path) -> bool:
 
 
 class _Publication(NamedTuple):
-    """A home's store mirror in os.environ: the snapshot version and the store (``id``) it came from,
-    the values it put there, and the order of the load that wrote them (an earlier write never
-    replaces a later one's record)."""
+    """A home's store mirror in os.environ: the snapshot version it came from, the values it put
+    there, and the order of the load that wrote them (an earlier write never replaces a later one's
+    record)."""
     version: int
     values: dict[str, str]
-    provider: int
     order: int
 
 
@@ -407,15 +446,14 @@ def publish(snapshot, *, home, consumer=None, loader=None, **kwargs):
             return consumer(snapshot)
         from hermes_cli.env_loader import dotenv_publication_lock, resolve_home_dotenv
         from hermes_constants import hermes_home_key
-        provider = routed_provider()
         key = hermes_home_key(home)
         with _PUBLISH_LOCK:
             cell = _PUBLICATIONS.get(key)
-            if cell is not None and cell.provider == id(provider) and snapshot.version < cell.version:
-                return []  # this store already published a newer snapshot here (versions are per store)
+            if cell is not None and snapshot.version < cell.version:
+                return []  # the store already published a newer snapshot here
             served = resolve_home_dotenv(Path(home))
             with dotenv_publication_lock():
-                _retire_unserved(cell, served)  # revoked, or the store switched
+                _retire_unserved(cell, served)  # revoked
             # The loader's routed profile load records what it published (record_profile_publication).
             return loader(**kwargs)
 
@@ -440,8 +478,7 @@ def record_profile_publication(read: ProfileRead, written: Mapping[str, str], or
     the last dotenv writer of, where ``os.environ`` still holds them as the sanitizer left them; a name
     another layer has written since, even with the same bytes, is that layer's (the loader already
     marked every store name it wrote as :func:`published_env_names`). A load that wrote before
-    the one already recorded does not replace it, whichever store either read: it only drops its own
-    writes that record does not own (the newer view does not serve them). Otherwise the previous
+    the one already recorded does not replace it: it only drops its own writes that record does not own (the newer view does not serve them). Otherwise the previous
     record's names this read no longer serves are retired (:func:`_retire_unserved`). Everything is
     judged under ``_PUBLISH_LOCK`` and then the dotenv publication lock, as :func:`publish` takes them."""
     from hermes_cli.env_loader import dotenv_last_write_order, dotenv_publication_lock
@@ -461,7 +498,7 @@ def record_profile_publication(read: ProfileRead, written: Mapping[str, str], or
                 os.environ.pop(name, None)
             return
         _retire_unserved(cell, read.values)
-        _PUBLICATIONS[key] = _Publication(read.version, values, id(read.provider), order)
+        _PUBLICATIONS[key] = _Publication(read.version, values, order)
 
 
 def _as_published(name: str, value: str) -> str:
@@ -532,7 +569,7 @@ class _AuthImage(dict):
 
 class AuthRouteChanged(RuntimeError):
     """An ``auth.json`` save refused, nothing written: since its load, the home moved between the
-    store and its file (a plugin marked or cleared the profile) or the selected store changed."""
+    store and its file (a plugin marked or cleared the profile)."""
 
 
 def _auth_image(store: dict[str, Any], home: Path, provider: Optional[SecretStoreProvider],
@@ -573,8 +610,8 @@ def load_auth_store(auth_file: Path, local_store: dict[str, Any]) -> dict[str, A
     """The auth store ``_load_auth_store`` returns: *local_store* (the file as today's loader read
     it) with the local store or for a home the store does not serve; with any other store, the
     file's bootstrap records plus the store's view, every other local record ignored. Either way a
-    profile ``auth.json`` comes back as an image of where it was read, so a selector change between
-    the load and its save (a reload publishing another store) refuses the save instead of moving it."""
+    profile ``auth.json`` comes back as an image of where it was read, so a move between the load
+    and its save (a plugin marking or clearing the profile) refuses the save instead of moving it."""
     provider, home = _routed_auth_home(auth_file)
     if provider is None:
         home = _profile_home_of(auth_file, AUTH_FILENAME)
@@ -598,7 +635,7 @@ def save_auth_store(auth_file: Path, auth_store: dict[str, Any]) -> Optional[dic
     returned for the caller to save. Changes are judged against what the load of *auth_store*
     returned, so a record another writer changed since, which this save never touched, is not
     written back over theirs. :class:`AuthRouteChanged`, nothing written, when the home's side
-    (store or file) or the selected store changed since that load."""
+    (store or file) changed since that load."""
     provider, home, base = _auth_save_route(auth_file, auth_store)
     if provider is None:
         return None
@@ -624,8 +661,8 @@ def save_auth_store(auth_file: Path, auth_store: dict[str, Any]) -> Optional[dic
 def _auth_save_route(auth_file: Path, auth_store: dict[str, Any]
                      ) -> tuple[Optional[SecretStoreProvider], Optional[Path], Optional[dict[str, Any]]]:
     """Where a save of *auth_store* to *auth_file* goes, with its diff base: :func:`_routed_auth_home`,
-    which must still be where the image was loaded. A profile marked or cleared, or a store switched,
-    between a load and its save would otherwise put the store's records in the local file or the
+    which must still be where the image was loaded. A profile marked or cleared between a load and
+    its save would otherwise put the store's records in the local file or the
     file's records over the store's. An image with no load of this home behind it (a restore, a
     merge) takes the current route, its base the store's view."""
     provider, home = _routed_auth_home(auth_file)
@@ -636,8 +673,8 @@ def _auth_save_route(auth_file: Path, auth_store: dict[str, Any]
         return provider, home, None
     if loaded[1] != (None if provider is None else id(provider)):
         raise AuthRouteChanged(
-            f"not saving {AUTH_FILENAME} for {target}: it moved between the secret store and its file, or "
-            "the selected store changed, while this update ran; nothing was written, retry the update")
+            f"not saving {AUTH_FILENAME} for {target}: it moved between the secret store and its file "
+            "while this update ran; nothing was written, retry the update")
     return provider, home, loaded[2]
 
 

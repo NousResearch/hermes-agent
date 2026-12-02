@@ -4,8 +4,7 @@
 secrets off disk that load put the store's values in ``os.environ`` without recording them as the
 store's mirror, so after the store revoked one, ``get_secret``'s process-env fallthrough served it.
 The loader now records its routed load itself: the store's names it wrote, ordered by when it wrote
-them and tagged with the store it read, so an older load or another store's versions never replace
-a newer record.
+them, so an older load never replaces a newer record.
 """
 
 import os
@@ -74,32 +73,12 @@ def test_a_direct_reload_retires_the_mirror_of_a_revoked_key(store):
     assert KEY not in os.environ
 
 
-def test_a_newly_selected_store_publishes_whatever_its_versions(store, monkeypatch):
-    """Snapshot versions are per store: an incoming store's lower version is not an older snapshot."""
-    provider, home = store
-    for _ in range(20):
-        provider.refresh(home)
-    _serve(provider, home, {KEY: "outgoing"})
-    _launch_load(home)
-    incoming = MemoryViewProvider()
-    monkeypatch.setitem(routing._PROVIDERS, "memview2", incoming)
-    monkeypatch.setenv("HERMES_SECRET_STORE", "memview2")
-    _serve(incoming, home, {OTHER: "incoming"})
-    _launch_load(home)
-    assert os.environ.get(OTHER) == "incoming"
-    assert KEY not in os.environ  # the outgoing store's mirror is retired
-
-
-def test_an_older_load_never_replaces_a_newer_record_even_from_another_store(store, monkeypatch):
-    """Two loads of one home, the older one's record arriving last, both writing the same value from
-    different stores: the record stays the newer load's, so that store's stale snapshot is refused."""
+def test_an_older_load_never_replaces_a_newer_record(store, monkeypatch):
+    """Two loads of one home, the older one's record arriving last, both writing the same value: the
+    record stays the newer load's, so the store's stale snapshot is refused."""
     provider, home = store
     _serve(provider, home, {KEY: "same", OTHER: "from-the-older-load"})
-    incoming = MemoryViewProvider()
-    monkeypatch.setitem(routing._PROVIDERS, "memview2", incoming)
-    _serve(incoming, home, {KEY: "same", OTHER: "older"})
-    stale = incoming.current_snapshot(home)
-    _serve(incoming, home, {KEY: "same", OTHER: "newer"})
+    stale = provider.current_snapshot(home)
     from hermes_cli import env_loader
     sanitize = env_loader._sanitize_loaded_credentials
     wrote, release = threading.Event(), threading.Event()
@@ -123,7 +102,7 @@ def test_an_older_load_never_replaces_a_newer_record_even_from_another_store(sto
     older.start()
     try:
         assert wrote.wait(10)
-        monkeypatch.setenv("HERMES_SECRET_STORE", "memview2")
+        _serve(provider, home, {KEY: "same", OTHER: "newer"})
         _direct_load(home)
     finally:
         release.set()

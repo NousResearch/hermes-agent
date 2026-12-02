@@ -342,6 +342,11 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     from hermes_cli import onboarding_due
 
     onboarding_due.reset_for_tests()
+    # One secret store per process (hermes_secret_port.routing keeps the first selection): each test
+    # selects it afresh, as a restart does. Never imports routing for a test that does not load it.
+    secret_routing = sys.modules.get("hermes_secret_port.routing")
+    if secret_routing is not None:
+        secret_routing.reset_selection_for_tests()
     # Per-TEST host-rendezvous dir (see the session-level block at the top): the
     # host gateway/serve record is shared per OS user by design, so without this
     # one test's published owner makes the next test's lifecycle code attach to it.

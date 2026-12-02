@@ -1,8 +1,9 @@
-"""Photon's auth.json writer keeps a store-loaded image off disk after the store selection goes local.
+"""Photon's auth.json writer saves where its image was read.
 
 Photon writes ``auth.json`` itself under the local store and hands the image to ``_save_auth_store``
-under any other. An image it loaded from a store, saved after the selection changed to local, went to
-its own file writer and put the store's records on disk; it is now refused, nothing written.
+under any other. A selector change mid-process never moves that save (the process keeps the store it
+started with until it restarts): a store image never lands on disk, and a local image is never diffed
+against a store's view.
 """
 
 import pytest
@@ -11,7 +12,13 @@ from hermes_secret_port import routing
 from tests.conformance.secrets.reference_view import MemoryViewProvider
 
 
-def test_a_store_image_saved_after_the_selection_went_local_is_refused(tmp_path, monkeypatch):
+def _started(home):
+    """The process started: its dotenv load published the deployment, so its store is fixed now."""
+    from hermes_cli.env_loader import load_hermes_dotenv
+    load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
+
+
+def test_a_store_image_saved_after_the_selector_went_local_stays_off_disk(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -22,13 +29,13 @@ def test_a_store_image_saved_after_the_selection_went_local_is_refused(tmp_path,
     provider.write_view(home, auth={"photon": {"access_token": "store-held-photon"}})
     try:
         from plugins.platforms.photon import auth as photon_auth
+        _started(home)
         data = photon_auth._load_auth()
         assert data["providers"]["photon"] == {"access_token": "store-held-photon"}
-        monkeypatch.delenv("HERMES_SECRET_STORE")
-        routing.reset_for_tests()
+        monkeypatch.delenv("HERMES_SECRET_STORE")  # applies at the next start
         data["providers"]["photon"] = {"access_token": "store-rotated-photon"}
-        with pytest.raises(routing.AuthRouteChanged):
-            photon_auth._save_auth(data)
+        photon_auth._save_auth(data)
+        assert provider.remote[provider._key(home)]["auth"]["photon"] == {"access_token": "store-rotated-photon"}
         on_disk = (home / "auth.json").read_text(encoding="utf-8") if (home / "auth.json").exists() else ""
         assert "store-" not in on_disk
     finally:
@@ -36,10 +43,11 @@ def test_a_store_image_saved_after_the_selection_went_local_is_refused(tmp_path,
 
 
 @pytest.mark.parametrize("file_exists", [True, False], ids=["existing-file", "absent-file"])
-def test_a_local_image_saved_after_a_store_was_selected_is_refused(tmp_path, monkeypatch, file_exists):
+def test_a_store_selected_after_a_local_load_leaves_photons_save_on_the_file(tmp_path, monkeypatch, file_exists):
     """Photon writes the file itself under the local store. An image it loaded there (or the empty one
-    for an absent file), saved after a reload selected a store, must not be diffed against the store's
-    view: that deletes every record the store holds and Photon's image does not."""
+    for an absent file), saved after a reload published a store's selector, is never diffed against the
+    store's view (that deletes every record the store holds and Photon's image does not): the process
+    keeps the local store until it restarts, so the save writes the file."""
     import json
     home = tmp_path / "home"
     home.mkdir()
@@ -53,16 +61,14 @@ def test_a_local_image_saved_after_a_store_was_selected_is_refused(tmp_path, mon
         (home / "auth.json").write_text(json.dumps({"providers": {}}), encoding="utf-8")
     try:
         from plugins.platforms.photon import auth as photon_auth
+        _started(home)
         data = photon_auth._load_auth()
         monkeypatch.setenv("HERMES_SECRET_STORE", "memview")
         data.setdefault("providers", {})["photon"] = {"access_token": "local-begun-photon"}
-        refused = None
-        try:
-            photon_auth._save_auth(data)
-        except Exception as exc:  # the refusal under test
-            refused = exc
+        photon_auth._save_auth(data)
         assert provider.remote[provider._key(home)]["auth"] == {"anthropic": {"api_key": "store-only"}}
-        assert isinstance(refused, routing.AuthRouteChanged)
+        saved = json.loads((home / "auth.json").read_text(encoding="utf-8"))
+        assert saved["providers"]["photon"] == {"access_token": "local-begun-photon"}
     finally:
         routing.reset_for_tests()
 

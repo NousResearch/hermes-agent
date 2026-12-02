@@ -306,6 +306,7 @@ CONFIG_MUTATION_LOCK = threading.RLock()
 # the backend again on the SAME thread (``_BOOTSTRAP_OWNER``); every other thread waits for it.
 _BOOTSTRAP_LOCK = threading.RLock()
 _BOOTSTRAPPED = False
+_PUBLISHED = False  # a bootstrap published the deployment (an attempt can finish without: see _bootstrap)
 _BOOTSTRAP_OWNER: Optional[int] = None
 
 
@@ -327,6 +328,13 @@ def _ensure_bootstrap_env() -> None:
         _bootstrap(None, None, once=True)
 
 
+def deployment_published() -> bool:
+    """Whether a deployment bootstrap (the once-per-process one or a dotenv load's) has published the
+    ``.env`` layers' deployment names: the secret store selection is fixed only after that. An attempt
+    that published nothing (an ``ImportError``, which the bootstrap tolerates) does not count."""
+    return _PUBLISHED
+
+
 def bootstrap_deployment(home: Optional[PathLike] = None, project_env: Optional[PathLike] = None, *,
                          home_elsewhere: Optional[bool] = None) -> None:
     """Publish the deployment from an explicit dotenv load's layers (``load_hermes_dotenv``: its
@@ -340,7 +348,7 @@ def bootstrap_deployment(home: Optional[PathLike] = None, project_env: Optional[
 
 def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool,
                home_elsewhere: Optional[bool] = None) -> None:
-    global _BOOTSTRAPPED, _BOOTSTRAP_OWNER
+    global _BOOTSTRAPPED, _BOOTSTRAP_OWNER, _PUBLISHED
     with _BOOTSTRAP_LOCK:  # another thread's bootstrap in progress: wait for it to publish
         if (once and _BOOTSTRAPPED) or _BOOTSTRAP_OWNER == threading.get_ident():
             return  # done, or this thread's own bootstrap re-entering (import-time config read)
@@ -351,6 +359,8 @@ def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool,
             apply_config_bootstrap_env(_bootstrap_names, home, project_env, home_elsewhere=home_elsewhere)
         except ImportError:  # no usable python-dotenv (a bare installer interpreter): no .env loads either
             pass
+        else:
+            _PUBLISHED = True
         finally:
             # Complete only once the deployment is published: a concurrent first reader that saw
             # the flag earlier would select (and read) the file backend of a remote deployment.

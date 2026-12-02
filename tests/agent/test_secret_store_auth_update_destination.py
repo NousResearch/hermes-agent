@@ -1,10 +1,11 @@
 """An ``auth.json`` update saves where its load read, or not at all.
 
 Under a store that keeps secrets off disk, a profile a plugin runs elsewhere keeps its ``auth.json`` on
-the file, and every other profile's records are the store's. A load-modify-save that the marker or the
-store selection changes in between must not switch sides: saving the store's records into the local
-file would put the store's credentials on disk, and saving the file's records through the store would
-overwrite or delete the store's. Such a save is refused with nothing written.
+the file, and every other profile's records are the store's. A load-modify-save that the marker changes
+in between must not switch sides: saving the store's records into the local file would put the store's
+credentials on disk, and saving the file's records through the store would overwrite or delete the
+store's. Such a save is refused with nothing written. A selector change never moves it: the process
+keeps the store it started with until it restarts.
 """
 
 import json
@@ -48,6 +49,12 @@ def _store_auth(provider, home):
     return provider.remote[provider._key(home)]["auth"]
 
 
+def _started():
+    """The process started: its dotenv load published the deployment, so its store is fixed now."""
+    from hermes_cli.env_loader import load_hermes_dotenv
+    load_hermes_dotenv(load_external_secrets=False)
+
+
 def test_a_store_load_marked_mid_update_is_refused(profile):
     provider, root, home = profile
     from hermes_cli import auth
@@ -77,15 +84,15 @@ def test_a_file_load_cleared_mid_update_is_refused(profile):
     assert "file-rotated" not in _on_disk(home)
 
 
-def test_a_store_load_saved_after_the_selection_went_local_is_refused(profile, monkeypatch):
-    _provider, _root, home = profile
+def test_a_store_load_saved_after_the_selector_went_local_saves_through_the_store(profile, monkeypatch):
+    provider, _root, home = profile
     from hermes_cli import auth
+    _started()
     loaded = auth._load_auth_store(home / "auth.json")
-    monkeypatch.delenv("HERMES_SECRET_STORE")
-    routing.reset_for_tests()
+    monkeypatch.delenv("HERMES_SECRET_STORE")  # applies at the next start
     loaded["providers"]["openrouter"] = {"api_key": "store-rotated"}
-    with pytest.raises(routing.AuthRouteChanged):
-        auth._save_auth_store(loaded, target_path=home / "auth.json")
+    auth._save_auth_store(loaded, target_path=home / "auth.json")
+    assert _store_auth(provider, home)["openrouter"] == {"api_key": "store-rotated"}
     assert "store-" not in _on_disk(home)
 
 
@@ -141,23 +148,20 @@ def local_profile(tmp_path, monkeypatch):
     routing.reset_for_tests()
 
 
-def test_a_local_load_saved_after_a_store_was_selected_is_refused(local_profile, monkeypatch):
-    """A reload publishes HERMES_SECRET_STORE mid-update: the file's image must not be diffed against
-    the store's view, which deletes the store's own records and writes the file's into it."""
+def test_a_store_selected_after_a_local_load_leaves_its_save_on_the_file(local_profile, monkeypatch):
+    """A reload publishes HERMES_SECRET_STORE mid-update: the file's image is never diffed against the
+    store's view (which deletes the store's own records and writes the file's into it); the process
+    keeps the local store until it restarts, so the save writes the file."""
     provider, home = local_profile
     from hermes_cli import auth
+    _started()
     loaded = auth._load_auth_store(home / "auth.json")
     monkeypatch.setenv("HERMES_SECRET_STORE", "memview")
     loaded["providers"]["openrouter"] = {"api_key": "file-rotated"}
-    refused = None
-    try:
-        auth._save_auth_store(loaded, target_path=home / "auth.json")
-    except Exception as exc:  # the refusal under test
-        refused = exc
+    auth._save_auth_store(loaded, target_path=home / "auth.json")
     assert _store_auth(provider, home) == {"anthropic": {"api_key": "store-only"}}
     assert provider.writes == []
-    assert "file-rotated" not in _on_disk(home)
-    assert isinstance(refused, routing.AuthRouteChanged)
+    assert json.loads(_on_disk(home))["providers"]["openrouter"] == {"api_key": "file-rotated"}
 
 
 def test_a_local_load_saved_under_the_local_store_still_writes_the_file(local_profile):

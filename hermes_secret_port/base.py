@@ -75,7 +75,8 @@ backend with no scope bound refuses; the local backend's pin is the ambient prof
 (``get_hermes_home()``) when no scope is bound, as every local caller has it today.
 
 The process selects its store with ``HERMES_SECRET_STORE`` (:data:`SECRET_STORE_ENV`), read from
-the environment before any config; ``hermes_secret_port.routing`` routes the process-wide credential
+the environment before any config, once: a change applies when the process restarts
+(``hermes_secret_port.routing.selected_store_name``). ``hermes_secret_port.routing`` routes the process-wide credential
 paths (the profile ``.env`` read and its load into ``os.environ``, ``save_env_value`` /
 ``remove_env_value``, the ``hermes_cli.auth`` store) to it through the provider's view hooks, and
 with the local store every one of them is today's file code. The turn-time secret scope keeps its

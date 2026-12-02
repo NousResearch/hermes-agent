@@ -10,6 +10,10 @@ Order matches ``_load_config_impl``: the user layer is expanded BEFORE the manag
 managed ``${VAR}`` resolves against the process environment only (``apply_managed_overlay``
 expands it) and can never be re-resolved through a profile's secret scope
 (docs/design/managed-scope.md §4.1). ``read_user_config_raw`` stays the write-back primitive.
+
+:func:`load_root_config` is the published read of the ROOT home's config (``plugin_api.json``):
+settings that describe the machine, not a profile (a host's public callback URL, its identity to a
+managed service), live there only, and a named profile's copy may be stale or another agent's.
 """
 
 from __future__ import annotations
@@ -18,10 +22,13 @@ import copy
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from agent.runtime_scope import bind_profile_scope
+from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import read_config_doc
 from hermes_cli.config_read_errors import _warn_config_parse_failure
+from hermes_constants import get_default_hermes_root, get_hermes_home
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
@@ -135,3 +142,32 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         else:
             _EFFECTIVE_CACHE.pop(path_key, None)
         return effective
+
+
+class RootConfigUnavailable(RuntimeError):
+    """Raised in a managed worker serving a named profile: its only config is that profile's."""
+
+
+def load_root_config() -> dict[str, Any]:
+    """The root home's merged config (``DEFAULT_CONFIG`` included).
+
+    The root comes from ``HERMES_HOME`` (``get_default_hermes_root``), never from the
+    context-local profile override, so a multiplexed ``/p/<profile>/`` request and a process
+    launched as a profile read the same file. ``${VAR}`` references resolve against the root's
+    own secrets, not the caller's profile ``.env``. External secret sources are not run: a
+    config read must not spawn them.
+
+    A managed worker's only config is its session's frozen snapshot. That snapshot IS the root's
+    config when the session runs in the root home, so it is returned there; a worker serving a
+    named profile raises :class:`RootConfigUnavailable` instead of handing back the profile's
+    snapshot as if it were the root's.
+    """
+    root = get_default_hermes_root()
+    if worker_config_snapshot() is not None:
+        if get_hermes_home().resolve() != root.resolve():
+            raise RootConfigUnavailable("a managed worker serving a named profile cannot read the root config")
+        # Binding the root scope would read its live .env and config.yaml (secrets, terminal
+        # policy) that the worker is detached from; the snapshot read needs neither.
+        return _config.load_config()
+    with bind_profile_scope(root, hydrate_secrets=False):
+        return _config.load_config()

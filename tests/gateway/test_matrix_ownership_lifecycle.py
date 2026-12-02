@@ -154,3 +154,16 @@ async def test_failed_ephemeral_owner_outlives_its_caller(tmp_path):
     finally:
         retained._release_matrix_store_lock()
         contender._release_matrix_store_lock()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_reports_pending_decrypted_backlog_once(caplog):
+    adapter = _make_adapter()
+    adapter._catch_up.report_initial_sync(encrypted=True)
+    adapter._catch_up.count_skip(120)
+    with caplog.at_level("WARNING"):
+        await adapter.disconnect()
+        await adapter.disconnect()
+    reports = [record.message for record in caplog.records if "decrypted backlog skipped" in record.message]
+    assert len(reports) == 1
+    assert "skipped 1 message(s)" in reports[0]

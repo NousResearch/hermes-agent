@@ -22,17 +22,14 @@ it('loads session.ts first in a fresh module graph and /verbose focus runs the /
   expect(rpc).toHaveBeenCalledWith('config.set', { key: 'focus', session_id: 'owner', value: 'on' })
 })
 
-it('the listed entries are the display.ts commands the umbrellas route to', async () => {
-  const display = await import('../app/slash/commands/display.js')
+it('the display.ts entries are in no slash table: only the umbrellas run them', async () => {
+  const { findSlashCommand } = await import('../app/slash/registry.js')
   const { coreCommands } = await import('../app/slash/commands/core.js')
-  const { sessionCommands } = await import('../app/slash/commands/session.js')
-  const byName = (name: string) => [...coreCommands, ...sessionCommands].find(c => c.name === name)!
+  const byName = (name: string) => coreCommands.find(c => c.name === name)!
 
-  expect(byName('density')).toBe(display.densityCommand)
-  expect(byName('details')).toBe(display.detailsCommand)
-  expect(byName('focus')).toBe(display.focusCommand)
-  expect(byName('battery')).toBe(display.batteryCommand)
-  expect(byName('indicator')).toBe(display.indicatorCommand)
+  for (const retired of ['density', 'details', 'detail', 'focus', 'battery', 'indicator']) {
+    expect(findSlashCommand(retired)).toBeUndefined()
+  }
 
   const { getUiState, resetUiState } = await import('../app/uiStore.js')
 

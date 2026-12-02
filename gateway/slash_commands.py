@@ -137,12 +137,12 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     import shutil
     import subprocess
     if sys.platform == "win32":
-        from hermes_cli._subprocess_compat import windows_detach_popen_kwargs
-        subprocess.Popen(
+        from hermes_cli._subprocess_compat import popen_detached
+        # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
+        popen_detached(
             [sys.executable, "-c", _WINDOWS_UPDATE_HELPER, str(output_path), str(exit_code_path),
              sys.executable, "-m", "hermes_cli.main", "update", "--gateway"],
-            # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **windows_detach_popen_kwargs())
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
     hermes_cmd_str = " ".join(shlex.quote(part) for part in hermes_cmd)
     update_cmd = (
@@ -299,7 +299,7 @@ class GatewaySlashCommandsMixin(
         return getattr(adapter, "typed_command_prefix", "/") if adapter is not None else "/"
 
     def _terminal_cwd(self) -> str:
-        from tools.terminal_scope import terminal_env
+        from terminal_backends.terminal_scope import terminal_env
         return terminal_env("TERMINAL_CWD", str(Path.home()))
 
     @staticmethod
@@ -333,7 +333,7 @@ class GatewaySlashCommandsMixin(
 
     async def _handle_whoami_command(self, event: MessageEvent) -> str:
         """Handle /whoami — platform, DM-vs-group scope, tier and runnable commands (always allowed)."""
-        from gateway.slash_access import policy_for_runner_source
+        from gateway.slash_access import display_command, policy_for_runner_source
         source = event.source
         policy = policy_for_runner_source(self, source)
         platform = source.platform.value if source and source.platform else "?"
@@ -348,7 +348,7 @@ class GatewaySlashCommandsMixin(
         # Non-admin: floor first (mirrors slash_access._ALWAYS_ALLOWED_FOR_USERS), then operator
         # additions, deduped in order.
         runnable = list(dict.fromkeys(["help", "whoami"] + sorted(policy.user_runnable_commands)))
-        runnable_str = ", ".join(f"/{c}" for c in runnable) if runnable else t("gateway.shared.none_marker")
+        runnable_str = ", ".join(map(display_command, runnable)) if runnable else t("gateway.shared.none_marker")
         return head + t("gateway.whoami.tier_user", commands=runnable_str)
 
     async def _handle_kanban_command(self, event: MessageEvent) -> str:
@@ -505,7 +505,7 @@ class GatewaySlashCommandsMixin(
 
         # No running agent anywhere for this scope. Background delegations the session dispatched in an
         # earlier turn still count as "active": stop them; each returns as an interrupted completion.
-        from tools.async_delegation import interrupt_for_session
+        from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
                                             parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
         if (killed := await stop_chat_processes(processes)) or interrupted:
@@ -662,19 +662,12 @@ class GatewaySlashCommandsMixin(
     async def _handle_help_command(self, event: MessageEvent) -> str:
         """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
         args = event.get_command_args().strip()
-        # A page is /commands' listing; a caller /commands is closed to keeps the one-page help.
-        if args.isdigit() and not self._check_slash_access(event.source, "commands"):
-            return await self._handle_commands_command(event, command="help")
+        # A page is the full listing, its own ``help-pages`` permission; without it the one-page help.
+        paged = args.isdigit() and not self._check_slash_access(event.source, "help-pages")
+        page_size = 15 if event.source.platform == Platform.TELEGRAM else 20  # Telegram messages are shorter
+        options = {"page_size": page_size, **self._catalog_options(event)}
         return self._telegramized_command_reply(
-            event, _execute("help", options=self._catalog_options(event)).text)
-
-    async def _handle_commands_command(self, event: MessageEvent, command: str = "commands") -> str:
-        # Page size is a surface parameter (Telegram messages are shorter); ``command`` names the
-        # word the page links use, so /help pages point at /help N.
-        page_size = 15 if event.source.platform == Platform.TELEGRAM else 20
-        options = {"page_size": page_size, "command": command, **self._catalog_options(event)}
-        reply = _execute("commands", args=event.get_command_args(), options=options)
-        return self._telegramized_command_reply(event, reply.text)
+            event, _execute("help", args=args if paged else "", options=options).text)
 
     async def _handle_set_home_command(self, event: MessageEvent) -> str:
         """Handle /sethome command -- set the current chat as the platform's home channel."""
@@ -879,7 +872,7 @@ class GatewaySlashCommandsMixin(
                 return reason
             result = await asyncio.to_thread(mgr.session_diff, cwd)
         else:
-            from tools.working_diff import collect_working_diff
+            from hermes_cli.working_diff import collect_working_diff
             result = await asyncio.to_thread(collect_working_diff, cwd, mode)
         if not result.get("success"):
             return t("gateway.diff.failed", error=result.get("error") or t("gateway.diff.err_default"))
@@ -995,7 +988,7 @@ class GatewaySlashCommandsMixin(
         """Handle /memory — review pending memory writes + toggle the approval gate. Entries are small
         enough to review inline, so the full flow works on every platform."""
         from hermes_cli.write_approval_commands import handle_pending_subcommand
-        from tools import write_approval as wa
+        from approval import write_approval as wa
         from tools.memory_tool import load_on_disk_store
         # Apply approved writes against a fresh on-disk store (the gateway has no long-lived agent;
         # the store persists to the same MEMORY/USER.md and honors the configured char limits).
@@ -1009,7 +1002,7 @@ class GatewaySlashCommandsMixin(
         by ``skills.write_approval`` but still answers when staged writes exist after the gate is off
         (never stranded). ``diff`` is truncated for chat."""
         from hermes_cli.write_approval_commands import handle_pending_subcommand
-        from tools import write_approval as wa
+        from approval import write_approval as wa
         args = event.get_command_args().strip().split()
         sub = args[0].lower() if args else ""
         gate_off = not wa.write_approval_enabled(wa.SKILLS) and sub not in {"approval", "mode"}
@@ -1045,7 +1038,7 @@ class GatewaySlashCommandsMixin(
     async def _handle_yolo_command(self, event: MessageEvent) -> str | EphemeralReply:
         """Handle /yolo — toggle dangerous command approval bypass for this session only. The flag is
         persisted on the routing entry so it survives a gateway restart."""
-        from tools.approval_yolo import toggle_session_yolo
+        from approval.yolo import toggle_session_yolo
         session_key = self._session_key_for_source(event.source)
         persisted, persist = False, None
         if (store := self.session_store) is not None:
@@ -1297,7 +1290,7 @@ class GatewaySlashCommandsMixin(
         ``/deny`` for the chat's slash policy: the bare-word "always" lands here without dispatch's
         gate), else ``(session_key, reply, [])``.
         A pending-approvals entry with no blocked thread is a stale prompt: drop it and say so."""
-        from tools.approval import has_blocking_approval
+        from approval.gate import has_blocking_approval
         session_key = self._session_key_for_source(event.source)
         if has_blocking_approval(session_key):
             from gateway.relay.admitted_authors import answer_admitted
@@ -1314,9 +1307,9 @@ class GatewaySlashCommandsMixin(
         return session_key, t(none_key), []
 
     async def _handle_approve_command(self, event: MessageEvent) -> Optional[str]:
-        """Handle /approve — unblock waiting agent thread(s). They block inside tools/approval.py;
+        """Handle /approve — unblock waiting agent thread(s). They block inside approval/gate.py;
         signalling the event resumes them so the command executes inline (same flow as the CLI)."""
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         # Args: "all", "all session", "all always", "session", "always" ("always" beats "session").
         args = event.get_command_args().strip().lower().split()
         session_key, stale, request_ids = self._blocking_approval_or_stale(
@@ -1340,7 +1333,7 @@ class GatewaySlashCommandsMixin(
         ``/deny <reason>`` (or ``/deny all <reason>``) attaches a one-line reason that is relayed back to
         the agent so it can adapt instead of only hearing "denied". Ported from qwibitai/nanoclaw#2832.
         """
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         # A leading "all" denies every pending command; the rest (or the whole arg string without
         # "all") is the optional deny reason relayed to the agent, capped to a sane one-liner.
         raw_args = event.get_command_args().strip()

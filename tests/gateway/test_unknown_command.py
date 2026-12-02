@@ -113,7 +113,7 @@ async def test_unknown_slash_command_returns_guidance(monkeypatch):
     assert result is not None
     assert "Unknown command" in result
     assert "/definitely-not-a-command" in result
-    assert "/commands" in result
+    assert "/help" in result
     runner._run_agent.assert_not_called()
 
 
@@ -132,14 +132,15 @@ async def test_known_slash_command_not_flagged_as_unknown(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_egress_slash_command_reports_proxy_status(monkeypatch):
+async def test_status_slash_command_reports_proxy_status_when_egress_is_enabled(monkeypatch):
     runner = _make_runner()
+    monkeypatch.setattr("hermes_cli.proxy_cli.load_config", lambda: {"proxy": {"enabled": True}})
     monkeypatch.setattr(
         "hermes_cli.proxy_cli.format_status_text",
         lambda: "Egress proxy status\nEnabled: no",
     )
 
-    result = await runner._handle_message(_make_event("/egress"))
+    result = await runner._handle_message(_make_event("/status"))
 
     assert result is not None
     assert "Egress proxy status" in result

@@ -252,7 +252,7 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     argumentMode: 'options'
   },
   { name: '/title', description: 'Rename the current session', surface: action('title'), argumentMode: 'text' },
-  { name: '/help', description: 'Show desktop slash commands', aliases: ['/commands'], surface: action('help') },
+  { name: '/help', description: 'Show desktop slash commands', surface: action('help') },
   {
     name: '/browser',
     description: 'Manage the agent browser [connect|disconnect|status]',
@@ -338,6 +338,8 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     surface: action('pet'),
     argumentMode: 'options'
   },
+  // Older backends (no catalog `retired`) still advertise /hatch; a current one retires it to
+  // `/pet hatch`, and the dispatcher answers its notice before reaching this row.
   {
     name: '/hatch',
     description: 'Generate a new pet (opens the pet generator)',
@@ -548,6 +550,18 @@ function catalogMeta(command: string): CommandCatalogMeta | undefined {
   const normalized = normalizeCommand(command)
 
   return lookupSlashName(commands, canonicalDesktopSlashCommand(normalized)) ?? lookupSlashName(commands, normalized)
+}
+
+/** Whether the submitting session's LOADED catalog lists *command* (a name or alias). An unloaded
+ *  catalog advertises nothing: it is not evidence of an older backend. */
+export function desktopCatalogAdvertises(command: string, sessionId?: null | string): boolean {
+  const catalog = submittingCatalog(sessionId)
+  const normalized = normalizeCommand(command)
+
+  return (
+    lookupSlashName(catalog?.canon, normalized) !== undefined ||
+    lookupSlashName(catalog?.commands, normalized) !== undefined
+  )
 }
 
 /** The live catalog's notice for a retired command name (`/set_home` -> "`/set-home` is now

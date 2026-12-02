@@ -1,4 +1,4 @@
-import { compactNumber, promptCacheLive } from '@hermes/shared'
+import { compactNumber, promptCacheLive, promptCacheNextChangeMs, promptCacheTimeLeft } from '@hermes/shared'
 import { useEffect, useState } from 'react'
 
 import { StableText } from '@/components/chat/stable-text'
@@ -87,10 +87,19 @@ export function LiveDuration({ since }: { since: number | null | undefined }) {
   return <StableText>{formatDuration(now - since)}</StableText>
 }
 
-/** Whether the prompt cache is live now (undefined while its window is unknown). Re-renders once, at the
- *  deadline, so the bar flips to cold on time; a keep-alive's `session.usage` frame moves the deadline. */
-export function usePromptCacheLive(warmUntil: number | undefined): boolean | undefined {
-  const [now, setNow] = useState(() => Date.now())
+/** The prompt cache's state now: live with its time left (`4m`), cold, or undefined while its window is
+ *  unknown. Re-renders when the time left next changes and at the deadline, so the bar counts down and flips
+ *  to cold on time; a keep-alive's `session.usage` frame moves the deadline. */
+export function usePromptCacheState(warmUntil: number | undefined): { live?: boolean; timeLeft?: string } {
+  const [clock, setClock] = useState(() => ({ now: Date.now(), warmUntil }))
+
+  // A new deadline is judged against the time now, never a clock that stood still while the cache was unknown
+  // (React re-renders before committing, so the render that saw the old clock never paints).
+  if (clock.warmUntil !== warmUntil) {
+    setClock({ now: Date.now(), warmUntil })
+  }
+
+  const now = clock.now
   const live = promptCacheLive(warmUntil, now)
 
   useEffect(() => {
@@ -98,12 +107,15 @@ export function usePromptCacheLive(warmUntil: number | undefined): boolean | und
       return
     }
 
-    const id = setTimeout(() => setNow(Date.now()), Math.max(0, warmUntil * 1000 - Date.now()) + 50)
+    const id = setTimeout(
+      () => setClock({ now: Date.now(), warmUntil }),
+      Math.max(0, promptCacheNextChangeMs(warmUntil, Date.now()) - Date.now()) + 50
+    )
 
     return () => clearTimeout(id)
-  }, [live, warmUntil])
+  }, [live, now, warmUntil])
 
-  return live
+  return { live, timeLeft: live && warmUntil !== undefined ? promptCacheTimeLeft(warmUntil, now) : undefined }
 }
 
 /** `14:32`: when a live prompt cache goes cold, in the viewer's own clock. */

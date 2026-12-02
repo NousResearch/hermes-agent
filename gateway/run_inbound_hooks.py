@@ -15,11 +15,13 @@ import inspect
 import logging
 import os
 import signal
+import subprocess
 import sys
 from typing import Optional, Tuple
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
+from gateway.run_compression_hold import hold_for_inflight_compression
 from gateway.session import SessionSource, build_session_context
 
 # Log-record parity with the origin module.
@@ -29,20 +31,56 @@ logger = logging.getLogger("gateway.run")
 _EXEC_QUICK_COMMAND_TIMEOUT = 30
 
 
-async def _stop_exec_tree(proc) -> None:
-    """Kill an exec quick command's shell and everything it started, then reap the shell (bounded).
+def _stop_exec_tree(proc: subprocess.Popen) -> None:
+    """Kill an exec quick command's shell and everything it started.
 
     Killing only the shell leaves ``sleep 120 & wait``'s sleep running. ``kill_process_tree`` reaches
     descendants (``taskkill /T`` on Windows); on POSIX the group the shell led also catches members
-    that already outlived it."""
-    if proc.returncode is None:
+    that already outlived it. Synchronous on purpose: a repeated cancel or a closing event loop
+    (``asyncio.run`` cancels every task) cannot interrupt it. The reading thread reaps the shell."""
+    if proc.poll() is None:
         from agent.deadline import kill_process_tree
-        await asyncio.to_thread(kill_process_tree, proc.pid)
+        kill_process_tree(proc.pid)
     if sys.platform != "win32":
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — POSIX-only branch; start_new_session made pid the pgid
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(proc.wait(), timeout=5)
+
+
+def _spawn_exec_shell(exec_cmd: str, cwd: Optional[str]) -> subprocess.Popen:
+    """The command's shell, forked before this returns: sanitized env (the gateway process has every
+    API key in os.environ), in its own process group so cleanup reaches what the shell starts
+    (POSIX; Windows ignores it and _stop_exec_tree walks the tree with taskkill /T)."""
+    from terminal_backends.local import build_subprocess_env
+    return subprocess.Popen(
+        exec_cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=build_subprocess_env(), cwd=cwd,
+        start_new_session=True,  # detached-spawn: ok — awaited; the timeout/cancel path kills its group
+    )
+
+
+def _communicate_off_loop(proc: subprocess.Popen) -> asyncio.Future:
+    """``proc.communicate()`` on a daemon thread, settled onto the running loop. Not the loop's
+    executor, and bounded: a pipe a stray descendant still holds must hold neither the loop's
+    shutdown nor the thread. The awaiting command times out first and kills the tree."""
+    from agent.memory_provider import spawn_context_thread
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def _settle(result, error) -> None:
+        if not done.done():
+            done.set_exception(error) if error is not None else done.set_result(result)
+
+    def _run() -> None:
+        try:
+            result, error = proc.communicate(timeout=_EXEC_QUICK_COMMAND_TIMEOUT + 5), None
+        except Exception as exc:  # health: allow BLE001 -- handed to the awaiting command, never lost
+            result, error = None, exc
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)  # reap the shell the timeout path killed
+        with contextlib.suppress(RuntimeError):  # the loop closed first: nobody awaits the output
+            loop.call_soon_threadsafe(_settle, result, error)
+
+    spawn_context_thread(_run, name="exec-quick-command").start()
+    return done
 
 
 def _carry_replied_voice_answer(event, rewritten, new_text: str) -> None:
@@ -70,6 +108,21 @@ class GatewayInboundHooksMixin:
             return False, None
         from gateway.run_inbound_consumer import run_post_admission_hook
         return await run_post_admission_hook(self, event, source, session_key)
+
+    async def _hm_before_turn(
+        self, event: MessageEvent, source: SessionSource, session_key: str, is_internal: bool,
+        run_generation: int,
+    ) -> tuple[bool, Optional[str]]:
+        """The claimed slot's last gates before the turn starts: the post-admission consume (once
+        per external message), then the in-flight compression hold. ``(True, reply)`` ends the
+        message with ``reply``; ``(False, None)`` starts the turn."""
+        if not is_internal:
+            consumed, reply = await self._hm_post_admission_consume(event, source, session_key)
+            if consumed:
+                return True, reply
+        if not await hold_for_inflight_compression(self, session_key, run_generation):
+            return True, None
+        return False, None
 
     async def _hm_pre_gateway_dispatch_hook(
         self, event: MessageEvent, source: SessionSource
@@ -222,24 +275,21 @@ class GatewayInboundHooksMixin:
             return refused
         proc = None
         try:
-            from tools.environments.local import build_subprocess_env
-            proc = await asyncio.create_subprocess_shell(
-                exec_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                env=build_subprocess_env(), cwd=cwd,
-                # Its own process group, so cleanup can reach what the shell started (POSIX;
-                # Windows ignores it and _stop_exec_tree walks the tree with taskkill /T).
-                start_new_session=True,  # detached-spawn: ok — awaited; the timeout/cancel path kills its group
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_EXEC_QUICK_COMMAND_TIMEOUT)
+            # Spawned synchronously, not through asyncio: its shell runs before asyncio's spawn
+            # returns, and a cancel there (or a loop shutdown, which cancels the spawn's own task)
+            # killed the shell alone. With no await between the fork and ``proc``, any cancel finds it.
+            proc = _spawn_exec_shell(exec_cmd, cwd)
+            stdout, stderr = await asyncio.wait_for(_communicate_off_loop(proc), timeout=_EXEC_QUICK_COMMAND_TIMEOUT)
             output = (stdout or stderr).decode().strip()
             if output:
                 from agent.redact import redact_sensitive_text
                 output = redact_sensitive_text(output)
             return output or t("gateway.quick_command.no_output")
         except (TimeoutError, asyncio.CancelledError) as stopped:
-            # One cleanup for both: a cancelled await must not leave the command running either.
+            # One cleanup for both, with no await: a cancelled await must not leave the command
+            # running either, however often it is cancelled and whether or not the loop lives on.
             if proc is not None:
-                await asyncio.shield(_stop_exec_tree(proc))
+                _stop_exec_tree(proc)
             if isinstance(stopped, asyncio.CancelledError):
                 raise
             return t("gateway.quick_command.timed_out")
@@ -282,6 +332,24 @@ class GatewayInboundHooksMixin:
         if not command:
             return False, None, command
         return await self._hm_dispatch_plugin_command(event, source, command)
+
+    async def _hm_busy_plugin_command(
+        self, event: MessageEvent, source: SessionSource, command: Optional[str]
+    ) -> tuple[bool, Optional[str]]:
+        """A plugin command registered with ``busy_policy="dispatch"`` while the chat's turn runs →
+        ``(handled, result)``: run now, never queued behind the turn or read as an interrupt. The owner
+        of the typed name is resolved once with idle dispatch's precedence: a quick command first (it
+        shadows a plugin command of the same name and never dispatches mid-turn), then
+        :func:`registered_plugin_command`, whose registered name decides the policy and, in
+        :meth:`_hm_dispatch_plugin_command`, the access gate. Any other input → ``(False, None)``."""
+        from hermes_cli.plugins import plugin_command_runs_mid_turn, registered_plugin_command
+        if not command or self._hm_quick_command(command)[1] is not None:
+            return False, None
+        registered = registered_plugin_command(command)
+        if not plugin_command_runs_mid_turn(registered):
+            return False, None
+        handled, result, _command = await self._hm_dispatch_plugin_command(event, source, registered)
+        return handled, result
 
     async def _hm_dispatch_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: str
@@ -330,10 +398,15 @@ class GatewayInboundHooksMixin:
         from hermes_cli.plugin_command_dispatch import invoke_plugin_command
         from gateway.plugin_messages import bind_live_source
         from gateway.plugin_command_choice import chat_choices
+        from gateway.session_detached import running_key
+        session_key = _plugin_context.session_key or ""
         call = functools.partial(
             invoke_plugin_command, plugin_handler, user_args, source=source,
-            session_id=_plugin_context.session_id or "", session_key=_plugin_context.session_key or "",
-            platform=source.platform.value)
+            session_id=_plugin_context.session_id or "", session_key=session_key,
+            platform=source.platform.value,
+            # The chat's live agent, if any, backs a handler's side_question_token.
+            session_agent=self._resident_agent_for(
+                running_key(self, session_key, _plugin_context.session_id)) if session_key else None)
         # ctx.post_message from the handler reaches this chat even before its session is stored;
         # ctx.ask_choice asks it with the clarify prompt.
         with (self._session_env_scope(_plugin_context), bind_live_source(source),

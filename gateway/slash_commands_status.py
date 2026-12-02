@@ -295,9 +295,12 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
-        """Handle /status command."""
+        """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
+        egress proxy status (what /egress showed), never the session's status."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         source = event.source
+        if self._check_slash_access(source, "status") and not self._check_slash_access(source, "status-egress"):
+            return await asyncio.to_thread(self._egress_status_text, source)
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
         # Keep the sentinel distinct: a starting/pending run is not a usable agent for
@@ -384,9 +387,9 @@ class GatewayStatusCommandsMixin:
     def _status_egress_lines(self, source) -> list[str]:
         """What /egress shows, under the owning profile (slash dispatch does not bind it on a
         multiplexed runner); empty when that profile never set the egress proxy up or the caller
-        may not run /egress."""
+        lacks the ``status-egress`` permission."""
         from hermes_cli.status_report import egress_status_lines
-        if self._check_slash_access(source, "egress"):
+        if self._check_slash_access(source, "status-egress"):
             return []
         try:
             with self._profile_scope_for_source(source):
@@ -394,6 +397,13 @@ class GatewayStatusCommandsMixin:
         except Exception:
             logger.debug("/status egress section failed", exc_info=True)
             return []
+
+    def _egress_status_text(self, source) -> str:
+        """The egress proxy status under the owning profile: /status's answer to a caller admitted by
+        ``status-egress`` alone (what /egress showed)."""
+        from hermes_cli.proxy_cli import format_status_text
+        with self._profile_scope_for_source(source):
+            return format_status_text()
 
     def _status_next_turn_route(self, source, session_key) -> tuple[str, str]:
         """``(model, provider)`` the next turn resolves for this session, from the turn's own resolver
@@ -531,7 +541,7 @@ class GatewayStatusCommandsMixin:
     async def _handle_agents_command(self, event: MessageEvent) -> str:
         """Handle /agents command - list active agents and running tasks."""
         from gateway.run import _AGENT_PENDING_SENTINEL
-        from tools.process_registry import format_uptime_short, process_registry
+        from terminal_backends.process_registry import format_uptime_short, process_registry
         now = time.time()
         current_session_key = self._session_key_for_source(event.source)
         agent_rows: list[dict] = []
@@ -554,7 +564,7 @@ class GatewayStatusCommandsMixin:
         # Background (async) delegations — delegate_task(background=true).
         # Live per-child activity comes from the registry's progress sampler (#51690): api calls, current
         # tool, seconds since last activity.
-        from tools.async_delegation import list_async_delegations
+        from agent.subagents.background import list_async_delegations
         delegations = [d for d in _quiet_sync(list_async_delegations, [])
                        if d.get("status") in ("running", "stalling", "finalizing")]
 

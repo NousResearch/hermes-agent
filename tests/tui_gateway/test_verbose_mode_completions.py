@@ -1,4 +1,4 @@
-"""The TUI's `/verbose details|density` forms complete like `/details` and `/density` do."""
+"""The TUI's `/verbose details|density` forms complete the detail sections and modes."""
 
 from tui_gateway import server
 
@@ -12,9 +12,15 @@ def test_verbose_offers_the_tui_only_modes():
     assert {"details", "density"} <= texts
 
 
-def test_verbose_details_reuses_the_details_argument_completion():
+def test_verbose_details_completes_its_sections_and_modes():
+    for suffix, want in (("", " thinking"), (" t", "thinking"), (" thinking e", "expanded")):
+        merged = _complete("/verbose details" + suffix)
+        assert want in [i["text"] for i in merged["items"]]
+        assert merged["replace_from"] == (len("/verbose details") if not suffix else len("/verbose details" + suffix) - len(suffix.split()[-1]))
+
+
+def test_bare_details_is_no_longer_a_completion_root():
+    """`/details` folded into `/verbose details`: its section words complete only there."""
     for suffix in ("", " t", " thinking e"):
-        legacy, merged = _complete("/details" + suffix), _complete("/verbose details" + suffix)
-        assert [i["text"] for i in merged["items"]] == [i["text"] for i in legacy["items"]]
-        assert merged["items"]
-        assert merged["replace_from"] - len("/verbose details") == legacy["replace_from"] - len("/details")
+        texts = [i["text"] for i in _complete("/details" + suffix)["items"]]
+        assert not {" thinking", "thinking", "expanded"} & set(texts)

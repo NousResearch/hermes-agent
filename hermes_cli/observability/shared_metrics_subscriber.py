@@ -14,7 +14,7 @@ from . import shared_metrics_engagement as engagement
 from . import shared_metrics_signals as signals
 from .shared_metrics import SharedMetricsStore
 from .shared_metrics_fields import milestones_for
-from .shared_metrics_install import detect_client_install_method
+from .shared_metrics_install import client_os_name, detect_client_install_method
 from .shared_metrics_contract import (
     CLIENT_ACTIVE_METRIC,
     COMMIT_TICKET_KEY,
@@ -78,7 +78,7 @@ class SharedMetricsSubscriber:
         self.store = store
         self._client_resource = client_resource(
             hermes_version,
-            os_name=platform.system(),
+            os_name=client_os_name(),
             architecture=platform.machine(),
             install_method=detect_client_install_method(),
         )

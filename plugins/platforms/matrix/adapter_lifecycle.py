@@ -54,6 +54,7 @@ class MatrixLifecycleMixin:
 
     async def _drain_matrix_tasks(self):
         self._closing = True
+        self._catch_up.flush_backlog()
         sync = self._sync_task
         if sync is not None and not sync.done():
             sync.cancel()

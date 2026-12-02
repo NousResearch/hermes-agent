@@ -385,7 +385,7 @@ def test_continue_during_a_connected_read_keeps_the_settled_result():
 
 
 def test_interrupt_wakes_the_loop_and_settles_before_the_next_tick():
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
 
     gw = GatewayFake()
     worker = {}

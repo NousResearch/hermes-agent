@@ -10,7 +10,7 @@ import { getWidgetApp } from '../sdk/registry.js'
 import type { SlashHandler, SlashHandlerContext, SlashSubmission } from './interfaces.js'
 import { findSlashCommand, normalizeSlashName } from './slash/registry.js'
 import type { SlashRunCtx } from './slash/types.js'
-import { isRegistrySlashCommand, tuiOffersSlashCommand } from './slashOffer.js'
+import { isRegistrySlashCommand, isRetiredSlashCommand, retiredSlashNotice, tuiOffersSlashCommand } from './slashOffer.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
 import {
@@ -75,8 +75,9 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
 
     // A retired name answers with its notice and runs nothing. Checked before the local table, a
     // same-named user widget and alias/fuzzy expansion (which would widen `/platform` into
-    // `/platforms`). Without a catalog the backend's slash.exec answers it instead.
-    const retiredNotice = catalog?.retired?.[`/${normalizeSlashName(parsed.name)}`]
+    // `/platforms`). Without a catalog the backend's slash.exec answers a registry name instead;
+    // Ink's own folded names (/details, /density) answer here either way.
+    const retiredNotice = retiredSlashNotice(parsed.name, catalog)
 
     if (retiredNotice) {
       sys(retiredNotice)
@@ -107,7 +108,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     }
 
     const offers = (command: string) =>
-      !gw?.isCanonical || tuiOffersSlashCommand(command, catalog, findSlashCommand)
+      gw?.isCanonical ? tuiOffersSlashCommand(command, catalog, findSlashCommand) : !isRetiredSlashCommand(command, catalog)
 
     const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, offers, sid, stale, ui }
 

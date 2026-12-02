@@ -25,6 +25,21 @@ const BACKEND = [
 const SLASH_EXEC: Record<string, boolean> = { status: true }
 
 describe('offeredSlashCompletions', () => {
+  it('offers only the /pet arguments Ink runs itself where the owner refuses /pet (no `hatch`)', () => {
+    const args = ['toggle', 'list', 'scale', 'off', 'hatch'].map(text => ({ display: text, kind: 'command', text }))
+
+    setSlashCatalog({ canon: {}, categories: [], commands: { '/pet': { slash_exec: false } }, pairs: [], skillCount: 0, sub: {} })
+
+    try {
+      expect(offeredSlashCompletions('/pet h', args.slice(4), true)).toEqual([])
+      expect(offeredSlashCompletions('/pet ', args, true).map(i => i.text)).toEqual(['list'])
+      // A standalone backend runs every /pet form in its slash worker.
+      expect(offeredSlashCompletions('/pet ', args, false)).toHaveLength(args.length)
+    } finally {
+      setSlashCatalog(null)
+    }
+  })
+
   it('offers only what the TUI runs on the shared gateway: its own commands, owner-run ones, skills', () => {
     setSlashCatalog({
       canon: {},
@@ -48,6 +63,32 @@ describe('offeredSlashCompletions', () => {
       expect(offeredSlashCompletions('/', BACKEND, false)).toHaveLength(BACKEND.length)
       // Argument completions are not command names.
       expect(offeredSlashCompletions('/handoff ', BACKEND, true)).toHaveLength(BACKEND.length)
+    } finally {
+      setSlashCatalog(null)
+    }
+  })
+
+  it("drops a retired name on any backend: the catalog's and Ink's own folded /details /density", () => {
+    const items = ['battery', 'details', 'density', 'statusbar', 'verbose'].map(text => ({
+      display: `/${text}`,
+      kind: 'command',
+      text: `/${text}`
+    }))
+
+    setSlashCatalog({
+      canon: {},
+      categories: [],
+      commands: {},
+      pairs: [],
+      retired: { '/battery': '`/battery` is now `/statusbar battery`.' },
+      skillCount: 0,
+      sub: {}
+    })
+
+    try {
+      for (const canonical of [true, false]) {
+        expect(offeredSlashCompletions('/', items, canonical).map(i => i.display)).toEqual(['/statusbar', '/verbose'])
+      }
     } finally {
       setSlashCatalog(null)
     }

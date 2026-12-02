@@ -66,3 +66,39 @@ async def test_reentry_after_a_hermes_env_write_reads_the_new_value(profile_home
         assert _reenter(profile_home) == "rotated"
         (profile_home / ".env").write_text("PROBE_TOKEN=rotated-again\n", encoding="utf-8")
         assert await asyncio.to_thread(_reenter, profile_home) == "rotated-again"
+
+
+@pytest.mark.asyncio
+async def test_a_task_spawned_inside_the_body_reads_the_files_afresh(profile_home):
+    """A task created inside the body (an authority drain, a watcher) copies its context but is a
+    separate activity: it must read the operator's current ``.env``, never the body's snapshot."""
+    async with _async_profile_runtime_scope(profile_home):
+        (profile_home / ".env").write_text("PROBE_TOKEN=edited-by-operator\n", encoding="utf-8")
+        spawned = await asyncio.create_task(_async_reenter(profile_home))
+        same_task = _reenter(profile_home)
+
+    assert spawned == "edited-by-operator"
+    assert same_task == "coder-secret"  # one activity keeps the snapshot it prepared
+
+
+async def _async_reenter(home: Path) -> str | None:
+    return _reenter(home)
+
+
+@pytest.mark.asyncio
+async def test_a_config_outage_while_prefetching_is_left_to_the_body(profile_home, monkeypatch):
+    """``ConfigBackendUnavailable`` is a ``SystemExit`` the message task contains to one turn. Raised
+    while prefetching (before that task's handler exists) it must not escape: the scope stays
+    unprepared and the body's own bind meets the outage where it is handled."""
+    import gateway.run as gateway_run
+    from gateway.profile_scope_prefetch import prefetched_profile_scopes
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def outage(_home):
+        raise ConfigBackendUnavailable("remote config backend unreachable")
+
+    monkeypatch.setattr(gateway_run, "_load_profile_secret_scope", outage)
+    async with prefetched_profile_scopes([profile_home]):
+        _WATCH.update(thread=threading.get_ident(), opens=[])
+        assert _reenter(profile_home) == "coder-secret"  # read inline, as without the prefetch
+        assert _WATCH["opens"], "an unprepared home is read by the body's own bind"

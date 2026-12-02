@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
+from tools.mcp.oauth import force_interactive_oauth
+
 if TYPE_CHECKING:
     from tools.mcp.oauth import HermesTokenStorage
 logger = logging.getLogger(__name__)
@@ -52,6 +54,16 @@ def request_authorization() -> Iterator[None]:
         yield
     finally:
         _authorization_requested.reset(token)
+
+
+@contextmanager
+def interactive_login() -> Iterator[None]:
+    """The login mode of every interactive MCP sign-in: ``hermes mcp login``, the dashboard's
+    ``/api/mcp/{name}/oauth/start`` worker and the Desktop/TUI gateway's ``mcp.oauth.*`` sessions.
+    The user is present (no TTY needed) and the sign-in starts even on a server that never
+    challenges; one seam, so no surface can drift back to waiting for a 401 (#89412)."""
+    with force_interactive_oauth(), request_authorization():
+        yield
 
 
 def _default_auth_request_user_agent() -> str:

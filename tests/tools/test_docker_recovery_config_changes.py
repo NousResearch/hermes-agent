@@ -1,6 +1,6 @@
 """Recovery honors changed or disappearing env-file inputs (#85342)."""
 
-from tests.tools.test_docker_environment import _make_dummy_env
+from tests.terminal_backends.test_docker_environment import _make_dummy_env
 from tests.tools.test_docker_environment_reuse_candidates import _stateful_docker
 from tests.tools.test_docker_reuse_lifecycle import isolated_environments
 

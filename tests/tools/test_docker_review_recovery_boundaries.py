@@ -6,9 +6,9 @@ import subprocess
 import pytest
 
 from hermes_cli.profiles import validate_profile_name
-from tests.tools.test_docker_environment import _make_dummy_env
+from tests.terminal_backends.test_docker_environment import _make_dummy_env
 from tests.tools.test_docker_environment_reuse_candidates import _stateful_docker
-from tools.environments import docker as docker_env
+from terminal_backends import docker as docker_env
 
 
 @pytest.mark.parametrize("length", [63, 64])

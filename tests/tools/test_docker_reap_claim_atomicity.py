@@ -3,7 +3,7 @@
 import json
 import subprocess
 
-from tools.environments import docker_reuse_owners as ownership
+from terminal_backends import docker_reuse_owners as ownership
 
 
 def test_reap_in_progress_rejects_claim_before_start(tmp_path, monkeypatch):

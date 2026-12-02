@@ -5,10 +5,10 @@ import subprocess
 
 import pytest
 
-from tests.tools.test_docker_environment import _make_dummy_env
+from tests.terminal_backends.test_docker_environment import _make_dummy_env
 from tests.tools.test_docker_environment_reuse_candidates import _stateful_docker
-from tools.environments import docker as docker_env
-from tools.environments.docker_reuse_owners import ReuseOwners
+from terminal_backends import docker as docker_env
+from terminal_backends.docker_reuse_owners import ReuseOwners
 
 
 def test_rejected_claims_remove_token_locks_but_keep_container_guard(tmp_path):

@@ -9,9 +9,9 @@ import sqlite3
 
 import pytest
 
-from tests.tools.test_docker_environment import _make_dummy_env
+from tests.terminal_backends.test_docker_environment import _make_dummy_env
 from tests.tools.test_docker_environment_reuse_candidates import _stateful_docker
-from tools.environments import docker as docker_env
+from terminal_backends import docker as docker_env
 from tools.environments.base import EnvironmentConnectionError
 
 

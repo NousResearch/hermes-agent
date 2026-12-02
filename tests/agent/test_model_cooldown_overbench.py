@@ -96,3 +96,35 @@ def test_unchanged_token_keeps_the_model_bench(home):
     pool = load_pool("openai-codex")
     assert pool.select(model=ENTITLED) is None
     assert pool.select(model="gpt-5.4") is not None
+
+
+def test_replaced_env_key_drops_the_old_keys_model_bench(home, monkeypatch):
+    """A borrowed env row is stored without its secret, only a fingerprint: a new key in the env is a
+    new credential, and the disk merge must not copy the old key's bench back onto it."""
+    from agent.credential_pool import load_pool
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-synthetic-old-key-0000")
+    pool = load_pool("anthropic")
+    pool.mark_exhausted_and_rotate(
+        status_code=429, api_key_hint="sk-ant-api03-synthetic-old-key-0000", failure_reason="rate_limit",
+        model="claude-sonnet-4-5", error_context={"message": "rate limit"})
+    assert load_pool("anthropic").select(model="claude-sonnet-4-5") is None
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-synthetic-new-key-0000")
+    load_pool("anthropic")  # the reload that notices the new key and persists the cleared row
+    assert load_pool("anthropic").select(model="claude-sonnet-4-5") is not None
+
+
+def test_monthly_usage_allowance_keeps_its_reset(home):
+    """A usage-window bench is a plan allowance that can be monthly: its reset stands; only 429 windows cap at 8 days."""
+    (home / "auth.json").write_text(json.dumps(
+        {"version": 1, "credential_pool": {"openai-codex": [_codex_row("tok-a", {})]}}))
+    from agent.credential_pool import load_pool
+    from agent.credential_pool_model_cooldowns import FAILURE_REASON_USAGE_WINDOW
+
+    reset = time.time() + 20 * 86400
+    pool = load_pool("openai-codex")
+    pool.mark_exhausted_and_rotate(status_code=402, failure_reason=FAILURE_REASON_USAGE_WINDOW, model=ENTITLED,
+                                   error_context={"message": "monthly allowance spent", "reset_at": reset})
+    assert pool.entries()[0].model_cooldowns[ENTITLED] == pytest.approx(reset, abs=5)
+    assert pool.select() is None  # still a window: a model-less caller honours it

@@ -118,6 +118,22 @@ describe('resolveDeepLinkAction', () => {
     ).toEqual({ type: 'ignore' })
   })
 
+  it('routes hermes://chat/<session>?profile= to an open-session action', () => {
+    expect(resolveDeepLinkAction({ kind: 'chat', name: 'stored-chat-1', params: { profile: ' work ' } })).toEqual({
+      type: 'open-session',
+      sessionId: 'stored-chat-1',
+      profile: 'work'
+    })
+    expect(resolveDeepLinkAction({ kind: 'chat', name: 'local-abc', params: {} })).toEqual({
+      type: 'open-session',
+      sessionId: 'local-abc',
+      profile: null
+    })
+    // No id, or a path that is not one segment, is not a session link.
+    expect(resolveDeepLinkAction({ kind: 'chat', name: '', params: { profile: 'work' } })).toEqual({ type: 'ignore' })
+    expect(resolveDeepLinkAction({ kind: 'chat', name: 'a/b', params: {} })).toEqual({ type: 'ignore' })
+  })
+
   it('routes blueprint composer inserts', () => {
     expect(
       resolveDeepLinkAction({

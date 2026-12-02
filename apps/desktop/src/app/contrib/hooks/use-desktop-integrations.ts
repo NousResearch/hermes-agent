@@ -4,11 +4,17 @@ import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-li
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
 import { runUserChord } from '@/app/chat/right-rail/preview-page-commands'
-import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope, promoteSessionToMain } from '@/app/open-session'
+import {
+  mainChatOccupied,
+  openSession,
+  type OpenSessionNavigate,
+  type OpenSessionWorkspaceScope,
+  promoteSessionToMain
+} from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
 import { sessionWindowKey } from '@/lib/browser-window'
-import { resolveDeepLinkAction } from '@/lib/deeplink-routes'
+import { type DeepLinkAction, resolveDeepLinkAction } from '@/lib/deeplink-routes'
 import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open-target'
 import { storedSessionIdForNotification } from '@/lib/session-ids'
 import { recordAction } from '@/store/desktop-metrics'
@@ -30,6 +36,7 @@ import {
 } from '@/store/native-notifications'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
+import { resolveActiveSourceOwnerRoute } from '@/store/profile'
 import { openFolderAsProject } from '@/store/projects'
 import {
   $activeSessionId,
@@ -61,6 +68,29 @@ import { type RememberedSession, useRememberedNavigation } from './use-remembere
 
 // Trailing window that folds a burst of kept-route opens into one list refresh.
 const KEPT_ROUTE_REFRESH_COALESCE_MS = 400
+
+/**
+ * hermes://chat/<stored id>?profile=<name> — an outside tracker's link to the agent's own
+ * session for a task. Opened like a notification click (`stack`: never over the chat on
+ * screen). The resume resolves the owner itself: when the profile is served by a registry
+ * source that pair is captured as the route; on the plain local backend the cross-profile
+ * ladder in resolveStoredSession finds the owning profile and swaps the gateway, so a
+ * session opens on its own profile from any profile.
+ */
+function openSessionFromDeepLink(
+  action: Extract<DeepLinkAction, { type: 'open-session' }>,
+  locationPathname: string,
+  navigate: OpenSessionNavigate
+) {
+  const ownerRoute = action.profile ? resolveActiveSourceOwnerRoute(action.profile) : null
+
+  if (isOverlayView(appViewForPath(locationPathname))) {
+    navigate(sessionRoute($selectedStoredSessionId.get() ?? ''), { replace: true })
+  }
+
+  requestSessionResume(action.sessionId, ownerRoute ?? undefined)
+  openSession(action.sessionId, navigate, 'stack')
+}
 
 interface DesktopIntegrationsParams {
   activeProfile: string
@@ -469,6 +499,7 @@ export function useDesktopIntegrations({
   //  - plugin/install?… (and legacy plugin-agent/plugin-desktop) → plugin install
   //    modal awaiting explicit confirmation. Never auto-installs.
   //  - skill/install?identifier=… → confirmation, then the existing hub pipeline
+  //  - chat/<stored session id>?profile=<name> → open that saved chat (resume on its owner)
   //  - blueprint/<name>?… → reviewable /blueprint command in the composer
   //  - <plugin>/<path>?… → in-app navigate (e.g. index-network/intent/1)
   //  - open/<path>?… → in-app navigate (generic)
@@ -500,6 +531,12 @@ export function useDesktopIntegrations({
             return viaLocalMap !== runtimeId ? viaLocalMap : (storedSessionIdForRuntimeId(runtimeId) ?? runtimeId)
           })
         })
+
+        return
+      }
+
+      if (action.type === 'open-session') {
+        openSessionFromDeepLink(action, locationPathname, navigate)
 
         return
       }
@@ -572,7 +609,7 @@ export function useDesktopIntegrations({
     void window.hermesDesktop?.signalDeepLinkReady?.()
 
     return () => unsubscribe?.()
-  }, [navigate, runtimeIdByStoredSessionId])
+  }, [locationPathname, navigate, runtimeIdByStoredSessionId])
 
   // ⌘W via the macOS menu accelerator → close the focused tab; if nothing is
   // closeable, fall back to closing the window (so ⌘W still works as the

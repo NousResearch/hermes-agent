@@ -37,9 +37,17 @@ def _closed_parameters(entry: Optional[ToolEntry]) -> Optional[dict]:
 
 def _served_parameters(entry: ToolEntry, params: dict) -> Optional[dict]:
     """*params* as the model was served them: the dynamic override decides ``required``, and
-    a name declared by either side counts as a parameter. None when the override fails."""
+    a name declared by either side counts as a parameter. None when the override failed.
+
+    An override that returns a non-dict (``skill_manage`` returns ``None`` whenever the profile
+    leaves ``skills.index_desc_limit`` at the default) means "no overrides", the same contract
+    ``registry._definition`` applies — it is NOT a failed override. Reading ``.get`` off it raised,
+    the ``except`` arm below fired, and every argument check for the tool was skipped: a wrong
+    top-level key reached the handler's legacy flat shape and failed with an unrelated error."""
     try:
-        live = entry.dynamic_schema_overrides().get("parameters")
+        resolve = entry.dynamic_schema_overrides
+        overrides = resolve() if callable(resolve) else None
+        live = overrides.get("parameters") if isinstance(overrides, dict) else None
     except Exception:
         logger.debug("Dynamic schema unavailable for %s; skipping argument checks", entry.name, exc_info=True)
         return None

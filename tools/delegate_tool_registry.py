@@ -262,6 +262,66 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
         )
     return payload
 
+def _list_payload_for_session(session_id: str) -> dict[str, Any]:
+    """Live children owned by a durable session id — no parent agent object needed.
+
+    The spawn tree is keyed durably by ``owner_agent_session_id``; deterministic
+    consumers (the session work-state renderer) answer "what is live for this
+    session" without a live agent object. Same projection as ``_list_payload``.
+    """
+    sid = (session_id or "").strip()
+    if not sid:
+        return {"count": 0, "subagents": []}
+    with _active_subagents_lock:
+        records = [
+            r for r in _active_subagents.values()
+            if str(r.get("owner_agent_session_id") or "") == sid
+        ]
+    entries = []
+    for r in records:
+        started = r.get("started_at")
+        entries.append({
+            "subagent_id": r.get("subagent_id"),
+            "parent_id": r.get("parent_id"),
+            "goal": r.get("goal"),
+            "model": r.get("model"),
+            "status": r.get("status"),
+            "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
+            "accepting_steer": bool(r.get("accepting_steer", False)),
+            "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None),
+        })
+    return {"count": len(entries), "subagents": entries}
+
+
+def _record_work_state_event(sid: str, action: str, message: Optional[str], note: str, parent_session_id: str) -> None:
+    """Append one control-plane event to the owning session's deterministic work-state file.
+
+    Written under BOTH the durable owner id and the parent's current session id:
+    a compression rotation moves ``agent.session_id`` while the child's record
+    keeps the id it was spawned under, so one of the two always names the file
+    the compression-time renderer will read. Hermes, not the model, owns the spawn
+    tree; this is the ledger half. Never raises: a state-file failure costs
+    observability, never the steer/stop.
+    """
+    try:
+        with _active_subagents_lock:
+            record = _active_subagents.get(sid) or {}
+        session_ids = {
+            str(record.get("owner_agent_session_id") or ""),
+            str(parent_session_id or ""),
+        }
+        session_ids.discard("")
+        if not session_ids:
+            return
+        from agent.session_work_state import record_subagent_event
+
+        goal = str(record.get("goal") or "")[:120]
+        for session_id in session_ids:
+            record_subagent_event(session_id, action, sid, goal=goal, note=note[:200])
+    except Exception:
+        logger.debug("work-state event record failed for %s", sid, exc_info=True)
+
+
 def _live_candidates_hint(parent_agent: Any) -> str:
     """Human-readable live-children help for control-plane errors (deterministic, from the registry)."""
     entries = _list_payload(parent_agent).get("subagents", [])
@@ -335,6 +395,7 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
             # Deterministic receipt: the caller can verify later what text was queued without the raw body.
             text = (message or "").strip()
             payload["steer_receipt"] = {"chars": len(text), "sha256_12": hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]}
+        _record_work_state_event(sid, action, message, note, str(getattr(parent_agent, "session_id", "") or ""))
         return json.dumps(payload, ensure_ascii=False)
     return tool_error(failure.format(sid=sid))
 

@@ -817,7 +817,7 @@ gateway:
   unknown_command: "Unknown command `/{command}`. Type /commands to see what's available, or resend without the leading slash to send as a regular message."
   session:
     auto_reset_notice: "◐ Session reset after being stopped. Conversation history cleared.\nUse /resume to browse and restore a previous session.\n"
-    auto_reset_context_exhausted: "\n\n🔄 Session auto-reset — the conversation exceeded the maximum context size and could not be compressed further. Your next message will start a fresh session."
+    auto_reset_context_exhausted: "\n\n🔄 Session auto-reset — the conversation exceeded the maximum context size and could not be compressed further. Your next message will start a fresh session; your history and in-flight work stay on disk, so ask me to recover specifics from the previous session and I can pick up where we left off."
     info_model: "◆ Model: `{model}`"
     info_provider: "◆ Provider: {provider}"
     info_context: "◆ Context: {tokens} tokens ({source})"

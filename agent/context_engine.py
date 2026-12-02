@@ -30,6 +30,27 @@ def sanitize_memory_context(memory_context: str) -> str:
     return elide_middle(sanitized, _MEMORY_CONTEXT_HEAD_CHARS, _MEMORY_CONTEXT_TAIL_CHARS)
 
 
+def append_work_state_block(agent: Any, memory_context: str) -> str:
+    """Append the deterministic session work-state block to provider memory context.
+
+    The compression summarizer must not be the only record of what was in flight:
+    Hermes maintains the spawn tree and rotation lineage in the session work-state
+    file, and ``agent.session_work_state.format_block`` renders it as facts. The
+    appended text goes through the same redaction as every other provider-bound
+    context — steer text is model-authored and can carry tokens. Empty or
+    unavailable state returns the input unchanged.
+    """
+    try:
+        from agent.session_work_state import format_block
+    except ImportError:
+        return memory_context
+    block = format_block(str(getattr(agent, "session_id", "") or ""))
+    if not block:
+        return memory_context
+    combined = f"{memory_context.rstrip()}\n\n{block}" if memory_context.strip() else block
+    return sanitize_memory_context(combined)
+
+
 def automatic_compaction_status_message(engine: Any, *, phase: str, default_message: str, **context: Any) -> str | None:
     """Host-visible status for an automatic compaction event; ``None`` = emit nothing.
 

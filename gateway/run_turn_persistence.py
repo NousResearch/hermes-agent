@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 import asyncio
+import contextlib
 import dataclasses
 import inspect
 import json
@@ -343,6 +344,14 @@ class GatewayTurnPersistenceMixin:
             # Messages queued behind the exhausted turn still run, on the fresh session (unlike /new).
             new_entry, release_fresh = await reset_and_rehome_messages(self, session_key, session_entry.session_id)
             try:
+                # Deterministic handoff: the fresh session's work-state file names the exhausted
+                # predecessor, so "what was in flight?" is answerable without relying on the
+                # summary the model no longer has. Never blocks the reset rotation.
+                if new_entry is not None:
+                    with contextlib.suppress(Exception):
+                        from agent.session_work_state import record_rotation
+
+                        record_rotation(new_entry.session_id, session_entry.session_id, "compression_exhausted")
                 await move_route_wakes(self, session_key, session_entry.session_id)
                 self._evict_cached_agent(session_key)
                 # The /queue overflow behind the deferred head slot is queued user input, like the

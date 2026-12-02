@@ -27,6 +27,7 @@ CHATS = ("chaos-chat", *(f"chat-{p}" for p in PROFILES))
 TURN_DEADLINE_S = 120.0
 # Each audited open on the loop sleeps this long, like a per-file AV scan on the reporter's host.
 SLOW_OPEN_MS = 50
+REPLY = "loop probe reply"
 
 
 def _routes() -> str:
@@ -37,7 +38,9 @@ def _routes() -> str:
 
 @pytest.fixture
 def gateway(tmp_path):
-    srv = FakeLLMServer(script=lambda _rec: Text("loop probe reply"))
+    # Secondary profiles enable no toolset for the fake platform, so their turn requests carry no
+    # ``tools`` and the fake classes them as auxiliary: answer both kinds with the reply.
+    srv = FakeLLMServer(script=lambda _rec: Text(REPLY), aux=lambda _rec: Text(REPLY))
     srv.start()
     extra = ("gateway:\n  multiplex_profiles: true\n  loop_watchdog: false\n  profile_routes:\n" + _routes())
     gw = GatewayProc(tmp_path, srv.base_url, tag=new_tag(), extra_config=extra, extra_env={
@@ -57,16 +60,20 @@ def gateway(tmp_path):
 
 
 def _round(gw: GatewayProc, label: str) -> None:
-    """One message per chat, all in flight together; wait for every chat's reply."""
-    marks = []
+    """One message per chat, all in flight together; every turn must reach the model, answer with
+    its reply and complete successfully before the round ends (a failed turn proves nothing)."""
+    sent = []
     for chat in CHATS:
-        marks.append((chat, gw.mark()))
-        gw.send_user(f"{label} on {chat}", chat=chat)
-    for chat, since in marks:
+        since = gw.mark()
+        sent.append((chat, gw.send_user(f"{label} on {chat}", chat=chat), since))
+    for chat, msg_id, since in sent:
         reply = gw.wait_for(lambda e, c=chat: e.ev == "send" and e.data.get("chat") == c
-                            and "home channel" not in (e.data.get("text") or ""), TURN_DEADLINE_S,
-                            f"reply on {chat}", since=since)
-        assert reply is not None, f"no reply on {chat} within {TURN_DEADLINE_S}s\n{gw.log_tail()}"
+                            and REPLY in (e.data.get("text") or ""), TURN_DEADLINE_S, f"reply on {chat}", since=since)
+        assert reply is not None, f"no model reply on {chat} within {TURN_DEADLINE_S}s\n{gw.log_tail()}"
+        done = gw.wait_for(lambda e, i=msg_id: e.ev == "complete" and e.data.get("id") == i,
+                           TURN_DEADLINE_S, f"complete {msg_id}", since=since)
+        assert done is not None and "SUCCESS" in str(done.data.get("outcome")), (
+            f"turn {msg_id} on {chat} did not complete successfully: {done and done.data}\n{gw.log_tail()}")
 
 
 def _audit(gw: GatewayProc, op: str) -> dict:

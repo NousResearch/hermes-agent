@@ -4,8 +4,9 @@ Entering a profile's scope reads its ``.env`` and ``config.yaml``. The async ent
 in a worker thread and record the result for their body (``agent.prepared_scopes``), so the
 synchronous ``_profile_runtime_scope`` / ``launch_profile_runtime_scope`` binds that authorization,
 the activity probe, media delivery and native validation make on the loop inside it read nothing
-(#153063). A scope whose preparation raises is left unprepared: the body's own bind then reads it
-and raises at the site that handles that error today.
+(#153063). A scope whose preparation raises (``ConfigBackendUnavailable`` included: it is a
+``SystemExit`` the message task contains to one turn) is left unprepared: the body's own bind then
+reads it and raises at the site that handles that error today.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from typing import Any, Iterable, Optional
 
 from agent.prepared_scopes import prepared_for, remember_prepared
 from agent.secret_scope import env_file_generation
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 logger = logging.getLogger("gateway.run")
 
@@ -54,7 +56,7 @@ async def prefetched_profile_scopes(profile_homes: Iterable[Any], *, launch: boo
         for home in dict.fromkeys(h for h in profile_homes if h is not None):
             try:
                 secrets, terminal, generation = await prepare_profile_scope(Path(home))
-            except Exception:  # health: allow BLE001 -- the body's own bind meets the error where it is handled
+            except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the body's own bind meets it where it is handled
                 logger.debug("Off-loop scope preparation for %s failed; the body binds it inline", home, exc_info=True)
                 continue
             stack.enter_context(remember_prepared(home, (secrets, terminal), generation))
@@ -62,7 +64,7 @@ async def prefetched_profile_scopes(profile_homes: Iterable[Any], *, launch: boo
         if launch:
             try:
                 launch_scope = await prepare_launch_profile_scope()
-            except Exception:  # health: allow BLE001 -- as above, for the launch scope
+            except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- as above, for the launch scope
                 logger.debug("Off-loop launch scope preparation failed; the body binds it inline", exc_info=True)
         if launch_scope is not None:
             home, prepared, generation = launch_scope
@@ -83,6 +85,6 @@ def prefetched_delivery_scopes(adapter: Any, event: Any):
     if getattr(getattr(runner, "config", None), "multiplex_profiles", False):
         try:
             homes = [runner._authorization_home_for_source(source), runner._resolve_profile_home_for_source(source)]
-        except Exception:  # health: allow BLE001 -- the task's own binds meet the error where it is handled
+        except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the task's own binds meet it where it is handled
             logger.debug("Delivery scope homes unresolvable for %s; binding inline", source, exc_info=True)
     return prefetched_profile_scopes(homes, launch=True)

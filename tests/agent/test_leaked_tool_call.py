@@ -412,6 +412,19 @@ def test_budget_resets_on_a_real_tool_round(loop_agent):
     assert not any("not executed" in s for s in statuses)
 
 
+def test_tool_calls_finish_keeps_the_dropped_call_retry_ceiling(loop_agent):
+    from tests.agent.test_run_agent import _mock_response
+
+    # finish_reason="tool_calls" with no structured calls is main's dropped-call path: three
+    # re-prompts, then the turn ends. Text markup in the reply must not add leak re-prompts on top.
+    dropped = [_mock_response(content="Initial note. " + _SEARCH_CALL, finish_reason="tool_calls")
+               for _ in range(6)]
+    result, statuses = _run(loop_agent, [*dropped, _mock_response(content="NEVER REACHED")])
+
+    assert result["api_calls"] == 4
+    assert not any("as text — re-prompting" in s for s in statuses)
+
+
 def _leak_retry_rows(rows):
     return [m for m in rows if m.get("_dropped_toolcall_nudge")
             or (m.get("role") == "user" and "NOT executed" in str(m.get("content")))]

@@ -244,11 +244,12 @@ def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason
     in its reasoning or content (local llama.cpp/vLLM tool parsers missing the markup).
     Re-prompt, never execute the recovered text: bounded to ``_LEAKED_TOOLCALL_MAX_RETRIES``,
     reset by a real tool round or a clean final answer. Past the budget the turn falls through to
-    the normal path, loudly. ``length`` stops keep the continuation path (markup cut mid-call)."""
+    the normal path, loudly. ``length`` stops keep the continuation path (markup cut mid-call), and
+    ``tool_calls`` finishes keep the dropped-call retry and its budget."""
     if (
         str(getattr(agent, "api_mode", "") or "chat_completions").strip().lower() != "chat_completions"
         or assistant_message.tool_calls
-        or finish_reason == "length"
+        or finish_reason in ("length", "tool_calls")
         or not getattr(agent, "valid_tool_names", None)
     ):
         return False

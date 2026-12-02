@@ -707,6 +707,23 @@ class SessionListingMixin:
             groups.setdefault(str(cwd), []).append(stamp.timestamp())
         return tuple(SessionCwdUsage(cwd=cwd, sessions=len(stamps), last_active=max(stamps)) for cwd, stamps in sorted(groups.items()))
 
+    def _live_title(self, scope, table, sid, own_title):
+        """The live feed reports the name the listing projection would surface: the head's title, else
+        the nearest titled segment toward the root, else the row's own (the store's ``project_compression_tips``)."""
+        if table[sid]["end_reason"] != END_REASON_COMPRESSION:
+            return own_title
+        chain = self._forward_chain(scope, table, sid)
+        if len(chain) < 2 or chain[-1] not in table:
+            return own_title
+        tip_title = table[chain[-1]]["title"]
+        if tip_title is not None:
+            return tip_title
+        for member in reversed(chain[:-1]):
+            title = table[member]["title"]
+            if title is not None:
+                return title
+        return own_title
+
     def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
         scope = self._backend.scope
         table = self._table(scope)
@@ -716,11 +733,12 @@ class SessionListingMixin:
             if sid not in table:
                 continue
             record = self._listed_record(scope, table[sid])
+            title = self._live_title(scope, table, sid, record.title)
             receipt = snapshot["meta"].get(_RECEIPT_PREFIX + sid)
             target_id = (receipt.get("entry") or {}).get("session_id") if isinstance(receipt, dict) else None
             target = table.get(target_id) if isinstance(target_id, str) else None
             rows[SessionId(sid)] = LiveListingRow(
-                id=record.session_id, source=record.source, title=record.title, started_at=record.started_at,
+                id=record.session_id, source=record.source, title=title, started_at=record.started_at,
                 ended_at=record.ended_at, message_count=record.message_count, model=record.model, hidden=record.hidden,
                 archived=record.archived, runtime_revision=record.runtime_revision, runtime_generation=record.runtime_generation,
                 target_ended_at=target["ended_at"].timestamp() if target is not None and target["ended_at"] is not None else None,

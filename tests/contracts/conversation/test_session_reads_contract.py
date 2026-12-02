@@ -298,6 +298,27 @@ def test_live_listing_facts_rows_and_pending_admissions(backend, scope_a):
     assert [ref.status for ref in refs] == ["started", "queued"]
 
 
+def test_live_listing_title_follows_compression_lineage(backend, scope_a):
+    store_a = backend.open(scope_a)
+    # Root with LLM auto-title, compression-continuation tip with user title: the live listing
+    # shows the tip's title (the name /title writes to), not the root's.
+    _chain(backend, scope_a, "llt-root", "llt-tip")
+    store_a.sessions.set_auto_title(SessionId("llt-root"), "Auto-titled root", source=TitleSource.LLM)
+    store_a.sessions.set_title(SessionId("llt-tip"), "User title")
+    facts = store_a.sessions.live_listing_facts([SessionId("llt-root")])
+    assert facts.rows[SessionId("llt-root")].title == "User title"
+    # An untitled tip inherits from the nearest titled segment (the root).
+    _chain(backend, scope_a, "llt2-root", "llt2-tip")
+    store_a.sessions.set_title(SessionId("llt2-root"), "Only title")
+    facts = store_a.sessions.live_listing_facts([SessionId("llt2-root")])
+    assert facts.rows[SessionId("llt2-root")].title == "Only title"
+    # A live row without a continuation keeps its own title.
+    store_a.sessions.create(_new("llt-plain"))
+    store_a.sessions.set_title(SessionId("llt-plain"), "Plain")
+    facts = store_a.sessions.live_listing_facts([SessionId("llt-plain")])
+    assert facts.rows[SessionId("llt-plain")].title == "Plain"
+
+
 # ── store-wide firsts ─────────────────────────────────────────────────────────
 
 

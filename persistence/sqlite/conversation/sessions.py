@@ -31,7 +31,7 @@ from .._schema import TITLE_SOURCE_USER
 from .._schema_ddl import _RESET_CHILD_SQL, _sql_json_extract
 from .._state.common import _shape_preview
 from ._store import stored_reads
-from ._store.compression import _compression_tip_on, reopen_if_explicitly_closed
+from ._store.compression import _compression_tip_on, get_compression_chain, reopen_if_explicitly_closed
 from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
 from ._store.local import POLICY_PREFIX
@@ -1060,17 +1060,19 @@ class SQLiteSessionRepository:
     def live_listing_facts(self, session_ids: Sequence[SessionId]) -> LiveListingFacts:
         holder = self._store.holder()
         ids = json.dumps(list(session_ids))
-        with refusals(holder), holder._read_ctx() as conn:
-            rows = conn.execute(
-                "SELECT s.id, s.source, s.title, s.started_at, s.ended_at, s.message_count, s.model, s.hidden, "
-                "s.archived, s.runtime_revision, s.runtime_generation, "
-                "(SELECT t.ended_at FROM state_meta m JOIN sessions t ON t.id = CASE WHEN json_valid(m.value) "
-                "THEN json_extract(m.value, '$.entry.session_id') END WHERE m.key = ? || s.id) AS target_ended_at "
-                "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))", (POLICY_PREFIX, ids)).fetchall()
-            pending = conn.execute(
-                "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
-                "WHERE target_session_id IN (SELECT value FROM json_each(?)) "
-                "AND status IN ('queued','started','unknown') ORDER BY seq", (ids,)).fetchall()
+        with refusals(holder):
+            with holder._read_ctx() as conn:
+                rows = conn.execute(
+                    "SELECT s.id, s.source, s.title, s.end_reason, s.started_at, s.ended_at, s.message_count, "
+                    "s.model, s.hidden, s.archived, s.runtime_revision, s.runtime_generation, "
+                    "(SELECT t.ended_at FROM state_meta m JOIN sessions t ON t.id = CASE WHEN json_valid(m.value) "
+                    "THEN json_extract(m.value, '$.entry.session_id') END WHERE m.key = ? || s.id) AS target_ended_at "
+                    "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))", (POLICY_PREFIX, ids)).fetchall()
+                pending = conn.execute(
+                    "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
+                    "WHERE target_session_id IN (SELECT value FROM json_each(?)) "
+                    "AND status IN ('queued','started','unknown') ORDER BY seq", (ids,)).fetchall()
+            titles = _live_lineage_titles(holder, rows)
         by_session: dict[SessionId, list[PendingAdmissionRef]] = {}
         for row in pending:
             by_session.setdefault(SessionId(row['target_session_id']), []).append(
@@ -1078,16 +1080,59 @@ class SQLiteSessionRepository:
         return LiveListingFacts(
             rows={
                 SessionId(row['id']): LiveListingRow(
-                    id=SessionId(row['id']), source=row['source'] or '', title=row['title'],
+                    id=SessionId(row['id']), source=row['source'] or '', title=titles.get(row['id'], row['title']),
                     started_at=float(row['started_at'] or 0.0), ended_at=row['ended_at'],
                     message_count=row['message_count'], model=row['model'], hidden=bool(row['hidden']),
                     archived=bool(row['archived']), runtime_revision=int(row['runtime_revision'] or 0),
                     runtime_generation=int(row['runtime_generation'] or 0), target_ended_at=row['target_ended_at'],
-                )
-                for row in rows
-            },
+                ) for row in rows},
             pending={sid: tuple(refs) for sid, refs in by_session.items()},
         )
+
+
+def _live_lineage_titles(holder, rows):
+    """The live-feed title for a row sitting on a compression lineage: the name its listing projection
+    would surface (the head's title, else the nearest titled segment toward the root, else the row's
+    own), matching project_compression_tips in session_list.py. Returns a dict of id → resolved title
+    for rows with a chain; rows without a chain keep their own title."""
+    from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
+
+    chain_by_id = {}
+    for r in rows:
+        if r["end_reason"] == "compression":
+            chain = get_compression_chain(holder, r["id"])
+            if len(chain) > 1:
+                chain_by_id[r["id"]] = chain
+    if not chain_by_id:
+        return {}
+
+    with holder._read_ctx() as conn:
+        tip_ids = sorted({c[-1] for c in chain_by_id.values()})
+        tip_titles = {}
+        for chunk in _id_chunks(tip_ids):
+            for r in conn.execute(
+                    f"SELECT id, title FROM sessions WHERE id IN ({_placeholders(len(chunk))})", chunk).fetchall():
+                tip_titles[r["id"]] = r["title"]
+        # Untitled tips: inherit from the nearest titled segment toward the root
+        untitled = sorted({i for c in chain_by_id.values() if c[-1] not in tip_titles for i in c[:-1]})
+        titles = {}
+        for chunk in _id_chunks(untitled):
+            for r in conn.execute(
+                    f"SELECT id, title FROM sessions WHERE title IS NOT NULL AND id IN ({_placeholders(len(chunk))})",
+                    chunk).fetchall():
+                titles[r["id"]] = r["title"]
+        out = {}
+        for r in rows:
+            chain = chain_by_id.get(r["id"])
+            if not chain:
+                continue
+            if chain[-1] not in tip_titles:
+                continue  # the tip row vanished during the walk; keep the row's own title
+            if tip_titles[chain[-1]]:
+                out[r["id"]] = tip_titles[chain[-1]]
+                continue
+            out[r["id"]] = next((titles[i] for i in reversed(chain[:-1]) if titles.get(i)), r["title"])
+        return out
 
 
 register_repository("sessions", SQLiteSessionRepository)

@@ -49,11 +49,14 @@ def has_buffered_input(runner: Any, key: str) -> bool:
 
 
 def any_buffered_input(runner: Any) -> bool:
-    """:func:`has_buffered_input` for every chat at once (album batches and held updates too): a
-    process stop now would drop that input."""
-    held = (*_BUFFERS, "_pending_text_batches", "_pending_photo_batches", "_held_inbound_events")
-    if any(getattr(adapter, name, None) for adapter in _adapters(runner) for name in held):
-        return True
+    """:func:`has_buffered_input` for every chat at once: a process stop now would drop that input. The
+    base adapter's buffers are read here; an adapter with buffers of its own (Telegram's albums, photo
+    bursts and held updates) answers ``holds_unadmitted_input()`` for them."""
+    held = (*_BUFFERS, "_pending_text_batches", "_pending_text_batch_tasks", "_text_debounce")
+    for adapter in _adapters(runner):
+        own = getattr(adapter, "holds_unadmitted_input", None)
+        if any(getattr(adapter, name, None) for name in held) or (own is not None and own()):
+            return True
     return any(state.conversation.queued_events for state in list((runner.__dict__.get("_sessions") or {}).values()))
 
 

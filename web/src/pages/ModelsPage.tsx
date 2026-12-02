@@ -648,7 +648,7 @@ function AuxiliaryTasksModal({
                         : `${cur?.provider} · ${cur?.model || "(provider default)"}`}
                   </div>
                 </div>
-                {!isAuto && (
+                {t.inheritFrom && !isAuto && (
                   <Button
                     size="sm"
                     outlined
@@ -663,9 +663,7 @@ function AuxiliaryTasksModal({
                     }}
                     className="h-6 text-xs uppercase"
                   >
-                    {t.inheritFrom
-                      ? `Follow ${auxTaskLabel(aux?.tasks, t.inheritFrom)}`
-                      : "Use session model"}
+                    Follow {auxTaskLabel(aux?.tasks, t.inheritFrom)}
                   </Button>
                 )}
                 <Button

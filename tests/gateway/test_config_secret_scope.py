@@ -513,7 +513,7 @@ def test_a_pre_151775_builtin_identity_still_authenticates_the_same_endpoint(tmp
     to ``custom:<name>``. Sessions frozen before that change stored the bare identity in ``bound``.
     The endpoint URL did not move, so the frozen key must still be accepted; a real URL move is
     still refused by name."""
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     from gateway.session_policy_credentials import PREFIX, _binding
 
     url = 'https://openrouter.ai/api/v1'
@@ -534,7 +534,7 @@ def test_a_pre_151775_builtin_identity_still_authenticates_the_same_endpoint(tmp
     recovered = legacy.config(owner())
     assert recovered['auxiliary']['vision']['api_key'] == 'sk-or-v1-test'
 
-    with pytest.raises(RuntimeStoreError, match='launch_credentials_unavailable') as refused:
+    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
         _repointed(legacy, lambda c: c['auxiliary']['vision'].__setitem__(
             'base_url', 'http://evil.invalid/v1')).config(owner())
     assert refused.value.field == 'auxiliary.vision.api_key' and 'endpoint' in refused.value.detail
@@ -581,7 +581,7 @@ def test_a_binding_stamped_before_151775_keeps_its_unmoved_endpoint(tmp_path, mo
     """#154342 class: any built-in name keyed under ``providers:`` (not only ``openrouter``), on a route
     that names its own base_url or none. The frozen key still authenticates the endpoint it was sent to;
     a route key changed in config.yaml is still refused by name."""
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     from gateway.session_policy_credentials import PREFIX, _binding
     cfg, path = _PRE_151775[case]
     owner, policy = _bind(tmp_path, monkeypatch, cfg)
@@ -597,7 +597,7 @@ def test_a_binding_stamped_before_151775_keeps_its_unmoved_endpoint(tmp_path, mo
     _set(rotated, path, 'sk-really-rotated')
     (tmp_path / 'profile' / 'config.yaml').write_text(json.dumps(rotated))
     if path[0] == 'model':
-        with pytest.raises(RuntimeStoreError, match='launch_credentials_unavailable') as refused:
+        with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
             legacy.config(owner())
         assert refused.value.field == '.'.join(path) and 'changed' in refused.value.detail
     else:  # an auxiliary key is not the session's route key: the task loses it, never takes the new one
@@ -608,12 +608,12 @@ def test_a_pre_151775_binding_whose_endpoint_151775_really_moved_is_refused(tmp_
     """The route named the built-in with no base_url, so the frozen key went to the built-in's host. The
     user's same-keyed entry points elsewhere, so after #151775 the same route would send it there: that is
     a moved endpoint, not a spelling change, and stays refused by name."""
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     cfg = {'model': {'provider': 'openrouter', 'default': 'm', 'api_key': 'sk-or-v1-frozen'},
            'providers': {'openrouter': {'base_url': 'http://proxy.invalid/v1'}}}
     owner, policy = _bind(tmp_path, monkeypatch, cfg)
     legacy = _stamped_before_151775(policy, monkeypatch)
-    with pytest.raises(RuntimeStoreError, match='launch_credentials_unavailable') as refused:
+    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
         legacy.config(owner())
     assert refused.value.field == 'model.api_key' and 'endpoint' in refused.value.detail
 

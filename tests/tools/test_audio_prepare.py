@@ -8,7 +8,7 @@ import pytest
 
 from hermes_platform.resolver import locate_command
 from tools.audio_prepare import prepare_audio
-from tools.environments.local import build_subprocess_env
+from terminal_backends.local import build_subprocess_env
 
 
 def stereo_wav():
@@ -28,7 +28,7 @@ def test_wav_is_sent_byte_for_byte():
 
 def test_real_m4a_decode_preserves_stereo_and_sample_rate(tmp_path, monkeypatch):
     from tools import audio_prepare
-    monkeypatch.setattr("tools.environments.local._HERMES_BIN_DIR", "")
+    monkeypatch.setattr("terminal_backends.local._HERMES_BIN_DIR", "")
     ffmpeg = locate_command("ffmpeg").command
     if not ffmpeg:
         pytest.skip("ffmpeg is required for the real M4A conversion test")

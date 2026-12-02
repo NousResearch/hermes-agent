@@ -5,8 +5,8 @@ import subprocess
 import tempfile
 
 from hermes_platform.resolver import locate_command
-from tools.audio_container import sniff_container
-from tools.environments.local import build_subprocess_env
+from speech.audio_container import sniff_container
+from terminal_backends.local import build_subprocess_env
 
 # Leave space for the prompt and JSON within a 20 MiB inline request.
 MAX_AUDIO_BYTES = 14 * 1024 * 1024

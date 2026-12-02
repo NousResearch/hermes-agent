@@ -93,10 +93,15 @@ Peers resolved from `config.yaml` → `a2a_agents`, or a direct URL.
    remains nonterminal. Terminal tasks reject all sends, including repeats;
    clients retrieve those results with GetTask. Forwarded continuations retain the
    context but use independent owner input admissions per message.
-- **Forwarding handoff:** the task store moves the current attempt to `WORKING`
-   when it hands off to the destination transport. Cancellation that wins before
-   handoff prevents forwarding. After handoff it settles only the local outcome;
-   it does not abort work at the destination.
+- **Forwarding handoff:** initial sends and continuations stay `SUBMITTED` until
+   the task store moves the current attempt to `WORKING` at the handoff to the
+   destination transport. Cancellation before handoff prevents forwarding.
+   After handoff it settles only the local outcome; it does not abort work at
+   the destination.
+- **Request observation:** the initiating request has an observer before the
+   task becomes visible. This does not reserve execution. That observer holds
+   the committed attempt outcome before notification, so an immediate reply
+   neither waits for the notification nor depends on the retained task record.
 - **Wait expiration:** `extra.input_wait_timeout_seconds` (default 86400 seconds)
    starts at the input/auth interruption, never creation or polling. Expiry cancels
    with an explicit input/auth wait-expired reason. Resume, cancellation and expiry

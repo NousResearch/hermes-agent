@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import deque
-from concurrent.futures import Future
 import hashlib
 from functools import partial
 from typing import Any, cast
@@ -38,7 +37,7 @@ def prepare_continuation(adapter, params: dict[str, object], peer: str,
     if not text:
         return _error(protocol.ERR_INVALID_PARAMS, "continuation requires input")
     rec, future, error, retry = _admit(adapter, task_id, context_id, scope, generation,
-                                       cast(str, message.get("messageId", "")))
+                                       cast(str, message.get("messageId", "")), forwarded=not agent.get("local", True))
     if error:
         return _error(error, "task cannot accept continuation")
     rec = cast(dict[str, Any], rec)
@@ -56,17 +55,17 @@ def prepare_continuation(adapter, params: dict[str, object], peer: str,
 
 
 def _admit(adapter, task_id: str, context_id: str | None,
-           scope: tuple[str, str], generation: int, message_id: str
-           ) -> tuple[dict[str, Any] | None, Future[tuple[str, str]] | None, int | None, bool]:
+           scope: tuple[str, str], generation: int, message_id: str, *, forwarded: bool = False
+           ) -> tuple[dict[str, Any] | None, protocol.AttemptWatcher | None, int | None, bool]:
     with adapter._pending_lock:
         if adapter._admission_closed or adapter._generation != generation:
             return None, None, protocol.ERR_UNSUPPORTED_OPERATION, False
         rec, future, error, retry = adapter.tasks.resume(
-            task_id, context_id, *scope, partial(_reserve_attempt, adapter), message_id)
+            task_id, context_id, *scope, partial(_reserve_attempt, adapter), message_id, forwarded=forwarded)
         if error or retry:
             return rec, future, error, retry
         rec = cast(dict[str, Any], rec)
-        future = cast(Future[tuple[str, str]], future)
+        future = cast(protocol.AttemptWatcher, future)
         attempt_id = rec["attempt_id"]
         previous = adapter._pending_attempts.get(task_id)
         adapter._attempt_tasks.pop(previous, None)

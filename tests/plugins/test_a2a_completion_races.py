@@ -24,17 +24,27 @@ def evict_outcome(store):
 
 
 @pytest.mark.parametrize("mode", ["local", "forwarded_async", "forwarded_sync"])
-def test_cancel_before_initial_admission_does_not_reserve_or_dispatch(adapter, monkeypatch, mode):
+@pytest.mark.parametrize("evict", [False, True])
+def test_cancel_before_initial_admission_does_not_reserve_or_dispatch(adapter, monkeypatch, mode, evict):
     agent = {"slug": "dev", "tenant": "dev", "profile": "dev", "local": False} if mode != "local" else None
     register = adapter._register_inline_push
     reserve = adapter._completion_io.reserve
     reservations = []
     calls = []
+    outcomes = []
+    clock = ["created"]
+    monkeypatch.setattr(protocol, "now_iso", lambda: clock[0])
 
     def cancel_before_admission(task_id, *args, **kwargs):
         register(task_id, *args, **kwargs)
+        clock[0] = "settled"
         canceled = adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)["result"]
-        assert canceled["status"]["state"] == protocol.STATE_CANCELED
+        assert canceled["status"] == {"state": protocol.STATE_CANCELED, "timestamp": "settled"}
+        outcomes.append(canceled)
+        clock[0] = "rendered"
+        if evict:
+            evict_outcome(adapter.tasks)
+            assert adapter.tasks.get(task_id) is None
 
     def track_reservation(task_id):
         reservations.append(task_id)
@@ -61,7 +71,7 @@ def test_cancel_before_initial_admission_does_not_reserve_or_dispatch(adapter, m
             assert await adapter.connect()
         try:
             result = await asyncio.to_thread(adapter._rpc_message_send, 1, params(), "peer", agent)
-            assert result["result"]["status"]["state"] == protocol.STATE_CANCELED
+            assert result["result"] == outcomes[0]
             assert not reservations
             assert not adapter._completion_io._reserved
             assert not adapter._pending and not adapter._owned_tasks
@@ -79,8 +89,8 @@ def test_canceled_initial_send_uses_committed_outcome_after_retention(adapter, m
     calls = []
     monkeypatch.setattr(protocol, "now_iso", lambda: clock[0])
 
-    def cancel_after_admission(task_id, context_id, generation):
-        future = add_pending(task_id, context_id, generation)
+    def cancel_after_admission(task_id, *args, **kwargs):
+        future = add_pending(task_id, *args, **kwargs)
         clock[0] = "settled"
         adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)
         clock[0] = "rendered"
@@ -101,6 +111,63 @@ def test_canceled_initial_send_uses_committed_outcome_after_retention(adapter, m
         assert not adapter._pending and not adapter._owned_tasks
         assert not adapter._completion_io._reserved
     finally:
+        asyncio.run(adapter.disconnect())
+
+
+def test_cancel_after_admission_refusal_keeps_outcome_even_if_evicted(adapter, monkeypatch):
+    agent = {"slug": "dev", "tenant": "dev", "profile": "dev", "local": False}
+    add_pending = adapter._add_pending
+    slots = threading.BoundedSemaphore(1)
+    assert slots.acquire(blocking=False)
+    monkeypatch.setattr(adapter._completion_io, "_record_slots", slots)
+    cancellations = []
+
+    def refuse_then_cancel(task_id, *args, **kwargs):
+        result = add_pending(task_id, *args, **kwargs)
+        assert result is None
+        slots.release()
+        cancellations.append(adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)["result"])
+        evict_outcome(adapter.tasks)
+        assert adapter.tasks.get(task_id) is None
+        return result
+
+    def reject_transport(*args, **kwargs):
+        pytest.fail("a refused attempt reached transport")
+
+    monkeypatch.setattr(adapter, "_add_pending", refuse_then_cancel)
+    monkeypatch.setattr(adapter, "_forward_to_profile", reject_transport)
+    try:
+        sent = adapter._rpc_message_send(1, params(), "peer", agent)["result"]
+        assert sent == cancellations[0]
+        assert sent["status"]["state"] == protocol.STATE_CANCELED
+        assert not adapter._pending and not adapter._owned_tasks
+    finally:
+        asyncio.run(adapter.disconnect())
+
+
+def test_admission_refusal_uses_committed_failure_timestamp(adapter, monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    assert slots.acquire(blocking=False)
+    monkeypatch.setattr(adapter._completion_io, "_record_slots", slots)
+    clock = ["created"]
+    monkeypatch.setattr(protocol, "now_iso", lambda: clock[0])
+    complete = adapter.tasks.complete
+
+    def commit(*args, **kwargs):
+        clock[0] = "failed"
+        result = complete(*args, **kwargs)
+        clock[0] = "rendered"
+        return result
+
+    monkeypatch.setattr(adapter.tasks, "complete", commit)
+    try:
+        sent = adapter._rpc_message_send(1, params(), "peer")["result"]
+        stored = adapter._rpc_tasks_get(1, {"id": sent["id"]})["result"]
+        assert sent["status"]["state"] == stored["status"]["state"] == protocol.STATE_FAILED
+        assert sent["status"]["timestamp"] == stored["status"]["timestamp"] == "failed"
+        assert "capacity exhausted" in protocol.extract_text(sent["status"]["message"])
+    finally:
+        slots.release()
         asyncio.run(adapter.disconnect())
 
 
@@ -135,12 +202,18 @@ def test_cancel_resumed_sync_forward_before_dispatch(adapter, monkeypatch):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_queued_forward_initial_observation_matches_get_task(adapter, monkeypatch, stream):
+@pytest.mark.parametrize("resume", [False, True])
+def test_queued_forward_observation_matches_get_task(adapter, monkeypatch, stream, resume):
     agent = {"slug": "dev", "tenant": "dev", "profile": "dev", "local": False}
     queued = []
     observations = []
     forwarded = []
     output = io.BytesIO()
+    request = params(returnImmediately=not stream)
+    if resume:
+        adapter.tasks.create("t", "c", "peer", "dev", "dev")
+        assert adapter._resolve_task("t", protocol.STATE_INPUT_REQUIRED, "Which?")
+        request["message"].update(taskId="t", messageId="answer-1")
     handler = SimpleNamespace(wfile=output, send_response=lambda *a: None,
                               send_header=lambda *a: None, end_headers=lambda: None)
 
@@ -148,7 +221,8 @@ def test_queued_forward_initial_observation_matches_get_task(adapter, monkeypatc
         queued.append(coro)
 
     async def forward(*args, **kwargs):
-        forwarded.append(True)
+        task_id = next(iter(adapter._owned_tasks))
+        forwarded.append(adapter._rpc_tasks_get(1, {"id": task_id}, agent)["result"]["status"]["state"])
         return "exact result", protocol.STATE_COMPLETED
 
     def release(pending, keepalive=None):
@@ -165,13 +239,14 @@ def test_queued_forward_initial_observation_matches_get_task(adapter, monkeypatc
     adapter._loop = object()
     try:
         if stream:
-            adapter._rpc_message_stream(handler, 1, params(), "peer", agent)
+            adapter._rpc_message_stream(handler, 1, request, "peer", agent)
             task, stored, frames = observations[0]
             final = adapter._rpc_tasks_get(1, {"id": task["id"]}, agent)["result"]
             assert final["status"]["state"] == protocol.STATE_COMPLETED
             assert protocol.extract_text(final["artifacts"][0]) == "exact result"
+            assert forwarded == [protocol.STATE_WORKING]
         else:
-            task = adapter._rpc_message_send(1, params(returnImmediately=True), "peer", agent)["result"]
+            task = adapter._rpc_message_send(1, request, "peer", agent)["result"]
             stored = adapter._rpc_tasks_get(1, {"id": task["id"]}, agent)["result"]
             frames = []
             canceled = adapter._rpc_tasks_cancel(1, {"id": task["id"]}, agent)["result"]
@@ -189,7 +264,10 @@ def test_queued_forward_initial_observation_matches_get_task(adapter, monkeypatc
         asyncio.run(adapter.disconnect())
 
 
-def test_immediate_send_does_not_wait_between_commit_and_observer_notification(adapter, monkeypatch):
+@pytest.mark.parametrize("evict", [False, True])
+def test_immediate_send_reads_commit_without_waiting_for_notification(adapter, monkeypatch, evict):
+    clock = ["created"]
+    monkeypatch.setattr(protocol, "now_iso", lambda: clock[0])
     initial = adapter.tasks.create("t", "c", "peer")
     future = adapter._add_pending("t", "c")
     pending = {"task_id": "t", "context_id": "c", "future": future, "initial_snapshot": initial}
@@ -203,13 +281,54 @@ def test_immediate_send_does_not_wait_between_commit_and_observer_notification(a
     monkeypatch.setattr(future, "result", reject_wait)
     monkeypatch.setattr(adapter, "_prepare_task", lambda *a, **kw: (None, pending))
     try:
+        clock[0] = "settled"
         assert adapter._resolve_task("t", protocol.STATE_COMPLETED, "committed result")
         assert queued and not future.done()
+        stored = adapter._rpc_tasks_get(1, {"id": "t"})["result"]
+        clock[0] = "rendered"
+        if evict:
+            evict_outcome(adapter.tasks)
+            assert adapter.tasks.get("t") is None
         task = adapter._rpc_message_send(1, params(returnImmediately=True), "peer")["result"]
-        assert task["id"] == "t" and task["contextId"] == "c"
-        assert task["status"]["state"] in (protocol.STATE_SUBMITTED, protocol.STATE_COMPLETED)
+        assert (task["id"], task["contextId"]) == (stored["id"], stored["contextId"])
+        assert task["status"]["state"] == stored["status"]["state"] == protocol.STATE_COMPLETED
+        assert task["status"]["timestamp"] == stored["status"]["timestamp"] == "settled"
+        assert protocol.extract_text(task["artifacts"][0]) == "committed result"
     finally:
         for outcome in queued:
+            notify(outcome)
+        asyncio.run(adapter.disconnect())
+
+
+def test_immediate_sync_send_does_not_wait_when_cancel_wins_handoff(adapter, monkeypatch):
+    agent = {"slug": "dev", "tenant": "dev", "profile": "dev", "local": False}
+    handoff = adapter.tasks.handoff_forward
+    cancellations = []
+    deferred = []
+
+    def reject_wait(*args, **kwargs):
+        pytest.fail("immediate SendMessage waited for observer notification")
+
+    def reject_transport(*args, **kwargs):
+        pytest.fail("a canceled attempt reached transport")
+
+    def cancel_before_handoff(task_id, attempt_id):
+        future = adapter._pending[task_id][1]
+        notify = future.set_result
+        monkeypatch.setattr(future, "set_result", lambda outcome: deferred.append((notify, outcome)))
+        monkeypatch.setattr(future, "result", reject_wait)
+        cancellations.append(adapter._rpc_tasks_cancel(1, {"id": task_id}, agent)["result"])
+        return handoff(task_id, attempt_id)
+
+    monkeypatch.setattr(adapter.tasks, "handoff_forward", cancel_before_handoff)
+    monkeypatch.setattr(adapter, "_forward_to_profile", reject_transport)
+    try:
+        sent = adapter._rpc_message_send(1, params(returnImmediately=True), "peer", agent)["result"]
+        assert deferred and sent == cancellations[0]
+        assert sent["status"]["state"] == protocol.STATE_CANCELED
+        assert not adapter._pending and not adapter._owned_tasks
+    finally:
+        for notify, outcome in deferred:
             notify(outcome)
         asyncio.run(adapter.disconnect())
 

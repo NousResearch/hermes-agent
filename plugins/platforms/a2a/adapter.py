@@ -18,7 +18,6 @@ import threading
 import time
 import urllib.parse
 from collections import OrderedDict, deque
-from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeout
 from contextvars import ContextVar, copy_context
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -320,7 +319,7 @@ class A2AAdapter(BasePlatformAdapter):
         self._turns, self._rate_limiter = protocol.TurnTracker(), protocol.RateLimiter()
         # Pending reply futures: task_id -> (context_id, Future). _pending_order keeps per-context
         # FIFO so adapter.send() — which only knows the context — resolves the oldest task.
-        self._pending: dict[str, tuple[str, Future]] = {}
+        self._pending: dict[str, tuple[str, protocol.AttemptWatcher]] = {}
         self._pending_order: dict[str, deque[str]] = {}
         self._owned_tasks: set[str] = set()
         # Admission ids this process already forwarded; a resend of one is a retry, not a new turn.
@@ -543,7 +542,8 @@ class A2AAdapter(BasePlatformAdapter):
             logger.debug("A2A: tool registry unavailable for Agent Card", exc_info=True)
         return protocol.skills_from_toolsets(configured or [])
 
-    def _add_pending(self, task_id: str, context_id: str, generation=None) -> Future | dict | None:
+    def _add_pending(self, task_id: str, context_id: str, generation=None, *,
+                     observer: protocol.AttemptWatcher | None = None) -> protocol.AttemptWatcher | dict | None:
         def admit(fut):
             if (self._admission_closed or (generation is not None and generation != self._generation)
                     or not self._completion_io.reserve(task_id)):
@@ -555,7 +555,7 @@ class A2AAdapter(BasePlatformAdapter):
             self._pending_order.setdefault(context_id, deque()).append(task_id)
             return True
         with self._pending_lock:
-            return self.tasks.admit_initial(task_id, admit)
+            return self.tasks.admit_initial(task_id, admit, observer)
 
     _MAX_FORWARDED_INPUTS = 1000
 
@@ -631,16 +631,22 @@ class A2AAdapter(BasePlatformAdapter):
     def _scope_for_agent(self, agent: Optional[dict]) -> tuple[str, str]:
         return tuple(str((agent or self._agents[""]).get(k) or "") for k in ("slug", "tenant"))
 
-    def _end_task(self, rec: dict, state: str, text: str, stored_reply: str = "") -> tuple[dict, None]:
+    def _end_task(self, rec: dict, state: str, text: str, stored_reply: str = "", *,
+                  observer: protocol.AttemptWatcher | None = None) -> tuple[dict, None]:
         """Complete a task immediately (rejected / not ready) and build its terminal Task."""
         with self._pending_lock:
             admitted = self._pending_attempts.get(rec["task_id"]) == rec["attempt_id"]
         if admitted:
             self._resolve_task(rec["task_id"], state, stored_reply or text, attempt_id=rec["attempt_id"])
             self._pop_pending(rec["task_id"], rec["attempt_id"])
-            return protocol.TaskStore.to_task(self.tasks.get(rec["task_id"]) or rec), None
-        self.tasks.complete(rec["task_id"], state, stored_reply, attempt_id=rec["attempt_id"])
+            outcome = observer.outcome if observer is not None else None
+            return protocol.TaskStore.to_task(outcome.snapshot if outcome else (self.tasks.get(rec["task_id"]) or rec)), None
+        settled = self.tasks.complete(rec["task_id"], state, stored_reply, attempt_id=rec["attempt_id"])
+        if settled is None and observer is not None and observer.outcome is not None:
+            return protocol.TaskStore.to_task(observer.outcome.snapshot), None
         protocol.metrics.tasks_failed += state == protocol.STATE_FAILED
+        if settled is not None:
+            return protocol.TaskStore.to_task(dict(settled, reply=text)), None
         return protocol.build_task(rec["task_id"], rec["context_id"], state, text, created_at=rec["created_iso"]), None
 
     def _prepare_task(self, params: dict, peer: str, agent: Optional[dict] = None) -> tuple[Optional[dict], Optional[dict]]:
@@ -673,35 +679,36 @@ class A2AAdapter(BasePlatformAdapter):
         # The owner answers a resend from the accepted admission; it is not another turn of the loop.
         turn = 0 if retry else self._turns.track(context_id)
         max_turns = protocol.max_pingpong_turns()
+        observer = protocol.AttemptWatcher()
         rec = self.tasks.create(task_id, context_id, peer, *self._scope_for_agent(agent),
-                                input_id=(input_id or task_id) if forwarded else "")
+                                input_id=(input_id or task_id) if forwarded else "", observer=observer)
         if not retry and (turn > max_turns or not text):
             self._forget_forwarded_input(input_id)
         if turn > max_turns:
             protocol.metrics.anti_loop_triggers += 1
             logger.warning("A2A: anti-loop triggered for context %s (turn %d > %d)", context_id, turn, max_turns)
             return self._end_task(rec, protocol.STATE_REJECTED, f"Anti-loop protection: context {context_id} exceeded "
-                                  f"{max_turns} turns. Start a new context or increase A2A_MAX_PINGPONG_TURNS.")
+                                  f"{max_turns} turns. Start a new context or increase A2A_MAX_PINGPONG_TURNS.", observer=observer)
         if not text:
-            return self._end_task(rec, protocol.STATE_REJECTED, "Empty task — nothing to do.")
+            return self._end_task(rec, protocol.STATE_REJECTED, "Empty task — nothing to do.", observer=observer)
         framed = security.wrap_inbound(peer, text)
         security.audit("inbound", peer, task_id, text)
         if not retry:
             protocol.persist_message(context_id, "user", text, task_id, input_id=input_id or "")
             protocol.metrics.inbound_total += 1
         self._register_inline_push(task_id, params, agent=agent)
-        return self._dispatch_prepared(rec, params, peer, agent, framed, generation, input_id or task_id)
+        return self._dispatch_prepared(rec, params, peer, agent, framed, generation, input_id or task_id, observer=observer)
 
-    def _dispatch_prepared(self, rec, params, peer, agent, framed, generation, input_id, future=None):
+    def _dispatch_prepared(self, rec, params, peer, agent, framed, generation, input_id, future=None, observer=None):
         task_id, context_id, attempt_id = rec["task_id"], rec["context_id"], rec["attempt_id"]
-        fut = future if future is not None else self._add_pending(task_id, context_id, generation)
+        fut = future if future is not None else self._add_pending(task_id, context_id, generation, observer=observer)
         if fut is None:
-            return self._end_task(rec, protocol.STATE_FAILED, "Agent unavailable or completion recording capacity exhausted.")
+            return self._end_task(rec, protocol.STATE_FAILED, "Agent unavailable or completion recording capacity exhausted.", observer=observer)
         if isinstance(fut, dict):
             return protocol.TaskStore.to_task(fut), None
-        if fut.done():
+        if (outcome := fut.outcome) is not None:
             self._pop_pending(task_id, attempt_id)
-            return protocol.TaskStore.to_task(fut.result().snapshot), None
+            return protocol.TaskStore.to_task(outcome.snapshot), None
         if not agent.get("local", True):
             if self._loop is not None:
                 asyncio.run_coroutine_threadsafe(
@@ -709,19 +716,18 @@ class A2AAdapter(BasePlatformAdapter):
                 return None, {"task_id": task_id, "context_id": context_id, "peer": peer,
                               "future": fut, "created_iso": rec["created_iso"], "started": rec["created_at"], "initial_snapshot": rec}
             try:
-                if not self.tasks.handoff_forward(task_id, attempt_id):
-                    return protocol.TaskStore.to_task(fut.result().snapshot), None
-                try:
-                    reply, state = self._forward_to_profile(agent, peer, context_id, framed, input_id=input_id or task_id)
-                except Exception:
-                    logger.exception("A2A: forwarded dispatch unverified")
-                    reply, state = "[profile reply unverified; accepted work was not cancelled]", protocol.STATE_FAILED
-                self._resolve_task(task_id, state, reply, attempt_id=attempt_id)
-                return protocol.TaskStore.to_task(fut.result().snapshot), None
+                if self.tasks.handoff_forward(task_id, attempt_id):
+                    try:
+                        reply, state = self._forward_to_profile(agent, peer, context_id, framed, input_id=input_id or task_id)
+                    except Exception:
+                        logger.exception("A2A: forwarded dispatch unverified")
+                        reply, state = "[profile reply unverified; accepted work was not cancelled]", protocol.STATE_FAILED
+                    self._resolve_task(task_id, state, reply, attempt_id=attempt_id)
+                return protocol.TaskStore.to_task((fut.outcome or fut.result()).snapshot), None
             finally:
                 self._pop_pending(task_id, attempt_id)
         if self._loop is None or self._message_handler is None:
-            return self._end_task(rec, protocol.STATE_FAILED, "Agent gateway not ready to accept A2A tasks.")
+            return self._end_task(rec, protocol.STATE_FAILED, "Agent gateway not ready to accept A2A tasks.", observer=fut)
         event = MessageEvent(text=framed, message_type=MessageType.TEXT, message_id=attempt_id,
                               source=self.build_source(chat_id=context_id, chat_name=f"a2a:{peer}", chat_type="dm", user_id=peer, user_name=peer))
         event._a2a_task_id = task_id
@@ -732,7 +738,7 @@ class A2AAdapter(BasePlatformAdapter):
             logger.exception("A2A: task dispatch failed")
             msg = security.redact_outbound(f"Dispatch failed: {e}")
             try:
-                return self._end_task(rec, protocol.STATE_FAILED, msg, stored_reply=msg)
+                return self._end_task(rec, protocol.STATE_FAILED, msg, stored_reply=msg, observer=fut)
             finally:
                 self._pop_pending(task_id, attempt_id)
         return None, {"task_id": task_id, "context_id": context_id, "peer": peer, "future": fut, "created_iso": rec["created_iso"], "started": time.time(), "initial_snapshot": rec}
@@ -825,13 +831,13 @@ class A2AAdapter(BasePlatformAdapter):
 
     def _pending_snapshot(self, pending: dict) -> dict:
         future = pending["future"]
-        if future.done():
-            return future.result().snapshot
         initial = pending["initial_snapshot"]
         current = self.tasks.get(initial["task_id"])
-        if current and current["attempt_id"] == initial["attempt_id"] and current["state"] not in protocol.OBSERVABLE_OUTCOMES:
+        if (outcome := future.outcome) is not None:
+            return outcome.snapshot
+        if current and current["attempt_id"] == initial["attempt_id"]:
             return current
-        return future.result().snapshot if future.done() else initial
+        return initial
 
     def _rpc_message_send(self, req_id: Any, params: dict, peer: str, agent: Optional[dict] = None, v1_response: bool = False) -> dict:
         task, pending = self._prepare_task(params, peer, agent=agent)

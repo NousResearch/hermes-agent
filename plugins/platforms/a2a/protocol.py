@@ -328,6 +328,12 @@ class AttemptOutcome(tuple[str, str]):
         return outcome
 
 
+class AttemptWatcher(Future[AttemptOutcome]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.outcome: AttemptOutcome | None = None
+
+
 class TaskStore:
     """In-memory A2A tasks, kept after completion for tasks/get. Records carry agent slug +
     tenant; readers pass a scope and get not-found outside it (spec authz rule)."""
@@ -345,8 +351,8 @@ class TaskStore:
                 raise ValueError(f"A2A {name} must be positive finite seconds")
             setattr(self, name, seconds)
         self._tasks: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self._watchers: dict[str, list[Future]] = {}
-        self._continuations: dict[str, dict[str, tuple[dict[str, Any], Future[tuple[str, str]]]]] = {}
+        self._watchers: dict[str, list[AttemptWatcher]] = {}
+        self._continuations: dict[str, dict[str, tuple[dict[str, Any], AttemptWatcher]]] = {}
         self._lock = threading.Lock()
 
     @staticmethod
@@ -376,11 +382,13 @@ class TaskStore:
                 "createdAt": rec.get("created_iso", ""), "pushNotificationConfig": {"url": rec.get("push_url") or ""}}
 
     def create(self, task_id: str, context_id: str, peer: str, agent_slug: str = "", tenant: str = "",
-               input_id: str = "") -> dict:
+               input_id: str = "", *, observer: AttemptWatcher | None = None) -> dict:
         """``input_id``: the owner admission a forwarded task was sent as (empty for local tasks)."""
         rec = {"task_id": task_id, "context_id": context_id, "peer": peer, "agent_slug": agent_slug or "", "tenant": tenant or "",
                "input_id": input_id, "attempt_id": task_id, "state": STATE_SUBMITTED, "reply": "", "created_at": time.time(), "created_iso": now_iso(), "status_iso": now_iso(), "push_url": "", "push_config_id": ""}
         with self._lock:
+            if observer is not None:
+                self._watchers.setdefault(task_id, []).append(observer)
             self._tasks[task_id] = rec
         return dict(rec)
 
@@ -391,7 +399,7 @@ class TaskStore:
                 rec["status_iso"] = now_iso()
 
     def resume(self, task_id: str, context_id: str | None, agent_slug: str, tenant: str,
-               reserve: Callable[[str, str], int | None], message_id: str = ""):
+               reserve: Callable[[str, str], int | None], message_id: str = "", *, forwarded: bool = False):
         with self._lock:
             rec = self._scoped(task_id, agent_slug, tenant)
             if rec is None:
@@ -411,9 +419,9 @@ class TaskStore:
             if error is not None:
                 return None, None, error, False
             history = rec.get("history", []) + [text_message(ROLE_AGENT, rec["reply"], rec["context_id"])]
-            rec.update(attempt_id=attempt_id, state=STATE_WORKING, reply="", status_iso=now_iso(),
+            rec.update(attempt_id=attempt_id, state=STATE_SUBMITTED if forwarded else STATE_WORKING, reply="", status_iso=now_iso(),
                        attempt_started_at=time.time(), history=history)
-            future: Future[tuple[str, str]] = Future()
+            future = AttemptWatcher()
             snapshot = dict(rec)
             self._watchers.setdefault(task_id, []).append(future)
             if message_id:
@@ -492,6 +500,9 @@ class TaskStore:
                 return None
             rec.update(out)
             watchers = self._watchers.pop(task_id, [])
+            outcome = AttemptOutcome(out)
+            for fut in watchers:
+                fut.outcome = outcome
             self._trim_locked()
             if consume_push and state in TERMINAL_STATES:
                 rec["push_url"] = ""
@@ -499,39 +510,43 @@ class TaskStore:
             queued()
         for fut in watchers:
             if not fut.done():
-                fut.set_result(AttemptOutcome(out))
+                fut.set_result(outcome)
         return out
 
-    def watch(self, task_id: str, agent_slug=None, tenant=None) -> Optional[Future]:
+    def watch(self, task_id: str, agent_slug=None, tenant=None) -> AttemptWatcher | None:
         observation = self.watch_snapshot(task_id, agent_slug, tenant)
         return observation[1] if observation else None
 
-    def admit_initial(self, task_id: str, admit) -> Future | dict | None:
+    def admit_initial(self, task_id: str, admit, observer: AttemptWatcher | None = None) -> AttemptWatcher | dict | None:
         with self._lock:
+            if observer is not None and observer.outcome is not None:
+                return observer.outcome.snapshot
             rec = self._tasks.get(task_id)
             if rec is None:
                 return None
             if rec["state"] in OBSERVABLE_OUTCOMES:
                 return dict(rec)
-            future = Future()
+            future = observer if observer is not None else AttemptWatcher()
             if not admit(future):
                 return None
-            self._watchers.setdefault(task_id, []).append(future)
+            if observer is None:
+                self._watchers.setdefault(task_id, []).append(future)
             return future
 
-    def watch_snapshot(self, task_id: str, agent_slug=None, tenant=None) -> Optional[tuple[dict, Future]]:
+    def watch_snapshot(self, task_id: str, agent_slug=None, tenant=None) -> tuple[dict, AttemptWatcher] | None:
         with self._lock:
             if not (rec := self._scoped(task_id, agent_slug, tenant)):
                 return None
-            fut: Future = Future()
+            fut = AttemptWatcher()
             snapshot = dict(rec)
             if rec["state"] not in OBSERVABLE_OUTCOMES:
                 self._watchers.setdefault(task_id, []).append(fut)
-        if snapshot["state"] in OBSERVABLE_OUTCOMES:
-            fut.set_result(AttemptOutcome(snapshot))
+                return snapshot, fut
+            outcome = fut.outcome = AttemptOutcome(snapshot)
+        fut.set_result(outcome)
         return snapshot, fut
 
-    def unwatch(self, task_id: str, future: Future) -> None:
+    def unwatch(self, task_id: str, future: AttemptWatcher) -> None:
         with self._lock:
             watchers = self._watchers.get(task_id, [])
             if future in watchers:

@@ -5268,7 +5268,7 @@ def resolve_provider_client(
 
 def get_text_auxiliary_client(task: str = "", *, main_runtime: Optional[dict[str, Any]] = None) -> tuple[Optional[OpenAI], Optional[str]]:
     """Return (client, default_model_slug) for text-only aux tasks; ``task`` selects auxiliary.<task> overrides."""
-    provider, model, base_url, api_key, api_mode = _resolve_task_provider_model(task or None)
+    provider, model, base_url, api_key, api_mode = _resolve_task_provider_model(task or None, main_runtime=main_runtime)
     return resolve_provider_client(
         provider, model=model, explicit_base_url=base_url, explicit_api_key=api_key,
         api_mode=api_mode, main_runtime=main_runtime,
@@ -5451,7 +5451,7 @@ def resolve_vision_provider_client(
     """
     runtime = _normalize_main_runtime(main_runtime)
     requested, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
-        "vision", provider, model, base_url, api_key
+        "vision", provider, model, base_url, api_key, main_runtime=runtime
     )
     # The raw name keeps a llama.cpp alias distinguishable from bare ``custom`` for the last resolve.
     raw_requested, requested = requested, _normalize_vision_provider(requested)
@@ -5928,7 +5928,7 @@ def _named_custom_provider_present(name: str) -> bool:
 
 def _resolve_task_provider_model(
     task: str | None = None, provider: str | None = None, model: str | None = None, base_url: Optional[str] = None,
-    api_key: Optional[str] = None,
+    api_key: Optional[str] = None, *, main_runtime: Optional[dict[str, Any]] = None,
 ) -> tuple[str, Optional[str], Optional[str], Optional[str], Optional[str]]:
     """Determine (provider, model, base_url, api_key, api_mode) for a call.
 
@@ -5939,6 +5939,12 @@ def _resolve_task_provider_model(
     cfg_provider = cfg_model = cfg_base_url = cfg_api_key = resolved_api_mode = None
     if task:
         task_config = _get_auxiliary_task_config(task)
+        if (task_config.get("use_session_model") is True and provider in (None, "", "auto")
+                and (not model or model.lower() == "auto") and not base_url and not api_key):
+            runtime = _normalize_main_runtime(main_runtime)
+            if runtime.get("model") and runtime.get("provider") not in (None, "auto"):
+                session_provider, session_model, endpoint, key, mode = _main_route_target(runtime, None)
+                return session_provider, session_model, endpoint or None, key or None, mode or None
         cfg_provider = str(task_config.get("provider", "")).strip() or None
         cfg_model = str(task_config.get("model", "")).strip() or None
         cfg_base_url = str(task_config.get("base_url", "")).strip() or None
@@ -7141,6 +7147,15 @@ def _resolve_call_client(
     explicit-provider fallback_chain / auto-chain rescue; RuntimeError when nothing is configured."""
     effective_provider = resolved_provider
     if task == "vision":
+        # Resolve vision from the original request so the session mode keeps its
+        # runtime transport and credentials instead of reinterpreting them as overrides.
+        if _get_auxiliary_task_config(task).get("use_session_model") is True:
+            effective_provider, client, final_model = resolve_vision_provider_client(
+                provider=provider, model=model, base_url=base_url, api_key=api_key,
+                async_mode=async_mode, main_runtime=main_runtime,
+            )
+            if client is not None:
+                return _ResolvedAuxRoute(client, final_model, effective_provider or resolved_provider, effective_provider)
         effective_provider, client, final_model = resolve_vision_provider_client(
             provider=resolved_provider if resolved_provider != "auto" else provider,
             model=resolved_model or model, base_url=resolved_base_url or base_url,
@@ -7218,7 +7233,7 @@ def _prepare_aux_request(
     Sync-only: compression fast lane, per-request ``extra_headers``, and ``base_info`` falling
     back to the resolved base_url when the client exposes none."""
     resolved_provider, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
-        task, provider, model, base_url, api_key)
+        task, provider, model, base_url, api_key, main_runtime=main_runtime)
     if api_mode:
         resolved_api_mode = api_mode
     effective_extra_body = _get_task_extra_body(task)

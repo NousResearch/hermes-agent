@@ -613,6 +613,9 @@ class LSPService:
         if root is None:
             eventlog.log_disabled(srv.server_id, file_path, "exclude marker hit (server gated off)")
             return None
+        if self._root_excluded(root):  # here, not only in enabled_for: a fallback resolves its own root
+            eventlog.log_root_excluded(srv.server_id, root, file_path, invalid=self._exclude_roots is None)
+            return None
         if self._untrusted_denied(srv, root, file_path, self._trusted(root)):
             return None
         if self._is_broken((srv.server_id, root)):

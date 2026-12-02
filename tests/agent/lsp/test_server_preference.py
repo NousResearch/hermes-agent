@@ -55,6 +55,9 @@ def test_a_server_that_cannot_start_hands_the_same_request_to_the_next(repo, mon
     path = str(repo / "app.py")
     client, srv = asyncio.run(svc._client_for(path, svc._server_for(path)))
     assert (client, srv.server_id) == (started, "slow")
+    # ... but never into a root the user excluded.
+    excluded = _service(exclude_roots=[str(repo)])
+    assert asyncio.run(excluded._client_for(path, excluded._server_for(path)))[0] is None
 
     # The fallback never diffs against the other checker's verdict on the same text.
     checks = EditChecks()

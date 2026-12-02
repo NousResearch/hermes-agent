@@ -579,9 +579,11 @@ def _fetch_anthropic_account_usage(
         if not refreshed:
             raise
         payload = _get_anthropic_usage_payload(refreshed)
+    # ``utilization`` is already a 0-100 percent (it matches ``limits[].percent``). Scaling values <= 1
+    # as fractions turned 1% into 100% right after a weekly/session reset and marked the account exhausted.
     windows = _usage_windows(
         payload, (("five_hour", "Current session"), ("seven_day", "Current week"), ("seven_day_opus", "Opus week"),
-                  ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at", fraction=True,
+                  ("seven_day_sonnet", "Sonnet week")), "utilization", "resets_at",
         model_scoped={"seven_day_opus", "seven_day_sonnet"},
     )
     details: list[str] = []

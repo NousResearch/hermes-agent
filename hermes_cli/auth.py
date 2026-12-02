@@ -1045,7 +1045,11 @@ def _merge_disk_cooldown_state(
         cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
         if cleared_ts > (_parse_absolute_timestamp(entry.get("status_cleared_at")) or 0.0):
             entry = {**entry, **{f: disk_entry.get(f) for f in ("model_cooldowns", "status_cleared_at")}}
-        merged_cooldowns = merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"))
+        # A token change means the caller re-authed this entry and intentionally cleared its status:
+        # never resurrect the old cooldown (credential-wide or per model) onto fresh credentials.
+        mem_access, disk_access = entry.get("access_token") or "", disk_entry.get("access_token") or ""
+        reauthed = bool(mem_access and disk_access and mem_access != disk_access)
+        merged_cooldowns = None if reauthed else merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"))
         merged = {**entry, "model_cooldowns": merged_cooldowns} if merged_cooldowns else entry
         disk_status_fields = {f: disk_entry.get(f) for f in _POOL_STATUS_FIELDS}
 
@@ -1055,11 +1059,7 @@ def _merge_disk_cooldown_state(
         disk_status = disk_entry.get("last_status")
         if disk_status not in (STATUS_DEAD, STATUS_EXHAUSTED):
             return merged
-        # A token change means the caller re-authed this entry and intentionally cleared its status:
-        # never resurrect the old cooldown onto fresh credentials.
-        mem_access = entry.get("access_token") or ""
-        disk_access = disk_entry.get("access_token") or ""
-        if mem_access and disk_access and mem_access != disk_access:
+        if reauthed:
             return entry
         disk_ts = _parse_absolute_timestamp(disk_entry.get("last_status_at")) or 0.0
         if disk_ts <= mem_ts:

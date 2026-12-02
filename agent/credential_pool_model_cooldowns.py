@@ -90,6 +90,10 @@ def _reset_outlasts_live_wait(error_context: Optional[dict[str, Any]]) -> bool:
 # A Codex ChatGPT-account model entitlement 400 is a plan property, not a window: bench the
 # (credential, model) pair until an explicit ``hermes auth reset`` clears model_cooldowns (#71970).
 MODEL_ENTITLEMENT_BENCH_SECONDS = 365 * 24 * 60 * 60
+# The longest window a provider resets on is a week (Claude ``seven_day``); a rate-window model
+# cooldown never outlasts it plus a day of slack, so a bogus ``reset_at`` months out cannot bench a
+# login for months, and anything further out than this is an entitlement bench (#156377).
+MODEL_WINDOW_COOLDOWN_CAP_SECONDS = 8 * 24 * 60 * 60
 # A usage-window plan limit: this model is refused until the allowance resets; every other model
 # (a Free one, or any while another allowance has room) stays usable on the same credential.
 FAILURE_REASON_USAGE_WINDOW = "usage_window"
@@ -107,15 +111,25 @@ def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], bi
     return reason.value
 
 
+def is_entitlement_bench(until: float, now: float) -> bool:
+    """A model cooldown further out than any rate window resets: the plan lacks the model."""
+    return until - now > MODEL_WINDOW_COOLDOWN_CAP_SECONDS
+
+
 def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optional[float]:
     """Active cooldown blocking *entry* for *model*, or ``None``.
 
-    Callers that do not know the model stay conservative: any active model
-    cooldown blocks them, so an unscoped route cannot reuse the credential.
+    Callers that do not know the model stay conservative about rate windows: any
+    active one blocks them, so an unscoped route cannot reuse a throttled credential.
+    An entitlement bench never blocks them: it says the plan lacks one model, not
+    that the login is cooling, and a model-less caller benched for a year reads a
+    healthy login as gone (#156377).
     """
     cooldowns = entry.model_cooldowns or {}
-    values = cooldowns.values() if not model else (cooldowns.get(model),)
     now = time.time()
+    values = (cooldowns.get(model),) if model else [
+        until for until in cooldowns.values()
+        if isinstance(until, (int, float)) and not is_entitlement_bench(until, now)]
     active = [float(until) for until in values if isinstance(until, (int, float)) and until > now]
     return max(active) if active else None
 
@@ -191,8 +205,8 @@ class CredentialPoolModelCooldownMixin:
     ) -> None:
         """Record a cooldown for *model* on *entry* and every sibling sharing its key.
 
-        Same TTL policy as a credential-wide 429 (provider ``reset_at`` wins, a
-        sole credential keeps its short bench), except a ``model_entitlement``
+        Same TTL policy as a credential-wide 429 (provider ``reset_at`` wins, capped at
+        the longest real window; a sole credential keeps its short bench), except a ``model_entitlement``
         rejection, which stays benched until the explicit reset path clears it.
         Siblings matter because a ``model_config`` twin seeded from the same key
         would otherwise be re-selected for the very model that just failed.
@@ -200,12 +214,12 @@ class CredentialPoolModelCooldownMixin:
         """
         from agent.credential_pool import _exhausted_ttl, _normalize_error_context
 
+        now = time.time()
         if failure_reason == "model_entitlement":
-            until = time.time() + MODEL_ENTITLEMENT_BENCH_SECONDS
+            until = now + MODEL_ENTITLEMENT_BENCH_SECONDS
         else:
-            until = _normalize_error_context(error_context).get("reset_at") or (
-                time.time() + _exhausted_ttl(429, sole_credential=self._is_sole_credential())
-            )
+            until = min(now + MODEL_WINDOW_COOLDOWN_CAP_SECONDS, _normalize_error_context(error_context).get(
+                "reset_at") or (now + _exhausted_ttl(429, sole_credential=self._is_sole_credential())))
         failed_key = entry.runtime_api_key
         for scoped in list(self._entries):
             if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
@@ -237,6 +251,6 @@ class CredentialPoolModelCooldownMixin:
             cooled: dict[str, float] = {}
             for model in models:
                 waits = [model_cooldown_until(entry, model) for entry in usable]
-                if waits and all(waits) and min(waits) - now < MODEL_ENTITLEMENT_BENCH_SECONDS / 2:
+                if waits and all(waits) and not is_entitlement_bench(min(waits), now):
                     cooled[model] = min(waits)
         return {"scope": "models", "models": cooled} if cooled else None

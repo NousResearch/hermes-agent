@@ -2280,9 +2280,9 @@ def _upsert_entry(entries: list[PooledCredential], provider: str, source: str, p
                 field_updates[key] = value
         elif key in _EXTRA_KEYS and existing.extra.get(key) != value:
             extra_updates[key] = value
-    # A rotated token makes the old exhaustion/error state stale.
-    if token_changed and existing.last_status is not None:
-        field_updates.update(_CLEAR_STATUS)
+    # A rotated token makes the old exhaustion/error state stale, model benches too (a re-login may be a new plan, #127917).
+    if token_changed and (existing.last_status is not None or existing.model_cooldowns):
+        field_updates.update(_CLEAR_STATUS, model_cooldowns=None)
     if field_updates or extra_updates:
         if extra_updates:
             field_updates["extra"] = {**existing.extra, **extra_updates}

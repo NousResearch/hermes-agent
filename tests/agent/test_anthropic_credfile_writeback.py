@@ -15,8 +15,6 @@ import pytest
 
 from agent import anthropic_credentials as ac
 
-pytestmark = pytest.mark.allow_macos_keychain
-
 
 @pytest.fixture
 def token_endpoint(monkeypatch):
@@ -85,7 +83,7 @@ def test_refresh_without_a_granted_scope_keeps_the_stored_scopes(token_endpoint,
     assert _read_oauth(claude_dir)["scopes"] == ["user:inference"]
 
 
-@pytest.mark.parametrize("corrupt", ["soon", {}, [], True])
+@pytest.mark.parametrize("corrupt", ["soon", {}, [], True, False, 0.5])
 def test_a_corrupt_stored_expiry_reads_as_expired_and_refreshes(token_endpoint, claude_dir, corrupt):
     """#118714: a non-numeric ``expiresAt`` neither crashes the resolver nor counts as a managed key."""
     _write_creds(claude_dir, {"accessToken": "sk-ant-oat01-old", "refreshToken": "rt-old", "expiresAt": corrupt})
@@ -94,6 +92,17 @@ def test_a_corrupt_stored_expiry_reads_as_expired_and_refreshes(token_endpoint, 
     creds = ac.read_claude_code_credentials()
     assert creds is not None and not ac.is_claude_code_token_valid(creds)
     assert ac._resolve_claude_code_token_from_credentials() == "sk-ant-oat01-new"
+
+
+def test_a_different_login_in_the_file_keeps_none_of_its_metadata(token_endpoint, claude_dir):
+    """The rotated pair belongs to another login (the Keychain's): the file's account ids and plan must not
+    end up beside it."""
+    _write_creds(claude_dir, {"accessToken": "sk-ant-oat01-other", "refreshToken": "rt-other", "expiresAt": 1,
+                              "accountUuid": "acct-other", "subscriptionType": "pro"})
+
+    ac._write_claude_code_credentials("sk-ant-oat01-new", "rt-new", 5, spent_refresh_token="rt-keychain-login")
+
+    assert _read_oauth(claude_dir) == {"accessToken": "sk-ant-oat01-new", "refreshToken": "rt-new", "expiresAt": 5}
 
 
 @pytest.mark.parametrize("expires_in", ["3600", None, -5, 1e400])
@@ -107,6 +116,7 @@ def test_a_corrupt_expires_in_from_the_endpoint_falls_back_to_an_hour(token_endp
 
 
 @pytest.mark.platforms("macos")
+@pytest.mark.allow_macos_keychain
 def test_an_oversized_keychain_item_is_never_spent(monkeypatch, token_endpoint):
     """#123184: a Keychain item too big for one ``security -i`` line could not take the rotation, so the
     refresh must not POST (spending the token would sign Claude Code out) and nothing is written."""

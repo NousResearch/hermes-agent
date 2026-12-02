@@ -471,10 +471,10 @@ def _finite_number(value: Any) -> Optional[float]:
 
 def _stored_expires_at_ms(value: Any) -> int:
     """A stored ``expiresAt`` as int ms: 0 when absent (a managed key), -1 when corrupt so it reads as expired (#118714)."""
-    if value is None or value == 0:
+    if value is None or (not isinstance(value, bool) and value == 0):
         return 0
     number = _finite_number(value)
-    return int(number) if number is not None and number > 0 else -1
+    return max(int(number), 1) if number is not None and number > 0 else -1
 
 
 def _oauth_token_state(result: dict[str, Any], *, fallback_refresh_token: str = "") -> dict[str, Any]:
@@ -602,10 +602,27 @@ def _write_claude_code_credentials(
         logger.error("Failed to write refreshed credentials to %s: %s", cred_path, e)
         raise CredentialPersistError(cred_path, e) from e
     existing["claudeAiOauth"] = _rotated_claude_oauth_entry(
-        existing.get("claudeAiOauth"), access_token, refresh_token, expires_at_ms, scopes=scopes)
+        _record_of_spent_login(existing.get("claudeAiOauth"), spent_refresh_token),
+        access_token, refresh_token, expires_at_ms, scopes=scopes)
     _commit_private_json(cred_path, existing, "credentials")
     _mirror_claude_code_credentials_to_keychain(
         access_token, refresh_token, expires_at_ms, scopes=scopes, spent_refresh_token=spent_refresh_token)
+
+
+def _record_of_spent_login(file_record: Any, spent_refresh_token: str) -> Any:
+    """The stored ``claudeAiOauth`` record whose metadata the rotation keeps: the file's when it holds the spent
+    refresh token (or the caller named none), else the Keychain's when IT does, else nothing. When the two stores
+    hold different logins, the rotated login's ``accountUuid``/``subscriptionType`` must not sit beside the other
+    login's tokens."""
+    if not spent_refresh_token or not isinstance(file_record, dict) or file_record.get("refreshToken") in (
+            None, "", spent_refresh_token):
+        return file_record
+    try:
+        item = _keychain_item_holding(spent_refresh_token)
+    except Exception:
+        logger.debug("Keychain metadata lookup failed", exc_info=True)
+        item = None
+    return item[1]["claudeAiOauth"] if item else None
 
 
 # Metadata describing the refresh token a rotation just spent; carrying it over would misdate the new one.

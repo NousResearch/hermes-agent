@@ -29,3 +29,15 @@
 ### 判断メモ (自律で決めた点・後で veto 可能)
 - AivisSpeech はエディタアプリでなく **Engine 単体** (AivisSpeech-Engine 1.3.0 stable) を採用: ボット用途は HTTP API で十分・より軽量 (220MB)・安定版がプロジェクト自身「1.0.0 はバグ多い、1.1.0 以降を推奨」と明記しているため最新安定の 1.3.0。
 - 公式チェックサムは提供されていないため、アーカイブ整合は 7z t で検証し、出典 URL とファイルサイズを記録。
+
+
+### レビュー節 (2026-12-02 実施結果)
+- 単体テスト: tests/tts_hub 72 passed (テスト先行・赤確認のあと実装)
+- 既存テスト前後同一: 6 failed / 595 passed / 46 skipped (失敗はベースライン由来・悪化なし)
+- scripts/check: 23 項目のうち shims のみ FAIL (LF/CRLF の既存差分・本件と無関係)・health/ruff は修正済みで OK
+- 実機検証 9/9: Edge 日本語声 (七海/圭太)・Aivis (コハク/まお)・2Bot別声・モード6種・Edge失敗注入→Aivis切替・機密はEdge接続ゼロ・2プロセス直列+urgent割込み3.7秒・永続化・GPU不変 (14,498→14,472 MiB)・アイドル停止でpid消滅
+- edge-tts 7.3.1 を gateway venv へ追加 (差分 +edge-tts +tabulate のみ・freeze 前後を保存)
+- AivisSpeech Engine 1.3.0 (公式stable・7z整合検証・チェックサムは公式提供なし) を C:/Users/tk/AppData/Local/hermes/tts-hub/AivisSpeech-Engine へ導入・既定モデル (コハク/まお, ACML 1.0) は起動時に公式 API から自動導入を確認
+- 成果物の永続コピー: C:/Users/tk/.visual-report/work/r-20261202-tts-hub-kyoutu-onsei/deliverables/ (適用スクリプト・freeze・検証スクリプト)
+- PR: https://github.com/NousResearch/hermes-agent/pull/162893 (マージしない)
+- UI はモックのみ・未承認 (mock-tts-hub-settings.html)・承認前に実装しない

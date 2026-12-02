@@ -186,6 +186,18 @@ def test_billing_route_replaces_the_route_and_keeps_the_stored_prompt(backend, s
     assert route.system_prompt == "cached"
 
 
+def test_codex_thread_id_lands_through_session_sidecars_and_a_non_string_is_refused(backend, scope_a):
+    worker = _Worker(backend, scope_a)
+    store = worker.store
+    worker.patch_session_sidecars(patch={"codex_thread_id": "x"})
+    assert store.sessions.get_model_config_value(SESSION, "codex_thread_id") == "x"
+    worker.patch_session_sidecars(patch={"codex_thread_id": None})
+    assert store.sessions.get_model_config_value(SESSION, "codex_thread_id") is None
+    for bad in (7, ["x"], "", "a" * 4097):
+        with refused("invalid_params"):
+            worker.patch_session_sidecars(patch={"codex_thread_id": bad})
+
+
 def test_prompt_tools_and_sidecars_land_on_the_session(backend, scope_a):
     worker = _Worker(backend, scope_a)
     store = worker.store

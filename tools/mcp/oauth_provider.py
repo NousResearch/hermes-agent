@@ -157,64 +157,39 @@ class HermesProviderMixin:
                 "background reconnects cannot start a device login")
         self._hermes_pin_configured_scope()
         self._tolerate_missing_iss_for_known_server()
-        self._tolerate_origin_iss_for_path_issuer()
-        self._normalize_entra_template_redirect_iss()
+        self._normalize_redirect_iss()
         self._request_google_offline_access()
         return await super()._perform_authorization()
 
-    def _tolerate_origin_iss_for_path_issuer(self) -> None:
-        """monday.com's metadata names the path-scoped issuer ``https://auth.monday.com/mcp`` and its
-        redirect then carries ``iss=https://auth.monday.com``, so the SDK's RFC 9207 check rejects the
-        code the user just consented to (#96107). When the discovered issuer has a path and the redirect
-        ``iss`` is exactly that issuer's origin, it is rewritten to the discovered issuer (warned). The
-        mix-up defense RFC 9207 exists for is between authorization servers on different origins; an
-        ``iss`` on another origin, another path, or a root issuer keeps the SDK's strict rule. Wraps once."""
+    def _normalize_redirect_iss(self) -> None:
+        """Rewrite a redirect ``iss`` that names the discovered issuer in a shape the SDK's RFC 9207
+        string check refuses, before that check runs. One wrapper, installed once per provider; the
+        rules (``redirect_iss_for_issuer``) read the discovered metadata at call time:
+
+        - monday.com's metadata names the path-scoped issuer ``https://auth.monday.com/mcp`` and its
+          redirect carries ``iss=https://auth.monday.com``, so the code the user just consented to was
+          rejected (#96107). An ``iss`` that is exactly the origin of a path issuer is accepted.
+        - Entra's multi-tenant documents name the ``{tenantid}`` template (``entra_issuer_template_matches``)
+          while a redirect ``iss`` would carry the concrete tenant endpoint (#132730).
+
+        The mix-up defense RFC 9207 exists for is between authorization servers on different origins;
+        an ``iss`` on another origin, another path, a root issuer and a missing ``iss`` keep the strict rule."""
         inner = self.context.callback_handler
-        if inner is None or getattr(inner, "_hermes_origin_iss", False):
+        if inner is None or getattr(inner, "_hermes_redirect_iss", False):
             return
 
-        async def _origin_iss():
+        async def _with_normalized_iss():
             result = await inner()
-            issuer = str(getattr(self.context.oauth_metadata, "issuer", "") or "")
             iss = getattr(result, "iss", None)
-            parts = urlsplit(issuer)
-            if iss and iss != issuer and parts.path.strip("/") and iss.rstrip("/") == f"{parts.scheme}://{parts.netloc}":
-                self._hermes_logger.warning("MCP OAuth: redirect iss %s is the origin of the discovered issuer %s; "
-                                            "accepting it for that issuer", iss, issuer)
+            issuer = redirect_iss_for_issuer(self.context, iss)
+            if issuer is not None:
+                self._hermes_logger.warning("MCP OAuth: redirect iss %s names the discovered issuer %s in another "
+                                            "shape; accepting it for that issuer", iss, issuer)
                 result = result.model_copy(update={"iss": issuer})
             return result
 
-        _origin_iss._hermes_origin_iss = True  # type: ignore[attr-defined]
-        self.context.callback_handler = _origin_iss
-
-    def _normalize_entra_template_redirect_iss(self) -> None:
-        """Rewrite an Entra tenant ``iss`` to the discovered template before the SDK compares it.
-
-        The multi-tenant Entra documents name the ``{tenantid}`` template as their issuer (see
-        ``entra_issuer_template_matches``), while the authorization redirect carries RFC 9207 ``iss``
-        with the concrete tenant endpoint the token will come from — ``.../<tenant-guid>/v2.0`` — so
-        the SDK's simple string comparison rejects the very redirect it asked for (#132730). When the
-        discovered issuer is the template, a redirect ``iss`` naming the same Entra front door and
-        ``/v2.0`` path shape is rewritten to the template value; a different host or path shape, a
-        missing ``iss`` and every other server keep the SDK's strict rule. Wraps once per provider."""
-        if not entra_issuer_template_matches(self.context.oauth_metadata, str(self.context.auth_server_url or "")):
-            return
-        inner = self.context.callback_handler
-        if inner is None or getattr(inner, "_hermes_entra_iss", False):
-            return
-
-        async def _with_template_iss():
-            result = await inner()
-            iss = getattr(result, "iss", None)
-            if iss and _ENTRA_TENANT_ENDPOINT_RE.match(str(iss)):
-                self._hermes_logger.info(
-                    "MCP OAuth: rewriting Entra redirect iss %s to the discovered {tenantid} template %s", iss,
-                    self.context.oauth_metadata.issuer)
-                result = result.model_copy(update={"iss": str(self.context.oauth_metadata.issuer)})
-            return result
-
-        _with_template_iss._hermes_entra_iss = True  # type: ignore[attr-defined]
-        self.context.callback_handler = _with_template_iss
+        _with_normalized_iss._hermes_redirect_iss = True  # type: ignore[attr-defined]
+        self.context.callback_handler = _with_normalized_iss
 
     async def _perform_authorization_code_grant(self):
         return await _perform_authorization_code_grant_with_compatible_query(
@@ -415,7 +390,8 @@ class HermesProviderMixin:
                     except BaseException as exc:
                         sent, thrown = None, exc
                     else:
-                        if getattr(sent, "status_code", None) in (401, 403):
+                        if out is request and getattr(sent, "status_code", None) in (401, 403):
+                            # Only the resource's own challenge is a scope demand; discovery errors are not.
                             from mcp.client.auth.utils import extract_scope_from_www_auth  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
                             self._hermes_challenge_scope = extract_scope_from_www_auth(sent)
                         failure = _asm_discovery_failure(sent)
@@ -751,7 +727,11 @@ def _join_authorization_endpoint_query(
         if key != "resource" or value not in existing_resources
     ]
     encoded_generated = urlencode(generated_params)
-    merged_query = endpoint.query
+    # A single-value OAuth field (scope, state, client_id, ...) the endpoint already carries is replaced
+    # by the generated one, so the server never sees two; vendor fields keep their raw encoding.
+    replaced = {key for key, _ in generated_params if key != "resource"}
+    merged_query = "&".join(segment for segment in endpoint.query.split("&")
+                            if segment and unquote(segment.split("=", 1)[0].replace("+", " ")) not in replaced)
     if merged_query and encoded_generated:
         merged_query += "&"
     merged_query += encoded_generated
@@ -789,6 +769,22 @@ async def _perform_authorization_code_grant_with_compatible_query(
     finally:
         if provider.context.redirect_handler is redirect_handler:
             provider.context.redirect_handler = original_redirect_handler
+
+
+def redirect_iss_for_issuer(context: Any, iss: str | None) -> str | None:
+    """The discovered issuer when redirect *iss* names it in a tolerated other shape, else None (the
+    SDK's strict check then decides): the origin of a path-scoped issuer (monday.com, #96107), or a
+    concrete Entra tenant endpoint for the ``{tenantid}`` template (#132730)."""
+    meta = getattr(context, "oauth_metadata", None)
+    issuer = str(getattr(meta, "issuer", "") or "")
+    if not iss or not issuer or iss == issuer:
+        return None
+    if entra_issuer_template_matches(meta, str(getattr(context, "auth_server_url", "") or "")):
+        return issuer if _ENTRA_TENANT_ENDPOINT_RE.match(str(iss)) else None
+    parts = urlsplit(issuer)
+    if parts.path.strip("/") and iss.rstrip("/") == f"{parts.scheme}://{parts.netloc}":
+        return issuer
+    return None
 
 
 def google_offline_access_params(context: Any) -> dict[str, str]:

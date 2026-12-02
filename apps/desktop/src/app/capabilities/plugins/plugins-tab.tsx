@@ -5,6 +5,7 @@ import { getToolsets, setToolsetEnabled } from '@/api/toolsets'
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
@@ -543,11 +544,42 @@ function PackageRow({
   )
 }
 
-export function PluginActions({ profile }: { profile: ProfileScope }) {
+export function PluginActions({
+  profile,
+  variant = 'inline'
+}: {
+  profile: ProfileScope
+  /** `menu` renders the same actions as dropdown rows for narrow headers. */
+  variant?: 'inline' | 'menu'
+}) {
   const { t } = useI18n()
   const d = t.settings.plugins
   const { requestGateway } = useGatewayRequest()
   const scope = profileParam(profile)
+
+  const rescan = () => {
+    triggerHaptic('selection')
+    void rescanAll(requestGateway, scope)
+  }
+
+  if (variant === 'menu') {
+    return (
+      <>
+        <PluginUpdateAllActions scope={scope} variant="menu" />
+        <DropdownMenuItem onSelect={() => openPluginInstallRequest({ profile: scope, repo: '' })}>
+          {d.installModal.installFromGit}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void revealPluginsDir()}>
+          <FolderOpen />
+          {d.openFolder}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={rescan}>
+          <RefreshCw />
+          {d.rescan}
+        </DropdownMenuItem>
+      </>
+    )
+  }
 
   return (
     <>
@@ -561,15 +593,7 @@ export function PluginActions({ profile }: { profile: ProfileScope }) {
         </Button>
       </Tip>
       <Tip label={d.rescan}>
-        <Button
-          aria-label={d.rescan}
-          onClick={() => {
-            triggerHaptic('selection')
-            void rescanAll(requestGateway, scope)
-          }}
-          size="icon-xs"
-          variant="ghost"
-        >
+        <Button aria-label={d.rescan} onClick={rescan} size="icon-xs" variant="ghost">
           <RefreshCw />
         </Button>
       </Tip>
@@ -797,6 +821,7 @@ export const PluginsTab = memo(function PluginsTab({
   return (
     <CatalogBrowser
       headerActions={<PluginActions profile={profile} />}
+      headerActionsMenu={<PluginActions profile={profile} variant="menu" />}
       installedEntries={installedEntries}
       installedPending={status !== 'ready'}
       isInstalled={isInstalled}

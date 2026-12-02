@@ -408,8 +408,8 @@ def test_a_failed_fetch_stays_the_stop_reason_when_the_paused_gateways_do_not_co
     assert stopped.value.code == 1
     (run,) = rows.runs()
     assert run["failure_class"] == "fetch_failed"
-    (receipt,) = [json.loads(p.read_text(encoding="utf-8"))
-                  for p in rows.home.rglob("update_*.json") if "followups" in p.read_text(encoding="utf-8")]
+    (receipt,) = [json.loads(p.read_text(encoding="utf-8-sig"))
+                  for p in rows.home.rglob("update_*.json") if "followups" in p.read_text(encoding="utf-8-sig")]
     assert receipt["stop_class"] == "fetch_failed"
     assert [f["step"] for f in receipt["followups"]] == ["windows_resume"]
     out = capsys.readouterr().out

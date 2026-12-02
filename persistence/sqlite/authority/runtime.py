@@ -148,6 +148,10 @@ class SQLiteSessionRuntimeRepository:
         with refused():
             return _runtime_ends.forget_persisted_close(self._store.holder(), epoch=epoch, session_id=session_id, record=record)
 
+    def forget_finished_viewer_closes(self, epoch: int) -> int:
+        with refused():
+            return _runtime_ends.forget_finished_closes(self._store.holder(), epoch=epoch)
+
     def end_unless_ledger_busy(self, session_id: str, *, session_key: str | None, end_reason: str) -> bool:
         with refused():
             return _runtime_ends._end_unless_ledger_busy(self._store.holder(), session_id, session_key, end_reason)

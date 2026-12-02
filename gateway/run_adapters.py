@@ -150,10 +150,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             logger.warning("Ignoring invalid %s=%r", name, raw)
             return None
 
-    def _adapter_disconnect_timeout_secs(self) -> float:
-        """Return the per-adapter disconnect timeout used during shutdown."""
+    @staticmethod
+    def _adapter_disconnect_timeout_secs() -> float:
+        """Return the per-adapter disconnect timeout (shutdown and unused-adapter disposal)."""
         from gateway.run import _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT
-        override = self._env_timeout_override("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT")
+        override = GatewayAdapterLifecycleMixin._env_timeout_override("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT")
         return _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT if override is None else override
 
     def _platform_connect_timeout_secs(self, platform=None, *, initial: bool = False) -> float:
@@ -726,7 +727,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     async def _platform_reconnect_watcher(self) -> None:
         """Periodically retry failed platforms: backoff 30s → 300s cap, retryable failures retry
-        forever (self-heal), non-retryable drop out. Pausing is manual only (``/platform pause``)."""
+        forever (self-heal), non-retryable drop out. Pausing is manual only (``/platforms pause``)."""
         async def _idle(seconds: int, until_queued: bool = False) -> bool:
             """Sleep in 1s steps; False once the runner stops (or, if asked, once work is queued). The
             empty-queue wait measures each step: a fatal queued during it just before the host sleeps
@@ -776,7 +777,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         logger.warning(
             "%s has been failing/reconnecting continuously for %.1f hours (%d attempts) — flagging "
             "NEEDS_ATTENTION. Retries continue, but this usually means a permanent problem (revoked "
-            "credentials, missing intents, broken sidecar). Check `hermes status` / `/platform list`.",
+            "credentials, missing intents, broken sidecar). Check `hermes status` / `/platforms list`.",
             status_key or platform.value, queued_for / 3600.0, info.get("attempts", 0),
         )
         self._update_platform_runtime_status(
@@ -828,7 +829,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         """One watcher pass for a queued platform: gate, attempt, and record the outcome."""
         from gateway.run import _dispose_unused_adapter, _platform_has_bot_credential
         info = self._failed_platforms.get(platform)
-        # None: removed concurrently since the caller's snapshot. Paused needs /platform resume.
+        # None: removed concurrently since the caller's snapshot. Paused needs /platforms resume.
         if info is None or info.get("paused"):
             return
         self._flag_reconnect_needs_attention(platform, info, now)
@@ -1020,8 +1021,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 if profile_name == active:
                     continue  # handled by the primary startup loop
                 self._renew_systemd_boot_during_prep(batch)
-                # Preserve changes made while the initial connection is awaiting I/O.
-                scan_signature = profile_serve_signature(profile_home)
+                # Preserve changes made while the initial connection is awaiting I/O. The digest
+                # reads config.yaml/.env, so it runs off the loop like the watcher's.
+                scan_signature = await asyncio.to_thread(profile_serve_signature, profile_home)
                 try:
                     await self._prepare_one_profile_adapters(profile_name, profile_home, claimed, batch)
                 except config_error_cls:
@@ -1042,7 +1044,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         Each profile connects under its own HERMES_HOME + secret scope; credential/listener collisions
         are refused here — the only point seeing every profile's credentials together."""
         from gateway.run import MultiplexConfigError, _multiplex_profile_homes
-        from gateway.run_profile_reconcile import profile_serve_signature
+        from gateway.run_profile_reconcile import profile_serve_signature, record_served_profiles_off_loop
         if not self._multiplex_on():
             # Runtime-status publication re-stamps the previous writer's record in place, so a multiplexer's
             # ``served_profiles`` would outlive it into this single-profile run and `hermes -p X ...`
@@ -1071,7 +1073,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         connected = await self._start_secondary_profiles_parallel(
             active, profile_homes, claimed, transient_failed, profile_serve_signature, MultiplexConfigError,
         )
-        self._record_served_profiles(active, profile_homes)
+        await record_served_profiles_off_loop(self, active, profile_homes)
         # ``_note_served_profiles`` fills a missing signature with the current one; that refill
         # would park a transiently-failed profile before the first watcher tick can retry it.
         for profile_name in transient_failed:
@@ -1091,7 +1093,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         one account polled once; listener: one bind+port). A queued retryable primary owns both."""
         claimed: dict[tuple, str] = {}
         for _plat, _ad in self.adapters.items():
-            fp = self._adapter_credential_fingerprint(_ad)
+            fp = None if getattr(_ad, "credential_exclusive", True) is False else self._adapter_credential_fingerprint(_ad)
             for claim in ((_plat, fp) if fp is not None else None, self._adapter_listener_claim(_plat, _ad)):
                 if claim is not None:
                     claimed[claim] = active
@@ -1373,6 +1375,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         if not adapter:
             self._note_unbuilt_secondary_platform(profile_name, platform, heals)
             return None
+        if self._serves_on_shared_listener(profile_name, platform, adapter) and not any(
+                self._default_owns_platform(p) for p in (Platform.API_SERVER, Platform.WEBHOOK)):
+            self._refuse_listenerless_secondary(profile_name, platform)
+            return None
         self._note_secondary_build(profile_name, platform, build_print)
         return adapter
 
@@ -1525,11 +1531,35 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # Secondary adapters carry their profile so prune paths namespace topic bindings correctly.
         # See #76423.
         adapter._hermes_profile_name = profile_name
-        # A secondary's port-binding adapter never binds: the default profile owns the one shared
-        # listener, which forwards /p/<profile>/<path> to this adapter's app (shared_ingress.py).
-        if self._multiplex_on() and platform.value not in SHARED_LISTENER_MIRROR_PLATFORMS \
-                and _platform_binds_port(platform.value, getattr(getattr(adapter, "config", None), "extra", None)):
+        if self._serves_on_shared_listener(profile_name, platform, adapter):
             adapter._shared_listener_profile = profile_name
+
+    def _serves_on_shared_listener(
+        self, profile_name: str, platform: Platform, adapter: BasePlatformAdapter
+    ) -> bool:
+        """A secondary's port-binding adapter never binds: the default profile owns the one shared
+        listener, which forwards /p/<profile>/<path> to this adapter's app (shared_ingress.py). Read in
+        the owning profile's plugin scope: a plugin platform only that profile installed declares it."""
+        owner_home = self._routed_profile_home(profile_name)
+        return bool(self._multiplex_on() and platform.value not in SHARED_LISTENER_MIRROR_PLATFORMS
+                    and _platform_binds_port(platform.value, getattr(getattr(adapter, "config", None), "extra", None),
+                                             home=None if owner_home is UNRESOLVED_PROFILE_HOME else owner_home))
+
+    def _refuse_listenerless_secondary(self, profile_name: str, platform: Platform) -> None:
+        """A secondary port-binder with no default api_server/webhook to hang ``/p/<profile>/`` off
+        would bind nothing and still read as connected; stamp why it is not served instead."""
+        pv = platform.value
+        message = (f"not served: the default profile runs no api_server or webhook listener for "
+                   f"/p/{profile_name}/; enable one on the default profile")
+        logger.warning(
+            "[MULTIPLEX] Profile '%s': %s binds an inbound port, but under multiplex it is served on the "
+            "default profile's api_server or webhook listener, and the default runs neither. Not starting "
+            "it; enable api_server (or webhook) on the default profile.", profile_name, pv,
+        )
+        self._update_platform_runtime_status(
+            f"{profile_name}:{pv}", platform_state="disabled",
+            error_code="multiplex_no_shared_listener", error_message=message,
+        )
 
     def _make_profile_fatal_error_handler(
         self, profile_name: str, platform: Platform
@@ -1803,8 +1833,12 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     @staticmethod
     def _adapter_credential_claim(platform: Platform, adapter: Any) -> Optional[tuple]:
-        """Return the exclusive credential resource claimed by an adapter."""
+        """Return the exclusive credential resource claimed by an adapter (None for an adapter whose
+        platform declares ``credential_exclusive=False``, stamped by ``PlatformRegistry.create_adapter``
+        in the owning profile's scope: every profile may run it with the same credential)."""
         from gateway.run import GatewayRunner
+        if getattr(adapter, "credential_exclusive", True) is False:
+            return None
         fingerprint = GatewayRunner._adapter_credential_fingerprint(adapter)
         return None if fingerprint is None else (platform, fingerprint)
 

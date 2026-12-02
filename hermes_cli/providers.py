@@ -137,6 +137,9 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "custom": ("ollama", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp"),
 }
 ALIASES: dict[str, str] = {alias: canon for canon, aliases in _ALIAS_GROUPS.items() for alias in aliases}
+# Legacy typed names that alias a provider other than the one whose host they name: ``openai``
+# still selects OpenRouter when typed, but a URL inferred as ``openai`` is api.openai.com.
+_HOST_IDENTITY_ALIAS_EXCEPTIONS = frozenset({"openai"})
 
 
 # -- Display labels for providers not in the models.dev catalog ---------------
@@ -218,6 +221,15 @@ def normalize_provider(name: str, overlay_profiles: Optional[list] = None) -> st
         return ALIASES[key]
     prof = None if _is_static_canonical(key) else _overlay_profile(key, overlay_profiles)
     return _profile_overlay_key(prof) if prof is not None else key
+
+
+def normalize_host_provider(name: str) -> str:
+    """Canonical id for a provider *inferred from an endpoint host* (``_infer_provider_from_url``).
+
+    Like :func:`normalize_provider`, except a legacy alias naming another provider's host keeps
+    its own identity, so api.openai.com never reads as OpenRouter's endpoint."""
+    key = name.strip().lower()
+    return key if key in _HOST_IDENTITY_ALIAS_EXCEPTIONS else normalize_provider(key)
 
 
 def _get_overlay(canonical: str) -> tuple[Optional[HermesOverlay], str]:

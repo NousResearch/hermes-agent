@@ -18,6 +18,10 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import homes as lcm_homes
+from hermes_cli.left_core_migration import locks as lcm_locks
+from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration import rows as lcm_rows
 
 # A stand-in platform row and catalog, shared by the race processes and the in-process tests.
 _STANDIN = textwrap.dedent("""
@@ -25,6 +29,7 @@ _STANDIN = textwrap.dedent("""
     from pathlib import Path
     from tests.waiting import wait_until
     import hermes_cli.left_core_migration as lcm
+    from hermes_cli.left_core_migration import locks as lcm_locks, migrate as lcm_migrate, rows as lcm_rows
     import hermes_cli.memory_provider_migration as mpm
     import hermes_cli.plugin_catalog as catalog
     from hermes_cli import plugins_cmd
@@ -56,7 +61,7 @@ _DEFAULT_PASS = _STANDIN + textwrap.dedent("""
     default_plugins.default_entries = lambda: [entry]
     catalog.fetch_live_catalog = lambda **kwargs: {"entries": [{}]}
     # Mid-pass (the installer lock held) when the left-core start decides to install; its tree lands after.
-    lcm._install_into = lambda home, consent=None: real_install_into(
+    lcm_migrate._install_into = lambda home, consent=None: real_install_into(
         home, before=lambda: ((signals / "installing").touch(), wait_for("pending")))
     out = default_plugins.install_defaults_all_homes(say=lambda m: None, wait=30)
     (signals / "placed").touch()
@@ -68,13 +73,13 @@ _GATEWAY_START = _STANDIN + textwrap.dedent("""
         wait_for("installing")
         (signals / "pending").touch()
         return True
-    lcm.LEFT_CORE = (lcm.LeftCoreFeature(plugin="standin", label="Stand-in", in_use=in_use,
-                                         unchanged="nothing changes", platform="standin"),)
+    lcm_rows.LEFT_CORE = (lcm.LeftCoreFeature(plugin="standin", label="Stand-in", in_use=in_use,
+                                              unchanged="nothing changes", platform="standin"),)
     mpm.catalog_source = lambda name: name
     # Not the bounded gateway-start budget (its own test below): this start waits for the pass to finish.
-    lcm._GATEWAY_START_LOCK_WAIT = 600.0
+    lcm_locks._GATEWAY_START_LOCK_WAIT = 600.0
     called = []
-    lcm._install_into = lambda home, consent=None: real_install_into(
+    lcm_migrate._install_into = lambda home, consent=None: real_install_into(
         home, before=lambda: (called.append(1), wait_for("placed")))
     installed = lcm.recover_at_startup(gateway_start=True)
     print(json.dumps({"installed": installed, "called": len(called), "notices": lcm.claim_kept_notices()}))
@@ -103,7 +108,8 @@ def test_a_gateway_start_beside_the_default_pass_installs_once_and_reports_no_fa
     (home / "config.yaml").write_text("_config_version: 1\n", encoding="utf-8")
     repo = _plugin_repo(tmp_path)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "PYTHONPATH"))}
-    env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(Path(lcm.__file__).parents[1]))
+    env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(Path(lcm.__file__).parents[2]),
+               HERMES_DISABLE_LAZY_INSTALLS="0")  # both passes install for real (from a local repo)
     args = [str(repo), str(signals)]
     default_pass = subprocess.Popen([sys.executable, "-c", _DEFAULT_PASS, "a", *args], env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -118,7 +124,7 @@ def test_a_gateway_start_beside_the_default_pass_installs_once_and_reports_no_fa
     assert started["installed"] == ["standin"]  # it is in the home: the runner reloads its platform config
     assert not any("could not be installed" in notice for notice in started["notices"]), started["notices"]
     assert not (home / "cache" / "left-core-standin.failed").exists()
-    assert "standin" in lcm._read_config(home)["_left_core_installed"]
+    assert "standin" in lcm_homes._read_config(home)["_left_core_installed"]
 
 
 @pytest.fixture
@@ -131,13 +137,13 @@ def standin(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.delenv("STANDIN_TOKEN", raising=False)
-    monkeypatch.setattr(lcm, "_attempted", set())
-    monkeypatch.setattr(lcm, "_attempted_with", {}, raising=False)
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted_with", {}, raising=False)
     monkeypatch.setattr(catalog, "fetch_live_catalog", lambda **kwargs: None)
     monkeypatch.setattr(mpm, "catalog_source", lambda name: name)
     row = lcm.LeftCoreFeature(plugin="standin", label="Stand-in", unchanged="nothing changes", platform="standin",
-                              in_use=lambda h, **_: lcm._home_env(h, "STANDIN_TOKEN", process_env=False) != "")
-    monkeypatch.setattr(lcm, "LEFT_CORE", (row,))
+                              in_use=lambda h, **_: lcm_homes._home_env(h, "STANDIN_TOKEN", process_env=False) != "")
+    monkeypatch.setattr(lcm_rows, "LEFT_CORE", (row,))
     outcome = {"ok": True}
     calls = []
 
@@ -148,7 +154,7 @@ def standin(tmp_path, monkeypatch):
                 (h / "plugins" / name).mkdir(parents=True)
             return outcome
         return install
-    monkeypatch.setattr(lcm, "_install_into", install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     return home, calls, outcome
 
 
@@ -166,12 +172,12 @@ def test_credentials_added_while_a_start_installs_are_not_marked_checked(standin
     """The start records the settings it saw only once they held still: credentials for a second platform
     written while the first one installed (or waited for the installer lock) are installed in that start."""
     home, calls, _ = standin
-    first = lcm.LEFT_CORE[0]
+    first = lcm_rows.LEFT_CORE[0]  # the standin fixture patched the table
     second = lcm.LeftCoreFeature(plugin="other", label="Other", unchanged="nothing changes", platform="other",
-                                 in_use=lambda h, **_: lcm._home_env(h, "OTHER_TOKEN", process_env=False) != "")
-    monkeypatch.setattr(lcm, "LEFT_CORE", (first, second))
+                                 in_use=lambda h, **_: lcm_homes._home_env(h, "OTHER_TOKEN", process_env=False) != "")
+    monkeypatch.setattr(lcm_rows, "LEFT_CORE", (first, second))
     (home / ".env").write_text("STANDIN_TOKEN=t\n", encoding="utf-8")
-    install_into = lcm._install_into
+    install_into = lcm_migrate._install_into
 
     def editing_install_into(h, consent=None):
         install = install_into(h, consent)
@@ -181,7 +187,7 @@ def test_credentials_added_while_a_start_installs_are_not_marked_checked(standin
                 (h / ".env").write_text("STANDIN_TOKEN=t\nOTHER_TOKEN=o\n", encoding="utf-8")
             return install(name, discard)
         return run
-    monkeypatch.setattr(lcm, "_install_into", editing_install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", editing_install_into)
 
     assert lcm.recover_at_startup(gateway_start=True) == ["standin", "other"]
     assert calls == ["standin", "other"]
@@ -195,9 +201,9 @@ def test_a_gateway_start_retries_inside_the_failure_backoff_and_agent_starts_do_
     outcome.update(ok=False, error="Could not resolve host: github.com")
     assert lcm.recover_at_startup(gateway_start=True) == []
     assert (home / "cache" / "left-core-standin.failed").exists()
-    lcm._attempted.clear()
+    lcm_migrate._attempted.clear()
     assert lcm.recover_at_startup() == [] and calls == ["standin"], "an agent start ignored the backoff"
-    lcm._attempted.clear()
+    lcm_migrate._attempted.clear()
     outcome.clear()
     outcome["ok"] = True
     assert lcm.recover_at_startup(gateway_start=True) == ["standin"]
@@ -233,7 +239,7 @@ def test_catalog_platform_credentials_install_a_default_entry_and_point_to_any_o
             (h / "plugins" / name).mkdir(parents=True)
             return {"ok": True}
         return install
-    monkeypatch.setattr(lcm, "_install_into", install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     said = []
 
     assert catalog_platforms.recover_in(home, report=said.append) == ["chatone"]
@@ -278,10 +284,10 @@ def test_a_tree_a_refused_enable_left_is_owed_and_the_next_start_enables_it(stan
             (h / "plugins" / name).mkdir(parents=True, exist_ok=True)
             return dict(outcome)
         return install
-    monkeypatch.setattr(lcm, "_install_into", install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     outcome.update(ok=False, raced=True, error="enable refused: plugin configuration changed; retry")
     assert lcm.recover_at_startup(gateway_start=True) == []
-    lcm._attempted.clear()
+    lcm_migrate._attempted.clear()
     outcome.clear()
     outcome["ok"] = True  # the next start: the enable goes through, on the tree already there
     assert lcm.recover_at_startup(gateway_start=True) == ["standin"]
@@ -307,8 +313,8 @@ def test_a_gateway_start_waits_one_bounded_budget_for_another_installer(standin,
     home, calls, _ = standin
     rows = tuple(lcm.LeftCoreFeature(plugin=name, label=name.title(), unchanged="nothing changes", platform=name,
                                      in_use=lambda h, **_: True) for name in ("standin", "other"))
-    monkeypatch.setattr(lcm, "LEFT_CORE", rows)
-    monkeypatch.setattr(lcm, "_GATEWAY_START_LOCK_WAIT", 4.0, raising=False)
+    monkeypatch.setattr(lcm_rows, "LEFT_CORE", rows)
+    monkeypatch.setattr(lcm_locks, "_GATEWAY_START_LOCK_WAIT", 4.0, raising=False)
     monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda *a, **k: home)
     from hermes_cli import default_plugins
     waits, real_lock = [], default_plugins.installer_lock
@@ -319,7 +325,7 @@ def test_a_gateway_start_waits_one_bounded_budget_for_another_installer(standin,
     monkeypatch.setattr(default_plugins, "installer_lock", counted_lock)
     held = tmp_path / "held"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "PYTHONPATH"))}
-    env.update(HERMES_HOME=str(home), PYTHONPATH=str(Path(lcm.__file__).parents[1]))
+    env.update(HERMES_HOME=str(home), PYTHONPATH=str(Path(lcm.__file__).parents[2]))
     holder = subprocess.Popen([sys.executable, "-c", _HOLDER, str(held)], env=env)
     try:
         from tests.waiting import wait_until
@@ -372,3 +378,99 @@ def test_catalog_platforms_makes_no_network_fetch_when_lazy_installs_off(tmp_pat
     installed = catalog_platforms.recover_in(home, report=notices.append)
     assert installed == []
     assert any("fluxer-platform" in msg and "hermes plugins install" in msg for msg in notices), notices
+
+
+# A real default-plugins pass over one platform default (argv: name, signals dir): its install holds until
+# the test releases it, then places the tree, as the background install a Docker/Desktop start leaves does.
+_BACKGROUND_DEFAULT = textwrap.dedent("""
+    import sys
+    from pathlib import Path
+    from tests.waiting import wait_until
+    import hermes_cli.plugin_catalog as catalog
+    from hermes_cli import default_plugins
+    from hermes_cli.left_core_migration import migrate as lcm_migrate
+    from hermes_cli.plugin_catalog import entry_from_mapping
+
+    name, signals = sys.argv[1], Path(sys.argv[2])
+    entry = entry_from_mapping({"name": name, "repo": "https://github.com/example/x", "sha": "a" * 40,
+                                "tier": "official", "default": True, "category": "platform",
+                                "capabilities": {"requires_env": [f"{name.upper()}_TOKEN"]}}, name)
+    default_plugins.default_entries = lambda: [entry]
+    catalog.fetch_live_catalog = lambda **kwargs: {"entries": [{}]}
+
+    def install_into(home, consent=None):
+        def install(plugin, discard=None):
+            (signals / "installing").touch()
+            wait_until(lambda: (signals / "release").exists(), timeout=120, what="the test to release the install")
+            (home / "plugins" / plugin).mkdir(parents=True)
+            return {"ok": True}
+        return install
+    lcm_migrate._install_into = install_into
+    default_plugins.install_defaults_all_homes(say=lambda m: None, wait=30)
+""")
+
+
+def _start_busy_installer(tmp_path, home, name, *, default_pass):
+    """Another process holding the installer lock: the background default pass installing *name*, or an
+    installer that is not installing it (the left-core migrator of another start, an update tail)."""
+    from tests.waiting import wait_until
+    signals = tmp_path / "signals"
+    signals.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "PYTHONPATH"))}
+    env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(Path(lcm.__file__).parents[2]),
+               HERMES_DISABLE_LAZY_INSTALLS="0")
+    argv = ([sys.executable, "-c", _BACKGROUND_DEFAULT, name, str(signals)] if default_pass
+            else [sys.executable, "-c", _HOLDER, str(signals / "installing")])
+    holder = subprocess.Popen(argv, env=env)
+    wait_until(lambda: (signals / "installing").exists() or holder.poll() is not None, timeout=60,
+               what="the other installer to hold the lock")
+    assert holder.poll() is None, "the other installer exited before holding the lock"
+    return holder, signals
+
+
+def _gateway_start_notices(path, home, monkeypatch) -> list[str]:
+    """What a gateway start beside that installer tells the user about the platform it could not install."""
+    monkeypatch.setattr(lcm_locks, "_GATEWAY_START_LOCK_WAIT", 1.0, raising=False)
+    if path == "left_core":
+        assert lcm.recover_at_startup(gateway_start=True) == []
+        return lcm.claim_kept_notices()
+    from hermes_cli import catalog_platforms
+    said: list[str] = []
+    assert catalog_platforms.recover_in(home, report=said.append) == []
+    return said
+
+
+@pytest.mark.parametrize("path", ["catalog", "left_core"])
+@pytest.mark.parametrize("default_pass", [True, False], ids=["background-default-pass", "other-installer"])
+def test_a_start_beside_the_background_default_install_says_it_connects_without_a_restart(
+        standin, tmp_path, monkeypatch, path, default_pass):
+    """Docker/Desktop starts the gateway while the platform defaults still install in the background, and the
+    running gateway serves each one as it lands. A start whose profile already has that platform's credentials
+    waited out the installer lock and then said the platform 'retries at the next gateway start': a restart
+    the user did not need. Only an installer that is not installing it keeps that wording."""
+    import hermes_cli.plugin_catalog as catalog
+    from hermes_cli import catalog_platforms, default_plugins
+    from hermes_cli.plugin_catalog import entry_from_mapping
+    home, calls, _ = standin
+    name = "standin" if path == "left_core" else "chatone"
+    (home / ".env").write_text(f"{name.upper()}_TOKEN=t\n", encoding="utf-8")
+    entry = entry_from_mapping({"name": name, "repo": "https://github.com/example/x", "sha": "a" * 40,
+                                "tier": "official", "default": True, "category": "platform",
+                                "capabilities": {"requires_env": [f"{name.upper()}_TOKEN"]}}, name)
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: [entry])
+    monkeypatch.setattr(default_plugins, "default_entries", lambda: [entry])
+    monkeypatch.setattr(catalog_platforms, "_attempted", {})
+    holder, signals = _start_busy_installer(tmp_path, home, name, default_pass=default_pass)
+    try:
+        notices = [n for n in _gateway_start_notices(path, home, monkeypatch) if name in n]
+    finally:
+        (signals / "release").touch()
+        if not default_pass:
+            holder.kill()
+        holder.wait(timeout=120)
+    assert calls == [] and len(notices) == 1, notices
+    if default_pass:
+        assert "installed in the background now" in notices[0] and "no restart" in notices[0], notices
+        assert "next" not in notices[0], notices
+    else:
+        assert "still installing plugins" in notices[0] and "next" in notices[0], notices

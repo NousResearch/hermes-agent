@@ -193,6 +193,38 @@ class TestCapabilityProbe:
         assert "terminal" in joined
         assert "built-in" in joined
 
+    # Discord is a platform core bundles whose ``hermes-discord`` toolset carries its own extras.
+    _DISCORD_TOOLS = ["discord", "discord_admin"]
+
+    def test_platform_plugin_may_declare_its_bundled_platform_tools(self, tmp_path):
+        """A platform plugin taking over a platform core still bundles declares that platform's own
+        ``hermes-<platform>`` tools while it stands down on this core, so the same manifest serves the
+        core that drops the platform. Anything else it declares, or registers, still collides."""
+        manifest = dict(BASE_MANIFEST, name="discord", kind="platform", provides_tools=self._DISCORD_TOOLS)
+        report = validate_plugin_dir(_make_plugin(tmp_path / "ok", manifest=manifest))
+        assert report.ok, report.failures
+
+        foreign = dict(manifest, provides_tools=[*self._DISCORD_TOOLS, "terminal"])
+        report = validate_plugin_dir(_make_plugin(tmp_path / "foreign", manifest=foreign))
+        assert not report.ok
+        assert "terminal" in " ".join(report.failures)
+        assert "discord_admin" not in " ".join(report.failures)
+
+        registers = "def register(ctx):\n    ctx.register_tool('discord_admin', 'x', {}, lambda a: '')\n"
+        report = validate_plugin_dir(_make_plugin(tmp_path / "shadows", manifest=manifest, init_py=registers))
+        assert not report.ok
+        assert "discord_admin" in " ".join(report.failures)
+
+    @pytest.mark.parametrize("manifest", [
+        dict(BASE_MANIFEST, name="discord", provides_tools=["discord_admin"]),  # not a platform plugin
+        dict(BASE_MANIFEST, name="fixture-chat", kind="platform", provides_tools=["discord_admin"]),
+        dict(BASE_MANIFEST, name="telegram", kind="platform", provides_tools=["discord_admin"]),
+    ])
+    def test_other_plugins_declaring_platform_tools_still_collide(self, tmp_path, manifest):
+        report = validate_plugin_dir(_make_plugin(tmp_path, manifest=manifest))
+        assert not report.ok
+        assert "discord_admin" in " ".join(report.failures)
+
     def test_probe_context_returns_get_config_defaults(self, tmp_path):
         """Real PluginContext.get_config yields the default when nothing is configured; the probe must
         too, or every plugin doing ``int(ctx.get_config("timeout", 180))`` fails admission."""

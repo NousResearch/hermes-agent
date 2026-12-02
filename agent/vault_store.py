@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import ipaddress
 import re
 import threading
 import uuid
@@ -139,6 +140,31 @@ def totp_now(seed: str, *, digits: int = 6, period: int = 30, at: Optional[float
     return str(code).zfill(digits)
 
 
+def _serialized_ipv6(host: str) -> str:
+    """An IPv6 host the way a browser serializes it in ``location.origin`` (the URL standard): lowercase
+    hex groups without leading zeros, the first longest run of two or more zero groups as ``::``, and
+    never a dotted IPv4 tail (Python prints IPv4-mapped addresses dotted, a browser does not). So the
+    same address saved as ``[FD00:0DB8:0:0::1]`` and read from the page as ``[fd00:db8::1]`` compare
+    equal. A host that is not an address (a zone id) is kept as given."""
+    try:
+        packed = ipaddress.IPv6Address(host).packed
+    except ValueError:
+        return host
+    groups = [int.from_bytes(packed[i:i + 2], "big") for i in range(0, 16, 2)]
+    start, length, i = -1, 1, 0
+    while i < 8:
+        j = i
+        while j < 8 and groups[j] == 0:
+            j += 1
+        if j - i > length:
+            start, length = i, j - i
+        i = max(j, i + 1)
+    text = [f"{g:x}" for g in groups]
+    if start < 0:
+        return ":".join(text)
+    return ":".join(text[:start]) + "::" + ":".join(text[start + length:])
+
+
 def normalize_origin(url_or_origin: str) -> str:
     """Normalize a URL or origin to ``scheme://host[:port]``.
 
@@ -156,6 +182,11 @@ def normalize_origin(url_or_origin: str) -> str:
     host = (parts.hostname or "").lower()
     if not scheme or not host:
         raise VaultError(f"could not parse origin from {value!r}")
+    if ":" in host:
+        # urlsplit().hostname strips IPv6 brackets; a bare host like
+        # http://fd00:db8::1 is not a serialized origin and never matches
+        # the browser's location.origin, so put the brackets back.
+        host = f"[{_serialized_ipv6(host)}]"
     try:
         port = parts.port
     except ValueError as exc:

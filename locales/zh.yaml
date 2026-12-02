@@ -135,13 +135,13 @@ gateway:
     branched_thread_many: "⑂ 已在新话题中分支到 **{title}**（已复制 {count} 条消息）\n话题：{thread}\n原始：`{parent}` — 本聊天保持在原会话\n分支：`{new}`\n使用 `/branch --here` 可在本聊天中分支。"
     thread_fallback: "此处无法创建话题，因此分支替换了本聊天的会话。"
   commands:
-    usage: "用法：`/commands [page]`"
+    usage: "用法：`/help [page]`"
     skill_header: "⚡ **技能命令**："
     default_desc: "技能命令"
     none: "没有可用的命令。"
     header: "📚 **命令**（共 {total} 个，第 {page}/{total_pages} 页）"
-    nav_prev: "`/commands {page}` ← 上一页"
-    nav_next: "下一页 → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← 上一页"
+    nav_next: "下一页 → `/{command} {page}`"
     out_of_range: "_（请求的第 {requested} 页超出范围，显示第 {page} 页。）_"
   compress:
     not_enough: "对话内容不足，无法压缩（至少需要 4 条消息）。"
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes 命令**\n"
     skill_header: "\n⚡ **技能命令**（{count} 个活跃）："
-    more_use_commands: "\n... 还有 {count} 个。使用 `/commands` 查看完整分页列表。"
+    more_use_commands: "\n... 还有 {count} 个。使用 `/help 1` 查看完整分页列表。"
   insights:
     invalid_days: "无效的 --days 值：{value}"
     error: "生成洞察时出错：{error}"
@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_……（还有 {count} 行）_"
     block: "💭 **推理：**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 已取消 /reload-mcp。MCP 工具未更改。"
-    always_followup: "ℹ️ 后续 `/reload-mcp` 调用将不再确认。可在 `config.yaml` 中将 `approvals.mcp_reload_confirm: true` 重新启用。"
-    confirm_prompt: "⚠️ **确认 /reload-mcp**\n\n重新加载 MCP 服务器会为本会话重建工具集，并**使提供方提示词缓存失效** — 下一条消息将重新发送完整输入令牌。在长上下文或高推理模型上，这可能开销较大。\n\n请选择：\n• **批准一次** — 立即重新加载\n• **始终批准** — 立即重新加载并永久静默此提示\n• **取消** — 保持 MCP 工具不变\n\n_文本备用：回复 `/approve`、`/always` 或 `/cancel`。_"
+    cancelled: "🟡 已取消 /reload mcp。MCP 工具未更改。"
+    always_followup: "ℹ️ 后续 `/reload mcp` 调用将不再确认。可在 `config.yaml` 中将 `approvals.mcp_reload_confirm: true` 重新启用。"
+    confirm_prompt: "⚠️ **确认 /reload mcp**\n\n重新加载 MCP 服务器会为本会话重建工具集，并**使提供方提示词缓存失效** — 下一条消息将重新发送完整输入令牌。在长上下文或高推理模型上，这可能开销较大。\n\n请选择：\n• **批准一次** — 立即重新加载\n• **始终批准** — 立即重新加载并永久静默此提示\n• **取消** — 保持 MCP 工具不变\n\n_文本备用：回复 `/approve`、`/always` 或 `/cancel`。_"
     header: "🔄 **MCP 服务器已重新加载**\n"
     reconnected: "♻️ 已重新连接：{names}"
     added: "➕ 已添加：{names}"
@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n……还有 {count} 个"
     untracked_label: "**未跟踪：**"
     truncated_note: "\n……（已截断——共 {lines} 行；用 /diff --stat 查看摘要）"
+  mute:
+    unmuted: "🔊 已取消静音 — 我又在听了。"
+    usage: "用法：`/mute [duration]` — 例如 `/mute`, `/mute 30m`, `/mute 2h`。"
+    muted_timed: "🔇 已静音 {remaining}。在此之前我会忽略此聊天中的消息 — 斜杠命令仍然可用，`/mute` 可提前解除。"
+    muted_indefinite: "🔇 已静音。在你发送 `/mute` 之前，我会忽略此聊天中的消息 — 斜杠命令仍然可用。"
   set_home:
     save_failed: "无法保存主频道：{error}"
     success: "✅ 主频道已设置为 **{name}**（ID：{chat_id}）。\n定时任务和跨平台消息将发送到此处。"
@@ -479,6 +484,7 @@ gateway:
     stopped: "⚡ 已停止。你可以继续此会话。"
     no_active: "没有可停止的活跃任务。"
     force_stopped_pending: "⚡ 已强制停止。代理仍在启动中——会话已解锁。"
+    processes_stopped: "同时停止了此聊天启动的 {count} 个后台进程。"
   title:
     db_unavailable: "会话数据库不可用。"
     warn_prefix: "⚠️ {error}"
@@ -559,6 +565,9 @@ gateway:
     label_cost_included: "费用：已包含"
     label_context: "上下文：{used} / {total}（{pct}%）"
     label_compressions: "压缩次数：{count}"
+    label_prompt_cache: "提示缓存：{state}"
+    cache_live: "有效，剩余 {remaining}（至 {until}）"
+    cache_cold: "已失效（下一条消息将重新处理完整提示）"
     breakdown_header: "🧩 **上下文明细** _(估算)_"
     breakdown_line: "• {label}：约 {count} ({pct}%)"
     breakdown_cat_system_prompt: "系统提示词"
@@ -587,6 +596,7 @@ gateway:
     mode_log: "⚙️ 工具进度：**LOG** — 聊天中保持静默；工具调用写入 ~/.hermes/logs/tool_calls.log。"
     saved_suffix: "_（已为 **{platform}** 保存 — 下一条消息生效）_"
     save_failed: "_（无法保存到配置：{error}）_"
+    usage: "用法：`/verbose` 循环切换工具进度显示；`/verbose {modes}` 直接设置。"
   voice:
     enabled_voice_only: "语音模式已启用。\n当你发送语音消息时，我会用语音回复。\n使用 /voice tts 让所有消息都收到语音回复。"
     disabled_text: "语音模式已禁用。仅文本回复。"
@@ -831,7 +841,7 @@ gateway:
     no_command: "快捷命令 '/{command}' 未定义要执行的命令。"
     unsupported_type: "快捷命令 '/{command}' 的类型不受支持（支持：'exec'、'alias'）。"
     no_target: "快捷命令 '/{command}' 未定义目标。"
-  unknown_command: "未知命令 `/{command}`。输入 /commands 查看可用命令，或去掉开头的斜杠重新发送，以作为普通消息处理。"
+  unknown_command: "未知命令 `/{command}`。输入 /help 查看可用命令，或去掉开头的斜杠重新发送，以作为普通消息处理。"
   session:
     auto_reset_notice: "◐ 会话在停止后已重置。对话历史已清空。\n用 /resume 浏览并恢复之前的会话。\n"
     auto_reset_context_exhausted: "\n\n🔄 会话已自动重置——对话超出了最大上下文大小，且无法进一步压缩。你的下一条消息将开始一个新会话。"
@@ -885,6 +895,8 @@ gateway:
     db_fts_corrupt: "⚠️ 会话数据库报告了仅限于搜索索引（FTS5）的损坏错误；消息表未受损。修复前消息可能无法持久化：请运行 `hermes {profile_arg}doctor --fix`，然后重启网关。除非 `hermes {profile_arg}doctor` 确认存在损坏，否则不要运行恢复工具或还原备份。"
     db_then_restart: "{action} 然后执行 `hermes {profile_arg}gateway restart`。"
     db_unavailable: "⚠️ 会话数据库不可用——消息可能无法保存，/resume 将为空。原因：{cause}。{action}"
+  nous_grant:
+    expiring: "⚠️ 此网关的 Nous Portal 登录将于 {when} 过期（约 {days} 天后）。之后，这里的 Nous 模型和 Tool Gateway 工具将无法使用。如需续期，请私信我发送 /login，或在主机上运行 `hermes auth add nous --type oauth`。"
   cron_store:
     unwritable: "⚠️ Cron 存储 {store} 自 {since} 起无法写入（{error}）。在恢复可写之前，计划任务将被跳过。修复方法：{fix}。"
     recovered: "✅ Cron 存储 {store} 已恢复可写；跳过了 {skipped} 次运行，每个任务将补跑一次。"
@@ -896,19 +908,19 @@ gateway:
     tier_admin: "级别：**管理员**\n斜杠命令：全部可用"
     tier_user: "级别：普通用户\n你可以运行的斜杠命令：{commands}"
   platform:
-    usage: "用法：/platform <list|pause|resume> [name]\n  /platform list——显示平台状态\n  /platform pause <name>——停止重试出错的平台\n  /platform resume <name>——将已暂停的平台重新加入队列"
+    usage: "用法：/platforms <list|pause|resume> [name]\n  /platforms list——显示平台状态\n  /platforms pause <name>——停止重试出错的平台\n  /platforms resume <name>——将已暂停的平台重新加入队列"
     header: "**网关平台**"
     connected: "已连接：{platforms}"
     reason_default: "已暂停"
-    reason_manual: "通过 /platform pause 暂停"
-    item_paused: "  · {name}——已暂停（{reason}）。用 `/platform resume {name}` 恢复。"
+    reason_manual: "通过 /platforms pause 暂停"
+    item_paused: "  · {name}——已暂停（{reason}）。用 `/platforms resume {name}` 恢复。"
     item_retrying: "  · {name}——重试中（第 {attempts} 次）"
     none_failed: "失败/已暂停：（无）"
-    usage_action: "用法：/platform {action} <name>"
+    usage_action: "用法：/platforms {action} <name>"
     unknown: "未知平台：{name}"
     not_queued_pause: "{name} 不在重试队列中（它已连接或未启用）。"
     already_paused: "{name} 已处于暂停状态。"
-    paused: "✓ {name} 已暂停。用 `/platform resume {name}` 恢复，或用 `hermes gateway restart` 重置。"
+    paused: "✓ {name} 已暂停。用 `/platforms resume {name}` 恢复，或用 `hermes gateway restart` 重置。"
     not_queued_resume: "{name} 不在重试队列中——无需恢复。"
     already_retrying: "{name} 已在重试中——无需恢复。"
     resumed: "✓ {name} 已恢复——将在下一次监视器轮询时重试。"
@@ -927,18 +939,6 @@ gateway:
     unknown_subcommand: "未知的 /memory 子命令。可用：pending、approve <id>、reject <id>、approval <on|off>。"
   approvals:
     admin_only: "只有网关管理员才能更改持久化的审批模式。"
-  heartbeat:
-    unavailable: "心跳不可用（没有会话）。"
-    paused: "⏸ 心跳已暂停：{prompt}"
-    none_set: "未设置心跳。"
-    no_resume: "没有可恢复的心跳。"
-    resumed: "▶ 心跳已恢复（每 {interval}）：{prompt}"
-    cleared: "✓ 心跳已清除。"
-    usage: "用法：/heartbeat every <间隔> <提示词>  （例如 /heartbeat every 10m 检查 CI）\n其他：/heartbeat status | pause | resume | clear"
-    interval_too_small: "间隔太短——最小为 {min_seconds} 秒。"
-    prompt_required: "用法：/heartbeat every <间隔> <提示词>——提示词不能为空。"
-    invalid_prefix: "无效的心跳"
-    set: "♥ 心跳已设置（每 {interval}）：{prompt}\n只要此会话空闲且间隔已到，就会作为普通回合触发。仅在网关运行期间有效——持久化调度请使用 `hermes cron`。"
   refine:
     unavailable: "精炼不可用（没有会话）。"
     nothing_yet: "暂无可精炼的内容——请先发送一条消息。"
@@ -952,8 +952,8 @@ gateway:
     start_failed: "/review 启动失败：{error}"
   subgoal:
     no_goal: "没有活跃的目标。用 /goal <文本> 设置一个。"
-    usage_remove: "用法：/subgoal remove <n>"
-    remove_not_int: "/subgoal remove：<n> 必须是整数（从 1 开始的序号）。"
+    usage_remove: "用法：/goal remove <n>"
+    remove_not_int: "/goal remove：<n> 必须是整数（从 1 开始的序号）。"
     removed: "✓ 已移除子目标 {index}：{text}"
     cleared_one: "✓ 已清除 {count} 个子目标。"
     cleared_other: "✓ 已清除 {count} 个子目标。"
@@ -970,7 +970,12 @@ gateway:
     complete: "导出完成。"
     failed: "导出会话出错：{error}"
   sessions:
-    usage_search: "用法：`/sessions search <查询词>`"
+    usage_search: "用法：`/resume search <查询词>`"
+    listing_empty: "未找到会话。\n使用 `/title 我的会话` 为此聊天命名，或使用 `/resume full` 包含未命名的会话。"
+    listing_current: "（当前）"
+    listing_footer_pick: "恢复：`{command} 1`（上方的编号）、`/resume <标题>` 或 `/resume <会话 ID>`。"
+    listing_footer_ids: "恢复：`/resume <标题>` 或 `/resume <会话 ID>`。"
+    listing_footer_more: "更多：`/resume all`、`/resume full`、`/resume search <查询词>`。"
     all_requires_admin: "_注意：`all`（跨聊天列表）需要配置管理员；当前仅显示本聊天的会话。_"
     title_matching: "匹配“{query}”的会话"
     title_all: "会话"
@@ -978,6 +983,10 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ 无法加载配置：{error}"
   topup:
+    billing_usage: "用法：/billing [topup|upgrade]"
+    upgrade_link: "在门户更改套餐：{url}"
+    billing_unreachable: "无法连接账单服务 — 请检查网络连接后重试。"
+    team_account: "此账户属于 {org}。团队共用同一份余额 · 使用 /billing topup 添加资金。"
     header: "💳 **Nous 余额**"
     portal_link: "在门户管理账单：{url}"
     hint: "在浏览器中充值并管理账单——之后余额会在此处更新。"
@@ -1022,8 +1031,6 @@ platform:
       video_failed: "⚠️ 无法发送视频附件。"
       file_failed: "⚠️ 无法发送文件附件（{name}）。"
       attachment_failed: "⚠️ 无法发送附件。"
-  weixin:
-    voice_as_attachment: "[语音消息作为附件]"
   signal:
     batch_pacing_notice: "（还有更多图片——因 Signal 速率限制暂停约 {wait}，批次 {batch}/{total}。）"
     wait_seconds: "{count} 秒"
@@ -1146,6 +1153,8 @@ platform:
         description: "查看可用命令"
       insights:
         arg_days: "要分析的天数（默认：7）"
+      reload:
+        arg_target: "要重新加载的内容"
       reload_skills:
         description: "重新扫描 ~/.hermes/skills/ 以发现新增或移除的技能"
       voice:
@@ -1408,34 +1417,6 @@ platform:
     reaction:
       unauthorized: "只有已授权的 Matrix 用户才能使用这些控件。"
       not_requester: "只有发起此操作的用户才能使用这些控件。"
-  feishu:
-    clarify:
-      title: "Hermes 需要你的输入"
-      other: "✏️ 其他（输入回答）"
-      awaiting_typed: "等待 {user} 输入回答…"
-    picker:
-      apply_error: "应用所选项时出错：{error}"
-    approval:
-      action_session: "本会话"
-      action_always: "始终"
-      resolved_once: "已批准一次"
-      resolved_session: "已批准本会话"
-      resolved_always: "已永久批准"
-      resolved_deny: "已拒绝"
-      resolved_fallback: "已处理"
-      resolved_by_user: "{icon} **{label}**（由 {user}）"
-    update_prompt:
-      title: "☤ 更新需要你的输入"
-      default_hint: "\n\n默认值：`{default}`"
-      answer_yes: "✓ 是"
-      answer_no: "✗ 否"
-      word_yes: "是"
-      word_no: "否"
-      answered_title: "{icon} 更新提示已回答：{answer}"
-      answered_by: "由 **{user}** 回答"
-    media:
-      gif_downgraded: "[GIF 已降级为文件]"
-      gif_downgraded_caption: "[GIF 已降级为文件]\n{caption}"
   google_chat:
     clarify:
       other_button: "其他 / 输入答案"
@@ -1493,21 +1474,9 @@ platform:
       expired: "该请求已过期——请重新发送你的消息。"
     standalone:
       attachments_not_deliverable: "[已生成 {count} 个附件；无法从定时任务中发送]"
-  wecom:
-    media:
-      kind_image: "图片"
-      kind_video: "视频"
-      kind_voice: "语音"
-      file_too_large: "文件大小 {size_mb}MB 超过了企业微信允许的最大限制 20MB，无法发送。请尝试压缩文件或减小文件大小。"
-      voice_format_downgraded: "语音格式 {content_type} 不支持，企微仅支持 AMR 格式，已转为文件格式发送"
-      size_downgraded: "{label}大小 {size_mb}MB 超过 {cap} 限制，已转为文件格式发送"
   email:
     image_line: "图片：{url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔思考中"
-      done: "🥳完成"
   irc:
     quit_message: "Hermes Agent 正在关闭"
     standalone_quit: "已送达"
@@ -1518,6 +1487,11 @@ platform:
     prompt_other: "✏️ 其他（输入回答）"
     prompt_expired: ⌛ 该提示已不再等待回答。请以普通消息发送您的回复。
 slash:
+  folded:
+    goal-add: "为当前目标添加或管理附加标准"
+    model-runtime: "为 OpenAI/Codex 模型开关 codex app-server 运行时"
+    status-egress: "显示 Docker 出站代理状态"
+    help-pages: "浏览全部命令与技能（分页）"
   rewind:
     description: "回溯到之前的提示以编辑并重新发送,或从该处分叉 (Esc Esc)"
   approve:
@@ -1584,14 +1558,8 @@ slash:
     description: "压缩对话上下文（加上 'here [N]' 可保留最近 N 个回合；--preview 预览效果）"
   rollback:
     description: "列出或恢复文件系统检查点（恢复时保留你的手动修改；--all 强制覆盖）"
-  snapshot:
-    description: "创建或恢复 Hermes 配置/状态的快照"
-  export:
-    description: "将配置档（配置、技能、主题）导出为可分享的归档"
-  import:
-    description: "将分享的配置档归档导入为新配置档"
   stop:
-    description: "终止所有正在运行的后台进程"
+    description: "中断正在运行的回合，并停止此会话的后台子代理和进程"
   discard:
     description: "丢弃 Hermes 重启时丢失的回合，让此聊天的队列继续运行"
   pause:
@@ -1610,8 +1578,6 @@ slash:
     description: "在下一次工具调用后插入一条消息，不打断执行"
   goal:
     description: "设定一个长期目标，Hermes 会跨回合持续推进直到达成"
-  heartbeat:
-    description: "设置一条周期性提示词，在空闲时重新进入此会话"
   refine:
     description: "立即回顾本次对话，并将经验保存到记忆/技能"
   review:
@@ -1622,12 +1588,8 @@ slash:
     description: "将 markdown 实施计划写入 .hermes/plans/，不执行任何操作"
   moa:
     description: "用默认的 Mixture of Agents 预设运行一条提示词，然后恢复你的模型"
-  subgoal:
-    description: "为当前目标添加或管理附加标准"
   status:
     description: "显示会话、模型、token 与上下文信息"
-  egress:
-    description: "显示 Docker 出站代理状态"
   context:
     description: "显示详细的上下文窗口视图：用量仪表、分类占比、压缩统计与吞吐量"
   whoami:
@@ -1640,22 +1602,16 @@ slash:
     description: "显示当前配置"
   model:
     description: "切换模型（仅限本会话；--global 持久保存）"
-  codex-runtime:
-    description: "为 OpenAI/Codex 模型开关 codex app-server 运行时"
   personality:
     description: "设置预定义人格"
   statusbar:
     description: "开关上下文/模型状态栏"
-  battery:
-    description: "开关状态栏中的彩色电量指示器"
   timestamps:
     description: "开关消息和 /history 中的 [HH:MM] 时间戳"
   diff:
     description: "显示工作目录中的 git 变更"
   verbose:
     description: "循环切换工具进度显示：off -> new -> all -> verbose"
-  focus:
-    description: "开关专注视图 — 只显示你的提示词和最终回复"
   footer:
     description: "开关最终回复中的网关运行时元数据页脚"
   yolo:
@@ -1668,8 +1624,6 @@ slash:
     description: "快速模式 — OpenAI Priority Processing / Anthropic Fast Mode（normal/fast/auto/cold）"
   skin:
     description: "显示或更换显示主题"
-  indicator:
-    description: "选择 TUI 忙碌指示器样式"
   voice:
     description: "开关语音模式"
   wake:
@@ -1688,8 +1642,6 @@ slash:
     description: "列出技能包（为多个技能提供 /<name> 别名）"
   pet:
     description: "开关或领养 petdex 吉祥物（/pet、/pet list、/pet <slug>）"
-  hatch:
-    description: "根据描述生成一只新的 petdex 宠物"
   learn:
     description: "从你描述的任何内容学习可复用技能（目录、URL、本次聊天、笔记）"
   init:
@@ -1705,17 +1657,11 @@ slash:
   kanban:
     description: "多配置档协作看板（任务、链接、评论）"
   reload:
-    description: "将 .env 变量重新加载到运行中的会话"
-  reload-mcp:
-    description: "从配置重新加载 MCP 服务器"
-  reload-skills:
-    description: "重新扫描 ~/.hermes/skills/ 以发现新安装或已移除的技能"
+    description: "重新加载 .env、MCP 服务器（mcp）或技能（skills）"
   browser:
     description: "通过 CDP 将浏览器工具接入你正在运行的 Chromium 系浏览器"
   plugins:
     description: "列出已安装的插件及其状态"
-  commands:
-    description: "浏览全部命令与技能（分页）"
   help:
     description: "显示可用命令（/help skills 列出技能命令，/help <text> 过滤）"
   palette:
@@ -1724,16 +1670,14 @@ slash:
     description: "等待活跃运行结束后平滑重启网关"
   usage:
     description: "显示 token 用量与速率限制；`reset` 兑换已存下的 Codex 限额重置"
-  subscription:
-    description: "查看你的 Nous 套餐并在浏览器中更改"
   login:
     description: "使用 Nous 账号登录（保留你的连接器）"
-  topup:
-    description: "显示你的 Nous 余额并在门户中管理账单"
+  backup:
+    description: "状态快照与可分享的配置档归档 (snapshot, export, import)"
+  billing:
+    description: "你的 Nous 余额与套餐；`topup` 充值额度，`upgrade` 更改套餐"
   platforms:
-    description: "显示网关/消息平台状态"
-  platform:
-    description: "暂停、恢复或列出出错的网关平台"
+    description: "显示消息平台状态；暂停或恢复失败平台的重新连接"
   copy:
     description: "将最后一条助手回复复制到剪贴板"
   paste:
@@ -1777,6 +1721,7 @@ cli:
     placeholder_busy_interrupt: "输入以改变本轮方向 · Tab 排到之后"
     placeholder_busy_queue: "输入以排队一条本轮结束后的消息"
   billing:
+    subcommand_usage: "用法：/billing [topup|upgrade]"
     load_failed: "{label}：{error}"
     load_failed_label: "无法加载账单信息"
     not_logged_in: "尚未登录 Nous Portal。"
@@ -1809,9 +1754,9 @@ cli:
     plan_free: "免费版"
     renews_suffix: " · {date} 续费"
     plan_line: "套餐：{plan}{renews}"
-    free_models_only_hint: "> 免费版 · 仅可使用免费模型。运行 /subscription 以使用付费模型。"
-    low_balance_usage: "! 余额不足 · 剩余 {amount}。请运行 /topup 或 /subscription。"
-    usage_cta: "运行 /subscription 更换套餐 · /topup 为余额充值"
+    free_models_only_hint: "> 免费版 · 仅可使用免费模型。运行 /billing upgrade 以使用付费模型。"
+    low_balance_usage: "! 余额不足 · 剩余 {amount}。请运行 /billing topup 或 /billing upgrade。"
+    usage_cta: "运行 /billing upgrade 更换套餐 · /billing topup 为余额充值"
     choice_cancel: "取消"
     choice_back: "返回"
     choice_go_back: "返回上一级"
@@ -1911,16 +1856,16 @@ cli:
     monthly_cap_reached: "🔴 已达到月度消费上限。"
     try_again_in_min: " （约 {minutes} 分钟后重试）"
     too_many_charges: "🟡 当前扣款请求过多{mins}。这不是支付失败。"
-    remote_spending_needs_approval: "🔴 远程消费需要批准——运行 /topup 允许后重试。"
+    remote_spending_needs_approval: "🔴 远程消费需要批准——运行 /billing topup 允许后重试。"
     your_topup: "你的充值"
     charge_stepup_explain: "要从此终端扣款，需先允许一次远程消费。它会打开浏览器进行授权，之后 {amount} 会在这里继续。"
     charge_stepup_noninteractive: "运行 `hermes portal` 并允许远程消费，然后重试。"
-    charge_stepup_declined: "未扣款。想允许远程消费时，运行 /topup 即可。"
+    charge_stepup_declined: "未扣款。想允许远程消费时，运行 /billing topup 即可。"
     charge_stepup_not_granted: "无法允许远程消费——需要组织管理员或所有者批准。你的银行卡未被扣款。"
-    allowed_but_org_off: "此终端已允许远程消费，但此组织仍处于关闭状态。账单管理员可在门户的 Hermes Agent 页面开启，然后再运行 /topup。"
+    allowed_but_org_off: "此终端已允许远程消费，但此组织仍处于关闭状态。账单管理员可在门户的 Hermes Agent 页面开启，然后再运行 /billing topup。"
     allowed_no_card: "已允许远程消费——但尚未绑定银行卡。"
     topup_on_portal_to_continue: "请在门户上充值并管理账单以继续。"
-    allowed_run_topup: "已允许远程消费。运行 /topup 继续。"
+    allowed_run_topup: "已允许远程消费。运行 /billing topup 继续。"
     choice_resume_topup: "恢复 {amount} 充值"
     desc_resume_topup: "完成被搁置的购买"
     resume_topup_title: "恢复你的充值"
@@ -1958,7 +1903,7 @@ cli:
     load_failed_label: "无法加载订阅信息"
     team_header: "团队订阅"
     a_team_org: "一个团队组织"
-    team_connected: "此终端已连接到 {org}。团队使用共享余额 · 使用 /topup 添加资金。"
+    team_connected: "此终端已连接到 {org}。团队使用共享余额 · 使用 /billing topup 添加资金。"
     personal_note: "个人订阅属于你的个人账户。"
     your_plan: "你的套餐"
     cancels: "取消"
@@ -1979,7 +1924,7 @@ cli:
     low_balance: "! 余额不足 · 剩余 {amount}。请在运行中途被截断前充值或升级。"
     plan_changes_need_admin: "更换套餐需要组织管理员/所有者权限。"
     manage_url_line: "管理你的订阅：{url}"
-    open_then_rerun: "在浏览器中打开，然后重新运行 /subscription。"
+    open_then_rerun: "在浏览器中打开，然后重新运行 /billing upgrade。"
     start_subscription: "开通订阅"
     choose_plan: "选择套餐"
     start_opens_portal: "开通订阅会打开门户以添加你的银行卡。"
@@ -1988,7 +1933,7 @@ cli:
     cancelled_no_plan_started: "🟡 已取消。未开通任何套餐。"
     opening_portal_to_start: "正在打开门户以开通 {plan}…"
     open_url_to_start: "打开此链接以开通 {plan}：{url}"
-    finish_in_browser: "在浏览器中完成，然后重新运行 /subscription。"
+    finish_in_browser: "在浏览器中完成，然后重新运行 /billing upgrade。"
     manage_your_subscription: "管理你的订阅"
     desc_open_subscription_page: "在浏览器中打开订阅页面"
     choice_copy_link: "复制链接"
@@ -2044,14 +1989,14 @@ cli:
     pending_scheduled: "已计划——你的套餐今天不会变更。你将保留至本计费周期结束，然后自动切换。"
     pending_cancel_scheduled: "已计划——你的套餐将持续有效至本计费周期结束，然后取消。今天没有任何变化。"
     pending_resumed: "已撤销——你将继续使用当前套餐。"
-    rerun_to_review: "可随时重新运行 /subscription 查看。"
+    rerun_to_review: "可随时重新运行 /billing upgrade 查看。"
     stepup_explain: "要从终端更换套餐，需先允许一次远程消费。它会打开浏览器进行授权，之后你的变更会在这里继续。"
-    stepup_noninteractive: "运行 `hermes portal` 并允许远程消费，然后重新运行 /subscription。"
+    stepup_noninteractive: "运行 `hermes portal` 并允许远程消费，然后重新运行 /billing upgrade。"
     stepup_declined: "未做任何变更。准备好后再允许远程消费即可。"
     stepup_not_granted: "无法允许远程消费——需要组织管理员或所有者为此组织批准。"
     remote_spending_not_allowed_yet: "🟡 尚未允许远程消费。请先允许，然后重试。"
     upgrade_ambiguous: "🟡 无法确认升级结果——你的银行卡可能已被扣款，也可能没有。"
-    rerun_to_check_plan: "重试前请重新运行 /subscription 检查你的套餐。"
+    rerun_to_check_plan: "重试前请重新运行 /billing upgrade 检查你的套餐。"
   model:
     switched: "✓ 已切换模型：{model}"
     acting_model: "实际运行模型（按此计费）：{model}"
@@ -2422,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "sudo 密码"
     sudo_timeout: "⏱ 超时——不使用 sudo 继续"
-    sudo_received: "✓ 已收到密码（本会话内缓存）"
+    sudo_received: "✓ 已收到密码（保存在内存中，本会话内传给 sudo，而不是模型；命令输出仍会发送给模型）"
     sudo_skipped: "⏭ 已跳过"
     bell_unlock: "解锁 {name}"
     stays_locked: "⏭ {name} 保持锁定"
@@ -2505,6 +2450,9 @@ cli:
     invalid_count: "(._.) 无效的数量 {value}——请使用 /undo 或 /undo N。"
     removes_last_exchange: "这将从历史中删除最近一轮用户/助手对话。"
     removes_last_turns: "这将从历史中删除最近 {count} 个用户回合。"
+  viewer_turn:
+    continued_on: "── 在 {surface} 继续 ──"
+    continued_elsewhere: "── 在其他地方继续 ──"
   resume:
     tool_calls_one: "[{count} 次工具调用：{names}]"
     tool_calls_other: "[{count} 次工具调用：{names}]"
@@ -2570,7 +2518,7 @@ cli:
     delivering_leftover_steer: "⏩ 将剩余的 /steer 作为下一回合送达：'{preview}'"
     reasoning_label: "推理"
     reasoning_more_lines: "...（还有 {count} 行——输入 /reasoning full 查看全部）"
-    billing_cta_nous: "运行 [bold]/topup[/] 充值额度，或 [bold]/subscription[/] 更换套餐。"
+    billing_cta_nous: "运行 [bold]/billing topup[/] 充值额度，或 [bold]/billing upgrade[/] 更换套餐。"
     billing_cta_provider: "通过 {provider} 添加额度"
     your_provider: "你的提供方"
     billing_cta_switch: "或使用 [bold]/model <model> --provider <provider>[/] 切换提供方。"
@@ -2664,7 +2612,7 @@ cli:
     battery_none_nothing_shown: "未检测到电池，此处不会显示任何内容"
     battery_currently: " — 当前 {reading}"
     battery_state: "电池指示器{state}{detail}"
-    battery_usage: "用法：/battery [on|off|status]"
+    battery_usage: "用法：/statusbar battery [on|off|status]"
     battery_on: "电池指示器已开启{detail}"
     battery_off: "电池指示器已关闭"
     latency_label: "{value}s"
@@ -2682,6 +2630,8 @@ cli:
     ctx_fallback: " 默认值"
     ctx_unknown: "上下文 --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● 有效"
+    cache_cold: "○ 失效"
     stash_header_one: "📌 暂存（{count} 项）"
     stash_header_other: "📌 暂存（{count} 项）"
     stash_footer: "↑↓ Enter=恢复  D=删除  Esc"
@@ -2767,7 +2717,7 @@ cli:
       valid_scope: "范围：        默认仅本会话，加 --global 可持久保存"
       effort_set: "✓ 推理强度已设为 '{effort}' {scope}"
     indicator:
-      usage: "用法：/indicator [{styles}]"
+      usage: "用法：/statusbar indicator [{styles}]"
       status: "忙碌指示器样式：{style}"
       unknown_style: "(._.) 未知的指示器样式：{arg}"
       label: "忙碌指示器样式"
@@ -2787,7 +2737,7 @@ cli:
       progress_save: "┊ 正在保存…"
       progress_drawing: "┊ 正在绘制 {state}…"
       describe_prompt: "(o_o) 描述你的宠物： "
-      usage: "(o_o) 用法：/hatch <描述>  （例如 /hatch a tiny cyber fox）"
+      usage: "(o_o) 用法：/pet hatch <描述>  （例如 /pet hatch a tiny cyber fox）"
       default_name: "宠物"
       designing: "(o_o) 正在设计 '{concept}'…（需要约一分钟的图像模型调用）"
       base_failed: "(x_x) 无法生成基础形象：{error}"
@@ -2827,9 +2777,9 @@ cli:
       chat_turn_undone: "已撤销聊天回合，以匹配恢复后的文件状态。"
     snapshot:
       unknown_subcommand: "未知子命令：{subcommand}"
-      usage: "用法：/snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "用法：/backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "还没有状态快照。"
-      create_hint: "创建一个：/snapshot create [label]"
+      create_hint: "创建一个：/backup snapshot create [label]"
       list_header: "状态快照（{dir}/state-snapshots/）："
       col_num: "#"
       col_id: "ID"
@@ -2838,21 +2788,21 @@ cli:
       col_label: "标签"
       created: "快照已创建：{snapshot_id}"
       nothing_to_snapshot: "未找到可快照的状态文件。"
-      usage_restore: "用法：/snapshot restore <snapshot-id>"
+      usage_restore: "用法：/backup snapshot restore <snapshot-id>"
       most_recent: "最近一个：{snapshot_id}"
       invalid_number: "快照编号无效。请使用 1-{max}。"
       restored: "已从 {snapshot_id} 恢复状态"
       restart_recommended: "建议重启网关/控制台进程，以加载 state.db 的更改。"
       not_found: "未找到快照：{snapshot_id}"
       restore_incomplete: "快照 {snapshot_id} 未完全恢复：部分文件被拒绝（请查看日志）"
-      usage_prune: "用法：/snapshot prune [保留数量]"
+      usage_prune: "用法：/backup snapshot prune [保留数量]"
       pruned: "已清理 {deleted} 个旧快照（保留 {keep} 个）。"
     export:
-      usage: "用法：/export [profile] [-o output.tar.gz]"
+      usage: "用法：/backup export [profile] [-o output.tar.gz]"
       exported: "✓ 已将 '{name}' 导出到 {path}"
-      share_hint: "分享方式：对方运行 /import 或 `hermes profile import <archive>`。"
+      share_hint: "分享方式：对方运行 /backup import 或 `hermes profile import <archive>`。"
     import:
-      usage: "用法：/import <archive.tar.gz> [--name <name>]"
+      usage: "用法：/backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 已导入配置档 '{name}' 到 {path}"
       wrapper_created: "已创建包装脚本：{path}"
       use_it: "使用方式：hermes -p {name}"
@@ -2938,7 +2888,7 @@ cli:
       resumed_other: "↻ 已恢复会话 {session_id}{title}（{count} 条用户消息，共 {total} 条）"
       resumed_empty: "↻ 已恢复会话 {session_id}{title} — 没有消息，重新开始。"
       not_found: "未找到会话：{target}"
-      not_found_hint: "使用 /sessions 或 `hermes sessions list` 查看可用会话。"
+      not_found_hint: "使用 /resume 或 `hermes sessions list` 查看可用会话。"
       compressed_redirect: "会话 {session_id} 已被压缩为 {resolved_id}；正在带着你的转录恢复其后继会话。"
     sessions:
       none_yet: "(._.) 还没有历史会话。"
@@ -3115,20 +3065,6 @@ cli:
       remote_gateway: "/browser connect 和 /browser disconnect 管理网关主机上的 Chromium 系浏览器 — 仅在连接到本地网关时可用。"
       checking: "正在检查 {url} 的 Chromium 系浏览器远程调试..."
       status_gateway_default: "🌐 浏览器：网关的默认浏览器后端（无实时 CDP 连接）"
-    heartbeat:
-      label: "心跳"
-      paused: "⏸ 心跳已暂停：{prompt}"
-      none_set: "未设置心跳。"
-      none_to_resume: "没有可恢复的心跳。"
-      resumed: "▶ 心跳已恢复（每 {interval}）：{prompt}"
-      cleared: "✓ 心跳已清除。"
-      usage: "用法：/heartbeat every <interval> <prompt>   （例如 /heartbeat every 10m 检查 CI）"
-      usage_also: "另有：/heartbeat status | pause | resume | clear"
-      interval_too_small: "间隔太短——最小为 {min_seconds} 秒。"
-      prompt_required: "用法：/heartbeat every <interval> <prompt>——必须提供提示词。"
-      invalid_label: "无效心跳"
-      set: "♥ 心跳已设置（每 {interval}）：{prompt}"
-      set_note: "会话空闲且间隔已到时，作为普通回合触发。使用 /heartbeat pause | resume | clear 进行管理；仅在当前 Hermes 进程运行期间有效——如需持久化的计划任务，请使用 `hermes cron`。"
     refine:
       nothing_yet: "还没有可精炼的内容——请先发送一条消息。"
       empty: "还没有可精炼的内容——对话为空。"
@@ -3147,8 +3083,8 @@ cli:
       goal_defers_note: "注意：当前会话由一个活跃的 /goal 驱动——循环唤醒会推迟到目标完成、暂停或搁置之后。"
     subgoal:
       no_goal: "没有活跃的目标。使用 /goal <text> 设置一个。"
-      usage_remove: "用法：/subgoal remove <n>"
-      remove_needs_int: "/subgoal remove：<n> 必须是整数（从 1 开始的序号）。"
+      usage_remove: "用法：/goal remove <n>"
+      remove_needs_int: "/goal remove：<n> 必须是整数（从 1 开始的序号）。"
       removed: "✓ 已删除子目标 {index}：{text}"
       cleared_one: "✓ 已清除 {count} 个子目标。"
       cleared_other: "✓ 已清除 {count} 个子目标。"
@@ -3171,7 +3107,7 @@ cli:
       editor_failed: "(>_<) 无法打开编辑器：{error}"
       empty: "(._.) 提示词为空——未发送。"
     focus:
-      usage: "用法：/focus [on|off|status]"
+      usage: "用法：/verbose focus [on|off|status]"
     toggle:
       save_failed: "无法将 {setting} 设置保存到 config.yaml"
     footer:
@@ -3218,6 +3154,7 @@ cli:
     type_help: "输入 /help 查看完整列表。"
     ambiguous: "命令有歧义：{command}"
     did_you_mean_many: "你是想输入：{candidates}？"
+    messaging_only: "{command} 在消息聊天（Telegram、Discord、Slack 等）中使用，无法在 CLI 中运行 — 未发送任何内容。"
   config:
     title: "(^_^) 配置"
     loaded: "（已加载）"
@@ -3308,7 +3245,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP 服务器配置已更改 — 已跳过重新加载（自动重载已禁用）。"
     not_applied_run: "新设置尚未生效。如需立即应用，请运行："
-    cache_note: "⚠️  注意：/reload-mcp 会重建工具集并使提供方的提示词缓存失效（下一条消息将重新发送全部输入 tokens）。"
+    cache_note: "⚠️  注意：/reload mcp 会重建工具集并使提供方的提示词缓存失效（下一条消息将重新发送全部输入 tokens）。"
     changed_reloading: "🔄 MCP 服务器配置已更改 — 正在重新连接..."
   plugin:
     command_error: "插件命令出错：{error}"
@@ -3320,7 +3257,7 @@ cli:
     timed_out: "快捷命令超时（30 秒）"
     error: "快捷命令出错：{error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — 提示词缓存失效警告"
+    title: "⚠️  /reload mcp — 提示词缓存失效警告"
     detail: "重新加载 MCP 服务器会重建本会话的工具集，\n并使提供方的提示词缓存失效。下一条消息将\n重新发送全部输入 tokens（在长上下文或\n高推理模型上可能开销较大）。"
     choice_once: "批准一次"
     choice_once_hint: "立即重新加载"
@@ -3329,7 +3266,7 @@ cli:
     choice_cancel: "取消"
     choice_cancel_hint: "保持 MCP 工具不变"
     unchanged: "MCP 工具未更改。"
-    always_msg: "🔒 以后的 /reload-mcp 调用将无需确认直接执行。"
+    always_msg: "🔒 以后的 /reload mcp 调用将无需确认直接执行。"
     once_verb: "正在重新加载"
     reloading: "🔄 正在重新加载 MCP 服务器..."
     reconnected: "♻️  已重新连接：{names}"
@@ -3390,6 +3327,7 @@ cli:
     label_current_context: "当前上下文："
     label_messages: "消息数："
     label_compressions: "压缩次数："
+    label_prompt_cache: "提示缓存："
   verbose:
     label_off: "工具进度：关闭"
     detail_off: "静默模式，只显示最终回复。"
@@ -3399,6 +3337,7 @@ cli:
     detail_all: "显示每次工具调用。"
     label_verbose: "工具进度：详细"
     detail_verbose: "完整参数、结果和思考块。"
+    usage: "用法: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "你："
     you_value: "cli（本地终端）"
@@ -3637,7 +3576,7 @@ tips:
   t022: "/browser connect 通过 CDP 把浏览器工具连接到你正在运行的 Chromium 系浏览器。"
   t023: "/plugins 列出已安装的插件及其状态。"
   t024: "/cron 管理定时任务——设置周期性提示词，并投递到任意平台。"
-  t025: "/reload-mcp 无需重启即可热重载 MCP 服务器配置。"
+  t025: "/reload mcp 无需重启即可热重载 MCP 服务器配置。"
   t026: "/usage 显示 token 用量、费用明细和会话时长。"
   t027: "/insights 显示最近 30 天的用量分析。"
   t028: "/paste 会检查剪贴板中是否有图片，并将其附加到你的下一条消息。"
@@ -3898,7 +3837,7 @@ tips:
   t283: "技能隔离区位于 ~/.hermes/skills/.hub/quarantine/，存放等待安全审查的技能。"
   t284: "/steer <prompt> 会在下一次工具调用后注入一条备注——在任务中途调整方向而不打断执行。"
   t285: "/goal <text> 设定一个持续的 Ralph 循环目标——Hermes 会一回合接一回合自动继续，直到评审判定完成。"
-  t286: "/snapshot create [label] 保存 Hermes 配置的完整状态快照；之后可用 /snapshot restore <id> 回退。"
+  t286: "/backup snapshot create [label] 保存 Hermes 配置的完整状态快照；之后可用 /backup snapshot restore <id> 回退。"
   t287: "/copy [N] 把最后一条助手回复复制到剪贴板，加数字则复制倒数第 N 条。"
   t288: "/redraw 强制完整重绘界面，修复 tmux 调整大小或鼠标选择后残留的终端错位。"
   t289: "/agents（别名 /tasks）显示当前会话中活跃的代理和运行中的后台任务。"
@@ -3953,11 +3892,11 @@ tips:
   t338: "/status 一览会话信息：ID、标题、模型、token 用量和已用时间。"
   t339: "/image <path> 为下一条提示词附加本地图片文件，无需粘贴或拖放。"
   t340: "/platforms 在聊天中直接显示网关和消息平台的连接状态。"
-  t341: "/commands 分页列出全部斜杠命令和已安装技能——在没有 Tab 补全的平台上很有用。"
+  t341: "/help 分页列出全部斜杠命令和已安装技能——在没有 Tab 补全的平台上很有用。"
   t342: "/toolsets 列出所有可用工具集，让你知道 -t/--toolsets 接受哪些值。"
   t343: "/voice tts 切换仅 TTS 模式——代理的回复会朗读出来，但你仍然用打字输入提示词。"
-  t344: "/reload-skills 重新扫描 ~/.hermes/skills/，让直接放入的技能无需重启会话即可出现。"
-  t345: "/indicator kaomoji|emoji|unicode|ascii 选择代理运行期间 TUI 忙碌指示器的样式。"
+  t344: "/reload skills 重新扫描 ~/.hermes/skills/，让直接放入的技能无需重启会话即可出现。"
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii 选择代理运行期间 TUI 忙碌指示器的样式。"
   t346: "/debug upload 上传摘要（版本、配置键名、错误计数；不含日志文本）并返回可分享的链接——在聊天中也能用。"
   t347: "hermes -z \"<prompt>\" 是最纯粹的一次性调用：只在 stdout 输出最终答案，别无其他——非常适合在脚本中做管道处理。"
   t348: "hermes chat --pass-session-id 把会话 ID 注入系统提示词，让代理可以引用自己的会话。"
@@ -4003,10 +3942,10 @@ tips:
     p10: "设置提醒或安排一个定时任务"
     p11: "输入 / 浏览命令，或按 Ctrl+P 打开命令面板"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "免费"
-  level_top_tier: "大"
+  basis_line: "1× = {model} 的价格"
   resets_in: "{duration}后重置"
   resets_soon: "即将重置"
   limit_reached: "已达{name}上限 · {resets}"
@@ -4018,13 +3957,13 @@ plan_usage:
   then_credits_large: "大型模型现在使用你的额度（按量付费）"
   then_wait: "在此之前仅可使用免费模型"
   then_wait_large: "在此之前大型模型已暂停"
-  large_notice: "大型模型：每条消息消耗更多套餐用量。"
-  large_notice_credits: "大型模型：每条消息消耗更多额度（按量付费）。"
-  large_notice_limit: "大型模型：已达{name}上限（{resets}）。"
-  large_notice_limit_stops: "大型模型：已达{name}上限（{resets}），在此之前无法运行。"
-  large_notice_percent: "大型模型：每条消息消耗更多套餐用量。每月大型模型上限：已用 {percent}。"
 shared:
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 已撤销回合中更改的文件：{files}。运行 /rollback 列出检查点并恢复其中一个。"
     more: "另外 {count} 个"
+commands:
+  retired: "`/{old}` 现在是 `/{new}`。"
+  platforms_messaging_only: "`/platforms {action}` 作用于运行中网关的适配器：请从消息聊天中发送。"
+  backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 配置/状态快照\n/backup export [profile] [-o output.tar.gz] — 将配置档导出为可分享的归档\n/backup import <archive.tar.gz> [--name <name>] — 将分享的配置档归档导入为新配置档"
+  reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 从配置重新加载 MCP 服务器\n/reload skills — 重新扫描 ~/.hermes/skills/ 以发现新安装或已移除的技能"

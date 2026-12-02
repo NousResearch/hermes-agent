@@ -21,8 +21,14 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable
 from urllib.parse import unquote
 
+from scripts.bundles.msix_autoupdate import (
+    ARCHES as WINDOWS_ALIAS_ARCHES,
+    VERDICT_NAME as AUTOUPDATE_VERDICT,
+    attested as autoupdate_attested,
+    has_verified_windows_autoupdate,
+)
 from scripts.releases import lanes as lane_set
-from scripts.releases.stable import read_admitted_candidate, accepted_smoke_results, validate_candidates
+from scripts.releases.stable import read_admitted_candidate, accepted_smoke_results, is_commit_claim, validate_candidates
 from scripts.termux.deb_version import deb_version_for_tag
 
 if TYPE_CHECKING:
@@ -406,6 +412,57 @@ def record(platform: str, arch: str, root: Path, tag: str, commit: str, out: Pat
     out.write_text(json.dumps(row, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 
+def select_windows_bundles(names: Iterable[str]) -> tuple[str, dict[str, str]]:
+    """Select the universal out-of-store ``.msixbundle`` and any per-arch pair.
+
+    Accepts either historical universal-only sets (``*-win.msixbundle``) or a
+    complete 3-bundle set (universal + ``-win-x64.msixbundle`` +
+    ``-win-arm64.msixbundle``). Rejects incomplete per-arch sets and
+    unrecognized non-Store ``.msixbundle`` filenames loudly.
+    """
+    universal: list[str] = []
+    by_arch: dict[str, list[str]] = {"x64": [], "arm64": []}
+    for name in names:
+        if not name.endswith(".msixbundle") or name.startswith("Store-"):
+            continue
+        if name.endswith("-win.msixbundle"):
+            universal.append(name)
+        elif name.endswith("-win-x64.msixbundle"):
+            by_arch["x64"].append(name)
+        elif name.endswith("-win-arm64.msixbundle"):
+            by_arch["arm64"].append(name)
+        else:
+            raise ValueError(f"Unrecognized Windows bundle filename: {name}")
+    if len(universal) != 1:
+        raise ValueError(f"Expected one universal bundle, found {universal}")
+    if not by_arch["x64"] and not by_arch["arm64"]:
+        return universal[0], {}
+    if len(by_arch["x64"]) != 1 or len(by_arch["arm64"]) != 1:
+        raise ValueError(
+            f"Incomplete per-arch Windows bundles (expected both x64 and arm64): {by_arch}"
+        )
+    return universal[0], {"x64": by_arch["x64"][0], "arm64": by_arch["arm64"][0]}
+
+
+def validate_windows_arch_bundle(bundle: Path, row: dict) -> None:
+    """Verify a single-architecture ``.msixbundle`` matches its package row and arch."""
+    with zipfile.ZipFile(bundle) as archive:
+        manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))
+    identity = manifest.find("{*}Identity")
+    if identity is None or any(identity.get(attr) != row[field] for attr, field in
+                               (("Name", "identity"), ("Publisher", "publisher"), ("Version", "version"))):
+        raise ValueError("Per-arch bundle identity does not match its package")
+    arches = sorted(
+        p.get("Architecture", "")
+        for p in manifest.findall("{*}Packages/{*}Package")
+        if p.get("Type") == "application"
+    )
+    if arches != [row["arch"]]:
+        raise ValueError(
+            f"Per-arch bundle architecture mismatch: expected [{row['arch']}], found {arches}"
+        )
+
+
 def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
     if sorted(row["arch"] for row in windows) != ["arm64", "x64"]:
         raise ValueError("Windows metadata must include both architectures")
@@ -424,6 +481,11 @@ def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
 
 
 ALL_HANDOFFS = ("win32-x64", "win32-arm64", "darwin-arm64", "termux", "windows-universal")
+
+
+def _is_candidate_metadata(name: str) -> bool:
+    """Handoff rows the candidate job downloads and reads; every other row is a published file."""
+    return name.startswith("metadata-") or name == AUTOUPDATE_VERDICT
 
 
 def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
@@ -461,22 +523,28 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
     # Package bytes stay bound by their receipt digests; publish() downloads and
     # checks them, and the universal bundle's identity, before anything goes live.
     rows = []
+    autoupdate_verdict = None
     for name, receipt in sorted(by_name.items()):
-        if name.startswith("metadata-"):
+        if _is_candidate_metadata(name):
             file = root / name
             if not file.is_file() or sha256_file(file) != receipt["sha256"]:
                 raise ValueError(f"Candidate local digest mismatch: {name}")
-            rows.append(json.loads(file.read_text(encoding="utf-8-sig")))
+            parsed = json.loads(file.read_text(encoding="utf-8-sig"))
+            if name == AUTOUPDATE_VERDICT:
+                autoupdate_verdict = parsed
+            else:
+                rows.append(parsed)
     universal_name = None
+    per_arch_bundles: dict[str, str] = {}
     if "windows" in lanes:
-        universal_name = single(name for name in by_name if name.endswith(".msixbundle") and not name.startswith("Store-"))
+        universal_name, per_arch_bundles = select_windows_bundles(by_name)
     elif any(name.endswith(".msixbundle") and not name.startswith("Store-") for name in by_name):
         raise ValueError("Candidate carries a signed Windows bundle the claim did not build")
     stores = [name for name in by_name if name.endswith(".msixbundle") and name.startswith("Store-")]
     if len(stores) != ("windows-store" in lanes):
         raise ValueError("Candidate Store bundle differs from the claim's windows-store lane")
     files = [{**row, "url": f"{public_base.rstrip('/')}/{staging_key_for(archive, name)}"}
-             for name, row in sorted(by_name.items()) if not name.startswith("metadata-")]
+             for name, row in sorted(by_name.items()) if not _is_candidate_metadata(name)]
     by_name = {item["path"]: item for item in files}
     packages = []
     for row in rows:
@@ -489,6 +557,39 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
     result = {"schema": 2, "tag": tag, "commit": commit, "releaseEpoch": release_epoch,
               "archive": archive,
               "packages": packages, "files": files, "smoke_results": smoke_results}
+    win_rows = [row for row in packages if row["platform"] == "windows"]
+    # A commit claim publishes to no channel, so there is no feed to inspect its bundles against.
+    if per_arch_bundles and universal_name and len(win_rows) == 2 and not is_commit_claim(tag):
+        win_channel = release_channel(tag)
+        base = public_base.rstrip("/")
+        feed_uri = f"{base}/releases/win32/{win_channel}/{win_channel}.appinstaller"
+        bundle_uri = (
+            f"{base}/releases/win32/canary/{universal_name}"
+            if win_channel == "canary"
+            else f"{base}/releases/tag/{archive}/{universal_name}"
+        )
+        # The bundle job inspected the signed bytes; their receipt digests bind its facts to them.
+        if all(
+            autoupdate_attested(
+                autoupdate_verdict,
+                arch=row["arch"],
+                sha256=by_name[per_arch_bundles[row["arch"]]]["sha256"],
+                expected_feed_uri=feed_uri,
+                expected_bundle_uri=bundle_uri,
+                expected_identity=row["identity"],
+                expected_publisher=row["publisher"],
+                expected_version=row["version"],
+            )
+            for row in win_rows
+        ):
+            result["windowsAutoUpdate"] = {
+                "channel": win_channel,
+                "version": win_rows[0]["version"],
+                "digests": {
+                    arch: by_name[per_arch_bundles[arch]]["sha256"]
+                    for arch in ("x64", "arm64")
+                },
+            }
     validate_candidates(result, tag, commit, public_base, release_epoch, archive=archive)
     present = {f"{row['platform']}/{row['arch']}" for row in packages}
     if present != set(lane_set.TARGET_LANE) - absent:
@@ -558,6 +659,10 @@ def publish(manifest: dict, root: Path, public_base: str) -> None:
         paths = {item["url"]: item["path"] for item in manifest["files"]}
         (universal,) = {paths[row["artifact"]["url"]] for row in windows}
         validate_windows_bundle(root / universal, windows)
+        _, per_arch = select_windows_bundles(item["path"] for item in manifest["files"])
+        for row in windows:
+            if row["arch"] in per_arch:
+                validate_windows_arch_bundle(root / per_arch[row["arch"]], row)
     for file in (root / "apt").rglob("*"):
         rel = file.relative_to(root / "apt").as_posix()
         if file.is_file() and (rel.startswith("pool/") or "/by-hash/" in rel):
@@ -612,8 +717,179 @@ def publish_canary_appinstaller(root: Path, *, tag: str, variant: str, bundle: P
     put(tag=tag, key=f"{directory}/{descriptor.name}", file=descriptor, key_is_full=True)
 
 
+def write_embedded_appinstaller(out: Path, *, tag: str, archive: str, bundle: str, identity: str,
+                                publisher: str, version: str, public_base: str) -> None:
+    """The Update.appinstaller a sideload MSIX embeds for uap13:AutoUpdate: the descriptor this
+    release's promotion publishes, so the installed package binds to the feed it will update from.
+    Stable serves the receipt-bound archive copy of the bundle (promote); canary the copy
+    publish_canary_appinstaller keeps beside its feed."""
+    from scripts.releases.r2 import staging_key_for
+
+    channel = release_channel(tag)
+    base = public_base.rstrip("/")
+    feed = f"releases/win32/{channel}"
+    artifact = staging_key_for(archive, bundle) if channel == "stable" else f"{feed}/{bundle}"
+    write_appinstaller(out, identity=identity, publisher=publisher, version=version,
+                       self_uri=f"{base}/{feed}/{channel}.appinstaller", artifact_uri=f"{base}/{artifact}")
+
+
 STABLE_DARWIN_DMG_CONTENT_TYPE = "application/x-apple-diskimage"
 STABLE_DARWIN_DMG_DISPOSITION = 'attachment; filename="HermesBundled-mac-arm64.dmg"'
+WINDOWS_MSIXBUNDLE_CONTENT_TYPE = "application/msixbundle"
+
+
+def _windows_msixbundle_disposition(arch: str) -> str:
+    return f'attachment; filename="HermesBundled-win-{arch}.msixbundle"'
+
+
+@dataclass(frozen=True)
+class WindowsAlias:
+    """One prepared mutable single-arch Windows .msixbundle channel alias."""
+
+    arch: str
+    dest_key: str
+    source: CopySource
+    sha256: str
+    needs_copy: bool
+
+
+def _channel_windows_msixbundle_items(manifest: dict, public_base: str) -> dict[str, tuple[str, dict]]:
+    from scripts.releases import r2
+
+    files = manifest.get("files", [])
+    _, per_arch = select_windows_bundles(item["path"] for item in files)
+    if set(per_arch) != set(WINDOWS_ALIAS_ARCHES):
+        raise ValueError("Missing receipt-bound single-arch Windows .msixbundle pair in candidate manifest")
+    expected_digests = manifest.get("windowsAutoUpdate", {}).get("digests", {})
+    out: dict[str, tuple[str, dict]] = {}
+    for arch in WINDOWS_ALIAS_ARCHES:
+        bundle_name = per_arch[arch]
+        matches = [item for item in files if item.get("path") == bundle_name]
+        if len(matches) != 1:
+            raise ValueError(f"Missing receipt-bound Windows {arch} MSIXBUNDLE in candidate manifest: {bundle_name}")
+        item = matches[0]
+        source_key = r2.staging_key_for(manifest["archive"], bundle_name)
+        expected_url = f"{public_base.rstrip('/')}/{source_key}"
+        if (
+            item.get("url") != expected_url
+            or type(item.get("size")) is not int
+            or item["size"] <= 0
+            or not re.fullmatch(r"[a-f0-9]{64}", str(item.get("sha256", "")))
+            or item["sha256"] != expected_digests.get(arch)
+        ):
+            raise ValueError(f"Invalid Windows {arch} MSIXBUNDLE receipt in candidate manifest: {bundle_name}")
+        out[arch] = (source_key, item)
+    return out
+
+
+def _compare_channel_release_order(channel: str, tag: str, existing_release: str, label: str) -> int:
+    from hermes_cli.update_channel import canary_timestamp, is_canary_tag, is_commit_tag, published_canary_timestamp
+    from scripts.releases import semver
+
+    if channel == "stable":
+        if is_canary_tag(existing_release) or is_commit_tag(existing_release):
+            raise ValueError(f"Refusing to overwrite non-stable {label}")
+        return semver.compare(release_version(tag), release_version(existing_release))
+    existing_stamp = published_canary_timestamp(existing_release)
+    tag_stamp = canary_timestamp(tag)
+    if existing_stamp is None or tag_stamp is None:
+        raise ValueError(f"Refusing to overwrite non-canary {label}")
+    if tag_stamp < existing_stamp:
+        return -1
+    return 1 if tag_stamp > existing_stamp else 0
+
+
+def _check_windows_alias_state(
+    existing,
+    *,
+    channel: str,
+    tag: str,
+    arch: str,
+    expected_size: int,
+    expected_sha256: str,
+) -> bool:
+    if existing is None:
+        return True
+    label = f"Windows {arch} MSIXBUNDLE alias"
+    existing_release = existing.header("x-amz-meta-release")
+    if existing_release:
+        order = _compare_channel_release_order(channel, tag, existing_release, label)
+        if order < 0:
+            raise ValueError(f"Refusing to move the {channel} {label} backward")
+        if order == 0:
+            existing_sha = existing.header("x-amz-meta-sha256")
+            if existing_sha and existing_sha != expected_sha256:
+                raise ValueError(f"Refusing to replace published {channel} {label} version with different artifact")
+    matches_live = (
+        existing.header("content-length") == str(expected_size)
+        and existing.header("x-amz-meta-sha256") == expected_sha256
+        and existing.header("x-amz-meta-release") == tag
+        and existing.header("cache-control") == "no-store"
+        and existing.header("content-disposition") == _windows_msixbundle_disposition(arch)
+        and existing.header("content-type") == WINDOWS_MSIXBUNDLE_CONTENT_TYPE
+    )
+    return not matches_live
+
+
+@dataclass(frozen=True)
+class WindowsAliases:
+    """One channel's primary per-arch Windows .msixbundle aliases for one accepted candidate.
+
+    ``prepare`` returns ``None`` unless the candidate's exact digests carry a reviewed VM proof
+    (``has_verified_windows_autoupdate``); otherwise it checks each alias's source object and its
+    order against the live alias before any feed moves. ``promote`` calls ``publish`` once, right
+    after the channel's Windows feed, so a failed copy or public read-back leaves the Termux
+    indexes and the stable downloads page on the previous release."""
+
+    tag: str
+    public_base: str
+    creds: dict[str, str] = field(repr=False)
+    base: str
+    bucket: str
+    aliases: tuple[WindowsAlias, ...]
+
+    @classmethod
+    def prepare(cls, manifest: dict, public_base: str, *, channel: str) -> WindowsAliases | None:
+        from scripts.releases import r2
+
+        if not has_verified_windows_autoupdate(manifest):
+            return None
+        creds, base, bucket = r2.credentials()
+        now = r2.amz_timestamp()
+        items = _channel_windows_msixbundle_items(manifest, public_base)
+        prepared: list[WindowsAlias] = []
+        for arch in WINDOWS_ALIAS_ARCHES:
+            source_key, item = items[arch]
+            source = r2.copy_source(creds, base, bucket, source_key, now, expected_size=item["size"])
+            dest_key = r2.channel_msixbundle_key_for(channel, arch)
+            needs_copy = _check_windows_alias_state(
+                r2.head_object(creds, base, bucket, dest_key, now),
+                channel=channel,
+                tag=manifest["tag"],
+                arch=arch,
+                expected_size=item["size"],
+                expected_sha256=item["sha256"],
+            )
+            prepared.append(
+                WindowsAlias(arch=arch, dest_key=dest_key, source=source, sha256=item["sha256"], needs_copy=needs_copy)
+            )
+        return cls(
+            tag=manifest["tag"], public_base=public_base, creds=creds, base=base, bucket=bucket,
+            aliases=tuple(prepared),
+        )
+
+    def publish(self) -> None:
+        from scripts.releases import r2
+
+        for alias in self.aliases:
+            if alias.needs_copy:
+                r2.copy_object(
+                    self.creds, self.base, self.bucket, alias.source, alias.dest_key, r2.amz_timestamp(),
+                    content_type=WINDOWS_MSIXBUNDLE_CONTENT_TYPE,
+                    content_disposition=_windows_msixbundle_disposition(alias.arch),
+                    metadata={"sha256": alias.sha256, "release": self.tag, "source": alias.source.key},
+                )
+            _verify_public_head_size(self.public_base, alias.dest_key, alias.source.size)
 
 
 def _stable_darwin_dmg_item(manifest: dict, public_base: str) -> tuple[str, dict]:
@@ -801,8 +1077,8 @@ class StableDownloads:
 
 def promote(manifest: dict, root: Path, public_base: str) -> None:
     """Point the release's channel at an accepted candidate: the Windows App Installer feed, the
-    merged macOS feed, the stable macOS DMG alias and downloads page, and the Termux APT indexes.
-    ``release_channel`` picks stable or canary."""
+    merged macOS feed, the stable macOS DMG alias and downloads page, the VM-verified Windows
+    .msixbundle aliases, and the Termux APT indexes. ``release_channel`` picks stable or canary."""
     from scripts.releases.r2 import finalize
 
     channel = release_channel(manifest["tag"])
@@ -817,6 +1093,7 @@ def promote(manifest: dict, root: Path, public_base: str) -> None:
         write_appinstaller(appinstaller, identity=windows["identity"], publisher=windows["publisher"],
                            version=windows["version"], self_uri=uri, artifact_uri=windows["artifact"]["url"])
         stable_downloads = StableDownloads.prepare(manifest, public_base)
+    windows_aliases = WindowsAliases.prepare(manifest, public_base, channel=channel)
     apt = root / "apt"
     indexes = sorted(p for p in apt.rglob("*") if p.is_file() and not p.relative_to(apt).as_posix().startswith("pool/") and "/by-hash/" not in p.relative_to(apt).as_posix())
     indexes.sort(key=lambda p: p.name == "InRelease")
@@ -846,6 +1123,8 @@ def promote(manifest: dict, root: Path, public_base: str) -> None:
                                     identity=windows["identity"], publisher=windows["publisher"],
                                     version=windows["version"], public_base=public_base)
         publish_pointer(f"releases/win32/canary/{appinstaller.name}", appinstaller, upload=False)
+    if windows_aliases is not None:
+        windows_aliases.publish()
     for file in indexes:
         publish_pointer(f"releases/termux/{channel}/{file.relative_to(apt).as_posix()}", file)
     if stable_downloads is not None:

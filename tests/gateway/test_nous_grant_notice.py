@@ -1,0 +1,55 @@
+"""The gateway warns a profile's home channels before its Nous Portal sign-in runs out (#135518)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+from gateway.config import Platform
+from gateway.nous_grant_notice import send_nous_grant_notices
+from tests.fakes.providers.catalog_oauth import make_jwt
+
+
+def _sign_in(home, approved_days_ago: float) -> None:
+    now = datetime.now(UTC)
+    state = {
+        "portal_base_url": "http://127.0.0.1:9", "client_id": "hermes-cli", "scope": "inference:invoke",
+        "access_token": make_jwt("t", ttl_s=6 * 3600), "refresh_token": "rt",
+        "obtained_at": now.isoformat(), "expires_at": (now + timedelta(hours=6)).isoformat(),
+        "grant_obtained_at": (now - timedelta(days=approved_days_ago)).isoformat(),
+    }
+    (home / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": state}}), encoding="utf-8")
+
+
+class _Runner:
+    """Just the surface the notice reads: served homes and the home-channel send."""
+
+    def __init__(self, home) -> None:
+        self._served_profile_homes = {"default": home}
+        self._primary_profile_name = "default"
+        self.sent: list[str] = []
+        self._home = SimpleNamespace(chat_id="999", thread_id=None)
+
+    def _served_home_channel_transports(self):
+        yield None, Platform.TELEGRAM, SimpleNamespace(), self._home, object()
+
+    async def _send_home_channel_message(self, platform, home, transport, message, failure_fmt) -> bool:
+        self.sent.append(message)
+        return True
+
+
+def test_an_expiring_grant_warns_the_home_channel_once_a_day(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    runner = _Runner(tmp_path)
+
+    _sign_in(tmp_path, approved_days_ago=5)
+    asyncio.run(send_nous_grant_notices(runner))
+    assert runner.sent == []  # a healthy grant is silent
+
+    _sign_in(tmp_path, approved_days_ago=28)
+    asyncio.run(send_nous_grant_notices(runner))
+    asyncio.run(send_nous_grant_notices(runner))  # the hourly re-check, or a restart, the same day
+    assert len(runner.sent) == 1
+    assert "/login" in runner.sent[0] and "hermes auth add nous" in runner.sent[0]

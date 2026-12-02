@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli.gateway_runtime_discovery import _socket_path
+from hermes_cli.gateway_runtime_discovery import resolve_private_socket_path
 from tests.hermes_cli.live_gateway import (
     REPO_ROOT, audited_launcher, free_port, home_env, live_gateway, unix_connects, write_config,
 )
@@ -140,7 +140,7 @@ def test_status_naming_a_listed_backends_port_never_asks_this_homes_gateway(tmp_
             proc = subprocess.run([audited_launcher(tmp_path, log), "dashboard", "--status", "--port", str(port)],
                                   cwd=REPO_ROOT, env=gateway.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   text=True, timeout=120, check=False)
-            control = str(_socket_path(gateway.home))
+            control = str(resolve_private_socket_path(gateway.home))
     out = proc.stdout
     assert proc.returncode == 0, out
     assert _lists(out, backend_pid, port), out

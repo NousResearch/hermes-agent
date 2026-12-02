@@ -72,16 +72,24 @@ def _refuses(git_cmd: list[str], root: Path, target: str, repository: str) -> bo
     from hermes_cli.source_check import _github_predates_runtime
     from hermes_constants import get_hermes_home
 
-    def git(*args: str) -> int:
+    def run(args: list[str]) -> subprocess.CompletedProcess[str] | None:
         try:
-            return _git(git_cmd, root, list(args), env={**noninteractive_git_env(), **NO_LAZY_FETCH_ENV},
-                        timeout=20).returncode
+            return _git(git_cmd, root, args, env={**noninteractive_git_env(), **NO_LAZY_FETCH_ENV}, timeout=20)
         except (OSError, subprocess.SubprocessError):
-            return -1
+            return None
+
+    def git(*args: str) -> int:
+        result = run(list(args))
+        return -1 if result is None else result.returncode
+
+    def read(args: list[str]) -> str | None:
+        result = run(args)
+        return result.stdout if result is not None and result.returncode == 0 else None
 
     def remote(sha: str):
         return _github_predates_runtime(repository, sha, get_hermes_home() / "source-checks" / "release-runtime.json")
-    return would_refuse(root, target, git=git, remote=remote)
+    # read: what is local is asked without the promisor walk a missing-object lookup costs (#148759).
+    return would_refuse(root, target, git=git, remote=remote, read=read)
 
 
 def channel_compare_branch(selected_channel: str, git_cmd: list[str], root: Path) -> str | None:
@@ -91,7 +99,7 @@ def channel_compare_branch(selected_channel: str, git_cmd: list[str], root: Path
     cannot be resolved. An install riding its default channel only ever moves forward.
     """
     from hermes_cli.config import get_config_path, require_readable_config_before_write
-    from hermes_cli.source_releases import resolve_source_target
+    from hermes_cli.source_releases import _commit_is_local, resolve_source_target
     from hermes_cli.update_channel import channel_record, rides_default_channel
 
     print(f"→ Update channel: {selected_channel}")
@@ -115,7 +123,8 @@ def channel_compare_branch(selected_channel: str, git_cmd: list[str], root: Path
         print(f"→ Holding at this build: {target.label} predates the gateway runtime your sessions use.")
         print("  `hermes update` stays on this build; the next release that includes the runtime"
               " installs normally (`hermes update --set-channel main` follows every commit).")
-    elif _git(git_cmd, root, ["merge-base", "--is-ancestor", target.commit, "HEAD"]).returncode == 0:
+    elif _commit_is_local(git_cmd, root, target.commit) and _git(
+            git_cmd, root, ["merge-base", "--is-ancestor", target.commit, "HEAD"]).returncode == 0:
         print(f"→ This checkout is newer than the selected release: {target.label}.")
         print("  `hermes update` moves it back to that release"
               " (`hermes update --set-channel main` follows every commit).")

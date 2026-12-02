@@ -53,9 +53,12 @@ async def _wait_for_flush(adapter) -> None:
 
 @pytest.fixture
 def whatsapp_text_batch_policy():
+    from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import discover_plugins
 
     discover_plugins()
+    # Discovery leases the lazy loader. The gateway resolves it before creating an adapter.
+    assert platform_registry.get(Platform.WHATSAPP.value) is not None
 
 
 # =====================================================================
@@ -313,7 +316,6 @@ def _thread_event(text: str, user_id: str) -> MessageEvent:
     return MessageEvent(text=text, message_type=MessageType.TEXT, source=SessionSource(
         platform=Platform.MATRIX, chat_id="!room:matrix.org", chat_type="group",
         thread_id="$thread:matrix.org", user_id=user_id))
-
 
 
 # =====================================================================

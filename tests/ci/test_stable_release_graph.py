@@ -351,9 +351,11 @@ def test_lane_inputs_reach_the_workflows_they_configure():
     for name in ("acceptance", "publication", "complete"):
         gate_step = next(step for step in jobs[name]["steps"]
                          if "scripts.releases.stable gate" in step.get("run", ""))
-        assert gate_step["env"] == {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
-                                    "LANES": "${{ needs.admit.outputs.lanes }}",
-                                    "POLICY": "${{ needs.admit.outputs.policy }}"}
+        # The lane inputs reach every gate; acceptance and complete also name the claim so a
+        # stable gate can read its waivers (scripts/releases/waiver.py).
+        assert gate_step["env"].items() >= {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
+                                            "LANES": "${{ needs.admit.outputs.lanes }}",
+                                            "POLICY": "${{ needs.admit.outputs.policy }}"}.items(), name
         gated = gate_step["run"].split(" gate ", 1)[1].split()
         assert set(gated) <= set(direct_needs(jobs, name)), name
 
@@ -733,3 +735,18 @@ def test_sandbox_image_ignores_canary_completions_of_stable_release():
         },
     }
     assert not gate(build_if, {}, {}, github=canary_run)
+
+
+def test_only_test_jobs_that_nothing_but_the_gates_consumes_are_waivable():
+    """``release.py waive`` excuses a red only where no build, staging or publication job needs it."""
+    from scripts.releases import waiver
+
+    jobs = workflow("stable-release.yml")["jobs"]
+    gates = {name for name, job in jobs.items() if job.get("name") in waiver.GATES}
+    assert len(gates) == len(waiver.GATES)
+    for job_id, shown in waiver.WAIVABLE.items():
+        # GitHub prefixes a caller's jobs with its name, or its id when it has none.
+        assert jobs[job_id].get("name", job_id) == shown, job_id
+        assert lane_set.JOB_LANES[job_id] & lane_set._TEST_LANES, job_id
+        dependents = {name for name in jobs if job_id in direct_needs(jobs, name)}
+        assert dependents <= gates | {"track-canary-red"}, (job_id, dependents - gates)

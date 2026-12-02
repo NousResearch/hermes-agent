@@ -1,0 +1,176 @@
+"""``release.py waive`` lets a maintainer publish past a flaky TEST red once the run finished.
+
+The waiver is a permanent annotated tag on the attempt; the acceptance and final gates of
+the rerun read it and treat only the named red test jobs as passed. Builds, signing,
+staging, Docker and publication jobs, and jobs that are green or absent, are refused.
+"""
+import json
+
+import pytest
+
+from scripts.releases import lanes as lane_set, stable, waiver
+from scripts.releases.versioning import tag_record
+from tests.scripts.test_release_entrypoint import _claim, git, source as source  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+
+LEG = "Install and update E2E / windows: installer-script → hermes-update (v0.22.0) / e2e"
+# The live-system guard refuses a child argv holding the word "update" (as the install-e2e
+# caller's name does), so the git-backed waive test waives a CI job instead.
+CI_JOB = "Full CI pipeline / Python tests / e2e"
+REQUIRED = ["admit", "ci", "install-e2e", "candidates-win32-x64"]
+COMMIT = "c" * 40
+RUN_ID = 777
+
+
+def _waiver(**overrides) -> dict:
+    return {"schema": 1, "version": "0.22.1", "attempt": 1, "attemptRef": "rc.1-v0.22.1", "runId": RUN_ID,
+            "runAttempt": 1, "jobs": {"install-e2e": [LEG]}, "reason": "runner disk blip", "waivedBy": "maint",
+            **overrides}
+
+
+def _github(waivers: list[dict], *, commit: str = COMMIT):
+    """``gh api`` answering the git refs API for the claim's waiver tags."""
+    def run(argv):
+        assert argv[:2] == ["gh", "api"], argv
+        if "/git/matching-refs/tags/waived-rc.1-v0.22.1-" in argv[2]:
+            return json.dumps([{"ref": f"refs/tags/waived-rc.1-v0.22.1-{n}",
+                                "object": {"type": "tag", "sha": f"{n}" * 40}} for n in range(1, len(waivers) + 1)])
+        index = int(argv[2].rsplit("/", 1)[1][0])
+        return json.dumps({"tag": f"waived-rc.1-v0.22.1-{index}", "object": {"type": "commit", "sha": commit},
+                           "message": json.dumps(waivers[index - 1]) + "\n"})
+    return run
+
+
+def _gate(tmp_path, results: dict, waivers: list[dict] | None, *, commit: str = COMMIT):
+    """The gate over REQUIRED; ``waivers`` None means the workflow names no claim."""
+    needs = {name: {"result": results.get(name, "success")} for name in REQUIRED}
+    env = {"RELEASE_NEEDS": json.dumps(needs), "LANES": json.dumps(lane_set.flags(lane_set.DEFAULT)),
+           "POLICY": "stable", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+           "GITHUB_REPOSITORY": "example/hermes-agent", "GITHUB_RUN_ID": str(RUN_ID), "RELEASE_COMMIT": COMMIT,
+           **({"RELEASE_CLAIM_TAG": "rc.1-v0.22.1"} if waivers is not None else {})}
+
+    def no_lookup(argv):
+        raise AssertionError(f"the gate looked up waivers it had no reason to read: {argv}")
+
+    stable.gate(REQUIRED, env, run=no_lookup if waivers is None else _github(waivers, commit=commit))
+
+
+def test_a_waiver_for_a_failed_test_job_makes_the_gate_pass_and_nothing_else(tmp_path):
+    # No waiver, or no claim to read it from: the red blocks exactly as before.
+    for waivers in (None, []):
+        with pytest.raises(ValueError, match="install-e2e=failure"):
+            _gate(tmp_path, {"install-e2e": "failure"}, waivers)
+    # The waived test job of THIS run reads as passed, whether its rerun failed again or passed.
+    _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()])
+    _gate(tmp_path, {"install-e2e": "success"}, [_waiver()])
+    assert "WAIVED install-e2e: failure waived" in (tmp_path / "summary.md").read_text()
+    # It excuses nothing it does not name: another run, another test caller, a build.
+    with pytest.raises(ValueError, match="install-e2e=failure"):
+        _gate(tmp_path, {"install-e2e": "failure"}, [_waiver(runId=RUN_ID + 1)])
+    with pytest.raises(ValueError, match="ci=failure"):
+        _gate(tmp_path, {"install-e2e": "failure", "ci": "failure"}, [_waiver()])
+    with pytest.raises(ValueError, match="candidates-win32-x64=failure"):
+        _gate(tmp_path, {"install-e2e": "failure", "candidates-win32-x64": "failure"}, [_waiver()])
+    # A waiver tag that is not on the claim's commit is refused, not trusted.
+    with pytest.raises(ValueError, match="does not point at"):
+        _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], commit="d" * 40)
+
+
+def test_waive_refuses_a_build_job_and_a_green_or_absent_job():
+    jobs = [{"name": LEG, "conclusion": "failure"},
+            {"name": "Install and update E2E / Source matrix gate", "conclusion": "failure"},
+            {"name": CI_JOB, "conclusion": "success"},
+            {"name": "Build signed release candidates (win32-x64) / bundled win32-x64 (sign)", "conclusion": "failure"},
+            {"name": "All release acceptance checks pass", "conclusion": "failure"}]
+    with pytest.raises(ValueError, match="not a test job"):
+        waiver.plan(jobs, ["Build signed release candidates (win32-x64) / bundled win32-x64 (sign)"])
+    with pytest.raises(ValueError, match="not a test job"):
+        waiver.plan(jobs, ["All release acceptance checks pass"])
+    with pytest.raises(ValueError, match="is success"):
+        waiver.plan(jobs, [CI_JOB])
+    with pytest.raises(ValueError, match="no job named"):
+        waiver.plan(jobs, ["Install and update E2E / windows: nothing"])
+    # Every red of a waived caller must be named, so its rerun cannot hide a red nobody read.
+    with pytest.raises(ValueError, match="Source matrix gate"):
+        waiver.plan(jobs, [LEG])
+    assert waiver.plan(jobs, [LEG, "Install and update E2E / Source matrix gate"]) == {
+        "install-e2e": [LEG, "Install and update E2E / Source matrix gate"]}
+
+
+def _inspect_for(run_status: str, jobs: list[dict]):
+    calls = []
+
+    def inspect(command):
+        calls.append(command)
+        if command[:3] == ["gh", "run", "list"]:
+            return json.dumps([{"databaseId": RUN_ID, "url": "https://example.test/runs/777", "headBranch": "main",
+                                "headSha": "0" * 40, "displayTitle": "Stable release rc.1-v0.22.1",
+                                "status": run_status}])
+        if command[:3] == ["gh", "api", "user"]:
+            return "maint\n"
+        if command[:4] == ["gh", "api", "--paginate", "--slurp"]:
+            return json.dumps([{"jobs": jobs}])
+        if command[:2] == ["gh", "api"] and command[2].endswith(f"/runs/{RUN_ID}"):
+            return json.dumps({"id": RUN_ID, "run_attempt": 3, "conclusion": "failure",
+                               "html_url": "https://example.test/runs/777"})
+        raise AssertionError(command)
+    return inspect, calls
+
+
+def test_waive_records_the_waiver_on_the_finished_attempt_then_reruns_its_failed_jobs(source):
+    from scripts.releases.entrypoint import ReleaseRefused, waive
+
+    commit = git(source, "rev-parse", "HEAD")
+    _claim(source, "0.22.1", commit)
+    jobs = [{"name": CI_JOB, "conclusion": "failure"}, {"name": "Stable release is green", "conclusion": "failure"}]
+    executed = []
+    arguments = {"repo": source, "remote": "origin", "repository": "example/hermes-agent",
+                 "execute": executed.append}
+    running, _calls = _inspect_for("in_progress", jobs)
+    with pytest.raises(ReleaseRefused, match="waive only after it has finished"):
+        waive("0.22.1", [CI_JOB], "runner disk blip", inspect=running, **arguments)
+    finished, _calls = _inspect_for("completed", jobs)
+    with pytest.raises(ReleaseRefused, match="not a test job"):
+        waive("0.22.1", ["Stable release is green"], "x", inspect=finished, **arguments)
+    assert executed == [] and "waived-" not in git(source, "ls-remote", "origin", "refs/tags/*")
+
+    result = waive("0.22.1", [CI_JOB], "runner disk blip", inspect=finished, **arguments)
+
+    assert result["waiver"] == "waived-rc.1-v0.22.1-1"
+    assert git(source, "rev-parse", "waived-rc.1-v0.22.1-1^{commit}") == commit
+    record = tag_record(git(source, "tag", "-l", "waived-rc.1-v0.22.1-1", "--format=%(contents)"))
+    assert record == {**_waiver(jobs={"ci": [CI_JOB]}), "runAttempt": 3}
+    assert "refs/tags/waived-rc.1-v0.22.1-1" in git(source, "ls-remote", "origin", "refs/tags/*")
+    assert executed == [["gh", "run", "rerun", str(RUN_ID), "--failed", "--repo", "example/hermes-agent"]]
+    # A second waiver is a new record, never a rewrite of the first.
+    assert waive("0.22.1", [CI_JOB], "again", inspect=finished, **arguments)["waiver"] == "waived-rc.1-v0.22.1-2"
+
+
+def test_the_published_notes_open_with_each_waived_job_once(tmp_path):
+    body = {"id": 42, "tag_name": "rc.1-v0.22.1", "draft": True, "prerelease": False, "body": "## Notes"}
+
+    def run(argv):
+        if argv[:3] == ["gh", "api", "--method"]:
+            body.update({key: value for key, _, value in (field.partition("=") for field in argv[6::2])
+                         if key in {"tag_name", "body"}})
+            return "{}"
+        return json.dumps(body)
+
+    for _pass in range(2):  # a publication pass that is retried edits the same draft again
+        stable.edit_draft_release("example/hermes-agent", 42, "v0.22.1", COMMIT, waivers=[_waiver()], run=run)
+    assert body["body"] == (f"> [!NOTE]\n> Published with waived test: `{LEG}` (runner disk blip, waived by @maint)"
+                            "\n\n## Notes")
+
+
+def test_publication_reads_the_attempts_waivers_and_skips_a_malformed_one():
+    from scripts.releases.sequencer import discover
+    from tests.scripts.test_release_sequencer import _claim_message, _discover_run
+
+    tags = {"rc.1-v0.22.1": ("1" * 40, COMMIT, _claim_message("0.22.1", 1, COMMIT)),
+            "waived-rc.1-v0.22.1-1": ("2" * 40, COMMIT, _waiver()),
+            # A reconcile reads every attempt's tags forever, so junk must not crash it.
+            "waived-rc.1-v0.22.1-2": ("3" * 40, COMMIT, {"reason": "no record"})}
+    (record,) = discover("example/hermes-agent", _discover_run(tags))
+    assert record["waivers"] == [_waiver()]
+    # An attempt without waivers reads exactly as before.
+    (plain,) = discover("example/hermes-agent", _discover_run({"rc.1-v0.22.1": tags["rc.1-v0.22.1"]}))
+    assert plain["waivers"] == []

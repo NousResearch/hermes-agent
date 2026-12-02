@@ -235,16 +235,16 @@ def missing_python_dependencies(manifest: Any) -> list[str]:
 
     A requirement whose environment marker excludes this interpreter is never missing: PM does not
     install it here, so reporting it would ask for a restart or repair that can never help."""
-    return _missing(_declared_requirements(manifest))
+    return unsatisfied_python_requirements(_declared_requirements(manifest))
 
 
 def missing_dependencies_in(plugin_dir: Path) -> list[str]:
     """:func:`missing_python_dependencies` for a plugin directory, read without a manifest (a memory
     provider resolved by name)."""
-    return _missing(_directory_requirements(Path(plugin_dir)))
+    return unsatisfied_python_requirements(_directory_requirements(Path(plugin_dir)))
 
 
-def _missing(requirements: tuple[str, ...]) -> list[str]:
+def unsatisfied_python_requirements(requirements: tuple[str, ...]) -> list[str]:
     return [req for req in requirements if _applies_here(req) and _dist_installed(req) is False]
 
 

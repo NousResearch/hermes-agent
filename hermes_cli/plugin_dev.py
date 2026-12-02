@@ -340,8 +340,10 @@ def _accepts_var_kwargs(callback: Any) -> bool:
 def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
     """Manifest v2 checks: versions, deps, pip declarations, config schema."""
     import re as _re
+    import tomllib
     from hermes_cli.plugins import SUPPORTED_MANIFEST_VERSION
-    from hermes_cli.plugins_loader import missing_python_dependencies
+    from hermes_cli.plugins_loader import unsatisfied_python_requirements
+    from pm.plugin_declarations import read_python_declaration
     mv = getattr(manifest, "manifest_version", 1)
     if mv > SUPPORTED_MANIFEST_VERSION:
         report.warning(
@@ -369,11 +371,18 @@ def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
             report.warning(
                 f"python_dependencies entry {req!r} has no upper bound — "
                 "pin an upper bound (e.g. 'pkg>=1.0,<2') per the dependency policy")
-    if missing := missing_python_dependencies(manifest):
-        report.error(
-            "Unsatisfied Python requirements in this runtime: " + ", ".join(missing)
-            + " — install and enable the plugin with hermes plugins. "
-            "For an enabled plugin, run hermes pm repair, then restart Hermes.")
+    try:
+        declaration = read_python_declaration(Path(manifest.path))
+    except tomllib.TOMLDecodeError as exc:
+        report.error(f"Invalid pyproject.toml: {exc}")
+    except (OSError, ValueError) as exc:
+        report.error(f"Cannot read plugin Python requirements: {exc}")
+    else:
+        if missing := unsatisfied_python_requirements(declaration.install_requirements):
+            report.error(
+                "Unsatisfied Python requirements in this runtime: " + ", ".join(missing)
+                + " — install and enable the plugin with hermes plugins. "
+                "For an enabled plugin, run hermes pm repair, then restart Hermes.")
 
     schema = getattr(manifest, "config_schema", {}) or {}
     if schema:

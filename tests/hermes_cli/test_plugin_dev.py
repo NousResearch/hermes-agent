@@ -95,6 +95,19 @@ def test_doctor_checks_lazy_plugin_requirements_from_pyproject(tmp_path: Path) -
     assert failure.value.code == 1
 
 
+def test_doctor_ci_reports_malformed_pyproject(tmp_path: Path, capsys) -> None:
+    from hermes_cli.plugins_cmd import cmd_plugin_doctor
+
+    (tmp_path / "plugin.yaml").write_text("name: invalid-project\n", encoding="utf-8")
+    (tmp_path / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[project\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as failure:
+        cmd_plugin_doctor(str(tmp_path), ci=True)
+    assert failure.value.code == 1
+    assert "pyproject.toml" in capsys.readouterr().out
+
+
 def test_doctor_leaves_external_python_requirements_to_the_sidecar(tmp_path: Path) -> None:
     from hermes_cli.plugin_dev import doctor_plugin
 

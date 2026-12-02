@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.main as cli_main
-from hermes_cli import update_cmd, update_cmd_git
+from hermes_cli import update_cmd, update_cmd_git, update_custody
 
 _TRACKED = "plugin-catalog/board-insights.yaml"
 _QUOTED = "plugin-catalog/böard insights.yaml"  # git quotes it in plain --name-only output
@@ -108,3 +108,24 @@ def test_the_park_stash_is_kept_while_it_holds_unique_staged_content(tmp_path, m
     assert len(stashes) == 1
     assert _git(repo, "show", f"{stashes[0]}^2:notes.yaml") == "staged-only\n"
 
+
+def test_an_editor_save_after_the_reset_is_never_overwritten_by_the_target(tmp_path, monkeypatch):
+    """The still-dirty CRLF blob takes the target's version only while its bytes are the ones the
+    reset wrote; a save between the reset and that checkout stays on disk."""
+    repo, old, new = _checkout(tmp_path, b"name: board\r\nrepo: x\r\n", b"name: board\nrepo: x\n")
+    monkeypatch.setattr(cli_main, "PROJECT_ROOT", repo)
+    real = update_custody.run_git
+
+    def save_after_reset(git_cmd, args, **kwargs):
+        result = real(git_cmd, args, **kwargs)
+        if list(args)[:2] == ["reset", "--hard"] and result.returncode == 0:
+            (repo / _TRACKED).write_bytes(b"name: board\r\nrepo: edited\r\n")
+        return result
+
+    monkeypatch.setattr(update_custody, "run_git", save_after_reset)
+
+    with pytest.raises(SystemExit):
+        update_cmd._move_checkout_to(["git"], "main", "origin/main", new, old)
+
+    assert (repo / _TRACKED).read_bytes() == b"name: board\r\nrepo: edited\r\n"
+    assert _git(repo, "rev-parse", "HEAD").strip() == old

@@ -336,13 +336,28 @@ def _park_tracked_leftover_for_ff(git_cmd, target_sha: str) -> str:
         return "untouched"
     _reset_hard(git_cmd, cwd)
     phantom = _tracked_names(git_cmd, cwd)
-    if phantom is None or (phantom and (not phantom <= saved or _git_run(
-            git_cmd, ["checkout", target_sha, *_pathspec(phantom)]).returncode != 0)):
+    # A name in the stash is not enough: a save after the reset is not in it. Only bytes the
+    # reset itself wrote may take the target's version.
+    if phantom is None or (phantom and (
+            not phantom <= saved
+            or not all(_holds_checked_out_bytes(git_cmd, cwd, path) for path in phantom)
+            or _git_run(git_cmd, ["checkout", target_sha, *_pathspec(phantom)]).returncode != 0)):
         short = ref[:12]
         print(f"→ Stashed a tracked leftover (stash {short}) but the worktree is still dirty.")
         return "reset"
     _note_parked_leftover(git_cmd, cwd, ref, target_sha, saved)
     return "retry"
+
+
+def _holds_checked_out_bytes(git_cmd, cwd: Path, path: str) -> bool:
+    """Whether *path* on disk is byte-for-byte what checking out HEAD writes there."""
+    expected = _git_quiet(git_cmd, ["cat-file", "--filters", f"HEAD:{path}"], cwd)
+    if expected is None or expected.returncode != 0:
+        return False
+    try:
+        return (cwd / path).read_bytes() == expected.stdout
+    except OSError:
+        return False
 
 
 def _note_parked_leftover(git_cmd, cwd: Path, ref: str, target_sha: str, saved=None) -> None:

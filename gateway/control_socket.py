@@ -38,9 +38,11 @@ _MAX_UNIX_PATH = 100  # sun_path limit is 104 on macOS/BSD, 108 on Linux; margin
 _MAX_REQUEST_BYTES = 64 * 1024
 _MAX_RESPONSE_BYTES = 512 * 1024
 _DEFAULT_CLIENT_TIMEOUT = 2.0
-# What a filesystem that cannot host an AF_UNIX node answers: a Docker Desktop (virtiofs) bind mount
+# What a filesystem that cannot host a private AF_UNIX node answers: a Docker Desktop (virtiofs) bind mount
 # refuses the socket, and an inode a previous container left there can be neither stat'ed nor
-# removed from inside (#123761). Not EADDRINUSE: a live sibling must keep failing loudly.
+# removed from inside (#123761). ``_bind_posix`` also raises EOPNOTSUPP itself when the bound socket
+# stays group/other-accessible or a stale socket refuses unlink (EINVAL) (#142743).
+# Not EADDRINUSE: a live sibling must keep failing loudly.
 _SOCKET_UNSUPPORTED_ERRNOS = frozenset({errno.EOPNOTSUPP, errno.ENOTSUP})
 
 
@@ -122,10 +124,19 @@ def resolve_server_socket_path(home: Path) -> tuple[Path, Optional[Path]]:
 
 
 def resolve_client_socket_path(home: Path) -> Optional[Path]:
-    """Where a client should connect for ``home``, or None when nothing exists."""
+    """Candidate socket path a client should connect to for ``home``, or None. On POSIX an unprivate
+    direct socket yields a validated private pointer's target when there is one, else the direct
+    path itself. Path discovery only: it does not authenticate the listener."""
     direct = Path(home) / _SOCKET_FILENAME
     with contextlib.suppress(OSError):  # an un-stat-able stale inode (#123761) is absent, not an error
         if direct.exists():
+            if not _IS_WINDOWS and direct.lstat().st_mode & 0o077:
+                # A shared mount can retain the unusable direct inode after fallback. Without a valid
+                # pointer, keep answering with the direct path: a "no gateway" answer would let
+                # lifecycle guards skip the live-work check of an older gateway still serving there.
+                from hermes_cli.gateway_runtime_discovery import resolve_private_socket_path
+                with contextlib.suppress(OSError, ValueError):
+                    return resolve_private_socket_path(Path(home).resolve())
             return direct
     with contextlib.suppress(OSError):
         pointer = Path(home) / _POINTER_FILENAME
@@ -254,19 +265,20 @@ class GatewayControlServer:
             # #123761): listen on the same private temp-dir socket + pointer an over-long home uses.
             if pointer_file is not None or exc.errno not in _SOCKET_UNSUPPORTED_ERRNOS:
                 raise
-            logger.warning("Control socket cannot be created in %s (%s); listening in a private temp directory",
+            if self._server is not None:
+                self._server.close()
+                await self._server.wait_closed()
+                self._server = None
+                self.cleanup_files()
+            logger.warning("Control socket cannot be used in %s (%s); listening in a private temp directory",
                            self._home, exc.strerror or exc)
             pointer_file = Path(self._home) / _POINTER_FILENAME
             bind_path = await self._bind_posix(_fallback_socket_path(self._home), pointer_file)
-        self._bind_path = bind_path
-        info = bind_path.lstat()
-        self._file_identities[bind_path] = (info.st_dev, info.st_ino)
         if pointer_file is not None:
             _publish_pointer(pointer_file, bind_path)
             self._pointer_file = pointer_file
-        for path in filter(None, (self._bind_path, self._pointer_file)):
-            info = path.lstat()
-            self._file_identities[path] = (info.st_dev, info.st_ino)
+            info = pointer_file.lstat()
+            self._file_identities[pointer_file] = (info.st_dev, info.st_ino)
         logger.info("Gateway control socket listening at %s", bind_path)
         return True
 
@@ -287,17 +299,37 @@ class GatewayControlServer:
         # We only get here after winning the PID-file O_EXCL race, so any existing
         # file is stale or a collision — never a live sibling.
         if bind_path.exists():
-            if bind_path.lstat().st_uid != os.getuid():  # windows-footgun: ok — POSIX listener
+            node = bind_path.lstat()
+            if node.st_uid != os.getuid():  # windows-footgun: ok — POSIX listener
                 raise PermissionError("control socket belongs to another user")
-            bind_path.unlink()
+            try:
+                bind_path.unlink()
+            except OSError as exc:
+                if exc.errno != errno.EINVAL or not stat.S_ISSOCK(node.st_mode):
+                    raise
+                raise OSError(errno.EOPNOTSUPP, "filesystem cannot remove stale control socket", str(bind_path)) from exc
         # Restrictive umask so the socket is never world-connectable, even for the instant before chmod.
         old_umask = os.umask(0o177)
         try:
-            self._server = await asyncio.start_unix_server(self._handle_connection, path=str(bind_path))
+            # Our inode-checked cleanup tolerates a mount refusing unlink on close.
+            # Before 3.13 asyncio leaves socket cleanup to its caller already.
+            cleanup_options = {"cleanup_socket": False} if sys.version_info >= (3, 13) else {}
+            self._server = await asyncio.start_unix_server(
+                self._handle_connection, path=str(bind_path), **cleanup_options
+            )
         finally:
             os.umask(old_umask)
         with contextlib.suppress(OSError):
             os.chmod(bind_path, 0o600)
+        node = bind_path.lstat()
+        if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid():  # windows-footgun: ok -- POSIX listener
+            raise PermissionError("control socket must be a socket owned by the gateway user")
+        # cleanup_files() checks this inode before unlinking the path.
+        self._bind_path = bind_path
+        self._file_identities[bind_path] = (node.st_dev, node.st_ino)
+        if node.st_mode & 0o077:
+            # chmod can fail or silently do nothing on a shared mount.
+            raise OSError(errno.EOPNOTSUPP, "filesystem cannot keep control socket private", str(bind_path))
         return bind_path
 
     async def _start_windows(self) -> bool:
@@ -564,12 +596,16 @@ def rescan_gateway_profiles(home: Path, *, timeout: float = 8.0) -> Optional[dic
     return query_gateway_control(home, "rescan-profiles", timeout=timeout)
 
 
-def request_unserve_profile(home: Path, name: str) -> Optional[dict[str, Any]]:
-    return query_gateway_control(home, "unserve-profile", params={"name": name}, timeout=8.0)
+def request_unserve_profile(home: Path, name: str, *, follow: bool = False) -> Optional[dict[str, Any]]:
+    """``follow`` reads the outcome of the in-flight unserve a ``pending`` answer named."""
+    params = {"name": name, "follow": True} if follow else {"name": name}
+    return query_gateway_control(home, "unserve-profile", params=params, timeout=8.0)
 
 
-def request_serve_profile_hot(home: Path, name: str) -> Optional[dict[str, Any]]:
-    return query_gateway_control(home, "serve-profile", params={"name": name}, timeout=8.0)
+def request_serve_profile_hot(home: Path, name: str, *, follow: bool = False) -> Optional[dict[str, Any]]:
+    """``follow`` reads the outcome of the in-flight serve a ``pending`` answer named."""
+    params = {"name": name, "follow": True} if follow else {"name": name}
+    return query_gateway_control(home, "serve-profile", params=params, timeout=8.0)
 
 
 def migrate_gateway_profile_identity(home: Path, old_name: str, new_name: str, *,

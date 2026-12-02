@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import contextlib
 
 from hermes_cli.worktree_ops import release_lsp_clients
+from utils.git import run_git
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
@@ -62,15 +63,7 @@ def _git(repo_root: Path, *args: str, timeout: int) -> subprocess.CompletedProce
     env = noninteractive_repo_git_env(repo_root)
     if env is None:
         return subprocess.CompletedProcess(["git", "-C", str(repo_root), *args], 1, "", FILTER_DISCOVERY_FAILED)
-    return subprocess.run(
-        ["git", "-C", str(repo_root), *args],
-        capture_output=True,
-        text=True, encoding='utf-8', errors='replace',
-        timeout=timeout,
-        check=False,
-        stdin=subprocess.DEVNULL,
-        env=env,
-    )
+    return run_git(["-C", str(repo_root), *args], cwd=None, env=env, timeout=timeout)
 
 
 def _has_active_children(conn: sqlite3.Connection, task_id: str) -> bool:

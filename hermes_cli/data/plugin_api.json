@@ -17,10 +17,12 @@
         "agent.browser_provider",
         "agent.context_engine",
         "agent.credential_pool",
+        "agent.credential_pool_plugin:external_process_pool_key",
         "agent.delegation_backends",
         "agent.delegation_provider",
         "hermes_cli.auth_model_picker:prompt_model_selection",
         "hermes_cli.auth:resolve_external_process_provider_credentials",
+        "hermes_cli.auth_zai_kimi:detect_cached_zai_base_url",
         "hermes_cli.model_setup",
         "agent.image_gen_provider",
         "agent.memory_manager",
@@ -84,6 +86,7 @@
         "hermes_state_registry:acquire",
         "hermes_state_registry:release",
         "hermes_state_registry:release_or_close",
+        "hermes_time:deadline_clock",
         "plugins.plugin_storage",
         "plugins.plugin_utils",
         "pm",
@@ -142,6 +145,7 @@
         "agent.runtime_cwd:resolve_agent_cwd",
         "agent.usage_pricing:CostResult",
         "hermes_cli.auth_constants:AuthError",
+        "plugins.memory.config_schema",
         "tools.environments.base:BaseEnvironment",
         "tools.environments:BaseEnvironment",
         "utils:atomic_json_write",
@@ -155,6 +159,7 @@
         "tools.approval:resolve_gateway_approval",
         "tools.approval:resolve_gateway_approval_card",
         "gateway.approval_actor:approval_refusal",
+        "gateway.approval_actor:approval_is_list_only",
         "gateway.approval_actor:refusal_text",
         "gateway.approval_actor:slash_confirm_refusal",
         "gateway.approval_actor:clarify_refusal",
@@ -176,7 +181,10 @@
         "hermes_cli.setup:prompt",
         "hermes_cli.setup:prompt_choice",
         "hermes_cli.setup:prompt_yes_no",
-        "hermes_cli.cli_output"
+        "hermes_cli.cli_output",
+        "gateway.response_filters:is_autonomous_silence_response",
+        "gateway.response_filters:is_intentional_silence_response",
+        "gateway.response_filters:strip_trailing_silence_marker"
       ]
     },
     {
@@ -217,6 +225,22 @@
       ]
     },
     {
+      "source": "user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached",
+      "entries": [
+        "hermes_cli.plugin_session:turn_client",
+        "hermes_cli.plugin_session:turn_origin",
+        "hermes_cli.plugin_session:session_viewers"
+      ]
+    },
+    {
+      "source": "user-guide/features/plugins.md § Plugin code inside the gateway: how the session was created, delegated children and forks",
+      "entries": [
+        "hermes_cli.plugin_session:session_source",
+        "hermes_cli.plugin_session:in_delegated_child",
+        "hermes_cli.plugin_session:fork_origin"
+      ]
+    },
+    {
       "source": "plugins/index.md § Check file paths and read YAML with Hermes's own helpers",
       "entries": [
         "agent.file_safety:get_read_block_error",
@@ -240,9 +264,22 @@
       ]
     },
     {
+      "source": "plugins/index.md § Price a main-endpoint call with the key Hermes uses",
+      "entries": [
+        "agent.aux_accounting:main_endpoint_pricing_key"
+      ]
+    },
+    {
       "source": "plugins/index.md § Send the Hermes User-Agent header",
       "entries": [
         "hermes_cli.version_info:hermes_user_agent"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Call xAI with the credentials Hermes resolves",
+      "entries": [
+        "hermes_cli.auth_xai:resolve_xai_http_credentials",
+        "hermes_cli.auth_xai:has_xai_credentials"
       ]
     },
     {
@@ -254,6 +291,48 @@
         "hermes_cli.session_worktree:create",
         "hermes_cli.session_worktree:restore",
         "hermes_cli.session_worktree:finish"
+      ]
+    },
+    {
+      "source": "user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere",
+      "entries": [
+        "hermes_cli.profiles_run_elsewhere:mark_profile_run_elsewhere",
+        "hermes_cli.profiles_run_elsewhere:clear_profile_run_elsewhere",
+        "hermes_cli.profiles_run_elsewhere:run_elsewhere"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Schedule a job once and read where cron delivers it",
+      "entries": [
+        "cron.plugin_api"
+      ]
+    },
+    {
+      "source": "model-provider-plugin.md § Public helpers for native Gemini reasoning",
+      "entries": [
+        "agent.bounded_response:read_streaming_error_body",
+        "agent.gemini_model_family",
+        "agent.gemini_urls",
+        "agent.output_budget_timeout",
+        "agent.process_bootstrap:build_keepalive_http_client",
+        "agent.reasoning_effort:bare_gemini_model_id",
+        "agent.reasoning_effort:clamp_effort",
+        "agent.reasoning_effort:gemini_thinking_config",
+        "agent.reasoning_effort:gemini_top_thinking_level",
+        "agent.ssl_verify:resolve_httpx_verify",
+        "hermes_cli.auth:default_httpx_verify",
+        "hermes_cli.auth:get_provider_auth_state",
+        "hermes_cli.auth:nous_portal_base_url",
+        "hermes_cli.auth:resolve_nous_access_token",
+        "hermes_cli.config_providers:get_custom_provider_tls_settings",
+        "tools.schema_sanitizer:normalize_type_array"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Read the root Hermes home's config",
+      "entries": [
+        "hermes_cli.config_effective:load_root_config",
+        "hermes_cli.config_effective:RootConfigUnavailable"
       ]
     }
   ]

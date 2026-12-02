@@ -199,8 +199,6 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         _cprint(f"    {t('gateway.model.prompt_caching_enabled')}")
     if result.warning_message:
         _cprint(f"    ⚠ {result.warning_message}")
-    if getattr(result, "usage_notice", ""):
-        _cprint(f"    ⚠ {result.usage_notice}")
 
 
 def _switch_model_from(
@@ -354,6 +352,10 @@ def _commit_model_switch(
     typed path additionally records the one-turn restore snapshot. ``reasoning_effort`` (from
     ``--reasoning`` or the picker's effort step) is applied after the swap."""
     from cli import HermesCLI, _cprint
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    if persist_global and user_config_ignored():  # the switch holds for this session only
+        _cprint(f"    {ConfigIgnoredError()}")
+        persist_global = False
     old_model, old_provider = cli.model, getattr(cli, "provider", None)
     # A second ``--once`` before the turn restores to the route before the first one.
     snapshot = (getattr(cli, "_pending_one_turn_model_restore", None)
@@ -998,9 +1000,12 @@ class CLIModelSwitchMixin:
         Switches are session-scoped unless ``model.persist_switch_by_default`` or ``--global``.
         """
         from cli import _cprint
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
         from hermes_cli.model_switch import parse_model_switch_args, resolve_persist_behavior
 
         parts = cmd_original.split(None, 1)  # split off '/model'
+        if (runtime_args := runtime_flag_args(parts[1] if len(parts) > 1 else "")) is not None:
+            return self._handle_codex_runtime(f"/model {runtime_args}".strip())
         request = parse_model_switch_args(parts[1].strip() if len(parts) > 1 else "")
         if request.errors:
             # CLI decoration: "  ✗ " prefix over the canonical error copy.
@@ -1077,13 +1082,13 @@ class CLIModelSwitchMixin:
             self._one_turn_selection_context = None
 
     def _handle_codex_runtime(self, cmd_original: str) -> None:
-        """Handle /codex-runtime — toggle the codex app-server runtime opt-in.
+        """Handle /model --runtime — toggle the codex app-server runtime opt-in.
 
         Usage:
-            /codex-runtime                       — show current state
-            /codex-runtime auto                  — Hermes default (chat_completions)
-            /codex-runtime codex_app_server      — hand turns to codex subprocess
-            /codex-runtime on / off              — synonyms for the above
+            /model --runtime                     — show current state
+            /model --runtime auto                — Hermes default (chat_completions)
+            /model --runtime codex_app_server    — hand turns to codex subprocess
+            /model --runtime on / off            — synonyms for the above
         """
         from cli import _cprint
         from hermes_cli import codex_runtime_switch as crs

@@ -49,7 +49,7 @@ describe('event-driven background process sync', () => {
 
     emit({
       payload: {
-        args: { calls: [{ arguments: { action: 'handoff', session_id: 'proc-1' }, name: 'process_manage' }] },
+        args: { calls: [{ arguments: { action: 'kill', session_id: 'proc-1' }, name: 'process_manage' }] },
         name: 'tool_call',
         tool_id: 't2'
       },

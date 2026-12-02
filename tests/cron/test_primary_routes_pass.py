@@ -190,6 +190,36 @@ def test_racing_directory_resolutions_keep_published_result(root, monkeypatch, s
         assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
 
 
+def test_unreadable_managed_layer_is_not_shared_across_the_pass(root, tmp_path, monkeypatch):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    (managed / "config.yaml").write_text("gateway: [unclosed\n", encoding="utf-8")
+    sat = root / "profiles" / "sat-a"
+    with preflight.primary_routes_pass():
+        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+            {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+            encoding="utf-8")
+        assert _routes_for(sat) == ["managed-a"]
+
+
+def test_readable_managed_layer_is_read_once_per_pass(root, tmp_path, monkeypatch):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+        {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+        encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    reads, _ = _counting(monkeypatch)
+    with preflight.primary_routes_pass():
+        assert _routes_for(root / "profiles" / "sat-a") == ["managed-a"]
+        assert _routes_for(root / "profiles" / "sat-b") == []
+    assert len(reads) == 1
+
+
 def test_primary_home_inside_a_pass_consults_nothing(root, monkeypatch):
     reads, _ = _counting(monkeypatch)
     with preflight.primary_routes_pass():

@@ -232,18 +232,34 @@ def _primary_route_tables_for_current_home():
 
         shared = _ROUTE_PASS.get()
         if shared is None or not shared.open:
-            shared = _RoutePass()  # private to this lookup
-        if shared.routes is None:
-            read = _primary_routes(primary_home)
-            with shared.lock:
-                if shared.routes is None:
-                    shared.routes = read
-        routes = shared.routes
+            routes, shared = _primary_routes(primary_home), _RoutePass()  # private to this lookup
+        else:
+            routes = shared.routes
+        if routes is None:
+            complete = _managed_layer_readable()
+            routes = _primary_routes(primary_home)
+            if complete and _managed_layer_readable():
+                with shared.lock:
+                    if shared.routes is None:
+                        shared.routes = routes
+                    routes = shared.routes
         return ([route for route in routes if route.enabled and shared.profile_dir(route.profile) == current_home],
                 [route for route in routes if route.enabled and route.bot_profile is None])
     except Exception:
         logger.debug("primary-gateway profile-route lookup unavailable", exc_info=True)
         return [], None
+
+
+def _managed_layer_readable() -> bool:
+    """False while a managed config.yaml exists but cannot be read or parsed. ``read_yaml_layers``
+    then answers with the user layer alone; that answer serves the current lookup, as before passes
+    existed, but a pass must not hand it to later profiles after the managed file recovers."""
+    from hermes_cli import managed_scope
+    try:
+        managed_scope.load_managed_config(strict=True)
+    except Exception:  # health: allow BLE001 -- any strict-read failure means the overlay was skipped
+        return False
+    return True
 
 
 def _primary_routes(primary_home) -> list:

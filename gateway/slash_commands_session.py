@@ -120,10 +120,10 @@ def _compress_preview_reply(history, partial: bool, keep_last, focus_topic, agg_
 def _reset_process_scoped_tool_state() -> None:
     """Drop env-passthrough and credential-file state at a conversation boundary (best-effort)."""
     with contextlib.suppress(Exception):
-        from tools.env_passthrough import clear_env_passthrough
+        from terminal_backends.env_passthrough import clear_env_passthrough
         clear_env_passthrough()
     with contextlib.suppress(Exception):
-        from tools.credential_files import clear_credential_files
+        from terminal_backends.credential_files import clear_credential_files
         clear_credential_files()
 
 
@@ -318,7 +318,7 @@ class GatewaySessionCommandsMixin:
         # In-flight async delegations end WITH the conversation: once the id rotates their
         # completions have no live owner. Expire by durable id, routing key as legacy fallback.
         with contextlib.suppress(Exception):
-            from tools.async_delegation import interrupt_for_session
+            from agent.subagents.background import interrupt_for_session
             interrupt_for_session(session_key=session_key, reason="session_reset",
                                   parent_session_id=str(getattr(old_entry, "session_id", "") or ""))
         _reset_process_scoped_tool_state()

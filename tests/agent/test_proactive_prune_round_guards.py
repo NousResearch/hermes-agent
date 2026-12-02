@@ -71,7 +71,7 @@ def test_parallel_results_of_one_step_are_pruned_all_or_none(home):
 def test_a_single_line_txt_archive_reads_back_completely(home):
     """A 300,000-char one-line result: read_file must page all of it, not stop at the per-line cap."""
     from tools.file_tools import read_file_tool
-    from tools.tool_result_storage import write_pruned_original
+    from tools.results import write_pruned_original
 
     body = "".join(f"<{i:06d}>" for i in range(37_500))
     assert len(body) == 300_000 and "\n" not in body
@@ -91,7 +91,7 @@ def test_a_single_line_txt_archive_reads_back_completely(home):
 
 def test_an_archive_whose_bytes_differ_on_disk_is_discarded(home):
     """Same size, different bytes: a size check passes it, the byte comparison does not."""
-    from tools import tool_result_storage as trs
+    from tools import results as trs
 
     real_read = Path.read_bytes
 

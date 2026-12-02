@@ -181,7 +181,7 @@ class TestNativeImageAttach:
         """The agent loop spills an over-limit text part to a file and keeps only its head. The coordinate map
         is its own part, so it stays next to the resized screenshot (else the model clicks the wrong pixel)."""
         from agent.tool_executor import _persist_multimodal_text_parts
-        from tools.budget_config import BudgetConfig
+        from tools.results import BudgetConfig
         out = self._call(monkeypatch, tmp_path, {})
         first_text = next(p for p in out["content"] if p.get("type") == "text")
         first_text["text"] = first_text["text"].replace("snapshot", "snapshot" + "x" * 200_000, 1)

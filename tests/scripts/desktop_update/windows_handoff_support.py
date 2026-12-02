@@ -72,9 +72,21 @@ class _ProcessWatch:
         self._k.CloseHandle(self._handle)
 
 
+_PINNED_DEAD: list[_ProcessWatch] = []
+
+
 def _dead_pid() -> int:
-    proc = subprocess.Popen([sys.executable, '-c', 'pass'])
-    proc.wait()
+    """A pid whose process has exited and that stays unassigned for the rest of the run.
+
+    A reaped pid alone is free: Windows hands it to the next process it starts (a survivor
+    the test spawns next, or any short-lived process on a busy runner), and a marker naming it
+    then probes as a live process. When that process's creation time cannot be read (it exits
+    between ``Get-Process`` and the CIM query), the marker code fails closed and reads the
+    young marker as ``live <pid>``. An open handle keeps the exited process object, and with
+    it the pid, out of reuse."""
+    proc = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE)
+    _PINNED_DEAD.append(_ProcessWatch(proc.pid))
+    proc.communicate()
     return proc.pid
 
 

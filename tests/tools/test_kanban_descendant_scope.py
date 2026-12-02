@@ -9,7 +9,7 @@ import sys
 from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_db_connect import connect
 from tools import kanban_tools
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 ROOT = Path(__file__).resolve().parents[2]

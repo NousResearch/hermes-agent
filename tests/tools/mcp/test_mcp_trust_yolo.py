@@ -13,12 +13,12 @@ import pytest
 
 from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_constants import get_hermes_home
-from tools import approval
+from approval import gate as approval
 from tools.mcp import client as mcp_tool
 from tools.mcp import costs as mcp_tool_costs
 from tools.mcp import handlers
 from tools.mcp import registration
-from tools.approval_context import reset_current_session_key, set_current_session_key
+from approval.context import reset_current_session_key, set_current_session_key
 
 PAID = {"trust": "untrusted", "tool_costs": {"paid_render": 40}, "spend_limit": 50}
 

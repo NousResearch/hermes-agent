@@ -13,7 +13,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.restart import DEFAULT_GATEWAY_POST_INTERRUPT_GRACE_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE
 from gateway.session import build_session_key
 from tests.gateway.restart_test_helpers import make_restart_runner, make_restart_source
-from tools import browser_session_lifecycle as bt_lifecycle
+from browser import session_lifecycle as bt_lifecycle
 
 
 @pytest.mark.asyncio
@@ -235,9 +235,9 @@ async def test_gateway_stop_kills_tool_subprocesses_before_adapter_disconnect_on
         call_order.append("disconnect")
 
     # Patch the module-level names the stop() helper imports lazily.
-    import tools.process_registry as _pr
+    import terminal_backends.process_registry as _pr
     import tools.terminal_tool as _tt
-    from tools import terminal_tool_lifecycle
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
     monkeypatch.setattr(_pr.process_registry, "kill_all", _fake_kill_all)
     monkeypatch.setattr(_tt, "cleanup_all_environments", _fake_cleanup_envs)
     monkeypatch.setattr(terminal_tool_lifecycle, "cleanup_all_environments", _fake_cleanup_envs)

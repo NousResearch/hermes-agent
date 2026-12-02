@@ -183,6 +183,13 @@ RULES: tuple[Rule, ...] = (
          " redacted form (`redact_phone`); the verbatim value goes to `logger.debug`. A content-named"
          " value that holds no user data (a config string) takes `# health: allow HX017 -- <why>`",
          "ast", include=("gateway/*", "plugins/platforms/*")),
+    # utils is importable from every package only while it pulls none of the product in.
+    Rule("HX018", "utils reaches product code", "`utils/` imports only the standard library,"
+         " third-party packages, other `utils` modules, `hermes_constants`, `hermes_platform` and"
+         " `hermes_yaml`, and never looks a module up in `sys.modules`: pass the value in"
+         " as an argument, or keep the helper in the package that owns the knowledge. A real"
+         " exception takes `# health: allow HX018 -- <why>`; see utils/AGENTS.md", "ast",
+         include=("utils/*",)),
 )
 
 RULES_BY_ID = {rule.id: rule for rule in RULES}
@@ -198,6 +205,13 @@ def _matches(path: str, globs: tuple[str, ...]) -> bool:
 def rule_applies(rule: Rule, path: str) -> bool:
     if rule.include and not _matches(path, rule.include):
         return False
+    return not _matches(path, rule.exclude)
+
+
+def rule_applies_after_a_move(rule: Rule, path: str) -> bool:
+    """Whether a base file's hits of ``rule`` are counted: its ``include`` scope aside, because code that moves
+    from outside that scope into it keeps the violations it had. A hit counts only for the head unit the
+    comparison pairs it with, so a file that stays where it is is judged by ``rule_applies`` alone."""
     return not _matches(path, rule.exclude)
 
 

@@ -346,13 +346,15 @@ async def test_agent_end_hook_includes_model_and_provider(monkeypatch, tmp_path)
         "provider": "openai-codex",
     })
 
+    fire = AsyncMock(return_value=[])
+    monkeypatch.setattr("gateway.hooks.fire", fire)
     await runner._handle_message_with_agent(
         _event(), _source(), "agent:main:telegram:group:-1001:12345", 1
     )
 
     end_context = next(
         call.args[1]
-        for call in runner.hooks.emit.await_args_list
+        for call in fire.await_args_list
         if call.args[0] == "agent:end"
     )
     assert end_context["model"] == "gpt-5.6-terra"

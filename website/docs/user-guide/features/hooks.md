@@ -360,8 +360,8 @@ An earlier version of Hermes shipped this as a built-in hook and silently spawne
 
 1. On gateway startup, `HookRegistry.discover_and_load()` scans `~/.hermes/hooks/`
 2. Each subdirectory with `HOOK.yaml` + `handler.py` is imported in-process — no enable list is consulted (see [Trust model](#gateway-hook-trust))
-3. Handlers are registered for their declared events
-4. At each lifecycle point, `hooks.emit()` fires all matching handlers
+3. Handlers are registered on the profile's plugin hook bus under their declared event names
+4. At each lifecycle point, the gateway dispatches the event through that bus (exact matches first, then `<type>:*` wildcards)
 5. Errors in any handler are caught and logged — a broken hook never crashes the agent
 
 :::info

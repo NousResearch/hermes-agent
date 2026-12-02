@@ -231,7 +231,8 @@ class GatewayInboundHooksMixin:
             "raw_command": command, "args": raw_args, "raw_args": raw_args,
         }
         try:
-            hook_results = await self.hooks.emit_collect(f"command:{canonical}", hook_ctx)
+            from gateway import hooks as gateway_hooks
+            hook_results = await gateway_hooks.fire(f"command:{canonical}", hook_ctx)
         except Exception as _hook_err:
             logger.debug("command:%s hook dispatch failed (non-fatal): %s", canonical, _hook_err, exc_info=True)
             hook_results = []

@@ -182,12 +182,15 @@ def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: An
     return _join_truncated_parts([*parts, (final_response, False)]), True
 
 
-def _append_nudge_pair(agent: Any, messages: Any, assistant_row: dict, nudge: str) -> None:
+def _append_nudge_pair(agent: Any, messages: Any, assistant_row: dict, nudge: str, *, leaked: bool = False) -> None:
     # Both halves of a re-prompt pair are ephemeral scaffolding: never persisted, and the
     # finalization pop strips an unanswered tail pair.
     assistant_row["_dropped_toolcall_nudge"] = True
+    user_row = {"role": "user", "content": nudge, "_dropped_toolcall_nudge": True}
+    if leaked:
+        assistant_row["_leaked_toolcall_nudge"] = user_row["_leaked_toolcall_nudge"] = True
     append_message(messages, assistant_row)
-    append_message(messages, {"role": "user", "content": nudge, "_dropped_toolcall_nudge": True})
+    append_message(messages, user_row)
     agent._session_messages = messages
 
 
@@ -282,7 +285,7 @@ def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason
         f"({agent._leaked_toolcall_retries}/{_LEAKED_TOOLCALL_MAX_RETRIES})"
     )
     _append_nudge_pair(agent, messages, agent._build_assistant_message(assistant_message, finish_reason),
-                       leaked_tool_call_nudge(leak, where))
+                       leaked_tool_call_nudge(leak, where), leaked=True)
     return True
 
 

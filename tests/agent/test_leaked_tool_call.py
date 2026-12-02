@@ -412,6 +412,56 @@ def test_budget_resets_on_a_real_tool_round(loop_agent):
     assert not any("not executed" in s for s in statuses)
 
 
+def _leak_retry_rows(rows):
+    return [m for m in rows if m.get("_dropped_toolcall_nudge")
+            or (m.get("role") == "user" and "NOT executed" in str(m.get("content")))]
+
+
+def test_leak_retry_rows_do_not_survive_a_real_tool_round(loop_agent):
+    from tests.agent.test_run_agent import _mock_response, _mock_tool_call
+
+    leak = _mock_response(content="", finish_reason="stop", reasoning_content=LEAKED_REASONING)
+    call = _mock_response(content="", finish_reason="tool_calls",
+                          tool_calls=[_mock_tool_call(name="search_files", arguments='{"path": "/app"}')])
+    loop_agent.client.chat.completions.create.side_effect = [
+        leak, call, _mock_response(content="Done.", finish_reason="stop")]
+    saved = []
+    with (
+        patch.object(loop_agent, "_persist_session"),
+        patch.object(loop_agent, "_save_trajectory", side_effect=lambda rows, *a: saved.append(list(rows))),
+        patch.object(loop_agent, "_cleanup_task_resources"),
+        patch("model_tools.handle_function_call", return_value="ok"),
+    ):
+        result = loop_agent.run_conversation("find the tests")
+
+    # The pair sits mid-history once the tool round answers it: it must not reach the returned
+    # history (the next turn's input) or the trajectory export.
+    assert result["final_response"] == "Done."
+    assert len(saved) == 1 and not _leak_retry_rows(saved[0])
+    assert not _leak_retry_rows(result["messages"])
+
+
+def test_leak_retry_rows_do_not_survive_an_interrupt(loop_agent):
+    from tests.agent.test_run_agent import _mock_response
+
+    def interrupt_on_reprompt(status):
+        if "as text — re-prompting" in status:
+            loop_agent.interrupt("stop")
+
+    leak = _mock_response(content="", finish_reason="stop", reasoning_content=LEAKED_REASONING)
+    loop_agent.client.chat.completions.create.side_effect = [leak, _mock_response(content="NEVER REACHED")]
+    with (
+        patch.object(loop_agent, "_persist_session"),
+        patch.object(loop_agent, "_save_trajectory"),
+        patch.object(loop_agent, "_cleanup_task_resources"),
+        patch.object(loop_agent, "_emit_diagnostic_status", side_effect=interrupt_on_reprompt),
+    ):
+        result = loop_agent.run_conversation("find the tests")
+
+    assert result.get("interrupted")
+    assert not _leak_retry_rows(result["messages"])
+
+
 def test_plain_reasoning_only_answer_is_still_promoted(loop_agent):
     from tests.agent.test_run_agent import _mock_response
 

@@ -55,6 +55,7 @@ import type { SettingsPageProps } from '../settings/types'
 import { AgentChannelWarnings } from './channel-warning'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
+import { useIsDefaultAgent } from './default-agent'
 import { AgentNavigation } from './directory'
 import { AgentHistory } from './history'
 import { agentMachine, rememberViewedAgent } from './landing'
@@ -334,6 +335,7 @@ function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentMan
   const { generalPage } = useAgentSettingsEditorCopy()
   const colors = useStore($profileColors)
   const connected = useStore($gatewayState) === 'open'
+  const isDefault = useIsDefaultAgent(owner, profile)
 
   return (
     <PageHeader
@@ -352,9 +354,7 @@ function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentMan
           <span className="sr-only">{connected ? c.connected : c.disconnected}</span>
         </span>
       }
-      description={
-        profile?.is_default && <span className="agent-management-role">{generalPage.defaultAgent}</span>
-      }
+      description={isDefault && <span className="agent-management-role">{generalPage.defaultAgent}</span>}
       eyebrow={profile?.path && <PathText className="agent-management-path" path={profile.path} />}
       leading={
         <FigmaAgentIcon

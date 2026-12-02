@@ -21,7 +21,7 @@ import re
 import shlex
 from typing import Iterable
 
-from agent.skill_utils import get_all_skills_dirs, iter_installed_skill_mds
+from agent.skill_utils import get_all_skills_dirs, iter_skill_index_files
 
 # Verbs whose every path operand is written (or removed/renamed).
 _WRITES_EVERY_OPERAND = frozenset({
@@ -57,22 +57,21 @@ def _skill_usage():
 
 def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
     """``(name, realpath)`` of skills in the active profile from ONE walk of the skills dirs; *names*
-    limits the result to them (None = every skill). Locks are keyed by directory name, so no
+    limits the result to them (None = every skill). A name carried by several distinct real
+    directories yields one entry per directory. Locks are keyed by directory name, so no
     frontmatter is read."""
     if names is not None and not names:
         return []
-    found: dict[str, str] = {}
+    found: set[tuple[str, str]] = set()
     for base in get_all_skills_dirs():
         if not base.is_dir():
             continue
-        for skill_md in iter_installed_skill_mds(base):
+        for skill_md in iter_skill_index_files(base, "SKILL.md"):
             name = skill_md.parent.name
             if names is not None and name not in names:
                 continue
-            if name in found:
-                continue
-            found[name] = os.path.realpath(skill_md.parent)
-    return sorted(found.items())
+            found.add((name, os.path.realpath(skill_md.parent)))
+    return sorted(found)
 
 
 def _guard_state() -> tuple[list[tuple[str, str]], str | None]:

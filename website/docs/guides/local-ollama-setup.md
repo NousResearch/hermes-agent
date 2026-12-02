@@ -164,7 +164,7 @@ Switch models on the fly inside a session:
 
 ### Increase Ollama's Context Window
 
-By default, Ollama uses a 2048-token context. Hermes requires at least 64,000 tokens for agentic work with tools:
+Recent Ollama versions pick the default context from available VRAM: 4K below 24 GiB, 32K from 24 to 48 GiB, 256K above that (older versions use a fixed 2K or 4K). Hermes requires at least 64,000 tokens for agentic work with tools, so on most machines you need to raise it:
 
 ```bash
 # Create a Modelfile that extends context
@@ -176,7 +176,7 @@ EOF
 ollama create gemma4-64k -f ~/.hermes/cache/scratch/Modelfile
 ```
 
-Then update your Hermes config to use `gemma4-64k` as the model name.
+Then update your Hermes config to use `gemma4-64k` as the model name. Alternatively, start Ollama with `OLLAMA_CONTEXT_LENGTH=64000` to raise the server-wide default.
 
 ### Keep the Model Loaded
 
@@ -194,6 +194,12 @@ Or set it globally in Ollama's environment:
 # /etc/systemd/system/ollama.service.d/override.conf
 [Service]
 Environment="OLLAMA_KEEP_ALIVE=24h"
+```
+
+On macOS, where Ollama runs as the menu-bar app, set it with `launchctl` and then quit and reopen Ollama. The value is lost on reboot, so run it again after restarting the Mac:
+
+```bash
+launchctl setenv OLLAMA_KEEP_ALIVE 24h
 ```
 
 ### Use GPU Offloading (If Available)
@@ -317,7 +323,7 @@ If the model prints raw JSON like `{"name": "web_search", ...}` in its reply ins
 
 ### Context window errors
 
-The default Ollama context (2048 tokens) is too small for agentic work. See [Step 6](#step-6-optimize-for-speed) to increase it.
+Ollama's default context (in recent versions 4K or 32K on machines with less than 48 GiB of VRAM; older versions 2K or 4K) is too small for agentic work. See [Step 6](#step-6-optimize-for-speed) to increase it.
 
 ## Cost Comparison
 

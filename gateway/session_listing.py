@@ -104,7 +104,8 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                            query=None, cursor=None):
     """Offer legacy local rows only to the same native transport that may resume them.
 
-    Canonical sessions are already in the live feed. Old local rows have no policy
+    Canonical sessions in memory are in the live feed, and those closed or retired from memory are
+    listed here (``_closed_local_session``). Old local rows have no policy
     receipt until explicit resume; listing them must not claim or restore anything.
     *workspace*: only the folder's rows (``hermes -c``'s rule). *picker*: each row carries the picker
     fields, from the columns the listing already read (``gateway/session_picker_fields.py``).
@@ -176,8 +177,9 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
 
 
 def _closed_local_session(authority, actor, row, tip):
-    """A canonical local session (created here, or adopted from main) its last viewer closed: main's
-    picker listed it as resumable. None for anything else, including a session another principal owns."""
+    """A canonical local session (created here, or adopted from main) its last viewer closed, or one
+    retirement let go from memory while its row stayed open: main's picker listed it as resumable.
+    None for anything else, including a session another principal owns."""
     from gateway.session_contract import SessionRef
     from gateway.session_local_close import closed_and_unviewed
     owner = tip.chat_id
@@ -202,7 +204,12 @@ def _stored_closed(authority, actor, owner):
     """Boot leaves an ended session unrestored and a listing never restores one (a worker thread): judge
     its stored receipt as ``authorize`` and ``closed_and_unviewed`` would after a restore. No viewer.
     The stored receipt is judged by the checks a restore runs on it (``restorable_receipt``); the
-    restore's live route check (another session on its route) stays the restore's."""
+    restore's live route check (another session on its route) stays the restore's.
+
+    A session retirement let go with its row still open counts too (``retired_local``): a background
+    result ran as its turn while nobody viewed it, which reopened the row, and it then idled out of
+    memory with no new stamp. The live feed walks only memory, so until a restart's sweep stamps it this
+    is the only listing that can offer it. Not an ACP session: its editor's detach ends it."""
     from gateway.session_local_recovery import restorable_receipt
     if actor.profile_id != authority.profile_id or 'session:read' not in actor.capabilities:
         return False
@@ -212,6 +219,9 @@ def _stored_closed(authority, actor, owner):
         row = store.sessions.get(entry.session_id)
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
-    return ((same_owner(receipt['principal_id'], actor.subject) or 'session:operator' in actor.capabilities)
-            and row is not None and row.ended_at is not None
-            and not store.admissions.list(session_id=owner))
+    if (row is None or store.admissions.list(session_id=owner)
+            or not (same_owner(receipt['principal_id'], actor.subject) or 'session:operator' in actor.capabilities)):
+        return False
+    if row.ended_at is not None:
+        return True
+    return owner in authority.retired_local and receipt['policy'].get('source') != 'acp'

@@ -184,6 +184,9 @@ listener keeps working.
   CLI/TUI/GUI history. This read-only feed uses the native legacy-resume ownership checks,
   excludes hidden/archived/internal and foreign-owned rows, and never adopts a session merely
   by listing it. Explicit resume performs adoption; the default live feed is unchanged.
+  The stored feed also offers the reader's canonical local sessions that are not live: those
+  their last viewer closed, and those that left the authority's memory with their row still open
+  (a background result ran as a turn while nobody viewed them). ACP sessions are not offered that way.
   Both scopes take `workspace`: only conversations whose first row is in that folder, by
   `hermes -c`'s rule (`persistence.conversation.sessions.workspace_key`): the row's git repo root equals it, or
   (no root recorded) its cwd is the folder or under it. Pass the caller's repo root (else its cwd).

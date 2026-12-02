@@ -34,7 +34,7 @@ def _run_same_provider_switch(runtime: dict, **switch_kwargs):
             return_value=runtime,
         ),
         patch(
-            "hermes_cli.models.validate_requested_model",
+            "hermes_cli.models_validate.validate_requested_model",
             return_value=_MOCK_VALIDATION,
         ),
         patch("hermes_cli.model_switch.get_model_info", return_value=None),
@@ -111,3 +111,11 @@ class TestSameProviderCredentialFallback:
         assert result.success is True, f"switch_model failed: {result.error_message}"
         assert result.api_key == "sk-current-key"
         assert result.base_url == "https://api.opencode-go.com/v1"
+
+    def test_session_key_never_moves_to_another_origin(self):
+        """The kept key is bound to the session's origin: a keyless re-resolution onto a different host
+        must not carry the session's bearer there."""
+        result = _run_same_provider_switch(
+            {"api_key": "", "base_url": "https://relay.example.test/v1", "api_mode": "chat"})
+
+        assert result.api_key != "sk-current-key"

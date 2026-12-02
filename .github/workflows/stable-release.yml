@@ -543,11 +543,16 @@ jobs:
       - uses: ./.github/actions/setup-pm
         with:
           cache-python: false
+      # A stable claim's gate also reads the waivers recorded on the claim for this run
+      # (`release.py waive`, scripts/releases/waiver.py): a waived red test job reads as passed.
       - run: python -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}
           POLICY: ${{ needs.admit.outputs.policy }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
+          RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
 
   publish-docker:
     name: Publish tested Docker image
@@ -868,11 +873,15 @@ jobs:
         env:
           DOCKER_TAG: ${{ needs.admit.outputs.claim-tag }}
           CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+      # Reads the same waivers as acceptance: a waived Full CI pipeline red is required here too.
       - run: python -m scripts.releases.stable gate admit ci docker acceptance candidate-manifest publication publish-docker
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}
           POLICY: ${{ needs.admit.outputs.policy }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
+          RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
       - name: Validate the accepted candidate archive
         if: fromJSON(needs.admit.outputs.lanes).bundles
         run: python -m scripts.releases.stable complete

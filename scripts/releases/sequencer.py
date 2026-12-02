@@ -17,7 +17,7 @@ import traceback
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
-from scripts.releases import lanes as lane_set
+from scripts.releases import lanes as lane_set, waiver
 from scripts.releases.progress import error as log_error, group, log, logged_run, notice, warning
 from scripts.releases.versioning import (
     marker_ref, outstanding_attempts, parse_attempt_ref, parse_marker_ref,
@@ -203,21 +203,21 @@ def classify_final_release(tag: str, claim_tag: str, release: dict | None) -> tu
 
 
 def _remote_tags(run=output) -> dict[str, dict[str, str]]:
-    """Every remote receipt tag, attempt ref, and abandon marker ref.
+    """Every remote receipt tag, attempt ref, abandon marker ref and waiver.
 
-    Three listings, because a fetch or ls-remote glob is filtered here by the
+    Four listings, because a fetch or ls-remote glob is filtered here by the
     ref parsers, not widened.
     """
     refs: dict[str, dict[str, str]] = {}
     for line in run([
         "git", "ls-remote", "--tags", "origin",
-        "refs/tags/v*", "refs/tags/rc.*", "refs/tags/abandoned-rc.*",
+        "refs/tags/v*", "refs/tags/rc.*", "refs/tags/abandoned-rc.*", "refs/tags/waived-rc.*",
     ]).splitlines():
         sha, ref = line.split()
         peeled = ref.endswith("^{}")
         tag = ref.removeprefix("refs/tags/").removesuffix("^{}")
         if (version_from_tag(tag) or parse_attempt_ref(tag)
-                or parse_marker_ref(tag)):
+                or parse_marker_ref(tag) or waiver.parse_waiver_ref(tag)):
             refs.setdefault(tag, {})["commit" if peeled else "object"] = sha
     return refs
 
@@ -235,6 +235,26 @@ def _tag_message(tag: str, expected_object: str, run=output) -> dict:
     return message
 
 
+def _waivers(refs: dict[str, dict[str, str]], claim_tag: str, commit: str, run=output) -> list[dict]:
+    """The waivers recorded on one attempt (scripts/releases/waiver.py), oldest first.
+
+    Every reconcile reads every attempt's tags, so a malformed waiver tag is skipped with a
+    warning, never raised: it cannot have turned a gate green (the gate refuses it), and
+    raising here would fail every later publication pass.
+    """
+    found = sorted((parsed[1], tag) for tag in refs
+                   if (parsed := waiver.parse_waiver_ref(tag)) and parsed[0] == claim_tag)
+    records = []
+    for _index, tag in found:
+        try:
+            if set(refs[tag]) != {"object", "commit"} or refs[tag]["commit"] != commit:
+                raise ValueError(f"{tag} is not an annotated tag on {claim_tag}'s commit")
+            records.append(waiver.validate(_tag_message(tag, refs[tag]["object"], run), attempt_ref=claim_tag))
+        except ValueError as error:
+            warning(f"ignoring waiver {tag}: {error}")
+    return records
+
+
 def discover(repository: str, run=output) -> list[dict]:
     """Derive every stable claim state from remote refs and GitHub objects."""
     from scripts.releases.stable import is_claim_run, tagger_epoch, validate_claim, validate_final
@@ -244,6 +264,7 @@ def discover(repository: str, run=output) -> list[dict]:
         "git", "fetch", "origin", "+refs/tags/v*:refs/tags/v*",
         "+refs/tags/rc.*:refs/tags/rc.*",
         "+refs/tags/abandoned-rc.*:refs/tags/abandoned-rc.*",
+        "+refs/tags/waived-rc.*:refs/tags/waived-rc.*",
     ])
     refs = _remote_tags(run)
     attempts = sorted(tag for tag in refs if parse_attempt_ref(tag))
@@ -356,6 +377,7 @@ def discover(repository: str, run=output) -> list[dict]:
             "candidate_manifest_sha256": final["candidateManifestSha256"] if final else None,
             "docker_manifest_digest": final["dockerManifestDigest"] if final else None,
             "retry": retry if final_ref is None else None,
+            "waivers": _waivers(refs, claim_tag, commit, run),
         })
 
     # Attempt order inside a version: git lists refs by name (rc.10 before rc.2), and

@@ -252,6 +252,50 @@ fails, the claim is burned and the sequencer may resolve later claims. A lost
 retry request, or a crash between publication mutations, is recovered by the
 next failure event or by dispatching `Stable Release Publication` by hand.
 
+Every source install/update E2E leg also retries itself once inside its own job
+(`tests/install/e2e-assets/leg_retry.py`): a failed leg reruns all of its phases
+from a clean workroot, and a leg that passes on that retry is flagged `FLAKY` in
+its log and step summary. A known failure (`tests/install/KNOWN_FAILURES.md`) is
+never retried.
+
+### Waive a flaky test
+
+A red test job blocks `publish` even after every build passed, and nothing after
+`All release acceptance checks pass` runs on a red attempt (staging, the Store
+submission, the final gate). When a maintainer has read the log and judges a
+test red a flake, they can record a waiver once the run has finished:
+
+```bash
+python scripts/release.py waive --version 0.21.5 --remote origin \
+  --job 'Install and update E2E / windows: installer-script → hermes-update (v0.21.4) / e2e' \
+  --reason 'runner disk blip during npm ci; passed on rc.2'
+```
+
+`waive` refuses unless the version's outstanding attempt has a finished, red run,
+and unless every `--job` is the exact name of a job that failed in that run's
+latest attempt and belongs to a test caller: `Full CI pipeline`, `nix`,
+`pm-bundle`, `termux-checks`, `windows-live`, `Install and update E2E`,
+`Bootstrap installer release identity`, `Windows signed-package acceptance` or
+`macOS arm64 signed-package acceptance`. It also refuses until the waiver names
+every failed job of each caller it touches. Builds, signing, candidate staging,
+Docker (its tests run inside the build caller that `publish-docker` needs) and
+the desktop smokes (inside the candidate builds that staging needs) are never
+waivable, nor are the summary gates. It then writes the annotated tag
+`waived-rc.<N>-vX.Y.Z-<k>` on the attempt's commit, a permanent public record
+naming the run, its attempt, the jobs, the reason and the GitHub login that
+waived them, and runs `gh run rerun <run> --failed`.
+
+In that rerun, the acceptance and final gates read the attempt's waivers for
+their own run ID and treat a waived job's red as passed, whether its rerun fails
+again or passes. Every other job is judged as before, and a run with no red test
+job reads no waiver at all. The rest of the graph (staging, publication, the
+final gate) runs, the run goes green, and `publish` proceeds as usual: a rerun
+after attempt 3 is attempt 4, which the sequencer accepts as soon as it is green.
+`publish` opens the release notes with one line per waived job:
+`Published with waived test: <job> (<reason>, waived by @<login>)`. A waiver
+cannot help a build, staging or Docker red, and a code fix still needs a new
+attempt, because a rerun executes the claim's code.
+
 A newly pushed claim with no observed workflow run remains unresolved for one
 hour. This grace window covers the non-atomic draft and dispatch steps. After the
 hour, a still-unstarted claim is derived as burned. No claim is burned during the
@@ -367,7 +411,8 @@ instead of waiting for the slower arch's smoke, and the bundle call (so
 ## Tag namespaces and receipts
 
 Before relying on attempt refs as locks, apply a repository ruleset for
-`refs/tags/v*`, `refs/tags/rc.*`, and `refs/tags/abandoned-rc.*` that restricts
+`refs/tags/v*`, `refs/tags/rc.*`, `refs/tags/abandoned-rc.*` and
+`refs/tags/waived-rc.*` that restricts
 creation to organization administrators and the release integration and blocks
 update and deletion. The ruleset is not applied yet; until an admin applies it,
 these locks are honor-system — anyone with push access can delete a marker ref

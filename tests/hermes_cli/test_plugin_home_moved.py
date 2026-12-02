@@ -9,7 +9,7 @@ import hermes_yaml as yaml
 import pytest
 
 from hermes_cli import plugins as plugins_mod
-from tests.hermes_cli.test_plugin_host import _home_with_plugins
+from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
 UNLOAD_PROBE = (
     "import os\nfrom pathlib import Path\nfrom hermes_constants import get_hermes_home\n"
@@ -20,7 +20,7 @@ UNLOAD_PROBE = (
 def _hosted_provider_behind_a_launcher(tmp_path, home):
     """Install the hosted model provider ``hostmodel`` under *home*, whose config runs the plugin host and
     extractions under a stand-in launcher; return the file that launcher appends to each time it runs."""
-    from tests.hermes_cli.test_plugin_host import _hosted_model_provider
+    from tests.hermes_cli.plugin_host_support import _hosted_model_provider
 
     ran, runner = tmp_path / "launcher.ran", tmp_path / "runner"
     runner.write_text(f'#!/bin/sh\necho ran >> "{ran}"\nexec "$@"\n', encoding="utf-8")
@@ -521,7 +521,7 @@ def test_a_host_start_whose_link_is_repointed_before_it_reads_ambient_credential
     from hermes_cli.plugins_loader import PluginHomeMoved
 
     if moved == "after_the_launcher_cold":  # the start is the process's first importer
-        for module in ("tools.environments.local", "tools.environments.local_env_policy"):
+        for module in ("terminal_backends.local", "terminal_backends.local_env_policy"):
             monkeypatch.delitem(sys.modules, module, raising=False)
         PROVIDER_REGISTRY.sync_before_first_read()
 
@@ -546,7 +546,7 @@ def test_a_host_start_whose_link_is_repointed_before_it_reads_ambient_credential
 
     if moved == "while_the_env_builds":
         import providers
-        from tools.environments import local
+        from terminal_backends import local
         # The env build outlasts the provider layer's stamp check (1 s): the scan after it re-reads the plugin dirs.
         monkeypatch.setattr(providers, "_PLUGIN_DIR_STAMP_TTL_SECONDS", 0.0)
         build = local.served_profile_child_env
@@ -576,7 +576,7 @@ def test_a_host_start_from_a_caller_bound_to_a_moved_name_reads_providers_throug
     from hermes_cli.plugin_isolation import ISOLATION_IN_PROCESS
     from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
 
-    for module in ("tools.environments.local", "tools.environments.local_env_policy"):
+    for module in ("terminal_backends.local", "terminal_backends.local_env_policy"):
         monkeypatch.delitem(sys.modules, module, raising=False)
     PROVIDER_REGISTRY.sync_before_first_read()
     home = _home_with_plugins(tmp_path / "home", monkeypatch, {})

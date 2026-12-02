@@ -422,9 +422,10 @@ def _route(config_path: PathLike) -> tuple[ConfigBackend, Path]:
 def local_file_layer(config_path: PathLike) -> tuple[ConfigBackend, Path]:
     """``(backend, home)`` for the LOCAL file at *config_path*, whichever backend is selected.
 
-    Only for PM's dependency runtime: it publishes plugin selections to the local file and
-    compare-and-swaps those bytes, and it carries neither the remote backend's client nor the
-    plane credential. Everything else goes through :func:`_route`."""
+    Only for callers that must see the bytes on disk: PM's dependency runtime publishes plugin
+    selections to the local file and compare-and-swaps those bytes, and uninstall's ownership
+    check asks whether this directory holds a Hermes config. Neither carries the remote
+    backend's client nor the plane credential. Everything else goes through :func:`_route`."""
     path = Path(config_path)
     return _ExplicitFile(path), path.parent
 

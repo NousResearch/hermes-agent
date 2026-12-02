@@ -25,6 +25,7 @@ import {
   startProviderOAuth,
   submitOnboardingCode
 } from '@/store/onboarding'
+import type { OAuthProvider } from '@/types/hermes'
 
 import { DecodedLabel, GlyphText, HackeryButton, useScramble } from './glyph'
 import { providerTitle } from './providers'
@@ -107,6 +108,7 @@ export function FlowPanel({
           placeholder={t.onboarding.pasteAuthCode}
           value={flow.code}
         />
+        <ProviderAccountNotice provider={flow.provider} />
         <FlowFooter left={<DocsLink href={flow.start.auth_url}>{t.onboarding.reopenAuthPage}</DocsLink>}>
           <CancelBtn />
           <Button disabled={!flow.code.trim()} onClick={() => void submitOnboardingCode(ctx)}>
@@ -120,7 +122,12 @@ export function FlowPanel({
   if (flow.status === 'external_pending') {
     return (
       <Step title={t.onboarding.signInWith(title)}>
-        <p className="text-sm text-muted-foreground">{t.onboarding.externalPending(title)}</p>
+        <p className="text-sm text-muted-foreground">
+          {/* Only the discontinued Qwen login's command saves a replacement provider instead of signing in. */}
+          {flow.provider.completion === 'saved_model'
+            ? t.onboarding.qwenOAuthDiscontinued
+            : t.onboarding.externalPending(title)}
+        </p>
         <CodeBlock copied={flow.copied} onCopy={() => void copyExternalCommand()} text={flow.provider.cli_command} />
         <FlowFooter
           left={
@@ -381,6 +388,30 @@ function SignedInLines({ leaving, signedIn: { email, handoff } }: { leaving: boo
         </p>
       ) : null}
       {handoff ? <HandoffResult handoff={handoff} /> : null}
+    </div>
+  )
+}
+
+/** Optional plan notice and links a provider plugin declares for its account card. */
+function ProviderAccountNotice({ provider }: { provider: OAuthProvider }) {
+  const links = provider.links?.filter(link => link.url && link.label) ?? []
+
+  if (!provider.plan_notice && links.length === 0) {
+    return null
+  }
+
+  return (
+    <div className="grid gap-1 text-xs text-muted-foreground">
+      {provider.plan_notice ? <p>{provider.plan_notice}</p> : null}
+      {links.length > 0 ? (
+        <div className="flex flex-wrap gap-x-2">
+          {links.map(link => (
+            <DocsLink href={link.url} key={link.url}>
+              {link.label}
+            </DocsLink>
+          ))}
+        </div>
+      ) : null}
     </div>
   )
 }

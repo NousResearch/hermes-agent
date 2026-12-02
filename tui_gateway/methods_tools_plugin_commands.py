@@ -27,7 +27,8 @@ def _run_plugin_command(handler, arg: str, session=None, sid: str = "") -> str:
     key = str(session.get("session_key") or "") if session else ""
     tokens = _set_session_context(key, cwd=str(session.get("cwd") or "")) if session else []
     context = {"source": None, "session_key": key, "platform": _session_source(session),
-               "session_id": getattr(session.get("agent"), "session_id", None) or key if session else ""}
+               "session_id": getattr(session.get("agent"), "session_id", None) or key if session else "",
+               "session_agent": session.get("agent") if session else None}
     # ctx.ask_choice: the ``clarify`` server request this backend's clarify tool sends.
     choices = _tools_mod("hermes_cli.plugin_choices")
     try:

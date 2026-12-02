@@ -75,6 +75,8 @@ def _write_child_result(root: Path, run_id: str, outcome: dict) -> None:
         "installed": [str(x) for x in outcome.get("installed") or ()],
         "owed": [str(x) for x in outcome.get("owed") or ()],
     }
+    if outcome.get("background"):
+        payload["background"] = [str(x) for x in outcome["background"]]
     atomic_write_text(path, json.dumps(payload), tmp_prefix=f"{path.name}.tmp-")
 
 
@@ -91,7 +93,28 @@ def _read_child_result(root: Path, run_id: str) -> Optional[dict]:
     if not isinstance(data, dict) or data.get("run_id") != run_id:
         return None
     path.unlink(missing_ok=True)
-    return {key: [str(x) for x in data.get(key) or ()] for key in ("installed", "owed")}
+    keys = ("installed", "owed", "background") if data.get("background") else ("installed", "owed")
+    return {key: [str(x) for x in data.get(key) or ()] for key in keys}
+
+
+class _StartReady:
+    """The ensure child's early answer: once the defaults a start waits for are settled (installed or owed),
+    the waiting ``ensure`` gets the outcome so far plus the platform defaults this child goes on installing
+    (``background``). The run's only answer once sent (the platform installs after it are logged); with
+    nothing left for later, the final result is the answer."""
+
+    def __init__(self, root: Path, run_id: str) -> None:
+        self.root, self.run_id, self.sent = root, run_id, False
+
+    def __call__(self, outcome: dict, background: list[str]) -> None:
+        from hermes_cli import default_plugins as _dp
+
+        if self.sent or not background:
+            return
+        self.sent = True
+        _dp._write_child_result(self.root, self.run_id, {**outcome, "background": background})
+        logger.info("default plugins: the start goes on; %s install in the background (a running gateway "
+                    "serves each platform as it lands)", ", ".join(background))
 
 
 def _install_subset_and_record(
@@ -101,11 +124,13 @@ def _install_subset_and_record(
     *,
     say: Callable[[str], None],
     wait: float,
+    on_start_ready: Optional[Callable[[dict, list[str]], None]] = None,
 ) -> dict:
     from hermes_cli import default_plugins as _dp
     from hermes_cli.memory_provider_migration import _note_failure
 
-    outcome = _dp._install_defaults_for_homes(target_homes, say=say, wait=wait, entries=entries)
+    outcome = _dp._install_defaults_for_homes(target_homes, say=say, wait=wait, entries=entries,
+                                              on_start_ready=on_start_ready)
     if outcome["owed"]:
         failed = set(outcome["owed"]) - set(outcome.get("raced", ()))
         if failed:
@@ -119,7 +144,8 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
     happens short of the process dying (that leaves no result: the waiting ensure reports it owed).
 
     Catalog discovery and offline fail-open run here so the parent's ``--timeout`` bounds slow
-    catalog responses as well as git/uv installs.
+    catalog responses as well as git/uv installs. The waiting ensure is answered early (:class:`_StartReady`)
+    once only platform defaults are left: those install here while the start goes on.
     """
     from hermes_cli import default_plugins as _dp
     from hermes_cli.memory_provider_migration import _note_failure
@@ -127,6 +153,7 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
     from pm.plugins_state import dependency_homes
 
     root = Path(dependency_home_root())
+    start_ready = _StartReady(root, run_id)
     outcome: dict = {"installed": [], "owed": []}
     try:
         target_homes = list(dependency_homes()) if home is None else [Path(home)]
@@ -144,15 +171,21 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
                 say("  ⚠ Default plugins not installed: the plugin catalog is unreachable (offline?). "
                     "Hermes retries at a later start.")
             outcome = {"installed": [], "owed": ["live catalog", *unreadable_homes, *pending]}
-        elif home is None:
-            outcome = _dp.install_and_record(say=say, wait=_CHILD_LOCK_WAIT)
         else:
-            outcome = _install_subset_and_record([home], entries, root, say=say, wait=_CHILD_LOCK_WAIT)
+            # Nothing a start waits for is pending: answer now, before waiting out another installer's lock.
+            if not any(_dp.start_waits_for(entry) for entry in entries if entry.name in pending):
+                start_ready({"installed": [], "owed": unreadable_homes}, pending)
+            if home is None:
+                outcome = _dp.install_and_record(say=say, wait=_CHILD_LOCK_WAIT, on_start_ready=start_ready)
+            else:
+                outcome = _install_subset_and_record([home], entries, root, say=say, wait=_CHILD_LOCK_WAIT,
+                                                     on_start_ready=start_ready)
     except Exception as exc:  # health: allow BLE001 -- reported to the waiting ensure as owed, and backed off
         logger.exception("default plugin install failed")
         _note_failure(root, _dp._BACKOFF)
         outcome = {"installed": [], "owed": [f"error: {exc}"]}
-    _dp._write_child_result(root, run_id, outcome)  # not on a BaseException: no result reads as owed
+    if not start_ready.sent:  # one answer per run; not on a BaseException: no result reads as owed
+        _dp._write_child_result(root, run_id, outcome)
     return 1 if outcome["owed"] else 0
 
 
@@ -185,22 +218,31 @@ def _ensure_payload(
     installed: list[str],
     owed: list[str],
     started_monotonic: float,
+    background: Optional[list[str]] = None,
 ) -> dict:
-    return {
+    """The ensure's answer; ``background`` (present only when non-empty) names the platform defaults the
+    installer child still installs after this start went on."""
+    payload: dict = {
         "state": state,
         "pending_before": list(pending_before),
         "installed": list(installed),
         "owed": list(owed),
         "elapsed_ms": max(0, round((time.monotonic() - started_monotonic) * 1000)),
     }
+    if background:
+        payload["background"] = list(background)
+    return payload
 
 
 def _outcome_exit(pending_before: list[str], outcome: dict, t0: float) -> tuple[int, dict]:
     installed, owed = list(outcome.get("installed") or []), list(outcome.get("owed") or [])
+    background = list(outcome.get("background") or [])
     if owed:
-        return ENSURE_EXIT_OWED, _ensure_payload("owed", pending_before, installed, owed, t0)
+        return ENSURE_EXIT_OWED, _ensure_payload("owed", pending_before, installed, owed, t0, background)
     if installed:
-        return ENSURE_EXIT_OK, _ensure_payload("installed", pending_before, installed, [], t0)
+        return ENSURE_EXIT_OK, _ensure_payload("installed", pending_before, installed, [], t0, background)
+    if background:
+        return ENSURE_EXIT_OK, _ensure_payload("background", pending_before, [], [], t0, background)
     return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", pending_before, [], [], t0)
 
 
@@ -325,7 +367,9 @@ def ensure_defaults(
     homes: Optional[list[Path]] = None,
     say: Optional[Callable[[str], None]] = None,
 ) -> tuple[int, dict]:
-    """Ensure every default catalog plugin is installed before a service starts (bounded foreground pass).
+    """Ensure every default catalog plugin a start waits for is installed before a service starts (bounded
+    foreground pass); platform defaults (:func:`hermes_cli.default_plugins.start_waits_for`) are left to the
+    installer child, which installs them after the rest while the service starts.
 
     Checks local state and fresh on-disk cache first (zero network). Whenever the catalog cache is
     missing/expired or defaults are pending, launches one detached child (:func:`_launch_ensure_child`)
@@ -333,7 +377,8 @@ def ensure_defaults(
     survives a deadline and finishes cleanly in the background.
 
     Returns ``(exit_code, payload)`` where ``exit_code`` is:
-    - ``0`` (``nothing-pending`` or ``installed``)
+    - ``0`` (``nothing-pending``, ``installed`` or ``background``: only platform defaults are left, and the
+      child goes on installing them, see :func:`hermes_cli.default_plugins.start_waits_for`)
     - ``2`` (``owed`` — offline / failed / unreadable home; retried next start)
     - ``3`` (``timeout`` — hard deadline hit; the detached installer child keeps going and finishes)
     - ``4`` (``skipped`` — fetch policy denied for all target homes)
@@ -406,8 +451,13 @@ def ensure_defaults(
     effective_pending = (
         list(pending_before)
         if pending_before is not None
-        else sorted(set(result["installed"]) | {x for x in result["owed"] if x != "live catalog"})
+        else sorted(set(result["installed"]) | set(result.get("background") or ())
+                    | {x for x in result["owed"] if x != "live catalog"})
     )
+    if result.get("background"):
+        emit(f"default plugins: {', '.join(result['background'])} go on installing in the background "
+             f"(pid {child.pid}, log {root / 'logs' / 'default-plugins.log'}); a running gateway serves "
+             "each platform as it lands")
     return _outcome_exit(effective_pending, result, t0)
 
 

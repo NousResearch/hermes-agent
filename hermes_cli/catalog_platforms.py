@@ -29,8 +29,8 @@ _attempted: dict[str, str] = {}  # home key -> settings fingerprint last tried
 
 def _configured(entry, home: Path) -> bool:
     """Every env name *entry* requires resolves for *home* (dotenv layers, its secret scope, the process
-    env for the launch home): read as :func:`left_core_migration._home_env` reads a platform credential."""
-    from hermes_cli.left_core_migration import _home_env
+    env for the launch home): read as :func:`left_core_migration.homes._home_env` reads a platform credential."""
+    from hermes_cli.left_core_migration.homes import _home_env
     names = entry.capabilities.requires_env
     return bool(names) and all(_home_env(home, name, process_env=True) for name in names)
 
@@ -38,15 +38,15 @@ def _configured(entry, home: Path) -> bool:
 def _served_env(home: Path) -> set[str]:
     """Env names a platform plugin *home* already has (bundled or installed, not disabled) requires: read
     from the manifests, never by loading a plugin, so it holds before *home*'s first discovery."""
-    from hermes_cli.left_core_migration import _plugins_listed
+    from hermes_cli.left_core_migration.homes import _plugins_listed
     from hermes_cli.plugins_discovery import collect_directory_manifests
     from agent.runtime_scope import bind_profile_scope
-    from hermes_cli.plugins_manifest import manifest_key
+    from hermes_cli.plugin_identity import manifest_identity
     with bind_profile_scope(home, hydrate_secrets=False):
         manifests = collect_directory_manifests()
     served: set[str] = set()
     for manifest in manifests:
-        if manifest.kind != "platform" or _plugins_listed(home, (manifest.name, manifest_key(manifest)))[1]:
+        if manifest.kind != "platform" or _plugins_listed(home, manifest_identity(manifest))[1]:
             continue
         for item in manifest.requires_env:
             name = item.get("name") if isinstance(item, dict) else item
@@ -65,22 +65,35 @@ def _catalog_entries(*, allow_network: bool) -> list:
     return cached if cached is not None else load_catalog()
 
 
+def _left_core_env() -> set[str]:
+    """Credentials of the platforms that left core. They are that platform's whether *home* runs it or
+    turned it off under any of its names: its plugin serves them once installed (the left-core migration
+    installs it and reports how that went), and a disable is the user's choice about that platform, not a
+    request for another plugin that reads the same env."""
+    from hermes_cli.left_core_migration import LEFT_CORE
+    return {name for feature in LEFT_CORE if feature.platform for name in feature.enable_env}
+
+
 def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
     """Platform entries *home* has the credentials for and has never had installed. Read-only.
 
     An entry whose required env a platform plugin *home* already has also requires is not pending: those
     credentials are served (``hermes-tag`` overrides Feishu with the same ``FEISHU_*``), so naming it would
-    tell a working Feishu user on every start that a plugin they do not need is missing."""
+    tell a working Feishu user on every start that a plugin they do not need is missing. A platform that
+    left core claims its credentials too, while its plugin is not there yet or *home* disables it
+    (:func:`_left_core_env`)."""
     from hermes_cli.default_plugins import _installed_dir, _recorded, fetch_allowed
-    from hermes_cli.left_core_migration import LEFT_CORE, _plugins_listed
+    from hermes_cli.left_core_migration import LEFT_CORE
+    from hermes_cli.left_core_migration.homes import _plugins_listed
+    from hermes_cli.plugin_identity import plugin_identity
     owned = {feature.plugin for feature in LEFT_CORE}
     done = _recorded(home)
     catalog = _catalog if _catalog is not None else _catalog_entries(allow_network=fetch_allowed(home))
     candidates = [entry for entry in catalog
                   if entry.category == "platform" and entry.name not in owned and entry.name not in done
                   and _configured(entry, home) and _installed_dir(home, entry) is None
-                  and not _plugins_listed(home, (entry.name,))[1]]
-    served = _served_env(home) if candidates else set()
+                  and not _plugins_listed(home, plugin_identity(entry.name))[1]]
+    served = _served_env(home) | _left_core_env() if candidates else set()
     return [entry for entry in candidates if not set(entry.capabilities.requires_env) <= served]
 
 
@@ -105,7 +118,9 @@ def recover_in(home: Path, *, report: Callable[[str], None]) -> list[str]:
 
 def _recover(home: Path, *, report: Callable[[str], None], seen: set[str]) -> list[str]:
     """One pass over the pending entries not in *seen* (which it extends): a re-pass never repeats one."""
-    from hermes_cli.default_plugins import _filter_defaults, fetch_allowed, install_defaults, installer_lock
+    from hermes_cli.default_plugins import (
+        _filter_defaults, fetch_allowed, install_defaults, installer_lock, installing_in_background,
+    )
     from hermes_cli.left_core_migration import startup_lock_wait
     from hermes_cli.memory_provider_migration import _install_command
     try:
@@ -136,9 +151,14 @@ def _recover(home: Path, *, report: Callable[[str], None], seen: set[str]) -> li
             with installer_lock(startup_lock_wait(gateway_start=True)):
                 outcome = install_defaults(home, say=lambda message: report(message.strip()), entries=unattended)
         except TimeoutError:
-            report(f"⚠ Another Hermes process is still installing plugins, so "
-                   f"{', '.join(repr(e.name) for e in unattended)} was not installed now; Hermes retries at the "
-                   "next gateway start.")
+            landing = [entry.name for entry in unattended if installing_in_background(home, entry.name)]
+            if landing:
+                report(f"ℹ {', '.join(map(repr, landing))} is being installed in the background now; the running "
+                       "gateway connects it once it is ready (no restart needed).")
+            waiting = [entry.name for entry in unattended if entry.name not in landing]
+            if waiting:
+                report(f"⚠ Another Hermes process is still installing plugins, so {', '.join(map(repr, waiting))} "
+                       "was not installed now; Hermes retries at the next gateway start.")
             return []
         return list(outcome["installed"])
     except Exception as exc:  # health: allow BLE001 -- never take a gateway start down

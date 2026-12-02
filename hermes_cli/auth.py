@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Optional, Tuple
 from urllib.parse import urlparse
 
 from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
@@ -50,7 +50,7 @@ default_httpx_verify = _default_verify
 from hermes_cli.auth_oauth_grants import (
     SINGLE_USE_REFRESH_POOL_PROVIDERS, _oauth_heal_clean_marks, _oauth_heal_notices,
     consume_oauth_heal_notices, heal_forked_single_use_oauth_grants,
-    strip_cloned_single_use_oauth_grants)
+    strip_cloned_single_use_oauth_grants, uses_single_use_refresh_grants)
 from hermes_cli.auth_nous import (
     NOUS_SESSION_TERMINAL, NOUS_SESSION_UNKNOWN, NOUS_SESSION_VALID, _ALLOWED_NOUS_INFERENCE_HOSTS,
     _agent_key_is_usable, _apply_nous_refreshed_tokens, _assert_nous_inference_jwt_usable,
@@ -84,8 +84,8 @@ from hermes_cli.auth_codex import (
     _import_codex_cli_tokens, _is_codex_rate_limit_shaped, _login_openai_codex,
     _probe_codex_quota_restored, _read_codex_tokens, _refresh_codex_auth_tokens,
     _refresh_expired_codex_probe_token, _save_codex_tokens, clear_codex_pool_quota_cooldowns,
-    refresh_codex_oauth_pure, resolve_codex_runtime_credentials)
-from hermes_cli.auth_openrouter import _openrouter_pkce_login
+    refresh_codex_oauth_pure, resolve_codex_catalog_credentials, resolve_codex_runtime_credentials)
+from hermes_cli.auth_openrouter import _openrouter_pkce_login, get_openrouter_auth_status
 from hermes_cli.guest_handoff import note_store_write
 from hermes_cli.auth_qwen import (
     _qwen_access_token_is_expiring, _qwen_base_url, _qwen_cli_auth_path, _read_qwen_cli_tokens,
@@ -256,7 +256,7 @@ from hermes_cli.config import (
 # Plugin profiles (plugins/model-providers/<name>/) are mirrored into PROVIDER_REGISTRY with the
 # auth_type they declare; the mirror lives in the sibling so it can be re-run after discovery.
 from hermes_cli.auth_plugin_providers import (
-    canonical_registry_rows as _canonical_registry_rows, get_plugin_oauth_auth_status,
+    canonical_registry_rows as _canonical_registry_rows, get_plugin_oauth_auth_status, pool_is_per_profile,
     registry_lookup as _registry_lookup, sync_plugin_provider_registry)
 
 PROVIDER_REGISTRY.sync_before_first_read()  # not at import: listing providers reads config
@@ -936,8 +936,8 @@ def is_runtime_provider_routable(provider_id: str) -> bool:
 def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any]:
     """Return the persisted credential pool, or one provider slice.
 
-    In profile mode the global-root ``auth.json`` is a read-only fallback applied per provider ONLY
-    when the profile has zero entries for it (``hermes auth add`` in the profile shadows global)."""
+    In profile mode the global-root ``auth.json`` is a read-only fallback per provider ONLY when the profile has
+    zero entries for it (``hermes auth add`` there shadows global); never for agent-CLI logins."""
     pool = _load_auth_store().get("credential_pool")
     pool = pool if isinstance(pool, dict) else {}
     global_pool = _load_global_auth_store().get("credential_pool")
@@ -949,14 +949,14 @@ def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any]:
             existing = merged.get(gp_key)
             if not (isinstance(gp_entries, list) and gp_entries):
                 continue
-            if not (isinstance(existing, list) and existing):  # profile wins when it has ANY entries
+            if not (isinstance(existing, list) and existing) and not pool_is_per_profile(gp_key):  # profile wins
                 merged[gp_key] = list(gp_entries)
         return merged
 
     provider_entries = pool.get(provider_id)
     if isinstance(provider_entries, list) and provider_entries:
         return list(provider_entries)
-    global_entries = global_pool.get(provider_id)
+    global_entries = global_pool.get(provider_id) if not pool_is_per_profile(provider_id) else None  # agent-CLI logins
     return list(global_entries) if isinstance(global_entries, list) else []
 
 
@@ -1520,7 +1520,7 @@ def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False) -> Optiona
             from hermes_cli.anon_auth import free_inference_active, has_guest
             if has_guest() and (skip_free_tier or not free_inference_active()):
                 return None  # this guest carries no inference here (or is being discounted): not a login
-        if _maybe and _maybe in PROVIDER_REGISTRY and get_auth_status(_maybe).get("logged_in"):
+        if _maybe and _maybe in PROVIDER_REGISTRY and ((st := get_auth_status(_maybe)).get("logged_in") or st.get("needs_refresh")):
             return _maybe
     except Exception as e:
         logger.debug("Could not pre-read active auth provider: %s", e)
@@ -2025,9 +2025,9 @@ def get_xai_oauth_auth_status() -> dict[str, Any]:
         resolve=lambda: resolve_xai_oauth_runtime_credentials(refresh_if_expiring=False))
 
 
-def get_api_key_provider_status(provider_id: str) -> dict[str, Any]:
-    """Status snapshot for API-key providers (z.ai, Kimi, MiniMax)."""
-    pconfig = _registry_lookup(provider_id)
+def get_api_key_provider_status(provider_id: str, pconfig: Optional[ProviderConfig] = None) -> dict[str, Any]:
+    """Status snapshot for API-key providers; ``pconfig`` serves one PROVIDER_REGISTRY omits."""
+    pconfig = pconfig or _registry_lookup(provider_id)
     if not pconfig or pconfig.auth_type != "api_key":
         return {"configured": False}
     api_key, key_source = _resolve_api_key_provider_secret(provider_id, pconfig)
@@ -2131,7 +2131,7 @@ def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
 # auth_type-keyed fallbacks below.
 _BESPOKE_STATUS_FUNCTIONS: dict[str, str] = {
     **{pid: flow.status_fn for pid, flow in OAUTH_PROVIDER_FLOWS.items()},
-    "azure-foundry": "_get_azure_foundry_auth_status"}
+    "azure-foundry": "_get_azure_foundry_auth_status", "openrouter": "get_openrouter_auth_status"}
 _STATUS_BY_AUTH_TYPE: dict[str, str] = {
     "external_process": "get_external_process_provider_status",
     "api_key": "get_api_key_provider_status",
@@ -2236,8 +2236,8 @@ def resolve_api_key_provider_credentials(provider_id: str) -> dict[str, Any]:
         "source": key_source or "default"}
 
 
-def resolve_external_process_provider_credentials(provider_id: str) -> dict[str, Any]:
-    """Resolve runtime details for local subprocess-backed providers."""
+def resolve_external_process_provider_credentials(provider_id: str, *, login: Literal["peek", "select"] = "peek") -> dict[str, Any]:
+    """Runtime details for subprocess providers; ``login``: see ``external_process_login`` (``select`` adds its pool)."""
     pconfig = _registry_lookup(provider_id)
     if not pconfig or pconfig.auth_type != "external_process":
         raise AuthError(
@@ -2249,15 +2249,15 @@ def resolve_external_process_provider_credentials(provider_id: str) -> dict[str,
         _hint = " or set " + "/".join(command_env_vars) if command_env_vars else ""
         raise AuthError(
             f"Could not find the '{provider_id}' CLI command "
-            f"'{command or '(none configured)'}'. Install it{_hint}.",
-            provider=provider_id,
-            code="missing_external_process_cli")
-    # api_key is a placeholder: the subprocess owns real auth. Keyed on the provider id so each
-    # external-process provider gets a distinct value.
+            f"'{command or '(none configured)'}'. Install it{_hint}.", provider=provider_id, code="missing_external_process_cli")
+    # api_key names the pooled login (`hermes auth add <provider>`), else it is a placeholder keyed on the provider id.
+    from agent.credential_pool_plugin import external_process_login
+    pooled = external_process_login(provider_id, mode=login)  # raises when every pooled login is out
     return {
-        "provider": provider_id, "api_key": pconfig.id or provider_id,
+        "provider": provider_id, "api_key": pooled.api_key.strip() if pooled else pconfig.id or provider_id,
         "base_url": base_url.rstrip("/"), "command": resolved_command or command, "args": args,
-        "source": "process"}
+        "source": "pool" if pooled else "process",
+        "credential_pool": pooled.pool if pooled and login == "select" else None}
 
 
 # ── CLI Commands — login / logout ───────────────────────────────────────────────────────────────────

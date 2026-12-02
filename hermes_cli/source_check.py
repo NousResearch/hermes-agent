@@ -57,8 +57,31 @@ def source_git_env() -> dict[str, str]:
 
 _GIT_TEXT_KW = {"text": True, "encoding": "utf-8", "errors": "replace"}
 
+# One deadline for the downgrade guard's git probes, not one timeout each (#148759, #155862).
+# The probes outlived the callers that run this check (`hermes --version` 15 s, Desktop's
+# hermes:api 30 s). What they cannot answer inside the budget stays unknown — the guard's documented
+# "a target it cannot read is never a reason to refuse" — and the caller falls through to the GitHub
+# verdict it already consults.
+_GUARD_BUDGET_SECONDS = 5.0
+_MIN_PROBE_SECONDS = 0.25  # below this a spawn is a guaranteed kill: answer "unknown" instead
 
-def _git_run(args: list[str], *, cwd: Optional[Path] = None, timeout: int = 5, text: bool = True,
+
+def _guard_probe_run(argv, *, timeout: float, cwd=None, env=None) -> Optional[subprocess.CompletedProcess]:
+    """Run one guard probe: its ``CompletedProcess``, or ``None`` for "unknown".
+
+    `bounded_probe_run`'s contract is what makes the budget mean something: a ``CompletedProcess``
+    when the child finished inside *timeout* (any exit code), ``None`` on timeout, spawn failure or
+    an unusable git, never raising. The guard reads ``None`` as unknown, its own documented "a target
+    it cannot read is never a reason to refuse". A killed probe must never look like a definite
+    "not an ancestor". Owned: a caller that exits mid-probe (Desktop kills a `--version` it gave
+    up on) takes git with it instead of leaving it walking packs under init.
+    """
+    from hermes_cli._subprocess_compat import bounded_probe_run
+
+    return bounded_probe_run(argv, timeout=timeout, cwd=cwd, env=env, owned=True)
+
+
+def _git_run(args: list[str], *, cwd: Optional[Path] = None, timeout: float = 5, text: bool = True,
              git: str = "git"):
     """Read Git state without prompts, optional index writes, or inherited targeting."""
     from hermes_cli._subprocess_compat import _git_argv0_unusable, windows_hide_flags
@@ -432,14 +455,46 @@ def _update_refuses(co: _Checkout, target: str, home: Path) -> bool:
         return False
     from hermes_cli.update_downgrade_guard import would_refuse
 
+    # The budget covers git only: it starts on the first probe, not before would_refuse's ledger
+    # scan, which opens session stores and can take seconds on a large home.
+    deadline: Optional[float] = None
+
+    def run(args: list[str]) -> Optional[subprocess.CompletedProcess]:
+        nonlocal deadline
+        now = time.monotonic()
+        if deadline is None:
+            deadline = now + _GUARD_BUDGET_SECONDS
+        remaining = deadline - now
+        if remaining < _MIN_PROBE_SECONDS:
+            return None  # unknown: spawning git would only be killed
+        # bounded_probe_run, not subprocess.run: on Windows `run()`'s post-timeout cleanup calls an
+        # unbounded communicate(), and a descendant git.exe holding the captured handles keeps the
+        # pipes open — measured 10.1 s of wall time for a 2 s timeout. The guard's budget only means
+        # something if the kill is bounded too.
+        return _guard_probe_run([co.git, *args], timeout=remaining, cwd=co.root, env=source_git_env())
+
     def git(*args: str) -> int:
-        result = _git_run(list(args), cwd=co.root, git=co.git, text=False, timeout=20)
+        result = run(list(args))
         return -1 if result is None else result.returncode
 
     def remote(sha: str) -> Optional[bool]:
         return _github_predates_runtime(co.repository or OFFICIAL_REPOSITORY, sha,
                                         home / "source-checks" / "release-runtime.json")
-    return would_refuse(co.root, target, home, git=git, remote=remote)
+    return would_refuse(co.root, target, home, git=git, remote=remote, read=lambda args: _stdout(run(args)))
+
+
+def _stdout(result: Optional[subprocess.CompletedProcess]) -> Optional[str]:
+    return result.stdout if result is not None and result.returncode == 0 else None
+
+
+def _commit_is_local(co: _Checkout, sha: str) -> bool:
+    """Whether ``sha``'s commit is in this clone, asked without the promisor walk a lookup of a
+    missing commit costs a partial clone (see ``local_presence``). Ancestry probes ask this first."""
+    from hermes_cli.update_downgrade_guard import local_presence
+
+    def read(args: list[str]) -> Optional[str]:
+        return _stdout(_guard_probe_run([co.git, *args], timeout=5, cwd=co.root, env=source_git_env()))
+    return not co.embedded and local_presence(read, sha, ()) != "absent"
 
 
 def _hold_refused_release(result: dict, co: _Checkout, home: Path) -> None:
@@ -475,7 +530,7 @@ def _resolve_channel(result: dict, channel: str, co: _Checkout, *, forward_only:
         result["aheadOfRelease"] = bool(getattr(source_target, "ahead", False))
         # A release HEAD already contains moves the checkout back: Desktop names it a rollback,
         # not a new update. Local ancestry only; an unknown relation stays an update.
-        result["rollback"] = bool(co.head and co.head != target and not co.embedded and _git_ok(
+        result["rollback"] = bool(co.head and co.head != target and _commit_is_local(co, target) and _git_ok(
             ["merge-base", "--is-ancestor", target, co.head], cwd=co.root, git=co.git))
         if source_target.retired:
             result["retirement"] = {"destination": source_target.channel, "sourceOnly": True}
@@ -524,7 +579,7 @@ def _unhealable_reason(co: _Checkout, branch: str) -> Optional[str]:
 
 def _behind_count(co: _Checkout, target: str) -> tuple[int, list[dict]]:
     """``(behind, commits)`` for ``target``: local ancestry first, then the GitHub compare API."""
-    if co.head == target or (not co.embedded and _git_ok(
+    if co.head == target or (_commit_is_local(co, target) and _git_ok(
             ["merge-base", "--is-ancestor", target, co.head], cwd=co.root, git=co.git)):
         return 0, []
     if co.repository:
@@ -631,6 +686,25 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     return result
 
 
+def _load_home_dotenv(home: Path) -> None:
+    """Load *home*'s ``.env`` into this probe process before the credential ladder reads it.
+
+    This entry point is the Desktop's update probe: a bare interpreter that never imports
+    ``hermes_cli.main`` (whose import loads the dotenv) and inherits the Electron
+    environment, which carries no ``GITHUB_TOKEN``. Without the load the check ran on the
+    anonymous 60/hour quota and failed with 403s while the token sat in ``.env`` (#139087).
+    A load that fails keeps the anonymous check: the probe must still report a status.
+    External secret sources stay off: a slow password-manager helper must not stall a
+    background update check that only needs the home ``.env``.
+    """
+    from hermes_cli.env_loader import load_hermes_dotenv
+
+    try:
+        load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
+    except Exception:
+        logger.debug("home dotenv unavailable to the update probe", exc_info=True)
+
+
 def main() -> None:
     import argparse
     import contextlib
@@ -649,6 +723,7 @@ def main() -> None:
                         help="Persist this install's channel (the Desktop selector), then report as usual.")
     args = parser.parse_args()
     with contextlib.redirect_stdout(sys.stderr):
+        _load_home_dotenv(args.home)
         if args.set_channel:
             from hermes_constants import set_hermes_home_override
             from hermes_cli.update_channel import set_install_channel

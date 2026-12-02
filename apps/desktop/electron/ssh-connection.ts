@@ -4,12 +4,12 @@
  * Pure, electron-free OpenSSH ControlMaster connection manager for Desktop SSH
  * remote mode. Uses the system `ssh` client (not a JS SSH library) so it
  * inherits ~/.ssh/config, the agent, jump hosts (ProxyJump), and hardware keys
- * for free — the same rationale as tools/environments/ssh.py.
+ * for free — the same rationale as terminal_backends/ssh.py.
  *
  * No `import 'electron'` so it is unit-testable without Electron. main.ts
  * wires it into the electron-coupled lifecycle.
  *
- * Conventions mirrored from tools/environments/ssh.py:
+ * Conventions mirrored from terminal_backends/ssh.py:
  *   - ControlMaster=auto + ControlPersist so one TCP/auth handshake is reused
  *     across exec/forward operations.
  *   - Hashed control-socket filename under a short tmpdir to stay under the

@@ -43,8 +43,9 @@ def runtime_lock(project: Path, *, timeout: float | None = INSTALL_LOCK_TIMEOUT_
     """Hold the per-install dependency lock; yields True when held, False when the wait expired.
 
     Callers decide what a lost race means: readers skip the work the lock guards and carry on
-    (``activate_dependencies`` still selects and leases the committed generation), writers that
-    cannot be skipped pass ``timeout=None`` — an install the user asked for is theirs to wait on.
+    (``activate_dependencies`` still selects and leases the committed generation, unless it is
+    built for another Python), writers that cannot be skipped pass ``timeout=None`` — an install
+    the user asked for is theirs to wait on.
     """
     old, new = install_lock_paths(install_state_dir(project))
     with moved_lock(old, new, timeout=timeout) as held:

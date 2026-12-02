@@ -74,6 +74,7 @@ class GatewayDashboardMount:
         self._closed = False
         self._replaced_session_token = None
         self._undo_own_sign_in = None
+        self._web_import_error: str | None = None
 
     @property
     def loaded(self) -> bool:
@@ -151,11 +152,23 @@ class GatewayDashboardMount:
                 return self.web
             if self._closed:
                 raise RuntimeError("gateway API stopped")
+            if self._web_import_error is not None:
+                raise RuntimeError(f"dashboard web module unavailable: {self._web_import_error}")
             import importlib
-            # import_module, not a sys.modules lookup: the module is listed there while another
-            # thread still runs its body. It returns a loaded module at once and waits for one
-            # that is still importing.
-            web = await asyncio.to_thread(importlib.import_module, "hermes_cli.web_server")
+            try:
+                # import_module, not a sys.modules lookup: the module is listed there while another
+                # thread still runs its body. It returns a loaded module at once and waits for one
+                # that is still importing.
+                web = await asyncio.to_thread(importlib.import_module, "hermes_cli.web_server")
+            except (SystemExit, ImportError) as exc:
+                # web_server raises SystemExit when its own deps are missing, and a SystemExit that
+                # escapes an asyncio task re-raises out of the event loop, taking messaging down with
+                # the dashboard. The dashboard is optional: fail it as a RuntimeError (requests get
+                # dashboard_unavailable) and remember why, so each request does not retry the import.
+                reason = str(exc).strip() or repr(exc)
+                self._web_import_error = reason
+                logger.error("Dashboard web module failed to import; gateway keeps running without it: %s", reason)
+                raise RuntimeError(f"dashboard web module unavailable: {reason}") from exc
             if self._closed:  # the listener stopped while the import ran
                 raise RuntimeError("gateway API stopped")
             if getattr(web.app.state, "gateway_runner", None) not in (None, self.runner):

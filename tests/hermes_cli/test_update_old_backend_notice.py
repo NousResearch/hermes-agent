@@ -254,6 +254,7 @@ def test_a_stopped_unit_a_migration_retired_is_not_named_but_a_running_backend_a
     running = BackendItem("manual", True, pid=7, argv=["hermes", "serve", "--port", "9119"], this_home=True)
     monkeypatch.setattr(backends_host.SystemHost, "unit_environment",
                         lambda self, unit, scope: ({"HERMES_HOME": str(tmp_path)}, None))
+    monkeypatch.setattr(backends_host.SystemHost, "unit_props", lambda self, unit, scope: {})  # its ExecStart
     monkeypatch.setattr(backends, "collect_backends", lambda: [stopped])
     assert (old_backend_notice(tmp_path) is not None) is stopped_unit_named
     monkeypatch.setattr(backends, "collect_backends", lambda: [stopped, running])
@@ -715,3 +716,16 @@ def test_a_hanging_scan_times_out_at_the_deadline_and_prints_nothing(monkeypatch
         assert capsys.readouterr().out == ""
     finally:
         release.set()
+
+
+def test_the_notice_says_the_moved_address_serves_the_webapp_and_points_at_the_dry_run(tmp_path, monkeypatch):
+    import hermes_cli.gateway_migrate_backends as backends
+    from hermes_cli.gateway_migrate_backends import BackendItem
+    from hermes_cli.update_backend_notice import old_backend_notice
+    running = BackendItem("manual", True, pid=7, argv=["hermes", "dashboard", "--port", "9119"], this_home=True)
+    monkeypatch.setattr(backends, "collect_backends", lambda: [running])
+    notice = old_backend_notice(tmp_path)
+    assert ("Moving it to the gateway makes its address serve the Webapp (the browser version of Hermes Desktop); "
+            "the Web Dashboard's pages are not served at that address. The dry run lists what changes. "
+            "To see what moving it") in notice
+    assert "no longer" not in notice and "put it back" not in notice

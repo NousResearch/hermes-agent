@@ -13,6 +13,7 @@ import {
   providerTitle,
   sortProviders
 } from '@/components/onboarding'
+import { connectedAccountEmail } from '@/components/onboarding/providers'
 import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
 import { SearchField } from '@/components/ui/search-field'
@@ -37,6 +38,8 @@ import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
+
+type RemoveMode = 'disconnect' | 'sign_out'
 
 // The embedded terminal (and thus the "run disconnect command" path) only
 // exists in the Electron desktop shell, not the web dashboard.
@@ -154,7 +157,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
 // sign-in flow; the key affordances open the API-key catalog below.
 function OAuthPicker({
   disconnecting,
-  onDisconnect,
+  onRemove,
   onTerminalDisconnect,
   onWantApiKey,
   onWantLocalModels,
@@ -162,7 +165,7 @@ function OAuthPicker({
   profile
 }: {
   disconnecting: null | string
-  onDisconnect: (provider: OAuthProvider) => void
+  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
   onWantApiKey: () => void
   onWantLocalModels: () => void
@@ -221,7 +224,7 @@ function OAuthPicker({
             <ConnectedProviderRow
               disconnecting={disconnecting === p.id}
               key={p.id}
-              onDisconnect={onDisconnect}
+              onRemove={onRemove}
               onSelect={select}
               onTerminalDisconnect={onTerminalDisconnect}
               provider={p}
@@ -255,15 +258,76 @@ function OAuthPicker({
   )
 }
 
+function ProviderAccountFooter({
+  canDisconnect,
+  disconnecting,
+  onRemove,
+  provider
+}: {
+  canDisconnect: boolean
+  disconnecting: boolean
+  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
+  provider: OAuthProvider
+}) {
+  const { t } = useI18n()
+  const copy = t.settings.providers
+  const split = canDisconnect && Boolean(provider.split_sign_out)
+  const links = provider.links?.filter(link => link.url && link.label) ?? []
+
+  if (!split && links.length === 0) {
+    return null
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 pb-2.5 text-[0.68rem] leading-4 text-muted-foreground/80">
+      {split ? (
+        <>
+          <Button
+            className="text-[0.68rem] leading-4"
+            disabled={disconnecting}
+            onClick={() => onRemove(provider, 'sign_out')}
+            size="inline"
+            type="button"
+            variant="text"
+          >
+            {provider.sign_out_label || copy.signOutLocal}
+          </Button>
+          <Button
+            className="text-[0.68rem] leading-4 text-destructive hover:text-destructive/80"
+            disabled={disconnecting}
+            onClick={() => onRemove(provider, 'disconnect')}
+            size="inline"
+            type="button"
+            variant="text"
+          >
+            {provider.disconnect_label || copy.disconnectAccount}
+          </Button>
+        </>
+      ) : null}
+      {links.map(link => (
+        <a
+          className="underline underline-offset-2 hover:text-foreground"
+          href={link.url}
+          key={link.url}
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {link.label}
+        </a>
+      ))}
+    </div>
+  )
+}
+
 function ConnectedProviderRow({
   disconnecting,
-  onDisconnect,
+  onRemove,
   onSelect,
   onTerminalDisconnect,
   provider
 }: {
   disconnecting: boolean
-  onDisconnect: (provider: OAuthProvider) => void
+  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onSelect: (provider: OAuthProvider) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
   provider: OAuthProvider
@@ -271,6 +335,7 @@ function ConnectedProviderRow({
   const { t } = useI18n()
   const copy = t.settings.providers
   const title = providerTitle(provider)
+  const connectedEmail = connectedAccountEmail(provider)
   const Trail = provider.flow === 'external' ? Terminal : ChevronRight
   // Hermes can clear this provider's creds via the API.
   const canDisconnect = provider.disconnectable ?? provider.flow !== 'external'
@@ -281,65 +346,78 @@ function ConnectedProviderRow({
   const showHint = !canDisconnect && !terminalDisconnect
 
   return (
-    <div className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-[6px] transition-colors hover:bg-(--ui-control-hover-background)">
-      <RowButton
-        className="min-w-0 px-3 py-2.5 text-left"
-        onClick={() => (terminalDisconnect ? onTerminalDisconnect(provider) : onSelect(provider))}
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate text-[length:var(--conversation-text-font-size)] font-semibold">{title}</span>
-          <span className="inline-flex shrink-0 items-center gap-1 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-            <Check className="size-3" />
-            {copy.connected}
-          </span>
-        </div>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{t.onboarding.flowSubtitles[provider.flow]}</p>
-        {showHint && (
-          <p className="mt-0.5 truncate text-[0.68rem] leading-5 text-muted-foreground/70">
-            {provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title)}
+    <div className="group rounded-[6px] transition-colors hover:bg-(--ui-control-hover-background)">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
+        <RowButton
+          className="min-w-0 px-3 py-2.5 text-left"
+          onClick={() => (terminalDisconnect ? onTerminalDisconnect(provider) : onSelect(provider))}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[length:var(--conversation-text-font-size)] font-semibold">{title}</span>
+            <span className="inline-flex shrink-0 items-center gap-1 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+              <Check className="size-3" />
+              {copy.connected}
+            </span>
+          </div>
+          {connectedEmail ? (
+            <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{connectedEmail}</p>
+          ) : null}
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            {provider.subtitle || t.onboarding.flowSubtitles[provider.flow]}
           </p>
-        )}
-      </RowButton>
-      <div className="flex items-center gap-1 pr-2">
-        {terminalDisconnect ? (
-          <Button
-            aria-label={`${copy.disconnect} ${title} in terminal`}
-            onClick={() => onTerminalDisconnect(provider)}
-            size="icon-xs"
-            type="button"
-            variant="ghost"
-          >
-            <Terminal className="size-4" />
-          </Button>
-        ) : (
-          <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
-        )}
-        {canDisconnect && (
-          <Button
-            aria-label={`${t.common.remove} ${title}`}
-            disabled={disconnecting}
-            onClick={() => onDisconnect(provider)}
-            size="icon-xs"
-            type="button"
-            variant="ghost"
-          >
-            {disconnecting ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
-          </Button>
-        )}
-        {terminalDisconnect && (
-          <Tip label={copy.disconnectInTerminal}>
+          {showHint && (
+            <p className="mt-0.5 truncate text-[0.68rem] leading-5 text-muted-foreground/70">
+              {provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title)}
+            </p>
+          )}
+        </RowButton>
+        <div className="flex items-center gap-1 pr-2">
+          {terminalDisconnect ? (
             <Button
-              aria-label={`${copy.disconnect} ${title}`}
+              aria-label={`${copy.disconnect} ${title} in terminal`}
               onClick={() => onTerminalDisconnect(provider)}
               size="icon-xs"
               type="button"
               variant="ghost"
             >
-              <Trash2 className="size-3" />
+              <Terminal className="size-4" />
             </Button>
-          </Tip>
-        )}
+          ) : (
+            <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
+          )}
+          {canDisconnect && !provider.split_sign_out && (
+            <Button
+              aria-label={`${t.common.remove} ${title}`}
+              disabled={disconnecting}
+              onClick={() => onRemove(provider)}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              {disconnecting ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
+            </Button>
+          )}
+          {terminalDisconnect && (
+            <Tip label={copy.disconnectInTerminal}>
+              <Button
+                aria-label={`${copy.disconnect} ${title}`}
+                onClick={() => onTerminalDisconnect(provider)}
+                size="icon-xs"
+                type="button"
+                variant="ghost"
+              >
+                <Trash2 className="size-3" />
+              </Button>
+            </Tip>
+          )}
+        </div>
       </div>
+      <ProviderAccountFooter
+        canDisconnect={canDisconnect}
+        disconnecting={disconnecting}
+        onRemove={onRemove}
+        provider={provider}
+      />
     </div>
   )
 }
@@ -491,14 +569,66 @@ export function ProvidersSettings({
     })
   }
 
-  async function handleDisconnect(provider: OAuthProvider) {
-    const name = providerTitle(provider)
+  function notifyAccountRemoved(
+    provider: OAuthProvider,
+    name: string,
+    result: Awaited<ReturnType<typeof disconnectOAuthProvider>>
+  ) {
+    const copy = t.settings.providers
 
-    const ok = await confirm({
-      confirmLabel: t.settings.providers.disconnect,
-      destructive: true,
-      title: t.settings.providers.removeConfirm(name)
+    // A remote revocation failure only applies to a real disconnect; a
+    // local sign-out never attempts revocation, so it stays a success.
+    const revokeFailed =
+      result.revoked === false &&
+      result.mode !== 'sign_out' &&
+      (result.mode === 'disconnect' || Boolean(provider.split_sign_out))
+
+    if (!revokeFailed) {
+      notify({
+        durationMs: 3_000,
+        kind: 'success',
+        message: copy.removedMessage(name),
+        title: copy.removedTitle
+      })
+
+      return
+    }
+
+    const connectionsUrl = result.connections_url || provider.connections_url || ''
+
+    notify({
+      action: connectionsUrl
+        ? {
+            label: provider.connections_label || copy.manageConnections,
+            onClick: () => window.open(connectionsUrl, '_blank', 'noopener,noreferrer')
+          }
+        : undefined,
+      detail: result.revoke_error || undefined,
+      durationMs: 10_000,
+      kind: 'warning',
+      message: connectionsUrl ? copy.revokeFailedMessageWithUrl(name, connectionsUrl) : copy.revokeFailedMessage(name),
+      title: copy.revokeFailedTitle
     })
+  }
+
+  async function handleRemoveAccount(provider: OAuthProvider, mode?: RemoveMode) {
+    const name = providerTitle(provider)
+    const copy = t.settings.providers
+    const signOut = mode === 'sign_out'
+    const label = signOut ? provider.sign_out_label || copy.signOutLocal : provider.disconnect_label || copy.disconnectAccount
+
+    const ok = await confirm(
+      mode
+        ? {
+            confirmLabel: label,
+            description: signOut
+              ? provider.sign_out_confirm || copy.signOutConfirm
+              : provider.disconnect_confirm || copy.disconnectConfirm,
+            destructive: true,
+            title: `${label}?`
+          }
+        : { confirmLabel: copy.disconnect, destructive: true, title: copy.removeConfirm(name) }
+    )
 
     if (!ok) {
       return
@@ -507,23 +637,20 @@ export function ProvidersSettings({
     setDisconnecting(provider.id)
 
     try {
-      const result = await disconnectOAuthProvider(provider.id, scopeProfile)
+      const result = mode
+        ? await disconnectOAuthProvider(provider.id, scopeProfile, { mode })
+        : await disconnectOAuthProvider(provider.id, scopeProfile)
 
       if (!result?.ok) {
-        notifyError(new Error('No stored credentials were removed'), t.settings.providers.failedRemove(name))
+        notifyError(new Error('No stored credentials were removed'), copy.failedRemove(name))
 
         return
       }
 
-      notify({
-        durationMs: 3_000,
-        kind: 'success',
-        title: t.settings.providers.removedTitle,
-        message: t.settings.providers.removedMessage(name)
-      })
+      notifyAccountRemoved(provider, name, result)
       await refreshOAuthProviders().catch(() => undefined)
     } catch (err) {
-      notifyError(err, t.settings.providers.failedRemove(name))
+      notifyError(err, copy.failedRemove(name))
     } finally {
       setDisconnecting(null)
     }
@@ -607,7 +734,7 @@ export function ProvidersSettings({
       <SettingsProfileScope className="mb-5" />
       <OAuthPicker
         disconnecting={disconnecting}
-        onDisconnect={provider => void handleDisconnect(provider)}
+        onRemove={(provider, mode) => void handleRemoveAccount(provider, mode)}
         onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}
         onWantApiKey={() => onViewChange('keys')}
         onWantLocalModels={() => onViewChange('local')}

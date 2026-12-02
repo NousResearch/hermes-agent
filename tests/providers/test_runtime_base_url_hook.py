@@ -92,8 +92,9 @@ def test_zai_success_is_persisted_and_reused(monkeypatch):
 def test_concurrent_first_zai_resolutions_share_one_detection_per_profile(monkeypatch, tmp_path, persist_fails):
     """Four first requests for one key in each of two sibling profiles wait on one detection per
     profile and all get its verdict, saved or (when auth.json cannot be written) kept in-process;
-    later requests reuse it without probing. A key another process is detecting is neither probed
-    nor waited on."""
+    later requests reuse it without probing; a resolve on an event loop never waits. A key another
+    process is detecting is not probed: its first request waits for that process's verdict."""
+    import asyncio
     import threading
     import time
 
@@ -134,17 +135,34 @@ def test_concurrent_first_zai_resolutions_share_one_detection_per_profile(monkey
         finally:
             reset_hermes_home_override(token)
 
-    held = {"key_hash": auth_zai_kimi._zai_key_hash("glm-held"), "detecting_until": time.time() + 60}
-    (profiles[0] / "auth.json").write_text(json.dumps({"version": 1, "providers": {"zai": {
-        "detected_endpoints": {held["key_hash"]: held}}}}), encoding="utf-8")
-    resolve(profiles[0], "glm-held")  # another process is detecting this key
-    assert (results, keys, detecting) == ([("a", default)], [], [])
+    def held(entry):  # another process's writes to this key's entry
+        key_hash = auth_zai_kimi._zai_key_hash("glm-held")
+        (profiles[0] / "auth.json").write_text(json.dumps({"version": 1, "providers": {"zai": {
+            "detected_endpoints": {key_hash: {"key_hash": key_hash, **entry}}}}}), encoding="utf-8")
+
+    held({"detecting_until": time.time() + 60})  # another process is detecting this key
+    waiter = threading.Thread(target=resolve, args=(profiles[0], "glm-held"))
+    waiter.start()
+    waiter.join(0.5)
+    assert results == []  # the first request waits on that detection...
+    held({"base_url": china, "checked_at": time.time()})
+    waiter.join(10)
+    assert (results, keys, detecting) == ([("a", china)], [], [])  # ...and takes its verdict, probing nothing
 
     results.clear()
     threads = [threading.Thread(target=resolve, args=(home,)) for home in profiles for _ in range(4)]
     for thread in threads:
         thread.start()
     wait_until(lambda: len(keys) >= 2 * len(auth_zai_kimi.ZAI_ENDPOINTS), timeout=10)  # both jobs probing
+
+    async def on_event_loop():  # the gateway's turn hygiene resolves on its loop: it never waits
+        return auth_zai_kimi.detect_cached_zai_base_url("glm-shared", default)
+    token, started = set_hermes_home_override(profiles[0]), time.monotonic()
+    try:
+        assert asyncio.run(on_event_loop()) == default
+    finally:
+        reset_hermes_home_override(token)
+    assert time.monotonic() - started < 1.0
     release.set()
     for thread in threads:
         thread.join(timeout=10)

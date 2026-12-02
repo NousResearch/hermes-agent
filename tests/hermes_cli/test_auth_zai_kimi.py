@@ -206,22 +206,38 @@ def test_zai_verdict_moves_down_only_on_definitive_evidence(hermes_home, monkeyp
     answers.update({_CODING: _Resp(503), _GENERIC: _Resp(200)})  # the plan endpoint is down, the wallet works
     assert fail_after(zai_kimi._ZAI_RECHECK_MIN_SECONDS + 1) == _CODING
     answers.update({_CODING: _Resp(429, {"error": {"code": "1113"}})})  # the plan is gone
+    # auth.json turned read-only: the newer verdict, kept in-process, wins over the older one on disk
+    monkeypatch.setattr("hermes_cli.auth._save_auth_store", lambda *a, **k: (_ for _ in ()).throw(OSError("ro")))
     assert fail_after(zai_kimi._ZAI_RECHECK_MAX_SECONDS + 1) == _GENERIC
     assert modes == ["full", "full", "full"]
 
 
-@pytest.mark.parametrize("probe_seconds", [0.5, None])  # answers after the first wait / never answers
-def test_one_shot_process_saves_its_verdict_or_drops_its_hold(hermes_home, probe_seconds):
-    """A process that resolves a fresh key and exits (``hermes chat -q``) saves the verdict its
-    detection reaches during the exit grace, or else leaves no ``detecting_until`` that would make the
-    next process skip detection."""
+@pytest.mark.parametrize(("cached", "probe_seconds"), [
+    (None, 0.5),      # a fresh key whose detection answers after the first wait
+    (None, None),     # a fresh key whose detection never answers
+    (_GENERIC, None),  # a generic verdict whose recheck never answers
+])
+def test_one_shot_process_saves_its_verdict_or_drops_its_hold(hermes_home, cached, probe_seconds):
+    """A process that resolves a key and exits (``hermes chat -q``) leaves no ``detecting_until`` that
+    would make the next process skip detection. A job with no verdict yet saves the one it reaches
+    during the exit budget, or ``failed_until`` when nothing answered, so the next process backs off;
+    a job that has a verdict stops at once. While a job runs, it keeps renewing its hold."""
     import subprocess
     import sys
     import textwrap
+    import hermes_cli.auth_zai_kimi as zai_kimi
+    key_hash = zai_kimi._zai_key_hash("id.oneshot")
+    if cached:
+        entry = {"key_hash": key_hash, "base_url": cached, "checked_at": 1.0, "recheck_window": 300, "recheck_after": 2.0}
+        store = {"version": 1, "providers": {"zai": {"detected_endpoints": {key_hash: entry}}}}
+        (hermes_home / "auth.json").write_text(json.dumps(store), encoding="utf-8")
     script = textwrap.dedent(f"""
-        import sys, time
+        import atexit, json, os, sys, time
         import hermes_cli.auth_zai_kimi as zai_kimi
-        zai_kimi._ZAI_FIRST_VERDICT_WAIT_SECONDS, zai_kimi._ZAI_EXIT_WAIT_SECONDS = 0.2, 2.0
+        zai_kimi._ZAI_FIRST_VERDICT_WAIT_SECONDS, zai_kimi._ZAI_EXIT_WAIT_SECONDS = 0.2, 3.0
+        zai_kimi._ZAI_DETECTING_HOLD_SECONDS = 0.6
+        exiting = []
+        atexit.register(lambda: print("exit", time.monotonic() - exiting[0]))  # runs after the job's hook
         class Resp:
             status_code = 200
             def json(self):
@@ -231,18 +247,28 @@ def test_one_shot_process_saves_its_verdict_or_drops_its_hold(hermes_home, probe
             return Resp()
         zai_kimi.httpx.post = post
         print(zai_kimi.detect_cached_zai_base_url("id.oneshot", "{_GENERIC}"))
+        if {probe_seconds is None}:
+            time.sleep(1.0)  # past the first hold: the running job has renewed it
+            auth = json.load(open(os.path.join(os.environ["HERMES_HOME"], "auth.json")))
+            print(auth["providers"]["zai"]["detected_endpoints"]["{key_hash}"]["detecting_until"] > time.time())
+        exiting.append(time.monotonic())
         sys.exit(0)
     """)
     env = {k: v for k, v in __import__("os").environ.items() if k not in _KEY_ENV}
     done = subprocess.run([sys.executable, "-c", script], env={**env, "HERMES_HOME": str(hermes_home)},
                           capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == _GENERIC  # the request did not wait past its window
-    import hermes_cli.auth_zai_kimi as zai_kimi
+    lines = done.stdout.split()
+    assert lines[0] == _GENERIC  # the request did not wait past its window
+    if probe_seconds is None:
+        assert lines[1] == "True"
+    exit_seconds = float(lines[-1])
+    assert exit_seconds < (1.0 if cached else 3.5)  # a job with a verdict gets no exit grace
     state = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))["providers"]["zai"]
-    entry = state["detected_endpoints"][zai_kimi._zai_key_hash("id.oneshot")]
+    entry = state["detected_endpoints"][key_hash]
     assert "detecting_until" not in entry
-    assert entry.get("base_url") == (_CODING if probe_seconds else None)
+    assert entry.get("base_url") == (_CODING if probe_seconds else cached)
+    assert (zai_kimi._zai_timestamp(entry.get("failed_until")) > time.time()) is (not cached and not probe_seconds)
 
 
 # ---- property: one day of requests over a matrix of endpoint behaviours ------------------------

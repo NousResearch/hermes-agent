@@ -6,14 +6,19 @@ The rule: only a key's first request waits on endpoint detection, and for at mos
   (``detect_cached_zai_base_url``). When a detection is due, the request starts it in the
   background. A key with no verdict yet: the first request (and any concurrent with it) waits up to
   ``_ZAI_FIRST_VERDICT_WAIT_SECONDS`` for the verdict or an interim Coding Plan pick, so a fresh key
-  starts on its endpoint. That window is spent once per key per process; every later request,
-  recheck and re-detection runs in the background only.
+  starts on its endpoint. It waits the same way on another process's detection (a fresh
+  ``detecting_until``), reading the verdict from auth.json, and takes the detection over if that
+  hold lapses without one. That window is spent once per key per process; every later request,
+  recheck and re-detection runs in the background only. A thread running an asyncio loop (the
+  gateway's, ACP's) never waits: it starts the detection and uses the current URL.
 - **Detection** is a background job per (profile, key hash). It is single-flight in this process
   (``_zai_jobs``) and best-effort across processes (``detecting_until`` in the cache, renewed while
   the job runs, so a killed process's hold lapses within ``_ZAI_DETECTING_HOLD_SECONDS``). It probes
   with main's per-model timeout, saves each verdict to auth.json before it wakes the waiters, and
-  the next pick or pool load moves the row there. At interpreter exit a job with no verdict yet gets
-  ``_ZAI_EXIT_WAIT_SECONDS`` to finish; any other job stops and drops its hold.
+  the next pick or pool load moves the row there. The exit hook takes at most
+  ``_ZAI_EXIT_WAIT_SECONDS`` in all, auth.json lock waits included: a job with no verdict yet probes
+  on until ``_ZAI_EXIT_SAVE_SECONDS`` before the end and then saves ``failed_until`` (with backoff)
+  if nothing answered; any other job stops at once and drops its hold.
 - **Pool load and every surface that only reports** (readiness, doctor, ``auth list``) read the
   cache. Seeding and row repair run inside ``cached_endpoints_only()``.
 - **Verdict lifecycle** (``_settled_entry``):
@@ -33,6 +38,7 @@ lazily per function so ``hermes_cli.auth.<helper>`` patches still intercept and 
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import enum
@@ -75,8 +81,10 @@ _ZAI_DETECTION_MAX_SECONDS = len(_ZAI_CODING_PROBE_MODELS) * _ZAI_PROBE_TIMEOUT_
 _ZAI_FIRST_VERDICT_WAIT_SECONDS = 8.0
 # Another process holds off this long after a running job last renewed ``detecting_until``.
 _ZAI_DETECTING_HOLD_SECONDS = 15.0
-# At exit, how long a job with no verdict yet may still run to save one.
+# The exit hook's whole budget: a job with no verdict yet may still run to save one.
 _ZAI_EXIT_WAIT_SECONDS = 5.0
+# Of that budget, the end kept for the stopped job's save (auth.json's lock waits at least 1 s).
+_ZAI_EXIT_SAVE_SECONDS = 1.0
 # How often a waiting job checks for exit and renews its hold.
 _ZAI_POLL_SECONDS = 0.1
 _ZAI_RECHECK_MIN_SECONDS = 300
@@ -95,7 +103,7 @@ _zai_unsaved: dict[tuple[str, str], dict] = {}
 _zai_first_wait_until: dict[tuple[str, str], float] = {}
 # Notified after every verdict a job saves (or keeps in-process), and when it ends.
 _zai_landed = threading.Condition()
-# Set by the exit hook: the ``time.monotonic()`` by which jobs with no verdict must stop.
+# Set by the exit hook: the ``time.monotonic()`` at which it returns.
 _zai_exit_by: list[float] = []
 # False inside ``cached_endpoints_only()``.
 _zai_detection_allowed: contextvars.ContextVar[bool] = contextvars.ContextVar("zai_detection_allowed", default=True)
@@ -270,8 +278,9 @@ def _save_zai_detection(key_hash: str, update: Callable[[dict], dict]) -> bool:
     """Replace this key's detection entry with ``update(current_entry)`` under the auth-store lock;
     False when the write failed (logged)."""
     from hermes_cli.auth import _auth_store_lock, _load_auth_store, _load_provider_state, _save_auth_store, _store_provider_state
+    lock_timeout = (max(0.0, _zai_exit_by[0] - time.monotonic()),) if _zai_exit_by else ()  # exiting: the hook's end
     try:
-        with _auth_store_lock():
+        with _auth_store_lock(*lock_timeout):
             auth_store = _load_auth_store()  # reload under lock to avoid overwriting concurrent changes
             state = _load_provider_state(auth_store, "zai") or {}
             detections = _zai_detections(state)
@@ -282,7 +291,8 @@ def _save_zai_detection(key_hash: str, update: Callable[[dict], dict]) -> bool:
             _save_auth_store(auth_store)
         return True
     except Exception as exc:  # health: allow BLE001 -- the cache is an optimisation; resolution goes on
-        logger.warning("Z.AI: could not save endpoint detection (%s); keeping it for this process", exc, exc_info=True)
+        logger.warning("Z.AI: could not save endpoint detection (%s); keeping it for this process", exc,
+                       exc_info=not isinstance(exc, OSError))  # a lock timeout or read-only file: one line
         return False
 
 
@@ -352,9 +362,11 @@ class _DetectionJob:
         _save_zai_detection(self.key_hash, lambda e: {**e, "key_hash": self.key_hash, "detecting_until": self.hold_until})
 
     def _keep_going(self) -> bool:
+        if _zai_exit_by and (self.has_verdict or time.monotonic() >= _zai_exit_by[0] - _ZAI_EXIT_SAVE_SECONDS):
+            return False
         if self.hold_until - time.time() < _ZAI_DETECTING_HOLD_SECONDS / 3:
             self._renew_hold()
-        return not _zai_exit_by or (not self.has_verdict and time.monotonic() < _zai_exit_by[0])
+        return True
 
     def _publish(self, winner: Optional[dict], inconclusive: bool, mode: _Mode, still_detecting: bool) -> dict:
         settled: list[dict] = []
@@ -390,9 +402,11 @@ class _DetectionJob:
         try:
             winner, inconclusive = _probe_zai_endpoints(
                 self.api_key, endpoints, _ZAI_PROBE_TIMEOUT_SECONDS, self._use_interim, self._keep_going)
-        except _DetectionStopped:  # exiting: keep what was saved, and let the next process detect again
-            _save_zai_detection(self.key_hash, _without_hold)
-            return
+        except _DetectionStopped:  # exiting
+            if self.has_verdict:  # keep what was saved, and let the next process recheck
+                _save_zai_detection(self.key_hash, _without_hold)
+                return
+            winner, inconclusive = None, True  # nothing answered in time: the next process backs off
         except Exception as exc:  # health: allow BLE001 -- a background job: the verdict stays as it was
             logger.warning("Z.AI: endpoint detection failed (%s)", exc, exc_info=True)
             winner, inconclusive = None, True
@@ -412,11 +426,12 @@ def _run_zai_detection(api_key: str, key_hash: str, mode: _Mode) -> None:
 
 
 def _finish_detections_at_exit() -> None:
-    """A job with no verdict yet gets ``_ZAI_EXIT_WAIT_SECONDS`` to save one; every other job stops at
-    once and drops its ``detecting_until``, so the next process detects again rather than waiting it out."""
+    """Within ``_ZAI_EXIT_WAIT_SECONDS`` in all, a job with no verdict yet saves one or ``failed_until``;
+    every other job stops at once and drops its ``detecting_until``, so the next process detects again
+    rather than waiting it out."""
     _zai_exit_by.append(time.monotonic() + _ZAI_EXIT_WAIT_SECONDS)
     for job in list(_zai_jobs.values()):
-        job.join(max(0.0, _zai_exit_by[0] - time.monotonic()) + 1.0)
+        job.join(max(0.0, _zai_exit_by[0] - time.monotonic()))
 
 
 @functools.cache
@@ -440,22 +455,42 @@ def _start_zai_detection(api_key: str, key_hash: str, mode: _Mode) -> Optional[t
         return job
 
 
-def _await_first_verdict(key_hash: str) -> dict:
-    """The key's entry once its running job has a verdict, waiting at most until the end of the one
-    first-verdict window this process gives the key (opened by its first waiter)."""
-    slot, deadline = (hermes_home_key(), key_hash), 0.0
+def _detecting(slot: tuple[str, str], entry: dict) -> bool:
+    """A detection of the key is running: this process's job, or another process's fresh hold."""
+    job = _zai_jobs.get(slot)
+    return (job is not None and job.is_alive()) or _zai_timestamp(entry.get("detecting_until")) > time.time()
+
+
+def _on_event_loop() -> bool:
+    """The calling thread runs an asyncio loop (gateway, ACP): a wait here would stall every task on it."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _await_first_verdict(api_key: str, key_hash: str, default_url: str) -> dict:
+    """The key's entry once a running detection (see ``_detecting``) has a verdict, waiting at most
+    until the end of the one first-verdict window this process gives the key (opened by its first
+    waiter). Another process's verdict is read from auth.json; when its hold lapses without one (the
+    process died), this process starts the detection that is due and waits on that."""
+    slot, deadline = (hermes_home_key(), key_hash), None
     give_up = time.monotonic() + _ZAI_FIRST_VERDICT_WAIT_SECONDS  # a wall clock set back cannot stretch it
-    with _zai_jobs_guard:
-        job = _zai_jobs.get(slot)
-        if job is not None and job.is_alive():
-            deadline = _zai_first_wait_until.setdefault(slot, time.time() + _ZAI_FIRST_VERDICT_WAIT_SECONDS)
-    with _zai_landed:
+    with _zai_landed:  # held from each read to the next wait: a job cannot end in between unseen
         entry = _zai_entry(key_hash)
-        while job is not None and job.is_alive() and "base_url" not in entry:
+        while "base_url" not in entry:
+            if not _detecting(slot, entry):
+                mode = _scheduled_mode(entry, default_url, time.time())
+                if mode is None or _start_zai_detection(api_key, key_hash, mode) is None:
+                    break
+            if deadline is None:
+                with _zai_jobs_guard:
+                    deadline = _zai_first_wait_until.setdefault(slot, time.time() + _ZAI_FIRST_VERDICT_WAIT_SECONDS)
             left = min(deadline - time.time(), give_up - time.monotonic())
             if left <= 0:
                 break
-            _zai_landed.wait(min(left, 0.25))  # bounded: the window's clock is re-read
+            _zai_landed.wait(min(left, 0.25))  # bounded: another process's save wakes no one here
             entry = _zai_entry(key_hash)
     return entry
 
@@ -464,8 +499,9 @@ def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
     """The endpoint a request with *api_key* uses now: the key's cached verdict, else *default_url*.
 
     When a detection is due (see ``_scheduled_mode``) it starts one in the background, except inside
-    ``cached_endpoints_only()``. Only while the key has no verdict and no ``failed_until`` does the
-    request wait for this process's job, within the key's one first-verdict window.
+    ``cached_endpoints_only()``. Only while the key has no verdict and no ``failed_until``, and never
+    on a thread running an asyncio loop, does the request wait for the running detection, within the
+    key's one first-verdict window.
     """
     key_hash = _zai_key_hash(api_key)
     entry = _zai_entry(key_hash)
@@ -474,8 +510,8 @@ def detect_cached_zai_base_url(api_key: str, default_url: str) -> str:
         mode = _scheduled_mode(entry, default_url, now)
         if mode is not None:
             _start_zai_detection(api_key, key_hash, mode)
-        if "base_url" not in entry and _zai_timestamp(entry.get("failed_until")) <= now:
-            entry = _await_first_verdict(key_hash)
+        if "base_url" not in entry and _zai_timestamp(entry.get("failed_until")) <= now and not _on_event_loop():
+            entry = _await_first_verdict(api_key, key_hash, default_url)
     return entry.get("base_url") or default_url
 
 

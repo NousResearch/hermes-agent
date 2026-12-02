@@ -19,6 +19,9 @@ def test_late_verdict_dropped_only_when_the_file_changed_outside_the_file_tools(
     assert result.error is None
     files["edited_in_shell"].write_text("x = 2\n", encoding="utf-8")  # sed / heredoc after the write
 
+    for i in range(600):  # unrelated writes past the tracking cap must not forget a queued verdict's file
+        deferred.record_write(str(tmp_path / f"other{i}.py"), "")
+
     delivered = dict(deferred.pop_notes("session"))
     assert delivered == {str(files["kept"]): "errors in kept",
                          str(files["rewritten_by_tool"]): "errors in rewritten_by_tool"}

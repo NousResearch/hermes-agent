@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from agent.lsp import compat
 from agent.lsp.workspace import nearest_root
+from hermes_platform.host.facts import os_family, process_arch
 
 logger = logging.getLogger("agent.lsp.servers")
 
@@ -78,6 +80,10 @@ class ServerDef:
     multi_root: bool = False
     # didOpen languageId; "" = derive from LANGUAGE_BY_EXT (custom servers name theirs in config).
     language_id: str = ""
+    # A native checker standing in for another server: disabling that one disables this one too, and
+    # ``declines(root)`` True hands the project to it (``agent.lsp.compat``).
+    defers_to: str = ""
+    declines: Optional[Callable[[str], bool]] = None
 
     def matches(self, file_path: str) -> bool:
         return _file_ext_or_basename(file_path) in self.extensions
@@ -213,7 +219,9 @@ def _warn_once(key: str, message: str) -> None:
 def _spawn_bash_ls(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
     # bash-language-server delegates every diagnostic to shellcheck: without it the server is a
     # ~260 MB Node process that never reports anything (syntax errors included), so it is not started.
-    if _which("shellcheck") is None:
+    init = ctx.init_overrides.get("bash-language-server", {})
+    configured = init.get("shellcheckPath") or (init.get("bashIde") or {}).get("shellcheckPath")
+    if not (isinstance(configured, str) and os.access(configured, os.X_OK)) and _which("shellcheck") is None:
         _warn_once("shellcheck", "bash-language-server: shellcheck not found on PATH — shell diagnostics are off "
                    "until shellcheck is installed (apt: shellcheck, brew: shellcheck, scoop: shellcheck), then run "
                    "hermes lsp restart.")
@@ -224,16 +232,24 @@ def _spawn_bash_ls(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
     return _make_spec(root, ctx, "bash-language-server", [bin_path, "start"])
 
 
+_NPM_OS = {"linux": "linux", "darwin": "darwin", "win32": "win32"}
+_NPM_ARCH = {"amd64": "x64", "arm64": "arm64"}
+
+
 def _tsrs_native(launcher: str) -> str:
-    """The platform binary npm's ``tsrs`` launcher would exec (``node_modules/@tsrs/<platform>/tsrs``),
-    so the server runs without a Node process in front of it; ``launcher`` when none is found."""
-    from agent.lsp.install import _is_windows
-    exe = "tsrs.exe" if _is_windows() else "tsrs"
+    """The binary of THIS host's ``@tsrs/<os>-<arch>[-gnu|-musl]`` package next to npm's ``tsrs``
+    launcher, so the server runs without a Node process in front of it; ``launcher`` when none is found
+    (the launcher picks the platform itself)."""
+    npm_os, npm_arch = _NPM_OS.get(os_family()), _NPM_ARCH.get(process_arch())
     modules = next((p for p in Path(os.path.realpath(launcher)).parents if p.name == "node_modules"), None)
-    if modules is not None:
-        for cand in sorted(modules.glob(f"@tsrs/*/{exe}")):
-            if os.access(cand, os.X_OK):
-                return str(cand)
+    if modules is None or npm_os is None or npm_arch is None:
+        return launcher
+    exe = "tsrs.exe" if npm_os == "win32" else "tsrs"
+    base = f"{npm_os}-{npm_arch}"
+    for package in (base, f"{base}-gnu", f"{base}-musl"):  # npm installs only the host libc's package
+        cand = modules / "@tsrs" / package / exe
+        if os.access(cand, os.X_OK):
+            return str(cand)
     return launcher
 
 
@@ -431,13 +447,15 @@ def _server(server_id: str, extensions: tuple[str, ...], description: str, *,
             resolve_root: Optional[_RootFn] = None, build_spawn: Optional[_SpawnFn] = None,
             which: Sequence[str] = (), args: Sequence[str] = (), install_pkg: Optional[str] = None,
             base_init: Optional[dict[str, Any]] = None, seed: bool = False,
-            untrusted_init: Optional[dict[str, Any]] = None, multi_root: bool = False) -> ServerDef:
+            untrusted_init: Optional[dict[str, Any]] = None, multi_root: bool = False,
+            defers_to: str = "", declines: Optional[Callable[[str], bool]] = None) -> ServerDef:
     """Registry entry factory: defaults to marker-based root + single-binary spawn."""
     return ServerDef(
         server_id, extensions,
         resolve_root or _markers_root(markers, excludes),
         build_spawn or _simple_spawn(server_id, which or (server_id,), args, install_pkg, base_init, seed, untrusted_init),
         seed_first_push=seed, description=description, multi_root=multi_root,
+        defers_to=defers_to, declines=declines,
     )
 
 
@@ -450,11 +468,13 @@ _TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 # Native checkers lead: they answer an edit in tens of milliseconds, inside the write's own result.
 SERVERS: list[ServerDef] = [
     _server("ty", (".py", ".pyi"), "Python — Astral ty", markers=_PY_MARKERS, args=("server",), install_pkg="ty",
-            untrusted_init={"untrustedWorkspace": True}, multi_root=True),
+            untrusted_init={"untrustedWorkspace": True}, multi_root=True,
+            defers_to="pyright", declines=compat.project_configures_pyright),
     _server("pyright", (".py", ".pyi"), "Python — Microsoft pyright", markers=_PY_MARKERS,
             build_spawn=_spawn_pyright, multi_root=True),
     _server("tsrs", _TS_EXTS, "JavaScript/TypeScript — tsrs (TypeScript 7 checker in Rust)",
-            resolve_root=_root_typescript, build_spawn=_spawn_tsrs),
+            resolve_root=_root_typescript, build_spawn=_spawn_tsrs,
+            defers_to="typescript", declines=compat.tsconfig_needs_typescript6),
     _server("typescript", _TS_EXTS, "JavaScript/TypeScript — typescript-language-server", resolve_root=_root_typescript,
             build_spawn=_spawn_typescript, seed=True),
     _server("vue-language-server", (".vue",), "Vue.js — @vue/language-server", resolve_root=_root_typescript,

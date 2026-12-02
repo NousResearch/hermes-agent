@@ -11,9 +11,12 @@ from __future__ import annotations
 import ast
 from typing import Any, Optional
 
-# Attribute-missing rule codes: ty, pyright/basedpyright, mypy/zuban.
-_MISSING_ATTRIBUTE_CODES = frozenset({"missing-attribute", "unresolved-attribute", "reportAttributeAccessIssue",
-                                      "attr-defined"})
+# Missing-attribute findings: rule code -> text its message carries for that finding (pyright's
+# reportAttributeAccessIssue also covers deleting a property without a deleter or assigning a ClassVar
+# through self, which are real errors with other messages).
+_MISSING_ATTRIBUTE = {"missing-attribute": "has no attribute",             # ty
+                      "reportAttributeAccessIssue": "is unknown",            # pyright / basedpyright
+                      "attr-defined": "has no attribute"}                    # mypy / zuban
 
 
 class _MixinSelfAccesses(ast.NodeVisitor):
@@ -40,28 +43,35 @@ class _MixinSelfAccesses(ast.NodeVisitor):
 
 
 def _mixin_self_positions(text: str) -> set[tuple[int, int]]:
+    """Positions on ASCII lines only: ``ast`` columns are UTF-8 byte offsets, LSP columns UTF-16 units."""
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+        visitor = _MixinSelfAccesses()
+        visitor.visit(tree)
+    except (SyntaxError, ValueError, RecursionError):  # deep generated code: keep every finding
         return set()
-    visitor = _MixinSelfAccesses()
-    visitor.visit(tree)
-    return visitor.positions
+    lines = text.splitlines()
+    return {(line, col) for line, col in visitor.positions if line < len(lines) and lines[line].isascii()}
+
+
+def _is_missing_attribute(diag: dict[str, Any]) -> bool:
+    marker = _MISSING_ATTRIBUTE.get(str(diag.get("code")))
+    return marker is not None and marker in str(diag.get("message") or "")
 
 
 def _missing_attribute_at(diag: dict[str, Any], positions: set[tuple[int, int]]) -> bool:
     start = (diag.get("range") or {}).get("start") or {}
-    return (str(diag.get("code")) in _MISSING_ATTRIBUTE_CODES
+    return (_is_missing_attribute(diag)
             and (int(start.get("line", -1)), int(start.get("character", -1))) in positions)
 
 
 def drop_mixin_self_attributes(path: str, text: Optional[str],
                                diagnostics: Optional[list[dict[str, Any]]]) -> Optional[list[dict[str, Any]]]:
-    """``diagnostics`` minus missing-attribute findings on ``self.<attr>`` owned by a ``*Mixin`` class.
-    Columns compare as written, so on a non-ASCII line (UTF-16 vs byte offsets) the finding is kept."""
+    """``diagnostics`` minus missing-attribute findings on ``self.<attr>`` owned by a ``*Mixin`` class;
+    whenever the position or the kind of a finding is uncertain, it is kept."""
     if not diagnostics or text is None or not path.endswith((".py", ".pyi")):
         return diagnostics
-    if not any(str(d.get("code")) in _MISSING_ATTRIBUTE_CODES for d in diagnostics):
+    if not any(_is_missing_attribute(d) for d in diagnostics):
         return diagnostics
     positions = _mixin_self_positions(text)
     return [d for d in diagnostics if not _missing_attribute_at(d, positions)]

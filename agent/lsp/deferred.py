@@ -103,8 +103,11 @@ def record_write(path: str, text: str) -> None:
     with _LOCK:
         _LAST_WRITTEN.pop(path, None)
         _LAST_WRITTEN[path] = digest
-        while len(_LAST_WRITTEN) > _MAX_WRITTEN:
-            _LAST_WRITTEN.popitem(last=False)
+        excess = len(_LAST_WRITTEN) - _MAX_WRITTEN
+        if excess > 0:  # oldest first, never a path a queued verdict still needs
+            queued = {p for notes in _QUEUED.values() for p in notes}
+            for old in [p for p in _LAST_WRITTEN if p not in queued][:excess]:
+                del _LAST_WRITTEN[old]
 
 
 def _changed_outside_file_tools(path: str) -> bool:

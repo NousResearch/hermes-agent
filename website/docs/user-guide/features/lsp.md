@@ -187,6 +187,23 @@ second takes over when the first is disabled
 that project (crash, timeout). Pinning a server's binary with
 `lsp.servers.<id>.command` makes that server the first choice, so
 `lsp.servers.pyright.command: [...]` keeps a project on pyright.
+Disabling the second server turns the language off entirely:
+`lsp.servers.typescript.disabled: true` also stops tsrs, and
+`lsp.servers.pyright.disabled: true` also stops ty.
+
+The fast checker also steps aside for a project that depends on the
+old one, so that project is checked exactly as before:
+
+- tsrs implements TypeScript 7, which removed every option TypeScript 6
+  deprecated. A project whose `tsconfig.json` (or anything it extends or
+  references) sets `baseUrl`, `outFile`, `downlevelIteration`,
+  `ignoreDeprecations`, `target: es5`, `moduleResolution: node`/`node10`/`classic`,
+  `module: amd`/`umd`/`system`/`none`, or turns off `esModuleInterop`,
+  `allowSyntheticDefaultImports` or `alwaysStrict` gets
+  typescript-language-server.
+- ty does not read pyright's settings, so a project with
+  `pyrightconfig.json`, `[tool.pyright]` or `[tool.basedpyright]` gets
+  pyright, unless it also configures ty (`ty.toml` or `[tool.ty]`).
 
 ty and tsrs were picked by measurement on this repository: ty caught the
 same planted errors as pyright with about a quarter of its memory

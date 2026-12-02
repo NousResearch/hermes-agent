@@ -237,8 +237,19 @@ class LSPService:
         then registry order."""
         builtin = sorted(servers_for_file(file_path),
                          key=lambda s: s.server_id not in self._binary_overrides)  # stable: registry order
+        # Disabling a server disables the native checker standing in for it: "typescript disabled" still
+        # means no TypeScript checking after the default moved to tsrs.
         return [s for s in (*servers_for_file(file_path, self._extra_servers), *builtin)
-                if s.server_id not in self._disabled_servers]
+                if s.server_id not in self._disabled_servers and s.defers_to not in self._disabled_servers]
+
+    def _declined(self, srv: ServerDef, file_path: str) -> bool:
+        """True iff ``srv`` hands this file's project to the server it stands in for (``agent.lsp.compat``)."""
+        if srv.declines is None or srv.server_id in self._binary_overrides:  # a pinned command is a choice
+            return False
+        ws_root, gated = resolve_workspace_for_file(file_path)
+        if not (ws_root and gated):
+            return False
+        return srv.declines(srv.resolve_root(file_path, ws_root) or ws_root)
 
     def _server_for(self, file_path: str) -> Optional[ServerDef]:
         """The first candidate not broken for the file's root; the last candidate when every one is, so
@@ -246,7 +257,7 @@ class LSPService:
         cands = self._candidates(file_path)
         for srv in cands[:-1]:
             key = self._broken_key(srv, file_path)
-            if key is None or not self._is_broken(key):
+            if (key is None or not self._is_broken(key)) and not self._declined(srv, file_path):
                 return srv
         return cands[-1] if cands else None
 

@@ -27,3 +27,25 @@ def test_only_self_attribute_misses_owned_by_a_mixin_are_dropped():
     kept = drop_mixin_self_attributes("m.py", SOURCE, [on_self, on_attr, other_receiver, nested_class, undefined])
     assert kept == [other_receiver, nested_class, undefined]
     assert drop_mixin_self_attributes("m.ts", SOURCE, [on_self]) == [on_self]
+
+
+def test_mixin_findings_that_are_not_missing_attributes_or_are_uncertain_are_kept():
+    # pyright's own messages: the same rule code covers real errors that a host class cannot fix.
+    source = "class FooMixin:\n    def go(self):\n        del self.r\n        self.n = 2\n        s = 'é'; self.yes; other.typo\n"
+    lines = source.splitlines()
+
+    def pyright(line, token, message):
+        return {"range": {"start": {"line": line, "character": lines[line].index(token)}},
+                "code": "reportAttributeAccessIssue", "message": message}
+
+    no_deleter = pyright(2, "r", 'Cannot delete attribute "r" for class "FooMixin*"\n  Property "r" has no defined deleter')
+    classvar = pyright(3, "n", 'Cannot assign to attribute "n" for class "FooMixin*"\n  Attribute "n" cannot be '
+                               "assigned through a class instance because it is a ClassVar")
+    # Non-ASCII line: the UTF-16 column of other.typo is the byte column of self.yes.
+    shifted = {"range": {"start": {"line": 4, "character": len(lines[4].encode()) - len(lines[4]) + lines[4].index("yes")}},
+               "code": "reportAttributeAccessIssue", "message": 'Cannot access attribute "typo"\n  Attribute "typo" is unknown'}
+    assert drop_mixin_self_attributes("m.py", source, [no_deleter, classvar, shifted]) == [no_deleter, classvar, shifted]
+
+    deep = "class FooMixin:\n    def go(self):\n        return self.x" + " + 1" * 3000 + "\n"
+    miss = {"range": {"start": {"line": 2, "character": 15}}, "code": "missing-attribute", "message": "has no attribute"}
+    assert drop_mixin_self_attributes("m.py", deep, [miss]) == [miss]

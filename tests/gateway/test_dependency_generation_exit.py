@@ -188,3 +188,34 @@ def test_a_terminal_or_console_request_holds_the_gateway_from_the_moment_it_arri
 
     assert asyncio.run(scenario()) == "1 WebSocket(s) open"
     assert runner._live_websockets == 0
+
+
+def test_unadmitted_input_a_live_api_worker_or_a_lifted_pin_keeps_the_gateway():
+    """A message an adapter buffered but no turn admitted yet, and an API worker thread still running
+    after its HTTP client left, are dropped by a stop; and a pin that lifted during the idle check
+    (an update or publication now owns the install) must not be acted on."""
+    batch = SimpleNamespace(source=None)
+
+    def runner(*, workers=0, batches=None):
+        return SimpleNamespace(_running=True, _draining=False, _active_work_count=lambda: 0,
+                               _active_api_worker_count=lambda: workers,
+                               adapters={"simplex": SimpleNamespace(_pending_text_batches=batches or {})})
+
+    assert dge.restart_blocker(runner(workers=1)) == "agent work in flight"
+    assert dge.restart_blocker(runner(batches={"chat": batch})) == "message waiting for a turn"
+
+    stops = []
+
+    class Runner:
+        _running, _draining = True, False
+        session_runtime_descriptor = SimpleNamespace(update=lambda **kw: None)
+
+        async def stop(self):
+            stops.append(1)
+
+    readings = iter(["pinned", "pinned"])
+    gateway = Runner()
+    asyncio.run(dge.dependency_generation_watcher(
+        gateway, poll_s=0, reason_fn=lambda root: next(readings, None), blocker_fn=lambda runner: None,
+        max_polls=3))
+    assert not hasattr(gateway, "_dependency_generation_stop") and stops == [], "no restart off a stale reading"

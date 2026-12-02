@@ -759,10 +759,6 @@ button.portal-section-title:hover {
   background: var(--portal-sidebar-row-selected-ink);
 }
 
-.portal-row-mark[data-state='working'] > span:not(.portal-row-spinner) > span {
-  background: var(--portal-text-brand);
-}
-
 /* Agent Screen uses data-state="working" for an agent-held live screen (DESIGN.md: green). */
 .portal-agent-screen .portal-row-mark[data-state='working'] > span:not(.portal-row-spinner) > span {
   background: var(--portal-sidebar-green);

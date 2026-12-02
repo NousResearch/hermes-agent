@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
+from agent.credential_pool_model_cooldowns import model_credit_limit_context
 from agent.retry_utils import reset_delay_from_message
 
 logger = logging.getLogger(__name__)
@@ -1684,6 +1685,13 @@ def _status_401(c: _Ctx) -> Verdict:
     return _V_AUTH_ROTATE
 
 
+def _status_402(c: _Ctx) -> Verdict:
+    # A credit cap set on ONE model is billing for that model only: the pool benches (key, model), not the key.
+    if (context := model_credit_limit_context(c.body, c.msg)) is not None:
+        return _v(_R.billing, retryable=False, **_ROTATE_FALLBACK, error_context=context)
+    return _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body)
+
+
 # 401 not retryable on its own: rotation/refresh run before the retryability check, then the
 # client-error abort path (fallback first) is correct — EXCEPT when the body's wording names a
 # TCP connect failure (see ``_status_401``): that is a proxy that could not reach its upstream,
@@ -1691,7 +1699,7 @@ def _status_401(c: _Ctx) -> Verdict:
 # emit it when generation outruns the read window). Unlisted 4xx → format_error, 5xx → server_error.
 _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
-    402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),
+    402: _status_402,
     403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT, 413: lambda c: _V_PAYLOAD_TOO_LARGE,
     422: lambda c: _classify_image_tool_422(c),
     429: _status_429, 500: _status_5xx, 502: _status_5xx,

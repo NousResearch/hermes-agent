@@ -1542,7 +1542,8 @@ const ar: FirstTimeCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, FirstTimeCopy> = { en, it: en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function firstTimeCopy(locale: string): FirstTimeCopy {
   return COPY[isBundledLocale(locale) ? locale : 'en']

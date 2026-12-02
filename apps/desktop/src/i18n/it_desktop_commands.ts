@@ -35,6 +35,7 @@ export const itDesktopCommands: DesktopCommandNotices = {
     'Non salvato: questo gateway non può esportare una copia oscurata, con nome o non JSON. Aggiorna il gateway, oppure esegui /save senza opzioni per scrivere il JSON grezzo sull’host del gateway.',
   saveUnsupported: 'errore: questa build del desktop non può salvare file',
   saveUsage: 'uso: /save [json|md|html] [nomefile] [redact]',
+  backupUsage: 'uso: /backup export [profilo] | /backup import; /backup snapshot si esegue nel terminale',
   savedOnHost: path => `Salvato sull’host del gateway: ${path}`,
   savedTo: path => `Conversazione salvata in ${path}`,
   statusRunning: 'in esecuzione',

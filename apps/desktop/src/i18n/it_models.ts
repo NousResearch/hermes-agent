@@ -641,6 +641,17 @@ export const itSettingsModels = {
       removeTerminalRunning: provider => `Disconnessione di ${provider} in esecuzione nel terminale…`,
       removedTitle: 'Account eliminato',
       removedMessage: provider => `${provider} è stato eliminato.`,
+      revokeFailedTitle: 'Credenziali locali rimosse, revoca remota non riuscita',
+      revokeFailedMessage: provider =>
+        `L’accesso locale per ${provider} è stato rimosso, ma la revoca remota non è riuscita.`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `L’accesso locale per ${provider} è stato rimosso, ma la revoca remota non è riuscita. Revoca l’accesso su ${url}.`,
+      manageConnections: 'Gestisci app collegate',
+      signOutLocal: 'Esci da questo dispositivo',
+      disconnectAccount: 'Disconnetti account',
+      signOutConfirm: 'Gli altri dispositivi connessi a questo account restano collegati.',
+      disconnectConfirm:
+        'Revoca l’accesso di Hermes al provider ed elimina le credenziali su questo dispositivo.',
       failedRemove: provider => `Impossibile eliminare ${provider}`,
       noProviderKeys: 'Nessuna chiave API di provider disponibile.',
       searchKeys: 'Cerca provider…',
@@ -853,10 +864,13 @@ export const itModelSections = {
     limitThenWaitLarge: 'Modelli Large in pausa fino ad allora',
     percentUsed: (percent: string) => `${percent} utilizzato`,
     resetsIn: (duration: string) => `si azzera tra ${duration}`,
-    usageLevels: { free: 'Gratis', top_tier: 'Large' },
+    usageFree: 'Gratis',
+    usageBasis: (model: string) => `1× = prezzo di ${model}`,
+    usageMultiplierTip: (multiplier: string, model: string) =>
+      `Rispetto a ${model}, usa circa ${multiplier}× in più dell’utilizzo del tuo piano per richiesta.`,
+    usageLessTip: (model: string) => `Rispetto a ${model}, usa meno dell’utilizzo del tuo piano per richiesta.`,
     sectionRecommended: 'Consigliati',
-    sectionOther: 'Altri modelli',
-    largeFootnote: 'I modelli Large usano anche il tuo limite mensile dei modelli Large.'
+    sectionOther: 'Altri modelli'
   },
   modelVisibility: {
     title: 'Modelli',

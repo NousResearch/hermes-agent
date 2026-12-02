@@ -4,6 +4,16 @@ import { itThemePicker } from './it_theme_picker'
 
 export const itAssistant = {
   skills: {
+    inventoryScopeHint:
+      'Le installazioni valgono per l’agente e la macchina selezionati. Attivazione e override degli strumenti per agente stanno nelle impostazioni dell’agente. Gli account dei connettori ospitati sono condivisi dagli agenti che usano lo stesso account Nous.',
+    agentScopeHint: 'Le modifiche valgono solo per questo agente. Le conversazioni esistenti mantengono i loro strumenti attuali.',
+    toolSecretsHint:
+      'Chiavi API, endpoint e provider usati da questo agente. Gli accessi ai provider possono essere condivisi tra agenti; gli account dei connettori ospitati sono condivisi dagli agenti che usano lo stesso account Nous.',
+    openAgentSettings: 'Impostazioni del profilo',
+    openToolLibrary: 'Esplora la libreria degli strumenti',
+    remotePluginHint:
+      'Apri questo profilo sul suo gateway per gestirne i plugin. L’installazione dei plugin usa il gateway collegato.',
+    showAllToolsets: (count: number) => `Mostra tutti (${count})`,
     tabSkills: 'Skills',
     lock: 'Blocca',
     locked: 'Bloccata',
@@ -141,6 +151,12 @@ export const itAssistant = {
         `Aggiornati: ${updated}` + (review ? `, ${review} da rivedere` : '') + (failed ? `, ${failed} non riusciti` : ''),
       updateAllNone: 'Tutti i plugin sono aggiornati',
       updateAllFailed: 'Impossibile aggiornare i plugin',
+      checkForUpdates: 'Cerca aggiornamenti',
+      checkingForUpdates: 'Verifica…',
+      updatesAvailable: (count: number) =>
+        `${count} ${count === 1 ? 'aggiornamento di plugin disponibile' : 'aggiornamenti di plugin disponibili'}`,
+      checkFailed: 'Impossibile cercare gli aggiornamenti',
+      checkUnsupported: 'Questo backend non può cercare aggiornamenti dei plugin. Aggiorna Hermes per attivarli',
       autoUpdate: 'Aggiornamento automatico',
       autoUpdateTip: (hours: number) =>
         `Applica automaticamente gli aggiornamenti dei plugin quando il gateway controlla (ogni ${hours} h). Il codice aggiornato si carica nelle nuove sessioni.`,
@@ -480,7 +496,7 @@ export const itAssistant = {
         },
         usage_window: {
           title: 'Utilizzo incluso esaurito',
-          body: 'L’utilizzo incluso del tuo piano è esaurito fino al ripristino. Aggiungi crediti in /topup per continuare.'
+          body: 'L’utilizzo incluso del tuo piano è esaurito fino al ripristino. Aggiungi crediti in /billing topup per continuare.'
         }
       },
       errorAuthKinds: {
@@ -860,10 +876,11 @@ export const itAssistant = {
     gatewayDisconnected: 'Hermes non è connesso in questo momento. Riconnettiti e invialo di nuovo.',
     reconnect: 'Riconnetti',
     sudoSendFailed: 'Impossibile inviare la password sudo',
+    sudoRequestClosed: 'Il comando non attende più la password. Eseguilo di nuovo.',
     secretSendFailed: 'Impossibile inviare il segreto',
     sudoTitle: 'Password di amministratore',
     sudoDesc:
-      'Controlla il comando prima di inserire la tua password sudo. La password viene inviata all’agente che la esegue e viene salvata in cache per questa sessione.',
+      'Controlla il comando prima di inserire la tua password sudo. Hermes la tiene in memoria e la passa a sudo, non al modello, per questo comando e per ogni altro comando sudo di questa sessione. L’output del comando arriva comunque al modello.',
     sudoCommandUnavailable: 'Questo agente non ha indicato il comando. Annulla se non puoi verificarlo nella conversazione.',
     sudoInstallDesc:
       'Hermes ha bisogno della tua password sudo per installare i pacchetti di Bot Screen (TigerVNC + Xfce) sull’host del gateway. Viene inviata solo a quell’host.',

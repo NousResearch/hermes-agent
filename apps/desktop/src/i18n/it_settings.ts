@@ -297,6 +297,10 @@ export const itSettings = {
         plugin: {
           label: 'Notifiche dei plugin',
           description: 'Un plugin desktop ha inviato una notifica mentre Hermes era in secondo piano.'
+        },
+        inbox: {
+          label: 'Risultati delle attività pianificate',
+          description: 'Un’attività pianificata è terminata e il suo risultato è nella posta in arrivo.'
         }
       },
       test: 'Invia notifica di test',
@@ -374,6 +378,13 @@ export const itSettings = {
       }
     },
     appearance: {
+      redesign: {
+        toolViewTitle: 'Chiamate agli strumenti',
+        toolViewDesc: 'Semplice nasconde i payload grezzi degli strumenti; Tecnico mostra input e output completi.',
+        product: 'Semplice',
+        introSplashTitle: 'Schermata di benvenuto',
+        embedsTitle: 'Anteprime dei link'
+      },
       chatTextScaleTitle: 'Dimensione del testo della chat',
       chatTextScaleDesc:
         'Regola il testo della conversazione e dell’editor rispetto alla scala dell’interfaccia. Le barre laterali e i controlli mantengono la loro dimensione.',
@@ -451,7 +462,7 @@ export const itSettings = {
         'Come scelgono la propria direzione i messaggi della chat e il campo di scrittura. Auto segue la prima lettera di ogni paragrafo; scegli una direzione quando un testo misto si allinea male. Il codice va sempre da sinistra a destra.',
       textDirection: { auto: 'Auto', rtl: 'Da destra a sinistra', ltr: 'Da sinistra a destra' },
       introSplashTitle: 'Schermata di benvenuto',
-      introSplashDesc: 'Il logotipo e la dicitura mostrati in una chat vuota.',
+      introSplashDesc: 'Il logo e il prompt mostrati in una chat vuota.',
       modelPricingTitle: 'Prezzi dei modelli',
       modelPricingDesc:
         'Mostra i prezzi di input, output e lettura della cache per milione di token nel selettore dei modelli.',

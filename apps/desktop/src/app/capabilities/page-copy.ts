@@ -3,12 +3,16 @@ import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
 /** The redesigned Capabilities heading's description (Figma 919:9095). */
 // What the page is, then the hand-off to one agent's switches: the sentence is split around the
 // inline "Agent settings" link, so each locale supplies what surrounds it.
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_DESCRIPTION: readonly [what: string, before: string, after: string] = [
+  'Everything Hermes can use: what exists, what’s allowed, and what’s signed in.',
+  ' To turn something on or off for one agent, open ',
+  '.'
+  ]
+
 const DESCRIPTION: Record<BundledLocale, readonly [what: string, before: string, after: string]> = {
-  en: [
-    'Everything Hermes can use: what exists, what’s allowed, and what’s signed in.',
-    ' To turn something on or off for one agent, open ',
-    '.'
-  ],
+  en: EN_DESCRIPTION,
+  it: EN_DESCRIPTION,
   fr: [
     'Tout ce que Hermes peut utiliser : ce qui existe, ce qui est autorisé et ce qui est connecté.',
     ' Pour activer ou désactiver un élément pour un agent, ouvrez ',

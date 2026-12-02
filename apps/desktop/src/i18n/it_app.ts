@@ -483,6 +483,14 @@ export const itApp = {
       startingDesktopConnection: 'Avvio della connessione desktop',
       startingHermesDesktop: 'Avvio di Hermes Desktop…'
     },
+    // Copy d’avvio della webapp: una scheda del browser non nomina l’app desktop (lib/boot-copy).
+    webapp: {
+      ready: 'Hermes è pronto',
+      steps: {
+        startingConnection: 'Avvio della connessione',
+        startingHermes: 'Avvio di Hermes…'
+      }
+    },
     errors: {
       backgroundExited:
         'Il servizio che esegue le tue chat si è chiuso in modo imprevisto. Riavvialo per continuare; le tue chat e le impostazioni sono al sicuro.',
@@ -775,6 +783,8 @@ export const itApp = {
       'nav.artifacts': 'Apri artefatti',
       'nav.cron': 'Apri attività pianificate',
       'nav.agents': 'Apri agenti',
+      'nav.back': 'Torna indietro',
+      'nav.forward': 'Vai avanti',
       'session.new': 'Nuova sessione',
       'session.newTab': 'Nuova scheda di sessione',
       'session.newWindow': 'Nuova finestra',
@@ -861,6 +871,7 @@ export const itApp = {
       'profile.prev': 'Profilo precedente',
       'profile.toggleAll': 'Mostra/Nascondi la vista di tutti i profili',
       'profile.create': 'Crea profilo',
+      'agents.new': 'Nuovo profilo (pagina Profili)',
       'composer.send': 'Invia messaggio',
       'composer.newline': 'Inserisci nuova riga',
       'composer.steer': 'Guida il turno in corso',
@@ -1968,6 +1979,8 @@ export const itApp = {
     waitingAuthorize: 'In attesa della tua autorizzazione...',
     externalPending: provider =>
       `${provider} effettua l’accesso con la propria CLI. Esegui questo comando in un terminale e poi torna qui e scegli "Accesso già effettuato":`,
+    qwenOAuthDiscontinued:
+      'L’accesso OAuth a Qwen è stato dismesso. Esegui questo comando in un terminale, scegli un provider Qwen con chiave API e poi torna qui e scegli "Accesso già effettuato":',
     signedIn: 'Accesso già effettuato',
     deviceCodeOpened: provider => `Abbiamo aperto ${provider} nel tuo browser. Inserisci questo codice lì:`,
     reopenVerification: 'Riapri pagina di verifica',

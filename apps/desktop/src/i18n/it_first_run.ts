@@ -1,6 +1,26 @@
 import type { FirstRunCopy } from './types_first_run'
 
 export const itFirstRun: FirstRunCopy = {
+  guide: {
+    title: 'Configura il tuo agente',
+    resume: 'Riprendi la configurazione',
+    upgradeRequired:
+      'Hermes su questa macchina va aggiornato per la configurazione senza sessione. Su quella macchina esegui hermes update, riavvia Hermes e riprova. Le tue chat restano invariate.',
+    intro: 'Qualche preferenza facoltativa e poi la tua chat normale. La configurazione non crea mai una conversazione.',
+    appearance: 'Aspetto',
+    model: 'Scegli un modello',
+    ready: 'Il tuo modello è pronto.',
+    providerNeeded: 'Collega un provider o usa il modello gratuito prima di inviare un messaggio.',
+    freeModel: 'Usa il modello gratuito',
+    freeUnavailable: 'Il modello gratuito non è disponibile qui. Collega un provider oppure scegline uno più tardi.',
+    providers: 'Collega un provider',
+    finish: 'Termina la configurazione',
+    skip: 'Salta la configurazione',
+    back: 'Indietro',
+    check: 'Verifica la preparazione',
+    checking: 'Verifica…',
+    privacy: 'La condivisione delle metriche di utilizzo è facoltativa.'
+  },
   beats: {
     name: 'Nome',
     theme: 'Colore d’accento',

@@ -5,15 +5,19 @@ import { itAssistant } from './it_assistant'
 import { itBackupTransfer } from './it_backup_transfer'
 import { itCatalog } from './it_catalog'
 import { itFirstRun } from './it_first_run'
+import { itInbox } from './it_inbox'
 import { itModelSections, itSettingsModels } from './it_models'
 import { itNotices } from './it_notices'
 import { itSettings } from './it_settings'
 import { itWorkspace } from './it_workspace'
+import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const itOverrides = {
   ...itNotices,
   catalog: itCatalog,
   firstRun: itFirstRun,
+  inbox: itInbox,
+  simplifiedAgents: simplifiedAgentsCopy['it'],
   intro: introIt,
   settings: {
     ...itSettings.settings,

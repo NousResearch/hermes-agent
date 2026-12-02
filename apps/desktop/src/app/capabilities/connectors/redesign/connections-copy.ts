@@ -428,10 +428,13 @@ export const en: ConnectionsCopy = {
   }
 }
 
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
 const COPY: Record<BundledLocale, ConnectionsCopy> = {
   ar,
   de,
   en,
+  // English fallback for `it` until the dedicated pass translates the redesign modules.
+  it: en,
   es,
   fr,
   ja,

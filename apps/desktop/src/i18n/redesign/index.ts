@@ -20,6 +20,7 @@ import { deRedesign } from './de'
 import { enRedesign } from './en'
 import { esRedesign } from './es'
 import { frRedesign } from './fr'
+import { itRedesign } from './it'
 import { jaRedesign } from './ja'
 import { ruRedesign } from './ru'
 import type { RedesignOverlay } from './types'
@@ -37,7 +38,8 @@ export const REDESIGN_OVERLAYS: Record<BundledLocale, RedesignOverlay> = {
   ru: ruRedesign,
   fr: frRedesign,
   de: deRedesign,
-  es: esRedesign
+  es: esRedesign,
+  it: itRedesign
 }
 
 /** The slice of `overlay` whose keys `base` still shows exactly as `english` does. */

@@ -2,6 +2,7 @@ import type { WritableAtom } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
+import { dropPortalAgentAvatar, rekeyPortalAgentAvatar } from './portal-agent-avatar'
 export interface AgentSidebarOwner {
   connectionId: string | null
   profile: string
@@ -132,8 +133,8 @@ export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean)
 export function dropAgentSidebarPreferences(owner: AgentSidebarOwner): void {
   setSidebarAgentHidden(owner, false)
   rekeyAgentEntries(agentSidebarKey(owner))
+  dropPortalAgentAvatar(owner.profile)
 }
-
 export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile: string): void {
   const from = agentSidebarKey(owner)
   const to = agentSidebarKey({ ...owner, profile })
@@ -149,4 +150,5 @@ export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile
   }
 
   rekeyAgentEntries(from, to)
+  rekeyPortalAgentAvatar(owner.profile, profile)
 }

@@ -90,6 +90,8 @@ export function onKeptRouteOpened(handler: () => void): () => void {
 }
 
 export function keptRouteOpened(connectionId: null | string, profile: string): void {
+  secondaryRouteOpened(connectionId)
+
   if (isKeptRoute(connectionId, profile)) {
     openedListeners.forEach(handler => handler())
   }

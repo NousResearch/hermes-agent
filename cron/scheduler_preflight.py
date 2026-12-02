@@ -8,6 +8,8 @@ late-bound (``_sched`` / module refs at the bottom) so monkeypatching the defini
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import errno
 import json
 import logging
@@ -141,6 +143,43 @@ def _credential_store_scope_label() -> str:
     return f"[profile '{get_active_profile_name() or 'default'}', HERMES_HOME {get_hermes_home()}]"
 
 
+class _RoutePass:
+    """What one pass shares: the primary's routes (read on first use) and each route's resolved
+    profile directory. ``open`` drops to False when the pass ends: a context copied inside the pass
+    (a dispatched job's worker) still references it and must then read fresh."""
+
+    __slots__ = ("dirs", "open", "routes")
+
+    def __init__(self) -> None:
+        self.open = True
+        self.routes: list | None = None
+        self.dirs: dict = {}
+
+
+# The multiplex cron ticker asks for the primary's routes once per served profile per cycle. The
+# answer's inputs are the same for every profile in the cycle, and re-deriving them per profile made
+# the cycle cost grow with profiles x routes (#138105).
+_ROUTE_PASS: contextvars.ContextVar[_RoutePass | None] = contextvars.ContextVar(
+    "cron_primary_route_pass", default=None)
+
+
+@contextlib.contextmanager
+def primary_routes_pass():
+    """Inside the block, every profile's route lookup shares ONE read of the primary's
+    ``profile_routes`` and one resolution of each route's profile directory; outside it, each
+    lookup reads fresh. The multiplex ticker takes one snapshot per cycle, not per profile.
+    Recovery and legacy delivery can block between profiles: later profiles and workers that
+    look up routes before the pass closes can therefore see a route revoked during that wait.
+    Closing the pass affects new lookups, not adapter views already built from the snapshot."""
+    shared = _RoutePass()
+    token = _ROUTE_PASS.set(shared)
+    try:
+        yield
+    finally:
+        shared.open = False
+        _ROUTE_PASS.reset(token)
+
+
 def _primary_profile_routes_for_current_home() -> list:
     """Primary gateway ``profile_routes`` targeting the profile being served; ``[]`` if this IS the
     primary home. Satellite crons are ticked and delivered by the primary gateway (a satellite
@@ -165,16 +204,27 @@ def _primary_route_tables_for_current_home():
     try:
         from hermes_constants import get_default_hermes_root, get_hermes_home
         primary_home = get_default_hermes_root()
-        current_home = _sched.Path(get_hermes_home())
-        if (
-            primary_home.expanduser().resolve(strict=False)
-            == current_home.expanduser().resolve(strict=False)
-        ):
+        current_home = _sched.Path(get_hermes_home()).expanduser().resolve(strict=False)
+        if primary_home.expanduser().resolve(strict=False) == current_home:
             return [], []  # this IS the primary home — nothing to consult
 
-        from hermes_cli.profiles import profile_matches_home
-        routes = _primary_routes(primary_home)
-        return ([route for route in routes if route.enabled and profile_matches_home(route.profile)],
+        from hermes_cli.profiles import resolved_profile_dir
+        shared = _ROUTE_PASS.get()
+        if shared is None or not shared.open:
+            routes, dirs = _primary_routes(primary_home), {}
+        else:
+            if shared.routes is None:
+                shared.routes = _primary_routes(primary_home)
+            routes, dirs = shared.routes, shared.dirs
+
+        def serves_here(name: str) -> bool:
+            # ``profile_matches_home`` with each route's side resolved once per pass, not once per
+            # served profile (two ``resolve()`` per route per profile was the pass's largest cost).
+            if name not in dirs:
+                dirs[name] = resolved_profile_dir(name)
+            return dirs[name] == current_home
+
+        return ([route for route in routes if route.enabled and serves_here(route.profile)],
                 [route for route in routes if route.enabled and route.bot_profile is None])
     except Exception:
         logger.debug("primary-gateway profile-route lookup unavailable", exc_info=True)

@@ -118,3 +118,56 @@ def test_subagent_checkpoint_on_pre_compress_still_saves():
 
     assert provider.calls == ["on_pre_compress"]
     assert "checkpoint-saved" in summary
+
+
+_RECALL = ["on_turn_start", "prefetch", "queue_prefetch"]
+
+
+def test_automation_context_keeps_recall_but_syncs_no_transcript():
+    """A run nobody types (``agent_context="automation"``): its prompts are not the user's words. The manager holds
+    back the transcript writes whether or not the provider honours the label (Honcho and Supermemory skip only the
+    contexts they list), and the run still recalls what the user's memory holds."""
+    provider = _RecordingProvider()
+    recall = _drive_session(_manager_with(provider, agent_context="automation"))
+
+    assert sorted(provider.calls) == sorted(_RECALL)
+    assert recall == "recall"
+
+
+def _synced_per_turn(tmp_path, *, source, agent_context, turns):
+    """One manager initialized under a session of ``source``, then one ``sync_all`` per turn flag in ``turns``;
+    whether each turn reached ``sync_turn``. The gateway reuses the agent across turns, so they share it."""
+    from dataclasses import replace
+
+    from gateway.session_finite import finite_turn_scope
+    from gateway.session_policy import build_policy, policy_scope
+
+    policy = replace(build_policy({"source": "cli" if source == "kanban" else source, "cwd": str(tmp_path),
+                                   "model": "m"}, {}), source=source)
+    provider = _RecordingProvider()
+    with policy_scope(policy):
+        mgr = MemoryManager()
+        mgr.add_provider(provider)
+        mgr.initialize_all("sess-1", agent_context=agent_context, platform="cli")
+        seen = []
+        for finite in turns:
+            before = provider.calls.count("sync_turn")
+            with finite_turn_scope(finite):
+                mgr.sync_all("user text", "assistant text")
+            mgr.flush_pending(timeout=5)
+            seen.append(provider.calls.count("sync_turn") > before)
+    return seen
+
+
+def test_a_finite_turn_on_a_conversation_syncs_nothing_and_the_next_typed_turn_does(tmp_path, monkeypatch):
+    """``hermes -c -q`` from a script on a person's CLI conversation, then the person types again on the same agent."""
+    monkeypatch.delenv("HERMES_SINGLE_QUERY_SESSION", raising=False)
+    assert _synced_per_turn(tmp_path, source="cli", agent_context="primary", turns=(True, False)) == [False, True]
+
+
+def test_a_reopened_one_shot_session_syncs_what_the_person_types(tmp_path, monkeypatch):
+    """``hermes -z`` then ``hermes -c``: the session stays ``oneshot`` (label ``automation``), its typed turns sync.
+    A board worker's turn never syncs, even one carrying no finite flag (a retried pre-finite attempt)."""
+    monkeypatch.delenv("HERMES_SINGLE_QUERY_SESSION", raising=False)
+    assert _synced_per_turn(tmp_path, source="oneshot", agent_context="automation", turns=(True, False)) == [False, True]
+    assert _synced_per_turn(tmp_path, source="kanban", agent_context="automation", turns=(False,)) == [False]

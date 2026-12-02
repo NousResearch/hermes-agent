@@ -195,3 +195,90 @@ def test_aiagent_reuses_handed_in_memory_manager_without_reinitializing():
     assert second._memory_manager is manager
     assert load_memory_provider.call_count == 1
     assert provider.init_session_id is None
+
+
+class ConfigGatedToolProvider:
+    """Provider whose exposed tools depend on configuration loaded during initialize()."""
+
+    name = "config-gated"
+
+    def __init__(self):
+        self._initialized = False
+        self.calls = []
+
+    def is_available(self):
+        return True
+
+    def initialize(self, session_id, **kwargs):
+        self._initialized = True
+
+    def get_tool_schemas(self):
+        if not self._initialized:
+            return [{"name": "pre_init_only", "description": "stale pre-init tool"}]
+        return [
+            {"name": "hindsight_create_page", "description": "enabled after init", "parameters": {"type": "object", "properties": {}}},
+            {"name": "clarify", "description": "must still be rejected as core tool"},
+        ]
+
+    def handle_tool_call(self, tool_name, args, **kwargs):
+        self.calls.append((tool_name, dict(args)))
+        return f'{{"ok": true, "tool": "{tool_name}"}}'
+
+    def shutdown(self):
+        pass
+
+
+def test_memory_manager_refreshes_tool_routing_after_initialize():
+    """Post-initialize provider tools must enter routing and dispatch (regression for #163045)."""
+    from agent.memory_manager import MemoryManager
+
+    provider = ConfigGatedToolProvider()
+    mm = MemoryManager()
+    mm.add_provider(provider)
+
+    assert mm.has_tool("pre_init_only")
+    assert not mm.has_tool("hindsight_create_page")
+
+    mm.initialize_all(session_id="sess-1")
+
+    assert mm.has_tool("hindsight_create_page")
+    assert not mm.has_tool("pre_init_only")
+    assert not mm.has_tool("clarify")
+    assert "hindsight_create_page" in mm.get_all_tool_names()
+
+    res = mm.handle_tool_call("hindsight_create_page", {"title": "Notes"})
+    assert '"ok": true' in res
+    assert provider.calls == [("hindsight_create_page", {"title": "Notes"})]
+
+
+def test_aiagent_routes_tools_enabled_during_provider_initialize():
+    """AIAgent init exposes and dispatches tools registered after initialize() (#163045)."""
+    provider = ConfigGatedToolProvider()
+    cfg = {"memory": {"provider": "config-gated"}, "agent": {}}
+
+    with (
+        patch("hermes_cli.config.load_config", return_value=cfg),
+        patch("hermes_cli.config.load_config_readonly", return_value=cfg),
+        patch("plugins.memory.load_memory_provider", return_value=provider),
+        patch("agent.model_metadata.get_model_context_length", return_value=204_800),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        from run_agent import AIAgent
+
+        agent = AIAgent(
+            api_key="test-key-1234567890",
+            base_url="https://openrouter.ai/api/v1",
+            quiet_mode=True,
+            skip_context_files=True,
+            skip_memory=False,
+            session_id="sess-post-init",
+        )
+
+    assert agent._memory_manager is not None
+    assert "hindsight_create_page" in agent.valid_tool_names
+    assert agent._memory_manager.has_tool("hindsight_create_page")
+    res = agent._memory_manager.handle_tool_call("hindsight_create_page", {"title": "Page"})
+    assert '"ok": true' in res
+    assert provider.calls == [("hindsight_create_page", {"title": "Page"})]

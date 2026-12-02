@@ -338,7 +338,11 @@ class MemoryManager:
             self._has_external = True
 
         self._providers.append(provider)
+        self._register_provider_tools(provider, schemas)
+        logger.info("Memory provider '%s' registered (%d tools)", provider.name, len(schemas))
 
+    def _register_provider_tools(self, provider: MemoryProvider, schemas: list[Any]) -> None:
+        """Register normalized non-core tool schemas for ``provider`` in ``_tool_to_provider``."""
         # Core tool names are reserved: built-ins always win at agent init, so a shadowing
         # provider tool would linger in ``_tool_to_provider`` and hijack dispatch.
         # ``clarify``, ``delegate_task``). Reject it here, at the door, so it never enters the routing table
@@ -358,14 +362,23 @@ class MemoryManager:
                     "rename the provider's tool to something unique.", provider.name, tool_name,
                 )
             elif tool_name in self._tool_to_provider:
-                logger.warning(
-                    "Memory tool name conflict: '%s' already registered by %s, "
-                    "ignoring from %s", tool_name, self._tool_to_provider[tool_name].name, provider.name,
-                )
+                existing = self._tool_to_provider[tool_name]
+                if existing is not provider:
+                    logger.warning(
+                        "Memory tool name conflict: '%s' already registered by %s, "
+                        "ignoring from %s", tool_name, existing.name, provider.name,
+                    )
             else:
                 self._tool_to_provider[tool_name] = provider
 
-        logger.info("Memory provider '%s' registered (%d tools)", provider.name, len(schemas))
+    def _refresh_tool_routing(self) -> None:
+        """Rebuild ``_tool_to_provider`` after provider initialization so config-gated tools match schemas."""
+        self._tool_to_provider.clear()
+        self._each_provider(
+            "get_tool_schemas() failed",
+            lambda p: self._register_provider_tools(p, list(p.get_tool_schemas())),
+            level=logging.WARNING,
+        )
 
     @property
     def providers(self) -> list[MemoryProvider]:
@@ -988,3 +1001,6 @@ class MemoryManager:
                 self._drop_provider(provider)
         self._each_provider("initialize failed", lambda p: p.initialize(session_id=session_id, **kwargs),
                             level=logging.WARNING)
+        # Re-sync routing after initialize() because providers can enable or disable
+        # tools dynamically based on configuration loaded during initialization.
+        self._refresh_tool_routing()

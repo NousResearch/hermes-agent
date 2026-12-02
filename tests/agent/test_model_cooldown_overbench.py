@@ -128,3 +128,44 @@ def test_monthly_usage_allowance_keeps_its_reset(home):
                                    error_context={"message": "monthly allowance spent", "reset_at": reset})
     assert pool.entries()[0].model_cooldowns[ENTITLED] == pytest.approx(reset, abs=5)
     assert pool.select() is None  # still a window: a model-less caller honours it
+
+
+def test_stale_writer_keeps_a_replaced_keys_model_cooldown(home, monkeypatch):
+    """Two pools on one store: B (the replaced env key) records a 429 model cooldown; A, loaded
+    before the key changed, then only moves a row. A's write must not read B's newer fingerprint
+    as a fresh login of its own and erase B's cooldown."""
+    from agent.credential_pool import load_pool
+
+    old, new, model = "sk-ant-api03-synthetic-old-key-0000", "sk-ant-api03-synthetic-new-key-0000", "claude-sonnet-4-5"
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"anthropic": [{
+        "id": "seat", "label": "seat", "auth_type": "api_key", "priority": 0, "source": "manual",
+        "access_token": "sk-ant-api03-synthetic-seat-key-0000"}]}}))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", old)
+    stale = load_pool("anthropic")
+    env_id = next(e.id for e in stale.entries() if e.source == "env:ANTHROPIC_API_KEY")
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", new)
+    fresh = load_pool("anthropic")
+    fresh.mark_exhausted_and_rotate(status_code=429, api_key_hint=new, credential_id=env_id,
+                                    failure_reason="rate_limit", model=model, error_context={"message": "rate limit"})
+
+    stale.move_entry(env_id, 0)  # a priority-only change, persisted from the stale snapshot
+    row = next(r for r in json.loads((home / "auth.json").read_text())["credential_pool"]["anthropic"]
+               if r["id"] == env_id)
+    assert (row.get("model_cooldowns") or {}).get(model, 0) > time.time()
+    assert next(e for e in load_pool("anthropic").entries() if e.id == env_id).model_cooldowns.get(model)
+
+
+def test_writer_that_replaced_the_key_still_drops_the_old_bench(home, monkeypatch):
+    """Control for the stale-writer rule: the pool that itself read the old key and saw the new one is a re-login."""
+    from agent.credential_pool import load_pool
+
+    model = "claude-sonnet-4-5"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-synthetic-old-key-0000")
+    pool = load_pool("anthropic")
+    pool.mark_exhausted_and_rotate(status_code=429, api_key_hint="sk-ant-api03-synthetic-old-key-0000",
+                                   failure_reason="rate_limit", model=model, error_context={"message": "rate limit"})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-synthetic-new-key-0000")
+    relogged = load_pool("anthropic")
+    relogged.move_entry(relogged.entries()[0].id, 0)
+    assert load_pool("anthropic").select(model=model) is not None

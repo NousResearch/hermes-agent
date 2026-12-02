@@ -60,7 +60,7 @@ def _validate_occurrence_id(occurrence_id: str) -> None:
         parsed = uuid.UUID(occurrence_id)
     except (ValueError, AttributeError, TypeError) as exc:
         raise ValueError("occurrence_id must be a canonical UUID") from exc
-    if str(parsed) != occurrence_id.lower():
+    if str(parsed) != occurrence_id:
         raise ValueError("occurrence_id must be a canonical UUID")
 
 

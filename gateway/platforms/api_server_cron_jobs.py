@@ -110,7 +110,7 @@ def _control_body_error(body) -> web.Response | None:
         parsed = uuid.UUID(occurrence_id)
     except (ValueError, AttributeError):
         return web.json_response({"error": "occurrenceId must be a UUID"}, status=400)
-    if str(parsed) != occurrence_id.lower():
+    if str(parsed) != occurrence_id:
         return web.json_response({"error": "occurrenceId must be a canonical UUID"}, status=400)
     body["occurrenceId"] = str(parsed)
     return None

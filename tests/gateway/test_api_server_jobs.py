@@ -572,6 +572,14 @@ class TestExactJobControl:
                     "occurrenceId": "not-a-uuid",
                 },
             )
+            uppercase_uuid = await cli.post(
+                f"/api/jobs/{job['id']}/control",
+                json={
+                    "action": "pause",
+                    "expectedState": "active",
+                    "occurrenceId": str(uuid.uuid4()).upper(),
+                },
+            )
             bad_action_type = await cli.post(
                 f"/api/jobs/{job['id']}/control",
                 json={
@@ -588,7 +596,7 @@ class TestExactJobControl:
                     "occurrenceId": str(uuid.uuid4()),
                 },
             )
-            assert extra.status == bad_uuid.status == 400
+            assert extra.status == bad_uuid.status == uppercase_uuid.status == 400
             assert bad_action_type.status == bad_state_type.status == 400
             assert jobs.get_job(job["id"])["enabled"] is True
 

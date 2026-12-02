@@ -138,4 +138,46 @@ describe('the settled row mark', () => {
     // SessionStatusDot owns this dot; the session color never overpaints it.
     expect(mark.querySelector<HTMLElement>('[style*="background"]')).toBeNull()
   })
+
+  it('HADESK-249: renders a distinct pulsing violet delegating mark when waiting on subagents', async () => {
+    const { $subagentsBySession } = await import('@/store/subagents')
+    const { clearAllSessionStates, publishSessionState } = await import('@/store/session-states')
+    const { createClientSessionState } = await import('@/lib/chat-runtime')
+    const session = makeCwdSession('/www/app', {
+      connection_id: 'local',
+      id: 'sub-parent',
+      profile: 'default',
+      title: 'Waiting on subagents'
+    })
+
+    try {
+      $sessions.set([session])
+      publishSessionState('rt-sub', { ...createClientSessionState('sub-parent'), busy: false })
+      $subagentsBySession.set({
+        'rt-sub': [
+          {
+            filesRead: [],
+            filesWritten: [],
+            goal: 'research',
+            id: 'child-1',
+            parentId: null,
+            startedAt: 0,
+            status: 'running',
+            stream: [],
+            taskCount: 1,
+            taskIndex: 0,
+            updatedAt: 0
+          }
+        ]
+      })
+      const { container } = mount([session])
+      const mark = container.querySelector('.portal-row-mark')!
+
+      expect(mark.getAttribute('data-state')).toBe('delegating')
+      expect(mark.querySelector('.bg-violet-500.animate-pulse')).not.toBeNull()
+    } finally {
+      $subagentsBySession.set({})
+      clearAllSessionStates()
+    }
+  })
 })

@@ -1400,21 +1400,6 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     _SPLIT_THRESHOLD = 6000  # WhatsApp supports ~65K chars; generous threshold
 
-    def _enqueue_text_event(self, event: MessageEvent) -> None:
-        if self._drop_unresolved(event):
-            return
-        existing = self._pending_text_batches.get(self._text_batch_key(event))
-        super()._enqueue_text_event(event)
-        if existing is None:
-            return
-        # Keep the latest reply anchor while the shared batcher owns text and timers.
-        latest_message_id = event.message_id
-        latest_anchor = latest_message_id or event.reply_to_message_id
-        if latest_message_id is not None:
-            existing.message_id = str(latest_message_id)
-        if latest_anchor is not None:
-            existing.reply_to_message_id = str(latest_anchor)
-
     @staticmethod
     def _classify_bridge_message(data: dict[str, Any]) -> MessageType:
         media_type = str(data.get("mediaType", "") or "")
@@ -1767,6 +1752,7 @@ def register(ctx) -> None:
         setup_fn=interactive_setup, apply_yaml_config_fn=_apply_yaml_config, cron_deliver_env_var="WHATSAPP_HOME_CHANNEL",
         standalone_sender_fn=_standalone_send, max_message_length=4096, emoji="💬", allow_update_command=True,
         platform_hint=_PLATFORM_HINT,
+        latest_text_reply_anchor=True,
         # Baileys bridge supports /edit.
         display_tier="medium",
         env_overrides=gateway_env.ENV_OVERRIDES,

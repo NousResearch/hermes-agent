@@ -428,7 +428,7 @@ if (_checkout_root := str(Path(__file__).resolve().parents[2])) not in sys.path:
 from gateway.config import Platform, PlatformConfig
 from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
-    append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception,
+    consume_detached_handler_exception as _consume_detached_handler_exception,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
     typing_refresh_wanted)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
@@ -2434,12 +2434,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if existing is None:
             existing = self._pending_text_batches[key] = event
         else:
-            if event.text:
-                existing.text = _append_text(existing.text, event.text)
+            merge_text_burst(existing, event, always_absorb_quote=False)
             if event.media_urls:
                 existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
                 existing.extend_media(event)
-            existing.absorb_turn_input(event)
         existing._last_chunk_len = len(event.text or "")  # type: ignore[attr-defined]
         prior_task = self._pending_text_batch_tasks.get(key)
         if prior_task and not prior_task.done():

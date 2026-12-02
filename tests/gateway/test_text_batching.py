@@ -4,8 +4,7 @@ When a user sends a long message, the messaging client splits it at the
 platform's character limit.  Each adapter should buffer rapid successive
 text messages from the same session and aggregate them before dispatching.
 
-Covers: Discord, Matrix, and the adaptive delay logic for
-Telegram and Feishu.
+Also checks the separate outbound anchor and quoted-message context on WhatsApp.
 """
 
 import asyncio
@@ -30,6 +29,8 @@ def _make_event(
     msg_type: MessageType = MessageType.TEXT,
     msg_id: Optional[str] = None,
     reply_to_id: Optional[str] = None,
+    reply_to_text: Optional[str] = None,
+    reply_to_author_id: Optional[str] = None,
 ) -> MessageEvent:
     return MessageEvent(
         text=text,
@@ -37,7 +38,16 @@ def _make_event(
         source=SessionSource(platform=platform, chat_id=chat_id, chat_type="dm"),
         message_id=msg_id,
         reply_to_message_id=reply_to_id,
+        reply_to_text=reply_to_text,
+        reply_to_author_id=reply_to_author_id,
     )
+
+
+@pytest.fixture
+def whatsapp_text_batch_policy():
+    from hermes_cli.plugins import discover_plugins
+
+    discover_plugins()
 
 
 # =====================================================================
@@ -86,18 +96,19 @@ class TestDiscordTextBatching:
         """Two rapid messages from the same chat should be merged."""
         adapter = _make_discord_adapter()
 
-        adapter._enqueue_text_event(_make_event("Part one of a long", Platform.DISCORD))
+        adapter._enqueue_text_event(_make_event("Part one of a long", Platform.DISCORD, msg_id="discord-a"))
         await asyncio.sleep(0.02)
-        adapter._enqueue_text_event(_make_event("message that was split.", Platform.DISCORD))
+        adapter._enqueue_text_event(_make_event("message that was split.", Platform.DISCORD, msg_id="discord-b"))
 
         adapter.handle_message.assert_not_called()
 
         await asyncio.sleep(0.2)
 
         adapter.handle_message.assert_called_once()
-        text = adapter.handle_message.call_args[0][0].text
-        assert "Part one" in text
-        assert "split" in text
+        dispatched = adapter.handle_message.call_args[0][0]
+        assert "Part one" in dispatched.text
+        assert "split" in dispatched.text
+        assert _reply_anchor_for_event(dispatched) == "discord-a"
 
 
 # =====================================================================
@@ -158,15 +169,16 @@ class TestMatrixTextBatching:
 # Busy-session text merge keeps the latest message id as the reply anchor
 # =====================================================================
 
+@pytest.mark.usefixtures("whatsapp_text_batch_policy")
 class TestMergePendingMessageEventLatestIdentity:
     def test_text_merge_carries_latest_message_id_and_reply_anchor(self):
-        """When two text events are merged, the resulting event's message_id
-        and reply_to_message_id must reflect the LATEST chunk so the bot's
-        reply quotes the newest user message, not the first one (#59582)."""
+        """The outbound reply advances while the first quote stays intact."""
         from gateway.platforms.base import build_session_key
 
-        first = _make_event("first part", Platform.WHATSAPP, msg_id="wamid.A")
-        second = _make_event("second part", Platform.WHATSAPP, msg_id="wamid.B")
+        first = _make_event("first part", Platform.WHATSAPP, msg_id="wamid.A",
+                            reply_to_id="quote.A", reply_to_text="First quote", reply_to_author_id="author-a")
+        second = _make_event("second part", Platform.WHATSAPP, msg_id="wamid.B",
+                             reply_to_id="quote.B", reply_to_text="Second quote", reply_to_author_id="author-b")
         pending: dict[str, MessageEvent] = {}
         sk = build_session_key(first.source)
 
@@ -176,20 +188,20 @@ class TestMergePendingMessageEventLatestIdentity:
         merged = pending[sk]
         assert merged.text == "first part\nsecond part"
         assert merged.message_id == "wamid.B"
-        assert merged.reply_to_message_id == "wamid.B"
+        assert merged.reply_context() == ("quote.A", "First quote", "author-a", None, False)
         assert _reply_anchor_for_event(merged) == "wamid.B"
 
-    def test_text_merge_falls_back_to_latest_reply_anchor(self):
-        """A later chunk with no message_id of its own but a reply_to anchor
-        still upgrades the merged event's reply anchor."""
+    def test_text_merge_uses_later_quote_without_using_it_as_an_anchor(self):
+        """An anchorless follow-up can supply the quote as a complete tuple."""
         from gateway.platforms.base import build_session_key
 
         first = _make_event("first part", Platform.WHATSAPP, msg_id="wamid.A")
         second = _make_event(
             "second part",
             Platform.WHATSAPP,
-            msg_id=None,
-            reply_to_id="wamid.PRIOR",
+            reply_to_id="quote.B",
+            reply_to_text="Later quote",
+            reply_to_author_id="author-b",
         )
         pending: dict[str, MessageEvent] = {}
         sk = build_session_key(first.source)
@@ -199,7 +211,8 @@ class TestMergePendingMessageEventLatestIdentity:
 
         merged = pending[sk]
         assert merged.message_id == "wamid.A"
-        assert merged.reply_to_message_id == "wamid.PRIOR"
+        assert merged.reply_context() == ("quote.B", "Later quote", "author-b", None, False)
+        assert _reply_anchor_for_event(merged) == "wamid.A"
 
     def test_anchorless_followup_keeps_existing_identity(self):
         first = _make_event("first", Platform.WHATSAPP, msg_id="wamid.A", reply_to_id="wamid.A")
@@ -235,6 +248,7 @@ def _make_whatsapp_adapter():
     return adapter
 
 
+@pytest.mark.usefixtures("whatsapp_text_batch_policy")
 class TestWhatsAppTextBatching:
     @pytest.mark.asyncio
     async def test_single_message_dispatched_after_delay(self):
@@ -253,16 +267,18 @@ class TestWhatsAppTextBatching:
 
     @pytest.mark.asyncio
     async def test_split_messages_aggregated_with_latest_message_id(self):
-        """Two rapid WhatsApp messages should be merged, and the merged event
-        must carry the latest message_id as the reply anchor (#59582)."""
+        """A merged batch answers the latest message and keeps quote context."""
         adapter = _make_whatsapp_adapter()
 
         adapter._enqueue_text_event(
-            _make_event("first part", Platform.WHATSAPP, msg_id="wamid.A")
+            _make_event("first part", Platform.WHATSAPP, msg_id="wamid.A",
+                        reply_to_id="quote.A", reply_to_text="First quote", reply_to_author_id="author-a")
         )
         adapter._enqueue_text_event(
-            _make_event("second part", Platform.WHATSAPP, msg_id="wamid.B")
+            _make_event("second part", Platform.WHATSAPP, msg_id="wamid.B",
+                        reply_to_id="quote.B", reply_to_text="Second quote", reply_to_author_id="author-b")
         )
+        adapter._enqueue_text_event(_make_event("third part", Platform.WHATSAPP))
 
         adapter.handle_message.assert_not_called()
         await asyncio.wait_for(
@@ -271,9 +287,9 @@ class TestWhatsAppTextBatching:
 
         adapter.handle_message.assert_called_once()
         dispatched = adapter.handle_message.call_args[0][0]
-        assert dispatched.text == "first part\nsecond part"
+        assert dispatched.text == "first part\nsecond part\nthird part"
         assert dispatched.message_id == "wamid.B"
-        assert dispatched.reply_to_message_id == "wamid.B"
+        assert dispatched.reply_context() == ("quote.A", "First quote", "author-a", None, False)
         assert _reply_anchor_for_event(dispatched) == "wamid.B"
 
     @pytest.mark.asyncio

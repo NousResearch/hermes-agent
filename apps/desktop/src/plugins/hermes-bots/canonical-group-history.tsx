@@ -230,8 +230,6 @@ export const CanonicalGroupHistory = memo(function CanonicalGroupHistory({ avata
     overscan: HISTORY_OVERSCAN
   })
 
-  useEffect(() => { virtualizer.measure() }, [events, virtualizer])
-
   const virtualRows = virtualizer.getVirtualItems()
   const totalSize = virtualizer.getTotalSize()
 

@@ -363,7 +363,7 @@ def _finalize(
         # Pass SVG through — call sites rasterize it to PNG before embedding.
         return ResolvedImage(data=data, mime="image/svg+xml", origin=origin)
     if "audio" in permitted:
-        from tools.audio_container import sniff_container
+        from speech.audio_container import sniff_container
         container = sniff_container(data)
         if container is not None:
             mime = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "mp4": "audio/mp4"}.get(

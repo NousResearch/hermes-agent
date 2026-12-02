@@ -54,6 +54,18 @@ it('tracks the round while members work and says how the discussion ended', () =
   expect(roomCycle([], [], 3)).toBeNull()
 })
 
+it('includes every granted Continue budget in the live round limit', () => {
+  const events = [
+    { seq: 1, event_id: 'd', kind: 'message.user', payload: { thread_id: 't' } },
+    { seq: 2, kind: 'room.continued', payload: { discussion_event_id: 'd' } },
+    { seq: 3, kind: 'room.continued', payload: { discussion_event_id: 'd' } },
+    { seq: 4, kind: 'room.continued', payload: { discussion_event_id: 'd' } }
+  ]
+
+  expect(roomCycle(events, [{ member_id: 'ada', status: 'running', thread_id: 't', round_index: 10 }], 3))
+    .toEqual({ kind: 'working', round: 11, maxRounds: 12, members: ['ada'] })
+})
+
 it('shows a handoff only when the mentioned teammate then took a turn', () => {
   const members = [{ member_id: 'ada', handle: 'ada' }, { member_id: 'linus', handle: 'linus' }, { member_id: 'grace', handle: 'grace' }]
 

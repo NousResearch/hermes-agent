@@ -24,7 +24,6 @@ STEP_JOB_LOOKUP = "job_lookup"
 STEP_SESSION_DB = "session_db"
 STEP_SESSION_IMPORT = "session_import"
 STEP_UNITALK_SESSION = "unitalk_session"
-STEP_UNITALK_CONFIG = "unitalk_config"
 STEP_CONVEX_REQUEST = "convex_request"
 
 request_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("chat_import_request_id", default=None)

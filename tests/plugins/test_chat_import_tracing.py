@@ -161,7 +161,6 @@ def test_a_convex_failure_is_tagged_convex_request_without_the_session_token(cli
     async def fetch(convex_url, token):
         return await real_fetch(convex_url, token, transport=httpx.MockTransport(failing))
 
-    monkeypatch.setattr(plugin, "_convex_url", lambda: "https://example.convex.cloud")
     monkeypatch.setattr(plugin.unitalk_source, "fetch_threads", fetch)
     with caplog.at_level(logging.INFO, logger=LOGGER):
         response = client.post(f"{PREFIX}/unitalk/preview", json={"token": SESSION_TOKEN})

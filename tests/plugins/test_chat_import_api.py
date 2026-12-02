@@ -307,7 +307,6 @@ def unitalk(plugin, monkeypatch):
         return await real_fetch(convex_url, token, transport=_convex(calls))
 
     monkeypatch.setattr(plugin.unitalk_source, "fetch_threads", fetch)
-    monkeypatch.setattr(plugin, "_convex_url", lambda: "https://example.convex.cloud")
     return calls
 
 
@@ -340,28 +339,22 @@ def test_unitalk_preview_requires_a_session(client, unitalk):
     assert unitalk == []
 
 
-def test_unitalk_preview_needs_the_knowledge_base_site_url(client, plugin, monkeypatch):
-    monkeypatch.setattr(plugin, "_convex_url", lambda: "")
+def test_unitalk_chats_are_read_from_production_convex(client, plugin, monkeypatch):
+    for name in ("KB_CONVEX_SITE_URL", "IRIS_WORKSPACE_URL"):
+        monkeypatch.setenv(name, "https://stale.convex.site")
+    urls = []
+    real_fetch = plugin.unitalk_source.fetch_threads
+
+    async def fetch(convex_url, token):
+        urls.append(convex_url)
+        return await real_fetch(convex_url, token, transport=_convex([]))
+
+    monkeypatch.setattr(plugin.unitalk_source, "fetch_threads", fetch)
 
     response = client.post(f"{PREFIX}/unitalk/preview", json={"token": "convex-jwt"})
 
-    assert response.status_code == 503
-    assert response.json()["detail"] == "KB_CONVEX_SITE_URL is not configured"
-    assert response.json()["step"] == "unitalk_config"
-
-
-@pytest.mark.parametrize(
-    ("site_url", "convex_url"),
-    [
-        (" https://posh-shepherd-727.eu-west-1.convex.site/ ", "https://posh-shepherd-727.eu-west-1.convex.cloud"),
-        ("https://chats.convex.cloud", "https://chats.convex.cloud"),
-        ("", ""),
-    ],
-)
-def test_the_convex_url_is_the_knowledge_base_deployment(plugin, monkeypatch, site_url, convex_url):
-    monkeypatch.setenv("KB_CONVEX_SITE_URL", site_url)
-
-    assert plugin._convex_url() == convex_url
+    assert response.status_code == 200
+    assert urls == ["https://actions-prod.unitalk.ai"]
 
 
 @pytest.mark.parametrize(

@@ -58,7 +58,6 @@ export const LOCALES = {
       session_db: 'opening the session database',
       session_import: 'saving sessions',
       unitalk_session: 'Unitalk sign-in',
-      unitalk_config: 'Unitalk settings',
       convex_request: 'reading Unitalk chats'
     }
   },
@@ -109,7 +108,6 @@ export const LOCALES = {
       session_db: 'ouverture de la base des sessions',
       session_import: 'enregistrement des sessions',
       unitalk_session: 'connexion Unitalk',
-      unitalk_config: 'réglages Unitalk',
       convex_request: 'lecture des conversations Unitalk'
     }
   }

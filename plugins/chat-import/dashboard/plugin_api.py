@@ -14,10 +14,10 @@ from fastapi import APIRouter, File, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.memory_provider import spawn_context_thread
-from agent.secret_scope import get_secret
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
-SITE_URL_ENV = "KB_CONVEX_SITE_URL"
+# Fixed on purpose, like the knowledge-base plugin: every instance reads chats from Unitalk prod.
+CONVEX_URL = "https://actions-prod.unitalk.ai"
 MAX_KEPT_UPLOADS = 5
 MAX_LOGGED_IDS = 20
 ZIP_CONTENT_TYPES = ("application/zip", "application/x-zip-compressed")
@@ -237,23 +237,14 @@ async def cancel_job(job_id: str) -> dict[str, Any]:
         return snapshot
 
 
-def _convex_url() -> str:
-    site_url = (get_secret(SITE_URL_ENV) or "").strip().rstrip("/")
-    return site_url.removesuffix(".convex.site") + ".convex.cloud" if site_url.endswith(".convex.site") else site_url
-
-
 @router.post("/unitalk/preview")
 async def unitalk_preview(body: UnitalkBody) -> dict[str, Any]:
     token = body.token.strip()
     if not token:
         raise ImportFailure(401, "Sign in to Unitalk to import your chats", tracing.STEP_UNITALK_SESSION)
 
-    convex_url = _convex_url()
-    if not convex_url:
-        raise ImportFailure(503, f"{SITE_URL_ENV} is not configured", tracing.STEP_UNITALK_CONFIG)
-
     try:
-        threads = await unitalk_source.fetch_threads(convex_url, token)
+        threads = await unitalk_source.fetch_threads(CONVEX_URL, token)
     except unitalk_source.UnitalkSourceError as exc:
         raise ImportFailure(
             exc.status_code, exc.detail, tracing.STEP_CONVEX_REQUEST, service="convex", cause=exc.cause) from None

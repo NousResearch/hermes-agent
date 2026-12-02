@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"
 PREFIX = "/api/plugins/knowledge-base"
-SITE = "https://kb-test.convex.site"
+SITE = "https://actions-prod.unitalk.ai"
 FAPI = "https://clerk.example.test"
 CREDS = {"sessionId": "sess_abc123", "clientToken": "client-jwt-1", "frontendApi": FAPI, "organizationId": "org_9"}
 
@@ -80,7 +80,6 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     for name in ("LITELLM_KEY_ID", "UNITALK_API_KEY"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("KB_CONVEX_SITE_URL", SITE)
     return tmp_path
 
 

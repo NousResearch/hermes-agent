@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"
 PREFIX = "/api/plugins/knowledge-base"
-SITE = "https://kb-test.convex.site"
+SITE = "https://actions-prod.unitalk.ai"
 STORAGE_HOST = "blob.example"
 
 
@@ -98,15 +98,9 @@ def plugin(home):
 
 
 @pytest.fixture
-def configured(plugin, monkeypatch):
-    monkeypatch.setenv("KB_CONVEX_SITE_URL", SITE + "/")
-    return plugin
-
-
-@pytest.fixture
-def convex(configured):
+def convex(plugin):
     fake = FakeConvex()
-    configured._transport = httpx.MockTransport(fake.handler)
+    plugin._transport = httpx.MockTransport(fake.handler)
     return fake
 
 
@@ -123,33 +117,42 @@ def _signed_in(plugin, token: str | None = None) -> TestClient:
     return client
 
 
-def test_config_reports_unconfigured_without_session(plugin):
+def test_config_reports_no_session_before_sign_in(plugin):
     response = _client(plugin).get(f"{PREFIX}/config")
 
     assert response.status_code == 200
-    assert response.json() == {"configured": False, "session": False, "sessionMode": None}
+    assert response.json() == {"configured": True, "session": False, "sessionMode": None}
 
 
-def test_routes_return_428_when_not_configured(plugin):
-    client = _signed_in(plugin)
+def test_routes_ignore_a_site_url_from_the_environment(plugin, monkeypatch):
+    for name in ("KB_CONVEX_SITE_URL", "IRIS_WORKSPACE_URL"):
+        monkeypatch.setenv(name, "https://stale.convex.site")
+    monkeypatch.setenv("LITELLM_KEY_ID", "key-1")
+    hosts: list[str] = []
 
-    response = client.get(f"{PREFIX}/bases")
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        return httpx.Response(200, json=[])
 
-    assert response.status_code == 428
-    assert response.json() == {"detail": "kb_not_configured"}
+    plugin._transport = httpx.MockTransport(handler)
+
+    response = _client(plugin).get(f"{PREFIX}/bases")
+
+    assert response.status_code == 200
+    assert hosts == ["actions-prod.unitalk.ai"]
 
 
-def test_routes_return_428_without_any_auth(convex, configured):
-    response = _client(configured).get(f"{PREFIX}/bases")
+def test_routes_return_428_without_any_auth(convex, plugin):
+    response = _client(plugin).get(f"{PREFIX}/bases")
 
     assert response.status_code == 428
     assert response.json() == {"detail": "kb_session_required"}
     assert convex.calls == []
 
 
-def test_session_token_is_persisted_privately_and_never_echoed(convex, configured, home):
+def test_session_token_is_persisted_privately_and_never_echoed(convex, plugin, home):
     token = make_token()
-    client = _signed_in(configured, token)
+    client = _signed_in(plugin, token)
 
     config = client.get(f"{PREFIX}/config")
     assert config.json() == {"configured": True, "session": True, "sessionMode": "token"}
@@ -161,18 +164,18 @@ def test_session_token_is_persisted_privately_and_never_echoed(convex, configure
         assert stat.S_IMODE(stored.stat().st_mode) == 0o600
 
 
-def test_persisted_session_is_shared_with_a_fresh_process(convex, configured):
+def test_persisted_session_is_shared_with_a_fresh_process(convex, plugin):
     token = make_token()
-    _signed_in(configured, token)
-    configured.auth._sessions.clear()
+    _signed_in(plugin, token)
+    plugin.auth._sessions.clear()
 
     convex.results[("GET", "/kb/bases")] = {"owned": [], "shared": []}
-    assert _client(configured).get(f"{PREFIX}/bases").status_code == 200
+    assert _client(plugin).get(f"{PREFIX}/bases").status_code == 200
     assert convex.call("GET", "/kb/bases")["headers"]["authorization"] == f"Bearer {token}"
 
 
-def test_delete_session_clears_memory_and_storage(convex, configured, home):
-    client = _signed_in(configured)
+def test_delete_session_clears_memory_and_storage(convex, plugin, home):
+    client = _signed_in(plugin)
 
     assert client.delete(f"{PREFIX}/session").json() == {"ok": True}
     assert not (home / "plugin-data" / "knowledge-base" / "session.json").exists()
@@ -181,24 +184,24 @@ def test_delete_session_clears_memory_and_storage(convex, configured, home):
 
 
 @pytest.mark.parametrize("token", ["not-a-jwt", make_token(exp_offset=-10), f"a.{_segment({'sub': 'u'})}.c"])
-def test_put_session_rejects_bad_or_expired_tokens(configured, token):
-    response = _client(configured).put(f"{PREFIX}/session", json={"token": token})
+def test_put_session_rejects_bad_or_expired_tokens(plugin, token):
+    response = _client(plugin).put(f"{PREFIX}/session", json={"token": token})
 
     assert response.status_code == 400
     assert response.json() == {"detail": "invalid_session_token"}
 
 
-def test_expired_stored_session_requires_a_new_one(convex, configured, monkeypatch):
-    client = _signed_in(configured, make_token(exp_offset=60))
-    monkeypatch.setattr(configured.auth, "_now", lambda: int(time.time()) + 120)
+def test_expired_stored_session_requires_a_new_one(convex, plugin, monkeypatch):
+    client = _signed_in(plugin, make_token(exp_offset=60))
+    monkeypatch.setattr(plugin.auth, "_now", lambda: int(time.time()) + 120)
 
     assert client.get(f"{PREFIX}/bases").json() == {"detail": "kb_session_required"}
 
 
-def test_litellm_key_id_wins_over_api_key_and_session(convex, configured, monkeypatch):
+def test_litellm_key_id_wins_over_api_key_and_session(convex, plugin, monkeypatch):
     monkeypatch.setenv("LITELLM_KEY_ID", "key-id-1")
     monkeypatch.setenv("UNITALK_API_KEY", "api-key-1")
-    client = _signed_in(configured)
+    client = _signed_in(plugin)
 
     client.get(f"{PREFIX}/bases")
 
@@ -207,21 +210,21 @@ def test_litellm_key_id_wins_over_api_key_and_session(convex, configured, monkey
     assert "authorization" not in headers
 
 
-def test_unitalk_api_key_is_used_when_key_id_is_missing(convex, configured, monkeypatch):
+def test_unitalk_api_key_is_used_when_key_id_is_missing(convex, plugin, monkeypatch):
     monkeypatch.setenv("UNITALK_API_KEY", "api-key-1")
 
-    response = _client(configured).get(f"{PREFIX}/bases")
+    response = _client(plugin).get(f"{PREFIX}/bases")
 
     assert response.status_code == 200
     assert convex.call("GET", "/kb/bases")["headers"]["x-litellm-key"] == "api-key-1"
 
 
-def test_settings_are_read_through_the_secret_scope(convex, configured):
+def test_settings_are_read_through_the_secret_scope(convex, plugin):
     from agent.secret_scope import reset_secret_scope, set_secret_scope
 
-    token = set_secret_scope({"KB_CONVEX_SITE_URL": SITE, "LITELLM_KEY_ID": "scoped-key"})
+    token = set_secret_scope({"LITELLM_KEY_ID": "scoped-key"})
     try:
-        response = _client(configured).get(f"{PREFIX}/bases")
+        response = _client(plugin).get(f"{PREFIX}/bases")
     finally:
         reset_secret_scope(token)
 
@@ -229,10 +232,10 @@ def test_settings_are_read_through_the_secret_scope(convex, configured):
     assert convex.call("GET", "/kb/bases")["headers"]["x-litellm-key"] == "scoped-key"
 
 
-def test_base_routes_map_to_the_contract(convex, configured):
+def test_base_routes_map_to_the_contract(convex, plugin):
     convex.results[("GET", "/kb/bases")] = {"owned": [{"id": "b1", "name": "Docs"}], "shared": [{"id": "b2"}]}
     convex.results[("POST", "/kb/bases")] = {"id": "b3"}
-    client = _signed_in(configured)
+    client = _signed_in(plugin)
 
     assert client.get(f"{PREFIX}/bases").json() == {"owned": [{"id": "b1", "name": "Docs"}], "shared": [{"id": "b2"}]}
     assert client.post(f"{PREFIX}/bases", json={"name": " New ", "description": " "}).json() == {"id": "b3"}
@@ -244,11 +247,11 @@ def test_base_routes_map_to_the_contract(convex, configured):
     assert convex.call("POST", "/kb/bases/delete")["json"] == {"id": "b1"}
 
 
-def test_file_routes_map_to_the_contract(convex, configured):
+def test_file_routes_map_to_the_contract(convex, plugin):
     convex.results[("GET", "/kb/files")] = {"files": [{"id": "f1", "status": "ready"}]}
     convex.results[("GET", "/kb/files/download")] = {"url": "https://bucket.example/get?sig=1"}
     convex.results[("POST", "/kb/search")] = {"chunks": [{"index": 1, "text": "hello"}]}
-    client = _signed_in(configured)
+    client = _signed_in(plugin)
 
     assert client.get(f"{PREFIX}/bases/b1/files").json() == {"files": [{"id": "f1", "status": "ready"}]}
     assert client.post(f"{PREFIX}/files/f1/retry").json() == {"ok": True}
@@ -294,10 +297,10 @@ def test_upload_rejects_bad_base_id_before_auth(plugin):
     assert response.status_code == 400
 
 
-def test_convex_401_becomes_428_session_invalid(convex, configured):
+def test_convex_401_becomes_428_session_invalid(convex, plugin):
     convex.errors[("GET", "/kb/bases")] = (401, {"error": "bad token", "code": "unauthorized"})
 
-    response = _signed_in(configured).get(f"{PREFIX}/bases")
+    response = _signed_in(plugin).get(f"{PREFIX}/bases")
 
     assert response.status_code == 428
     body = response.json()
@@ -309,22 +312,22 @@ def test_convex_401_becomes_428_session_invalid(convex, configured):
     ("status", "code", "expected"),
     [(404, "not_found", 404), (400, "invalid", 400), (403, "forbidden", 422), (502, "upstream", 502)],
 )
-def test_other_convex_errors_pass_status_and_code(convex, configured, status, code, expected):
+def test_other_convex_errors_pass_status_and_code(convex, plugin, status, code, expected):
     convex.errors[("POST", "/kb/bases/delete")] = (status, {"error": "nope", "code": code})
 
-    response = _signed_in(configured).delete(f"{PREFIX}/bases/b1")
+    response = _signed_in(plugin).delete(f"{PREFIX}/bases/b1")
 
     assert response.status_code == expected
     assert response.json()["detail"] == code
 
 
-def test_unreachable_convex_is_a_502(configured):
+def test_unreachable_convex_is_a_502(plugin):
     def boom(request):
         raise httpx.ConnectError("down", request=request)
 
-    configured._transport = httpx.MockTransport(boom)
+    plugin._transport = httpx.MockTransport(boom)
 
-    response = _signed_in(configured).get(f"{PREFIX}/bases")
+    response = _signed_in(plugin).get(f"{PREFIX}/bases")
 
     assert response.status_code == 502
     body = response.json()
@@ -347,11 +350,11 @@ def _create_result(parts: int = 0) -> dict:
     }
 
 
-def test_upload_creates_puts_and_completes(convex, configured):
+def test_upload_creates_puts_and_completes(convex, plugin):
     convex.results[("POST", "/kb/files")] = _create_result()
     data = b"# notes\nhello"
 
-    response = _signed_in(configured).post(
+    response = _signed_in(plugin).post(
         f"{PREFIX}/bases/b1/files", files={"file": ("notes.md", data, "application/octet-stream")}
     )
 
@@ -375,20 +378,20 @@ def test_upload_creates_puts_and_completes(convex, configured):
     assert convex.call("POST", "/kb/files/complete")["json"] == {"fileId": "file_1"}
 
 
-def test_upload_completes_with_the_session_pushed_during_the_upload(convex, configured):
+def test_upload_completes_with_the_session_pushed_during_the_upload(convex, plugin):
     # Session tokens live about a minute; the desktop pushes a new one every 40s. A slow storage
     # upload must not finish (POST /kb/files/complete) with the token it started with.
     convex.results[("POST", "/kb/files")] = _create_result()
     first, second = make_token(jti="first"), make_token(jti="second")
-    client = _signed_in(configured, first)
+    client = _signed_in(plugin, first)
     original = convex.handler
 
     def rotate_during_upload(request):
         if request.url.host == STORAGE_HOST:
-            configured.auth.store_session(second)
+            plugin.auth.store_session(second)
         return original(request)
 
-    configured._transport = httpx.MockTransport(rotate_during_upload)
+    plugin._transport = httpx.MockTransport(rotate_during_upload)
 
     response = client.post(f"{PREFIX}/bases/b1/files", files={"file": ("a.txt", b"slow", "text/plain")})
 
@@ -397,10 +400,10 @@ def test_upload_completes_with_the_session_pushed_during_the_upload(convex, conf
     assert convex.call("POST", "/kb/files/complete")["headers"]["authorization"] == f"Bearer {second}"
 
 
-def test_upload_duplicate_returns_existing_file(convex, configured):
+def test_upload_duplicate_returns_existing_file(convex, plugin):
     convex.errors[("POST", "/kb/files")] = (409, {"error": "exists", "code": "duplicate", "fileId": "file_old"})
 
-    response = _signed_in(configured).post(
+    response = _signed_in(plugin).post(
         f"{PREFIX}/bases/b1/files", files={"file": ("a.txt", b"same", "text/plain")}
     )
 
@@ -409,17 +412,17 @@ def test_upload_duplicate_returns_existing_file(convex, configured):
     assert convex.paths() == ["POST /kb/files"]
 
 
-def test_upload_size_limits(convex, configured, monkeypatch):
-    monkeypatch.setattr(configured.file_rules, "OTHER_MAX_BYTES", 4)
-    monkeypatch.setattr(configured.file_rules, "PDF_MAX_BYTES", 8)
-    client = _signed_in(configured)
+def test_upload_size_limits(convex, plugin, monkeypatch):
+    monkeypatch.setattr(plugin.file_rules, "OTHER_MAX_BYTES", 4)
+    monkeypatch.setattr(plugin.file_rules, "PDF_MAX_BYTES", 8)
+    client = _signed_in(plugin)
 
     too_big = client.post(f"{PREFIX}/bases/b1/files", files={"file": ("a.txt", b"12345", "text/plain")})
     assert too_big.status_code == 413
     assert too_big.json() == {"detail": "too_large"}
 
     convex.results[("POST", "/kb/files")] = _create_result()
-    monkeypatch.setattr(configured.pdf_parts, "layout", lambda data: configured.pdf_parts.PdfLayout(None, []))
+    monkeypatch.setattr(plugin.pdf_parts, "layout", lambda data: plugin.pdf_parts.PdfLayout(None, []))
     pdf_ok = client.post(f"{PREFIX}/bases/b1/files", files={"file": ("a.pdf", b"12345", "application/pdf")})
     assert pdf_ok.status_code == 200
 
@@ -427,10 +430,10 @@ def test_upload_size_limits(convex, configured, monkeypatch):
     assert empty.status_code == 400
 
 
-def test_upload_propagates_convex_413(convex, configured):
+def test_upload_propagates_convex_413(convex, plugin):
     convex.errors[("POST", "/kb/files")] = (413, {"error": "split", "code": "split_required"})
 
-    response = _signed_in(configured).post(
+    response = _signed_in(plugin).post(
         f"{PREFIX}/bases/b1/files", files={"file": ("a.txt", b"x", "text/plain")}
     )
 
@@ -438,13 +441,13 @@ def test_upload_propagates_convex_413(convex, configured):
     assert response.json()["detail"] == "split_required"
 
 
-def test_upload_sends_pdf_parts(convex, configured, monkeypatch):
-    pdf_parts = configured.pdf_parts
+def test_upload_sends_pdf_parts(convex, plugin, monkeypatch):
+    pdf_parts = plugin.pdf_parts
     parts = [pdf_parts.PdfPart(1, 100, b"part-a"), pdf_parts.PdfPart(101, 150, b"part-b")]
     monkeypatch.setattr(pdf_parts, "layout", lambda data: pdf_parts.PdfLayout(150, parts))
     convex.results[("POST", "/kb/files")] = _create_result(parts=2)
 
-    response = _signed_in(configured).post(
+    response = _signed_in(plugin).post(
         f"{PREFIX}/bases/b1/files", files={"file": ("big.pdf", b"%PDF-original", "application/pdf")}
     )
 
@@ -468,11 +471,11 @@ def test_upload_sends_pdf_parts(convex, configured, monkeypatch):
     assert convex.paths()[-1] == "POST /kb/files/complete"
 
 
-def test_failed_storage_upload_discards_the_file(convex, configured):
+def test_failed_storage_upload_discards_the_file(convex, plugin):
     convex.results[("POST", "/kb/files")] = _create_result()
     convex.storage_status = 403
 
-    response = _signed_in(configured).post(
+    response = _signed_in(plugin).post(
         f"{PREFIX}/bases/b1/files", files={"file": ("a.txt", b"x", "text/plain")}
     )
 
@@ -482,11 +485,11 @@ def test_failed_storage_upload_discards_the_file(convex, configured):
     assert convex.call("POST", "/kb/files/delete")["json"] == {"ids": ["file_1"]}
 
 
-def test_failed_complete_discards_the_file(convex, configured):
+def test_failed_complete_discards_the_file(convex, plugin):
     convex.results[("POST", "/kb/files")] = _create_result()
     convex.errors[("POST", "/kb/files/complete")] = (400, {"error": "incomplete", "code": "invalid"})
 
-    response = _signed_in(configured).post(
+    response = _signed_in(plugin).post(
         f"{PREFIX}/bases/b1/files", files={"file": ("a.txt", b"x", "text/plain")}
     )
 

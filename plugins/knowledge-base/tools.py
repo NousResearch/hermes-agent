@@ -13,7 +13,6 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 _transport = None
 
-NOT_CONFIGURED_MESSAGE = "The knowledge base is not configured on this Hermes instance (KB_CONVEX_SITE_URL is missing)."
 NO_SESSION_MESSAGE = (
     "The knowledge base is not available right now: no Unitalk session is connected. "
     "Ask the user to sign in to Unitalk Desktop, then try again."
@@ -71,25 +70,11 @@ KNOWLEDGE_LIST_BASES_SCHEMA = {
 }
 
 
-def check_available() -> bool:
-    try:
-        return auth.configured()
-    except Exception:
-        return False
-
-
-def system_prompt_section(_info: Any = None) -> str:
-    return SYSTEM_PROMPT if check_available() else ""
-
-
 def _client() -> tuple[Any, str | None]:
-    site = auth.site_url()
-    if not site:
-        return None, NOT_CONFIGURED_MESSAGE
     headers = auth.auth_headers()
     if headers is None:
         return None, NO_SESSION_MESSAGE
-    return convex_client.ConvexClient(site, headers, transport=_transport), None
+    return convex_client.ConvexClient(auth.SITE_URL, headers, transport=_transport), None
 
 
 def _error(message: str) -> str:

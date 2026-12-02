@@ -58,7 +58,6 @@ class _TracedRoute(APIRoute):
 
 router = APIRouter(route_class=_TracedRoute)
 
-NOT_CONFIGURED = "kb_not_configured"
 SESSION_REQUIRED = "kb_session_required"
 SESSION_INVALID = "kb_session_invalid"
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -122,12 +121,9 @@ def _has_auth() -> bool:
 
 
 def _client():
-    site = auth.site_url()
-    if not site:
-        raise HTTPException(status_code=428, detail=NOT_CONFIGURED)
     if not _has_auth():
         raise HTTPException(status_code=428, detail=SESSION_REQUIRED)
-    return convex_client.ConvexClient(site, auth.auth_headers, transport=_transport)
+    return convex_client.ConvexClient(auth.SITE_URL, auth.auth_headers, transport=_transport)
 
 
 def _upstream_error(error) -> HTTPException:
@@ -154,7 +150,8 @@ def _clean(value: str | None) -> str | None:
 @router.get("/config")
 async def config() -> dict[str, Any]:
     has_session = await asyncio.to_thread(lambda: auth.auth_headers() is not None)
-    return {"configured": auth.configured(), "session": has_session, "sessionMode": auth.session_mode()}
+    # The desktop still reads "configured"; older instances without the prod default report false.
+    return {"configured": True, "session": has_session, "sessionMode": auth.session_mode()}
 
 
 @router.put("/session")

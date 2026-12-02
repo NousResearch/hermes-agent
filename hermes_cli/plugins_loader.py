@@ -229,13 +229,19 @@ def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool
         return True
 
 
-def missing_python_dependencies(manifest: Any) -> list[str]:
+def missing_python_dependencies(manifest: Any, *, strict: bool = False) -> list[str]:
     """The plugin's effective Python requirements (:func:`_declared_requirements`) this process
     cannot import.
 
     A requirement whose environment marker excludes this interpreter is never missing: PM does not
     install it here, so reporting it would ask for a restart or repair that can never help."""
-    return [req for req in _declared_requirements(manifest)
+    try:
+        requirements = _declared_requirements(manifest)
+    except (OSError, ValueError):
+        if strict:  # Doctor reports invalid declarations; the loader leaves them to PM admission.
+            raise
+        return []
+    return [req for req in requirements
             if _applies_here(req) and _dist_installed(req) is False]
 
 
@@ -249,10 +255,7 @@ def _declared_requirements(manifest: Any) -> tuple[str, ...]:
     if not path or not Path(path).is_dir():
         return tuple(getattr(manifest, "python_dependencies", None) or ())
     from pm.plugin_declarations import read_python_declaration
-    try:
-        return read_python_declaration(Path(path)).install_requirements
-    except (OSError, ValueError):  # a declaration PM cannot read is refused at admission, not ours to report
-        return ()
+    return read_python_declaration(Path(path)).install_requirements
 
 
 def hermes_fit_error(manifest: Any) -> Optional[str]:

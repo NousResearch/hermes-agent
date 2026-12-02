@@ -6,6 +6,8 @@ export const frPluginUpdate: PluginUpdateTranslations = {
   capabilitiesHint:
     'Choisissez les capacités à autoriser. Les autres restent désactivées. Les plugins exécutent du Python normal, sans bac à sable.',
   capabilityUnavailable: 'non disponible sur ce Hermes',
+  pinInspectionFailed: (pin, reason) => `Impossible d’inspecter le commit ${pin} : ${reason}`,
+  pinInspectionMismatch: pin => `Le commit ${pin} n’a pas été inspecté. Relancez la vérification avant l’installation.`,
   folderAccess: {
     title: 'Accès aux dossiers',
     hint: (name: string) =>

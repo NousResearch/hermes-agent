@@ -39,6 +39,7 @@ import {
   installComponents,
   type InstallModalCopy,
   type InstallOutcome,
+  pinInspectionFailure,
   type ProbeResult,
   reviewedCapabilityConsent,
   reviewedCommit,
@@ -549,8 +550,8 @@ function InstallView(props: InstallViewProps) {
   )
 
   // Without Electron's inspection (the browser-hosted app) the backend clones and reads the repository.
-  const { probe, start, cancel, settled } = usePluginProbe(m.probeUnavailable, repo =>
-    inspectAgentPlugin(requestGateway, { identifier: repo, catalogName: request.catalogName, profile: targetProfile })
+  const { probe, start, cancel, settled } = usePluginProbe(m.probeUnavailable, (repo, ref) =>
+    inspectAgentPlugin(requestGateway, { identifier: repo, catalogName: request.catalogName, profile: targetProfile, ref })
   )
 
   const [advancedOpen, setAdvancedOpen] = useState(!verified)
@@ -566,13 +567,18 @@ function InstallView(props: InstallViewProps) {
   const [confirmUnreviewed, setConfirmUnreviewed] = useState(false)
   // The agent half installed and the desktop half could not follow it: only a replacement of both proceeds.
   const [partial, setPartial] = useState<null | string>(null)
-  // A catalog pick is read at its pin, which the install checks out: the default branch may lack the plugin.
-  const probeRef = request.catalogName ? request.sha : undefined
+  // A raw Git pin is reviewed just like a catalog pin, never against the default branch's powers.
+  const pin = pinRef.trim().toLowerCase()
+  const pinInvalid = pin !== '' && !COMMIT_SHA_RE.test(pin)
+  const probeRef = request.catalogName ? request.sha : pin || undefined
 
   const startProbe = useCallback(() => {
     setApproved([])
-    start(request.repo, probeRef)
-  }, [probeRef, request.repo, start])
+
+    if (!pinInvalid) {
+      start(request.repo, probeRef)
+    }
+  }, [pinInvalid, probeRef, request.repo, start])
 
   const { repin, rereview, reviewAgain } = useReviewAgain(request, startProbe)
 
@@ -585,14 +591,13 @@ function InstallView(props: InstallViewProps) {
 
   const targetInfo = profiles.find(profile => normalizeProfileKey(profile.name) === targetProfile)
   const targetLabel = profileLabel(targetInfo ?? { name: targetProfile })
-  const pin = pinRef.trim().toLowerCase()
-  const pinInvalid = pin !== '' && !COMMIT_SHA_RE.test(pin)
   const nothing = nothingInstallable(request, probe)
+  const pinFailure = pinInspectionFailure(probe, pin, probeFailure(probe, m.probeUnavailable), t.skills.plugins)
 
   // Hidden while a retry runs, so the loader is the only thing on screen.
   const failure = installing
     ? null
-    : (installError ?? probeFailure(probe, m.probeUnavailable) ?? (nothing ? m.nothingToInstall : null))
+    : (installError ?? pinFailure ?? (nothing ? m.nothingToInstall : null))
 
   // Retrying reruns an install or a read that failed; it cannot add a capability this environment lacks.
   const retryable = Boolean(installError) || !(probe?.unavailable || nothing)

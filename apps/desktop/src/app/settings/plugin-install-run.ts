@@ -79,7 +79,20 @@ export interface InstallPlan {
 }
 
 export function capabilityPinMismatch(probe: ProbeResult | null, pin: string): boolean {
-  return Boolean(probe?.capabilities && pin && pin !== probe.sha)
+  return Boolean(probe?.ok && pin && pin !== probe.sha)
+}
+
+export function pinInspectionFailure(
+  probe: ProbeResult | null,
+  pin: string,
+  reason: string | null,
+  copy: { pinInspectionFailed: (pin: string, reason: string) => string; pinInspectionMismatch: (pin: string) => string }
+): string | null {
+  if (reason) {
+    return pin ? copy.pinInspectionFailed(pin, reason) : reason
+  }
+
+  return capabilityPinMismatch(probe, pin) ? copy.pinInspectionMismatch(pin) : null
 }
 
 export function capabilityReviewMatches(detected: ProbeResult, shown: ProbeResult | null): boolean {

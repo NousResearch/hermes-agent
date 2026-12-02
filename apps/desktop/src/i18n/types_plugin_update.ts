@@ -19,6 +19,8 @@ export interface PluginUpdateTranslations {
   capabilitiesTitle: string
   capabilitiesHint: string
   capabilityUnavailable: string
+  pinInspectionFailed: (pin: string, reason: string) => string
+  pinInspectionMismatch: (pin: string) => string
   folderAccess: PluginFolderAccessTranslations
   updateToPin: (sha: string) => string
   updateFailed: (name: string) => string

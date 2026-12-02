@@ -50,6 +50,7 @@ def typed_summary_messages(
     """
     out: list[dict[str, Any]] = []
     open_calls: list[str] = []
+    seen_calls: set[str] = set()
 
     def _close_calls() -> None:
         out.extend({"role": "tool", "tool_call_id": cid, "content": _NO_RESULT} for cid in open_calls)
@@ -88,10 +89,19 @@ def typed_summary_messages(
                 for n, tc in enumerate(tc for tc in msg["tool_calls"] if isinstance(tc, dict)):
                     fn = tc.get("function") or {}
                     cid = str(tc.get("id") or f"call_{index}_{n}")
+                    if cid in seen_calls:
+                        # An archived+re-inserted copy of the same call carries its id again; a
+                        # second structural call with one id is a hard 400 from strict providers
+                        # ("Duplicate value for 'tool_call_id'"). Its result below stays text.
+                        continue
+                    seen_calls.add(cid)
                     calls.append({"id": cid, "type": "function", "function": {
                         "name": fn.get("name") or "tool", "arguments": _call_arguments(render_args(fn.get("arguments") or ""))}})
                     open_calls.append(cid)
-                out.append({"role": "assistant", "content": text, "tool_calls": calls})
+                if calls:
+                    out.append({"role": "assistant", "content": text, "tool_calls": calls})
+                else:
+                    _text("assistant", text)
             else:
                 _text("assistant", record.removeprefix("[ASSISTANT]: "))
         cursor = start + len(shown)

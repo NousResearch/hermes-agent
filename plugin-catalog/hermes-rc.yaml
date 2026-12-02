@@ -1,6 +1,6 @@
 name: hermes-rc
 repo: https://github.com/dork40/hermes-rc
-sha: 76afa86a1f866ae7ad07b119e3af0b96dd297b81
+sha: b837fc544149b7c806f56f8cb2559ff447a1ddf1
 subdir: plugin/hermes-rc
 description: >-
   /rc remote control, like Claude's: type /rc and scan the QR code with the open-source

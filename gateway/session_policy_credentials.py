@@ -52,6 +52,15 @@ def _route_paths(policy):
     return paths
 
 
+# Request-header blocks a route sends next to its key. One the profile REMOVED is simply no longer sent
+# (as a new session would not send it): no other credential fills a missing header, unlike a missing key.
+_HEADER_BLOCKS = ('headers', 'extra_headers')
+
+
+def _is_header_block(path):
+    return isinstance(path[-1], str) and path[-1].lower() in _HEADER_BLOCKS
+
+
 class RecoveredSecrets(dict):
     """The frozen secrets still valid, plus ``dropped``: the paths whose value changed or was removed
     in config.yaml since the session started (never supplied; the policy disables what used them)."""
@@ -316,6 +325,24 @@ def secrets_moved(ref, secrets, sections):
     return frozen != {path: _fingerprint(value) for path, value in secrets.items()}
 
 
+def _refuse_or_drop(path, value, route, session, dropped):
+    """A frozen secret at *path* the profile changed or removed (*value*): refuse the session when it is
+    its own route's credential, else record it in *dropped* (never supplied again)."""
+    if tuple(path) in route:
+        if value is _ABSENT and _is_header_block(path):
+            return  # the profile no longer sends this header block on the route: nor does the session
+        raise AuthorityRefusal('launch_credentials_unavailable', field=_field(path),
+                               detail=('removed from' if value is _ABSENT else 'changed in')
+                               + ' config.yaml since this session started')
+    # Any other secret (an MCP env token, an unused provider's key) is simply no longer
+    # supplied: the frozen tree holds None there, never the profile's new value.
+    if (session, tuple(path)) not in _REPORTED_DROPS:
+        _REPORTED_DROPS.add((session, tuple(path)))
+        logger.warning('Session %s: frozen config secret %s no longer matches the profile '
+                       'config; skipping it', session, path)
+    dropped.append(tuple(path))
+
+
 def recover_config_secrets(authority, policy, skip=None):
     """The frozen config secrets; entries under a *skip* section are neither re-read nor checked. Every
     caller of a following session skips its followed sections: the live profile supplies them, so a key
@@ -356,18 +383,7 @@ def recover_config_secrets(authority, policy, skip=None):
             if actual is None or not hmac.compare_digest(actual, fingerprint):
                 if route is None:
                     route = _route_paths(policy)
-                if tuple(path) in route:
-                    raise AuthorityRefusal('launch_credentials_unavailable', field=_field(path),
-                        detail=('removed from' if value is _ABSENT else 'changed in')
-                        + ' config.yaml since this session started')
-                # Any other secret (an MCP env token, an unused provider's key) is simply no longer
-                # supplied: the frozen tree holds None there, never the profile's new value.
-                key = (source.get('session'), tuple(path))
-                if key not in _REPORTED_DROPS:
-                    _REPORTED_DROPS.add(key)
-                    logger.warning('Session %s: frozen config secret %s no longer matches the profile '
-                                   'config; skipping it', source.get('session'), path)
-                dropped.append(tuple(path))
+                _refuse_or_drop(path, value, route, source.get('session'), dropped)
                 continue
             values[tuple(path)] = value
         values.dropped, values.session = tuple(dropped), source.get('session')

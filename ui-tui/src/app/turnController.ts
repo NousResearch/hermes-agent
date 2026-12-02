@@ -1,3 +1,5 @@
+import { existsSync } from 'fs'
+
 import type { MessageCompletePayload, SubagentEventPayload, ToolLabel } from '@hermes/shared/gateway-events'
 import type { SessionInterruptResponse } from '@hermes/shared/gateway-types'
 
@@ -34,11 +36,25 @@ import { captureDestination, isCurrentDestination } from './submissionDestinatio
 import { archiveDoneTodos, getTurnState, patchTurnState, resetTurnState } from './turnStore.js'
 import { getUiState, patchUiState, sessionCwd } from './uiStore.js'
 
-// The local images a reply embeds (![alt](path), MEDIA:<path>) hang under it, like tool images.
+// The local images a reply embeds (![alt](path), MEDIA:<path>) hang under it, like tool images. A
+// remote gateway's files are not on this disk: its image.render answers for them instead.
 function replyImages(text: string, turn: number): Pick<Msg, 'imageRevision' | 'images'> {
-  const images = replyImagePaths(text, sessionCwd() || process.cwd())
+  const remote = Boolean(process.env.HERMES_TUI_GATEWAY_URL?.trim())
+  const images = replyImagePaths(text, sessionCwd() || process.cwd(), remote ? undefined : existsSync)
 
   return images.length ? { imageRevision: `reply-${turn}`, images } : {}
+}
+
+// The reply's final row, carrying the images the WHOLE reply embeds. When the reply already showed
+// as a segment (a previewed interim the completion dedupes away), the images join that row instead.
+function withFinalReply(messages: Msg[], finalText: string, images: Pick<Msg, 'imageRevision' | 'images'>): Msg[] {
+  if (finalText) {
+    return [...messages, { role: 'assistant', text: finalText, ...images }]
+  }
+
+  const at = messages.findLastIndex(msg => msg.role === 'assistant' && msg.kind !== 'diff' && msg.text.trim())
+
+  return at < 0 || !images.images ? messages : messages.map((msg, i) => (i === at ? { ...msg, ...images } : msg))
 }
 
 function toolTrailLines(
@@ -777,15 +793,11 @@ class TurnController {
 
     // Archive prepended so the trail msg anchors under the user prompt,
     // not between thinking/tools and final assistant text.
-    const finalMessages: Msg[] = [
-      ...archiveDoneTodos(),
-      ...segments,
-      ...(hasDetails(finalDetails) ? [finalDetails] : [])
-    ]
-
-    if (finalText) {
-      finalMessages.push({ role: 'assistant', text: finalText, ...replyImages(finalText, ++this.replyImageTurns) })
-    }
+    const finalMessages = withFinalReply(
+      [...archiveDoneTodos(), ...segments, ...(hasDetails(finalDetails) ? [finalDetails] : [])],
+      finalText,
+      replyImages(split.text, ++this.replyImageTurns)
+    )
 
     const wasInterrupted = this.interrupted
     const interruptedReply = wasInterrupted ? lateInterruptedReply(this.sealedInterrupt, payload) : null

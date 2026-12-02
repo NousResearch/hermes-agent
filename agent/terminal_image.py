@@ -387,7 +387,8 @@ def tool_image_path(tool_name: str, args: Any, result: Any, *, is_error: bool) -
 
 # A reply's own image embeds: ``![alt](target "title")`` and a whole ``MEDIA:<path>`` line (the
 # TUI's markdown.tsx MEDIA_LINE_RE). Fences open/close by CommonMark's char + length rule.
-_REPLY_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\(\s*<?([^\s<>()]+)>?(?:\s+\"[^\"\n]*\")?\s*\)")
+# Destinations allow one level of balanced parentheses (``chart(1).png``), as the TUI's MD_URL_RE.
+_REPLY_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\(\s*<?((?:[^\s<>()]|\([^\s<>()]*\))+)>?(?:\s+\"[^\"\n]*\")?\s*\)")
 _REPLY_MEDIA_RE = re.compile(r"^\s*[`\"']?MEDIA:\s*(\S+?)[`\"']?\s*$")
 _REPLY_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _REPLY_IMAGE_LIMIT = 4

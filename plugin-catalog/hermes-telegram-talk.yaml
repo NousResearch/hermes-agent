@@ -1,0 +1,21 @@
+name: hermes-telegram-talk
+title: "Telegram Talk"
+repo: https://github.com/futuredescriber/hermes-telegram-talk
+sha: "24c0ef8ce42e1e66649ac91bcae48ea3a5cd122c"
+description: "Owner-only Telegram Mini App voice surface and cryptographic initData launch-gate library for Hermes Agent: two-stage HMAC initData verification, fail-closed replay guard, single-active launch token, origin-locked HTTP with strict CSP, exact-owner menu-button installer, and WebRTC voice delegation to Hermes api_server with curated waveform/orb accent themes. Disclosure — runs a local Node 24+ loopback HTTP service (default 127.0.0.1:18790, managed by the operator behind their own HTTPS reverse proxy) spawned by the `hermes telegram-talk` CLI command; makes outbound HTTPS calls only to api.openai.com (paid OpenAI Realtime voice API using VOICE_TOOLS_OPENAI_KEY/OPENAI_API_KEY kept server-side), api.telegram.org (Bot API menu installer using TELEGRAM_BOT_TOKEN), and the configured local Hermes api_server (using API_SERVER_KEY); reads declared secrets via agent.secret_scope.get_secret; optionally reads one operator-configured plain-text brief file and writes append-only call transcripts and a replay-guard file under the configured data directory; voice requests delegate to Hermes api_server under Hermes's normal approvals (mid-call approvals notify by speech and stay in Hermes chat); no telemetry, no self-update, no core overrides."
+maintainer: futuredescriber
+tier: community
+category: voice
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/futuredescriber/hermes-telegram-talk#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - TALK_OWNER_ID
+    - TELEGRAM_BOT_TOKEN
+    - API_SERVER_KEY
+    - VOICE_TOOLS_OPENAI_KEY

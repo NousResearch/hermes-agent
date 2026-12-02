@@ -43,17 +43,24 @@ jobs:
     # scale linearly. run_tests_parallel.py partitions from the checkout alone, so
     # every slice agrees on the split without a planning job.
     name: Run tests (${{ matrix.slice }}/3)
-    runs-on: blacksmith-32vcpu-ubuntu-2404
-    timeout-minutes: 30
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-32vcpu-ubuntu-2404' }}
+    # Standard 4-vCPU runner on PR/push gets a 75 min budget (shard 3 ran 59.6 min and was still
+    # progressing at 92%); dispatch/release keep 30 on the 32-vCPU runner.
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 75 || 30 }}
     strategy:
       fail-fast: false
       matrix:
         slice: [1, 2, 3]
     steps:
       - name: Checkout code
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ inputs.commit }}
+
+      - name: Checkout code
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install ripgrep (prebuilt binary)
         run: |
@@ -116,7 +123,8 @@ jobs:
         env:
           HERMES_TEST_SLICE: ${{ matrix.slice }}/3
           HERMES_TEST_FORKSERVER: "1"
-          HERMES_TEST_WORKERS: 32
+          # 4 workers on the 4-vCPU PR/push runner (32 oversubscribed it 8x); 32 elsewhere.
+          HERMES_TEST_WORKERS: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 4 || 32 }}
           HERMES_TEST_FILE_TIMEOUT: 600
           # Ensure tests don't accidentally call real APIs
           OPENROUTER_API_KEY: ""
@@ -145,13 +153,18 @@ jobs:
     # The core suites spawn real serve / gateway / tui_gateway / MCP / SQLite
     # writer processes per test; a 4-vCPU runner serialises them into timeouts.
     if: inputs.e2e
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     steps:
       - name: Checkout code
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ inputs.commit }}
+
+      - name: Checkout code
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up locked Python, Node and test dependencies
         # toolchain: all puts PM's locked Node in the runner's PM store, not
@@ -275,15 +288,24 @@ jobs:
     # carries the whole tree's wall time against the 60-minute timeout.
     # Skipping this job skips every e2e-upgrade shard with it.
     if: inputs.e2e_upgrade
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
     steps:
       - name: Checkout code
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ inputs.commit }}
+          # The clean-worktree step below loads its action from the checkout.
+          sparse-checkout: |
+            tests/e2e/core/upgrade
+            .github/actions/check-clean-worktree
+      - name: Checkout code
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           # The clean-worktree step below loads its action from the checkout.
           sparse-checkout: |
             tests/e2e/core/upgrade
@@ -321,7 +343,7 @@ jobs:
     needs: e2e-upgrade-plan
     # 8 vCPU ran each moved shard within 13% of 16; git was already 11% slower on 16
     # than on 32 vCPU, so it was not halved again.
-    runs-on: ${{ matrix.shard == 'git' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || (matrix.shard == 'git' && 'blacksmith-16vcpu-ubuntu-2404' || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -329,9 +351,18 @@ jobs:
         shard: ${{ fromJSON(needs.e2e-upgrade-plan.outputs.shards) }}
     steps:
       - name: Checkout code
+        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
         uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ inputs.commit }}
+          # The upgrade start version is the newest release behind HEAD (tests/e2e/core/upgrade/_install_helpers.upgrade_base).
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Checkout code
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           # The upgrade start version is the newest release behind HEAD (tests/e2e/core/upgrade/_install_helpers.upgrade_base).
           fetch-depth: 0
           fetch-tags: true

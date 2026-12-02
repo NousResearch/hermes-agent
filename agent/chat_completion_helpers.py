@@ -3066,9 +3066,11 @@ class _StreamingCall(StreamingWaitMonitor):
                     detail_display_parts[-1] if detail_display_parts else "", detail_text)
                 detail_display_parts.append(detail_text)
             display_reasoning = detail_text or reasoning_text
+            # A frame carrying a finish_reason or refusal completed the reply: never cut it for a recovery.
+            terminal = bool(finish_reason or refusal_parts or _attr_or_model_extra(delta, "refusal"))
             if display_reasoning:
                 self._emit_reasoning(display_reasoning)
-                if reasoning_watch.feed(reasoning_text, detail_text):
+                if not terminal and reasoning_watch.feed(reasoning_text, detail_text):
                     runaway = "reasoning"
                     break
             # Not routed to the live display: the transport promotes a sole-payload
@@ -3084,12 +3086,12 @@ class _StreamingCall(StreamingWaitMonitor):
                 visible_content = inline_reasoning.feed(delta_content)
                 if inline_reasoning.last_hidden:
                     inline_watch = inline_watch or ReasoningStreamWatch(self.agent)
-                    if inline_watch.feed(inline_reasoning.last_hidden):
+                    if not terminal and inline_watch.feed(inline_reasoning.last_hidden):
                         reasoning_parts.append(inline_reasoning.last_hidden)
                         reasoning_watch, runaway = inline_watch, "reasoning"
                         break
                 content_parts.append(delta_content)
-                if content_watch.feed(visible_content):
+                if finish_reason != "content_filter" and not refusal_parts and content_watch.feed(visible_content):
                     runaway = "content"
                     break
                 if tool_calls_acc:

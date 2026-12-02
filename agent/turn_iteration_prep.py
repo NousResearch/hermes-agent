@@ -546,7 +546,9 @@ def apply_retry_restarts(
         return _verdict("continue")
 
     if _retry.restart_with_repetition_feedback:
-        return _verdict("continue")  # keeps the configured output cap; no continuation boost
+        # Re-send the cut call's effective cap (a one-shot cap was consumed by it); no continuation boost.
+        agent._ephemeral_max_output_tokens = agent._requested_output_cap_from_api_kwargs(api_kwargs)
+        return _verdict("continue")
     if _retry.restart_with_length_continuation:
         # Boost the output budget per retry (shared ladder, see boosted_output_cap).
         agent._ephemeral_max_output_tokens = boosted_output_cap(

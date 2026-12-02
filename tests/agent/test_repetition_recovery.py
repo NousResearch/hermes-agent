@@ -38,6 +38,7 @@ class Reply:
     finish: str = ""
     content_first: bool = False
     rate_limited: bool = False
+    single_frame: bool = False  # chat wire: reasoning, text and finish_reason in one completed frame
 
 
 @dataclass
@@ -118,7 +119,11 @@ def _chat_frames(reply: Reply):
         name, args = reply.tool_call
         yield chunk({"tool_calls": [{"index": 0, "id": "call_fixture_1", "type": "function",
                                      "function": {"name": name, "arguments": json.dumps(args)}}]})
-    reasoning = [chunk({"reasoning_content": piece}) for piece in _pieces(reply.reasoning)]
+    if reply.single_frame:
+        yield chunk({"reasoning_content": reply.reasoning, "content": reply.content}, reply.finish or "stop")
+        yield "data: [DONE]\n\n"
+        return
+    reasoning =[chunk({"reasoning_content": piece}) for piece in _pieces(reply.reasoning)]
     content = [chunk({"content": reply.content})] if reply.content else []
     yield from (content + reasoning if reply.content_first else reasoning + content)
     yield chunk({}, reply.finish or ("tool_calls" if reply.tool_call else "stop"))
@@ -247,6 +252,29 @@ def test_the_recovery_call_keeps_the_output_cap_of_the_cut_call(endpoint):
     assert retry == cut  # no cap on the cut call, none on the recovery
 
 
+def test_the_recovery_call_keeps_a_one_shot_cap_the_cut_call_consumed(endpoint):
+    server = endpoint(Reply(reasoning=_restated_plan(80)), Reply(content=_ANSWER))
+    agent = _agent(server)
+    agent._ephemeral_max_output_tokens = 1234  # e.g. the context-pressure cap from turn_recovery
+
+    _assert_recovered(server, _run(agent))
+
+    caps = [body.get("max_tokens", body.get("max_completion_tokens")) for body in server.bodies]
+    assert caps == [1234, 1234]
+
+
+def test_a_completed_frame_is_not_replaced_by_a_recovery(endpoint, guard_decisions):
+    # The provider already decided (finish_reason=stop) in the frame that would trip the watch.
+    server = endpoint(Reply(reasoning=_restated_plan(80), content=_ANSWER, single_frame=True),
+                      Reply(content="the answer to a recovery request"))
+
+    result = _run(_agent(server))
+
+    assert (result["completed"], result["final_response"]) == (True, _ANSWER)
+    assert len(server.bodies) == 1
+    assert guard_decisions == []
+
+
 def test_the_cut_and_recovery_warnings_carry_counts_but_no_reasoning(endpoint, caplog):
     server = endpoint(Reply(reasoning=_restated_plan(80)), Reply(content=_ANSWER))
 
@@ -271,6 +299,9 @@ def test_a_model_that_circles_again_ends_the_turn_after_one_recovery(endpoint, g
     assert not any(statement.lower() in result["final_response"].lower() for statement in _PLAN)  # reasoning stays private
     assert len(server.bodies) == 2  # the first call and one recovery, never a third
     assert (result["repetition"]["cuts"], result["repetition"]["recoveries"]) == (2, 1)
+    # The exhausted result is stored and forwarded too: numeric counts only.
+    assert all(type(n) is int for n in result["repetition"]["repeated_counts"])
+    assert not any(statement.lower() in json.dumps(result["repetition"]).lower() for statement in _PLAN)
     assert ("halt", "repetition_recovery_exhausted") in guard_decisions
 
 

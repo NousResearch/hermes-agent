@@ -945,12 +945,16 @@ def test_a_walk_where_every_entry_fails_tries_each_lane_once(is_async):
 
 
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
-@pytest.mark.parametrize("limit,expected_fallbacks", [
-    ("Rate limit exceeded, retry in 20s", ["busy", "ready"]),
-    ("Weekly usage limit reached", ["busy"]),
-], ids=["temporary-throttle", "account-quota"])
+@pytest.mark.parametrize("fallback_status,message,expected_fallbacks", [
+    (429, "Rate limit exceeded, retry in 20s", ["busy", "ready"]),
+    (500, "Internal server error", ["busy", "ready"]),
+    (503, "Upstream overloaded", ["busy", "ready"]),
+    (429, "Weekly usage limit reached", ["busy"]),
+], ids=["temporary-throttle", "server-error", "overloaded", "account-quota"])
 @pytest.mark.parametrize("primary_status", [404, 403], ids=["missing", "upstream-unavailable"])
-def test_custom_router_fallback_models_share_only_account_quarantine(is_async, limit, expected_fallbacks, primary_status):
+def test_custom_router_fallback_models_share_only_account_quarantine(
+    is_async, fallback_status, message, expected_fallbacks, primary_status,
+):
     from agent import auxiliary_client as aux
 
     provider, url = "custom:router", "https://router.example/v1"
@@ -965,7 +969,7 @@ def test_custom_router_fallback_models_share_only_account_quarantine(is_async, l
                      if primary_status == 403 else {"message": "model not found"})
             return httpx.Response(primary_status, json={"error": error}, request=request)
         if model == "busy":
-            return httpx.Response(429, json={"error": {"message": limit}}, request=request)
+            return httpx.Response(fallback_status, json={"error": {"message": message}}, request=request)
         return httpx.Response(200, json={"id": "ok", "object": "chat.completion", "created": 0, "model": model,
                               "choices": [{"index": 0, "message": {"role": "assistant", "content": "ready"},
                                            "finish_reason": "stop"}]}, request=request)

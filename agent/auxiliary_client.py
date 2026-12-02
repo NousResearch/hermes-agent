@@ -136,7 +136,7 @@ from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_lengt
 from hermes_cli.config import get_hermes_home
 from hermes_cli.config_providers import _canonical_api_mode
 from agent.auxiliary_health import (
-    _custom_health_base_url, _unhealthy_cache_key, fallback_candidate_quarantine_ttl,
+    _custom_health_base_url, _unhealthy_cache_key, fallback_candidate_quarantine_ttl, quarantine_model,
 )
 from agent.auxiliary_unavailable import (
     AuxiliaryClientUnavailable, clear_nous_credential_failure, missing_provider_credentials_message,
@@ -3876,18 +3876,13 @@ def _quarantine_fallback_candidate(
     task: Optional[str], fb_label: str, fb_provider: str, fb_err: Exception, *,
     base_url: str = "", tag: str = "", reason: Optional[str] = None, model: Optional[str] = None,
 ) -> None:
-    """The candidate cannot serve this walk (``reason`` = its ``aux_errors.fallback_label``,
-    None = dead token): mark it unhealthy so the ordered re-walk skips it and the caller moves on to
-    the next entry. Transient classes get a short hold, payment/quota and dead tokens the long one;
-    a missing, incompatible or temporarily throttled custom-router model leaves its siblings eligible."""
+    """Mark the unavailable candidate so the ordered fallback walk advances.
+    A missing reason identifies a stale credential and uses the long endpoint-wide cooldown."""
     provider = fb_provider or fb_label
-    model_scoped = reason in (aux_errors.MODEL_NOT_FOUND, aux_errors.MODEL_INCOMPATIBLE) or (
-        reason == "rate limit" and _custom_health_base_url(provider, base_url)
-    )
     _mark_provider_unhealthy(
         provider, ttl=fallback_candidate_quarantine_ttl(reason),
         base_url=base_url, reason=reason or "stale fallback credential",
-        model=model if model_scoped else None)
+        model=quarantine_model(provider, base_url, reason, model))
     why = f"is out of capacity ({reason})" if reason else "has a stale/unrefreshable credential"
     logger.warning("Auxiliary %s%s: fallback candidate %s %s (%s) — skipping to next fallback",
                    task or "call", tag, fb_label, why, fb_err)

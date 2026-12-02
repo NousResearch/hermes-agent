@@ -337,6 +337,8 @@ class LintMixin:
             from agent.lsp import deferred
             from agent.lsp.edit_check import inline_wait
             abs_path = os.path.abspath(path)
+            if post_content is not None:  # a late verdict is dropped once the file changes outside the file tools
+                deferred.record_write(abs_path, post_content)
             owner = deferred.current_owner()
             # This session's undelivered verdict for the file: the new check takes it over (diffs
             # against its baseline) and hands it back in ``result.carry`` only if it gets no verdict.

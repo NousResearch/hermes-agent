@@ -1080,7 +1080,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 logger.debug("Completion route lookup failed for %s", session_key, exc_info=True)
                 return "retry", "", ""
         verdict, parent_session_id, parent = await self._lookup_completion_owner(
-            parent_session_id, entry.session_id if entry else "",
+            parent_session_id, entry.session_id if entry else "", session_key,
         )
         target_session_id = parent_session_id
         # A local conversation a viewer closed keeps its own work as a note on its closed tip (#134889 LC-7).

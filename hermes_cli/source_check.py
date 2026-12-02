@@ -686,6 +686,25 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     return result
 
 
+def _load_home_dotenv(home: Path) -> None:
+    """Load *home*'s ``.env`` into this probe process before the credential ladder reads it.
+
+    This entry point is the Desktop's update probe: a bare interpreter that never imports
+    ``hermes_cli.main`` (whose import loads the dotenv) and inherits the Electron
+    environment, which carries no ``GITHUB_TOKEN``. Without the load the check ran on the
+    anonymous 60/hour quota and failed with 403s while the token sat in ``.env`` (#139087).
+    A load that fails keeps the anonymous check: the probe must still report a status.
+    External secret sources stay off: a slow password-manager helper must not stall a
+    background update check that only needs the home ``.env``.
+    """
+    from hermes_cli.env_loader import load_hermes_dotenv
+
+    try:
+        load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
+    except Exception:
+        logger.debug("home dotenv unavailable to the update probe", exc_info=True)
+
+
 def main() -> None:
     import argparse
     import contextlib
@@ -704,6 +723,7 @@ def main() -> None:
                         help="Persist this install's channel (the Desktop selector), then report as usual.")
     args = parser.parse_args()
     with contextlib.redirect_stdout(sys.stderr):
+        _load_home_dotenv(args.home)
         if args.set_channel:
             from hermes_constants import set_hermes_home_override
             from hermes_cli.update_channel import set_install_channel

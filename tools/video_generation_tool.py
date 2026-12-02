@@ -233,7 +233,7 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
 
 
 # Dynamic schema — reflects the active backend's actual capabilities so the model usually gets
-# the call right first try. model_tools.get_tool_definitions() keys its cache on config.yaml
+# the call right first try. tools.schemas.get_tool_definitions() keys its cache on config.yaml
 # mtime, so the schema rebuilds on provider/model change. Optional params below are advertised
 # only when the provider's capabilities() sets the flag (order = schema property order).
 _CAPABILITY_PARAMS = (

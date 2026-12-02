@@ -8,6 +8,7 @@ OpenRouter/bare-custom, Bedrock and external-process builders in
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import re
 from contextlib import contextmanager
@@ -520,7 +521,8 @@ def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
     if _models.opencode_provider_family(provider) is not None:
         base_url = _models.normalize_opencode_base_url(provider, api_mode, base_url)
     if provider == "lmstudio":
-        base_url = auth_mod._normalize_lmstudio_runtime_base_url(base_url)
+        from hermes_cli.auth_declared_providers import resolve_provider_base_url
+        base_url = resolve_provider_base_url("lmstudio", "", base_url, base_url, bundled_only=True)
     if provider == "actual":
         base_url = normalize_actual_base_url(base_url)
     return base_url
@@ -780,14 +782,13 @@ class PoolChoice:
 
     def choose(self, pool_name: str, provider: str, model: Optional[str], endpoint_url: str) -> Optional[PoolKey]:
         """The pool entry for ``endpoint_url`` a direct pick would send. ``pool_name`` is the provider as
-        the caller named it (an alias keeps its own pool, which recovery after a 429 matches against).
-        Providers whose endpoint follows from the key, or whose profile resolves its own secret, keep
-        the resolver's key: a pool row's key would go to the endpoint derived from another key."""
+        the caller named it (an alias keeps its own pool, which recovery after a 429 matches against)."""
         from agent.auxiliary_client import _normalize_resolved_model, _to_openai_base_url
-        from hermes_cli.auth import _API_KEY_BASE_URL_RESOLVERS
         from providers import get_provider_profile
         profile = get_provider_profile(provider)
-        if provider in _API_KEY_BASE_URL_RESOLVERS or (profile is not None and profile.resolve_api_key_secret() is not None):
+        resolver_key_providers = frozenset({"kimi-coding", "kimi-coding-cn", "zai", "lmstudio", "actual"})
+        if (provider in resolver_key_providers
+                or (profile is not None and profile.resolve_api_key_secret() is not None)):
             return None
         try:
             pool = load_pool(pool_name)
@@ -1066,6 +1067,25 @@ def anthropic_discovery_token(api_key: Optional[str], base_url: Optional[str]) -
         from agent.anthropic_credentials import resolve_anthropic_token
         return key or resolve_anthropic_token() or ""
     return anthropic_foundry_key(_get_model_config(), str(base_url)) or None
+
+
+def anthropic_catalog_route(model_cfg: dict[str, Any]) -> dict[str, Optional[str]]:
+    """``base_url``/``api_key`` kwargs the Anthropic picker discovers with: ``model.*`` only when the
+    configured provider is anthropic, so another provider's endpoint never reaches the probe."""
+    if _models.normalize_provider(str(model_cfg.get("provider", "") or "")) != "anthropic":
+        return {"base_url": None, "api_key": None}
+    return {key: str(model_cfg.get(key, "") or "").strip() or None for key in ("base_url", "api_key")}
+
+
+def anthropic_catalog_headers_identity(model_cfg: dict[str, Any]) -> str:
+    """Catalog-cache identity part: every endpoint discovery may probe (the configured one, and the
+    read-only pool key's own endpoint it falls back to) with the route ``extra_headers`` sent there
+    (``anthropic-workspace-id`` picks the workspace). Read-only: deciding which endpoint wins would
+    resolve OAuth tokens, which may refresh. The caller hashes it; never log it."""
+    pool_key, pool_base = _models._resolve_anthropic_pool_catalog_credentials()
+    endpoints = [anthropic_catalog_route(model_cfg)["base_url"]] + ([pool_base] if pool_key else [])
+    routes = [(url, _config_mod.get_custom_provider_extra_headers(url or _ANTHROPIC_DEFAULT_BASE_URL)) for url in endpoints]
+    return "anthropic_catalog_routes=" + json.dumps([pool_key, routes], sort_keys=True)
 
 
 def _anthropic_env_runtime(requested_provider: str, model_cfg: dict[str, Any], target_model: str | None = None) -> dict[str, Any]:

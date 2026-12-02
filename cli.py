@@ -395,7 +395,7 @@ except Exception:
 # Agent/tool systems load lazily: bare startup only needs the prompt.
 def get_tool_definitions(*args, **kwargs):
     from hermes_cli.mcp_startup import wait_for_mcp_discovery
-    from model_tools import get_tool_definitions as _get_tool_definitions
+    from tools.schemas import get_tool_definitions as _get_tool_definitions
 
     wait_for_mcp_discovery()
     return _get_tool_definitions(*args, **kwargs)
@@ -778,16 +778,19 @@ def save_config_value(key_path: str, value: any) -> bool:
     """
     config_path = get_hermes_home() / 'config.yaml'
 
+    from hermes_cli.config_backend import ConfigIgnoredError, write_config_key
     try:
         from hermes_constants import mkdir_under_hermes_home
         mkdir_under_hermes_home(config_path.parent)
-        from hermes_cli.config_backend import write_config_key
         write_config_key(config_path, key_path, value)
         try:  # owner-only: config files contain API keys
             os.chmod(config_path, 0o600)
         except (OSError, NotImplementedError):
             pass
         return True
+    except ConfigIgnoredError as e:
+        print(f"  {e}")
+        return False
     except Exception as e:
         logger.error("Failed to save config: %s", e)
         return False
@@ -1019,7 +1022,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             # Runs on a daemon thread on the snapshot fast path: keep the imports to modules the
             # registry walk already loaded plus the pure notices module (a heavy import here races
             # importlib's module locks against the main thread).
-            from model_tools import check_tool_availability
+            from tools.schemas import check_tool_availability
             from hermes_cli.tool_availability_notices import (
                 current_terminal_backend, filter_to_enabled_toolsets, tool_availability_warning_lines,
             )
@@ -1643,8 +1646,8 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
     # cache (~0.4s). Only on the -w path: plain `hermes` has no I/O wait to hide.
     def _prewarm_tools() -> None:
         try:
-            import model_tools as _mt
-            _mt.get_tool_definitions(quiet_mode=True)
+            from tools import schemas as tool_schemas
+            tool_schemas.get_tool_definitions(quiet_mode=True)
         except Exception:
             logger.debug("tool prewarm failed", exc_info=True)
 

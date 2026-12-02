@@ -255,9 +255,24 @@ def _prompt_schema_fields(name: str, schema: list, provider_config: dict, env_wr
     return True
 
 
+def _save_active_provider(name: str) -> None:
+    """Persist ``memory.provider`` onto a fresh read of config.yaml.
+
+    The wizard blocks on the picker and the schema prompts; saving the snapshot read before
+    them would revert anything another writer saved meanwhile.
+    """
+    from hermes_cli.config import load_config, save_config
+
+    config = load_config()
+    if not isinstance(config.get("memory"), dict):
+        config["memory"] = {}
+    config["memory"]["provider"] = name
+    save_config(config)
+
+
 def cmd_setup(args) -> None:
     """Interactive memory provider setup wizard."""
-    from hermes_cli.config import load_config, save_config
+    from hermes_cli.config import load_config
 
     providers = _get_available_providers()
     if not providers:
@@ -268,18 +283,18 @@ def cmd_setup(args) -> None:
 
     items = [(name, f"— {desc}") for name, desc, _ in providers]
     items.append(("Built-in only", "— MEMORY.md / USER.md (default)"))
-    builtin_idx = len(items) - 1
-    selected = _curses_select("Memory provider setup", items, default=builtin_idx, cancel_returns=_CANCELLED)
+    # Start on the active provider so Enter keeps it; "Built-in only" when none is set.
+    memory_cfg = load_config().get("memory")
+    current_provider = (memory_cfg.get("provider") if isinstance(memory_cfg, dict) else "") or ""
+    default_idx = next((i for i, (pname, _, _) in enumerate(providers) if pname == current_provider),
+                       len(items) - 1)
+    selected = _curses_select("Memory provider setup", items, default=default_idx, cancel_returns=_CANCELLED)
     if selected == _CANCELLED:
         _print_cancelled_setup()
         return
 
-    config = load_config()
-    if not isinstance(config.get("memory"), dict):
-        config["memory"] = {}
     if selected >= len(providers):
-        config["memory"]["provider"] = ""
-        save_config(config)
+        _save_active_provider("")
         print("\n  ✓ Memory provider: built-in only")
         print("  Saved to config.yaml\n")
         return
@@ -287,6 +302,7 @@ def cmd_setup(args) -> None:
     name, _, provider = providers[selected]
     _clear_interactive_transition()
     _install_dependencies(name)
+    config = load_config()
     if _post_setup_hook(provider, config):
         return
 
@@ -298,9 +314,7 @@ def cmd_setup(args) -> None:
     if schema and not _prompt_schema_fields(name, schema, provider_config, env_writes):
         return
 
-    # Write activation key to config.yaml
-    config["memory"]["provider"] = name
-    save_config(config)
+    _save_active_provider(name)
 
     if provider_config and hasattr(provider, "save_config"):
         try:

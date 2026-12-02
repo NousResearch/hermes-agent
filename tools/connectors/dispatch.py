@@ -25,7 +25,7 @@ def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,
                              middleware_trace, enabled_toolsets, disabled_toolsets):
     from dataclasses import replace
 
-    from model_tools import handle_function_call, suppress_post_tool_call_hook
+    from tools.calls import handle_function_call, suppress_post_tool_call_hook
     from tools.context import is_interrupted
 
     if len(calls) > MAX_CALLS_PER_DISPATCH:
@@ -33,7 +33,7 @@ def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,
                           "Retry with fewer calls per batch.")
     partition = partition_calls(calls)
     if partition.local:
-        from tools.tool_search_validation import local_batch_error
+        from tools.deferral import local_batch_error
         return tool_error(local_batch_error(calls))
     entries = list(partition.errors)
     for offset, plan in enumerate(partition.remote):

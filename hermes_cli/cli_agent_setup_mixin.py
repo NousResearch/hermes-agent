@@ -176,7 +176,7 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
     screen, retitle the window or restyle the panel. Pure-reasoning assistant rows with no
     visible output are skipped, as are tool-call-only rows when ``resume_skip_tool_only``.
     """
-    from session_rules.turns import withheld_prompt_text
+    from session_rules.turns import project_compaction_message_for_display, withheld_prompt_text
     from utils.text import sanitize_display_text as _sanitize_display_text
     max_user_len = int(disp.get("resume_max_user_chars", 300))
     max_asst_len = int(disp.get("resume_max_assistant_chars", 200))
@@ -198,6 +198,10 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
             entries.append(("event", _sanitize_display_text(label or t(_RESUME_EVENT_KEYS[display_kind]))))
             continue
         if role == "user":
+            # What the user typed: a compaction carrier shows only the ask it carries, never its handoff or frame.
+            if (shown := project_compaction_message_for_display(msg)) is None:
+                continue
+            content = shown.get("content")
             text = _sanitize_display_text(withheld_prompt_text(msg) or _user_display_text(content))
             if len(text) > max_user_len:
                 text = text[:max_user_len] + "..."
@@ -742,6 +746,8 @@ class CLIAgentSetupMixin:
             import cli as _cli
             _cli._active_agent_ref = self.agent
             self.agent.control_update_callback = self._mark_automation_stale
+            from hermes_cli.gateway_tools_notify import paint_viewer_turn
+            self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
             # Seed the agent's once-per-lifecycle auto_load cache with the bytes the preload
             # thread rendered, so the shared prompt path never re-reads config or skill files.
             _auto_result = getattr(self, "_auto_load_skills_result", None)

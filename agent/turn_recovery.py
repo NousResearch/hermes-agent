@@ -22,6 +22,7 @@ from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
+from agent.error_surface import auth_kind
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
     _sanitize_messages_non_ascii,
@@ -31,7 +32,7 @@ from agent.message_sanitization import (
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
 from agent.turn_failure_copy import (
-    CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
+    _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.route_verdicts import route_visit
@@ -643,9 +644,8 @@ def _usage_window_reset_context(agent) -> dict[str, float]:
     pool keeps its default bench."""
     try:
         from agent.credits_tracker import window_stop_resets_at_ms
-        from agent.plan_limits import current_model_is_top_tier
         state = getattr(agent, "_credits_state", None)
-        resets_ms = (window_stop_resets_at_ms(state, model_is_top_tier=current_model_is_top_tier(agent))
+        resets_ms = (window_stop_resets_at_ms(state)
                      if state is not None else None)
     except Exception:
         logger.debug("usage-window reset unavailable for the pool", exc_info=True)
@@ -698,11 +698,10 @@ def recover_after_classification(
             _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
             return True, False
 
-    recovered_with_pool, _retry.has_retried_429 = agent._recover_with_credential_pool(
-        status_code=status_code, has_retried_429=_retry.has_retried_429,
-        classified_reason=classified.reason, error_context=_pool_error_context(agent, classified, error_context),
-        billing_unverified=classified.billing_unverified,
-    )
+    from agent.turn_api_error import recover_with_pool_unless_declined
+    recovered_with_pool, _retry.has_retried_429 = recover_with_pool_unless_declined(
+        agent, classified, _retry.has_retried_429, status_code=status_code,
+        error_context=_pool_error_context(agent, classified, error_context))
     if recovered_with_pool:
         return True, recovered_with_pool
 
@@ -806,7 +805,8 @@ def recover_after_classification(
             _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
             return True, recovered_with_pool
 
-    if _refresh_credentials_after_401(agent, api_error, _retry, status_code):
+    # A 401 relaying a connect failure is classified timeout: the key was never judged (#154682).
+    if classified.reason is not FailoverReason.timeout and _refresh_credentials_after_401(agent, api_error, _retry, status_code):
         return True, recovered_with_pool
 
     if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
@@ -935,10 +935,13 @@ def _print_nonretryable_auth_guidance(
                     f"         Nous catalog model, or run `/model openrouter:{model}` to use OpenRouter.",
                 )
         return
+    from agent.turn_failure_copy import discontinued_login_remedy, oauth_relogin_command
     from hermes_cli.auth_plugin_providers import plugin_refresh_hook
+    if status_code == 401 and (remedy := discontinued_login_remedy(provider)):
+        _vlines(agent, f"   💡 {provider_label_for(provider)} rejected your saved sign-in (HTTP 401).", f"      {remedy}")
+        return
     if status_code == 401 and plugin_refresh_hook(str(provider or "")) is not None:
         # A plugin OAuth grant the pool could not refresh: the fix is a fresh sign-in, not a key.
-        from agent.turn_failure_copy import oauth_relogin_command
         _vlines(agent, f"   💡 {provider} sign-in was rejected (HTTP 401). Sign in again: `{oauth_relogin_command(provider)}`")
         return
     _vlines(
@@ -1009,17 +1012,6 @@ def _welcome_outage_copy(agent: Any, base_url: Any, classified: Any) -> str:
             FailoverReason.timeout, FailoverReason.overloaded, FailoverReason.server_error):
         return FREE_TIER_OUTAGE_COPY
     return ""
-
-
-# Terminal status label per non-retryable reason (default names the HTTP status).
-_NONRETRYABLE_LABELS = {
-    FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
-    FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",
-    FailoverReason.guardrail_blocked: "The provider's prompt-injection guardrail rejected this request",
-    FailoverReason.ssl_cert_verification: "The provider's security certificate could not be verified",
-    # Only reached after the one-shot image shrink ran (recover_after_classification sets the flag first).
-    FailoverReason.image_too_large: "Request still exceeded the provider's size limit after shrinking images",
-}
 
 
 def _missing_vendor_prefix_suggestion(api_error: Exception, provider: Any, model: Any) -> Optional[str]:
@@ -1107,6 +1099,7 @@ def nonretryable_client_error_result(
             "      set `extra_headers: {User-Agent: HermesAgent/1.0}` on the custom_providers entry,",
             "      or check the proxy/WAF rules and your network.",
         )
+    _vlines(agent, *_REASON_EXTRA_LINES.get(classified.reason, ()))  # #148727: key accepted, pick another provider
     # Content-policy blocks: the provider refused this prompt, so recovery is a rephrase
     # or another model, not key/retry advice.
     if classified.reason == FailoverReason.content_policy_blocked:
@@ -1180,7 +1173,7 @@ def nonretryable_client_error_result(
         # Every surface reads final_response; the CLI hint lines above never reach chat.
         _final_response = nonretryable_copy(
             classified, provider=provider, model=model, summary=_nonretryable_summary,
-            prefix_suggestion=_prefix_suggestion,
+            prefix_suggestion=_prefix_suggestion, agent=agent,
         )
     # Same verdict fields as the max-retries path: without them the UI descriptor
     # (agent/error_surface.py) reads a rejected OAuth token as a retryable
@@ -1192,6 +1185,8 @@ def nonretryable_client_error_result(
     result.update({
         "failure_reason": classified.reason.value,
         "failure_retryable": bool(classified.retryable),
+        # The live credential's kind: an auth card offers a sign-in, not a key field (#158828).
+        "auth_kind": auth_kind(str(provider or ""), agent),
     })
     if _keep_partial:
         result["partial"] = True
@@ -1945,10 +1940,11 @@ def route_classified_error(
     _is_zai_coding_overload = is_zai_coding_overload_error(base_url=str(base_url), model=model, error=api_error)
     if _is_zai_coding_overload:
         max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
+    _err_ctx = getattr(classified, "error_context", None) or {}
     _should_fallback = (
         (is_rate_limited and _wrapped_output_cap_budget is None)
         or (_is_transport_failure and retry_count >= 2)
-    ) and not (getattr(classified, "error_context", None) or {}).get("usage_window")  # never switch models on a plan limit
+    ) and not _err_ctx.get("usage_window") and not _err_ctx.get("hook_declines_fallback")  # never switch models on a plan limit or hook opt-out
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an
         # upstream-aggregator 429 — the pool can't help, always fall back.

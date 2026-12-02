@@ -77,7 +77,7 @@ async def show_tools(connection, ref, params):
     agent = authority.agent(ref)
 
     def build():
-        import model_tools
+        from tools import schemas as tool_schemas
         from agent.skill_utils import parse_config_string_list
         from tools.toolsets import session_disabled_toolsets
         with owner_scope(authority):
@@ -90,7 +90,7 @@ async def show_tools(connection, ref, params):
                     (config.get('agent') or {}).get('disabled_toolsets')) or None,
                     policy.platform if policy is not None else 'cli',
                     oneshot=policy is not None and policy.source == 'oneshot')
-            tools = model_tools.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
+            tools = tool_schemas.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
                                                      quiet_mode=True, skip_tool_search_assembly=True)
             sections = {}
             for tool in sorted(tools or [], key=lambda item: item['function']['name']):
@@ -98,7 +98,7 @@ async def show_tools(connection, ref, params):
                 desc = str(tool['function'].get('description', '') or '').split('\n')[0]
                 if '. ' in desc:
                     desc = desc[:desc.index('. ') + 1]
-                sections.setdefault(model_tools.get_toolset_for_tool(name) or 'unknown', []).append(
+                sections.setdefault(tool_schemas.get_toolset_for_tool(name) or 'unknown', []).append(
                     {'name': name, 'description': desc})
         return {'sections': [{'name': n, 'tools': rows} for n, rows in sorted(sections.items())],
                 'total': len(tools or [])}

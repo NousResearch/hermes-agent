@@ -225,32 +225,35 @@ class GatewayInboundMixin(
             return None
         source = event.source
 
-        if not self._is_user_authorized_for_source(source):
-            if source.user_id is None:
-                # No user identity (Telegram service messages, channel forwards, anonymous admin
-                # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
-                logger.debug("Ignoring message with no user_id from %s", source.platform.value)
+        # Authorization reads the transport profile's .env/config: prepare it off the loop (#153063).
+        from gateway.profile_scope_prefetch import prefetched_profile_scopes
+        async with prefetched_profile_scopes([self._authorization_home_for_source(source)]):
+            if not self._is_user_authorized_for_source(source):
+                if source.user_id is None:
+                    # No user identity (Telegram service messages, channel forwards, anonymous admin
+                    # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
+                    logger.debug("Ignoring message with no user_id from %s", source.platform.value)
+                    return None
+                # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
+                # answering one mid-cooldown is outbound traffic.
+                pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
+                behavior = self._get_unauthorized_dm_behavior(source.platform, profile=source.profile) if pairable_dm else None
+                if behavior == "pair":
+                    logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
+                    await self._hm_offer_pairing_code(source)
+                elif behavior == "decline":
+                    logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
+                    await self._hm_send_unauthorized_decline(source)
+                elif pairable_dm:
+                    await self._hm_report_ignored_dm(source)
+                else:
+                    logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
                 return None
-            # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
-            # answering one mid-cooldown is outbound traffic.
-            pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
-            behavior = self._get_unauthorized_dm_behavior(source.platform, profile=source.profile) if pairable_dm else None
-            if behavior == "pair":
-                logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-                await self._hm_offer_pairing_code(source)
-            elif behavior == "decline":
-                logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-                await self._hm_send_unauthorized_decline(source)
-            elif pairable_dm:
-                await self._hm_report_ignored_dm(source)
-            else:
-                logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
-            return None
-        # The busy path charged this event on arrival; a drained follow-up must not pay twice.
-        if not getattr(event, "_bot_loop_admitted", False) and not (
-                self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
-            return None
-        return event, source, False
+            # The busy path charged this event on arrival; a drained follow-up must not pay twice.
+            if not getattr(event, "_bot_loop_admitted", False) and not (
+                    self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
+                return None
+            return event, source, False
 
     def _hm_estop_turn_allowed(self, event: MessageEvent, source: SessionSource) -> bool:
         """Whether a turn may bypass the global emergency stop: pause blocks NEW agent turns, never

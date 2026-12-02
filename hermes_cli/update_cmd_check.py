@@ -265,8 +265,8 @@ def select_apply_target(args, branch: str, request: dict, *, git_cmd, stop) -> t
                                            forward_only=rides_default_channel(original, selected, root))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"✗ Could not resolve the {selected} source channel: {exc}. No update was applied.")
-        stop()
         _record_stop("channel_unresolved")
+        stop()
         sys.exit(1)
     if target.retired:
         print(f"→ {selected} retired; source destination: {target.channel}")

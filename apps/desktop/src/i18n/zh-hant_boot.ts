@@ -14,6 +14,14 @@ export const zhHantBoot = {
       startingDesktopConnection: '正在啟動桌面連線',
       startingHermesDesktop: '正在啟動 Hermes Desktop…'
     },
+    // Webapp 的啟動文字：瀏覽器分頁不稱作桌面應用程式（lib/boot-copy）。
+    webapp: {
+      ready: 'Hermes 已就緒',
+      steps: {
+        startingConnection: '正在啟動連線',
+        startingHermes: '正在啟動 Hermes…'
+      }
+    },
     errors: {
       backgroundExited: 'Hermes 背景程序已結束。',
       backgroundExitedDuringStartup: 'Hermes 背景程序在啟動期間結束。',
@@ -339,6 +347,8 @@ export const zhHantBoot = {
     reopenAuthPage: '重新開啟授權頁面',
     waitingAuthorize: '等待您授權...',
     externalPending: provider => `${provider} 透過自己的 CLI 登入。請在終端機執行此指令，然後回來選擇「我已登入」：`,
+    qwenOAuthDiscontinued:
+      'Qwen OAuth 登入已停用。請在終端機執行此指令，選擇使用 API 金鑰的 Qwen 提供者，然後回來選擇「我已登入」：',
     signedIn: '我已登入',
     deviceCodeOpened: provider => `已在瀏覽器中開啟 ${provider}。請在那裡輸入此代碼：`,
     reopenVerification: '重新開啟驗證頁面',

@@ -228,7 +228,7 @@ agent 通过 `IterationBudget` 追踪迭代次数：
 | `agent/context_compressor.py` | 默认引擎——有损摘要算法 |
 | `agent/prompt_caching.py` | Anthropic prompt 缓存标记和缓存指标 |
 | `agent/auxiliary_client.py` | 用于辅助任务的辅助 LLM 客户端（视觉、摘要） |
-| `model_tools.py` | 工具 schema 集合，`handle_function_call()` 分发 |
+| `tools/schemas.py`, `tools/calls.py` | 工具 schema 集合，`handle_function_call()` 分发 |
 
 ## 相关文档
 

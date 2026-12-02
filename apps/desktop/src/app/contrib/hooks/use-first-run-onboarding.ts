@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
+import { leaveIntro } from '@/components/onboarding/first-run/intro'
 import { firstRunIntro } from '@/components/onboarding/first-run/kickoff'
 import type { DesktopConnectionsRegistry, HermesConnection } from '@/global'
 import { hasBrowserHostBootstrap, isBrowserHostedDesktop } from '@/lib/platform'
@@ -19,6 +20,8 @@ import { $connection } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-request-router'
 import { ownerConnectionMode } from '@/store/session-states'
+import { decideOnboarding as decideSetupGuide } from '@/store/setup-guide'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { isMainWindow } from '@/store/windows'
 
 import { sessionRpcOwner } from '../session-rpc-dispatcher'
@@ -106,6 +109,8 @@ export function useFirstRunOnboarding(request: OnboardingRequest, open: Onboardi
   // Re-resolves when the registry lands, so an owner it names stops waiting.
   const registry = useStore($connectionsRegistry)
   const activationEpoch = useGatewayActivationEpoch()
+  const setupGuide = useStore($setupGuideOnboarding)
+  const lastMode = useRef<boolean | null>(null)
   const skipByHost = !isMainWindow() || hasBrowserHostBootstrap() || isBrowserHostedDesktop()
 
   const targetMode =
@@ -120,6 +125,7 @@ export function useFirstRunOnboarding(request: OnboardingRequest, open: Onboardi
           activationEpoch
         )
 
+  // eslint-disable-next-line no-restricted-syntax -- previous processed mode detects transitions; never read as current state
   useEffect(() => {
     if (skipByHost) {
       markOnboardingDecided()
@@ -134,9 +140,17 @@ export function useFirstRunOnboarding(request: OnboardingRequest, open: Onboardi
     if (targetMode === 'remote') {
       markOnboardingDecided()
     } else if (targetMode === 'local' && gatewayOpen) {
-      void decideOnboarding(request, open, { intro: firstRunIntro() })
+      const switched = lastMode.current !== null && lastMode.current !== setupGuide
+      lastMode.current = setupGuide
+
+      if (setupGuide) {
+        leaveIntro()
+        void decideSetupGuide(request, switched)
+      } else {
+        void decideOnboarding(request, open, { intro: firstRunIntro(), freshLaunch: !switched }, switched)
+      }
     }
-  }, [gatewayOpen, gatewaySwitching, open, request, skipByHost, targetMode])
+  }, [gatewayOpen, gatewaySwitching, open, request, setupGuide, skipByHost, targetMode])
 
   useEffect(() => {
     if (!isMainWindow()) {

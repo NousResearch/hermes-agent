@@ -61,7 +61,7 @@ def _make_agent(monkeypatch, completions):
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", lambda **kwargs: client)
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **k: [])
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **k: [])
 
     agent = AIAgent(
         model="test-model",

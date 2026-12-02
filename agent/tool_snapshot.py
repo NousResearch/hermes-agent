@@ -149,7 +149,7 @@ def refresh_agent_mcp_tools(
     With ``preserve_prefix`` off (explicit ``/reload mcp``, and a rebuild before the
     first turn) a same-name schema change is published. The caller has already
     accepted the cache break, or nothing has been cached yet."""
-    from model_tools import get_tool_definitions
+    from tools.schemas import get_tool_definitions
     from tools.registry import registry
     from tools.toolsets import agent_tool_surface, tool_selection_key
     enabled, disabled = _resolve_refresh_toolsets(agent, enabled_override, disabled_override)
@@ -199,7 +199,7 @@ def reprobe_tool_availability() -> None:
     """Explicit ``/reload mcp`` hatch out of the tools[] freeze: drop the ``check_fn`` verdict
     cache AND the ``get_tool_definitions`` memo (keyed on registry generation, so it would
     otherwise replay the stale verdicts)."""
-    from model_tools import _clear_tool_defs_cache
+    from tools.schemas import _clear_tool_defs_cache
     from tools.registry import invalidate_check_fn_cache
     invalidate_check_fn_cache()
     _clear_tool_defs_cache()
@@ -291,7 +291,7 @@ def _config_permitted_names(agent) -> set:
 def _drop_gated_carried_tools(merged: list, carried: set) -> list:
     """A carried tool also passes the session-level schema gates the fresh build applied
     (``browser_exec`` needs ``terminal`` in the same array), judged on the merged array."""
-    from model_tools import _DYNAMIC_SCHEMA_REWRITERS
+    from tools.schemas import _DYNAMIC_SCHEMA_REWRITERS
     available = {_def_name(t) for t in merged}
     return [t for t in merged if _def_name(t) not in carried or _def_name(t) not in _DYNAMIC_SCHEMA_REWRITERS
             or _DYNAMIC_SCHEMA_REWRITERS[_def_name(t)](t, available) is not None]
@@ -327,7 +327,7 @@ def _refresh_name_dependent_defs(merged: list, dropped: set, fresh: dict) -> lis
     not build is rewritten from its registry schema against the final names. Nothing dropped: bytes untouched."""
     if not dropped:
         return merged
-    from model_tools import _DYNAMIC_SCHEMA_REWRITERS
+    from tools.schemas import _DYNAMIC_SCHEMA_REWRITERS
     from tools.registry import registry
     from tools.schema_sanitizer import sanitize_tool_schemas
     available = {_def_name(t) for t in merged}
@@ -350,7 +350,8 @@ def pinned_tool_defs(saved) -> list:
     pinned definitions keep their bytes, a legacy name list takes each tool's current registry schema."""
     # With no agent built yet (gateway warm-up off, failed or still running), nothing has run tool
     # discovery, so the registry would resolve no legacy name.
-    import model_tools
+    # health: allow PLC0415 -- importing it loads every tool; at module top every importer of this module would
+    import tools.schemas
     return _pinned_tool_defs(saved, {}, keep_bytes=True)[2]
 
 

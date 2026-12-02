@@ -704,10 +704,20 @@ button.portal-section-title:hover {
   text-transform: uppercase;
 }
 
-/* A row's meta is one line of text (an age, an agent name) that ellipsizes as a whole. */
+/* A row's meta shows an age, or on Pinned rows an agent name + age where the agent name ellipsizes first. */
 .portal-session-meta {
-  display: block;
   letter-spacing: var(--portal-tracking-ui);
+}
+
+.portal-session-meta-agent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.portal-session-meta-sep,
+.portal-session-meta time {
+  flex-shrink: 0;
 }
 
 .portal-group-icon {
@@ -1036,7 +1046,7 @@ button.portal-section-title:hover {
 }
 
 .portal-sidebar
-  [data-slot='agent-group']:has(> .portal-agent-sessions [data-session-key])
+  [data-slot='agent-group']:has(> .portal-agent-sessions :is([data-session-key], [data-slot='portal-project-group']))
   + [data-slot='agent-group'] {
   margin-top: 0;
 }
@@ -1190,7 +1200,7 @@ button.portal-section-title:hover {
   padding-block: var(--portal-sidebar-chats-pad);
 }
 
-.portal-agent-sessions:not(:has([data-session-key])) {
+.portal-agent-sessions:not(:has([data-session-key], [data-slot='portal-project-group'])) {
   display: none;
 }
 
@@ -1208,7 +1218,7 @@ button.portal-section-title:hover {
   padding: 0;
 }
 
-.portal-agent-screen:has(+ .portal-agent-sessions [data-session-key]) {
+.portal-agent-screen:has(+ .portal-agent-sessions :is([data-session-key], [data-slot='portal-project-group'])) {
   padding-block-end: 0;
 }
 

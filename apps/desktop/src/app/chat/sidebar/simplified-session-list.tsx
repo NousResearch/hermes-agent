@@ -477,7 +477,7 @@ export function SimplifiedSessionList({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
   const isSelected = useFocusedOwner(activeSessionId)
   const dots = useStore($sessionDotStateById)
-  const now = useMinuteClock(!props.showAgent)
+  const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
   const isPinned = (row: SessionInfo) => props.pinnedIds.has(sessionRowKey(row))
 
@@ -494,9 +494,18 @@ export function SimplifiedSessionList({
     if (props.showAgent) {
       const profile = defaultAgentDisplayName(row.profile || 'default')
 
-      return <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`}>{profile}</span>
+      return (
+        <>
+          <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
+            {profile}
+          </span>
+          <span aria-hidden className="portal-session-meta-sep">
+            ·
+          </span>
+          <SessionAge now={now} row={row} />
+        </>
+      )
     }
-
     // Figma 147:7470 draws no pin glyph in an agent's list; the pinned-first order is still named
     // for assistive tech.
     return (

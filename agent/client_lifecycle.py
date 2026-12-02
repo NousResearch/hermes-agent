@@ -514,14 +514,16 @@ class ClientLifecycleMixin:
         return (
             "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
             get_provider_request_timeout(self.provider, self.model), bool(getattr(self, "_oauth_1m_beta_disabled", False)),
-            getattr(self, "provider", None),
+            getattr(self, "provider", None), getattr(self, "requested_provider", None),
         )
 
     def _build_direct_anthropic_client(self, token: str, base_url: Any) -> Any:
         """Native Anthropic client for ``token``/``base_url`` with the provider/model request timeout."""
         from agent.anthropic_adapter import build_anthropic_client
+        # Only a named route passes its name (it binds that entry's extra_headers); a bare route stays URL-matched.
+        named = {"requested_provider": rp} if (rp := getattr(self, "requested_provider", None)) else {}
         return build_anthropic_client(token, base_url, timeout=get_provider_request_timeout(self.provider, self.model),
-                                      provider=self.provider)
+                                      provider=self.provider, **named)
 
     def _anthropic_oauth_flag(self, token: str) -> bool:
         """OAuth flag only on native Anthropic routes; third-party Anthropic-protocol endpoints must not trip OAuth paths."""
@@ -532,7 +534,8 @@ class ClientLifecycleMixin:
         from agent.anthropic_adapter import build_anthropic_bedrock_client, build_anthropic_client
         if key[0] == "bedrock":
             return build_anthropic_bedrock_client(key[1], timeout=key[2])
-        return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[4], provider=key[5])
+        return build_anthropic_client(key[1], key[2], timeout=key[3], drop_context_1m_beta=key[4], provider=key[5],
+                                      requested_provider=key[6])
 
     def _create_request_anthropic_client(self, *, reason: str) -> Any:
         """Build (or reuse) a request-local Anthropic client for one in-flight call.
@@ -1022,8 +1025,10 @@ class ClientLifecycleMixin:
         # Per-provider extra_headers last so they survive swaps/rebuilds. SECURITY: may carry credentials; never log.
         if self.api_mode not in ("anthropic_messages", "bedrock_converse"):
             try:
+                from agent.custom_entry_pool import custom_runtime_name
                 from hermes_cli.config import apply_custom_provider_extra_headers_to_client_kwargs
-                apply_custom_provider_extra_headers_to_client_kwargs(self._client_kwargs, base_url)
+                apply_custom_provider_extra_headers_to_client_kwargs(self._client_kwargs, base_url, provider_name=(
+                    custom_runtime_name(getattr(self, "provider", None), getattr(self, "requested_provider", None), base_url)))
             except Exception:
                 logger.debug("custom-provider extra_headers skipped", exc_info=True)
 

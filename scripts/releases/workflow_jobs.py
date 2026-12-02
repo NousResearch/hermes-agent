@@ -26,8 +26,6 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from ruamel.yaml import YAML
-
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 ROOT = "stable-release.yml"
 _LOCAL = "./.github/workflows/"
@@ -62,6 +60,11 @@ class Job:
 @functools.cache
 def jobs_of(workflow: str) -> dict:
     """The ``jobs:`` of a workflow file of the checkout."""
+    # Imported here, not at module top: scripts.releases.stable imports this module and runs on
+    # bare release interpreters (release_artifacts, the gates); only reading a waiver needs YAML,
+    # and those steps run through scripts.ci.python_packages ruamel.yaml.
+    from ruamel.yaml import YAML
+
     return YAML(typ="safe").load((WORKFLOWS / workflow).read_text(encoding="utf-8-sig"))["jobs"]
 
 

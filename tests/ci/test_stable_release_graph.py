@@ -758,3 +758,12 @@ def test_only_test_jobs_that_nothing_but_the_gates_consumes_are_waivable():
         dependents = {name for name in jobs if job_id in direct_needs(jobs, name)}
         assert dependents <= gates | {"track-canary-red"}, (job_id, dependents - gates)
 
+
+
+def test_every_release_gate_step_has_the_yaml_reader_a_waiver_needs():
+    """A gate reads waivers against the workflow graph (YAML); the release interpreter is bare."""
+    steps = [step.get("run", "") for job in workflow("stable-release.yml")["jobs"].values()
+             for step in job.get("steps", [])]
+    gates = [run for run in steps if "-m scripts.releases.stable gate" in run]
+    assert len(gates) >= 3
+    assert all("scripts.ci.python_packages ruamel.yaml==" in run for run in gates), gates

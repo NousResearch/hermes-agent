@@ -1,0 +1,132 @@
+name: Docker cache pilot
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Architecture to build and test
+        type: choice
+        default: amd64
+        options:
+          - amd64
+          - arm64
+          - all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-cache-pilot-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: nousresearch/hermes-agent
+
+jobs:
+  build-and-test:
+    if: github.ref == 'refs/heads/main' && vars.HERMES_DOCKER_CACHE_WORKSPACE != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Skip unselected arch
+        if: inputs.arch != 'all' && inputs.arch != matrix.arch
+        id: gate
+        run: echo "skip=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout code
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+
+      - name: Write install stamp
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          display="$(python3 -m scripts.releases.distance)"
+          identity=(--commit "$GITHUB_SHA")
+          if [ -n "$display" ]; then
+            base="${display%%+*}"
+            development="${display#*+}"
+            case "$development" in
+              "$display") distance=0 ;;
+              [0-9]*) distance="${development%%.*}" ;;
+              *) distance=0 ;;
+            esac
+            identity+=(--base-version "$base" --display-version "$display" --distance "$distance")
+          fi
+          python3 scripts/write_install_stamp.py --output install-stamp.json \
+            --distribution docker --update-mechanism external --source ci "${identity[@]}"
+
+      - name: Reject profile exports in the build context
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 scripts/ci/check_profile_archive_boundary.py
+
+      - name: Preserve Photon sidecar lockfile mtime for cached layers
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          if [ -f plugins/platforms/photon/sidecar/package-lock.json ]; then
+            lock_ts="$(git log -1 --format=%ct -- plugins/platforms/photon/sidecar/package-lock.json)"
+            if [ -n "$lock_ts" ]; then
+              touch -d "@${lock_ts}" plugins/platforms/photon/sidecar/package-lock.json
+            fi
+          fi
+
+      - name: Build and load slim image
+        if: steps.gate.outputs.skip != 'true'
+        uses: boringcache/one@a2894d17026fed0b59cbe65fa3299f706fc6e07a # v1.50.1
+        env:
+          BORINGCACHE_DEFAULT_WORKSPACE: ${{ vars.HERMES_DOCKER_CACHE_WORKSPACE }}
+        with:
+          mode: docker
+          trust-policy: publish
+          fail-on-cache-error: true
+          diagnostics: summary
+
+      - name: Park the image install stamp
+        if: steps.gate.outputs.skip != 'true'
+        run: mv install-stamp.json "$RUNNER_TEMP/install-stamp.json"
+
+      - name: Set up locked Python and test dependencies
+        if: steps.gate.outputs.skip != 'true'
+        uses: ./.github/actions/setup-pm
+        with:
+          extras: '[]'
+          test-environment: 'true'
+          prune-python-cache: true
+
+      - name: Restore the image install stamp
+        if: steps.gate.outputs.skip != 'true'
+        run: mv "$RUNNER_TEMP/install-stamp.json" install-stamp.json
+
+      - name: Run docker integration tests
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          HERMES_TEST_IMAGE: ${{ env.IMAGE_NAME }}:test
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+        run: HERMES_TEST_WORKERS=$(nproc) scripts/run_tests.sh tests/docker/

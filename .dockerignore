@@ -5,7 +5,9 @@
 
 # Python
 __pycache__
+**/__pycache__
 *.py[cod]
+**/*.py[cod]
 *$py.class
 *.so
 .Python
@@ -150,3 +152,6 @@ plans/
 /*.png.bak
 *.tar.gz
 *.tgz
+
+# BoringCache configuration
+**/.boringcache.toml

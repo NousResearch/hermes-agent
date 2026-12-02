@@ -208,7 +208,7 @@ def _profile_author() -> str:
 _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "init", "create", "swarm", "assign", "reclaim", "reassign", "link", "unlink",
     "claim", "comment", "attach", "attach-rm", "complete", "edit", "block",
-    "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
+    "schedule", "unblock", "promote", "archive", "unarchive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
     "request-review", "request-changes", "reopen-review",
     "gc",
@@ -1134,6 +1134,29 @@ def _cmd_archive(args: argparse.Namespace) -> int:
                            lambda tid: f"Archived {tid}", lambda tid: f"cannot archive {tid}")
 
 
+def _cmd_unarchive(args: argparse.Namespace) -> int:
+    status = getattr(args, "status", None)
+    if status is not None and status not in kb.VALID_STATUSES:
+        return _err(f"--status must be one of {sorted(kb.VALID_STATUSES - {'archived'})}")
+    with kbc.connect_closing() as conn:
+        def _op(tid: str):
+            try:
+                return kb.unarchive_task(conn, tid, status=status)
+            except ValueError as exc:
+                return str(exc)
+        results = {tid: _op(tid) for tid in args.task_ids}
+        failed = False
+        for tid, result in results.items():
+            if result is True:
+                restored = kb.get_task(conn, tid)
+                print(f"Unarchived {tid} -> {restored.status if restored else '?'}")
+            else:
+                failed = True
+                reason = result if isinstance(result, str) else "not found or not archived"
+                print(f"cannot unarchive {tid}: {reason}", file=sys.stderr)
+        return 1 if failed else 0
+
+
 def _cmd_stats(args: argparse.Namespace) -> int:
     with kbc.connect_closing() as conn:
         stats = kb.board_stats(conn)
@@ -1351,7 +1374,7 @@ _HANDLERS = {
     "schedule": _cmd_schedule, "unblock": _cmd_unblock,
     "request-review": _cmd_request_review, "request-changes": _cmd_request_changes,
     "reopen-review": _cmd_reopen_review, "promote": _cmd_promote,
-    "archive": _cmd_archive, "tail": _cmd_tail, "dispatch": _cmd_dispatch,
+    "archive": _cmd_archive, "unarchive": _cmd_unarchive, "tail": _cmd_tail, "dispatch": _cmd_dispatch,
     "daemon": _cmd_daemon, "watch": _cmd_watch, "stats": _cmd_stats,
     "log": _cmd_log, "runs": _cmd_runs, "heartbeat": _cmd_heartbeat,
     "assignees": _cmd_assignees, "notify-subscribe": _cmd_notify_subscribe,

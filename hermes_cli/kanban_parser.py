@@ -359,6 +359,19 @@ _SPECS = [
         _arg("--rm", dest="purge_ids", nargs="+",
              help="Permanently delete already-archived task ids from the board"),
     ], help="Archive one or more tasks"),
+    _cmd("unarchive", [
+        _TASK_IDS,
+        _arg("--status",
+             help="Restore to this status instead of the status the task held right "
+                  "before archiving (default: the prior status, or 'done' for tasks "
+                  "archived before this field existed)"),
+    ], help="Restore one or more archived tasks (rollback path for the auto-archiver)",
+       description=(
+           "Move an 'archived' task back onto the board, by default to whatever status it "
+           "held the moment it was archived. A task archived mid-run has no worker left to "
+           "resume, so it lands on 'review' or 'ready' (the same rule a crash/timeout/reclaim "
+           "uses) instead of a dead 'running'. Use --status to override the target explicitly."
+       )),
     _cmd("tail", [_TASK_ID, _arg("--interval", type=float, default=1.0)], help="Follow a task's event stream"),
     _cmd("dispatch", [
         _arg("--dry-run", action="store_true", help="Don't actually spawn processes; just print what would happen"),

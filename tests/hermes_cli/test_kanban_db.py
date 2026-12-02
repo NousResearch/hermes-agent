@@ -2081,3 +2081,83 @@ def test_archive_non_running_task_does_not_attempt_termination(kanban_home):
             (t,),
         ).fetchone()
         assert row is None
+
+
+def test_unarchive_restores_prior_status(kanban_home):
+    """``unarchive_task`` reads the ``prior_status`` recorded on the task's own
+    ``archived`` event and restores exactly that status — the rollback path
+    the auto-archiver go-live gate needs (t_87f22e38)."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="x", assignee="a")
+        kb.block_task(conn, t, reason="waiting on something")
+        assert kb.get_task(conn, t).status == "blocked"
+        assert kb.archive_task(conn, t) is True
+        assert kb.get_task(conn, t).status == "archived"
+
+        assert kb.unarchive_task(conn, t) is True
+        assert kb.get_task(conn, t).status == "blocked"
+
+        event = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'unarchived' "
+            "ORDER BY id DESC LIMIT 1", (t,),
+        ).fetchone()
+        assert json.loads(event["payload"])["restored_status"] == "blocked"
+
+
+def test_unarchive_legacy_task_without_prior_status_defaults_to_done(kanban_home):
+    """A task archived before this feature existed (or by the auto-archiver, which writes its
+    own ``archived`` event without ``prior_status``) has no recorded prior status; restoring it
+    must fall back to ``done`` — the only status the auto-archiver ever archives from."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="x", assignee="a")
+        kb._append_event(conn, t, "archived", {"by": "auto-archiver"})
+        conn.execute("UPDATE tasks SET status = 'archived' WHERE id = ?", (t,))
+        conn.commit()
+
+        assert kb.unarchive_task(conn, t) is True
+        assert kb.get_task(conn, t).status == "done"
+
+
+def test_unarchive_status_override(kanban_home):
+    """``--status`` lets an operator restore to a different column than the one recorded."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="x", assignee="a")
+        assert kb.archive_task(conn, t) is True  # archived from 'todo'
+        assert kb.unarchive_task(conn, t, status="ready") is True
+        assert kb.get_task(conn, t).status == "ready"
+
+
+def test_unarchive_rejects_invalid_status(kanban_home):
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="x", assignee="a")
+        assert kb.archive_task(conn, t) is True
+        with pytest.raises(ValueError):
+            kb.unarchive_task(conn, t, status="not-a-real-status")
+        # Rejected override must not have mutated anything.
+        assert kb.get_task(conn, t).status == "archived"
+
+
+def test_unarchive_non_archived_task_is_a_noop_failure(kanban_home):
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="x", assignee="a")
+        assert kb.get_task(conn, t).status != "archived"
+        assert kb.unarchive_task(conn, t) is False
+
+
+def test_unarchive_unknown_task_id_fails(kanban_home):
+    with kbc.connect() as conn:
+        assert kb.unarchive_task(conn, "t_does_not_exist") is False
+
+
+def test_unarchive_running_task_resumes_as_ready_not_running(kanban_home):
+    """A task archived mid-run has no live worker left; restoring it must not resurrect a
+    'running' status with nothing executing it — it lands on 'ready' (crash/reclaim rule)."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="x", assignee="a")
+        host = kb._claimer_id().split(":", 1)[0]
+        kb.claim_task(conn, t, claimer=f"{host}:worker")
+        assert kb.get_task(conn, t).status == "running"
+        assert kb.archive_task(conn, t) is True
+
+        assert kb.unarchive_task(conn, t) is True
+        assert kb.get_task(conn, t).status == "ready"

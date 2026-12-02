@@ -3768,6 +3768,7 @@ def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> b
             return False
         was_running = row["status"] == "running"
         prev_pid, prev_lock, prev_started = row["worker_pid"], row["claim_lock"], row["worker_started_at"]
+        prior_status = row["status"]
         cur = conn.execute(
             "UPDATE tasks SET status = 'archived', "
             "    claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL "
@@ -3780,7 +3781,9 @@ def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> b
             conn, task_id, outcome="reclaimed", status="reclaimed",
             summary="task archived with run still active",
         )
-        _append_event(conn, task_id, "archived", None, run_id=run_id)
+        # ``prior_status`` rides along so ``unarchive_task`` has a reproducible
+        # rollback target instead of guessing "done" for every task (#unarchive-cli).
+        _append_event(conn, task_id, "archived", {"prior_status": prior_status}, run_id=run_id)
     if was_running:
         termination = _terminate_reclaimed_worker(prev_pid, prev_lock, signal_fn=signal_fn, started_at=prev_started)
         with write_txn(conn):
@@ -3789,6 +3792,51 @@ def archive_task(conn: sqlite3.Connection, task_id: str, *, signal_fn=None) -> b
     recompute_ready(conn)
     # Reap the workspace on archive too (never-completed tasks kept it forever).
     _cleanup_workspace(conn, task_id)
+    return True
+
+
+def unarchive_task(conn: sqlite3.Connection, task_id: str, *, status: Optional[str] = None) -> bool:
+    """Roll back an ``archive_task`` call: restore an ``archived`` task to the status it held
+    right before archiving (read from that archive's ``archived`` event payload), or to an
+    explicit ``status`` override.
+
+    A task archived while ``running`` has no live worker to resume, so it is routed through
+    ``_retry_status_for_run`` (same ``review``-vs-``ready`` rule the crash/timeout/reclaim path
+    uses) instead of being replayed as ``running`` with nothing actually executing it.
+
+    Tasks archived before this function existed carry no ``prior_status`` in their event
+    payload; those fall back to ``done`` (the status the auto-archiver only ever archives from).
+
+    Caveat for ``--status blocked``/``--status todo``: ``recompute_ready`` (called below, same
+    as after ``archive_task``) auto-promotes any ``todo``/``blocked`` task with satisfied
+    parents straight to ``ready`` unless a proper sticky ``blocked`` event already pins it — a
+    bare status write here does not create that marker. Restoring a task that really was
+    ``blocked`` via its recorded ``prior_status`` works (the original sticky event is still in
+    its history), but forcing a fresh task onto ``blocked`` with ``--status`` can bounce
+    straight through to ``ready``; that is existing ``recompute_ready`` behaviour, not a bug
+    here.
+    """
+    with write_txn(conn):
+        row = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if not row or row["status"] != "archived":
+            return False
+        target = status
+        if target is None:
+            event = _latest_event(conn, task_id, "archived")
+            payload = _json_dict(_row_get(event, "payload")) if event else {}
+            target = payload.get("prior_status") or "done"
+        if target not in VALID_STATUSES or target == "archived":
+            raise ValueError(f"status must be one of {sorted(VALID_STATUSES - {'archived'})}")
+        if target == "running":
+            target = _retry_status_for_run(conn, task_id)
+        cur = conn.execute(
+            "UPDATE tasks SET status = ? WHERE id = ? AND status = 'archived'",
+            (target, task_id),
+        )
+        if cur.rowcount != 1:
+            return False
+        _append_event(conn, task_id, "unarchived", {"restored_status": target})
+    recompute_ready(conn)
     return True
 
 

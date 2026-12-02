@@ -281,6 +281,54 @@ def test_run_slash_reclaim_running_task(kanban_home):
     assert "ready" in out2.lower()
 
 
+# ---------------------------------------------------------------------------
+# /kanban unarchive — rollback path for the auto-archiver (t_87f22e38)
+# ---------------------------------------------------------------------------
+
+
+def test_run_slash_archive_then_unarchive_round_trip(kanban_home):
+    """``archive`` then ``unarchive`` must round-trip a task back to its prior status
+    through the same CLI surface the auto-archiver go-live runbook documents."""
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="roundtrip", assignee="alice")
+        assert kb.complete_task(conn, tid, summary="done for the test")
+        assert kb.get_task(conn, tid).status == "done"
+
+    out = kc.run_slash(f"archive {tid}")
+    assert f"Archived {tid}" in out
+
+    out2 = kc.run_slash(f"show {tid}")
+    assert "archived" in out2.lower()
+
+    out3 = kc.run_slash(f"unarchive {tid}")
+    assert f"Unarchived {tid} -> done" in out3
+
+    out4 = kc.run_slash(f"show {tid}")
+    assert "status:   done" in out4.lower() or "done" in out4.lower()
+
+
+def test_run_slash_unarchive_with_status_override(kanban_home):
+    """``--status`` can send the task somewhere other than its recorded prior status; use a
+    target recompute_ready() never touches (todo/blocked are promotable, review is not) so the
+    assertion reflects the override, not an unrelated auto-promotion."""
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="override", assignee="alice")
+
+    assert "Archived" in kc.run_slash(f"archive {tid}")
+    out = kc.run_slash(f"unarchive {tid} --status review")
+    assert f"Unarchived {tid} -> review" in out
+    with kbc.connect_closing() as conn:
+        assert kb.get_task(conn, tid).status == "review"
+
+
+def test_run_slash_unarchive_rejects_non_archived_task(kanban_home):
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="not archived", assignee="alice")
+
+    out = kc.run_slash(f"unarchive {tid}")
+    assert f"cannot unarchive {tid}" in out
+
+
 
 
 # ---------------------------------------------------------------------------

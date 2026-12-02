@@ -185,7 +185,7 @@ def _keyed_backstop_enabled() -> bool:
     try:
         from agent.web_search_registry import _keyless_tier_enabled
         return _keyless_tier_enabled()
-    except Exception as exc:  # noqa: BLE001 — backstop is best-effort
+    except Exception as exc:
         logger.debug("keyed backstop tier check failed: %s", exc)
         return False
 
@@ -206,7 +206,7 @@ def _backstop_key_for(provider_name: str) -> str:
             return ""
         from agent.web_search_provider import get_provider_env
         return get_provider_env(key_var) or ""
-    except Exception as exc:  # noqa: BLE001 — backstop is best-effort
+    except Exception as exc:
         logger.debug("backstop key lookup failed for %r: %s", provider_name, exc)
         return ""
 
@@ -241,7 +241,7 @@ def _backstop_eligible(provider, error: str, *, exhausted: bool | None = None) -
         if not exhausted:
             return False
         return bool(_backstop_key_for(getattr(provider, "name", "")))
-    except Exception as exc:  # noqa: BLE001 — backstop is best-effort
+    except Exception as exc:
         logger.debug("backstop eligibility check failed: %s", exc)
         return False
 
@@ -262,7 +262,7 @@ def _backstop_search(provider, original_error: str, query: str, limit: int) -> d
         from plugins.web.keyless_mcp import force_keyed
         with force_keyed(name):
             keyed = provider.search(query, limit)
-    except Exception as exc:  # noqa: BLE001 — backstop must never mask the ring
+    except Exception as exc:
         logger.warning("keyed backstop for '%s' raised: %s", name, exc)
         return {
             "success": False,
@@ -297,7 +297,7 @@ def _backstop_extract(provider, urls: list, results: list) -> list:
         from plugins.web.keyless_mcp import force_keyed
         with force_keyed(name):
             keyed = provider.extract(list(urls))
-    except Exception as exc:  # noqa: BLE001 — keep the ring's results
+    except Exception as exc:
         logger.warning("keyed extract backstop for '%s' raised: %s", name, exc)
         return results
     # Only prefer the keyed answer when it actually improved on the ring.

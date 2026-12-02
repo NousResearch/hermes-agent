@@ -25,7 +25,7 @@ from unittest.mock import patch
 
 import pytest
 
-import tools.web_tools as web_tools
+from tools import web_tools
 from tools import web_tools_rescue
 from plugins.web import keyless_mcp
 
@@ -504,7 +504,7 @@ class TestOptInDefault:
 
     def test_absent_key_means_disabled(self):
         """A config with no keyed_backstop entry must read as disabled."""
-        with patch.object(web_tools, "_load_web_config", lambda: {}):
+        with patch.object(web_tools, "_load_web_config", dict):
             assert web_tools_rescue._keyed_backstop_enabled() is False
 
     def test_explicit_true_enables_it(self):
@@ -519,7 +519,7 @@ class TestOptInDefault:
     def test_disabled_backstop_is_never_eligible(self):
         """With the flag off, no failure shape can reach the backstop."""
         provider = _KeylessExhaustedProvider()
-        with patch.object(web_tools, "_load_web_config", lambda: {}):
+        with patch.object(web_tools, "_load_web_config", dict):
             assert web_tools_rescue._backstop_eligible(
                 provider, keyless_mcp._RING_EXHAUSTED_MARKER
             ) is False

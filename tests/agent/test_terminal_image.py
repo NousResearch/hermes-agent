@@ -160,15 +160,17 @@ def test_failed_or_writing_calls_never_show_the_image_they_name(tmp_path):
 
 
 def test_reply_image_paths_are_the_replys_own_local_embeds(tmp_path):
-    chart, plot = _png(tmp_path / "chart.png"), _png(tmp_path / "plot.png")
+    chart, plot = _png(tmp_path / "chart(1).png"), _png(tmp_path / "plot.png")
     _png(tmp_path / "fenced.png")
     reply = (
+        "".join(f"![missing]({tmp_path / n}.png) " for n in "abcd") + "\n"
         f"Here it is:\n\n![sales chart]({chart} \"Q3\")\n\nMEDIA:{plot}\n"
-        "Relative too: ![again](chart.png) and file://" + "x ![u](file://" + chart + ")\n"
+        "Relative too: ![again](chart(1).png) and ![u](file://" + chart + ")\n"
         "````markdown\n```\n![in a fence](fenced.png)\n```\n````\n"
         "![remote](https://example.com/a.png) ![gone](missing.png) ![text](notes.txt)\n"
     )
-    # In order, once each; fenced examples, URLs, missing files and non-images never count.
+    # In order, once each; fenced examples, URLs, missing files (never counted toward the limit)
+    # and non-images never count.
     assert reply_image_paths(reply, cwd=str(tmp_path)) == [chart, plot]
     assert reply_image_paths("no images here", cwd=str(tmp_path)) == []
 

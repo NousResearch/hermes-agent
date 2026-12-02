@@ -42,7 +42,7 @@ async function mountFrame() {
       window.dispatchEvent(new MessageEvent('message', { data: { type: 'hermes-inline-preview-size', token, ...size } }))
     })
 
-  return { box: iframe.parentElement, report }
+  return { iframe, box: iframe.parentElement, report }
 }
 
 // No pixel width taken from the content: the block spans the transcript
@@ -57,6 +57,12 @@ function expectColumnWide(box: HTMLElement | null) {
 }
 
 describe('inline preview frame width', () => {
+  it('allows fullscreen without changing the sandbox', async () => {
+    const { iframe } = await mountFrame()
+    expect(iframe.getAttribute('allow')).toBe('fullscreen')
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts')
+  })
+
   it('fills the transcript column whatever width the content reports', async () => {
     const { box, report } = await mountFrame()
 

@@ -10,6 +10,7 @@ category: tools
 requires_hermes: ">=0.23.4"
 platforms: [windows]
 readme: true
+docs_url: https://www.farmdash.one/agents
 description: >-
   Research broad DeFi markets and assess the limits of the evidence with ten FarmDash
   skills and a hosted MCP research connection. The portable package includes no executable.

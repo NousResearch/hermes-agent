@@ -1,0 +1,72 @@
+"""An auto-started gateway runs on PM's committed Python, never on the client's interpreter.
+
+A client on another Python (a pre-PM 3.11 shim after an update) spawned the daemon on its own
+``sys.executable``, so the daemon booted a dependency generation built for a different ABI and
+crash-looped while every client kept respawning it the same way (#144290).
+"""
+import json
+import sys
+import time
+
+import pytest
+
+
+def _recording_interpreter(path, witness):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\necho \"$0\" > {witness}\n", encoding="utf-8")
+    path.chmod(0o700)
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike  # stub interpreters record their path then exit; reaped below
+def test_unmanaged_daemon_boots_on_the_committed_python(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime_start as start
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "py"}}}), encoding="utf-8")
+    witness = tmp_path / "ran.txt"
+    _recording_interpreter(store / "py" / "bin" / "python3", witness)
+    client = tmp_path / "client-python"
+    _recording_interpreter(client, witness)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    monkeypatch.setattr(sys, "executable", str(client))
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+
+    child = start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 5)
+    try:
+        assert child.wait(timeout=10) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+    assert witness.read_text(encoding="utf-8").strip() == str(store / "py" / "bin" / "python3")
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.spawns_gateway_lookalike  # stub interpreters record their path then exit; reaped below
+def test_named_install_state_keeps_the_launchers_prepared_python(tmp_path, monkeypatch):
+    """A launcher that named an install state runs Hermes on an interpreter it prepared; under that
+    state bootstrap selects no recorded environment, so the bare store Python could not start."""
+    from hermes_cli import gateway_runtime_start as start
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "facts.json").write_text(json.dumps({"packages": {"python": {"entry": "py"}}}), encoding="utf-8")
+    witness = tmp_path / "ran.txt"
+    _recording_interpreter(store / "py" / "bin" / "python3", witness)
+    prepared = tmp_path / "prepared" / "bin" / "python"
+    _recording_interpreter(prepared, witness)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "named-state"))
+    monkeypatch.setattr(sys, "executable", str(prepared))
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+
+    child = start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 5)
+    try:
+        assert child.wait(timeout=10) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+    assert witness.read_text(encoding="utf-8").strip() == str(prepared)

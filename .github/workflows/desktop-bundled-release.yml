@@ -572,16 +572,40 @@ jobs:
             ${{ github.workspace }}/.cache/desktop-inputs/pnpm/store
           key: win32-assembly-v1-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
 
+      # Verified Authenticode signatures of loose payload binaries, keyed by
+      # unsigned bytes + signing policy (apps/desktop/scripts/payload-sign-cache.mjs).
+      # L1 uses Blacksmith/GitHub cache (content-addressed, saved only on new
+      # entries); L2 restores any entries evicted from L1 from R2.
       - name: Restore verified payload signatures
         id: payload-signatures
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.cache/electron-builder-payload-signatures
-          # Release runs save additions. Content and signing policy select entries.
-          key: payload-signatures-v1-${{ runner.os }}-${{ matrix.target.label }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: payload-signatures-v1-${{ matrix.target.label }}
           restore-keys: |
+            payload-signatures-v1-${{ matrix.target.label }}-
             payload-signatures-v1-${{ runner.os }}-${{ matrix.target.label }}-
-            payload-signatures-v1-${{ runner.os }}-
+
+      # The step holds the production R2 writer, so it runs only where the save
+      # may: never on a runner building an unreviewed commit or channel claim.
+      - name: Restore verified payload signatures from R2
+        if: ${{ inputs.skip-signed != true && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
+        shell: bash
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
+          python -m scripts.releases.signature_cache restore \
+            --target "${{ matrix.target.label }}" \
+            --dir "$GITHUB_WORKSPACE/.cache/electron-builder-payload-signatures" \
+            --best-effort
 
       # Downloadable artifacts (commit builds, candidates, published tags,
       # channels) must be Authenticode-signed. Without the Azure Trusted
@@ -669,13 +693,33 @@ jobs:
         working-directory: apps/desktop
         run: node node_modules/vitest/vitest.mjs run --project electron scripts/payload-sign-cache.test.mjs scripts/batch-sign-binaries.test.mjs
 
-      # Commit jobs share these steps but have read-only cache tokens.
+      # Commit/channel/disposable jobs never write to the shared signature caches.
+      # L1 saves only when this build added new entries; L2 uploads only the delta.
       - name: Save verified payload signatures
-        if: inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.')
+        if: ${{ success() && inputs.skip-signed != true && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && (inputs.upload_release == true || inputs.release-phase == 'candidate') && hashFiles('.cache/electron-builder-payload-signatures/**') != '' && steps.payload-signatures.outputs.cache-matched-key != format('payload-signatures-v1-{0}-{1}', matrix.target.label, hashFiles('.cache/electron-builder-payload-signatures/**')) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.cache/electron-builder-payload-signatures
-          key: ${{ steps.payload-signatures.outputs.cache-primary-key }}
+          key: payload-signatures-v1-${{ matrix.target.label }}-${{ hashFiles('.cache/electron-builder-payload-signatures/**') }}
+
+      - name: Save verified payload signatures to R2
+        if: ${{ success() && inputs.skip-signed != true && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && (inputs.upload_release == true || inputs.release-phase == 'candidate') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
+        shell: bash
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
+          python -m scripts.releases.signature_cache save \
+            --target "${{ matrix.target.label }}" \
+            --dir "$GITHUB_WORKSPACE/.cache/electron-builder-payload-signatures" \
+            --best-effort
 
       - name: Audit bundle architecture
         shell: bash
@@ -1217,6 +1261,26 @@ jobs:
           sudo pfctl -E
           sudo pfctl -a com.apple/hermes-no-quic -sr
 
+      # Holds the production R2 writer: trusted release builds only, like the save.
+      - name: Restore verified macOS payload signatures from R2
+        if: ${{ inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
+        shell: bash
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
+          python -m scripts.releases.signature_cache restore \
+            --target "${{ matrix.target.label }}" \
+            --dir "$GITHUB_WORKSPACE/.cache/mac-payload-signatures" \
+            --best-effort
+
       - name: Build and package
         shell: bash
         timeout-minutes: 330
@@ -1279,6 +1343,25 @@ jobs:
         with:
           path: ${{ github.workspace }}/.cache/mac-payload-signatures
           key: mac-signatures-v1-${{ matrix.target.label }}-${{ hashFiles('.cache/mac-payload-signatures/**') }}
+
+      - name: Save verified macOS payload signatures to R2
+        if: ${{ success() && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && (inputs.upload_release == true || inputs.release-phase == 'candidate') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
+        shell: bash
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
+          python -m scripts.releases.signature_cache save \
+            --target "${{ matrix.target.label }}" \
+            --dir "$GITHUB_WORKSPACE/.cache/mac-payload-signatures" \
+            --best-effort
 
       - name: Rename the feed yml per arch
         # A commit build has no feed (product identity channel null), so there is no yml to rename.
@@ -2051,8 +2134,17 @@ jobs:
               --commit "$RELEASE_COMMIT" \
               --name windows-universal --root apps/desktop/release --include '*.msixbundle'
           else
+            # The candidate manifest downloads metadata only, never these multi-GB bundles, so the
+            # per-arch bundles' uap13:AutoUpdate facts ride the handoff, bound to their digests.
+            # A commit claim feeds no channel, and a claimed payload older than the recorder has
+            # none to run (this checkout is the payload): both stage no verdict.
+            if [ -z "$HERMES_BUILD_COMMIT" ] && [ -f scripts/bundles/msix_autoupdate.py ]; then
+              python -m scripts.bundles.msix_autoupdate record --release-dir apps/desktop/release
+            fi
+            includes=(--include '*.msixbundle')
+            if [ -f apps/desktop/release/windows-autoupdate.json ]; then includes+=(--include windows-autoupdate.json); fi
             python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
-              --name windows-universal --root apps/desktop/release --include '*.msixbundle'
+              --name windows-universal --root apps/desktop/release "${includes[@]}"
           fi
 
       - name: Stage the stable win32-bundle receipt

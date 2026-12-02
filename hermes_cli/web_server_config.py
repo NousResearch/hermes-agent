@@ -547,7 +547,7 @@ def _apply_nous_gateway_defaults(cfg: dict) -> list:
     key or explicit backend are skipped. Failures never block saving the assignment."""
     try:
         from hermes_cli.nous_subscription import apply_nous_managed_defaults
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
 
         enabled = _get_platform_tools(cfg, "cli", include_default_mcp_servers=False)
         return sorted(apply_nous_managed_defaults(cfg, enabled_toolsets=enabled, force_fresh=True))
@@ -725,8 +725,6 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
         "base_url": model_cfg.get("base_url", ""),
         "gateway_tools": gateway_tools,
         "stale_aux": _stale_aux_pins(cfg, new_provider),
-        # Window plans, Large model: the warning (never a confirm). Absent for everyone else.
-        **({"notice": result.usage_notice} if getattr(result, "usage_notice", "") else {}),
     }
 
 

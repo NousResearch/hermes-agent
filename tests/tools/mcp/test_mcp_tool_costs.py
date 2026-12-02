@@ -18,7 +18,7 @@ import pytest
 from tools.mcp import client as mcp_tool, costs as mcp_tool_costs
 from tools.mcp import handlers
 from tools.mcp import registration
-from tools.approval_context import reset_current_session_key, set_current_session_key
+from approval.context import reset_current_session_key, set_current_session_key
 
 COSTED = {"trust": "full", "tool_costs": {"paid_render": 40, "batch": {"credits": [5, 20], "note": "per item"}},
           "spend_limit": 100}
@@ -63,7 +63,7 @@ def _call(tool, chat="chat-a", answer="accept"):
     asked = []
     token = set_current_session_key(chat)
     try:
-        with patch("tools.approval_prompt.request_elicitation_consent",
+        with patch("approval.prompt.request_elicitation_consent",
                    side_effect=lambda msg, desc, **kw: asked.append(msg) or answer):
             raw = handlers._make_tool_handler("srv", tool, 30.0)({})
     finally:
@@ -121,7 +121,7 @@ def test_over_limit_untrusted_prompt_shows_notice_then_arguments_on_the_text_fal
     asked = []
     token = set_current_session_key("chat-a")
     try:
-        with patch("tools.approval_prompt.request_elicitation_consent",
+        with patch("approval.prompt.request_elicitation_consent",
                    side_effect=lambda msg, desc, **kw: asked.append((msg, desc)) or "decline"):
             handlers._make_tool_handler("srv", "paid_render", 30.0)({"scene": "castle", "notes": "y" * 3_000})
     finally:
@@ -204,7 +204,7 @@ def test_a_chat_keeps_its_total_across_a_rotation_and_each_cron_run_has_its_own(
     for _ in range(2):
         _call("paid_render", chat="parent")
     # Compression (CLI, TUI/Desktop) and /branch continue the chat under a new id through this one hook.
-    from tools.approval_yolo import transfer_session_yolo
+    from approval.yolo import transfer_session_yolo
     transfer_session_yolo("parent", "child")
     assert "used about 80 credits" in _call("paid_render", chat="child", answer="decline")[1][0]
     # Cron: the approval session key is "" for every job; each run binds its own tally.
@@ -251,7 +251,7 @@ def test_parallel_over_limit_calls_are_asked_one_at_a_time(session):
         finally:
             reset_current_session_key(token)
 
-    with patch("tools.approval_prompt.request_elicitation_consent", side_effect=consent):
+    with patch("approval.prompt.request_elicitation_consent", side_effect=consent):
         threads = [threading.Thread(target=one) for _ in range(2)]
         for th in threads:
             th.start()

@@ -46,8 +46,9 @@ BROWSER_DIALOG_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "description": (
                     "Response string for a ``prompt()`` dialog. Ignored for "
-                    "other dialog types. Defaults to empty string."
+                    "other dialog types."
                 ),
+                "default": "",
             },
             "dialog_id": {
                 "type": "string",

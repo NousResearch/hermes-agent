@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator
 
 from hermes_cli._subprocess_compat import windows_hide_flags
-from tools.environments.ssh import SSHEnvironment
+from terminal_backends.ssh import SSHEnvironment
 
 
 class SshWorkspaceFsError(RuntimeError):

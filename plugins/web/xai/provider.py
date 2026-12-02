@@ -66,7 +66,7 @@ class XAIWebSearchProvider(BaseWebSearchProvider):
 
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
         try:
-            from tools.interrupt import is_interrupted
+            from tools.context import is_interrupted
             if is_interrupted():
                 return _fail("Interrupted")
         except Exception:

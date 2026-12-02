@@ -351,9 +351,18 @@ def test_lane_inputs_reach_the_workflows_they_configure():
     for name in ("acceptance", "publication", "complete"):
         gate_step = next(step for step in jobs[name]["steps"]
                          if "scripts.releases.stable gate" in step.get("run", ""))
-        assert gate_step["env"] == {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
-                                    "LANES": "${{ needs.admit.outputs.lanes }}",
-                                    "POLICY": "${{ needs.admit.outputs.policy }}"}
+        lanes = {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
+                 "LANES": "${{ needs.admit.outputs.lanes }}",
+                 "POLICY": "${{ needs.admit.outputs.policy }}"}
+        # acceptance and complete also name the claim so a stable gate can read its waivers
+        # (scripts/releases/waiver.py); publication reads none.
+        waivers = {"GH_TOKEN": "${{ github.token }}",
+                   "RELEASE_CLAIM_TAG": "${{ needs.admit.outputs.claim-tag }}",
+                   "RELEASE_COMMIT": "${{ needs.admit.outputs.commit }}"}
+        expected = lanes if name == "publication" else {**lanes, **waivers}
+        assert gate_step["env"] == expected, name
+        if name != "publication":  # the gate lists the run's jobs when a waiver is recorded
+            assert jobs[name]["permissions"].get("actions") == "read", name
         gated = gate_step["run"].split(" gate ", 1)[1].split()
         assert set(gated) <= set(direct_needs(jobs, name)), name
 
@@ -733,3 +742,28 @@ def test_sandbox_image_ignores_canary_completions_of_stable_release():
         },
     }
     assert not gate(build_if, {}, {}, github=canary_run)
+
+
+def test_only_test_jobs_that_nothing_but_the_gates_consumes_are_waivable():
+    """``release.py waive`` excuses a red only where no build, staging or publication job needs it."""
+    from scripts.releases import waiver
+
+    jobs = workflow("stable-release.yml")["jobs"]
+    gates = {name for name, job in jobs.items() if job.get("name") in waiver.GATES}
+    assert len(gates) == len(waiver.GATES)
+    for job_id, shown in waiver.WAIVABLE.items():
+        # GitHub prefixes a caller's jobs with its name, or its id when it has none.
+        assert jobs[job_id].get("name", job_id) == shown.name, job_id
+        assert lane_set.JOB_LANES[job_id] & lane_set._TEST_LANES, job_id
+        dependents = {name for name in jobs if job_id in direct_needs(jobs, name)}
+        assert dependents <= gates | {"track-canary-red"}, (job_id, dependents - gates)
+
+
+
+def test_every_release_gate_step_has_the_yaml_reader_a_waiver_needs():
+    """A gate reads waivers against the workflow graph (YAML); the release interpreter is bare."""
+    steps = [step.get("run", "") for job in workflow("stable-release.yml")["jobs"].values()
+             for step in job.get("steps", [])]
+    gates = [run for run in steps if "-m scripts.releases.stable gate" in run]
+    assert len(gates) >= 3
+    assert all("scripts.ci.python_packages ruamel.yaml==" in run for run in gates), gates

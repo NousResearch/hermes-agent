@@ -93,7 +93,7 @@ _VISION_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 # CPU-burst cap: a turn can fan out dozens of vision_analyze calls (base64 encode + Pillow
 # resize each) that would saturate every core and starve the shared event loop. Only the CPU
 # burst is capped (LLM calls stay concurrent), on a dedicated executor sized to usable cores.
-# Must be a threading primitive — each call runs via model_tools._run_async on a PER-THREAD
+# Must be a threading primitive — each call runs via tools.context.run_async on a PER-THREAD
 # loop, so an asyncio semaphore cannot coordinate; the default executor is shared with the
 # gateway/web server and is deliberately NOT used.
 def _detect_host_cpus() -> int:
@@ -644,7 +644,7 @@ async def _prepare_image(
     into immutable history would 400 on every resume. The crop runs BEFORE any downscale so the
     region keeps the full resolution budget. On error no temp file is left."""
     from tools.image_source import ImageResolutionError, ResolveContext, resolve_image_source
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if not host_feature_enabled("media_processing"):
         # Hosted: decoding, conversion and the temp file would all happen on this host.
         raise _ImagePrepError("Image processing is not available to a hosted agent.")
@@ -715,7 +715,7 @@ async def _vision_analyze_native(
     prepared: Optional[_PreparedImage] = None
     embedded = False
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         try:
@@ -856,7 +856,7 @@ async def _run_analysis(
         return json.dumps(result, indent=2, ensure_ascii=False)
 
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         logger.info("Analyzing %s: %s", kind, source[:60])
@@ -1082,7 +1082,7 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
         ImageResolutionError, ResolveContext, _is_local_terminal_backend, local_source_spelling,
         resolve_image_source,
     )
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if not host_feature_enabled("media_processing"):
         raise ValueError("Video processing is not available to a hosted agent.")  # it would cache here
     source = video_url.removeprefix("file://")

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from tools import process_manage_tool
-import tools.process_registry as pr
+import terminal_backends.process_registry as pr
 
 
 @pytest.fixture

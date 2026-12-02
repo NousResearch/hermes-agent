@@ -119,6 +119,9 @@ export const BOTS_RU: BotsMessages = {
   sections: GROUP_SURFACE_RU.sections,
   bot: {
     ...GROUP_SURFACE_RU.bot,
+    openReasonParked: name => `Бот «${name}» сейчас не запущен на этом компьютере. Попробуйте чуть позже.`,
+    openReasonUnreachable: 'Не удалось связаться с компьютером бота. Проверьте, включён ли он и подключён ли к сети.',
+    openReasonTimeout: name => `Бот «${name}» не успел ответить. Попробуйте ещё раз.`,
     editTitle: 'Изменить профиль',
     helpPromptPlaceholder: 'С чем должен помогать этот бот?',
     descriptionHint: 'Оставьте пустым, чтобы сгенерировать по имени и описанию бота.',
@@ -184,6 +187,9 @@ export const BOTS_RU: BotsMessages = {
   },
   screen: {
     ...GROUP_SURFACE_RU.screen,
+    holderAgent: 'Бот',
+    holderYou: 'Вы',
+    holderViewer: 'Наблюдатель',
     title: 'Экран',
     unsupportedTitle: 'На этом хосте нет экрана бота',
     unsupportedBody: 'Экраны ботов работают на хостах шлюза с Linux. Этот бот использует собственный дисплей хоста.',

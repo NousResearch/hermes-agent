@@ -20,6 +20,7 @@ import hashlib
 import html
 import http.client
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -367,7 +368,14 @@ class _R2StubHandler(BaseHTTPRequestHandler):
         if key in store:
             body, etag = store[key]
             headers = {**self.server.metadata.get(key, {}), "etag": etag}  # type: ignore[attr-defined]
-            if self.headers.get("Range"):
+            if range_header := self.headers.get("Range"):
+                match = re.fullmatch(r"bytes=(\d+)-(\d+)", range_header.strip())
+                if match:
+                    start, end = int(match.group(1)), int(match.group(2))
+                    end = min(end, len(body) - 1)
+                    headers["content-range"] = f"bytes {start}-{end}/{len(body)}"
+                    self._send(206, body[start:end + 1], headers)
+                    return
                 headers["content-range"] = f"bytes 0-0/{len(body)}"
                 self._send(206, body[:1], headers)
                 return
@@ -1164,3 +1172,717 @@ def test_time_budget_skips_put_object_retry_sleeps_it_cannot_cover(monkeypatch):
     assert raised.value.status == 503
     assert sleeps == []
     assert puts == ["PUT"]
+
+
+def test_ranged_download_reassembles_out_of_order_parts_with_signed_range_and_fresh_timestamps(
+    r2_server, tmp_path, monkeypatch
+):
+    from scripts.releases import r2_multipart
+
+    payload = os.urandom(3 * 1024 + 317)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/bundle.msix"
+    r2_server.store[key] = (payload, '"ranged"')
+
+    original_get = _R2StubHandler.do_GET
+    part2_arrived = threading.Event()
+    timestamps = iter(["20150830T125601Z", "20150830T125602Z", "20150830T125603Z", "20150830T125604Z"])
+    monkeypatch.setattr(r2, "amz_timestamp", lambda: next(timestamps))
+
+    def out_of_order_get(handler):
+        rng = handler.headers.get("Range", "")
+        if rng == "bytes=1024-2047":
+            part2_arrived.wait(timeout=5.0)
+        elif rng == "bytes=2048-3071":
+            part2_arrived.set()
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", out_of_order_get)
+    target = tmp_path / "signed.msix"
+    r2.download_object(
+        {"access_key_id": AKID, "secret_key": SECRET},
+        f"http://127.0.0.1:{r2_server.server_port}",
+        "hermes-releases",
+        key,
+        target,
+        NOW,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert part2_arrived.is_set()
+    get_requests = [hdrs for method, _, hdrs in r2_server.requests if method == "GET"]
+    assert len(get_requests) == 4
+    by_range = {hdrs["Range"]: hdrs for hdrs in get_requests}
+    assert set(by_range) == {
+        "bytes=0-1023",
+        "bytes=1024-2047",
+        "bytes=2048-3071",
+        f"bytes=3072-{len(payload) - 1}",
+    }
+    for hdrs in get_requests:
+        auth = hdrs["authorization"]
+        signed = auth.split("SignedHeaders=", 1)[1].split(",", 1)[0].split(";")
+        assert "range" in signed
+    # Chunk 0 attempt 1 keeps caller `now`; chunks 1..N-1 mint fresh timestamps.
+    assert by_range["bytes=0-1023"]["x-amz-date"] == NOW
+    for rng in ("bytes=1024-2047", "bytes=2048-3071", f"bytes=3072-{len(payload) - 1}"):
+        assert by_range[rng]["x-amz-date"] != NOW
+
+    # Public archive downloads share the same ranged 206 transport.
+    monkeypatch.setattr(_R2StubHandler, "do_GET", original_get)
+    r2_server.requests.clear()
+    public_target = tmp_path / "public.msix"
+    r2.download_public_object(
+        f"http://127.0.0.1:{r2_server.server_port}/hermes-releases",
+        key,
+        public_target,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=True,
+    )
+    assert public_target.read_bytes() == payload
+    pub_ranges = [hdrs.get("Range") for method, _, hdrs in r2_server.requests if method == "GET"]
+    assert len(pub_ranges) == 4 and all(pub_ranges)
+    assert r2_multipart.DOWNLOAD_PART_SIZE == 64 * 1024 * 1024
+
+
+def test_ranged_download_retries_single_failed_or_truncated_part_and_chunk0_timeout(
+    r2_server, tmp_path, monkeypatch
+):
+    payload = os.urandom(3 * 1024 + 500)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/retry.msix"
+    r2_server.store[key] = (payload, '"retry"')
+
+    original_get = _R2StubHandler.do_GET
+    counts: dict[str, int] = {}
+    lock = threading.Lock()
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    stamp_counter = [0]
+
+    def fresh_stamp():
+        with lock:
+            stamp_counter[0] += 1
+            return f"20150830T1256{stamp_counter[0]:02d}Z"
+
+    monkeypatch.setattr(r2, "amz_timestamp", fresh_stamp)
+
+    def flaky_parts(handler):
+        rng = handler.headers.get("Range", "")
+        with lock:
+            counts[rng] = counts.get(rng, 0) + 1
+            seen = counts[rng]
+        if rng == "bytes=1024-2047" and seen == 1:
+            handler._send(503, b"retry")
+            return
+        if rng == "bytes=2048-3071" and seen == 1:
+            # Valid 206 + Content-Range header, but truncated body (500 bytes instead of 1024).
+            handler._send(206, payload[2048:2548], {"content-range": f"bytes 2048-3071/{len(payload)}"})
+            return
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", flaky_parts)
+    target = tmp_path / "flaky.msix"
+    r2.download_object(
+        {"access_key_id": AKID, "secret_key": SECRET},
+        f"http://127.0.0.1:{r2_server.server_port}",
+        "hermes-releases",
+        key,
+        target,
+        NOW,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert counts["bytes=0-1023"] == 1
+    assert counts["bytes=1024-2047"] == 2
+    assert counts["bytes=2048-3071"] == 2
+    assert counts[f"bytes=3072-{len(payload) - 1}"] == 1
+
+    # Chunk-0 attempt 1 times out mid-body under its own per-attempt budget; attempt 2 gets a fresh budget.
+    big_payload = os.urandom(3 * 16384 + 500)
+    big_digest = hashlib.sha256(big_payload).hexdigest()
+    big_key = "releases/tag/v1.2.3/retry-chunk0.msix"
+    r2_server.store[big_key] = (big_payload, '"c0"')
+    chunk0_calls = [0]
+    clock = [1000.0]
+    monkeypatch.setattr(r2.time, "monotonic", lambda: clock[0])
+    # Attempt 1 must time out mid-body. The server sends the headers and half the body, then
+    # waits. The clock jumps past attempt 1's 90s part budget once the client has read 8 KiB,
+    # which is past the headers and into the body, and only then is the rest sent, so the next
+    # read observes the expired deadline with part of the body already written. (Jumping the
+    # clock in the handler raced: one read could take the headers and the whole body, and
+    # attempt 1 succeeded about 1 run in 5.)
+    client_read = threading.Event()
+    received = [0]
+    original_readinto = r2._BudgetedSocketReader.readinto
+
+    def readinto_then_expire(self, buffer):
+        from scripts.releases import r2_multipart
+
+        count = original_readinto(self, buffer)
+        received[0] += count or 0
+        if received[0] >= 8192 and not client_read.is_set():
+            clock[0] += r2_multipart.DOWNLOAD_PART_TIMEOUT + 5.0
+            client_read.set()
+        return count
+
+    monkeypatch.setattr(r2._BudgetedSocketReader, "readinto", readinto_then_expire)
+
+    def chunk0_timeout_once(handler):
+        rng = handler.headers.get("Range", "")
+        if rng == "bytes=0-16383":
+            chunk0_calls[0] += 1
+            if chunk0_calls[0] == 1:
+                handler.send_response(206)
+                handler.send_header("Content-Range", f"bytes 0-16383/{len(big_payload)}")
+                handler.send_header("Content-Length", "16384")
+                handler.end_headers()
+                try:
+                    handler.wfile.write(big_payload[:8192])
+                    handler.wfile.flush()
+                    assert client_read.wait(10)
+                    handler.wfile.write(big_payload[8192:16384])
+                    handler.wfile.flush()
+                except OSError:
+                    pass
+                return
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", chunk0_timeout_once)
+    target2 = tmp_path / "chunk0-retry.msix"
+    r2.download_object(
+        {"access_key_id": AKID, "secret_key": SECRET},
+        f"http://127.0.0.1:{r2_server.server_port}",
+        "hermes-releases",
+        big_key,
+        target2,
+        NOW,
+        expected_size=len(big_payload),
+        expected_sha256=big_digest,
+        part_size=16384,
+        ranged=True,
+    )
+    assert target2.read_bytes() == big_payload
+    assert chunk0_calls[0] == 2
+
+
+def test_ranged_download_chunk0_200_fallback_exits_part_budget(r2_server, tmp_path, monkeypatch):
+    from scripts.releases import r2_multipart
+
+    # Exceed io.BufferedReader's 8 KiB buffer so _BudgetedSocketReader.readinto() checks the fake clock mid-body.
+    payload = os.urandom(3 * 16384 + 123)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/fallback200.msix"
+    r2_server.store[key] = (payload, '"fb"')
+
+    clock = [5000.0]
+    monkeypatch.setattr(r2.time, "monotonic", lambda: clock[0])
+    seen_ranges = []
+
+    def ignore_range_get(handler):
+        seen_ranges.append(handler.headers.get("Range"))
+        if handler.headers.get("Range") is None:
+            # Advance fake clock past DOWNLOAD_PART_TIMEOUT during the un-ranged fallback read.
+            clock[0] += r2_multipart.DOWNLOAD_PART_TIMEOUT + 30.0
+        try:
+            handler._send(200, payload, {"etag": '"fb"'})
+        except OSError:
+            pass
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", ignore_range_get)
+    target = tmp_path / "fallback.msix"
+    # Outer budget of 600s still covers the fallback, whereas the per-part budget would abort it.
+    with r2.time_budget(600.0):
+        r2.download_public_object(
+            f"http://127.0.0.1:{r2_server.server_port}/hermes-releases",
+            key,
+            target,
+            expected_size=len(payload),
+            expected_sha256=digest,
+            part_size=16384,
+            ranged=True,
+        )
+    assert target.read_bytes() == payload
+    # Exactly one ranged probe (closed without body) followed by one un-ranged single GET.
+    assert seen_ranges == ["bytes=0-16383", None]
+
+
+def test_ranged_download_rejects_nonzero_200_and_mismatched_content_range(r2_server, tmp_path, monkeypatch):
+    payload = os.urandom(2 * 1024 + 100)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/badpart.msix"
+    r2_server.store[key] = (payload, '"bp"')
+    original_get = _R2StubHandler.do_GET
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+
+    target = tmp_path / "out" / "badpart.msix"
+    target.parent.mkdir()
+    target.write_bytes(b"existing good destination")
+
+    # Nonzero-offset 200 OK must be rejected immediately, never written at an offset.
+    def nonzero_200(handler):
+        if handler.headers.get("Range") == "bytes=1024-2047":
+            handler._send(200, payload)
+            return
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", nonzero_200)
+    with pytest.raises(r2.R2RequestError) as raised:
+        r2.download_public_object(
+            f"http://127.0.0.1:{r2_server.server_port}/hermes-releases",
+            key,
+            target,
+            expected_size=len(payload),
+            expected_sha256=digest,
+            part_size=1024,
+            ranged=True,
+        )
+    assert raised.value.status == 200
+    assert target.read_bytes() == b"existing good destination"
+    assert list(target.parent.iterdir()) == [target]
+
+    # Wrong Content-Range must fail without corrupting destination or leaking temp files.
+    def bad_content_range(handler):
+        if handler.headers.get("Range") == "bytes=1024-2047":
+            handler._send(206, payload[1024:2048], {"content-range": f"bytes 0-1023/{len(payload)}"})
+            return
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", bad_content_range)
+    with pytest.raises(ValueError, match="Content-Range"):
+        r2.download_public_object(
+            f"http://127.0.0.1:{r2_server.server_port}/hermes-releases",
+            key,
+            target,
+            expected_size=len(payload),
+            expected_sha256=digest,
+            part_size=1024,
+            ranged=True,
+        )
+    assert target.read_bytes() == b"existing good destination"
+    assert list(target.parent.iterdir()) == [target]
+
+
+def test_ranged_download_whole_object_corrupt_once_recovers_and_persistent_fails(r2_server, tmp_path, monkeypatch):
+    payload = os.urandom(2 * 1024 + 77)
+    corrupt = payload[:-1] + bytes([payload[-1] ^ 0xFF])
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/corrupt.msix"
+    r2_server.store[key] = (payload, '"ok"')
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+
+    lock = threading.Lock()
+    chunk0_seen = [0]
+
+    def corrupt_first_object(handler):
+        rng = handler.headers.get("Range", "")
+        with lock:
+            if rng == "bytes=0-1023":
+                chunk0_seen[0] += 1
+            attempt = chunk0_seen[0]
+        body = corrupt if attempt == 1 else payload
+        match = re.fullmatch(r"bytes=(\d+)-(\d+)", rng)
+        assert match is not None
+        start, end = int(match.group(1)), min(int(match.group(2)), len(body) - 1)
+        handler._send(206, body[start:end + 1], {"content-range": f"bytes {start}-{end}/{len(body)}"})
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", corrupt_first_object)
+    target = tmp_path / "dl" / "corrupt.msix"
+    target.parent.mkdir()
+    target.write_bytes(b"keep me")
+    r2.download_public_object(
+        f"http://127.0.0.1:{r2_server.server_port}/hermes-releases",
+        key,
+        target,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert chunk0_seen[0] == 2
+
+    # Persistent right-length corruption fails after 3 whole-object attempts, keeping existing destination intact.
+    r2_server.store[key] = (corrupt, '"bad"')
+    r2_server.requests.clear()
+    monkeypatch.undo()
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    target.write_bytes(b"keep me")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        r2.download_public_object(
+            f"http://127.0.0.1:{r2_server.server_port}/hermes-releases",
+            key,
+            target,
+            expected_size=len(payload),
+            expected_sha256=digest,
+            part_size=1024,
+            ranged=True,
+        )
+    assert sum(1 for m, _, h in r2_server.requests if m == "GET" and h.get("Range") == "bytes=0-1023") == 3
+    assert target.read_bytes() == b"keep me"
+    assert list(target.parent.iterdir()) == [target]
+
+
+def test_ranged_download_propagates_outer_time_budget_into_workers(tmp_path):
+    import time
+
+    payload = b"a" * 1024 + b"b" * 1024
+    digest = hashlib.sha256(payload).hexdigest()
+
+    def serve(conn, release):
+        req = b""
+        while b"\r\n\r\n" not in req:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            req += chunk
+        if b"Range: bytes=0-1023" in req or b"range: bytes=0-1023" in req:
+            header = (
+                f"HTTP/1.1 206 Partial Content\r\n"
+                f"Content-Range: bytes 0-1023/{len(payload)}\r\n"
+                f"Content-Length: 1024\r\n\r\n"
+            ).encode()
+            conn.sendall(header + payload[:1024])
+            return
+        # Worker chunk 1 trickles endlessly; only an outer time_budget propagated to workers stops it fast.
+        _trickle(
+            f"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1024-2047/{len(payload)}\r\n"
+            f"Content-Length: 1024\r\n\r\n".encode(),
+            seconds=10.0,
+        )(conn, release)
+
+    port, _accepted, close = _stalling_tcp_server(serve)
+    target = tmp_path / "budget" / "part.msix"
+    target.parent.mkdir()
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(0.5):
+            r2.download_public_object(
+                f"http://127.0.0.1:{port}/hermes-releases",
+                "releases/tag/v1.2.3/part.msix",
+                target,
+                expected_size=len(payload),
+                expected_sha256=digest,
+                part_size=1024,
+                ranged=True,
+            )
+        assert time.monotonic() - start < 5.0
+        assert not target.exists()
+        assert list(target.parent.iterdir()) == []
+    finally:
+        close()
+
+
+@pytest.mark.platforms("windows")
+def test_ranged_download_windows_ntfs_write_replace_and_cleanup(r2_server, tmp_path, monkeypatch):
+    payload = os.urandom(4 * 1024 + 511)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/win-ntfs.msix"
+    r2_server.store[key] = (payload, '"win"')
+
+    target = tmp_path / "win" / "win-ntfs.msix"
+    target.parent.mkdir()
+    target.write_bytes(b"prior ntfs file")
+    r2.download_object(
+        {"access_key_id": AKID, "secret_key": SECRET},
+        f"http://127.0.0.1:{r2_server.server_port}",
+        "hermes-releases",
+        key,
+        target,
+        NOW,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert list(target.parent.iterdir()) == [target]
+
+    # Forced mid-download failure on a worker must join threads and close handle before unlinking (no WinError 32).
+    original_get = _R2StubHandler.do_GET
+
+    def fail_part2(handler):
+        if handler.headers.get("Range") == "bytes=2048-3071":
+            handler._send(404, b"NoSuchKey")
+            return
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", fail_part2)
+    target.write_bytes(b"preserve on failure")
+    with pytest.raises(r2.R2RequestError):
+        r2.download_object(
+            {"access_key_id": AKID, "secret_key": SECRET},
+            f"http://127.0.0.1:{r2_server.server_port}",
+            "hermes-releases",
+            key,
+            target,
+            NOW,
+            expected_size=len(payload),
+            expected_sha256=digest,
+            part_size=1024,
+            ranged=True,
+        )
+    assert target.read_bytes() == b"preserve on failure"
+    assert list(target.parent.iterdir()) == [target]
+
+
+def test_download_default_single_stream_and_slot_pool_bounds_connections_and_honors_cancel(
+    r2_server, tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    from scripts.releases import r2_multipart
+
+    payload = os.urandom(4 * 1024 + 99)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/sem.msix"
+    r2_server.store[key] = (payload, '"sem"')
+
+    # Default download_object() stays single-stream even when expected_size > part_size.
+    single_target = tmp_path / "single.msix"
+    r2.download_object(
+        {"access_key_id": AKID, "secret_key": SECRET},
+        f"http://127.0.0.1:{r2_server.server_port}",
+        "hermes-releases",
+        key,
+        single_target,
+        NOW,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+    )
+    assert single_target.read_bytes() == payload
+    get_headers = [hdrs for m, _, hdrs in r2_server.requests if m == "GET"]
+    assert len(get_headers) == 1 and "Range" not in get_headers[0]
+
+    # Count client-side connection lifetimes (open -> close) so the assertion directly verifies
+    # that _RANGED_SLOTS covers every connection through conn.close() with no handler teardown race.
+    slot_pool = r2_multipart._RangedSlotPool(2)
+    monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", slot_pool)
+    original_connection = r2._connection
+    lock = threading.Lock()
+    open_conns = [0]
+    peak = [0]
+    hit_cap = threading.Event()
+
+    def tracked_connection(url, timeout):
+        conn = original_connection(url, timeout)
+        with lock:
+            open_conns[0] += 1
+            peak[0] = max(peak[0], open_conns[0])
+            if open_conns[0] == 2:
+                hit_cap.set()
+        orig_close = conn.close
+        closed = [False]
+
+        def tracked_close():
+            orig_close()
+            with lock:
+                if not closed[0]:
+                    closed[0] = True
+                    open_conns[0] -= 1
+
+        conn.close = tracked_close
+        return conn
+
+    original_get = _R2StubHandler.do_GET
+
+    def wait_for_cap(handler):
+        hit_cap.wait(timeout=2.0)
+        original_get(handler)
+
+    monkeypatch.setattr(r2, "_connection", tracked_connection)
+    monkeypatch.setattr(_R2StubHandler, "do_GET", wait_for_cap)
+    targets = [tmp_path / f"concurrent-{i}.msix" for i in range(3)]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [
+            pool.submit(
+                r2.download_public_object,
+                f"http://127.0.0.1:{r2_server.server_port}/hermes-releases",
+                key,
+                t,
+                expected_size=len(payload),
+                expected_sha256=digest,
+                part_size=1024,
+                ranged=True,
+            )
+            for t in targets
+        ]
+        for fut in futures:
+            fut.result()
+    assert all(t.read_bytes() == payload for t in targets)
+    assert peak[0] == 2 and open_conns[0] == 0
+
+    # A waiter blocked on occupied slots honors both an outer time_budget expiration and cancel.wake().
+    monkeypatch.setattr(_R2StubHandler, "do_GET", original_get)
+    monkeypatch.setattr(r2, "_connection", original_connection)
+    occupied = r2_multipart._RangedSlotPool(1)
+    monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", occupied)
+    holder_ready = threading.Event()
+    release_holder = threading.Event()
+
+    def hold_slot():
+        with occupied.slot():
+            holder_ready.set()
+            release_holder.wait(timeout=5.0)
+
+    holder = threading.Thread(target=hold_slot, daemon=True)
+    holder.start()
+    assert holder_ready.wait(timeout=2.0)
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(0.15):
+            r2.download_public_object(
+                f"http://127.0.0.1:{r2_server.server_port}/hermes-releases",
+                key,
+                tmp_path / "expired.msix",
+                expected_size=len(payload),
+                expected_sha256=digest,
+                part_size=1024,
+                ranged=True,
+            )
+        assert time.monotonic() - start < 2.0
+
+        cancel = threading.Event()
+        waiter_result: list[str] = []
+
+        def canceled_waiter():
+            try:
+                with occupied.slot(cancel):
+                    waiter_result.append("acquired")
+            except r2_multipart._DownloadCancelled:
+                waiter_result.append("cancelled")
+
+        waiter = threading.Thread(target=canceled_waiter, daemon=True)
+        waiter.start()
+        cancel.set()
+        occupied.wake()
+        waiter.join(timeout=2.0)
+        assert waiter_result == ["cancelled"]
+    finally:
+        release_holder.set()
+        holder.join(timeout=2.0)
+
+
+def test_failed_part_cancels_siblings_queued_behind_another_transfers_slots(monkeypatch):
+    import contextlib
+    import io
+    from scripts.releases import r2_multipart
+
+    pool = r2_multipart._RangedSlotPool(1)
+    monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", pool)
+    queued = threading.Event()
+    real_wait = pool._cond.wait
+
+    def wait(timeout=None):
+        queued.set()
+        return real_wait(timeout)
+
+    monkeypatch.setattr(pool._cond, "wait", wait)
+    real_fetch_part = r2_multipart._fetch_part
+
+    def fetch_part(*args, start, **kwargs):
+        if start == 1024:  # fails for good once its sibling is queued for a slot
+            assert queued.wait(timeout=5.0)
+            raise r2.R2RequestError("GET", "/hermes-releases/part.msix", 403)
+        return real_fetch_part(*args, start=start, **kwargs)
+
+    monkeypatch.setattr(r2_multipart, "_fetch_part", fetch_part)
+    outcome = []
+
+    def download():
+        try:
+            r2_multipart._download_remaining_parts(
+                "http://127.0.0.1:9/hermes-releases/part.msix", "/hermes-releases/part.msix",
+                io.BytesIO(), lambda *_args, **_kwargs: {},
+                expected_size=3072, part_size=1024, max_workers=2, parent_budget=None,
+                part_timeout=5.0, part_idle_timeout=5.0,
+            )
+        except r2.R2RequestError as error:
+            outcome.append(error.status)
+
+    worker = threading.Thread(target=download, daemon=True)
+    with contextlib.ExitStack() as other_transfer:
+        other_transfer.enter_context(pool.slot())  # an unrelated download holds every slot
+        worker.start()
+        worker.join(timeout=10.0)
+        finished_while_held = not worker.is_alive()
+    worker.join(timeout=10.0)
+    assert finished_while_held, "the queued sibling kept waiting after the download failed"
+    assert outcome == [403]
+
+
+@pytest.mark.parametrize("protocol", ["HTTP/1.0", "HTTP/1.1"])
+@pytest.mark.parametrize("fault", ["chunk0-200", "part-503-once"])
+def test_ranged_slot_outlives_every_socket_opened_under_it(r2_server, tmp_path, monkeypatch, protocol, fault):
+    import contextlib
+    from scripts.releases import r2_multipart
+
+    payload = os.urandom(3 * 1024 + 17)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/slot.msix"
+    r2_server.store[key] = (payload, '"slot"')
+    # An HTTP/1.0 answer hands its socket to the response; HTTP/1.1 keep-alive leaves it with conn.
+    monkeypatch.setattr(_R2StubHandler, "protocol_version", protocol)
+    original_get = _R2StubHandler.do_GET
+    faults = []
+
+    def faulty_get(handler):
+        requested = handler.headers.get("Range")
+        if fault == "chunk0-200" and requested == "bytes=0-1023":
+            handler._send(200, payload, {"etag": '"slot"'})  # the probe leaves this body unread
+            return
+        if fault == "part-503-once" and requested == "bytes=1024-2047" and not faults:
+            faults.append(requested)
+            handler._send(503, b"<Error><Code>SlowDown</Code></Error>")  # an unread error body
+            return
+        original_get(handler)
+
+    opened = threading.local()
+    left_open = []
+
+    class CheckedPool(r2_multipart._RangedSlotPool):
+        @contextlib.contextmanager
+        def slot(self, cancel=None):
+            with super().slot(cancel):
+                opened.sockets = []
+                try:
+                    yield
+                finally:
+                    # Checked in the holding thread, while its slot is still taken.
+                    left_open.extend(sock for sock in opened.sockets if sock.fileno() != -1)
+                    del opened.sockets
+
+    real_connection = r2._connection
+
+    def connection(url, timeout):
+        conn = real_connection(url, timeout)
+        real_connect = conn.connect
+
+        def connect():
+            real_connect()
+            if hasattr(opened, "sockets"):
+                opened.sockets.append(conn.sock)
+
+        conn.connect = connect
+        return conn
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", faulty_get)
+    monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", CheckedPool(6))
+    monkeypatch.setattr(r2, "_connection", connection)
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    target = tmp_path / "slot.msix"
+    r2.download_public_object(
+        f"http://127.0.0.1:{r2_server.server_port}/hermes-releases", key, target,
+        expected_size=len(payload), expected_sha256=digest, part_size=1024, ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert fault != "part-503-once" or faults
+    assert left_open == []

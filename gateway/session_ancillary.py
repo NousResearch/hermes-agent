@@ -79,7 +79,7 @@ async def show_tools(connection, ref, params):
     def build():
         import model_tools
         from agent.skill_utils import parse_config_string_list
-        from toolsets import session_disabled_toolsets
+        from tools.toolsets import session_disabled_toolsets
         with owner_scope(authority):
             if agent is not None:
                 enabled, disabled = getattr(agent, 'enabled_toolsets', None), getattr(agent, 'disabled_toolsets', None)
@@ -401,7 +401,7 @@ def _session_servers(authority, sid, ready):
     import json
     from gateway.session_policy import restore_policy
     from gateway.session_persistence import authority_persistence
-    from hermes_cli.tools_config import enabled_mcp_server_names
+    from tools.toolsets import enabled_mcp_server_names
     policy = restore_policy(authority_persistence(authority).bindings.receipt(sid).policy)
     return sorted(set(policy.toolsets) & enabled_mcp_server_names(json.loads(policy.config_json)) & set(ready))
 

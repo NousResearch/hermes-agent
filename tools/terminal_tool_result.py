@@ -186,7 +186,7 @@ def _redact_spill_file(path, total_chars, command) -> list[tuple[str, Any]]:
         return []
     try:
         from agent.redact import redact_terminal_output
-        from tools.ansi_strip import strip_ansi
+        from utils.text import strip_ansi
         from utils.spill_safety import write_text_exclusive
         raw_spill = Path(path).read_text(encoding="utf-8-sig", errors="replace")
         # lstat-checked unlink + exclusive create: the redacted copy can't
@@ -244,7 +244,7 @@ def finalize_foreground_result(
     # redact secrets; redact_terminal_output is command-aware (env-dump
     # commands get the KEY=value pass, source/config dumps skip it).
     from agent.redact import redact_terminal_output
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
     output = strip_ansi(output)
     # For source/config dumps (MAX_TOKENS=100, "apiKey": "x" fixtures, postgresql:// f-string templates) the
     # ENV/JSON/template passes are skipped to avoid false positives (code_file=True). But for env-dump

@@ -398,6 +398,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 
 | Old module | Module now |
 |---|---|
+| `tools.ansi_strip` | `utils.text` |
 | `tools.approval_detection` | `approval.detection.patterns` |
 | `tools.approval_floors` | `approval.floors` |
 | `tools.approval_prompt` | `approval.prompt` |
@@ -420,6 +421,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.environments.path_utils` | `terminal_backends.path_utils` |
 | `tools.environments.remote_common` | `terminal_backends.remote_common` |
 | `tools.file_tools_paths` | `terminal_backends.workspace_paths` |
+| `tools.hook_output_spill` | `agent.hook_output_spill` |
 | `tools.interrupt` | `tools.context` |
 | `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
 | `tools.mcp_tool` | `tools.mcp.client` |
@@ -428,6 +430,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.mcp_tool_handlers` | `tools.mcp.handlers` |
 | `tools.mcp_tool_schema` | `tools.mcp.schema` |
 | `tools.mcp_tool_scope` | `tools.mcp.scope` |
+| `tools.path_security` | `utils.path_safety` |
 | `tools.process_registry` | `terminal_backends.process_registry` |
 | `tools.process_registry_awaiting` | `agent.completion_notices.awaiting` |
 | `tools.send_message_targets` | `gateway.outbound.targets` |
@@ -436,6 +439,8 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.terminal_tool_lifecycle` | `terminal_backends.lifecycle` |
 | `tools.thread_context` | `tools.context` |
 | `tools.threat_patterns` | `approval.threat_patterns` |
+| `tools.tool_search` | `tools.deferral` |
+| `tools.tool_search_validation` | `tools.deferral` |
 | `tools.transcription_cloud` | `speech.transcription.cloud` |
 | `tools.transcription_tools` | `speech.transcription.transcriber` |
 | `tools.tts_text_normalize` | `speech.synthesis.text_normalize` |
@@ -443,8 +448,15 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.voice_live` | `speech.voice.live` |
 | `tools.voice_mode` | `speech.voice.mode` |
 | `tools.voice_mode_transcript` | `speech.voice_mode_transcript` |
+| `toolsets` | `tools.toolsets` |
 
-These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module names follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
+Some names moved out of a module that stays. Pinned catalog plugins import them from the old module, so it still gives them:
+
+| Name | Old module | Module now |
+|---|---|---|
+| `_platform_default_toolset` | `hermes_cli.tools_config` | `tools.toolsets` |
+
+These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module and name spellings follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
 
 #### Core PRs that break a pinned catalog plugin
 

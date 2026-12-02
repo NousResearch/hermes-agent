@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) عدد غير صالح {value} — استخدم /undo أو /undo N."
     removes_last_exchange: "سيزيل هذا آخر تبادل بين المستخدم والمساعد من السجل."
     removes_last_turns: "سيزيل هذا آخر {count} أدوار للمستخدم من السجل."
+  viewer_turn:
+    continued_on: "── تابع على {surface} ──"
+    continued_elsewhere: "── تابع في مكان آخر ──"
   resume:
     tool_calls_one: "[{count} استدعاء أداة: {names}]"
     tool_calls_other: "[{count} استدعاءات أدوات: {names}]"

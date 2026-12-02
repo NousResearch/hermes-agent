@@ -12,7 +12,7 @@ Primary files:
 
 - `tools/registry.py`
 - `model_tools.py`
-- `toolsets.py`
+- `tools/toolsets.py`
 - `tools/terminal_tool.py`
 - `terminal_backends/*`
 

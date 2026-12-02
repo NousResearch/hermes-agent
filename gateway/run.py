@@ -960,7 +960,7 @@ def _warm_turn_machinery_sync() -> int:
     enabled_toolsets = None
     try:
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
 
         enabled_toolsets = sorted(_get_platform_tools(load_config_readonly(), "cli"))
     except Exception:
@@ -972,7 +972,7 @@ def _warm_turn_machinery_sync() -> int:
     if not isinstance(agent_cfg, dict) or agent_cfg.get("environment_probe", True):
         # The resolver owns remote-backend omission, the single worker, its cache and the bounded
         # wait; calling it here is what the first prompt build would otherwise do on the hot path.
-        from tools.env_probe import get_environment_probe_line
+        from agent.environment_probe import get_environment_probe_line
 
         get_environment_probe_line()
     try:

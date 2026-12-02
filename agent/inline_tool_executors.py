@@ -413,7 +413,7 @@ def pre_registry_route(function_name: str, agent: Any = None) -> Optional[str]:
     runs, so a registration under such a name never runs its own handler there."""
     from model_tools import _AGENT_LOOP_TOOLS, _LEGACY_TOOL_ALIASES
     from tools.connectors import is_connector_name
-    from tools.tool_search import is_bridge_tool
+    from tools.deferral import is_bridge_tool
 
     if function_name in _LEGACY_TOOL_ALIASES:
         return "alias"

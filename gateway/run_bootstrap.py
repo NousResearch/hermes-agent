@@ -847,7 +847,7 @@ def _start_gateway_early_environment_probe() -> None:
         agent_cfg = load_config_readonly().get("agent")
         if isinstance(agent_cfg, dict) and not agent_cfg.get("environment_probe", True):
             return
-        from tools.env_probe import warm_environment_probe_async
+        from agent.environment_probe import warm_environment_probe_async
         warm_environment_probe_async()
     except Exception:
         logger.debug("early environment probe did not start", exc_info=True)

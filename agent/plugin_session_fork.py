@@ -451,7 +451,7 @@ def _called_tool(tc: dict) -> Optional[str]:
     """The tool a call runs: its own name, or a ``tool_call`` carrier's single target (the only
     form the executor unwraps; the dispatch guard then checks the target, never the bridge)."""
     from tools.tool_search_catalog import TOOL_CALL_NAME
-    from tools.tool_search_validation import normalize_tool_call_entries
+    from tools.deferral import normalize_tool_call_entries
 
     fn = tc.get("function") or {}
     name = fn.get("name")

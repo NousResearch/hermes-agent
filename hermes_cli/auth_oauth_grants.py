@@ -26,6 +26,19 @@ logger = logging.getLogger("hermes_cli.auth")
 # it through the ``read_credential_pool`` root fallback.
 SINGLE_USE_REFRESH_POOL_PROVIDERS = frozenset({"anthropic", "openai-codex", "xai-oauth", "nous"})
 
+
+def uses_single_use_refresh_grants(provider: str) -> bool:
+    """A built-in single-use-refresh provider, or a plugin profile declaring ``single_use_refresh_token``."""
+    if provider in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+        return True
+    try:
+        from providers import get_provider_profile
+
+        return bool(getattr(get_provider_profile(provider), "single_use_refresh_token", False))
+    except Exception:
+        logger.debug("Could not read provider profile for %s", provider, exc_info=True)
+        return False
+
 # Singleton credential files holding the same single-use grants outside ``auth.json``. Copying one
 # into a profile re-seeds a forked pool row on the profile's next ``load_pool()``.
 SINGLE_USE_OAUTH_SINGLETON_FILES = (".anthropic_oauth.json",)
@@ -78,7 +91,10 @@ def merge_snapshot_auth_preserving_live_single_use_grants(
     snapshot_pool = restored.get("credential_pool")
     live_pool = live_store.get("credential_pool")
 
-    for provider_id in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+    pooled = {*(live_pool if isinstance(live_pool, dict) else ()),
+              *(snapshot_pool if isinstance(snapshot_pool, dict) else ())}
+    plugin_ids = {p for p in pooled if p not in SINGLE_USE_REFRESH_POOL_PROVIDERS and uses_single_use_refresh_grants(p)}
+    for provider_id in (*SINGLE_USE_REFRESH_POOL_PROVIDERS, *sorted(plugin_ids)):
         live_rows = live_pool.get(provider_id) if isinstance(live_pool, dict) else None
         if not isinstance(live_rows, list):
             live_rows = []
@@ -255,8 +271,7 @@ def strip_cloned_single_use_oauth_grants(profile_dir: Path) -> dict[str, Any]:
     if isinstance(pool, dict):
         for provider_id in list(pool):
             entries = pool.get(provider_id)
-            if (provider_id not in SINGLE_USE_REFRESH_POOL_PROVIDERS
-                    or not isinstance(entries, list)):
+            if not isinstance(entries, list) or not uses_single_use_refresh_grants(provider_id):
                 continue
             kept = [e for e in entries if not _is_forkable_pool_row(provider_id, e)]
             if len(kept) != len(entries):
@@ -503,7 +518,7 @@ def heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[dict[str, 
     ``{"adopted", "stripped_ids", "files", "providers_block"}`` when something healed, else None.
     Never raises.
     """
-    if provider_id not in SINGLE_USE_REFRESH_POOL_PROVIDERS:
+    if not uses_single_use_refresh_grants(provider_id):
         return None
     try:
         return _heal_forked_single_use_oauth_grants(provider_id)

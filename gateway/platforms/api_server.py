@@ -2178,7 +2178,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         from gateway.run import (
             _checkpoint_agent_kwargs, _current_max_iterations, _resolve_runtime_agent_kwargs,
             _resolve_gateway_model, _load_gateway_config, GatewayRunner)
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         # Choose the credential source before resolving auth: an unrelated default may be unavailable.
         session_override = (None if confirmed_runtime_lock else
                             self._session_model_override_for(gateway_session_key or session_id))
@@ -2395,9 +2395,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         try:
             from hermes_cli.config import load_config
             from hermes_cli.tools_config import (
-                _get_effective_configurable_toolsets, _get_platform_tools, _toolset_has_keys,
-                get_nous_subscription_features)
-            from toolsets import resolve_toolset
+                _get_effective_configurable_toolsets, _toolset_has_keys, get_nous_subscription_features)
+            from tools.toolsets import _get_platform_tools
+            from tools.toolsets import resolve_toolset
             config = load_config()
             enabled_toolsets = _get_platform_tools(config, "api_server", include_default_mcp_servers=False)
             features = get_nous_subscription_features(config)

@@ -738,7 +738,7 @@ def _post_workspace_parts(agent: Any) -> list[str]:
     parts: list[str] = []
     if getattr(agent, "_environment_probe", True):
         try:
-            from tools.env_probe import get_environment_probe_line
+            from agent.environment_probe import get_environment_probe_line
             parts.append(get_environment_probe_line())
         except Exception:
             pass  # Probe failure must never block prompt build.

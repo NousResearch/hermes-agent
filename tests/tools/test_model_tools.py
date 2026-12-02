@@ -407,7 +407,7 @@ class TestDisabledToolsetsPlatformBundle:
         Asserted at the toolset-resolution layer, not get_tool_definitions:
         web_search's check_fn (Tavily key) filters it from the final schema in
         CI, so membership is the correct layer to pin the fix."""
-        from toolsets import resolve_toolset
+        from tools.toolsets import resolve_toolset
 
         browser_tools = set(resolve_toolset("browser"))
         assert "web_search" not in browser_tools, (
@@ -423,7 +423,7 @@ class TestDisabledToolsetsPlatformBundle:
 
     def test_bundle_non_core_tools_unknown_falls_back(self):
         """An unknown/garbage bundle name falls back to full resolution (best effort)."""
-        from toolsets import bundle_non_core_tools
+        from tools.toolsets import bundle_non_core_tools
         # A non-existent bundle resolves to an empty set (no tools), not a crash.
         assert bundle_non_core_tools("hermes-does-not-exist") == set()
 
@@ -494,7 +494,7 @@ class TestBridgeDispatch:
         assert result.get("error")
 
     def test_tool_call_rejects_out_of_scope_and_unwraps_in_scope(self):
-        import tools.tool_search as ts
+        import tools.deferral as ts
         with patch("model_tools.get_tool_definitions", return_value=[]), \
              patch.object(ts, "resolve_underlying_call", return_value=("mcp_x", {"a": 1}, None)), \
              patch.object(ts, "scoped_deferrable_names", return_value=frozenset()):
@@ -578,7 +578,7 @@ def test_terminal_steers_file_work_only_to_tools_the_session_has(toolsets, steer
 def test_terminal_keeps_shell_route_with_partial_file_tools(monkeypatch, missing):
     """Missing any one file tool keeps the shell as the file route (all four or no steer)."""
     from model_tools import get_tool_definitions
-    from toolsets import TOOLSETS
+    from tools.toolsets import TOOLSETS
 
     monkeypatch.setitem(TOOLSETS, "omit_one", {"tools": [missing]})
     defs = get_tool_definitions(enabled_toolsets=["terminal", "file", "code_execution"],

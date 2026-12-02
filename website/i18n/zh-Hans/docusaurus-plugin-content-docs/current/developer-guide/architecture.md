@@ -55,7 +55,6 @@ hermes-agent/
 ├── run_agent.py              # AIAgent — 核心对话循环（大文件）
 ├── cli.py                    # HermesCLI — 交互式终端 UI（大文件）
 ├── model_tools.py            # 工具发现、schema 收集、分发
-├── toolsets.py               # 工具分组与平台预设
 ├── persistence/              # 存储契约；persistence/sqlite/ 是带 FTS5 的 SQLite 会话/状态后端
 ├── persistence_assembly.py   # open_persistence()：打开 profile 存储的唯一入口
 ├── hermes_constants.py       # HERMES_HOME、感知 profile 的路径

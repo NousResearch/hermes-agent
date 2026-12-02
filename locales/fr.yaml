@@ -2711,6 +2711,9 @@ cli:
     invalid_count: "(._.) Nombre invalide {value} — utilisez /undo ou /undo N."
     removes_last_exchange: "Ceci supprime le dernier échange utilisateur/assistant de l'historique."
     removes_last_turns: "Ceci supprime les {count} derniers tours utilisateur de l'historique."
+  viewer_turn:
+    continued_on: "── suite sur {surface} ──"
+    continued_elsewhere: "── suite ailleurs ──"
   resume:
     tool_calls_one: "[{count} appel d'outil : {names}]"
     tool_calls_other: "[{count} appels d'outil : {names}]"

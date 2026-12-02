@@ -46,7 +46,7 @@ def _policy_tools(policy, config):
     the policy's toolsets minus the configured, platform-gated and one-shot disabled ones."""
     import model_tools
     from agent.skill_utils import parse_config_string_list
-    from toolsets import session_disabled_toolsets, session_platform_tool_drops
+    from tools.toolsets import session_disabled_toolsets, session_platform_tool_drops
     enabled = list(policy.current_toolsets(config))
     disabled = session_disabled_toolsets(
         parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) or None, policy.platform,
@@ -81,7 +81,7 @@ def _cli_startup_notices(enabled):
             current_terminal_backend, filter_to_enabled_toolsets, tool_availability_warning_lines)
         from model_tools import check_tool_availability
         from tools.terminal_tool import terminal_backend_unavailable_reason
-        from toolsets import resolve_toolset
+        from tools.toolsets import resolve_toolset
         _, unavailable = check_tool_availability()
         unavailable = filter_to_enabled_toolsets(unavailable, enabled or [], resolve_toolset)
         notices["tool_availability_warnings"] = tool_availability_warning_lines(

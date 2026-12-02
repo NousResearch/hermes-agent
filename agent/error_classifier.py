@@ -1180,7 +1180,9 @@ def classify_api_error(
 def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]:
     """Shape facts only the auxiliary client reads: ``transport`` (timeout | connection, also behind a 502),
     ``statusless_structured`` (an SSE error after HTTP 200), ``hook_declines_fallback`` (a hook's
-    ``should_fallback=False``), and for built-in verdicts ``quota_exhausted`` and ``route_rejects_model``."""
+    ``should_fallback=False``), and for built-in verdicts ``quota_exhausted`` and ``route_rejects_model``.
+    ``hook_declines_rotation`` (a hook's explicit ``should_rotate_credential=False``) is read by the main
+    loop: built-in verdicts leave that hint unset on paths the pool still rotates, so only a hook can veto."""
     extra: dict[str, Any] = {}
     reason = verdict["reason"]
     if isinstance(c.error, TimeoutError) or "Timeout" in c.error_type or "timed out" in c.msg:
@@ -1194,6 +1196,8 @@ def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]
     if isinstance(err, str) and err.strip() or isinstance(err, dict) and any(err.get(k) for k in ("type", "code", "message")):
         extra["statusless_structured"] = True
     if hooked:
+        if verdict.get("should_rotate_credential") is False:
+            extra["hook_declines_rotation"] = True
         return {**extra, "hook_declines_fallback": True} if verdict.get("should_fallback") is False else extra
     # An upstream's quota behind a healthy aggregator key (OpenRouter's wrapper), or quota wording in a
     # policy refusal, benches nothing.

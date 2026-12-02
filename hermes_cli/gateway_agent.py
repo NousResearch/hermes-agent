@@ -142,6 +142,9 @@ class GatewayAgent:
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
+        # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
+        # from frames this agent reads between or ahead of its own turns.
+        self.viewer_turn_callback = None
         self.suppress_status_output = False
         self._print_fn = None
         # Inert private attributes main's CLI writes (CALLMAP §3.2).
@@ -787,6 +790,7 @@ class GatewayAgent:
                 params = self._submit_params(user_message, persist_user_message, turn_author)
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
+                self._state().mark_own(params["submission_id"])
                 receipt = self.connection.call("prompt.submit", **{**params, "session_id": turn.session_id})
             except CallStopped:  # main moved on (a later turn, /new, Ctrl-C's bound) before the submit
                 self._give_back_turn_route()  # nothing was sent: the pick is still owed
@@ -844,6 +848,17 @@ class GatewayAgent:
             params = frame.get("params") if isinstance(frame, dict) else None
             if isinstance(params, dict) and params.get("session_id") == self.session_id:
                 missed_start(self._state(), params)
+                self._paint_viewer_turn(params)
+
+    def _paint_viewer_turn(self, params):
+        """Another surface's turn read inside this agent's own turn: after the terminal printed its prompt."""
+        from hermes_cli.gateway_tools_notify import viewer_turn_event
+        event = viewer_turn_event(self._state(), params, behind_own=True)
+        if event is not None and self.viewer_turn_callback is not None and not self.suppress_status_output:
+            try:
+                self.viewer_turn_callback(event)
+            except Exception:  # health: allow BLE001 -- a paint failure must never drop this agent's own turn
+                logger.debug("painting another surface's turn failed", exc_info=True)
 
     def _generation_done(self):
         self._generation = None
@@ -910,6 +925,7 @@ class GatewayAgent:
             if self._admission and admission and admission != self._admission:
                 from hermes_cli.gateway_tools_notify import missed_start
                 missed_start(self._state(), params)  # a /queue turn run ahead of this one: painted after it
+                self._paint_viewer_turn(params)  # another surface's turn run ahead of this one: painted now
                 continue
             if params.get("execution_generation") is not None:
                 self._generation = params["execution_generation"]

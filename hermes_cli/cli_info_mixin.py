@@ -1060,7 +1060,7 @@ class CLIInfoMixin:
         try:
             from tools.mcp.lifecycle import shutdown_mcp_servers
             from tools.mcp.discovery import discover_mcp_tools
-            from tools.mcp_tool_agent import reprobe_tool_availability
+            from agent.tool_snapshot import reprobe_tool_availability
             from tools.mcp.client import _servers, _lock
             with _lock:
                 old_servers = set(_servers.keys())
@@ -1092,7 +1092,7 @@ class CLIInfoMixin:
             # gateway reload / late-binding paths (name-diff, thread-safe, additive-preserving so
             # memory-provider and context-engine tools survive the rebuild).
             if self.agent is not None:
-                from tools.mcp_tool_agent import refresh_agent_mcp_tools
+                from agent.tool_snapshot import refresh_agent_mcp_tools
                 # Pick up servers ENABLED in config this session: enabled_toolsets was resolved at
                 # startup, so merge now-connected names in (unless `all`/`*` is pinned) so a
                 # freshly-added server isn't filtered out. Mirrors startup (see __init__).

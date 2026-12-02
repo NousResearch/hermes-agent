@@ -1190,14 +1190,16 @@ def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> No
 
 
 @contextlib.contextmanager
-def _best_effort_backfill(version: int, swallow: type[Exception] = sqlite3.OperationalError):
-    """Suppress *swallow* from a best-effort backfill, except a SQLite lock error: the chain stamps
-    ``schema_version`` at its end, so a swallowed lock error dropped the backfill for good. Re-raised,
-    it sends the open into ``_connect_and_init_with_lock_patience``'s bounded retry before the stamp."""
+def _best_effort_backfill(version: int, *, stamps: bool, swallow: type[Exception] = sqlite3.OperationalError):
+    """Suppress *swallow* from a best-effort backfill. A SQLite lock error is re-raised only when this
+    open *stamps* ``schema_version``: a swallowed one would drop the backfill for good, so it goes to
+    ``_connect_and_init_with_lock_patience``'s bounded retry before the stamp. Without FTS5 the version
+    never advances and the gate reruns the backfill on the next open, so a lock only defers it; raising
+    there failed the whole open once a sibling writer outlasted the retry budget."""
     try:
         yield
     except swallow as exc:
-        if isinstance(exc, sqlite3.OperationalError) and is_sqlite_lock_error(exc):
+        if stamps and isinstance(exc, sqlite3.OperationalError) and is_sqlite_lock_error(exc):
             raise
         logger.debug("v%d data migration skipped: %s", version, exc)
 
@@ -1215,7 +1217,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     # only for source archaeology; unreachable while SCHEMA_VERSION >= 23.
     if current_version < 16:
         # v16: tag delegate subagent rows so pickers stay clean after parent deletes orphan them.
-        with _best_effort_backfill(16):
+        with _best_effort_backfill(16, stamps=fts5_available):
             cursor.execute(
                 "UPDATE sessions SET model_config = json_set("
                 "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "
@@ -1237,11 +1239,11 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
         # v18: best-effort gateway metadata backfill from sessions.json.
         # Backfill display_name / origin_json / expiry_finalized from sessions.json so pre-migration
         # gateway sessions are discoverable from state.db without the JSON index. See #9006.
-        with _best_effort_backfill(18, swallow=Exception):
+        with _best_effort_backfill(18, stamps=fts5_available, swallow=Exception):
             _backfill_gateway_metadata_from_sessions_json(holder, cursor)
     if current_version < 20:
         # v20: seed session_model_usage from sessions aggregates (OR IGNORE: newer rows win).
-        with _best_effort_backfill(20):
+        with _best_effort_backfill(20, stamps=fts5_available):
             cursor.execute(_SESSION_MODEL_USAGE_V20_SEED_SQL)
     if current_version < 22:
         _migrate_v22_session_model_usage(holder, cursor)
@@ -1263,7 +1265,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
         # Skip compression continuations of subagent rows: a misrouted child resumed as the chat wrote
         # its continuation as source='subagent' without the marker, and it must stay a continuation.
         # json_valid: one malformed model_config would make json_set raise and drop the whole UPDATE.
-        with _best_effort_backfill(33):
+        with _best_effort_backfill(33, stamps=fts5_available):
             cursor.execute(
                 "UPDATE sessions SET model_config = json_set("
                 "COALESCE(model_config, '{}'), '$._delegate_from', parent_session_id) "

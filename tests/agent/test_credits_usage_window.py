@@ -1133,7 +1133,7 @@ class TestBlockedResponseCapture:
         error.response = SimpleNamespace(headers=h, status_code=status)
         seen = []
         with patch.object(agent, "_capture_credits", lambda r, **kw: seen.append((r, kw))), \
-                patch("tools.interpreter_shutdown.interpreter_shutting_down", return_value=True):
+                patch("agent.interpreter_shutdown.interpreter_shutting_down", return_value=True):
             verdict = handle_api_error(
                 agent, api_error=error, _retry=None, thinking_spinner=None, messages=[], api_messages=[],
                 api_kwargs={}, system_message="", active_system_prompt="", conversation_history=[],

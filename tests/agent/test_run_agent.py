@@ -1145,7 +1145,7 @@ class TestTaskCompletionGuidance:
 class TestEnvironmentProbeIntegration:
     """Tests for the local Python toolchain probe wiring (config.yaml
     ``agent.environment_probe``).  The probe itself is unit-tested in
-    tests/tools/test_env_probe.py; this class confirms it lands in the
+    tests/agent/test_environment_probe.py; this class confirms it lands in the
     system prompt when enabled and stays out when disabled."""
 
     def _make_agent(self, model="anthropic/claude-opus-4.8",
@@ -1178,7 +1178,7 @@ class TestEnvironmentProbeIntegration:
 
     def test_probe_appears_when_problem_detected(self, monkeypatch):
         """When the probe finds something off, the line lands in the prompt."""
-        from tools import env_probe
+        from agent import environment_probe as env_probe
         env_probe._reset_cache_for_tests()
         monkeypatch.setattr(env_probe, "_python_version_of",
                             lambda b: {"python3": "3.11.15"}.get(b))
@@ -1195,7 +1195,7 @@ class TestEnvironmentProbeIntegration:
 
     def test_probe_silent_on_clean_env(self, monkeypatch):
         """Clean environment → probe emits nothing → no line in prompt."""
-        from tools import env_probe
+        from agent import environment_probe as env_probe
         env_probe._reset_cache_for_tests()
         monkeypatch.setattr(env_probe, "_python_version_of",
                             lambda b: "3.13.3" if b == "python3" else None)
@@ -1210,7 +1210,7 @@ class TestEnvironmentProbeIntegration:
 
     def test_probe_disabled_by_config(self, monkeypatch):
         """Even with detectable problems, the probe stays out when disabled."""
-        from tools import env_probe
+        from agent import environment_probe as env_probe
         env_probe._reset_cache_for_tests()
         monkeypatch.setattr(env_probe, "_python_version_of",
                             lambda b: {"python3": "3.11.15"}.get(b))
@@ -1920,7 +1920,7 @@ class TestConcurrentToolExecution:
         mock_msg = _mock_assistant_msg(content="", tool_calls=[tc1, tc2])
         messages = []
 
-        with patch("tools.daemon_pool.DaemonThreadPoolExecutor", ShutdownExecutor):
+        with patch("agent.daemon_pool.DaemonThreadPoolExecutor", ShutdownExecutor):
             agent._execute_tool_calls_concurrent(mock_msg, messages, "task-1")
 
         assert len(messages) == 2

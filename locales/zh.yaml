@@ -2450,6 +2450,9 @@ cli:
     invalid_count: "(._.) 无效的数量 {value}——请使用 /undo 或 /undo N。"
     removes_last_exchange: "这将从历史中删除最近一轮用户/助手对话。"
     removes_last_turns: "这将从历史中删除最近 {count} 个用户回合。"
+  viewer_turn:
+    continued_on: "── 在 {surface} 继续 ──"
+    continued_elsewhere: "── 在其他地方继续 ──"
   resume:
     tool_calls_one: "[{count} 次工具调用：{names}]"
     tool_calls_other: "[{count} 次工具调用：{names}]"

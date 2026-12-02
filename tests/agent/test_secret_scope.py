@@ -570,7 +570,7 @@ class TestSecretScopeAcrossExecutorThreads:
     """
 
     def test_scoped_read_works_in_daemon_pool_worker(self, monkeypatch):
-        from tools.daemon_pool import DaemonThreadPoolExecutor
+        from agent.daemon_pool import DaemonThreadPoolExecutor
 
         monkeypatch.setenv("SURPLUS_API_KEY", "env-key")
         ss.set_multiplex_active(True)

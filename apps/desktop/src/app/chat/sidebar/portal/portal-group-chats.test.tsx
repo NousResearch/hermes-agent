@@ -217,3 +217,31 @@ describe('rooms seen under an agent that was active earlier', () => {
     expect(listed()).toBe('none')
   })
 })
+
+it('marks canonical group timestamps in the hover-swapped meta slot beside the action button', () => {
+  const updatedAt = Date.now() - 29 * 86400 * 1000
+  vi.mocked(useGatewayGroupRooms).mockReturnValue([
+    {
+      binding: { connectionId: 'local', profile: 'default', roomId: 'r-age', roomName: 'Hermes, developer' },
+      key: 'canonical:local:default:r-age',
+      members: [],
+      name: 'Hermes, developer',
+      room: { room_id: 'r-age', name: 'Hermes, developer', members: [] },
+      updatedAt
+    }
+  ])
+
+  const { container } = render(
+    <RootTooltipProvider>
+      <GroupChats />
+    </RootTooltipProvider>
+  )
+  const item = container.querySelector<HTMLElement>('.portal-session-item[data-actions]')
+  const row = item?.querySelector<HTMLElement>("[data-slot='canonical-group-row']")
+  const meta = item?.querySelector<HTMLElement>("[data-slot='canonical-group-meta']")
+  const action = item?.querySelector<HTMLElement>('.portal-row-action')
+
+  expect(row).toBeTruthy()
+  expect(meta?.textContent).toContain('29d')
+  expect(action).toBeTruthy()
+})

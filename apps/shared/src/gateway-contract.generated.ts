@@ -125,6 +125,7 @@ export interface PlanUsageGauge {
 export interface SubscriptionStateResult {
   ok: boolean
   logged_in: boolean
+  paid_plan?: boolean | null
   is_admin?: boolean | null
   can_change_plan?: boolean | null
   org_name?: string | null
@@ -772,7 +773,7 @@ export interface SharedMetricsDesktopFeatureUseParams {
 export interface OkResult {
   ok?: boolean
 }
-/** ``kind`` notice_dismissed|error_toast|renderer_crash|backend_disconnect|slow_frame; ``detail`` a closed code-defined word for that kind (notice id, error category, crash reason, drop reason, frame duration bucket), never message text. */
+/** A Desktop friction kind and its code-defined detail (e.g. limit_card_shown / free_plan_limit). Both are checked against the shared metrics vocabulary; never send message text. */
 export interface SharedMetricsDesktopFrictionParams {
   profile?: string | null
   kind: string
@@ -6118,7 +6119,7 @@ export interface BillingBlock {
   message: string
   unverified?: boolean | null
 }
-/** ``agent/error_surface.py::_surface`` — advisory {layer, code, retryable} (+ identity, + auth hint, + ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a usage-window plan's limit). */
+/** ``agent/error_surface.py::_surface`` — advisory {layer, code, retryable} (+ identity, + auth hint, + ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a usage-window plan's limit, or ``org_id`` and an external ``billing_url`` on ``free_plan_limit``). */
 export interface ErrorSurface {
   layer: string
   code: string
@@ -6126,6 +6127,8 @@ export interface ErrorSurface {
   provider?: string | null
   model?: string | null
   resets_at?: number | null
+  billing_url?: string | null
+  org_id?: string | null
   usage_limit?: UsageLimit | null
   [key: string]: unknown
 }

@@ -565,7 +565,7 @@ describe('ChatSidebar messaging owners', () => {
     expect(titlesIn(telegramGroups()[1])).toEqual(['work-1', 'work-2'])
     expect(screen.queryByRole('button', { name: /^Load \d+ more$/ })).toBeNull()
 
-    fireEvent.click(within(telegramGroups()[0]).getByRole('button', { name: 'Hide default sessions' }))
+    fireEvent.click(within(telegramGroups()[0]).getByRole('button', { name: 'Hide Hermes sessions' }))
 
     expect(screen.queryByText('default-1')).toBeNull()
     expect(screen.getByText('desk')).toBeTruthy()

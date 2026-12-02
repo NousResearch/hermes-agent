@@ -392,6 +392,8 @@ def _(rid, params: dict) -> dict:
     _name, profile_dir, err = _resolve_profile(rid, params)
     if err is not None:
         return err
+    if _lazy("hermes_cli.config_backend", "user_config_ignored")():  # before SOUL.md or profile.yaml
+        return _err(rid, 5064, str(_lazy("hermes_cli.config_backend", "ConfigIgnoredError")()))
     applied = {}
     if isinstance(params.get("ui_meta"), dict):
         _configure_ui_meta(profile_dir, params, applied)

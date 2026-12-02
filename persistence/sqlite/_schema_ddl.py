@@ -131,6 +131,13 @@ LOCAL_LINEAGE_LEN_EXPR = (
     f"(CASE WHEN key GLOB '{POLICY_PREFIX}*' AND json_valid(value) "
     "THEN json_array_length(value, '$.lineage') END)"
 )
+LOCAL_POLICY_GLOB_LITERAL = f"'{POLICY_PREFIX}*'"
+
+
+def local_policy_target_expr(value_col: str = 'value') -> str:
+    """Routed target of a local-policy receipt; idx_state_meta_local_policy_target is built from it."""
+    return f"(CASE WHEN json_valid({value_col}) THEN json_extract({value_col}, '$.entry.session_id') END)"
+
 
 SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -468,6 +475,13 @@ CREATE INDEX IF NOT EXISTS idx_messages_assistant_calls_by_session
 -- tens of KB) to find the handful with a lineage; on a large store that is tens to hundreds
 -- of MB per call.
 CREATE INDEX IF NOT EXISTS idx_state_meta_local_lineage ON state_meta({LOCAL_LINEAGE_LEN_EXPR});
+-- Local-policy target lookups (live_listing_facts, session_current_segments,
+-- retire_local_receipts, and the boot scan local_receipt_ids). Each gateway.local_policy.v1:* receipt embeds a
+-- tens-of-KB config/skills snapshot; this partial index carries the key and the routed target,
+-- so those lookups never read the receipt blob or JSON-parse it.
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_policy_target
+    ON state_meta(key, {local_policy_target_expr()})
+    WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL};
 CREATE INDEX IF NOT EXISTS idx_compression_locks_expires ON compression_locks(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_turn_leases_expires ON session_turn_leases(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usage(session_id);

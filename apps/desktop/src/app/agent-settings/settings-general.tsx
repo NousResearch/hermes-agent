@@ -5,6 +5,8 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { CodeEditor } from '@/components/chat/code-editor'
 import { PageLoader } from '@/components/page-loader'
+import { AgentOrb } from '@/components/ui/agent-orb'
+import { AgentOrbPicker } from '@/components/ui/agent-orb-picker'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { ErrorState } from '@/components/ui/error-state'
@@ -12,9 +14,14 @@ import { PathText } from '@/components/ui/path-text'
 import { Switch } from '@/components/ui/switch'
 import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { PORTAL_AGENT_HUES, portalAgentSwatch } from '@/lib/portal-profile-color'
+import { PORTAL_AGENT_MASKS, portalAgentSwatch } from '@/lib/portal-profile-color'
 import { PROFILE_SWATCHES, resolveProfileColor } from '@/lib/profile-color'
-import { $profileColors, setProfileColor } from '@/store/profile'
+import {
+  $portalAgentAvatars,
+  resolvePortalAgentAvatar,
+  setPortalAgentAvatar
+} from '@/store/portal-agent-avatar'
+import { $profileColors, normalizeProfileKey, setProfileColor } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { ListRow, ToggleRow } from '../settings/primitives'
@@ -117,7 +124,7 @@ export function AgentGeneralSettings({
         <ListRow
           action={
             redesign ? (
-              <PortalColorSwatches isDefault={profile.is_default} label={g.colorSwatch} profile={owner.profile} />
+              <PortalColorSwatches label={g.colorSwatch} profile={owner.profile} />
             ) : (
               <AgentColorSwatches label={g.colorSwatch} profile={owner.profile} />
             )
@@ -125,6 +132,7 @@ export function AgentGeneralSettings({
           description={g.colorDescription}
           title={g.color}
         />
+        {redesign ? <PortalAvatarRow label={g.colorSwatch} profile={owner.profile} /> : null}
       </AgentSettingsGroup>
       {profile.path && (
         <AgentSettingsGroup title={g.profile}>
@@ -312,33 +320,69 @@ interface AgentColorSwatchesProps {
   label: string
 }
 
-interface PortalColorSwatchesProps extends AgentColorSwatchesProps {
-  isDefault: boolean
-}
-
-/** The stored colour for a picked primary: the classic swatch that snaps back to it, so a pick
- *  reads the same in both shells and the stored value stays one classic understands. */
-const storedSwatch = (hue: string) => PROFILE_SWATCHES.find(swatch => portalAgentSwatch(swatch).hue === hue)
-
-/** Figma's five primaries (895:9675), the current one ringed. The default agent always wears the
- *  brand colour, so it offers no other. */
-function PortalColorSwatches({ profile, label, isDefault }: PortalColorSwatchesProps) {
+/** Figma's eight cyanotype theme color masks (17032:1351) with HADESK-233 light-mode contrast. */
+function PortalColorSwatches({ profile, label }: AgentColorSwatchesProps) {
   const colors = useStore($profileColors)
-  const current = portalAgentSwatch(resolveProfileColor(profile, colors)).hue
+  const key = normalizeProfileKey(profile)
+  const current = portalAgentSwatch(colors[key] ?? resolveProfileColor(profile, colors)).id
 
   return (
     <div aria-label={label} className="agent-color-swatches" data-variant="portal" role="group">
-      {PORTAL_AGENT_HUES.map((hue, index) => (
+      {PORTAL_AGENT_MASKS.map(mask => (
         <button
-          aria-label={`${label} ${index + 1}`}
-          aria-pressed={hue === current}
-          disabled={isDefault && hue !== current}
-          key={hue}
-          onClick={() => setProfileColor(profile, storedSwatch(hue) ?? hue)}
-          style={{ color: hue }}
+          aria-label={`${label}: ${mask.label}`}
+          aria-pressed={mask.id === current}
+          key={mask.id}
+          onClick={() => setProfileColor(profile, mask.hue)}
+          style={{ color: mask.token }}
           type="button"
         />
       ))}
+    </div>
+  )
+}
+
+/** Redesign artwork orb selector inside Agent Settings → General → Identity (HADESK-232). */
+function PortalAvatarRow({ profile, label }: AgentColorSwatchesProps) {
+  const storedAvatars = useStore($portalAgentAvatars)
+  const colors = useStore($profileColors)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const resolved = resolvePortalAgentAvatar(profile, storedAvatars, colors)
+
+  return (
+    <div className="agent-avatar-setting">
+      <ListRow
+        action={
+          <div className="agent-avatar-setting-actions">
+            <AgentOrb profile={profile} size={36} />
+            <Button
+              aria-expanded={pickerOpen}
+              onClick={() => setPickerOpen(open => !open)}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {pickerOpen ? 'Done' : 'Choose artwork'}
+            </Button>
+          </div>
+        }
+        description="Pick one of 256 cyanotype artworks and mask mode for this agent."
+        title="Artwork"
+      />
+      {pickerOpen ? (
+        <div className="agent-avatar-picker-panel">
+          <AgentOrbPicker
+            color={resolved.mask.hue}
+            colorLabel={label}
+            index={resolved.index}
+            inverted={resolved.inverted}
+            onColor={hue => setProfileColor(profile, hue)}
+            onIndex={index => setPortalAgentAvatar(profile, { image: null, index })}
+            onInverted={inverted => setPortalAgentAvatar(profile, { image: null, inverted })}
+            profile={profile}
+          />
+        </div>
+      ) : null}
     </div>
   )
 }

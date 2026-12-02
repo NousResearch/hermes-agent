@@ -5,16 +5,17 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ErrorState } from '@/components/ui/error-state'
-import { FigmaAgentIcon } from '@/components/ui/figma-agent-icon'
 import { SearchField } from '@/components/ui/search-field'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
-import { resolveProfileColor } from '@/lib/profile-color'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import { refreshFleetRoster } from '@/store/fleet-roster'
-import { $profileColors, $profiles, refreshProfiles } from '@/store/profile'
+import { $profiles, refreshProfiles } from '@/store/profile'
 
 import { useFleetRoster } from '../chat/sidebar/use-fleet-roster'
 import { type SimplifiedAgent, useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
@@ -30,6 +31,7 @@ import {
 import { Panel, PanelEmpty, PanelHeader } from '../overlays/panel'
 import { SETTINGS_ROUTE } from '../routes'
 
+import { isDefaultAgent } from './default-agent'
 import { $lastViewedAgent, agentMachine, agentPageHref, pickLandingAgent } from './landing'
 import { NewAgentButton } from './new-agent-button'
 
@@ -57,16 +59,24 @@ function useEmptyRosterLoad(empty: boolean) {
   }
 }
 
-/** The roster every Agents surface lists, with which row is the gateway's default agent. */
+/** The roster every Agents surface lists, with which row is the default agent. */
 function useAgentRoster() {
   const profiles = useStore($profiles)
+  const defaultRoute = useStore($defaultProfileRoute)
+  const registry = useStore($connectionsRegistry)
   useFleetRoster(true)
   const { agents, owner } = useSimplifiedAgents([])
-  const defaultProfile = profiles.find(item => item.is_default)?.name
+  const fallbackMachine = registry?.primary ?? owner
+
+  const fallbackProfile =
+    agentMachine(fallbackMachine) === agentMachine(owner)
+      ? profiles.find(item => item.is_default)?.name
+      : 'default'
+
   const load = useEmptyRosterLoad(agents.length === 0)
 
   const isDefault = (agent: SimplifiedAgent) =>
-    agent.profile === defaultProfile && agentMachine(agent.connectionId) === agentMachine(owner)
+    isDefaultAgent(agent, defaultRoute, { connectionId: fallbackMachine, profile: fallbackProfile })
 
   return { agents, isDefault, ...load }
 }
@@ -114,7 +124,6 @@ function AgentRows({ agents, isDefault, selected }: AgentRowsProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const { search } = useLocation()
-  const colors = useStore($profileColors)
 
   return (
     <PageSidebarList>
@@ -126,7 +135,7 @@ function AgentRows({ agents, isDefault, selected }: AgentRowsProps) {
           key={agent.id}
           onClick={() => navigate(agentTabHref(agent, search))}
         >
-          <FigmaAgentIcon color={resolveProfileColor(agent.profile, colors)} variant="subtle" />
+          <AgentOrb profile={agent.profile} size={24} />
           <span className="min-w-0 flex-1 truncate">{agent.label}</span>
           {isDefault(agent) && <span className="agent-management-default">{t.profiles.defaultBadge}</span>}
         </PageSidebarRow>

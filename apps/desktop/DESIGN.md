@@ -715,6 +715,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-orange-ink-dark` | `#ff9a52` | ″ |  |
 | `--portal-raw-yellow` | `#f2f200` | ″ |  |
 | `--portal-raw-yellow-ink-light` | `#666000` | ″ |  |
+| `--portal-raw-orb-yellow-light` | `#9e7400` | ″ |  |
 | `--portal-raw-green-deep` | `#086b36` | ″ |  |
 | `--portal-raw-green-ink-dark` | `#3fd68a` | ″ |  |
 | `--portal-raw-cyan` | `#00f2f2` | ″ |  |
@@ -884,6 +885,15 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-stroke-checkbox-hover` | `color-mix(in srgb, var(--ui-base) 45%, transparent)` | ″ |  |
 | `--portal-surface-card-inline` | `color-mix(in srgb, var(--ui-base) 5%, var(--ui-chat-surface-background))` | `color-mix(in srgb, var(--ui-base) 2%, var(--ui-chat-surface-background))` |  |
 | `--portal-sidebar-panel-background` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-raw-blue) 70%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 98%, transparent)` | The chat sidebar, side tool panels and page navs (Panel 16292:18203): white .02 / black .85 / blue .70, about 96% opaque, so the art still reads through. |
+| `--portal-orb-mask-blue` | `var(--portal-raw-blue)` | ″ | Agent orb cyanotype duotone masks (Figma Artwork 17032:1351). |
+| `--portal-orb-mask-violet` | `var(--portal-raw-violet)` | ″ |  |
+| `--portal-orb-mask-pink` | `var(--portal-raw-pink)` | ″ |  |
+| `--portal-orb-mask-red` | `var(--portal-raw-red)` | ″ |  |
+| `--portal-orb-mask-orange` | `var(--portal-raw-orange-deep)` | ″ |  |
+| `--portal-orb-mask-yellow` | `var(--portal-raw-yellow)` | `var(--portal-raw-orb-yellow-light)` | High-contrast light-mode orb masks & swatches for yellow, green, and cyan (HADESK-233). |
+| `--portal-orb-mask-green` | `var(--portal-raw-green)` | `var(--portal-raw-badge-green)` |  |
+| `--portal-orb-mask-cyan` | `var(--portal-raw-cyan)` | `var(--portal-raw-cyan-ink-light)` |  |
+| `--portal-orb-ring` | `var(--portal-stroke-hairline)` | ″ |  |
 
 #### Type (`type.css`)
 
@@ -968,7 +978,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-column-conversation-gutter` | `1rem` | ″ |  |
 | `--portal-composer-inset` | `1.25rem` | ″ | `(max-width: 639.98px)`: `var(--portal-space-compact)`. |
 | `--portal-column-landing` | `40rem` | ″ | The 640 column: the landing's composer before the first message (16292:14822), and what stands on the stage in its place (the splashes, the held exchange, the offers over the composer). |
-| `--portal-tool-panel-width` | `26.25rem` | ″ | The developer tool panel's default width (Files, Terminal, Review and Browser share one width, redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. |
+| `--portal-tool-panel-width` | `23.75rem` | ″ | The developer tool panel's default width (Files, Terminal, Review and Browser share one width, redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. |
 | `--page-content-inset` | `1.5rem` | ″ | The least a page's column keeps clear of its stage's sides, when the stage is narrower than the column. `(max-width: 639.98px)`: `1rem`. |
 | `--portal-scroll-edge-fade` | `1.5rem` | ″ | How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). |
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |
@@ -1169,7 +1179,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-agent-gap` | `0.75rem` | ″ |  |
 | `--portal-sidebar-agent-action-gap` | `0.25rem` | ″ |  |
 | `--portal-sidebar-agent-avatar` | `2rem` | ″ |  |
-| `--portal-sidebar-agent-avatar-radius` | `var(--portal-radius-surface)` | ″ |  |
+| `--portal-sidebar-agent-avatar-radius` | `var(--portal-radius-round)` | ″ |  |
 | `--portal-sidebar-agent-shadow` | `0 1px 4px var(--portal-raw-shadow-20)` | `0 0 transparent` |  |
 | `--portal-sidebar-agent-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 60%, var(--portal-raw-brand-30)) )` | `color-mix( in srgb, var(--portal-raw-blue) 10%, color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent) )` |  |
 | `--portal-sidebar-agent-fill-open` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 40%, var(--portal-raw-blue)) )` | `var(--portal-sidebar-agent-fill)` |  |

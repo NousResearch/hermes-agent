@@ -6,9 +6,11 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import type { MessagingPlatformsResponse } from '@/hermes'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $settingsScopeOverride } from '@/store/settings-scope'
+import type { ProfileInfo } from '@/types/hermes'
 
 import { openSession } from '../open-session'
 
@@ -40,7 +42,9 @@ afterEach(() => {
   cleanup()
   $apiRequestScope.set({ profile: null, connectionId: null })
   $activeGatewayProfile.set('default')
+  $defaultProfileRoute.set(null)
   $fleetRoster.set(null)
+  $profiles.set([])
   $settingsScopeOverride.set(null)
   queryData.sessions = []
   queryData.messaging = undefined
@@ -136,3 +140,46 @@ it.each([
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.getByRole('button', { name: /Telegram/ }).textContent).toContain(expected)
 })
+
+it.each(['local', null] as const)(
+  'shows the Default agent header role for the saved default agent instead of the root profile (connectionId=%s)',
+  connectionId => {
+    $apiRequestScope.set({ profile: 'analyst', connectionId: 'local' })
+    $profiles.set([
+      {
+        name: 'default',
+        path: '/t/default',
+        has_env: false,
+        is_default: true,
+        model: null,
+        provider: null,
+        skill_count: 0
+      },
+      {
+        name: 'analyst',
+        path: '/t/analyst',
+        has_env: false,
+        is_default: false,
+        model: null,
+        provider: null,
+        skill_count: 0
+      }
+    ] as ProfileInfo[])
+    $defaultProfileRoute.set({ connectionId, profile: 'analyst' })
+
+    const view = render(
+      <MemoryRouter initialEntries={['/settings?agentProfile=analyst&connection=local']}>
+        <AgentSettingsView onClose={vi.fn()} owner={{ connectionId: 'local', profile: 'analyst' }} />
+      </MemoryRouter>
+    )
+
+    expect(view.container.querySelector('.agent-management-role')?.textContent).toBe('Default agent')
+
+    view.rerender(
+      <MemoryRouter initialEntries={['/settings?agentProfile=default&connection=local']}>
+        <AgentSettingsView onClose={vi.fn()} owner={{ connectionId: 'local', profile: 'default' }} />
+      </MemoryRouter>
+    )
+    expect(view.container.querySelector('.agent-management-role')).toBeNull()
+  }
+)

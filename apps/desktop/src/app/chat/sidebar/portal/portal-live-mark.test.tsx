@@ -103,6 +103,7 @@ describe('collapsed sidebar containers surface live work', () => {
               <PortalAgentProjects
                 agent={STUDIO_AGENT}
                 allAgentSessionIds={['proj-running']}
+                gatewayOpen
                 owner={{ connectionId: 'studio', profile: 'default' }}
                 projects={[project]}
                 renderChats={() => null}
@@ -280,6 +281,7 @@ describe('a folded header and the chat rows inside it', () => {
             <PortalAgentProjects
               agent={STUDIO_AGENT}
               allAgentSessionIds={['parity-chat']}
+              gatewayOpen
               owner={{ connectionId: 'studio', profile: 'default' }}
               projects={[project]}
               renderChats={() => null}

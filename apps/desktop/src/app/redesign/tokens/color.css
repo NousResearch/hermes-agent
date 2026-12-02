@@ -284,6 +284,16 @@
     var(--portal-raw-pure-white) 2%,
     color-mix(in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-raw-blue) 70%, transparent))
   );
+  /* Agent orb cyanotype duotone masks (Figma Artwork 17032:1351). */
+  --portal-orb-mask-blue: var(--portal-raw-blue);
+  --portal-orb-mask-violet: var(--portal-raw-violet);
+  --portal-orb-mask-pink: var(--portal-raw-pink);
+  --portal-orb-mask-red: var(--portal-raw-red);
+  --portal-orb-mask-orange: var(--portal-raw-orange-deep);
+  --portal-orb-mask-yellow: var(--portal-raw-yellow);
+  --portal-orb-mask-green: var(--portal-raw-green);
+  --portal-orb-mask-cyan: var(--portal-raw-cyan);
+  --portal-orb-ring: var(--portal-stroke-hairline);
 }
 
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */
@@ -359,6 +369,10 @@
   --portal-status-error-ink: var(--portal-raw-danger);
   --portal-text-danger: var(--portal-raw-danger);
   --portal-surface-card-inline: color-mix(in srgb, var(--ui-base) 2%, var(--ui-chat-surface-background));
+  /* High-contrast light-mode orb masks & swatches for yellow, green, and cyan (HADESK-233). */
+  --portal-orb-mask-yellow: var(--portal-raw-orb-yellow-light);
+  --portal-orb-mask-green: var(--portal-raw-badge-green);
+  --portal-orb-mask-cyan: var(--portal-raw-cyan-ink-light);
 }
 
 /* Window Glass (macOS default): the native material shows only on the canvas — the rails and the

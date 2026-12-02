@@ -169,3 +169,18 @@ it('reads no Screen for an agent whose card is folded', () => {
 
   expect(screen.queryByTestId('screen-row')).toBeNull()
 })
+
+it('HADESK-234: shows Loading… instead of No chats yet while a secondary gateway is hydrating its sessions', async () => {
+  const { clearSecondaryConnectionsHydrating, markSecondaryConnectionsHydrating } = await import(
+    '@/store/gateway-kept-routes'
+  )
+  markSecondaryConnectionsHydrating(['lab'])
+
+  try {
+    mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
+    expect(screen.getByText('Loading…')).toBeTruthy()
+    expect(screen.getAllByText('No chats yet')).toHaveLength(1)
+  } finally {
+    clearSecondaryConnectionsHydrating()
+  }
+})

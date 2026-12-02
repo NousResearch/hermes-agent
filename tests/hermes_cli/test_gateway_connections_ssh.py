@@ -175,6 +175,18 @@ def test_a_real_refused_connection_raises_unreachable(tmp_path, monkeypatch):
     assert exc.value.kind == "unreachable"
 
 
+@pytest.mark.platforms("posix")
+def test_open_lets_ssh_finish_a_handshake_that_runs_past_its_own_connect_timeout(tmp_path):
+    # OpenSSH for Windows 8.1 finishes the handshake about a second after ConnectTimeout (#145431).
+    # This ssh has no master yet, and its dial succeeds 0.5 s past ConnectTimeout.
+    ssh = tmp_path / "ssh"
+    ssh.write_text('#!/bin/sh\ncase "$1" in -O) exit 255 ;; esac\nsleep 2.5\n')
+    ssh.chmod(0o755)
+    conn = SshConnection(_endpoint(control_path=str(tmp_path / "c" / "s.sock")),
+                         ssh_binary=str(ssh), connect_timeout_s=2)
+    conn.open()
+
+
 class socket_port:
     def __enter__(self) -> int:
         import socket

@@ -1,11 +1,8 @@
-"""Configured ``oauth.scope`` wins over discovery, Google's root-slash issuer, and forced login.
+"""Configured ``oauth.scope`` wins over the SDK's scope selection.
 
 #93719 / #101467: the SDK replaces ``client_metadata.scope`` with the 401 challenge scope or the server's
 whole ``scopes_supported`` before every authorization (and unions 403 step-up challenges into it), so a
 read-only ``oauth.scope`` still asked Google's Gmail MCP for ``https://mail.google.com/`` and ``gmail.send``.
-#137289: Google's protected-resource metadata advertises ``https://accounts.google.com/`` while its metadata
-document names ``https://accounts.google.com``; and its MCP servers answer ``initialize``/``tools/list``
-anonymously, so ``hermes mcp login`` never started the browser flow (#89412).
 """
 from __future__ import annotations
 
@@ -116,35 +113,3 @@ async def test_step_up_beyond_configured_scope_fails_closed(tmp_path, monkeypatc
     from mcp.client.auth.exceptions import OAuthFlowError
     with pytest.raises(OAuthFlowError, match="outside the configured oauth.scope"):
         await _flow(tmp_path, monkeypatch, stepup_scope=f"{G}gmail.send", requests=2)
-
-
-def test_root_slash_equivalence_is_narrow():
-    from tools.mcp.oauth_provider import issuer_differs_only_by_root_slash as eq
-    assert eq("https://accounts.google.com", "https://accounts.google.com/")
-    assert not eq("https://accounts.google.com", "https://accounts.google.com")          # equal: SDK path
-    assert not eq("https://accounts.google.com", "https://accounts.google.com.evil/")
-    assert not eq("https://as.example/tenant", "https://as.example/tenant/")             # path: exact check
-    assert not eq("http://accounts.google.com", "http://accounts.google.com/")           # https only
-
-
-def test_login_forces_authorization_after_anonymous_probe(monkeypatch, tmp_path):
-    """`hermes mcp login` with a pre-registered client drives the grant when tools/list was public."""
-    import contextlib
-    import io
-    from unittest.mock import AsyncMock, MagicMock
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import hermes_cli.mcp_config as mc
-
-    provider = MagicMock()
-    provider.force_authorization = AsyncMock()
-    manager = MagicMock()
-    manager.get_or_build_provider.return_value = provider
-    tokens = iter((False, True))
-    monkeypatch.setattr(mc, "_probe_single_server", lambda *args, **kwargs: [])
-    monkeypatch.setattr(mc, "_oauth_tokens_present", lambda name: next(tokens))
-    monkeypatch.setattr("tools.mcp.oauth_manager.get_manager", lambda: manager)
-    with contextlib.redirect_stdout(io.StringIO()):
-        assert mc._reauth_oauth_server("gmail", {"url": RESOURCE, "auth": "oauth",
-                                                 "oauth": {"client_id": "c", "client_secret": "s", "scope": PIN}})
-    provider.force_authorization.assert_awaited_once()

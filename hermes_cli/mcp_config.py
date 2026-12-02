@@ -977,24 +977,18 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     # terminals), where _is_interactive() alone would refuse to open a browser.
     try:
         from tools.mcp.oauth import force_interactive_oauth, login_connect_timeout
+        from tools.mcp.oauth_provider import request_authorization
 
         if selected_flow == "device":
             from tools.mcp.oauth_device import login_device
             asyncio.run(login_device(name, url, oauth_cfg))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
-        with force_interactive_oauth():
+        # request_authorization: a server that serves initialize + tools/list anonymously never
+        # challenges the probe, so the login must start the authorization itself (#89412).
+        with force_interactive_oauth(), request_authorization():
             tools = _probe_single_server(
                 name, probe_config, connect_timeout=login_connect_timeout(probe_config)
             )
-            # A server that serves initialize + tools/list anonymously never challenged the probe, so no
-            # authorization ran. With a pre-registered client the code grant can still be driven
-            # directly (#89412, #137289); DCR servers keep the warning below.
-            if (selected_flow == "browser" and oauth_cfg.get("client_id")
-                    and not _oauth_tokens_present(name)):
-                from tools.mcp.oauth_manager import get_manager
-                provider = get_manager().get_or_build_provider(name, url, probe_config.get("oauth"))
-                if provider is not None:
-                    asyncio.run(provider.force_authorization())
         # A clean probe is NOT proof of authentication: some servers (e.g. Google Drive) serve
         # initialize + tools/list without auth, so the flow may have failed (e.g. DCR 400 for
         # providers without RFC 7591) while the probe still lists tools. Verify a token landed.

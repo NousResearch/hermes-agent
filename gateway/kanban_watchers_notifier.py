@@ -408,6 +408,74 @@ def _first_line(text: str, limit: int) -> str:
     return lines[0][:limit] if lines else text[:limit]
 
 
+# A worker's handoff is often wrapped in a shell/JSON envelope (``bash`` tool
+# output, ``cat`` of a file, a JSON dump). The live chat must carry the RESULT,
+# not the envelope, so pick the first line that is not machine bookkeeping.
+_SERVICE_LINE = re.compile(
+    r"^\s*(\$|>|#!|```|~~~|\{|\[|\"|'|"
+    # ``key: value`` only when the key looks machine-made (has _ . or -):
+    # a bare ``PR: <url>`` or ``Готово: …`` is a human result line.
+    r"[A-Za-z_][\w.-]*[_\.-][\w.-]*\s*[:=]\s*\S*$|"
+    r"exit(_code)?\s*[:=]|stdout\s*[:=]|stderr\s*[:=]|output\s*[:=]|"
+    r"total_lines|file_size|bytes_written|verified|lint\s*:|"
+    r"ran `|exit code|process exited|command:|cwd:|"
+    r"Traceback \(most recent call last\)|\s+File \"|\^\^\^)"
+)
+
+# …and sometimes the worker's RESULT is the envelope itself: a step log of
+# ``SHELL_PID=…, TASK=…, WS=…`` lines. Those never carry the human outcome.
+_SERVICE_TOKEN = re.compile(
+    r"SHELL_PID|WS=|pwd=|hostname=|TASK=|workspace|run_id|HERMES_|"
+    r"\bpid\s*[:=]|exit(_code)?\s*[:=]|stdout|stderr|command\s*[:=]|cwd\s*[:=]|"
+    r"Traceback \(most recent call last\)|^\s*Шаг\s*\d|^\s*Step\s*\d",
+    re.IGNORECASE,
+)
+
+# Absolute filesystem paths (and bare card ids) are service detail: the live
+# chat gets the essence, «Логи» gets the raw text. The lookbehind keeps URLs
+# (``https://host/path``) and relative paths intact.
+_PATH = re.compile(r"(?<![:\w/])/(?:[\w.\-]+/)+[\w.\-]*")
+_CARD_ID = re.compile(r"\b[ts]_[0-9a-f]{6,}\b")
+
+
+def _human_essence(text: Any, limit: int = 200) -> str:
+    """First human-readable line of a handoff, or ``""`` when it is all service noise."""
+    if not text:
+        return ""
+    for line in str(text).splitlines():
+        line = line.strip()
+        if not line or _SERVICE_LINE.match(line) or _SERVICE_TOKEN.search(line):
+            continue
+        return _CARD_ID.sub("[card]", _PATH.sub("[path]", line))[:limit]
+    return ""
+
+
+# ``resolve_profile_env`` reads a file; cache it per mtime so a batch of cards
+# does not re-read the profile ``.env`` once per message.
+_PROFILE_ENV_CACHE: dict[str, tuple] = {}
+
+
+def _group_deliveries(deliveries: list) -> list:
+    """Fold one tick's claims into ``[(primary, [members, ...]), ...]``.
+
+    Cards that land in the same tick for the same destination are ONE batch for
+    the human: a single digest and a single wake, not one message per card.
+    The primary is the oldest claim (it carries the batch's wake target); the
+    rest ride along and only settle their own cursors.
+    """
+    groups: dict = {}
+    for d in deliveries:
+        sub = d["sub"]
+        key = (sub["platform"], sub["chat_id"], sub.get("thread_id") or "",
+               sub.get("notifier_profile") or "", d.get("board"))
+        groups.setdefault(key, []).append(d)
+    out = []
+    for members in groups.values():
+        members.sort(key=lambda d: d["cursor"])
+        out.append((members[0], members[1:]))
+    return out
+
+
 def _fmt_completed(ev, n) -> tuple:
     # Prefer the run summary from the event payload; fall back to task.result for legacy rows.
     wake_handoff = None
@@ -515,11 +583,26 @@ class _KanbanNotification:
     is at-least-once queueing, not an execution or final-response receipt.
     """
 
-    def __init__(self, runner: Any, d: dict, *, platform_cls: Any, sub_fail_counts: dict) -> None:
+    def __init__(self, runner: Any, d: dict, *, platform_cls: Any, sub_fail_counts: dict,
+                 group: Optional[list] = None, skip_ping: bool = False, skip_wake: bool = False) -> None:
         self.runner = runner
         self.d = d
         self.platform_cls = platform_cls
         self.sub_fail_counts = sub_fail_counts
+        # Cards claimed in the same tick for the same destination are ONE batch:
+        # one human digest, one wake, one set of cursors to settle.
+        self.group: list = list(group or [])
+        self.batch: list = [d, *self.group]
+        self.skip_ping = skip_ping
+        self.skip_wake = skip_wake
+        self.group_ok = True
+        self._group_pending = True
+        # Which card claimed each event, so a member's events format with the
+        # member's own head/title instead of the primary's.
+        self._event_owner: dict = {}
+        for _d in self.batch:
+            for _ev in _d.get("events") or ():
+                self._event_owner.setdefault(_ev.id, _d)
         self.sub = sub = d["sub"]
         self.task = task = d["task"]
         self.board_slug = d.get("board")
@@ -546,13 +629,24 @@ class _KanbanNotification:
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 
+    async def _rewind_group(self) -> None:
+        """Undo the claim of every other card in this batch: their events went out with ours."""
+        self.group_ok = False
+        for md in self.group:
+            await _to_thread_process_service(
+                self.runner._kanban_rewind, md["sub"], md["cursor"], md.get("old_cursor", 0), md.get("board"),
+            )
+
     async def rewind(self) -> None:
         await _to_thread_process_service(
             self.runner._kanban_rewind, self.sub, self.d["cursor"], self.d.get("old_cursor", 0), self.board_slug,
         )
+        if self._group_pending:
+            await self._rewind_group()
 
     async def advance(self) -> None:
         await _to_thread_process_service(self.runner._kanban_advance, self.sub, self.d["cursor"], self.board_slug)
+        self._group_pending = False
 
     async def unsub(self) -> None:
         await _to_thread_process_service(self.runner._kanban_unsub, self.sub, self.board_slug)
@@ -569,6 +663,8 @@ class _KanbanNotification:
             logger.warning(drop_fmt, self.task_id, self.platform_str, fails)
             await self.unsub()
             self.clear_failures()
+            if self._group_pending:
+                await self._rewind_group()
         else:
             await self.rewind()
 
@@ -578,23 +674,52 @@ class _KanbanNotification:
 
     # -- formatting --
 
+    def _apply_context(self, d: dict) -> None:
+        """Point the formatters at another card of the same batch."""
+        sub, task = d["sub"], d.get("task")
+        self.task = task
+        self.task_id = sub["task_id"]
+        self.title = (task.title if task else sub["task_id"])[:120]
+        board = d.get("board")
+        self.board_tag = t("gateway.kanban.ping.board_tag", board=board) if board else ""
+        tag = t("gateway.kanban.ping.assignee_tag", assignee=task.assignee) if task and task.assignee else ""
+        self.head = t("gateway.kanban.ping.head", board_tag=self.board_tag, assignee_tag=tag, task_id=self.task_id)
+
     def format_event(self, ev: Any) -> Optional[str]:
         """Render one event; accumulates wake handoff/review detail. None → silent kind."""
         formatter = _EVENT_FORMATTERS.get(ev.kind)
         if formatter is None:
             return None
-        msg, handoff, review_detail = formatter(ev, self)
+        owner = self._event_owner.get(ev.id)
+        saved_ctx = None
+        if owner is not None and owner["sub"] is not self.sub:
+            saved_ctx = (self.task, self.title, self.head, self.task_id, self.board_tag)
+            self._apply_context(owner)
+        try:
+            msg, handoff, review_detail = formatter(ev, self)
+        finally:
+            if saved_ctx is not None:
+                self.task, self.title, self.head, self.task_id, self.board_tag = saved_ctx
         if handoff is not None:
             self.wake_handoff = handoff
         if review_detail is not None:
             self.wake_review_detail = review_detail
         return msg
 
+    def _wake_status(self, d: dict) -> str:
+        """Joined ``gateway.kanban.wake.<kind>`` phrases for one card's events."""
+        kinds = {ev.kind for ev in d.get("events") or () if ev.kind in _WAKE_KINDS}
+        parts = [t(f"gateway.kanban.wake.{k}") for k in _WAKE_KINDS if k in kinds]
+        return t("gateway.kanban.wake.status_joiner").join(parts) or t("gateway.kanban.wake.status_default")
+
     def build_wake_text(self) -> None:
         """Set ``wake_kinds`` / ``session_key`` / ``synth`` for the wake paths."""
         task, sub = self.task, self.sub
-        self.wake_kinds = {ev.kind for ev in self.d["events"] if ev.kind in _WAKE_KINDS} if self.wake_agent else set()
-        self.wake_diagnostic = all(diagnostic_event(ev) for ev in self.d["events"] if ev.kind in self.wake_kinds)
+        # A batch's wake must consider every card's events, not just the
+        # primary's — otherwise a member-only completion never wakes anyone.
+        _wake_src = self._batch_events() if self.group else self.d["events"]
+        self.wake_kinds = {ev.kind for ev in _wake_src if ev.kind in _WAKE_KINDS} if self.wake_agent else set()
+        self.wake_diagnostic = all(diagnostic_event(ev) for ev in _wake_src if ev.kind in self.wake_kinds)
         if not self.wake_kinds:
             return
         if self.is_push_adapter:
@@ -604,14 +729,24 @@ class _KanbanNotification:
             # subscriber registered). task.session_id may be a WORKER session
             # for child tasks; use it only for legacy rows.
             self.session_key = sub["chat_id"] or getattr(task, "session_id", None) or ""
-        # i18n keys: gateway.kanban.wake.<kind> for each _WAKE_KINDS entry.
-        _parts = [t(f"gateway.kanban.wake.{k}") for k in _WAKE_KINDS if k in self.wake_kinds]
-        _status = t("gateway.kanban.wake.status_joiner").join(_parts) or t("gateway.kanban.wake.status_default")
-        synth = t(
-            "gateway.kanban.wake.message",
-            task_id=sub["task_id"], status=_status, title=self.title,
-            assignee=task.assignee if task else "", board=self.board_slug,
-        )
+        if self.group:
+            # One wake for the whole batch: every card listed, not just the primary's.
+            _lines = []
+            for _d in self.batch:
+                _task = _d.get("task")
+                _lines.append(t(
+                    "gateway.kanban.wake.batch_line", status=self._wake_status(_d),
+                    task_id=_d["sub"]["task_id"],
+                    title=(_task.title if _task else _d["sub"]["task_id"])[:120],
+                ))
+            synth = t("gateway.kanban.wake.batch_header", count=len(self.batch)) + "\n" + "\n".join(_lines)
+        else:
+            # i18n keys: gateway.kanban.wake.<kind> for each _WAKE_KINDS entry.
+            synth = t(
+                "gateway.kanban.wake.message",
+                task_id=sub["task_id"], status=self._wake_status(self.d), title=self.title,
+                assignee=task.assignee if task else "", board=self.board_slug,
+            )
         # Label as an automatic notification and carry the handoff so the
         # creator inspects the board instead of re-decomposing.
         if self.wake_handoff:
@@ -692,77 +827,213 @@ class _KanbanNotification:
                                display_text=self.synth.partition("\n")[0])
         self._log_woke()
 
-    async def _send_event(self, ev: Any, msg: str) -> bool:
-        """Send one text ping; raises on adapter exception or SendResult(success=False)."""
-        from gateway.warning_notifications import present_notification
-        sub, adapter = self.sub, self.adapter
+    # -- one human digest for the batch, full service detail in «Логи» --
+
+    @staticmethod
+    def _sub_key_of(d: dict) -> tuple:
+        sub = d["sub"]
+        return (sub["task_id"], sub["platform"], sub["chat_id"], sub.get("thread_id") or "")
+
+    def _batch_events(self) -> list:
+        """Every event in the batch, oldest first, deduped by id."""
+        seen, out = set(), []
+        for d in self.batch:
+            for ev in d.get("events") or ():
+                if ev.id not in seen:
+                    seen.add(ev.id)
+                    out.append(ev)
+        out.sort(key=lambda ev: ev.id)
+        return out
+
+    def _pending_events(self) -> list:
+        """``(delivery, event)`` pairs not yet checkpointed as sent, oldest first."""
+        out, seen = [], set()
+        for d in self.batch:
+            last = d["sub"].get("last_ping_event_id", 0) or 0
+            for ev in d.get("events") or ():
+                if ev.id > last and ev.id not in seen:
+                    seen.add(ev.id)
+                    out.append((d, ev))
+        out.sort(key=lambda pair: pair[1].id)
+        return out
+
+    @staticmethod
+    def _send_metadata(sub: dict) -> dict:
         delivery_metadata = sub.get("delivery_metadata")
         metadata: dict[str, Any] = dict(delivery_metadata) if isinstance(delivery_metadata, dict) else {}
         if sub.get("thread_id") and not metadata.get("thread_id"):
             metadata["thread_id"] = sub["thread_id"]
-        _send_res = None
-        async def send_ping():
-            nonlocal _send_res
-            _send_res = await adapter.send(sub["chat_id"], msg, metadata=metadata)
-        if not await present_notification(send_ping, platform=self.platform_str, diagnostic=diagnostic_event(ev)):
-            return False
-        # SendResult(success=False) without an exception is a FAILED delivery
-        # (else the event is lost); None / non-SendResult keeps the
-        # "no exception == delivered" contract.
-        if getattr(_send_res, "success", True) is False:
-            raise RuntimeError(f"adapter send() reported failure: {getattr(_send_res, 'error', None) or 'unknown error'}")
-        logger.debug("kanban notifier: delivered %s event for %s to %s/%s on board %s",
-                     ev.kind, self.task_id, self.platform_str, sub["chat_id"], self.board_slug)
-        # Upload artifact paths from the handoff payload / legacy result as
-        # native files. Both handoff kinds stage files for exactly this: a
-        # review-bound card's files exist precisely so the human sees them at
-        # handoff time. Retry exposure matches ``completed`` (the sub cursor is
-        # rewound only when a send failed).
-        if ev.kind in ("completed", "review_requested"):
-            try:
-                await self.runner._deliver_kanban_artifacts(
-                    adapter=adapter, chat_id=sub["chat_id"], metadata=metadata,
-                    event_payload=getattr(ev, "payload", None), task=self.task,
-                )
-            except Exception as art_exc:
-                logger.debug("kanban notifier: artifact delivery for %s failed: %s", self.task_id, art_exc)
-        return True
+        return metadata
 
-    async def _send_pings(self) -> bool:
-        """Send every text ping; False when a send failed (claim already rewound/dropped)."""
-        for ev in self.d["events"]:
+    def _profile_env(self) -> dict:
+        """The subscriber profile's ``.env`` — where ``TELEGRAM_HOME_CHANNEL_THREAD_ID`` lives."""
+        try:
+            from hermes_cli.profiles import resolve_profile_env
+            env_path = Path(resolve_profile_env(self.sub_profile or "default")) / ".env"
+            mtime = env_path.stat().st_mtime
+        except Exception:
+            return {}
+        cached = _PROFILE_ENV_CACHE.get(str(env_path))
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+        values: dict = {}
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                values[key.strip()] = value.strip().strip("\"'")
+        except OSError:
+            return {}
+        _PROFILE_ENV_CACHE[str(env_path)] = (mtime, values)
+        return values
+
+    def _detail_target(self) -> Optional[tuple]:
+        """``(chat_id, metadata)`` of the profile's «Логи» topic; ``None`` when it isn't configured."""
+        env = self._profile_env()
+        thread = str(env.get("TELEGRAM_HOME_CHANNEL_THREAD_ID") or "").strip()
+        if not thread:
+            return None
+        raw_chat = str(env.get("TELEGRAM_HOME_CHANNEL") or "").strip()
+        chat_id = raw_chat if raw_chat.lstrip("-").isdigit() else self.sub["chat_id"]
+        if str(chat_id) == str(self.sub["chat_id"]) and thread == str(self.sub.get("thread_id") or ""):
+            return None  # the live chat IS the log topic; one message is enough
+        metadata = self._send_metadata(self.sub)
+        metadata["thread_id"] = thread
+        return chat_id, metadata
+
+    def _digest_line(self, d: dict, ev: Any) -> Optional[str]:
+        """One live-chat line: status + title + the essence of the result. No ids, no paths."""
+        if ev.kind == "status":
+            return t("gateway.kanban.digest.status", status=_payload(ev, "status") or "")
+        status = t(f"gateway.kanban.digest.{ev.kind}")
+        task = d.get("task")
+        title = (task.title if task else d["sub"]["task_id"])[:120]
+        essence = _human_essence(_payload(ev, "summary") or (task.result if task else None))
+        if not essence:
+            # For a block / crash / triage the REASON is the human outcome.
+            essence = _safe_review_reason(_payload(ev, "reason"), 160)
+        if essence:
+            return t("gateway.kanban.digest.line_essence", status=status, title=title, essence=essence)
+        return t("gateway.kanban.digest.line", status=status, title=title)
+
+    def _build_digest(self, pending: list) -> str:
+        """The single human message for the whole batch."""
+        lines, seen = [], set()
+        for d, ev in pending:
+            if _EVENT_FORMATTERS.get(ev.kind) is None:
+                continue
+            key = (d["sub"]["task_id"], ev.id)
+            if key in seen:
+                continue
+            seen.add(key)
+            line = self._digest_line(d, ev)
+            if line:
+                lines.append(line)
+        if not lines:
+            return ""
+        return t("gateway.kanban.digest.header", count=len(lines)) + "\n" + "\n".join(lines)
+
+    def _build_detail(self, pending: list) -> str:
+        """The full service-shaped record (head, task id, handoff) — for «Логи» only."""
+        blocks = []
+        for d, ev in pending:
             msg = self.format_event(ev)
             if msg is None:
                 continue
-            # Non-push adapters (api_server) always report SendResult(success=False)
-            # from send(); treating that as failure would drop the sub forever and
-            # make the wake path unreachable. Skip the doomed send; the self-post
-            # IS the delivery and resolves the failure counter.
-            if not self.is_push_adapter and self.wake_agent:
-                logger.debug(
-                    "kanban notifier: adapter %s has no push channel; skipping text ping for %s, relying "
-                    "on wake self-post instead", self.platform_str, self.task_id,
-                )
-                continue
-            if not self.send_passive:
-                # Wake-only: the wake path is the sole delivery and resolves the counter.
-                continue
-            if ev.id <= self.sub.get("last_ping_event_id", 0):
+            summary = _payload(ev, "summary") or (d.get("task").result if d.get("task") else None)
+            if summary and str(summary).strip() and str(summary).strip() not in msg:
+                msg += "\n" + str(summary).strip()
+            blocks.append(msg)
+        if not blocks:
+            return ""
+        return t("gateway.kanban.detail.header", count=len(blocks)) + "\n\n" + "\n\n".join(blocks)
+
+    async def _send_text(self, msg: str, *, diagnostic: bool, chat_id: Optional[str] = None,
+                         metadata: Optional[dict] = None) -> bool:
+        """Send one message; ``False`` when notification policy suppressed it. Raises on a failed send."""
+        from gateway.warning_notifications import present_notification
+        sub = self.sub
+        meta = dict(metadata) if metadata is not None else self._send_metadata(sub)
+        target = sub["chat_id"] if chat_id is None else chat_id
+        _send_res = None
+        async def send_text():
+            nonlocal _send_res
+            _send_res = await self.adapter.send(target, msg, metadata=meta)
+        if not await present_notification(send_text, platform=self.platform_str, diagnostic=diagnostic):
+            return False
+        # SendResult(success=False) without an exception is a FAILED delivery
+        # (else the message is lost); None / non-SendResult keeps the
+        # "no exception == delivered" contract.
+        if getattr(_send_res, "success", True) is False:
+            raise RuntimeError(f"adapter send() reported failure: {getattr(_send_res, 'error', None) or 'unknown error'}")
+        return True
+
+    async def _send_pings(self) -> bool:
+        """ONE human digest for the batch + its full detail in «Логи»; False when a send failed."""
+        if self.skip_ping:
+            return True
+        pending = self._pending_events()
+        if not pending:
+            return True
+        # Non-push adapters (api_server) always report SendResult(success=False)
+        # from send(); treating that as failure would drop the sub forever and
+        # make the wake path unreachable. Skip the doomed send; the self-post
+        # IS the delivery and resolves the failure counter.
+        if not self.is_push_adapter and self.wake_agent:
+            logger.debug(
+                "kanban notifier: adapter %s has no push channel; skipping text ping for %s, relying "
+                "on wake self-post instead", self.platform_str, self.task_id,
+            )
+            return True
+        if not self.send_passive:
+            # Wake-only: the wake path is the sole delivery and resolves the counter.
+            return True
+        try:
+            digest = self._build_digest(pending)
+            if digest and not await self._send_text(
+                    digest, diagnostic=all(diagnostic_event(ev) for _, ev in pending)):
+                return True  # suppressed by notification policy; the next tick retries
+            detail = self._build_detail(pending)
+            if detail:
+                target = self._detail_target()
+                if target:
+                    # Best-effort: a dead log topic must not fail a live delivery.
+                    try:
+                        await self._send_text(detail, diagnostic=True, chat_id=target[0], metadata=target[1])
+                    except Exception as detail_exc:
+                        logger.debug("kanban notifier: detail message to the log topic failed for %s: %s",
+                                     self.task_id, detail_exc)
+            for d in self.batch:
+                ids = [ev.id for dd, ev in pending if dd is d]
+                if ids:
+                    await _to_thread_process_service(partial(
+                        self.runner._kanban_sub_op, d.get("board") or self.board_slug,
+                        "record_notify_ping", d["sub"], event_id=max(ids),
+                    ))
+                self.sub_fail_counts.pop(self._sub_key_of(d), None)
+        except Exception as exc:
+            await self.delivery_failed(
+                "kanban notifier: send failed for %s on %s (attempt %d/%d): %s", (self.task_id, self.platform_str),
+                "kanban notifier: dropping subscription %s on %s after %d consecutive send failures", exc, False,
+            )
+            return False
+        # Upload artifact paths from the handoff payload / legacy result as native
+        # files. Both handoff kinds stage files for exactly this: a review-bound
+        # card's files exist precisely so the human sees them at handoff time.
+        # The primary delivers them for the whole batch so a member's skip_ping
+        # cannot lose a handoff's files.
+        for d, ev in pending:
+            if ev.kind not in ("completed", "review_requested"):
                 continue
             try:
-                if await self._send_event(ev, msg) is False:
-                    continue
-                await _to_thread_process_service(partial(
-                    self.runner._kanban_sub_op, self.board_slug, "record_notify_ping", self.sub,
-                    event_id=ev.id,
-                ))
-                self.clear_failures()
-            except Exception as exc:
-                await self.delivery_failed(
-                    "kanban notifier: send failed for %s on %s (attempt %d/%d): %s", (self.task_id, self.platform_str),
-                    "kanban notifier: dropping subscription %s on %s after %d consecutive send failures", exc, False,
+                await self.runner._deliver_kanban_artifacts(
+                    adapter=self.adapter, chat_id=d["sub"]["chat_id"], metadata=self._send_metadata(d["sub"]),
+                    event_payload=getattr(ev, "payload", None), task=d.get("task"),
                 )
-                return False
+            except Exception as art_exc:
+                logger.debug("kanban notifier: artifact delivery for %s failed: %s", d["sub"]["task_id"], art_exc)
         return True
 
     async def deliver(self) -> None:
@@ -807,11 +1078,14 @@ class _KanbanNotification:
                 return
             # All text pings delivered (or skipped for non-push / wake-only).
             original_events = self.d["events"]
+            # A batch wakes once: every card's events ride the primary's single wake.
+            batch_events = self._batch_events() if self.group else original_events
             from gateway.warning_notifications import warning_notifications_enabled
-            split = not warning_notifications_enabled(self.platform_str)
-            wake_groups = ([original_events] if not split else [
-                [ev for ev in original_events if diagnostic_event(ev)],
-                [ev for ev in original_events if not diagnostic_event(ev)],
+            # A batch must stay one wake, so it never splits into two.
+            split = not self.group and not warning_notifications_enabled(self.platform_str)
+            wake_groups = ([batch_events] if not split else [
+                [ev for ev in batch_events if diagnostic_event(ev)],
+                [ev for ev in batch_events if not diagnostic_event(ev)],
             ])
             wake_payloads = []
             for events in wake_groups:
@@ -829,7 +1103,7 @@ class _KanbanNotification:
         from gateway.wake import WakeNotAccepted
 
         # A requested wake is required even when its passive ping already landed.
-        if wake_payloads:
+        if wake_payloads and not self.skip_wake:
             try:
                 for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
                     await self.wake()

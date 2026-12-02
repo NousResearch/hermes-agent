@@ -11,6 +11,7 @@ import pytest
 
 from scripts.releases import r2, signature_cache
 from tests.ci import _gha_expr as gha
+from tests.ci import workflow_steps
 from tests.ci.desktop_release_roles import DOWNLOADABLE_DISPATCHES, admitted
 
 pytest_plugins = ("tests.scripts.test_release_r2",)
@@ -205,6 +206,27 @@ def test_r2_signature_cache_steps_never_run_for_unreviewed_commits(dispatch):
             assert not gha.condition(step.get("if"), ctx), (job_name, step["name"], dispatch)
         # A trusted release candidate still restores and saves.
         assert gha.condition(step.get("if"), _step_ctx(_TRUSTED_CANDIDATE, "win32-x64")), (job_name, step["name"])
+
+
+@pytest.mark.parametrize("has_helper", [False, True], ids=["commit-predates-helper", "commit-has-helper"])
+def test_r2_signature_cache_steps_skip_an_admitted_commit_without_the_helper(tmp_path, has_helper):
+    """A release can build a commit cut before the helper existed; its cache steps must not fail the leg."""
+    if has_helper:
+        helper = tmp_path / "scripts/releases/signature_cache.py"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(
+            "import json, os, sys\n"
+            "with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:\n"
+            "    out.write('argv=' + json.dumps(sys.argv[1:]) + '\\n')\n",
+            encoding="utf-8",
+        )
+    ctx = {**_step_ctx(_TRUSTED_CANDIDATE, "win32-x64"), "secrets": {}}
+    for job_name, step in _signature_cache_steps():
+        outputs = workflow_steps.outputs(step, ctx, tmp_path)
+        if has_helper:
+            assert json.loads(outputs["argv"])[0] in ("restore", "save"), (job_name, step["name"])
+        else:
+            assert "argv" not in outputs, (job_name, step["name"])
 
 
 def test_workflow_wires_r2_signature_cache_and_l1_keys():

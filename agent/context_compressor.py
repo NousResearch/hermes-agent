@@ -61,11 +61,9 @@ from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.tool_result_storage import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, user_originated_turn_view
 from session_rules.turns import (
-    _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
     _HISTORICAL_SUMMARY_PREFIXES,
     _IMAGE_PART_TYPES,
-    _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
     _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
@@ -341,7 +339,6 @@ COMPRESSION_CONTINUATION_USER_CONTENT = (
 )
 # Content string is the authoritative marker: SessionDB drops ``_``-metadata.
 MAX_ITERATIONS_SUMMARY_REQUEST = _turns.MAX_ITERATIONS_SUMMARY_REQUEST
-_LEGACY_MAX_ITERATIONS_SUMMARY_REQUEST = _turns._LEGACY_MAX_ITERATIONS_SUMMARY_REQUEST
 
 
 def _fresh_compaction_message_copy(msg: dict[str, Any]) -> dict[str, Any]:
@@ -3915,32 +3912,7 @@ Write only the summary body. Do not include any preamble or prefix."""
     @classmethod
     def _is_synthetic_compression_user_turn(cls, message: Any) -> bool:
         """Recognize internal user-role rows by content marker (SessionDB drops metadata)."""
-        if not isinstance(message, dict) or message.get("role") != "user":
-            return False
-        if cls._is_context_summary_message(message):
-            return True
-        text = _content_text_for_contains(message.get("content")).strip()
-        # Recovery nudges are scaffolding, not human turns; lazy import avoids an import cycle.
-        from agent.conversation_loop import (
-            _CODEX_ACK_CONTINUATION_NUDGE, _CODEX_INCOMPLETE_NUDGE, _DEGENERATE_FINAL_NUDGE,
-            _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE, _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
-            _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB, _LENGTH_CONTINUATION_NETWORK_STUB,
-            _LENGTH_CONTINUATION_OUTPUT_LIMIT,
-        )
-        return text in {
-            COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
-            MAX_ITERATIONS_SUMMARY_REQUEST,
-            _LEGACY_MAX_ITERATIONS_SUMMARY_REQUEST,
-            _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
-            _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
-            _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
-            _LENGTH_CONTINUATION_OUTPUT_LIMIT,
-        } or text.startswith((
-            MAX_ITERATIONS_SUMMARY_REQUEST + "\n",
-            _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
-            TODO_INJECTION_HEADER + "\n",
-            _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
-        ))
+        return _turns._is_synthetic_compression_user_turn(message)
 
     @staticmethod
     def _validate_summary_user_provenance(summary: str, has_user_turn: bool) -> None:

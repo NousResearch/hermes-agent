@@ -43,6 +43,8 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+from agent.deadline import poll_until
+
 #: This run's token: armed in ``_cmd_update_impl``, filled at the commit point. Same dict object
 #: the completion request carries, so the paused set reaches the completion child.
 _RUN: dict | None = None
@@ -297,12 +299,11 @@ def _escape_cgroup(unit: dict) -> bool:
     with suppress(OSError, subprocess.SubprocessError):
         subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                    stdin=subprocess.DEVNULL, timeout=15, check=False)
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        if (now := _pid_cgroup()) is not None and not _inside(now, unit_cgroup):
-            return True
-        time.sleep(0.1)
-    return False
+
+    def _moved_out() -> bool:
+        return (now := _pid_cgroup()) is not None and not _inside(now, unit_cgroup)
+
+    return poll_until(_moved_out, 5.0, 0.1)
 
 
 def _left_running(units: list[dict], jobs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:

@@ -1,0 +1,18 @@
+name: ollama-cloud-usage
+repo: https://github.com/atomicsapien/hermes-ollama-cloud-usage
+sha: ff27d687e5c277243b85103843656fb92d238b10
+description: "Hermes Desktop plugin showing live Ollama Cloud credit balance, reset countdown, spend history and per-model usage."
+maintainer: atomicsapien
+tier: community
+category: desktop
+requires_hermes: ">=0.21"
+docs_url: https://github.com/atomicsapien/hermes-ollama-cloud-usage#readme
+version: "1.0.2"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OLLAMA_API_KEY

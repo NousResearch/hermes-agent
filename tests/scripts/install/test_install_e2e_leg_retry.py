@@ -181,10 +181,11 @@ def test_a_retried_leg_keeps_the_running_recorders_state_so_the_recording_still_
 # process group), listening and recorded in HERMES_HOME/gateway.pid as gateway.status writes it.
 # A retry that finds it still listening has reused the first pass's runtime.
 GATEWAY_DRIVER = r'''
-import json, os, socket, subprocess, sys, time
+import json, os, socket, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, os.environ["FAKE_ROOT"])
 from gateway.status import get_process_start_time
+from tests.waiting import wait_until
 phase = sys.argv[1]
 work, logs = Path(os.environ["FAKE_WORK"]), Path(os.environ["FAKE_LOGS"])
 counts = Path(os.environ["FAKE_COUNTS"])
@@ -210,8 +211,10 @@ if phase == "install" and seen[phase] == 1:
         "while time.monotonic() < deadline and not os.path.exists(sys.argv[1] + '.stop'): time.sleep(0.05)"),
         str(port_file)],
         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    while not port_file.exists():
-        time.sleep(0.05)
+    wait_until(lambda: port_file.exists() or gateway.poll() is not None, timeout=30,
+               what="the fake gateway to listen")
+    if not port_file.exists():
+        sys.exit(f"the fake gateway exited {gateway.returncode} before it listened")
     start = get_process_start_time(gateway.pid) + int(os.environ.get("FAKE_START_SKEW", "0"))
     (home / "gateway.pid").write_text(json.dumps({"pid": gateway.pid, "start_time": start}))
     sys.exit(1)

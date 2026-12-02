@@ -1425,6 +1425,13 @@ export interface DesktopRosterAgent {
   profile: string
   targetProfile?: string
   handle: string
+  /** Credential-free `/api/profiles` fields Electron enumerates for this row.
+   *  The only source of another machine's title/display name — the renderer's
+   *  own profile list answers for the active gateway alone. */
+  profileMetadata?: {
+    display_name?: string
+    title?: string
+  }
   // False when this source lists the profile but does not serve it.
   // Absent means the source's own reachable flag.
   reachable?: boolean

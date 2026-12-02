@@ -17,7 +17,7 @@ from agent.file_safety import SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes
-from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
+from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _GIT_WORD, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import (
@@ -172,6 +172,23 @@ _RM_FLAG_PREFIX = _CMDPOS + r'rm(?:\.exe)?\s+(-[^\s]*\s+)*'
 _PS_INCLUDE_NARROWS = r'(?!(?!(?:[^\r\n;&|]*\s)?(?:/s\b|--(?:\s|$)))(?:[^\r\n;&|#"\'`)]|"[^"\n]*"|\'[^\'\n]*\')*[^\S\r\n]-inc[a-z]*(?::|\s+)["\']?(?=[^\s,;&|"\'$`(){}@]*[^\s,;&|"\'$`(){}@*?.])[^\s,;&|"\'$`(){}@]+["\']?(?!\s*,)(?:[\s;&|)]|$))'
 # Package-manager global options, each optionally taking ONE non-dash operand.
 _PKG_OPTS = r'(?:-[^\s]+(?:\s+[^-\s][^\s]*)?\s+)*'
+
+# `git reset --hard` accepts any unambiguous long-flag prefix (--h, --ha, --har): --hard is the only
+# reset mode starting with "h", and `--help` is special-cased by git before mode resolution.
+_GIT_RESET_HARD = r'--h(?:a(?:r(?:d)?)?)?\b'
+# `git clean`: -f in any short-flag cluster (`-fd`, `-xdf`), or --force and its unambiguous prefixes.
+_GIT_CLEAN_FORCE = r'-(?:[^-\s]*f|-f(?:o(?:r(?:c(?:e)?)?)?)?\b)'
+
+
+def _git_args_then(flag: str) -> str:
+    """The subcommand's arguments up to `flag`, which git accepts after other options or operands
+    (`git clean -d -f`), bounded to one command segment (no unquoted `;`/`&`/`|`/newline). Words use
+    git_options' `_GIT_WORD`, so a quoted or substituted argument (`"$(git merge-base HEAD main)"`,
+    `` `...` ``, `-e 'a;b'`) is one word. Each word is atomic and stops at one ending in `git`, whose
+    own search covers the rest, so a long or repeated argument run is scanned once (no nested-quantifier
+    backtracking); an operand that merely ends in `git` (`origin/foo.git --hard`) is missed by design."""
+    return rf'(?>[^\S\n]+(?!{flag}){_GIT_WORD})*+[^\S\n]+{flag}'
+
 
 HARDLINE_PATTERNS = [
     # Root path: any root-anchored path whose components collapse to "/" in the shell ("/", "//",
@@ -793,10 +810,10 @@ DANGEROUS_PATTERNS = [
     # Interpreter heredocs are handled by _execution_flag_findings(); only shell heredocs stay
     # regex-based. `bash <<'EOF'` runs arbitrary commands without triggering the `bash -c` path.
     (rf'\b(?:{_SHELL_NAMES_RE})\s+<<', "shell execution via heredoc"),
-    # Git destructive operations. `git reset --hard` accepts any unambiguous long-flag prefix (--h,
-    # --ha, --har): --hard is the only reset mode starting with "h", and `--help` is special-cased
-    # by git before mode resolution.
-    (rf'{_GIT}reset\s+--h(?:a(?:r(?:d)?)?)?\b', "git reset --hard (destroys uncommitted changes)"),
+    # Git destructive operations (flag grammar: _GIT_RESET_HARD, _GIT_CLEAN_FORCE above).
+    # The mode may follow other options or operands (`git reset -q --hard`, `git reset HEAD~1 --hard`).
+    (rf'{_GIT}reset{_git_args_then(_GIT_RESET_HARD)}',
+     "git reset --hard (destroys uncommitted changes)"),
     # Git force push. The flag search is bounded to the PUSH's own command segment, so a LATER
     # command's `-f` (grep -f, pkill -f) no longer trips the force-push prompt on a plain push.
     # The short form takes git's combined spelling (`-qf`), and the `+refspec` force spelling is a
@@ -820,7 +837,9 @@ DANGEROUS_PATTERNS = [
     # so it cannot backtrack exponentially the way a plain nested `*` does.
     (_CMDPOS + _HERMES_CONFIG_SET_APPROVAL_POLICY,
      "hermes config set approval settings"),
-    (rf'{_GIT}clean\s+-[^\s]*f', "git clean with force (deletes untracked files)"),
+    # The force flag may follow other options (`git clean -d -f`, `git clean -x --force`).
+    (rf'{_GIT}clean{_git_args_then(_GIT_CLEAN_FORCE)}',
+     "git clean with force (deletes untracked files)"),
     # `-D` = `-d --force`: only the capital short flag is force-delete, so the group opts out of
     # the module-wide re.IGNORECASE and relies on _lower_preserving_flags keeping dash-prefixed
     # tokens' case in the detection input (every other pattern matches case-insensitively and is
@@ -911,12 +930,15 @@ for _canonical_key, _legacy_key in [
     _PATTERN_KEY_ALIASES.setdefault(_legacy_key, set()).update({_legacy_key, _canonical_key})
 
 # Regex edits change a pattern's regex-derived legacy key; keep each pre-change spelling resolvable so
-# approvals stored under it still match: (?-i:-D) scoping, the optional drive letter (#38964), and
-# `git reset --hard` accepting abbreviated `--h`/`--ha`/`--har`.
+# approvals stored under it still match: (?-i:-D) scoping, the optional drive letter (#38964),
+# `git reset --hard` accepting abbreviated `--h`/`--ha`/`--har`, and reset/clean finding their
+# destructive flag after other arguments.
 for _canonical_key, _old_key in [
     ("git branch force delete", r"git\s+branch\s+-D"),
     ("delete in root path", r"rm\s+(-[^\s]*\s+)*/"),
     ("git reset --hard (destroys uncommitted changes)", r"git\s+reset\s+--hard"),
+    ("git reset --hard (destroys uncommitted changes)", r"git\s+reset\s+--h(?:a(?:r(?:d)?)?)?"),
+    ("git clean with force (deletes untracked files)", r"git\s+clean\s+-[^\s]*f"),
 ]:
     _PATTERN_KEY_ALIASES.setdefault(_canonical_key, set()).add(_old_key)
     _PATTERN_KEY_ALIASES.setdefault(_old_key, set()).add(_canonical_key)

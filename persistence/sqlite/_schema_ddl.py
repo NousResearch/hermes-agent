@@ -5,6 +5,7 @@ import re
 import sqlite3
 from typing import Sequence
 
+from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
 
 # Pre-split logger identity so log filtering/capture is unchanged.
@@ -28,6 +29,17 @@ def _sql_json_extract(expression: str, path: str) -> str:
         f"THEN {expression} ELSE json_object() END)"
     )
     return f"json_extract({safe_json}, {_sql_literal(path)})"
+
+
+def _non_continuation_child_sql(child: str = "", parent: str = "?") -> str:
+    """``  AND ...`` clauses rejecting children that are NOT compression continuations of *parent*
+    (branch/delegate/reset forks, tool sessions).  Markers are bound to the parent id: continuations
+    inherit ``model_config`` verbatim, so a marker naming another row is inherited, not a fork.
+    ``child`` is the column prefix (``""``, ``"c."``); single owner so prune and compression agree."""
+    return "".join(
+        f"  AND COALESCE({_sql_json_extract(f'{child}model_config', f'$.{marker}')}, '') != {parent}\n"
+        for marker in ("_branched_from", "_delegate_from", "_reset_from")
+    ) + f"  AND COALESCE({child}source, '') != 'tool'\n"
 
 # ── Session lineage predicates ({a} = sessions alias) ───────────────────────
 
@@ -71,7 +83,8 @@ def _ephemeral_child_sql(alias: str = "s") -> str:
 # executescript(SCHEMA_SQL) + _reconcile_columns() every writable open already runs (additive,
 # idempotent). The bump only records that the declared shape changed; a new table or column needs no bump.
 # v33: data-only — re-tag delegate subagent rows that lost ``_delegate_from`` (see _run_data_migrations).
-SCHEMA_VERSION = 33
+# v34: data-only — adopt markerless subagent rows a user asked to hand off (same place).
+SCHEMA_VERSION = 34
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
 # state_meta key ``fts_storage_version``. The main schema version advances
@@ -448,6 +461,35 @@ CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usag
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model);
 CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
+"""
+
+SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"
+SESSIONS_LIST_REVISION_TRIGGERS = (
+    "sessions_list_revision_insert", "sessions_list_revision_delete", "sessions_list_revision_update",
+)
+_LIST_REVISION_BUMP = (
+    f"    INSERT INTO state_meta(key, value) VALUES ('{SESSIONS_LIST_REVISION_KEY}', 1)\n"
+    "    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;\n"
+)
+_LIST_REVISION_FIELDS = ", ".join(SESSION_PROJECTION_FIELDS)
+_LIST_REVISION_CHANGES = "\n  OR ".join(f"old.{field} IS NOT new.{field}" for field in SESSION_PROJECTION_FIELDS)
+SESSIONS_LIST_REVISION_SQL = f"""
+DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]};
+CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]}
+AFTER INSERT ON sessions
+BEGIN
+{_LIST_REVISION_BUMP}END;
+DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]};
+CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]}
+AFTER DELETE ON sessions
+BEGIN
+{_LIST_REVISION_BUMP}END;
+DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]};
+CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]}
+AFTER UPDATE OF {_LIST_REVISION_FIELDS} ON sessions
+WHEN {_LIST_REVISION_CHANGES}
+BEGIN
+{_LIST_REVISION_BUMP}END;
 """
 
 # Indexes on later-added columns must run AFTER _reconcile_columns(), or executescript fails on legacy DBs.

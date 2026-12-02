@@ -18,6 +18,7 @@ from gateway.outbound.senders import (
     SharedBotTargetRefused, _adapter_media_method, _error, _live_adapter, _media_caption_split,
     _optional_sender_kwargs, _plugin_standalone_sender, _registry_standalone_send, _resolve_slack_user_target,
     _sanitize_error_text, _send_matrix_via_adapter)
+from tools.context import run_async
 from tools.registry import tool_error
 
 # A bare Slack user id (session metadata / home-channel config) is opened as a DM; same shape the
@@ -160,7 +161,7 @@ def _handle_send(args):
     platform_name, chat_id, thread_id, resolution_error = _resolve_tool_target(target)
     if resolution_error:
         return tool_error(resolution_error)
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
     if is_interrupted():
         return tool_error("Interrupted")
     try:
@@ -209,7 +210,6 @@ def _handle_send(args):
         return tool_error(_relay_denial)
 
     try:
-        from model_tools import _run_async
         # Only custom plugin handlers receive the complete typed request. ``mentions`` is only for platforms
         # whose StandaloneSendPolicy declares it (WhatsApp; the CLI rejects it elsewhere); other platforms'
         # standalone senders don't accept the kwarg.
@@ -217,9 +217,9 @@ def _handle_send(args):
         mentions = args.get("mentions")
         if mentions and entry is not None and entry.standalone_send is not None and entry.standalone_send.mentions:
             handler_args["mentions"] = [mentions] if isinstance(mentions, str) else list(mentions)
-        result = _run_async(_send_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
-                                              media_files=media_files, force_document=force_document_attachments,
-                                              **handler_args))
+        result = run_async(_send_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
+                                             media_files=media_files, force_document=force_document_attachments,
+                                             **handler_args))
         if isinstance(result, dict) and result.get("success"):
             if used_home_channel:
                 result["note"] = f"Sent to {platform_name} home channel (chat_id: {chat_id})"
@@ -376,8 +376,7 @@ def _slack_dm_chat_id(pconfig, chat_id):
     dm_target = f"user:{chat_id}" if chat_id.startswith("U") and _SLACK_USER_ID_RE.fullmatch(chat_id) else chat_id
     if not dm_target.startswith(("user:", "user_name:")):
         return chat_id, None
-    from model_tools import _run_async
-    return _run_async(_resolve_slack_user_target(pconfig.token, dm_target))
+    return run_async(_resolve_slack_user_target(pconfig.token, dm_target))
 
 
 def _mirror_sent_message(platform_name, chat_id, mirror_text, thread_id):
@@ -494,7 +493,7 @@ async def _dispatch_on_gateway_loop(runner, make_coro, log_message):
     if fut is None:
         return {"error": "Gateway loop unavailable for send dispatch"}
     # shield: a cancelled caller must not cancel the enqueued send (a retry would duplicate it).
-    # No timeout: the adapter and outer _run_async bound the wait.
+    # No timeout: the adapter and outer run_async bound the wait.
     return await asyncio.shield(asyncio.wrap_future(fut))
 
 

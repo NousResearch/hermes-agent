@@ -342,7 +342,8 @@ def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
     import re as _re
     import tomllib
     from hermes_cli.plugins import SUPPORTED_MANIFEST_VERSION
-    from hermes_cli.plugins_loader import missing_python_dependencies
+    from hermes_cli.plugins_loader import unsatisfied_python_requirements
+    from pm.plugin_declarations import read_python_declaration
     mv = getattr(manifest, "manifest_version", 1)
     if mv > SUPPORTED_MANIFEST_VERSION:
         report.warning(
@@ -371,13 +372,13 @@ def _check_manifest_v2(report: DoctorReport, manifest: Any) -> None:
                 f"python_dependencies entry {req!r} has no upper bound — "
                 "pin an upper bound (e.g. 'pkg>=1.0,<2') per the dependency policy")
     try:
-        missing = missing_python_dependencies(manifest, strict=True)
+        declaration = read_python_declaration(Path(manifest.path))
     except tomllib.TOMLDecodeError as exc:
         report.error(f"Invalid pyproject.toml: {exc}")
     except (OSError, ValueError) as exc:
         report.error(f"Cannot read plugin Python requirements: {exc}")
     else:
-        if missing:
+        if missing := unsatisfied_python_requirements(declaration.install_requirements):
             report.error(
                 "Unsatisfied Python requirements in this runtime: " + ", ".join(missing)
                 + " — install and enable the plugin with hermes plugins. "

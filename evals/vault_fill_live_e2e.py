@@ -74,7 +74,7 @@ def main() -> int:
         from tools.browser_cdp_tool import _redact_cdp_output
         from agent.vault_store import get_vault_store
         from agent import redact
-        import tools.approval_prompt as ap
+        import approval.prompt as ap
 
         store = get_vault_store()
         login = store.add_item("login", "site", {"identifier_type": "email", "identifier": "a@b.c", "password": "pw-E2E-8842"}, origin=origin)

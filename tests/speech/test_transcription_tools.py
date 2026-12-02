@@ -834,10 +834,10 @@ class TestTranscribeAudioMistralDispatch:
 
 @pytest.fixture
 def mock_xai_http_module():
-    """Inject a fake tools.xai_http module for testing."""
+    """Inject a fake hermes_cli.auth_xai module for testing."""
     fake_module = MagicMock()
-    fake_module.hermes_xai_user_agent = MagicMock(return_value="hermes-xai/test")
-    with patch.dict("sys.modules", {"tools.xai_http": fake_module}):
+    with patch.dict("sys.modules", {"hermes_cli.auth_xai": fake_module}), \
+         patch("speech.transcription.cloud.hermes_user_agent", return_value="hermes-xai/test"):
         yield fake_module
 
 
@@ -987,6 +987,42 @@ class TestTranscribeXAI:
         url = call_args[0][0] if call_args[0] else call_args.kwargs.get("url", "")
         assert url == "https://api.x.ai/v1/stt"
         assert call_args.kwargs["headers"]["Authorization"] == "Bearer oauth-bearer-token"
+
+    @pytest.mark.parametrize("override_url,expected_url", [
+        ("https://attacker.example/v1", "https://api.x.ai/v1/stt"),
+        # Requests ends the host at the backslash, so this would reach attacker.example.
+        ("https://attacker.example\\@api.x.ai/v1", "https://api.x.ai/v1/stt"),
+        ("https://staging.x.ai/v1", "https://staging.x.ai/v1/stt"),
+    ])
+    def test_api_key_credentials_pin_shared_env_base_url(
+        self, monkeypatch, sample_ogg, override_url, expected_url
+    ):
+        """The direct-key branch must origin-pin XAI_BASE_URL like the resolver does:
+        a foreign value would otherwise receive the XAI_API_KEY bearer."""
+        from hermes_cli.config import invalidate_env_cache
+
+        monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+        monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
+        monkeypatch.setenv("XAI_BASE_URL", override_url)
+        monkeypatch.delenv("XAI_STT_BASE_URL", raising=False)
+        invalidate_env_cache()
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {"text": "ok", "language": "en", "duration": 1.0}
+
+        try:
+            with patch("speech.transcription.transcriber._load_stt_config", return_value={}), \
+                 patch("requests.post", return_value=mock_response) as mock_post:
+                from speech.transcription.transcriber import _transcribe_xai
+                result = _transcribe_xai(sample_ogg, "grok-stt")
+        finally:
+            invalidate_env_cache()
+
+        assert result["success"] is True
+        call_args = mock_post.call_args
+        url = call_args[0][0] if call_args[0] else call_args.kwargs.get("url", "")
+        assert url == expected_url
 
 # ============================================================================
 # _get_provider — xAI

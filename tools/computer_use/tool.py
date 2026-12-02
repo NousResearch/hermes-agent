@@ -84,7 +84,7 @@ _backends: dict[str, ComputerUseBackend] = {}
 _backend_call_locks: dict[str, threading.RLock] = {}
 _backend_permission_modes: dict[str, str] = {}
 _backend_displays: dict[str, str] = {}  # DISPLAY the cached backend was spawned against (Bot Desktop rebind)
-# Approval grants live in the shared store (``tools.approval``: session set + permanent allowlist), keyed by the
+# Approval grants live in the shared store (``approval.gate``: session set + permanent allowlist), keyed by the
 # gate's session key, so a computer_use "always" is one allowlist entry like any terminal pattern. Only the
 # once-per-session escalation warning is tracked here.
 _approval_lock = threading.Lock()
@@ -139,8 +139,8 @@ def _cua_permission_mode(session_id: str) -> str:
         from tools.computer_use.cua_backend import _cua_configured_permission_mode
         configured = _cua_configured_permission_mode()
     with contextlib.suppress(Exception):
-        from tools.approval import is_approval_bypass_active_for_session
-        from tools.approval_context import get_current_session_key
+        from approval.gate import is_approval_bypass_active_for_session
+        from approval.context import get_current_session_key
         if is_approval_bypass_active_for_session(session_id) or (
                 bool(key := get_current_session_key(default="")) and is_approval_bypass_active_for_session(key)):
             with _approval_lock:
@@ -244,7 +244,7 @@ def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
 def release_computer_use_session(session_id: str) -> bool:
     """Release one session-owned backend (lifecycle seam for hosts/plugins); idempotent, True iff one was released.
     Cache entries are removed BEFORE stopping so new lookups cannot retain the stale target/ref namespace. Approval
-    grants are not touched here: they live in the shared store and die with ``tools.approval.clear_session``."""
+    grants are not touched here: they live in the shared store and die with ``approval.gate.clear_session``."""
     sid = _scoped_sid(session_id)
     _reset_screenshot_dedup(sid)  # the next capture of a re-created session must deliver pixels
     with _backend_lock:
@@ -283,8 +283,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return json.dumps({"error": "missing `action`"})
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
-    from tools.bot_desktop import lease as _bd_lease
-    from tools.bot_desktop.runtime import ensure_started_for_tool as _bd_ensure_started
+    from bots.desktop import lease as _bd_lease
+    from bots.desktop.runtime import ensure_started_for_tool as _bd_ensure_started
     def _refused(e: Exception) -> str:
         return json.dumps({"ok": False, "action": action, "code": "human_has_control", "error": str(e)})
     try:
@@ -340,11 +340,11 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
 
 def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     """None if approved, else a JSON error string. The decision (yolo bypass, session/permanent grants, CLI prompt,
-    gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``tools.approval``'s shared gate,
+    gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``approval.gate``'s shared gate,
     so a computer_use grant is one store entry like any terminal pattern. Scope key ``cua:<action>:<mode>``:
     foreground delivery is a visible focus change, so a background ``session`` grant must NOT cover it (#67052).
     """
-    from tools.approval import _run_approval_gate
+    from approval.gate import _run_approval_gate
 
     mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
     description = f"Allow computer_use to perform `{action}`?"
@@ -886,7 +886,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         return None
     problem, temp_image_path = "aux-vision import failed", None
     try:
-        from model_tools import _run_async
+        from tools.context import run_async  # health: allow PLC0415 -- this module must import on a host without fcntl, and tools.context imports utils
         from tools.vision_tools import vision_analyze_tool
         problem = "failed to decode capture base64"
         raw = base64.b64decode(cap.png_b64, validate=False)
@@ -896,7 +896,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         raw, scale_note = _shrink_capture_for_vision(raw, ext)
         _write_private_bytes(temp_image_path, raw)
         prompt = _VISION_PROMPT + summary + (f"\n\nNote: {scale_note}" if scale_note else "")
-        result_json = _run_async(vision_analyze_tool(str(temp_image_path), prompt))
+        result_json = run_async(vision_analyze_tool(str(temp_image_path), prompt))
     except Exception as exc:
         if problem:
             logger.debug("computer_use: %s: %s", problem, exc)

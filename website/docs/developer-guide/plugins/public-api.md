@@ -199,6 +199,8 @@ with a name allows that one name only.
 | `agent.retry_utils` | `parse_retry_after_seconds` | plugins/index.md § Read a Retry-After header the way Hermes does |
 | `agent.aux_accounting` | `main_endpoint_pricing_key` | plugins/index.md § Price a main-endpoint call with the key Hermes uses |
 | `hermes_cli.version_info` | `hermes_user_agent` | plugins/index.md § Send the Hermes User-Agent header |
+| `hermes_cli.auth_xai` | `resolve_xai_http_credentials` | plugins/index.md § Call xAI with the credentials Hermes resolves |
+| `hermes_cli.auth_xai` | `has_xai_credentials` | plugins/index.md § Call xAI with the credentials Hermes resolves |
 | `hermes_cli.chat_launch` | `hermes_command` | user-guide/features/plugins.md § A plugin with its own chat client |
 | `hermes_cli.chat_launch` | `print_exit_summary` | user-guide/features/plugins.md § A plugin with its own chat client |
 | `hermes_cli.gateway_chat` | `shell_client_env` | user-guide/features/plugins.md § A plugin with its own chat client |
@@ -225,3 +227,5 @@ with a name allows that one name only.
 | `hermes_cli.auth` | `resolve_nous_access_token` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `hermes_cli.config_providers` | `get_custom_provider_tls_settings` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
+| `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
+| `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |

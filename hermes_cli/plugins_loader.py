@@ -229,20 +229,23 @@ def _dist_installed(req: str, path: Optional[list[str]] = None) -> Optional[bool
         return True
 
 
-def missing_python_dependencies(manifest: Any, *, strict: bool = False) -> list[str]:
+def missing_python_dependencies(manifest: Any) -> list[str]:
     """The plugin's effective Python requirements (:func:`_declared_requirements`) this process
     cannot import.
 
     A requirement whose environment marker excludes this interpreter is never missing: PM does not
     install it here, so reporting it would ask for a restart or repair that can never help."""
-    try:
-        requirements = _declared_requirements(manifest)
-    except (OSError, ValueError):
-        if strict:  # Doctor reports invalid declarations; the loader leaves them to PM admission.
-            raise
-        return []
-    return [req for req in requirements
-            if _applies_here(req) and _dist_installed(req) is False]
+    return unsatisfied_python_requirements(_declared_requirements(manifest))
+
+
+def missing_dependencies_in(plugin_dir: Path) -> list[str]:
+    """:func:`missing_python_dependencies` for a plugin directory, read without a manifest (a memory
+    provider resolved by name)."""
+    return unsatisfied_python_requirements(_directory_requirements(Path(plugin_dir)))
+
+
+def unsatisfied_python_requirements(requirements: tuple[str, ...]) -> list[str]:
+    return [req for req in requirements if _applies_here(req) and _dist_installed(req) is False]
 
 
 def _declared_requirements(manifest: Any) -> tuple[str, ...]:
@@ -254,8 +257,15 @@ def _declared_requirements(manifest: Any) -> tuple[str, ...]:
     path = getattr(manifest, "path", None)
     if not path or not Path(path).is_dir():
         return tuple(getattr(manifest, "python_dependencies", None) or ())
+    return _directory_requirements(Path(path))
+
+
+def _directory_requirements(path: Path) -> tuple[str, ...]:
     from pm.plugin_declarations import read_python_declaration
-    return read_python_declaration(Path(path)).install_requirements
+    try:
+        return read_python_declaration(path).install_requirements
+    except (OSError, ValueError):  # a declaration PM cannot read is refused at admission, not ours to report
+        return ()
 
 
 def hermes_fit_error(manifest: Any) -> Optional[str]:
@@ -407,6 +417,10 @@ class PluginLoaderMixin:
             logger.info("Re-arming failed platform plugin load: %s", platform_name)
             self._register_deferred_platform(failed)
             return True
+
+    def failed_loads(self) -> list[LoadedPlugin]:
+        """The plugins whose import or ``register()`` raised or overran its deadline in the last sweep."""
+        return [p for p in list(self._plugins.values()) if p.load_failed]
 
     @_serialized_replacement
     def _lease_deferred_platform(self, manifest: PluginManifest, lookup_key: str) -> bool:
@@ -667,6 +681,7 @@ class PluginLoaderMixin:
             self._dispose_registrations(owned)
             self._forget_registrations(owned)
             loaded.error = _load_error_text(exc)
+            loaded.load_failed = True
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)

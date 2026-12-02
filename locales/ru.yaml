@@ -895,6 +895,8 @@ gateway:
     db_fts_corrupt: "⚠️ База данных сеансов сообщила об ошибке повреждения, ограниченной поисковым индексом (FTS5); таблицы сообщений не повреждены. Сообщения могут не сохраняться до починки: выполните `hermes {profile_arg}doctor --fix`, затем перезапустите шлюз. Не запускайте инструменты восстановления и не восстанавливайте резервную копию, пока `hermes {profile_arg}doctor` не подтвердит повреждение."
     db_then_restart: "{action} Затем `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ База данных сеансов недоступна — сообщения могут не сохраняться, а /resume будет пуст. Причина: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ Вход этого шлюза в Nous Portal истекает {when} (примерно через {days} дн.). После этого модели Nous и инструменты Tool Gateway здесь перестанут работать. Чтобы продлить вход, отправь мне /login в личном сообщении или выполни `hermes auth add nous --type oauth` на хосте."
   cron_store:
     unwritable: "⚠️ Хранилище cron {store} недоступно для записи ({error}) с {since}. Запланированные задания пропускаются, пока запись снова не станет возможной. Исправление: {fix}."
     recovered: "✅ Хранилище cron {store} снова доступно для записи; пропущено запусков: {skipped}, каждое задание будет выполнено один раз."
@@ -2365,7 +2367,7 @@ cli:
   secret:
     bell_sudo: "пароль sudo"
     sudo_timeout: "⏱ Тайм-аут — продолжаем без sudo"
-    sudo_received: "✓ Пароль получен (сохранён на время сеанса)"
+    sudo_received: "✓ Пароль получен (хранится в памяти, передаётся sudo в этом сеансе, а не модели; вывод команды по-прежнему передаётся модели)"
     sudo_skipped: "⏭ Пропущено"
     bell_unlock: "разблокировать {name}"
     stays_locked: "⏭ {name} остаётся заблокированным"
@@ -2448,6 +2450,9 @@ cli:
     invalid_count: "(._.) Недопустимое число {value} — используйте /undo или /undo N."
     removes_last_exchange: "Это удалит из истории последний обмен «пользователь/ассистент»."
     removes_last_turns: "Это удалит из истории последние ходы пользователя: {count}."
+  viewer_turn:
+    continued_on: "── продолжено в {surface} ──"
+    continued_elsewhere: "── продолжено в другом месте ──"
   resume:
     tool_calls_one: "[{count} вызов инструмента: {names}]"
     tool_calls_other: "[вызовов инструментов: {count}: {names}]"
@@ -3937,10 +3942,10 @@ tips:
     p10: "Поставь напоминание или запланируй повторяющуюся задачу"
     p11: "Введите / для просмотра команд или Ctrl+P для палитры"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Бесплатно"
-  level_top_tier: "Крупная"
+  basis_line: "1× = цена {model}"
   resets_in: "сброс через {duration}"
   resets_soon: "скоро сброс"
   limit_reached: "Достигнут {name} · {resets}"
@@ -3952,11 +3957,6 @@ plan_usage:
   then_credits_large: "крупные модели теперь используют ваши кредиты (оплата по факту)"
   then_wait: "до сброса только бесплатные модели"
   then_wait_large: "крупные модели приостановлены до сброса"
-  large_notice: "Крупная модель: расходует больше лимита плана на сообщение."
-  large_notice_credits: "Крупная модель: расходует больше кредитов на сообщение (оплата по факту)."
-  large_notice_limit: "Крупная модель: достигнут {name} ({resets})."
-  large_notice_limit_stops: "Крупная модель: достигнут {name} ({resets}), до сброса она не запустится."
-  large_notice_percent: "Крупная модель: расходует больше лимита плана на сообщение. Месячный лимит крупных моделей: использовано {percent}."
 shared:
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:

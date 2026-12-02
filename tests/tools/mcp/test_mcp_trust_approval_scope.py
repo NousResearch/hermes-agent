@@ -11,10 +11,10 @@ import pytest
 
 from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_cli.config import load_config
-from tools import approval, approval_prompt
+from approval import gate as approval, prompt as approval_prompt
 from tools.mcp import client as mcp_tool
 from tools.mcp import handlers
-from tools.approval_context import reset_current_session_key, set_current_session_key
+from approval.context import reset_current_session_key, set_current_session_key
 
 
 @pytest.fixture(autouse=True)

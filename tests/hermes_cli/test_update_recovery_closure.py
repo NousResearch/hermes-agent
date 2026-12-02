@@ -58,6 +58,9 @@ def _killed_mid_write(tmp_path: Path, rel: str, committed: dict[str, str] | None
         return subprocess.check_output([git_exe, "-C", str(root), *args], env=env, text=True, encoding="utf-8").strip()
 
     git("init", "-q", "-b", "main")
+    # Git 2.55's auto-maintenance can pack this repo's loose objects after a commit (observed with
+    # this tree's hashes, not with main's): the corrupt cells below edit pre's loose blob in place.
+    git("config", "maintenance.auto", "false")
     git("config", "user.name", "t")
     git("config", "user.email", "t@example.invalid")
     git("add", "-A")

@@ -22,14 +22,15 @@ from agent.redact_connstr import _KV_CONNSTR_GATE_RE, _redact_kv_connection_stri
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
+from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     redact_credential_store_lines,
 )
 from agent.redact_headers import (
     _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
-    _SECRET_HEADER_JSON_UNTERMINATED_RE, json_header_value_is_credential, redact_cookie_assignments,
-    redact_header_credentials,
+    _SECRET_HEADER_JSON_UNTERMINATED_RE, is_reference_value, json_header_value_is_credential,
+    redact_authorization_headers, redact_cookie_assignments, redact_header_credentials,
 )
 from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
@@ -167,7 +168,11 @@ _PREFIX_PATTERNS = [
     r"sk_live_[A-Za-z0-9]{10,}",        # Stripe secret key (live)
     r"sk_test_[A-Za-z0-9]{10,}",        # Stripe secret key (test)
     r"rk_live_[A-Za-z0-9]{10,}",        # Stripe restricted key
-    r"SG\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,})?",  # SendGrid API key (2- or 3-part)
+    # SendGrid API key: ``SG.`` + key id (22 chars; 22+ masks) + ``.`` + secret (43; 10+ masks). A bare
+    # key id still masks, unless it reads as code: a snake_case or UPPER_SNAKE name, or a call
+    # (``SG.rebound_binding_fields(``, #161417). Shorter ``SG.attr`` names are never a key.
+    r"SG\.(?:[A-Za-z0-9_-]{22,}\.[A-Za-z0-9_-]{10,}|(?![a-z0-9_]{22,}(?![A-Za-z0-9_-]))"
+    r"(?![A-Z0-9_]{22,}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{22,}(?!\())",
     r"hf_[A-Za-z0-9]{10,}",             # HuggingFace token
     r"r8_[A-Za-z0-9]{10,}",             # Replicate API token
     r"npm_[A-Za-z0-9]{10,}",            # npm access token
@@ -179,7 +184,7 @@ _PREFIX_PATTERNS = [
     # prefix, so the charset stays broad and the length floor does the discriminating.
     r"am_(?:org_)?[A-Za-z0-9]{20,}",
     r"sk_[A-Za-z0-9_]{10,}",            # ElevenLabs TTS key (sk_ underscore, not sk- dash)
-    r"tvly-(?:(?:dev|prod)-)?[A-Za-z0-9]{10,}",  # Tavily search API key (incl. tvly-dev-/tvly-prod-, #72925)
+    r"tvly-(?:[A-Za-z0-9]{1,8}-){0,3}[A-Za-z0-9]{10,}",  # Tavily key: short segments, long final body (#156299)
     r"exa_[A-Za-z0-9]{10,}",            # Exa search API key
     r"gsk_[A-Za-z0-9]{10,}",            # Groq Cloud API key
     r"syt_[A-Za-z0-9]{10,}",            # Matrix access token
@@ -328,10 +333,6 @@ _CFG_ANCHORED_RE = re.compile(
 # An unterminated quote masks to end-of-line; no branch crosses LF or CRLF.
 # NOTE(perf): possessive where the successor is disjoint; the leading class
 # stays backtrackable (see _CFG_DOTTED_RE).
-_YAML_CFG_NAMES = (
-    r"(?:api[ _.\-]?key|token|secret|passwd|password|credential"
-    r"|client[ _.\-]?key[ _.\-]?data|(?:private|signing|encryption|master|hmac)[ _.\-]?key)"
-)
 _YAML_ASSIGN_RE = re.compile(
     rf"(^[ \t]*+{_LINE_NUMBER_GUTTER}[A-Za-z0-9_.\-]*{_YAML_CFG_NAMES}[A-Za-z0-9_.\-]*+)(:[ \t]*+)"
     r"(\"(?:\\[^\r\n]|[^\"\\\r\n])*\"|'(?:''|[^'\r\n])*'|['\"][^\r\n]*|[^\s&]++)",
@@ -597,21 +598,6 @@ _PYTHON_EXCEPTION_LINE_RE = re.compile(
     r"^(?P<prefix>(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*"
     r"(?:Error|Exception|Warning):[ \t]*)(?P<body>.*)$"
 )
-
-# Authorization / Proxy-Authorization, any scheme or bare credential; header
-# name and scheme word preserved. The credential class excludes quotes: pulling
-# a closing quote into the mask turns value corruption into SYNTAX corruption
-# (unterminated quote → shell EOF / SyntaxError). A scheme word with no token after it
-# (``"authorization: bearer "``, ``(Authorization: Basic)``) is not a credential: the optional
-# scheme group backs off and would otherwise mask the scheme word itself (#142574).
-_AUTH_SCHEME_WORD = r"(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)(?=[`)\],.;:!?]*(?:[\s\"']|$))"
-_AUTH_HEADER_RE = re.compile(
-    rf"((?:Proxy-)?Authorization:\s*)([A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})([^\s\"']+)", re.IGNORECASE)
-
-# Gate for _AUTH_HEADER_RE: the header-name substring in ANY casing. A mixed-case
-# name (aUtHoRiZaTiOn) contains neither the all-lower nor the all-upper run, so
-# plain substring checks would never reach the IGNORECASE regex (issue #108807).
-_AUTH_GATE_RE = re.compile(r"uthorization", re.IGNORECASE)
 
 # Telegram bot tokens: [bot]<digits>:<token>, token >= 30 chars. Start at an
 # identifier boundary, never inside a digit run (quadratic retries on dumps).
@@ -1237,23 +1223,6 @@ def redact_log_urls(text: str) -> str:
     return _redact_strict_url_credentials(text)
 
 
-def redact_cdp_url(value: object) -> str:
-    """Mask secrets in a CDP/browser endpoint URL before it is logged.
-
-    Unlike ``redact_sensitive_text`` (which passes web-URL query params and
-    ``user:pass@`` through for OAuth callbacks / magic links), CDP discovery
-    tokens are pure credentials, so this opts INTO both URL redactors.
-    """
-    text = redact_sensitive_text("" if value is None else str(value))
-    if not text:
-        return text
-    text = _URL_WITH_QUERY_RE.sub(
-        lambda m: f"{m.group(1)}://{m.group(2)}{m.group(3)}?{_redact_query_string(m.group(4))}{m.group(5) or ''}",
-        text,
-    )
-    return _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}://{m.group(2)}:***@", text)
-
-
 def _redact_form_body(text: str) -> str:
     """Redact sensitive values when the ENTIRE text is a clean ``k=v&k=v`` body."""
     if not text or "\n" in text or "&" not in text or not _FORM_BODY_RE.match(text.strip()):
@@ -1406,8 +1375,13 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
             inner = value[1:-1] if quote else value
             # An empty or docs-placeholder scalar (``""``, ``"<your key>"``, ``"${API_KEY}"``) is not
             # a credential; masking it hides what the config expects, as _redact_db already rules.
-            if quote and (not inner or _DSN_PW_PLACEHOLDER_RE.fullmatch(inner)
-                          or (inner.startswith("{{") and inner.endswith("}}"))):  # Helm/Jinja template
+            # A bare ``<token>`` / ``{{ secrets.KEY }}`` is read to the line end (the scalar stops at a
+            # space); unquoted, a hyphen or literal-looking run (``<ab-cd-ef>``) reads as a value.
+            eol = m.string.find("\n", m.start(3))
+            rest = inner if quote else m.string[m.start(3):eol if eol >= 0 else None].rstrip()
+            named = quote or ("-" not in rest and is_reference_value(rest))
+            if (quote and not inner) or named and (_DSN_PW_PLACEHOLDER_RE.fullmatch(rest)
+                                                   or rest[:2] == "{{" and rest[-2:] == "}}"):  # Helm/Jinja
                 return m.group(0)
             if not _should_redact_assignment(key, inner, check_keyword=True):
                 return m.group(0)
@@ -1576,6 +1550,9 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and
     # the surfaces that leaked them (approval cards, chat status) run this pass anyway.
     text = _redact_cli_secrets(text, _mask_token_nonreusable if file_read else None)
+    # Labelled field dumps (``field password: TYPE = "v"``) are script output, so not code_file-gated (#157615).
+    text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token,
+                                  _key_has_secret_keyword, _has_password_keyword, _should_redact_assignment)
 
     if force and "=" in text:
         # ``NAME=user:pass`` under an innocuous name (#125664): shape-only, so force-only — every
@@ -1596,8 +1573,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
             return f"{m.group(1)}={m.group(2)}{m.group(3)}:***{m.group(2)}"
         text = _BASIC_PAIR_ASSIGN_RE.sub(_basic_pair, text)
 
-    if _AUTH_GATE_RE.search(text):  # cheapest gate over every casing
-        text = _AUTH_HEADER_RE.sub(lambda m: m.group(1) + (m.group(2) or "") + _mask_token(m.group(3)), text)
+    text = redact_authorization_headers(text, _mask_token)
 
     if ":" in text:
         text = redact_header_credentials(text)

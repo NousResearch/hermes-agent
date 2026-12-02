@@ -225,9 +225,9 @@ def test_xai_available_uses_oauth_credential_resolver(monkeypatch):
     import sys
     import types
 
-    fake = types.ModuleType("tools.xai_http")
+    fake = types.ModuleType("hermes_cli.auth_xai")
     fake.resolve_xai_http_credentials = lambda **kw: {"api_key": "xai-key"}
-    monkeypatch.setitem(sys.modules, "tools.xai_http", fake)
+    monkeypatch.setitem(sys.modules, "hermes_cli.auth_xai", fake)
     assert ts.XAIStreamer.available() is True
     fake.resolve_xai_http_credentials = lambda **kw: {"api_key": ""}
     assert ts.XAIStreamer.available() is False
@@ -241,9 +241,9 @@ def test_xai_streaming_prefers_explicit_api_key(monkeypatch):
 
     calls = []
 
-    fake = types.ModuleType("tools.xai_http")
+    fake = types.ModuleType("hermes_cli.auth_xai")
     fake.resolve_xai_http_credentials = lambda **kw: calls.append(kw) or {"api_key": "k"}
-    monkeypatch.setitem(sys.modules, "tools.xai_http", fake)
+    monkeypatch.setitem(sys.modules, "hermes_cli.auth_xai", fake)
 
     ts.XAIStreamer.available()
     assert calls and all(c.get("prefer_api_key") is True for c in calls)
@@ -398,9 +398,9 @@ def test_xai_stream_reports_errors_and_bounds_received_audio(monkeypatch, outcom
     import base64
     import json
     from websockets.exceptions import ConnectionClosed
-    import tools.xai_http
+    import hermes_cli.auth_xai
 
-    monkeypatch.setattr(tools.xai_http, "resolve_xai_http_credentials", lambda **kw: {"api_key": "test-key"})
+    monkeypatch.setattr(hermes_cli.auth_xai, "resolve_xai_http_credentials", lambda **kw: {"api_key": "test-key"})
     monkeypatch.setattr(ts, "_STREAM_SENTENCE_BYTE_CAP", 100)
     closed = threading.Event()
 

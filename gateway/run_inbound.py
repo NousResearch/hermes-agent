@@ -25,6 +25,7 @@ from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import rehome_inbound_media
+from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
@@ -271,10 +272,10 @@ class GatewayInboundMixin(
             # A running session covers steering plus pending clarify / tool approvals it holds.
             if self._is_session_running(_estop_key):
                 return True
-            from tools import slash_confirm as _estop_confirm_mod
+            from approval import slash_confirm as _estop_confirm_mod
             if _estop_confirm_mod.get_pending(_estop_key):
                 return True
-            from tools.approval import has_blocking_approval as _estop_has_approval
+            from approval.gate import has_blocking_approval as _estop_has_approval
             if _estop_has_approval(_estop_key):
                 return True
         return False
@@ -383,7 +384,7 @@ class GatewayInboundMixin(
         Free text answers open-ended/"Other" prompts; "2" answers a multi-choice one. Resolved/retained
         replies return "" so adapters don't double-post — the agent produces the next user-facing message."""
         try:
-            from tools import clarify_gateway as _clarify_mod
+            from approval import clarify_gateway as _clarify_mod
             _pending_clarify = _clarify_mod.get_pending_for_session(_quick_key, include_choice_prompts=True)
         except Exception:
             return None
@@ -480,7 +481,7 @@ class GatewayInboundMixin(
         pop inside ``retire_clarify_card`` runs before its first await, so the agent thread's own
         expiry notice (scheduled once the wait unblocks) finds nothing and stays a no-op.
         """
-        from tools import clarify_gateway as _clarify_mod
+        from approval import clarify_gateway as _clarify_mod
         if not _clarify_mod.resolve_gateway_clarify(pending.clarify_id, _clarify_mod.CANCELLED):
             return False
         _clarify_adapter = self._delivery_adapter_for(source)
@@ -501,7 +502,7 @@ class GatewayInboundMixin(
         here — it is withdrawn exactly the way ``agent.clarify_timeout`` withdraws it, and the
         steer this caller is about to accept then lands on the unblocked turn.
         """
-        from tools import clarify_gateway as _clarify_mod
+        from approval import clarify_gateway as _clarify_mod
         pending = _clarify_mod.get_pending_for_session(session_key, include_choice_prompts=True)
         if pending is None:
             return False
@@ -533,12 +534,12 @@ class GatewayInboundMixin(
         """Resolve a reply (/approve, /always, /cancel + aliases) to a pending slash-confirm prompt;
         None when it falls through — a stale pending confirm does NOT block other commands. A pending
         dangerous-command approval takes precedence: /approve there unblocks the waiting tool thread."""
-        from tools import slash_confirm as _slash_confirm_mod
+        from approval import slash_confirm as _slash_confirm_mod
         _pending_confirm = _slash_confirm_mod.get_pending(_quick_key)
         if not _pending_confirm:
             return None
         with suppress(Exception):
-            from tools.approval import has_blocking_approval
+            from approval.gate import has_blocking_approval
             if has_blocking_approval(_quick_key):
                 return None
         # Accept bang-prefixed replies (`!always`, `!cancel`) verbatim: Slack/Matrix show the `!`
@@ -618,27 +619,7 @@ class GatewayInboundMixin(
         """Evict the in-memory turn slot of a session whose durable row was ended while the gateway
         lived (``ws_orphan_reap`` / ``agent_close``): otherwise the fast-path queues every next
         message into the dead runtime. The cold path re-attaches via ``get_or_create_session``."""
-        try:
-            # #99106: durable-reaped guard. This is the live-gateway variant of #54878 and the #632
-            # detached/ 405 suppressions in production. Evict the stale slot so the next message falls
-            # through to the cold path and re-attaches or creates a fresh session; /status then correctly
-            # shows 代理运行中: 否 before the heal and a live turn after.
-            _reap_store = getattr(self, "session_store", None)
-            # Public, lock-held accessors: peek_session_id returns a non-str on stubbed stores in
-            # bare test runners — the isinstance() / ``is True`` gates keep this inert unless a
-            # real SessionStore answers.
-            _reap_peek = getattr(_reap_store, "peek_session_id", None)
-            _is_ended = getattr(_reap_store, "_is_session_ended_in_db", None)
-            _reap_sid = _reap_peek(_quick_key) if callable(_reap_peek) else None
-            if isinstance(_reap_sid, str) and _reap_sid and callable(_is_ended) and _is_ended(_reap_sid) is True:
-                logger.warning(
-                    "Evicting stale _running_agents entry for %s — "
-                    "durable session %s is ended (reaped) in state.db; "
-                    "healing routing on next message (#99106)", _quick_key, _reap_sid,
-                )
-                self._hm_evict_running_agent(_quick_key, "reaped_session_eviction")
-        except Exception:
-            logger.debug("reaped-session staleness check failed", exc_info=True)
+        evict_if_reaped(self, _quick_key, reaped_session_id(self, _quick_key))
 
     def _hm_evict_running_agent(self, _quick_key: str, reason: str) -> None:
         from gateway.run import _INTERRUPT_REASON_EVICTED, _INTERRUPT_TOOL_REASON_EVICTED
@@ -1406,7 +1387,7 @@ class GatewayInboundMixin(
         # Evict a leaked/reaped ``_running_agents`` slot before the busy-session fast-path.
         self._hm_evict_idle_stale_agent(_quick_key)
         if self._is_session_running(_quick_key):
-            self._hm_evict_reaped_agent(_quick_key)
+            await evict_reaped_agent_off_loop(self, _quick_key)
         if self._is_session_running(_quick_key):
             return await self._hm_handle_running_session_message(event, source, _quick_key)
 
@@ -1453,11 +1434,10 @@ class GatewayInboundMixin(
         try:
             from gateway.session_moa_turn import arm_admitted_moa
             arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
-            # Fail-open plugin consume inside the claimed slot (#129958); once per message.
-            if not is_internal:
-                _consumed, _consumer_reply = await self._hm_post_admission_consume(event, source, _quick_key)
-                if _consumed:
-                    return _consumer_reply
+            # Fail-open plugin consume inside the claimed slot (#129958), then the compression hold.
+            _ended, _early_reply = await self._hm_before_turn(event, source, _quick_key, is_internal, _run_generation)
+            if _ended:
+                return _early_reply
             try:
                 _agent_result = await self._handle_message_with_agent(event, source, _quick_key, _run_generation)
             except TurnLeaseTimeoutError as exc:
@@ -1623,7 +1603,7 @@ class GatewayInboundMixin(
         cache filename ``<id>_<id>_<original>``. A relay temp file (``relay_media_<random>``)
         carries no name, so it is labelled unknown rather than shown as the random basename.
         The path is translated to the in-container mount under a Docker backend."""
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         basename = os.path.basename(path)
         name = clean_attachment_filename(original_name)
         if not name and basename.startswith(_RELAY_MEDIA_PREFIX):

@@ -108,7 +108,7 @@ def run(repo: Path, base: str, head: str | None, as_json: bool = False,
     ruff = resolve_ruff(repo) if needs_ruff else []
     measurer = Measurer(repo, ruff, known_env=gitio.known_env_names(repo, base),
                         first_party=gitio.first_party_names(repo, base) | gitio.first_party_names(repo, head))
-    base_m = measurer.measure(base, base_paths)
+    base_m = measurer.measure_base(base, base_paths)
     head_m = measurer.measure(head, head_paths)
     findings = compare(base_m, head_m, changes, gitio.module_moves(repo, head, changes))
     apply_allows(findings, head_m)

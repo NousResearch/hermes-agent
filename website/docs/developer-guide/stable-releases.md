@@ -280,6 +280,15 @@ Immutable uploads accept an existing object only when its bytes match. If an
 archive object, final-tag digest, versioned Docker tag, or read-back differs, stop
 recovery rather than replacing the accepted candidate.
 
+Candidate assembly downloads only metadata, never the multi-GB bundles. So the
+Windows bundle job inspects the signed per-arch `.msixbundle` files it just
+built and stages what each one embeds (its `uap13:AutoUpdate` App Installer
+descriptor) as `windows-autoupdate.json` in the `windows-universal` receipt,
+keyed by each bundle's SHA256. Assembly records `windowsAutoUpdate` only when
+those digests are the receipt's own and both architectures point at this
+release's channel feed and bundle URL; a commit claim, which feeds no channel,
+records none.
+
 The candidate manifest binds the admitted claim epoch. Admission recomputes the
 stable Windows quad from that epoch and rejects a merely well-formed but incorrect
 MSIX, executable VERSIONINFO, or App Installer version. Native admission also

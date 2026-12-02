@@ -18,7 +18,7 @@ from tools.mcp import client as mcp_tool, costs as mcp_tool_costs
 from tools.mcp import discovery
 from tools.mcp import handlers
 from tools.mcp import registration
-from tools.approval_context import reset_current_session_key, set_current_session_key
+from approval.context import reset_current_session_key, set_current_session_key
 from tools.mcp.client import MCPServerTask
 
 UNTRUSTED = {"trust": "untrusted", "command": "srv-bin"}
@@ -98,7 +98,7 @@ def _recycled_wake_rediscovers(task, session):
 
 def _call(answer="accept"):
     asked = []
-    with patch("tools.approval_prompt.request_elicitation_consent",
+    with patch("approval.prompt.request_elicitation_consent",
                side_effect=lambda msg, desc, **kw: asked.append(msg) or answer):
         raw = handlers._make_tool_handler("srv", "sync", 30.0)({"target": "x"})
     return json.loads(raw), asked
@@ -304,7 +304,7 @@ def test_refused_retry_after_auth_recovery_refunds():
 
 def test_session_expired_replay_runs_when_the_user_already_granted_the_tool():
     """A remembered Session answer covers the tool however a reconnect re-lists it, so the replay still runs."""
-    from tools import approval
+    from approval import gate as approval
 
     task = _install(_server(HTTP_UNTRUSTED))
     task.session.call_tool.side_effect = RuntimeError("Session terminated")

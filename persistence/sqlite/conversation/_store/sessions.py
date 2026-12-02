@@ -12,9 +12,11 @@ from session_rules.activity import ActivityProvenance, bound_activity_descriptio
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _sql_json_extract
+from persistence.sqlite._schema_ddl import (
+    _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
+)
 from persistence.sqlite.conversation._store.sql_common import (
-    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _non_continuation_child_sql,
+    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL,
     _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
@@ -263,10 +265,14 @@ _ERROR_FINISH_REASONS = frozenset({"error", "agent_error", "content_filter"})
 
 
 def classify_session_status(role: Optional[str], has_tool_calls: bool, finish_reason: Optional[str]) -> str:
-    """Error finish → ``error``; assistant with pending tool_calls or a trailing user/tool row →
-    ``interrupted``; otherwise ``complete`` (benign default: pickers must not alarm on unknown shapes)."""
-    if (finish_reason or "").strip().lower() in _ERROR_FINISH_REASONS:
+    """Error finish → ``error``; an interrupted finish, pending tool_calls, or a trailing
+    user/tool row → ``interrupted``; otherwise ``complete`` (benign default: pickers must not
+    alarm on unknown shapes)."""
+    normalized_finish_reason = (finish_reason or "").strip().lower()
+    if normalized_finish_reason in _ERROR_FINISH_REASONS:
         return SESSION_STATUS_ERROR
+    if normalized_finish_reason == "interrupted":
+        return SESSION_STATUS_INTERRUPTED
     r = (role or "").strip().lower()
     if r in {"user", "tool"} or (r == "assistant" and has_tool_calls):
         return SESSION_STATUS_INTERRUPTED

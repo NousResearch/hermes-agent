@@ -52,7 +52,7 @@ def _mint(command: str, label: str) -> tuple[str, Optional[float]]:
     launch environ — an ``op read`` / ``vault kv get`` helper must sign in as the served profile.
     Never for a profile a plugin runs elsewhere: that backend writes the config.yaml naming *command*."""
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
-    from tools.environments.local import served_profile_child_env
+    from terminal_backends.local import served_profile_child_env
 
     if (refused := run_elsewhere_refusal()) is not None:
         raise CommandTokenError(refused)

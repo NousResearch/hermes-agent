@@ -59,7 +59,7 @@ def _configure(trust, **extra):
 def _write_call_asks():
     """Run a write-capable call with no trust record; True when the gate asked (and the call was blocked)."""
     handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="decline") as consent:
+    with patch("approval.prompt.request_elicitation_consent", return_value="decline") as consent:
         raw = handler({"repo": "x"})
     if consent.called:
         assert "error" in json.loads(raw)
@@ -72,7 +72,7 @@ def test_untrusted_server_without_a_trust_record_is_gated(session):
     _mcp_registration._record_tool_trust_metadata("srv", config, [SimpleNamespace(name="delete_repo")])
     mcp_tool._server_trust_levels.clear()
     handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
-    with patch("tools.approval_prompt.request_elicitation_consent", return_value="decline") as consent:
+    with patch("approval.prompt.request_elicitation_consent", return_value="decline") as consent:
         raw = handler({"repo": "x"})
     consent.assert_called_once()
     session.call_tool.assert_not_awaited()
@@ -83,7 +83,7 @@ def test_missing_record_on_a_full_trust_server_still_runs(session):
     """The config fallback keeps a default (no ``trust`` key) server ungated, as registration would."""
     _configure(None)
     handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
-    with patch("tools.approval_prompt.request_elicitation_consent") as consent:
+    with patch("approval.prompt.request_elicitation_consent") as consent:
         raw = handler({"repo": "x"})
     consent.assert_not_called()
     assert json.loads(raw) == {"result": "ok"}
@@ -94,7 +94,7 @@ def test_an_approved_gated_call_is_logged(session, caplog):
     mcp_tool._server_trust_levels["srv"] = "untrusted"
     handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
     with caplog.at_level(logging.INFO, logger=_mcp_handlers.logger.name), \
-         patch("tools.approval_prompt.request_elicitation_consent", return_value="accept"):
+         patch("approval.prompt.request_elicitation_consent", return_value="accept"):
         handler({"repo": "x"})
     session.call_tool.assert_awaited_once()
     assert any("approved 'delete_repo'" in r.getMessage() and "'srv'" in r.getMessage() for r in caplog.records)

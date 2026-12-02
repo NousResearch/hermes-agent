@@ -71,7 +71,7 @@ def _no_host_bot_desktop_autostart():
     tests that exercise the desktop path monkeypatch ``runtime`` themselves.
     """
     try:
-        from tools.bot_desktop import runtime as bd_runtime
+        from bots.desktop import runtime as bd_runtime
     except Exception:
         yield
         return
@@ -155,7 +155,7 @@ def grant_computer_use_approvals(monkeypatch):
     computer_use fails CLOSED when nobody can answer (no interactive user, no
     gateway), so dispatch tests that only care about routing must present an
     interactive CLI with a granting callback. "once" persists nothing, so no
-    grant leaks into ``tools.approval``'s session/permanent stores.
+    grant leaks into ``approval.gate``'s session/permanent stores.
     """
     from tools.computer_use import tool as cu_tool
 

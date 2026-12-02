@@ -49,7 +49,7 @@ export interface OnboardingSignedIn {
   handoff: AppHandoffStatus | null
 }
 
-function signedInFrom(result: OAuthPollResponse): OnboardingSignedIn | undefined {
+function signedInFrom(result: Pick<OAuthPollResponse, 'account_email' | 'handoff_status'>): OnboardingSignedIn | undefined {
   const email = result.account_email ?? null
   const handoff = result.handoff_status ?? null
 
@@ -75,6 +75,9 @@ export type OnboardingFlow =
       currentModel: string
       label: string
       providerSlug: string
+      // The pair came from the config a `saved_model` command (`hermes model`) just wrote: Begin
+      // must not write it back (#161244).
+      savedModel?: boolean
       saving: boolean
       // A Nous sign-in's account and what the free tier's apps did, shown on the screen it happened on.
       signedIn?: OnboardingSignedIn
@@ -229,7 +232,7 @@ function clearPollExpiry() {
  * polling a dead session forever. Uses the flow's own `expires_in`; the
  * backend poller may still flip the session to error first, and its message
  * (surfaced by `pollSession`) is preferred whenever it arrives in time. */
-function schedulePollExpiry(start: DeviceStart, onExpire: () => void) {
+function schedulePollExpiry(start: OAuthStartResponse, onExpire: () => void) {
   clearPollExpiry()
   const ttlMs = Math.max(1, Number(start.expires_in) || 0) * 1000
   pollExpiryTimer = window.setTimeout(() => {
@@ -392,6 +395,34 @@ function notifyGatewayTools(tools: string[] | undefined) {
   })
 }
 
+/** Where the model-confirm step takes its provider/model: the first of these provider slugs the
+ *  catalog lists, or {@link SAVED_MODEL}, the pair the config already names. */
+type DefaultsSource = string[] | typeof SAVED_MODEL
+
+const SAVED_MODEL = 'saved_model'
+
+/** A provider/model pair for the confirm card; `label` names the provider when it is not the card's own. */
+interface ModelDefaults {
+  providerSlug: string
+  defaultModel: string
+  label?: string
+}
+
+/** The provider/model the config names now, verbatim (a `hermes model` run just saved it), plus the
+ *  saved provider's display name from its `is_current` catalog row, or null. */
+async function fetchSavedModel(profile?: ProfileScope): Promise<ModelDefaults | null> {
+  try {
+    const options = await getGlobalModelOptions({ includeUnconfigured: true, explicitOnly: false }, profile)
+    const providerSlug = String(options?.provider ?? '').trim()
+    const defaultModel = String(options?.model ?? '').trim()
+    const label = options?.providers?.find(p => p.is_current)?.name?.trim() || providerSlug
+
+    return providerSlug && defaultModel ? { providerSlug, defaultModel, label } : null
+  } catch {
+    return null
+  }
+}
+
 // After credentials are persisted, ask the backend which provider+models
 // are now authenticated. Pick the first curated model for the matching
 // provider as a sensible default, persist it via /api/model/set, and
@@ -404,7 +435,7 @@ function notifyGatewayTools(tools: string[] | undefined) {
 async function fetchProviderDefaultModel(
   preferredSlugs: string[],
   profile?: ProfileScope
-): Promise<null | { providerSlug: string; defaultModel: string }> {
+): Promise<ModelDefaults | null> {
   let options
 
   try {
@@ -483,7 +514,7 @@ async function fetchProviderDefaultModel(
 async function completeWithModelConfirm(
   ctx: OnboardingContext,
   providerLabel: string,
-  preferredSlugs: string[],
+  defaultsFrom: DefaultsSource,
   onFail: (reason: null | string) => void,
   // When true, a failing runtime check no longer blocks progression — the
   // user is allowed through onboarding regardless. Used by the API-key path,
@@ -506,7 +537,12 @@ async function completeWithModelConfirm(
     return
   }
 
-  const defaults = await fetchProviderDefaultModel(preferredSlugs, ctx.scope)
+  const preferredSlugs = defaultsFrom === SAVED_MODEL ? [] : defaultsFrom
+
+  const defaults =
+    defaultsFrom === SAVED_MODEL
+      ? await fetchSavedModel(ctx.scope)
+      : await fetchProviderDefaultModel(preferredSlugs, ctx.scope)
 
   if (generation !== flowGeneration) {
     return
@@ -520,7 +556,8 @@ async function completeWithModelConfirm(
   // confirmOnboardingModel persists on Begin instead.
   const manual = $desktopOnboarding.get().manual
 
-  if (defaults && !manual) {
+  // A saved model is already the config's own pair: writing it back could only lose detail.
+  if (defaults && !manual && defaultsFrom !== SAVED_MODEL) {
     // First-run only: persist the chosen provider/model before the runtime
     // gate so a stale config provider (e.g. anthropic from a prior failed
     // setup) cannot make setup.runtime_check validate the wrong backend
@@ -578,7 +615,9 @@ async function completeWithModelConfirm(
     status: 'confirming_model',
     providerSlug: defaults.providerSlug,
     currentModel: defaults.defaultModel,
-    label: providerLabel,
+    // A saved model names its own provider: the card's provider may be the login it replaced.
+    label: defaults.label ?? providerLabel,
+    savedModel: defaultsFrom === SAVED_MODEL,
     saving: false,
     signedIn
   })
@@ -1026,6 +1065,18 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
     if (start.flow === 'pkce') {
       setFlow({ status: 'awaiting_user', provider, start, code: '' })
 
+      if (start.poll_interval && start.poll_interval > 0) {
+        schedulePollExpiry(start, () =>
+          setFlow({
+            status: 'error',
+            provider,
+            start,
+            message: translateNow('onboarding.signInExpired')
+          })
+        )
+        void pollSession(provider, start, ctx, generation)
+      }
+
       return
     }
 
@@ -1048,13 +1099,22 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   }
 }
 
-// Long-poll a session-backed device-code flow until it resolves. The loop ends with its flow: a
-// cancel, a newer flow, or the local expiry floor all move the flow off this session's `polling`.
-async function pollSession(provider: OAuthProvider, start: DeviceStart, ctx: OnboardingContext, generation: number) {
+// Long-poll a session-backed device-code or loopback PKCE flow until it resolves. The loop ends with its flow: a
+// cancel, a newer flow, or the local expiry floor all move the flow off this session's `polling`/`awaiting_user`.
+async function pollSession(
+  provider: OAuthProvider,
+  start: OAuthStartResponse,
+  ctx: OnboardingContext,
+  generation: number
+) {
   const live = () => {
     const { flow } = $desktopOnboarding.get()
 
-    return generation === flowGeneration && flow.status === 'polling' && sessionIdFor(flow) === start.session_id
+    return (
+      generation === flowGeneration &&
+      (flow.status === 'polling' || flow.status === 'awaiting_user') &&
+      sessionIdFor(flow) === start.session_id
+    )
   }
 
   try {
@@ -1137,14 +1197,26 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
       return
     }
 
-    if (resp.ok && resp.status === 'approved') {
+    // The session is settled either way: stop the expiry timer so it cannot
+    // later overwrite the real outcome with "expired".
+    clearPoll()
+
+    // `approved` wins even on a race response (`ok: false`): the loopback
+    // callback may have completed the same session first.
+    if (resp.status === 'approved') {
       setFlow({ status: 'success', provider })
-      await completeWithModelConfirm(ctx, provider.name, [provider.id], reason =>
-        setFlow({
-          status: 'error',
-          provider,
-          message: providerResolutionFailure(reason)
-        })
+      await completeWithModelConfirm(
+        ctx,
+        provider.name,
+        [provider.id],
+        reason =>
+          setFlow({
+            status: 'error',
+            provider,
+            message: providerResolutionFailure(reason)
+          }),
+        false,
+        signedInFrom({ account_email: resp.account_email ?? null })
       )
     } else {
       setFlow({ status: 'error', provider, start, ...signInDidNotFinish(provider, resp.message) })
@@ -1154,6 +1226,7 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
       return
     }
 
+    clearPoll()
     setFlow({ status: 'error', provider, start, ...signInDidNotFinish(provider, error) })
   }
 }
@@ -1226,7 +1299,10 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
   }
 
   const { provider } = flow
-  await completeWithModelConfirm(ctx, provider.name, [provider.id], reason =>
+  // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):
+  // confirm that choice instead of writing this card's provider back as the default (#161244).
+  const target: DefaultsSource = provider.completion === 'saved_model' ? SAVED_MODEL : [provider.id]
+  await completeWithModelConfirm(ctx, provider.name, target, reason =>
     setFlow({
       status: 'error',
       provider,
@@ -1503,16 +1579,20 @@ export async function confirmOnboardingModel(ctx: OnboardingContext) {
     return
   }
 
-  if (manual) {
+  // A saved model is already on disk (and a pick from the picker was saved by setOnboardingModel).
+  if (manual && !flow.savedModel) {
     // Best-effort: the overlay is already on its way out (cinematic exit
     // choreography in the caller isn't gated on this), so a failure here is
     // reported and swallowed rather than left blocking — same as the rest of
     // this file's non-blocking gateway calls. The alternative (silently
     // keeping the previous default) is still safer than the bug this fixes.
     try {
-      const res = await setMainModelAssignment({ provider: flow.providerSlug, model: flow.currentModel }, undefined, {
-        skipConfirmPrompt: true
-      })
+      const res = await setMainModelAssignment(
+        { provider: flow.providerSlug, model: flow.currentModel },
+        // The profile the flow was opened for: unscoped, multiplex writes it to the window's default.
+        ctx.scope ?? $desktopOnboarding.get().targetScope,
+        { skipConfirmPrompt: true }
+      )
 
       notifyGatewayTools(res.gateway_tools)
     } catch (error) {

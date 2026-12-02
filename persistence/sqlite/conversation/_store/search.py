@@ -684,11 +684,12 @@ def search_messages(
     started = time.time()
     rows = None
     try:
-        rows = _search_messages_impl(holder,
-            query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
-            limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
-            after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
-            compacted_in_session=compacted_in_session)
+        with holder._read_budget.search_permits:
+            rows = _search_messages_impl(holder,
+                query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
+                limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
+                after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
+                compacted_in_session=compacted_in_session)
         return rows
     finally:
         elapsed_ms = (time.time() - started) * 1000.0
